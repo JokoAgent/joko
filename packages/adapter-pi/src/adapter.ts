@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { chmod, lstat, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { type BigIntStats } from "node:fs";
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, rmdir, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix as posixPath, relative, resolve, sep, win32 as win32Path } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +46,7 @@ import {
   type NativeSessionNavigation,
   type NativeSessionNavigationResult,
   type NativeHistoryProjection,
+  type NativeMessageIdentity,
   type ImportPortableNativeSessionInput,
   type NativeSessionState,
   type NativeTextInferenceInput,
@@ -82,7 +84,7 @@ import {
 } from "@joko/runtime-governance";
 import { provisionManagedBridge } from "./bridge.js";
 import { assertPiHostedModel, provisionPiHostedExecution, restrictPiHostedGuestHome } from "./hosted-execution.js";
-import { handleCommandGateExtensionRequest } from "./command-gate-bridge.js";
+import { handleCommandGateExtensionRequest, readCommandGateExtensionRequest } from "./command-gate-bridge.js";
 import { capturePartnerLearningExtensionRequest, consumePartnerLearningNativeReply } from "./partner-learning-bridge.js";
 import { PiNativeRootTools } from "./native-root-tools.js";
 import {
@@ -92,7 +94,7 @@ import {
   type PolicyDecisionReply
 } from "./policy-decision-bridge.js";
 import { isPiCompactionNoopRejection } from "./compaction.js";
-import { readPiWorkingContext, writePiWorkingContext } from "./working-context.js";
+import { PI_WORKING_CONTEXT_GUARD_SOURCE, readPiWorkingContext, writePiWorkingContext } from "./working-context.js";
 import {
   assertCompatibleState,
   assertManagedBridgeHandshake,
@@ -176,9 +178,10 @@ import {
   type PiRuntimeToolDescriptor
 } from "./runtime-tool-catalog.js";
 import { PiRpcTransport, spawnPiProcess, type PiProcessFactory, type PiProcessSpec } from "./transport.js";
-import { PiEventTranslator } from "./translator.js";
+import { PiEventTranslator, readCompactionNativeIdentity } from "./translator.js";
 import {
   handlePiCacheCompatibilityRequest,
+  isPiCacheCompatibilityRequest,
   PiCacheCompatibilityStore,
   piCacheRouteKey,
   type PiCacheCompatibilityRequest,
@@ -193,8 +196,14 @@ import {
 const execFileAsync = promisify(execFile);
 type PiCompatibilityOutcome =
   | { readonly status: "compatible"; readonly report: PiCompatibilityReport }
-  | { readonly status: "incompatible"; readonly diagnostic: string; readonly cause: unknown };
-const DEFAULT_EXECUTABLE_COMPATIBILITY_CACHE = new Map<string, Promise<PiCompatibilityOutcome>>();
+  | { readonly status: "incompatible" | "unavailable"; readonly diagnostic: string; readonly cause: PiAdapterError };
+const DEFAULT_EXECUTABLE_COMPATIBILITY_CACHE = new Map<string, Promise<PiCompatibilityReport>>();
+const PI_INCOMPATIBLE_PROBE_RESULTS = new Set([
+  "PI_COMPATIBILITY_STATE_INVALID",
+  "PI_COMPATIBILITY_COMMANDS_INVALID",
+  "PI_COMPATIBILITY_BRIDGE_INCOMPLETE",
+  "PI_COMPATIBILITY_LIFECYCLE_INVALID"
+]);
 const INLINE_USER_SHELL_OUTPUT_LIMIT = 256 * 1024;
 const MAXIMUM_PI_TREE_PREVIEW_CHARACTERS = 200;
 const PI_STANDARD_RPC_TIMEOUT_MS = 30_000;
@@ -621,7 +630,7 @@ interface PiRuntime {
   workingContextSelection: string | undefined;
   workingContextUnconfirmed?: boolean;
   thresholdCheck?: Promise<void>;
-  thresholdCompaction?: { readonly id: string };
+  thresholdCompaction?: { readonly id: string; readonly context: AdapterContext; nativeIdentity?: NativeMessageIdentity };
   ready: boolean;
   abortRequested: boolean;
   lifecycle?: PiNativeLifecycle;
@@ -880,8 +889,8 @@ export class PiBackendAdapter implements
     ) || (this.#options.nativeAuthenticatedProviderIds?.length ?? 0) > 0;
     const diagnostics: string[] = [];
     if (probe.error) diagnostics.push(probe.error);
-    if (compatibility.status === "incompatible") diagnostics.push(compatibility.diagnostic);
-    else diagnostics.push(...compatibility.report.diagnostics);
+    if (compatibility.status === "compatible") diagnostics.push(...compatibility.report.diagnostics);
+    else diagnostics.push(compatibility.diagnostic);
     if ((this.#options.providers ?? []).length === 0) diagnostics.push("No managed provider catalog is configured.");
     if (!this.#options.readBlob) diagnostics.push("Image BlobRef resolution is unavailable until readBlob is configured.");
     return {
@@ -890,7 +899,7 @@ export class PiBackendAdapter implements
       instanceGeneration: 0,
       displayName: "Pi",
       version: probe.version ?? "unknown",
-      health: compatibility.status === "incompatible"
+      health: compatibility.status !== "compatible"
         ? "unavailable"
         : probe.error !== undefined || compatibility.report.unsupportedCommands.length > 0
           ? "degraded"
@@ -1000,6 +1009,7 @@ export class PiBackendAdapter implements
   async createSession(input: CreateNativeSessionInput, context: AdapterContext): Promise<NativeSessionBinding> {
     if (input.fastMode === "ultrafast") throw piError("PI_ULTRAFAST_UNSUPPORTED", "Ultrafast requires the Codex runtime", "provision");
     await this.validateTarget(input.target);
+    input.assertNativeCreationCurrent?.();
     const runtimePolicy = input.runtimePolicy ?? "standard";
     if (runtimePolicy !== (context.runtimePolicy ?? "standard")) {
       throw piError("PI_RUNTIME_POLICY_MISMATCH", "Create input and host context runtime policies differ", "provision");
@@ -1051,7 +1061,7 @@ export class PiBackendAdapter implements
       : undefined;
     // A parented new_session starts by resuming the parent JSONL, avoiding the
     // otherwise unavoidable throwaway fresh JSONL before the RPC transition.
-    let runtime = await this.#startRuntime(attachedBinding ?? parentBinding, profile, context);
+    let runtime = await this.#startRuntime(attachedBinding ?? parentBinding, profile, context, input.assertNativeCreationCurrent);
     if (
       start.kind === "new"
       && start.parentNativeReference === undefined
@@ -1126,7 +1136,8 @@ export class PiBackendAdapter implements
       effort: state.thinkingLevel,
       initialPermissionMode: runtime.control.permissionMode,
       initialPlanMode: runtime.control.planMode,
-      initialFastMode: runtime.control.fastMode
+      initialFastMode: runtime.control.fastMode,
+      compactionThresholdPercent: runtime.autoCompactionThresholdPercent
     });
     return nativeState(
       runtime.binding,
@@ -1346,8 +1357,10 @@ export class PiBackendAdapter implements
       });
     }
     const attached = this.#runtimes.get(context.sessionId);
+    // Threshold compaction owns the working context after the native turn
+    // settles. An admitted extension command can run on that same runtime.
     if (input.disposition === "prompt" && (attached === undefined || attached.lifecycle === undefined
-      && attached.runningExtensionCommand === undefined && attached.userShell === undefined)) {
+      && attached.thresholdCompaction === undefined && attached.runningExtensionCommand === undefined && attached.userShell === undefined)) {
       await this.refreshModelWorkingContext(context);
     }
     const runtime = this.#runtime(context);
@@ -1954,7 +1967,7 @@ export class PiBackendAdapter implements
         await existing.stopAndDrain();
         this.#subagentObservers.delete(context.sessionId);
       } else {
-        existing.update(context, [], 0);
+        existing.update(context, []);
         existing.start();
         this.#unresolvedRemoteSubagentOwners.delete(context.sessionId);
         return;
@@ -2064,8 +2077,7 @@ export class PiBackendAdapter implements
             { stateMayHaveChanged: true }
           );
         }
-        await advanceRuntimePolicy(runtime);
-        this.#syncManagedSubagentObserver(runtime);
+        await this.#advanceRuntimePolicy(runtime);
         const levels = await this.getAvailableThinkingLevels(context);
         const projected = modelFromRpc(responseData(response) as PiRpcModel, levels, supportsFastMode);
         const profile = this.#spawnProfiles.get(context.sessionId);
@@ -2162,8 +2174,7 @@ export class PiBackendAdapter implements
           { signal: context.signal, stateMayHaveChanged: true }
         );
         accepted = true;
-        await advanceRuntimePolicy(runtime);
-        this.#syncManagedSubagentObserver(runtime);
+        await this.#advanceRuntimePolicy(runtime);
         const profile = this.#spawnProfiles.get(context.sessionId);
         if (profile) this.#spawnProfiles.set(context.sessionId, { ...profile, effort: level });
       } catch (error) {
@@ -2208,9 +2219,7 @@ export class PiBackendAdapter implements
       fastMode: enabled,
       writtenAt: new Date().toISOString()
     };
-    await writeRuntimeControl(runtime.controlPath, runtimeControlForWrite(nextControl));
-    runtime.control = nextControl;
-    this.#syncManagedSubagentObserver(runtime);
+    await this.#applyRuntimeControl(runtime, nextControl);
     const profile = this.#spawnProfiles.get(context.sessionId);
     if (profile) this.#spawnProfiles.set(context.sessionId, { ...profile, initialFastMode: enabled });
   }
@@ -2229,17 +2238,7 @@ export class PiBackendAdapter implements
         permissionMode: mode,
         writtenAt: new Date().toISOString()
       };
-      await writeRuntimeControl(runtime.controlPath, {
-        generation: runtime.transport.generation,
-        policyGeneration: nextControl.policyGeneration,
-        permissionMode: mode,
-        planMode: nextControl.planMode,
-        fastMode: nextControl.fastMode,
-        approvedRoots: nextControl.approvedRoots,
-        runtimePolicy: nextControl.runtimePolicy
-      });
-      runtime.control = nextControl;
-      this.#syncManagedSubagentObserver(runtime);
+      await this.#applyRuntimeControl(runtime, nextControl);
       const profile = this.#spawnProfiles.get(context.sessionId);
       if (profile) this.#spawnProfiles.set(context.sessionId, { ...profile, initialPermissionMode: mode });
     });
@@ -2259,17 +2258,7 @@ export class PiBackendAdapter implements
         planMode: enabled,
         writtenAt: new Date().toISOString()
       };
-      await writeRuntimeControl(runtime.controlPath, {
-        generation: runtime.transport.generation,
-        policyGeneration: nextControl.policyGeneration,
-        permissionMode: nextControl.permissionMode,
-        planMode: enabled,
-        fastMode: nextControl.fastMode,
-        approvedRoots: nextControl.approvedRoots,
-        runtimePolicy: nextControl.runtimePolicy
-      });
-      runtime.control = nextControl;
-      this.#syncManagedSubagentObserver(runtime);
+      await this.#applyRuntimeControl(runtime, nextControl);
       const profile = this.#spawnProfiles.get(context.sessionId);
       if (profile) this.#spawnProfiles.set(context.sessionId, { ...profile, initialPlanMode: enabled });
       return true;
@@ -2298,7 +2287,7 @@ export class PiBackendAdapter implements
         writtenAt: new Date().toISOString()
       };
       try {
-        await writeRuntimeControl(runtime.controlPath, runtimeControlForWrite(nextControl));
+        await this.#applyRuntimeControl(runtime, nextControl, context);
       } catch (error) {
         return this.#failClosedUnconfirmedSessionMutation(
           runtime,
@@ -2307,10 +2296,6 @@ export class PiBackendAdapter implements
           error
         );
       }
-      runtime.control = nextControl;
-      runtime.context = context;
-      if (runtime.lifecycle === undefined) runtime.translator.setContext(context);
-      this.#syncManagedSubagentObserver(runtime);
     });
     runtime.sessionMutationTail = run.then(() => undefined, () => undefined);
     await run;
@@ -2334,17 +2319,7 @@ export class PiBackendAdapter implements
         approvedRoots,
         writtenAt: new Date().toISOString()
       };
-      await writeRuntimeControl(runtime.controlPath, {
-        generation: runtime.transport.generation,
-        policyGeneration: nextControl.policyGeneration,
-        permissionMode: nextControl.permissionMode,
-        planMode: nextControl.planMode,
-        fastMode: nextControl.fastMode,
-        approvedRoots,
-        runtimePolicy: nextControl.runtimePolicy
-      });
-      runtime.control = nextControl;
-      this.#syncManagedSubagentObserver(runtime);
+      await this.#applyRuntimeControl(runtime, nextControl);
     });
   }
 
@@ -2399,6 +2374,8 @@ export class PiBackendAdapter implements
     const runtime = this.#runtime(context);
     await this.#runExclusiveSessionMutation(runtime, context, async () => {
       runtime.autoCompactionThresholdPercent = percent;
+      const profile = this.#spawnProfiles.get(context.sessionId);
+      if (profile !== undefined) this.#spawnProfiles.set(context.sessionId, { ...profile, compactionThresholdPercent: percent });
     });
     await this.#compactAtConfiguredThresholdIfIdle(runtime, context);
   }
@@ -2451,9 +2428,9 @@ export class PiBackendAdapter implements
   }
 
   async #compactAtConfiguredThresholdIfIdle(runtime: PiRuntime, context: AdapterContext): Promise<void> {
-    if (runtime.lifecycle !== undefined || runtime.runningExtensionCommand !== undefined) return;
+    if (runtime.lifecycle !== undefined || runtime.runningExtensionCommand !== undefined || runtime.userShell !== undefined) return;
     const state = await this.#requestState(runtime, context).catch(() => undefined);
-    if (state === undefined || state.isStreaming || state.isCompacting) return;
+    if (state === undefined || state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) return;
     await this.#compactAtConfiguredThreshold(runtime, context);
   }
 
@@ -2478,35 +2455,40 @@ export class PiBackendAdapter implements
       || contextWindow === undefined
       || contextTokens < 0
       || contextWindow <= 0
-      || contextTokens / contextWindow < runtime.autoCompactionThresholdPercent / 100
     ) return;
+    const crossesThreshold = () => runtime.autoCompaction && contextTokens / contextWindow >= runtime.autoCompactionThresholdPercent / 100;
+    if (!crossesThreshold()) return;
 
-    const operation = { id: randomUUID() };
-    runtime.thresholdCompaction = operation;
+    const operation: NonNullable<PiRuntime["thresholdCompaction"]> = { id: randomUUID(), context };
     let started = false;
     try {
-      await context.emit({
-        type: "compaction",
-        reason: "threshold",
-        compactionId: operation.id,
-        state: "started",
-        automatic: true,
-        willRetry: false
-      }, piMetadata("adapter_threshold_compaction_start"));
-      started = true;
       const response = await this.#runExclusiveSessionMutation(
         runtime,
         context,
-        () => runtime.transport.request(
-          { type: "compact", customInstructions: undefined },
-          {
-            signal: context.signal,
-            stateMayHaveChanged: true,
-            timeoutMs: runtimeRpcTimeout(runtime, PI_LONG_RUNNING_RPC_TIMEOUT_MS),
-            refreshTimeoutOnEvent: isPiRpcProgressEvent
-          }
-        )
+        async () => {
+          if (!crossesThreshold()) return undefined;
+          runtime.thresholdCompaction = operation;
+          await context.emit({
+            type: "compaction",
+            reason: "threshold",
+            compactionId: operation.id,
+            state: "started",
+            automatic: true,
+            willRetry: false
+          }, piMetadata("adapter_threshold_compaction_start"));
+          started = true;
+          return runtime.transport.request(
+            { type: "compact", customInstructions: undefined },
+            {
+              signal: context.signal,
+              stateMayHaveChanged: true,
+              timeoutMs: runtimeRpcTimeout(runtime, PI_LONG_RUNNING_RPC_TIMEOUT_MS),
+              refreshTimeoutOnEvent: isPiRpcProgressEvent
+            }
+          );
+        }
       );
+      if (response === undefined) return;
       const result = responseData(response);
       const record = isRecord(result) ? result : {};
       const tokensBefore = optionalUnsignedNumber(record.tokensBefore) ?? contextTokens;
@@ -2518,6 +2500,10 @@ export class PiBackendAdapter implements
         state: "completed",
         automatic: true,
         willRetry: false,
+        ...(operation.nativeIdentity === undefined ? {} : { nativeHistory: { identity: operation.nativeIdentity } }),
+        ...(typeof record.summary === "string" ? { summary: redactManagedSecrets(record.summary, runtime.redactValues) } : {}),
+        ...(typeof record.firstKeptEntryId === "string" && record.firstKeptEntryId.length <= 512
+          ? { boundaryEntryId: record.firstKeptEntryId } : {}),
         ...(tokensBefore === undefined ? {} : { tokensBefore }),
         ...(tokensAfter === undefined ? {} : { tokensAfter })
       }, piMetadata("adapter_threshold_compaction_end"));
@@ -2564,7 +2550,9 @@ export class PiBackendAdapter implements
 
   async exportSession(context: AdapterContext): Promise<BlobRef> {
     this.#assertReviewOperationAllowed(context, "export native history");
-    const response = await this.#runtime(context).transport.request({ type: "export_html" }, { signal: context.signal });
+    const runtime = this.#runtime(context);
+    if (context.target.remoteWorkspace === undefined) return this.#exportLocalSession(runtime, context);
+    const response = await runtime.transport.request({ type: "export_html" }, { signal: context.signal });
     const data = responseData(response);
     if (!isRecord(data) || typeof data.path !== "string") throw piError("PI_EXPORT_INVALID_RESPONSE", "Pi export_html returned no path", "dispatch");
     const exportPath = isAbsolute(data.path) ? resolve(data.path) : resolve(context.target.workspaceRoot, data.path);
@@ -2586,6 +2574,69 @@ export class PiBackendAdapter implements
         retryable: true,
         recovery: "Retry artifact ingestion while the Pi export path is still available."
       });
+    }
+  }
+
+  async #exportLocalSession(runtime: PiRuntime, context: AdapterContext): Promise<BlobRef> {
+    const parent = runtime.artifactDirectory;
+    const unsafe = () => piError("PI_EXPORT_FILE_UNSAFE", "The private Pi export destination changed", "dispatch", {
+      recovery: "Retry the export after resuming the task."
+    });
+    const parentIdentity = await lstat(parent, { bigint: true });
+    if (!parentIdentity.isDirectory() || !samePath(await realpath(parent), parent)) throw unsafe();
+    context.signal.throwIfAborted();
+    const directory = await mkdtemp(join(parent, "html-export-"));
+    const path = join(directory, "session.html");
+    let directoryIdentity: BigIntStats | undefined;
+    let file: FileHandle | undefined;
+    let fileIdentity: BigIntStats | undefined;
+    const directoryCurrent = async (): Promise<boolean> => {
+      if (directoryIdentity === undefined || !samePath(await realpath(directory), directory)) return false;
+      const [currentParent, currentDirectory] = await Promise.all([
+        lstat(parent, { bigint: true }), lstat(directory, { bigint: true })
+      ]);
+      return currentParent.isDirectory() && samePiExportObject(parentIdentity, currentParent)
+        && currentDirectory.isDirectory() && samePiExportObject(directoryIdentity, currentDirectory);
+    };
+    const assertCurrent = async (expected: BigIntStats): Promise<void> => {
+      const current = await lstat(path, { bigint: true }).catch(() => undefined);
+      if (!await directoryCurrent().catch(() => false) || !current?.isFile() || current.nlink !== 1n
+        || !samePiExportObject(expected, current) || current.size !== expected.size
+        || current.mtimeNs !== expected.mtimeNs || current.ctimeNs !== expected.ctimeNs) throw unsafe();
+      context.signal.throwIfAborted();
+    };
+    try {
+      directoryIdentity = await lstat(directory, { bigint: true });
+      if (!await directoryCurrent().catch(() => false)) throw unsafe();
+      file = await open(path, "wx+", 0o600);
+      fileIdentity = await file.stat({ bigint: true });
+      await assertCurrent(fileIdentity);
+      const response = await runtime.transport.request({ type: "export_html", outputPath: path }, { signal: context.signal });
+      const data = responseData(response);
+      if (!isRecord(data) || data.path !== path) {
+        throw piError("PI_EXPORT_INVALID_RESPONSE", "Pi did not acknowledge the requested export destination", "dispatch");
+      }
+      const exported = await file.stat({ bigint: true });
+      await assertCurrent(exported);
+      if (exported.size <= 0n || exported.size > BigInt(requireArtifactCapacity(context))) {
+        throw piError("PI_EXPORT_FILE_SIZE_INVALID", "Pi export is empty or exceeds the Artifact size limit", "dispatch");
+      }
+      try {
+        return await context.storeArtifact(path, {
+          fileName: `pi-${context.sessionId}.html`, mimeType: "text/html",
+          openFile: { handle: file, expectedSize: Number(exported.size), assertCurrent: () => assertCurrent(exported) }
+        });
+      } catch (error) {
+        throw asPiError(error, { code: "PI_EXPORT_STORE_FAILED", phase: "dispatch", retryable: true,
+          recovery: "Retry the Session export." });
+      }
+    } finally {
+      if (await directoryCurrent().catch(() => false)) {
+        const current = await lstat(path, { bigint: true }).catch(() => undefined);
+        if (fileIdentity && current?.isFile() && samePiExportObject(fileIdentity, current)) await unlink(path).catch(() => undefined);
+      }
+      await file?.close().catch(() => undefined);
+      if (await directoryCurrent().catch(() => false)) await rmdir(directory).catch(() => undefined);
     }
   }
 
@@ -4055,8 +4106,7 @@ export class PiBackendAdapter implements
           await this.#setFastModeWithinMutation(false, context, runtime);
           policyAdvanced = true;
         }
-        if (!policyAdvanced) await advanceRuntimePolicy(runtime);
-        this.#syncManagedSubagentObserver(runtime);
+        if (!policyAdvanced) await this.#advanceRuntimePolicy(runtime);
         const levels = await this.getAvailableThinkingLevels(context);
         const projected = modelFromRpc(rpcModel, levels, supportsFastMode);
         const responseEffort = typeof data.thinkingLevel === "string"
@@ -4120,8 +4170,7 @@ export class PiBackendAdapter implements
             { stateMayHaveChanged: true }
           );
         }
-        await advanceRuntimePolicy(runtime);
-        this.#syncManagedSubagentObserver(runtime);
+        await this.#advanceRuntimePolicy(runtime);
         const profile = this.#spawnProfiles.get(context.sessionId);
         if (profile) this.#spawnProfiles.set(context.sessionId, { ...profile, effort: level });
         return level;
@@ -4672,17 +4721,15 @@ export class PiBackendAdapter implements
   }
 
   async #probeCompatibility(): Promise<PiCompatibilityOutcome> {
-    this.#compatibilityProbe ??= (async () => {
+    const probe = this.#compatibilityProbe ??= (async (): Promise<PiCompatibilityOutcome> => {
       const environment = this.#baseEnvironment();
       const proxySecrets = credentialedProxySecrets(environment);
       try {
         const identity = await canonicalPiExecutableIdentity(this.#command, this.#commandArgs, environment);
         const cache = this.#usesDefaultProcessFactory || this.#usesBundledCommand
           ? DEFAULT_EXECUTABLE_COMPATIBILITY_CACHE
-          : new Map<string, Promise<PiCompatibilityOutcome>>();
-        const cached = cache.get(identity);
-        if (cached !== undefined) return cached;
-        const pending = probePiExecutable({
+          : undefined;
+        const pending = cache?.get(identity) ?? probePiExecutable({
           command: this.#command,
           commandArgs: this.#commandArgs,
           // An injected factory is an in-memory runtime seam, not executable
@@ -4693,40 +4740,45 @@ export class PiBackendAdapter implements
           shutdownTimeoutMs: this.#options.shutdownTimeoutMs,
           maxRecordBytes: this.#options.maxRecordBytes,
           redactValues: proxySecrets.values
-        }).then((report): PiCompatibilityOutcome => ({ status: "compatible", report }))
-          .catch((error): PiCompatibilityOutcome => {
-            const failure = asPiError(error, {
-              code: "PI_EXECUTABLE_INCOMPATIBLE",
-              phase: "probe",
-              recovery: "Install a compatible executable before probing again."
-            }, proxySecrets.values);
-            return {
-              status: "incompatible",
-              diagnostic: `PI_EXECUTABLE_INCOMPATIBLE: ${failure.publicError.message}`,
-              cause: failure
-            };
-          });
-        cache.set(identity, pending);
-        return pending;
+        });
+        cache?.set(identity, pending);
+        try {
+          return { status: "compatible", report: await pending };
+        } catch (error) {
+          if (cache !== undefined && cache.get(identity) === pending) cache.delete(identity);
+          throw error;
+        }
       } catch (error) {
         const failure = asPiError(error, {
-          code: "PI_EXECUTABLE_INCOMPATIBLE",
+          code: "PI_EXECUTABLE_PROBE_UNAVAILABLE",
           phase: "probe",
-          recovery: "Install a compatible executable before probing again."
+          retryable: true,
+          recovery: "Restore the service environment and retry the Pi compatibility probe."
         }, proxySecrets.values);
+        const incompatible = PI_INCOMPATIBLE_PROBE_RESULTS.has(failure.publicError.code);
+        const code = incompatible ? "PI_EXECUTABLE_INCOMPATIBLE" : "PI_EXECUTABLE_PROBE_UNAVAILABLE";
         return {
-          status: "incompatible",
-          diagnostic: `PI_EXECUTABLE_INCOMPATIBLE: ${failure.publicError.message}`,
+          status: incompatible ? "incompatible" : "unavailable",
+          diagnostic: `${code}: ${failure.publicError.message}`,
           cause: failure
         };
       }
     })();
-    return this.#compatibilityProbe;
+    const outcome = await probe;
+    if (outcome.status === "unavailable" && this.#compatibilityProbe === probe) this.#compatibilityProbe = undefined;
+    return outcome;
   }
 
   async #requireCompatibility(): Promise<PiCompatibilityReport> {
     const outcome = await this.#probeCompatibility();
     if (outcome.status === "compatible") return outcome.report;
+    if (outcome.status === "unavailable") {
+      throw piError("PI_EXECUTABLE_PROBE_UNAVAILABLE", "The Pi compatibility probe could not be completed", "probe", {
+        retryable: true,
+        recovery: "Restore the service environment and retry; no replacement product Session was created.",
+        cause: outcome.cause
+      });
+    }
     throw piError("PI_EXECUTABLE_INCOMPATIBLE", "The configured Pi executable failed its typed RPC compatibility probe", "probe", {
       retryable: false,
       stateMayHaveChanged: false,
@@ -4747,7 +4799,8 @@ export class PiBackendAdapter implements
     return this.#startRuntime(binding, profile, context);
   }
 
-  async #startRuntime(binding: NativeSessionBinding | undefined, profile: SessionSpawnProfile, context: AdapterContext): Promise<PiRuntime> {
+  async #startRuntime(binding: NativeSessionBinding | undefined, profile: SessionSpawnProfile, context: AdapterContext,
+    assertStartupCurrent?: () => void): Promise<PiRuntime> {
     const pending = this.#runtimeStarts.get(context.sessionId);
     if (pending) {
       const runtime = await pending;
@@ -4762,7 +4815,7 @@ export class PiBackendAdapter implements
     this.#assertNotDisposed();
     await this.#requireCompatibility();
     const managedGeneration = this.#managedGeneration;
-    const start = this.#spawnRuntime(binding, profile, context, managedGeneration)
+    const start = this.#spawnRuntime(binding, profile, context, managedGeneration, assertStartupCurrent)
       .finally(() => this.#runtimeStarts.delete(context.sessionId));
     this.#runtimeStarts.set(context.sessionId, start);
     return start;
@@ -4772,7 +4825,8 @@ export class PiBackendAdapter implements
     binding: NativeSessionBinding | undefined,
     profile: SessionSpawnProfile,
     context: AdapterContext,
-    managedGeneration: PiManagedGeneration
+    managedGeneration: PiManagedGeneration,
+    assertStartupCurrent?: () => void
   ): Promise<PiRuntime> {
     this.#retainManagedGeneration(managedGeneration);
     const options = managedGeneration.options;
@@ -4942,6 +4996,13 @@ export class PiBackendAdapter implements
       "--offline"
     ];
     if (hosted?.trust === "guest") args.push("--no-context-files");
+    if (workingContextWindow !== undefined && profile.runtimePolicy === "standard") {
+      // The threshold guard must see the proposed native compaction before any
+      // approved extension can start its own summary for that proposal.
+      const guardPath = join(runtimeDirectory, "joko-working-context-threshold.ts");
+      await atomicWriteFile(guardPath, PI_WORKING_CONTEXT_GUARD_SOURCE);
+      args.push("--extension", guardPath);
+    }
     for (const extensionPath of managedResourceSnapshot.extensionPaths) args.push("--extension", extensionPath);
     args.push("--extension", silentEncryptedRetryPath);
     if (context.target.remoteWorkspace === undefined && profile.runtimePolicy === "standard") {
@@ -5116,6 +5177,7 @@ export class PiBackendAdapter implements
         agentHome: preparedAgentHome.path, environment: env });
       if (remoteHome?.discardNativeAuth) preparedAgentHome = { path: preparedAgentHome.path, redactValues: [] };
       if (hosted) assertHostedExecution(hosted);
+      assertStartupCurrent?.();
       const process = await this.#processFactory({
         command: this.#command,
         args,
@@ -5123,7 +5185,8 @@ export class PiBackendAdapter implements
         env: remoteHome?.environment ?? env,
         ...(context.target.remoteWorkspace === undefined
           ? {}
-          : { remoteWorkspace: context.target.remoteWorkspace })
+          : { remoteWorkspace: context.target.remoteWorkspace }),
+        ...(assertStartupCurrent === undefined ? {} : { assertStartupCurrent })
       });
       if (context.target.remoteWorkspace === undefined && process.pid !== undefined) {
         const result = await (options.applyProcessPriority ?? applyNewProcessPriority)(
@@ -5351,12 +5414,14 @@ export class PiBackendAdapter implements
   async #resolveCacheCompatibility(
     runtime: PiRuntime,
     context: AdapterContext,
-    request: PiCacheCompatibilityRequest
+    request: PiCacheCompatibilityRequest,
+    compaction?: NonNullable<PiRuntime["thresholdCompaction"]>
   ): Promise<Readonly<Record<string, unknown>>> {
     const currentRuntime = () => !this.#disposed && this.#runtimes.get(runtime.key) === runtime
       && !runtime.transport.closed && !runtime.abortRequested && !context.signal.aborted
       && runtime.context.generation === context.generation && runtime.context.target.remoteWorkspace === undefined
-      && runtime.control.runtimePolicy === "standard";
+      && runtime.control.runtimePolicy === "standard"
+      && (compaction === undefined || runtime.thresholdCompaction === compaction);
     const exactModel = async (route: PiCacheRoute) => {
       if (!currentRuntime()) return false;
       const model = (await this.#requestState(runtime, context)).model;
@@ -5369,7 +5434,7 @@ export class PiBackendAdapter implements
       const applied = await this.#cacheCompatibility.has(request.route);
       if (!currentRuntime()) return {};
       const lifecycle = runtime.lifecycle;
-      if (applied || !request.hasCacheOptions || lifecycle === undefined || lifecycle.settlementReceived) {
+      if (applied || !request.hasCacheOptions || compaction !== undefined || lifecycle === undefined || lifecycle.settlementReceived) {
         return { current: true, applied };
       }
       const lease = randomUUID();
@@ -5379,6 +5444,7 @@ export class PiBackendAdapter implements
       }
       return { current: true, applied: false, lease };
     }
+    if (compaction !== undefined) return {};
     const receipt = runtime.cacheCompatibilityLeases.get(request.lease);
     // Consume before disk IO. Failed persistence cannot re-arm the same rejection.
     runtime.cacheCompatibilityLeases.delete(request.lease);
@@ -5408,13 +5474,54 @@ export class PiBackendAdapter implements
 
   #wireRuntime(runtime: PiRuntime): void {
     const isCurrent = () => this.#runtimes.get(runtime.key) === runtime && runtime.transport.generation === runtime.context.generation;
+    const reportEventFailure = async (context: AdapterContext, error: unknown): Promise<void> => {
+      if (!isCurrent()) return;
+      await context.emit({
+        type: "error",
+        error: {
+          code: "PI_EVENT_TRANSLATION_FAILED",
+          message: redactedDiagnostic(error),
+          phase: "stream",
+          retryable: true,
+          stateMayHaveChanged: false,
+          recovery: "Reload the session projection from its last durable event cursor."
+        },
+        terminal: false
+      }, piMetadata("adapter_translation_error"));
+    };
     runtime.transport.onEvent((event) => {
       const rawEvent = event as unknown as Record<string, unknown>;
+      const thresholdCompaction = runtime.thresholdCompaction;
+      if (thresholdCompaction !== undefined && isExtensionUiRequest(event)) {
+        const receipt = readCompactionNativeIdentity(rawEvent);
+        if (receipt?.reason === "manual") {
+          thresholdCompaction.nativeIdentity = receipt.identity;
+          return;
+        }
+        if (isPiCacheCompatibilityRequest(rawEvent)) {
+          // Settlement waits for compact on the event chain. The summary's
+          // fetch needs its private route reply before compact can finish.
+          const context = thresholdCompaction.context;
+          void handlePiCacheCompatibilityRequest(rawEvent, {
+            resolve: request => this.#resolveCacheCompatibility(runtime, context, request, thresholdCompaction),
+            transport: runtime.transport,
+            isCurrent
+          }).catch((error: unknown) => reportEventFailure(context, error)).catch(() => undefined);
+          return;
+        }
+      }
+      if (runtime.workingContextWindow !== undefined && runtime.control.runtimePolicy === "standard"
+        && rawEvent.reason === "threshold" && (event.type === "compaction_start"
+          || event.type === "compaction_end" && rawEvent.result === undefined)) {
+        // Only the host publishes a threshold compaction for this runtime.
+        return;
+      }
       if (event.type === "compaction_end" && runtime.compactionMemoryEnabled) {
         const result = isRecord(rawEvent.result) ? rawEvent.result : undefined;
         const summary = typeof result?.summary === "string" ? result.summary.trim() : "";
         if (summary !== "") {
-          const reason = typeof rawEvent.reason === "string" ? rawEvent.reason : "auto";
+          const reason = thresholdCompaction !== undefined && rawEvent.reason === "manual" ? "threshold"
+            : typeof rawEvent.reason === "string" ? rawEvent.reason : "auto";
           runtime.eventChain = runtime.eventChain.then(async () => {
             if (!isCurrent()) return;
             await runtime.generationLease.generation.options.onCompactionDigest?.({
@@ -5428,7 +5535,7 @@ export class PiBackendAdapter implements
         }
       }
       if (
-        runtime.thresholdCompaction !== undefined
+        thresholdCompaction !== undefined
         && (event.type === "compaction_start" || event.type === "compaction_end")
         && rawEvent.reason === "manual"
       ) {
@@ -5445,6 +5552,19 @@ export class PiBackendAdapter implements
         runningExtensionCommand !== undefined && isExtensionUiRequest(event) ? runningExtensionCommand.context
           : lifecycle === undefined ? runtime.context : routeLifecycleEvent(lifecycle, event)
       );
+      if (isExtensionUiRequest(event) && readCommandGateExtensionRequest(rawEvent) !== undefined) {
+        // A command finishing on this same transport can release the slot an
+        // earlier request is waiting for. Keep both off the ordered event chain.
+        void handleCommandGateExtensionRequest(rawEvent, {
+          gate: runtime.generationLease.generation.options.commandConcurrencyGate,
+          sessionId: runtime.key,
+          generation: runtime.transport.generation,
+          signal: capturedEventContext.signal,
+          transport: runtime.transport,
+          isCurrent
+        }).catch((error: unknown) => reportEventFailure(capturedEventContext, error)).catch(() => undefined);
+        return;
+      }
       const capturedUserOccurrence = event.type === "message_end" && isRecord(rawEvent.message) && rawEvent.message.role === "user"
         ? lifecycle?.currentUserOccurrence : undefined;
       if (capturedUserOccurrence !== undefined) {
@@ -5527,17 +5647,6 @@ export class PiBackendAdapter implements
               transport: runtime.transport,
               isCurrent
             })) return;
-            if (await handleCommandGateExtensionRequest(
-              event as unknown as Record<string, unknown>,
-              {
-                gate: runtime.generationLease.generation.options.commandConcurrencyGate,
-                sessionId: runtime.key,
-                generation: runtime.transport.generation,
-                signal: eventContext.signal,
-                transport: runtime.transport,
-                isCurrent
-              }
-            )) return;
             if (await handlePolicyDecisionExtensionRequest(
               event as unknown as Record<string, unknown>,
               {
@@ -5609,24 +5718,7 @@ export class PiBackendAdapter implements
             }
           }
         })
-        .catch(async (error) => {
-          if (!isCurrent()) return;
-          await failureContext.emit(
-            {
-              type: "error",
-              error: {
-                code: "PI_EVENT_TRANSLATION_FAILED",
-                message: redactedDiagnostic(error),
-                phase: "stream",
-                retryable: true,
-                stateMayHaveChanged: false,
-                recovery: "Reload the session projection from its last durable event cursor."
-              },
-              terminal: false
-            },
-            piMetadata("adapter_translation_error")
-          );
-        });
+        .catch((error: unknown) => reportEventFailure(failureContext, error));
     });
     runtime.transport.onExit((exit) => {
       const lifecycle = runtime.lifecycle;
@@ -5795,8 +5887,34 @@ export class PiBackendAdapter implements
     this.#subagentObservers.get(runtime.key)?.update(
       runtime.context,
       runtime.redactValues,
-      runtime.control.policyGeneration
+      runtime.control.policyGeneration,
+      runtime.control
     );
+  }
+
+  async #advanceRuntimePolicy(runtime: PiRuntime): Promise<void> {
+    const current = await readControl(runtime.controlPath, runtime.transport.generation);
+    await this.#applyRuntimeControl(runtime, { ...current, policyGeneration: current.policyGeneration + 1 });
+  }
+
+  async #applyRuntimeControl(runtime: PiRuntime, control: PiRuntimeControl, context?: AdapterContext): Promise<void> {
+    await writeRuntimeControl(runtime.controlPath, runtimeControlForWrite(control));
+    runtime.control = await readControl(runtime.controlPath, runtime.transport.generation);
+    if (context !== undefined) {
+      runtime.context = context;
+      if (runtime.lifecycle === undefined) runtime.translator.setContext(context);
+    }
+    this.#syncManagedSubagentObserver(runtime);
+    try {
+      await this.#subagentObservers.get(runtime.key)?.synchronizeRuntimeControl();
+    } catch (cause) {
+      throw piError("PI_SUBAGENT_POLICY_SYNC_UNCONFIRMED", "Pi could not confirm the new policy for active delegated tasks", "dispatch", {
+        stateMayHaveChanged: true,
+        retryable: true,
+        recovery: "Retry the policy change or stop the affected delegated tasks.",
+        cause
+      });
+    }
   }
 
   async #remoteManagedDurableStore(
@@ -5839,7 +5957,7 @@ export class PiBackendAdapter implements
     if (!runtime.managedSubagentToolsEnabled) return;
     const existing = this.#subagentObservers.get(runtime.key);
     if (existing !== undefined && existing.generation === runtime.transport.generation) {
-      existing.update(runtime.context, runtime.redactValues, runtime.control.policyGeneration);
+      existing.update(runtime.context, runtime.redactValues, runtime.control.policyGeneration, runtime.control);
       existing.start();
       return;
     }
@@ -5853,6 +5971,7 @@ export class PiBackendAdapter implements
       }),
       context: runtime.context,
       policyGeneration: runtime.control.policyGeneration,
+      runtimeControl: runtime.control,
       redactValues: runtime.redactValues,
       commandConcurrencyGate: runtime.generationLease.generation.options.commandConcurrencyGate
     });
@@ -5875,7 +5994,7 @@ export class PiBackendAdapter implements
           stateMayHaveChanged: true
         });
       }
-      existing.update(context, [], 0);
+      existing.update(context, []);
       existing.start();
       return;
     }
@@ -6086,6 +6205,8 @@ export class PiBackendAdapter implements
 
   async #finalizeRuntimeMaterial(runtime: PiRuntime): Promise<void> {
     try {
+    const observer = this.#subagentObservers.get(runtime.key);
+    if (observer?.generation === runtime.transport.generation) observer.retireCommandGateApprovals();
     runtime.generationLease.generation.options.commandConcurrencyGate?.releaseSession(runtime.key, "runtime_closed");
     let updates: readonly { readonly providerId: string; readonly credential: PiNativeCredential }[] = [];
     let readError: unknown;
@@ -6631,6 +6752,11 @@ export class PiBackendAdapter implements
   }
 
   #capabilities(compatibility: PiCompatibilityOutcome): ReadonlyMap<string, Capability> {
+    const probeFailureDetail = compatibility.status === "incompatible"
+      ? "The configured Pi executable failed its typed RPC compatibility probe"
+      : compatibility.status === "unavailable"
+        ? "The Pi compatibility probe could not be completed. Retry after restoring the service environment."
+        : undefined;
     const supported = new Set<KnownCapability>(compatibility.status === "compatible" ? [
       "session.preview",
       "session.discovery",
@@ -6727,22 +6853,20 @@ export class PiBackendAdapter implements
           {
             key,
             supported: false,
-            reason: processSupervisorMissing
+            reason: processSupervisorMissing || compatibility.status === "unavailable"
               ? "platform_limited"
               : compatibility.status === "incompatible" || optionalCommand !== undefined || upstreamMissing
                 ? "upstream_missing"
                 : "not_implemented",
-            detail: compatibility.status === "incompatible"
-              ? "The configured Pi executable failed its typed RPC compatibility probe"
-              : processSupervisorMissing
+            detail: probeFailureDetail ?? (processSupervisorMissing
                 ? "OS process identity supervision is unavailable for this process factory"
-              : optionalCommand !== undefined
-                ? `The installed Pi RPC does not expose compatible ${optionalCommand} responses`
-                : key === "model.fast_mode"
-              ? "No model in the current installed Pi catalog explicitly supports Fast Mode"
-              : upstreamMissing
-                ? "The installed Pi RPC does not advertise this capability"
-                : "Owned by another Orchestrator provider or not configured"
+                : optionalCommand !== undefined
+                  ? `The installed Pi RPC does not expose compatible ${optionalCommand} responses`
+                  : key === "model.fast_mode"
+                    ? "No model in the current installed Pi catalog explicitly supports Fast Mode"
+                    : upstreamMissing
+                      ? "The installed Pi RPC does not advertise this capability"
+                      : "Owned by another Orchestrator provider or not configured")
           }
         ];
       });
@@ -7553,25 +7677,6 @@ async function readControl(path: string, expectedGeneration: number): Promise<Pi
       recovery: "Restore the generation-scoped managed control file before using this runtime."
     });
   }
-}
-
-async function advanceRuntimePolicy(runtime: PiRuntime): Promise<void> {
-  const current = await readControl(runtime.controlPath, runtime.transport.generation);
-  const next: PiRuntimeControl = {
-    ...current,
-    policyGeneration: current.policyGeneration + 1,
-    writtenAt: new Date().toISOString()
-  };
-  await writeRuntimeControl(runtime.controlPath, {
-    generation: next.generation,
-    policyGeneration: next.policyGeneration,
-    permissionMode: next.permissionMode,
-    planMode: next.planMode,
-    fastMode: next.fastMode,
-    approvedRoots: next.approvedRoots,
-    runtimePolicy: next.runtimePolicy
-  });
-  runtime.control = next;
 }
 
 function runtimeControlForWrite(control: PiRuntimeControl): Omit<PiRuntimeControl, "writtenAt"> {
@@ -8824,6 +8929,10 @@ function samePath(left: string, right: string): boolean {
   const normalizedLeft = resolve(left);
   const normalizedRight = resolve(right);
   return process.platform === "win32" ? normalizedLeft.toLowerCase() === normalizedRight.toLowerCase() : normalizedLeft === normalizedRight;
+}
+
+function samePiExportObject(left: BigIntStats, right: BigIntStats): boolean {
+  return left.dev === right.dev && left.ino === right.ino;
 }
 
 function inactiveContinuationError(disposition: "steer" | "follow_up") {

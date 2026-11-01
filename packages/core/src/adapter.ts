@@ -49,6 +49,8 @@ export interface PartnerLearningTurnHandle {
   observeNativeReply(nativeBoundaryId: string): void;
 }
 
+export type AcceptedNativeTurnOutcome = "in_progress" | "completed" | "aborted" | "failed";
+
 export interface AdapterContext {
   /** Service-issued reverse tool channel; never supplied by a model or client. */
   readonly hostedExecution?: import("./hosted-execution.js").HostedExecution;
@@ -68,6 +70,8 @@ export interface AdapterContext {
   readonly operationId?: string;
   /** Original durable input owner, minted by SessionHost rather than native callers. */
   readonly inputQueueItemId?: QueueItemId;
+  /** Reads a disconnected, already admitted native turn through its original durable receipt. */
+  readonly observeAcceptedNativeTurn?: (nativeTurnId: string) => Promise<AcceptedNativeTurnOutcome | "retired" | undefined>;
   /** Private authority for one user-owned dispatch. A Backend may recover a
    * deterministic optional-field rejection only before producing output or
    * running tools. Recheck after learning and immediately before replay. */
@@ -104,7 +108,16 @@ export interface AdapterContext {
   /** Exact host ArtifactStore ceiling for this invocation. Adapters must
    * reject larger materializations before reading or decoding their bytes. */
   readonly artifactCapacityBytes: number;
-  readonly storeArtifact: (sourcePath: string, options?: { fileName?: string; mimeType?: string }) => Promise<BlobRef>;
+  readonly storeArtifact: (sourcePath: string, options?: {
+    fileName?: string;
+    mimeType?: string;
+    /** An adapter-owned staging file. The caller retains and closes this handle. */
+    openFile?: {
+      readonly handle: import("node:fs/promises").FileHandle;
+      readonly expectedSize: number;
+      readonly assertCurrent: () => Promise<void>;
+    };
+  }) => Promise<BlobRef>;
 }
 
 /** Service-owned authority for turning one opaque canonical Artifact identity
@@ -156,6 +169,8 @@ export type InteractionDecision =
 
 export interface CreateNativeSessionInput {
   readonly target: TargetDescriptor;
+  /** Original Owner authorization during a remote native creation. */
+  readonly assertNativeCreationCurrent?: () => void;
   readonly name?: string;
   readonly providerId?: string;
   readonly modelId?: string;
@@ -534,7 +549,8 @@ export interface BackendAdapter {
   describe(): Promise<BackendDescriptor>;
   /** Optional native-account inference; never borrows a product Session or its tools. */
   inferNativeText?(input: NativeTextInferenceInput): Promise<string>;
-  validateTarget(target: TargetDescriptor): Promise<void>;
+  /** A prepared remote registration has a live source but no stored Target yet. */
+  validateTarget(target: TargetDescriptor, assertPreparedRemoteCurrent?: () => void): Promise<void>;
   /** Resolve and validate an opaque native reference without starting a runtime. */
   resolveNativeSessionReference?(
     nativeReference: string,
@@ -625,7 +641,7 @@ export interface BackendAdapter {
   /** Read content-free status from the Backend-native memory owned by this local runtime. */
   readNativeMemoryStatus?(signal?: AbortSignal): Promise<NativeMemoryStatus>;
   /** Destructively reset only the Backend-native memory owned by this local runtime. */
-  resetNativeMemory?(): Promise<NativeMemoryResetResult>;
+  resetNativeMemory?(assertCurrent?: () => void): Promise<NativeMemoryResetResult>;
   /** Update the capability owner's default for runtimes created later. */
   configureSilentEncryptedRetry?(enabled: boolean): Promise<void>;
   /** Capability-gated transport recovery for Responses reasoning ciphertext. */

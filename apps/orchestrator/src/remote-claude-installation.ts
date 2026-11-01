@@ -10,9 +10,9 @@ import { DEVICE_PEER_RUNTIME_EXECUTABLES } from "@joko/device-peer";
 import type { RemoteProcessHandle, RemoteProcessTransportPort } from "@joko/remote-ssh";
 
 export const REMOTE_CLAUDE_NODE_VERSION = "22.13.0";
-export const REMOTE_CLAUDE_CLI_VERSION = "2.1.280";
 export const REMOTE_CLAUDE_MANAGER_VERSION = "2.0.0";
 export const REMOTE_CLAUDE_PROTOCOL_VERSION = 2;
+export const REMOTE_CLAUDE_CLI_VERSION = "2.1.292";
 export const REMOTE_CLAUDE_EXPECTED_VERSION =
   `sdk-${CLAUDE_AGENT_SDK_VERSION}+cli-${REMOTE_CLAUDE_CLI_VERSION}+manager-${REMOTE_CLAUDE_MANAGER_VERSION}`;
 export const REMOTE_CLAUDE_RUNTIME_SUFFIX = ".joko/runtime/v1/claude-code";
@@ -87,6 +87,27 @@ export class RemoteClaudeInstallationError extends Error {
     this.code = code;
     this.stateMayHaveChanged = options?.stateMayHaveChanged === true;
   }
+}
+
+export async function isRemoteClaudeInstallationAdmitted(
+  processes: RemoteProcessTransportPort,
+  installation: RemoteClaudeInstallationProbe,
+  assertCurrent: () => void,
+  signal: AbortSignal
+): Promise<boolean> {
+  assertCurrent();
+  const result = await runRemoteCommand(processes, {
+    executable: "/bin/sh",
+    args: ["-c", 'test -f "$1" && test ! -L "$1" && test "$(cat "$1")" = "$2"',
+      "joko-claude-admission", remotePath.join(installation.runtimeRoot, ".joko-runtime-ready-v1"),
+      sentinelValue(installation.managerSha256)],
+    cwd: installation.workspaceRoot,
+    timeoutMs: PROBE_TIMEOUT_MS,
+    signal
+  });
+  assertCurrent();
+  signal.throwIfAborted();
+  return result.exitCode === 0;
 }
 
 export async function probeRemoteClaudeInstallation(

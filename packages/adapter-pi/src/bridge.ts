@@ -1,6 +1,8 @@
 import { join } from "node:path";
 import {
-  MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS
+  MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS,
+  MAXIMUM_POLICY_DECISION_REPLY_CHARACTERS,
+  POLICY_DECISION_REQUEST_PREFIX
 } from "./policy-decision-bridge.js";
 import { provisionManagedAutoReviewRuntime } from "./auto-review-runtime.js";
 import { provisionManagedModelCatalogRuntime } from "./model-catalog-runtime.js";
@@ -75,8 +77,9 @@ const PARTNER_LEARNING_REQUEST_PREFIX = "joko:tool-turn/v1/";
 const NATIVE_ROOT_REQUEST_PREFIX = "joko:native-root-call/v1/";
 const PARTNER_LEARNING_REPLY_STATUS_KEY = "joko-reply-identity/v1";
 const COMPACTION_IDENTITY_STATUS_KEY = "joko-compaction-identity/v1";
-const POLICY_DECISION_REQUEST_PREFIX = "joko:policy-decision/v1/";
+const POLICY_DECISION_REQUEST_PREFIX = ${JSON.stringify(POLICY_DECISION_REQUEST_PREFIX)};
 const MAX_POLICY_DECISION_ENVELOPE_CHARACTERS = ${MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS};
+const MAX_POLICY_DECISION_REPLY_CHARACTERS = ${MAXIMUM_POLICY_DECISION_REPLY_CHARACTERS};
 
 const controlPath = process.env.JOKO_PI_CONTROL_FILE;
 const mcpDescriptorPath = process.env.JOKO_PI_MCP_DESCRIPTOR_FILE;
@@ -489,7 +492,7 @@ async function orderedPolicyDecision(
   const response = await ctx.ui.input(POLICY_DECISION_REQUEST_PREFIX + encoded, "");
   const decisions = ["allow", "deny", "ask", "default", "stale", "delegated_allow"];
   if (decisions.includes(response)) return { decision: response, ownerUserInstructions: [] };
-  if (typeof response !== "string" || response.length > 128 * 1024) return stale;
+  if (typeof response !== "string" || response.length > MAX_POLICY_DECISION_REPLY_CHARACTERS) return stale;
   try {
     const value = JSON.parse(response);
     if (!value || Object.keys(value).sort().join(",") !== "decision,ownerUserInstructions" || !decisions.includes(value.decision)
@@ -640,11 +643,21 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
     exposeSessionEnvironment: false,
     spawnHook: ({ command, cwd, env }) => ({ command, cwd, env: sanitizeEnvironment(env) }),
   });
+  const commandPolicies = new Map<string, Control>();
+  const takeCommandPolicy = (id: string): Control => {
+    const policy = commandPolicies.get(id);
+    commandPolicies.delete(id);
+    if (policy === undefined) throw new Error("Command has no current execution policy approval");
+    assertPolicyUnchanged(policy);
+    return policy;
+  };
   pi.registerTool({
     ...bashTool,
     execute: async (id, params, signal, onUpdate, ctx) => {
-      if (!hostedExecutor) await commandGateRequest(ctx, "acquire", String(id));
+      const policy = hostedExecutor ? undefined : takeCommandPolicy(String(id));
+      if (policy !== undefined) await commandGateRequest(ctx, "acquire", String(id));
       try {
+        if (policy !== undefined) assertPolicyUnchanged(policy);
         const current = hostedExecutor?.createTools(String(id), signal).bash ?? bashTool;
         return await current.execute(
           id,
@@ -654,7 +667,7 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
           ctx,
         );
       } finally {
-        if (!hostedExecutor) await commandGateRequest(ctx, "release", String(id)).catch(() => undefined);
+        if (policy !== undefined) await commandGateRequest(ctx, "release", String(id)).catch(() => undefined);
       }
     },
   });
@@ -667,8 +680,10 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
       ...powershellTool,
       execute: async (id, params, signal, onUpdate, ctx) => {
         const timeout = bashTimeout((params as { timeout?: unknown }).timeout);
+        const policy = takeCommandPolicy(String(id));
         await commandGateRequest(ctx, "acquire", String(id));
         try {
+          assertPolicyUnchanged(policy);
           return await powershellTool.execute(id, { ...params, timeout }, signal, onUpdate, ctx);
         } finally {
           await commandGateRequest(ctx, "release", String(id)).catch(() => undefined);
@@ -847,15 +862,20 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
     } catch (error) {
       return { block: true, reason: error instanceof Error ? error.message : "Joko policy changed while ordered rules were evaluated" };
     }
+    const allow = (): void => {
+      if (!hostedExecutor && (event.toolName === "bash" || event.toolName === "powershell")) {
+        commandPolicies.set(event.toolCallId, control);
+      }
+    };
     if (orderedDecision === "stale") return { block: true, reason: "Ordered policy evaluation was unavailable or stale" };
     if (orderedDecision === "deny") return { block: true, reason: "The current owner policy or delegated task authority denied this tool call" };
-    if (orderedDecision === "allow" || orderedDecision === "delegated_allow") return;
+    if (orderedDecision === "allow" || orderedDecision === "delegated_allow") return allow();
     // Full Access is the user's explicit acceptance of execution with the Pi
     // process account. Immutable reviewer and Plan Mode boundaries above still
     // dominate it, but ordinary risk classification must not silently turn
     // Full Access back into Ask.
-    if (orderedDecision !== "ask" && control.permissionMode === "bypassPermissions") return;
-    if (orderedDecision !== "ask" && control.permissionMode === "ask" && localReview.tier === "green" && risk === "safe_read") return;
+    if (orderedDecision !== "ask" && control.permissionMode === "bypassPermissions") return allow();
+    if (orderedDecision !== "ask" && control.permissionMode === "ask" && localReview.tier === "green" && risk === "safe_read") return allow();
 
     let decision: { verdict: "allow" | "block" | "ask"; reason: string; safeAlternative?: string };
     if (orderedDecision !== "ask" && control.permissionMode === "auto") {
@@ -869,7 +889,7 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
           if (ctx.hasUI) ctx.ui.notify(message, "warning");
         },
       });
-      if (decision.verdict === "allow") return;
+      if (decision.verdict === "allow") return allow();
       if (decision.verdict === "block") {
         const alternative = decision.safeAlternative ? " Safe alternative: " + decision.safeAlternative : "";
         return { block: true, reason: "Auto-review blocked this tool call: " + decision.reason + alternative };
@@ -889,6 +909,7 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
       return { block: true, reason: error instanceof Error ? error.message : "Joko policy changed while permission was pending" };
     }
     if (!confirmed) return { block: true, reason: "The user declined this tool call" };
+    return allow();
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -908,6 +929,7 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
   });
 
   pi.on("agent_end", async (event, ctx) => {
+    commandPolicies.clear();
     const control = readControl();
     if (!control.planMode || !ctx.hasUI || event.willRetry) return;
     const plan = [...event.messages].reverse().map(messageText).find(Boolean);
@@ -1132,15 +1154,15 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
     }
   }
 
-  let automaticCompactionParent: { entryId: string | null; reason: string } | undefined;
+  let compactionParent: { entryId: string | null; reason: string } | undefined;
   pi.on("session_before_compact", (event, ctx) => {
-    automaticCompactionParent = ctx.mode === "rpc" && (event.reason === "threshold" || event.reason === "overflow")
+    compactionParent = ctx.mode === "rpc"
       ? { entryId: ctx.sessionManager.getLeafId(), reason: event.reason } : undefined;
   });
-  pi.on("session_compact_failed", () => { automaticCompactionParent = undefined; });
+  pi.on("session_compact_failed", () => { compactionParent = undefined; });
   pi.on("session_compact", (event, ctx) => {
-    const before = automaticCompactionParent;
-    automaticCompactionParent = undefined;
+    const before = compactionParent;
+    compactionParent = undefined;
     if (ctx.mode !== "rpc" || before === undefined || event.reason !== before.reason) return;
     // The published runtime appends and synchronously persists the compaction
     // before this hook. Read its current leaf rather than matching summary

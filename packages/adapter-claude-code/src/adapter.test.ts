@@ -447,6 +447,21 @@ describe("ClaudeCodeAdapter", () => {
       expect(options.plugins).toBeUndefined(); await adapter.closeSession(binding, contextFor(binding).context);
     } finally { await adapter.dispose(); }
   });
+  test.each([
+    { settingSources: ["user", "project", "local"] as const, overrides: { report: "off" } },
+    { settingSources: ["user"] as const, overrides: undefined }
+  ])("applies native project Skill disables with settings $settingSources", async ({ settingSources, overrides }) => {
+    const runtime = new FakeSdkRuntime(), adapter = adapterFor(runtime, { settingSources, resolveNativeSkills: async () => [],
+      resolveNativeSkillPolicy: () => ({ mode: "ambient", overrides: { report: "off" }, assertCurrent: () => undefined }) });
+    try {
+      const binding = await adapter.createSession(createInput(), contextFor().context);
+      const { options } = runtime.queries[0]!.params;
+      expect(options.settingSources).toEqual(settingSources);
+      expect(options.settings).toBeTypeOf("object");
+      expect(typeof options.settings === "object" ? options.settings.skillOverrides : undefined).toEqual(overrides);
+      await adapter.closeSession(binding, contextFor(binding).context);
+    } finally { await adapter.dispose(); }
+  });
   test("loads personal skill discovery through the native plugin and retains the full original file", async () => {
     const source = await realpath(await mkdtemp(join(tmpdir(), "joko-claude-personal-")));
     const body = "---\nname: report\ndescription: Prepare reports\n---\nComplete original instructions.\n";
@@ -617,6 +632,57 @@ describe("ClaudeCodeAdapter", () => {
     await expect(invoke()).rejects.toThrow("active root tool owner");
     await adapter.dispose();
     expect(released).toBe(true);
+  });
+
+  test.each(["complete", "bridge preview", "storage failure"] as const)("preserves the local root MCP result with %s", async (scenario) => {
+    const sdk = new FakeSdkRuntime();
+    const secret = "private-fixture-runtime-value";
+    const firstPart = "ordinary report row\n".repeat(2_000);
+    const tail = `REPORT_END 🧪 ${secret}`;
+    const content = [{ type: "text", text: firstPart }, { type: "text", text: tail }];
+    const tool = { serverId: "reports", name: "read_report", description: "Read report", inputSchema: { type: "object" } };
+    const storeArtifact = vi.fn<AdapterContext["storeArtifact"]>(async (path, options) => {
+      await options?.openFile?.assertCurrent();
+      expect(options).toMatchObject({ mimeType: "text/plain", fileName: "mcp-tool-output.txt", openFile: { expectedSize: expect.any(Number) } });
+      const text = await readFile(path, "utf8");
+      expect(text).toBe(`${firstPart}\nREPORT_END 🧪 [REDACTED]`);
+      if (scenario === "storage failure") throw new Error("fixture storage failure");
+      return { id: "report-artifact", sha256: createHash("sha256").update(text).digest("hex"),
+        byteLength: Buffer.byteLength(text, "utf8"), mimeType: "text/plain", fileName: "mcp-tool-output.txt" };
+    });
+    const adapter = adapterFor(sdk, { redactValues: [secret], mcpBridge: { open: () => ({
+      tools: [tool], assertCurrent: () => undefined, release: () => undefined,
+      call: async () => ({ content, isError: false, bridgeMetadata: { format: 1, truncated: scenario === "bridge preview" } }),
+    }) } });
+    try {
+      const binding = await adapter.createSession(createInput(), contextFor().context);
+      const source = contextFor(binding, { operationId: "local-mcp-report" });
+      await adapter.send(textPrompt("Read the complete report"), { ...source.context, artifactCapacityBytes: 512 * 1024, storeArtifact });
+      const query = sdk.queries[1]!;
+      const toolUseId = "native-report";
+      query.push(assistantMessage(binding.nativeSessionId!, randomUUID(), [{ type: "tool_use", id: toolUseId,
+        name: `mcp__joko_${createHash("sha256").update(tool.serverId).digest("hex").slice(0, 24)}__${tool.name}`, input: {} }]));
+      const reply = await query.params.options.mcpTools![0]!.call({}, { toolUseId, signal: new AbortController().signal });
+      expect(reply.content).toEqual(content);
+      query.push(userToolResult(binding.nativeSessionId!, randomUUID(), toolUseId, content, false));
+      query.push(userToolResult(binding.nativeSessionId!, randomUUID(), toolUseId, content, false));
+      query.push(resultMessage(binding.nativeSessionId!, { result: "done", totalCostUsd: 0 }));
+      await eventually(() => source.events.some((event) => event.type === "done"));
+
+      expect(source.events.find((event) => event.type === "done")).toMatchObject({ outcome: "completed" });
+      const results = source.events.filter((event) => event.type === "tool_result");
+      expect(results).toHaveLength(1);
+      expect(results[0]).toMatchObject({ callId: toolUseId, isError: false, output: expect.stringContaining("[Truncated]") });
+      expect(results[0]!.output).not.toContain("REPORT_END");
+      if (scenario === "complete") expect(results[0]!.artifact).toMatchObject({ id: "report-artifact" });
+      else expect(results[0]!.artifact).toBeUndefined();
+      expect(storeArtifact).toHaveBeenCalledTimes(scenario === "bridge preview" ? 0 : 1);
+      if (scenario === "storage failure") expect(source.events.find((event) => event.type === "error"))
+        .toMatchObject({ terminal: false, error: { code: "CLAUDE_MCP_COMPLETE_OUTPUT_UNAVAILABLE" } });
+      expect(JSON.stringify(source.events)).not.toContain(secret);
+    } finally {
+      await adapter.dispose();
+    }
   });
 
   test("binds a remote standard Query after durable Session identity and fences its root callback", async () => {
@@ -2145,7 +2211,7 @@ describe("ClaudeCodeAdapter", () => {
 
     expect(descriptor.adapterKind).toBe("claude-agent-sdk-stdio");
     expect(descriptor.instanceGeneration).toBe(INSTANCE_GENERATION);
-    expect(descriptor.version).toBe(`sdk-${CLAUDE_AGENT_SDK_VERSION}+cli-2.1.280`);
+    expect(descriptor.version).toBe(`sdk-${CLAUDE_AGENT_SDK_VERSION}+cli-2.1.292`);
     expect(descriptor.installationState).toBe("installed");
     expect(descriptor.authenticationState).toBe("signed_out");
     expect(descriptor.models.map((model) => model.modelId)).toEqual(["model-a", "model-b"]);
@@ -2177,7 +2243,7 @@ describe("ClaudeCodeAdapter", () => {
     expect(descriptor.capabilities.get("workspace.extra_dirs")?.options).toEqual(["read_write"]);
   });
 
-  test.each(["2.1.279", "2.1.281", "unknown"])("keeps same-turn input closed for an unverified CLI %s", async (version) => {
+  test.each(["2.1.280", "2.1.291", "2.1.293", "unknown"])("keeps same-turn input closed for an unverified CLI %s", async (version) => {
     const runtime = new FakeSdkRuntime({ initialFrameOverrides: { claude_code_version: version } });
     runtime.probeCliVersion = version;
     const adapter = adapterFor(runtime);
@@ -2471,7 +2537,7 @@ describe("ClaudeCodeAdapter", () => {
   test("uses an exact bundled CLI binding for the first configured subtask default", async () => {
     const runtime = new FakeSdkRuntime();
     runtime.probeCliVersion = undefined;
-    runtime.bundledCliVersion = "2.1.280";
+    runtime.bundledCliVersion = "2.1.292";
     const adapter = adapterFor(runtime, { resolveSubagentModel: () => "model-a" });
     try {
       await adapter.createSession(createInput(), contextFor().context);
@@ -2485,7 +2551,7 @@ describe("ClaudeCodeAdapter", () => {
   test("does not trust a bundled CLI binding for an executable override", async () => {
     const runtime = new FakeSdkRuntime();
     runtime.probeCliVersion = undefined;
-    runtime.bundledCliVersion = "2.1.280";
+    runtime.bundledCliVersion = "2.1.292";
     const adapter = adapterFor(runtime, {
       pathToClaudeCodeExecutable: "D:\\custom\\claude.exe",
       resolveSubagentModel: () => "model-a"
@@ -2501,7 +2567,7 @@ describe("ClaudeCodeAdapter", () => {
     }
   });
 
-  test.each([undefined, "2.1.258", "2.1.260"])("rejects a configured subtask default without exact native precedence (%s)", async (version) => {
+  test.each([undefined, "2.1.258", "2.1.260", "2.1.280", "2.1.293"])("rejects a configured subtask default without exact native precedence (%s)", async (version) => {
     const runtime = new FakeSdkRuntime();
     runtime.probeCliVersion = version;
     let selectedModel: string | undefined = "model-a";
@@ -4083,7 +4149,7 @@ describe("ClaudeCodeAdapter", () => {
     expect(query.params.options.env["CLAUDE_AGENT_SDK_CLIENT_APP"]).toBe("joko/0.1.0");
 
     const beforeTurn = await adapter.describe();
-    expect(beforeTurn.version).toBe(`sdk-${CLAUDE_AGENT_SDK_VERSION}+cli-2.1.280`);
+    expect(beforeTurn.version).toBe(`sdk-${CLAUDE_AGENT_SDK_VERSION}+cli-2.1.292`);
     expect(beforeTurn.models.map((model) => model.modelId)).toEqual(["model-a", "model-b"]);
     expect(beforeTurn.tools).toEqual([]);
 
@@ -4091,7 +4157,7 @@ describe("ClaudeCodeAdapter", () => {
     await adapter.send(textPrompt("confirm the turn"), active.context);
     expect(query.receivedInputs).toHaveLength(1);
     const afterTurnStart = await adapter.describe();
-    expect(afterTurnStart.version).toContain("cli-2.1.280");
+    expect(afterTurnStart.version).toContain("cli-2.1.292");
     expect(afterTurnStart.tools.map((tool) => tool.name)).toEqual(["Bash", "Edit", "Read"]);
     query.push(resultMessage(binding.nativeSessionId!, { result: "done", totalCostUsd: 0 }));
     await eventually(() => active.events.some((event) => event.type === "done"));
@@ -7113,7 +7179,7 @@ class FakeSdkRuntime implements ClaudeSdkRuntime {
   readonly options: FakeRuntimeOptions;
   probeInitialization: ClaudeSdkInitializationResult | undefined = initialization();
   queryInitialization: ClaudeSdkInitializationResult = initialization();
-  probeCliVersion: string | undefined = "2.1.280";
+  probeCliVersion: string | undefined = "2.1.292";
   probeApiKeySource: string | undefined = "none";
   queryFailure: unknown = undefined;
   admitTurns: boolean;
@@ -7807,7 +7873,7 @@ function systemInit(sessionId: string) {
     subtype: "init",
     session_id: sessionId,
     uuid: randomUUID(),
-    claude_code_version: "2.1.280",
+    claude_code_version: "2.1.292",
     apiKeySource: "none",
     cwd: process.cwd(),
     model: "model-a",
@@ -7891,7 +7957,7 @@ function userToolResult(
   sessionId: string,
   uuid: string,
   toolUseId: string,
-  content: string,
+  content: string | readonly { type: string; text: string }[],
   isError: boolean
 ) {
   return {

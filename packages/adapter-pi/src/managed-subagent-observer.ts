@@ -5,6 +5,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import type {
   AdapterContext,
   InteractionDecision,
+  PolicyObservation,
+  PolicySnapshot,
   PublicError,
   SubagentActivityEntry,
   SubagentControlAction,
@@ -13,11 +15,20 @@ import type {
   SubagentTranscriptEntry,
   SubagentUsage
 } from "@joko/core";
-import { evaluateOrderedPolicyRules } from "@joko/core";
+import { evaluateOrderedPolicyRules, policyObservationForToolCall, workspaceSubtreePolicyObservations } from "@joko/core";
 import type { CommandConcurrencyGate } from "@joko/runtime-governance";
 
-import { handleCommandGateExtensionRequest } from "./command-gate-bridge.js";
-import { handlePolicyDecisionExtensionRequest } from "./policy-decision-bridge.js";
+import { COMMAND_GATE_REQUEST_PREFIX, handleCommandGateExtensionRequest, readCommandGateExtensionRequest } from "./command-gate-bridge.js";
+import type { PiRuntimeControl } from "./config.js";
+import {
+  handlePolicyDecisionExtensionRequest,
+  MAXIMUM_POLICY_DECISION_REPLY_CHARACTERS,
+  MAXIMUM_POLICY_DECISION_TITLE_BYTES,
+  parsePolicyDecisionRequest,
+  POLICY_DECISION_REQUEST_PREFIX,
+  type PolicyDecisionRequest,
+  type PolicyDecisionResult
+} from "./policy-decision-bridge.js";
 import { redactManagedSecrets } from "./errors.js";
 import { managedSubagentSessionKey } from "./durable-subagent-runs.js";
 import type { PiManagedDurableRunSnapshot, PiManagedDurableStore } from "./managed-durable-store.js";
@@ -100,8 +111,19 @@ interface PendingApproval {
   readonly childId: string;
   readonly method: "confirm" | "input";
   readonly title: string;
+  readonly requestedAt: number;
   readonly message?: string;
   readonly placeholder?: string;
+}
+
+interface CommandGateApproval {
+  readonly interactionId: string;
+  readonly policyGeneration: number;
+  readonly cancellation: AbortController;
+  readonly signal: AbortSignal;
+  delivery?: ApprovalDelivery;
+  releaseBeforeDispatch?: () => void;
+  writeAttempted: boolean;
 }
 
 export interface ManagedSubagentObserverOptions {
@@ -110,6 +132,7 @@ export interface ManagedSubagentObserverOptions {
   readonly durableStore?: PiManagedDurableStore;
   readonly context: AdapterContext;
   readonly policyGeneration?: number;
+  readonly runtimeControl?: PiRuntimeControl;
   readonly redactValues?: readonly string[];
   readonly intervalMs?: number;
   readonly commandConcurrencyGate?: CommandConcurrencyGate;
@@ -126,6 +149,9 @@ export class ManagedSubagentObserver {
   readonly #durableStore: PiManagedDurableStore | undefined;
   #context: AdapterContext;
   #policyGeneration: number;
+  #runtimeControl: PiRuntimeControl | undefined;
+  #runtimeControlTail: Promise<void> = Promise.resolve();
+  readonly #runtimeControlRuns = new Map<string, boolean>();
   #redactValues: readonly string[];
   readonly #intervalMs: number;
   readonly #commandConcurrencyGate: CommandConcurrencyGate | undefined;
@@ -133,6 +159,8 @@ export class ManagedSubagentObserver {
   readonly #transcriptCache = new Map<string, { readonly size: number; readonly records: readonly Record<string, unknown>[] }>();
   readonly #resultCache = new Map<string, { readonly size: number; readonly result: Readonly<Record<string, unknown>> }>();
   readonly #controlRevisions = new Map<string, { readonly snapshotRevision: string; readonly currentRevision: string }>();
+  readonly #commandGateApprovals = new Map<string, CommandGateApproval>();
+  readonly #commandGateWork = new Set<Promise<void>>();
   readonly #durableProjectionState: DurableProjectionState = {
     projections: [],
     retryAfterMs: DEFAULT_INTERVAL_MS
@@ -148,7 +176,8 @@ export class ManagedSubagentObserver {
     this.#journalRoot = normalizedRoot(options.journalRoot ?? options.root);
     this.#durableStore = options.durableStore;
     this.#context = options.context;
-    this.#policyGeneration = options.policyGeneration ?? 0;
+    this.#policyGeneration = options.runtimeControl?.policyGeneration ?? options.policyGeneration ?? 0;
+    this.#runtimeControl = options.runtimeControl;
     this.#redactValues = options.redactValues ?? [];
     this.#intervalMs = Math.max(100, options.intervalMs ?? DEFAULT_INTERVAL_MS);
     this.#commandConcurrencyGate = options.commandConcurrencyGate;
@@ -166,16 +195,24 @@ export class ManagedSubagentObserver {
     return this.#durableStore;
   }
 
-  update(context: AdapterContext, redactValues: readonly string[], policyGeneration = this.#policyGeneration): void {
-    if (context.sessionId !== this.#context.sessionId || context.generation !== this.#context.generation) {
+  update(context: AdapterContext, redactValues: readonly string[], policyGeneration = this.#policyGeneration,
+    runtimeControl = this.#runtimeControl): void {
+    if (context.sessionId !== this.#context.sessionId || context.generation !== this.#context.generation
+      || context.target.id !== this.#context.target.id) {
       throw new Error("managed Subagent observer ownership changed");
     }
-    if (!Number.isSafeInteger(policyGeneration) || policyGeneration < 0) {
+    if (!Number.isSafeInteger(policyGeneration) || policyGeneration < 0
+      || runtimeControl !== undefined && (runtimeControl.generation !== context.generation || runtimeControl.policyGeneration !== policyGeneration)) {
       throw new Error("managed Subagent observer policy generation is invalid");
     }
     this.#context = context;
     this.#policyGeneration = policyGeneration;
     this.#redactValues = redactValues;
+    const previous = this.#runtimeControl;
+    if (runtimeControl !== previous && (runtimeControl === undefined || previous === undefined || !sameRuntimePolicy(previous, runtimeControl))) {
+      this.#runtimeControl = runtimeControl;
+      this.#runtimeControlRuns.clear();
+    }
   }
 
   start(): void {
@@ -187,11 +224,75 @@ export class ManagedSubagentObserver {
     this.#stopped = true;
     if (this.#timer !== undefined) clearTimeout(this.#timer);
     this.#timer = undefined;
+    this.retireCommandGateApprovals();
+  }
+
+  retireCommandGateApprovals(): void {
+    for (const runId of this.#commandGateApprovals.keys()) this.#retireCommandGateApproval(runId);
   }
 
   async stopAndDrain(): Promise<void> {
     this.stop();
     await this.#refreshing?.catch(() => undefined);
+    await this.#runtimeControlTail;
+    await Promise.all(this.#commandGateWork);
+  }
+
+  synchronizeRuntimeControl(): Promise<void> {
+    return this.#reconcileRuntimeControl();
+  }
+
+  #reconcileRuntimeControl(observed?: readonly PhysicalRun[]): Promise<void> {
+    const control = this.#runtimeControl;
+    // New runners start with the owner's launch snapshot. Reconcile when the
+    // attached owner has advanced beyond that snapshot.
+    if (control === undefined || control.policyGeneration === 0) return Promise.resolve();
+    const sessionId = this.#context.sessionId;
+    const store = this.#durableStore;
+    const current = () => !this.#stopped && this.#runtimeControl === control;
+    const sync = this.#runtimeControlTail.then(async () => {
+      if (!current()) return;
+      let runs = observed;
+      if (runs === undefined) {
+        if (store === undefined) {
+          runs = await readLocalPhysicalRuns(this.#root, sessionId, control.generation, [], new Map(), true);
+        } else {
+          const scan = await store.scan({ sessionId, sessionKey: managedSubagentSessionKey(sessionId), limitBytes: REMOTE_SCAN_LIMIT_BYTES });
+          runs = await Promise.all(scan.runs.filter((run) => isActivePhysicalRun(run.status))
+            .map((run) => readDurablePhysicalRun(store, run, sessionId, control.generation, [], new Map(), new Map(), true)));
+        }
+      }
+      if (!current()) return;
+      const active = runs.filter((run) => isActivePhysicalRun(run.status));
+      const activeOwners = new Set(active.map(runtimePolicyOwner));
+      for (const owner of this.#runtimeControlRuns.keys()) {
+        if (!activeOwners.has(owner)) this.#runtimeControlRuns.delete(owner);
+      }
+      const failures: unknown[] = [];
+      for (const run of active) {
+        if (!current()) return;
+        const owner = runtimePolicyOwner(run);
+        if (this.#runtimeControlRuns.has(owner)) continue;
+        try {
+          const updated = store === undefined
+            ? await synchronizeLocalRuntimeControl(run, sessionId, control)
+            : await store.writeRuntimeControl({
+              sessionId,
+              runId: run.runId,
+              runnerInstanceId: requiredUuid(run.config["runnerInstanceId"], "runner instance"),
+              launchToken: requiredUuid(run.config["launchToken"], "launch token"),
+              runnerScriptSha256: requiredDigest(run.config["runnerScriptSha256"], "runner script"),
+              control
+            });
+          if (current()) this.#runtimeControlRuns.set(owner, updated);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      if (failures.length > 0) throw new AggregateError(failures, "managed Subagent runtime policy was not confirmed");
+    });
+    this.#runtimeControlTail = sync.catch(() => undefined);
+    return sync;
   }
 
   /**
@@ -237,10 +338,21 @@ export class ManagedSubagentObserver {
       this.#resultCache,
       this.#durableProjectionState
     );
+    let policyFailure: unknown;
+    try {
+      await this.#reconcileRuntimeControl(projections.flatMap((projection) => projection.physicalRuns));
+    } catch (error) {
+      policyFailure = error;
+    }
+    const currentRuns = new Set(projections.map((projection) => projection.latest.runId));
+    for (const runId of this.#commandGateApprovals.keys()) {
+      if (!currentRuns.has(runId)) this.#retireCommandGateApproval(runId);
+    }
     for (const projection of projections) {
       await this.#processApproval(projection);
       await this.#publish(projection);
     }
+    if (policyFailure !== undefined) throw policyFailure;
     return projections.filter((projection) =>
       projection.run.state === "queued" || projection.run.state === "running"
     ).length;
@@ -285,10 +397,15 @@ export class ManagedSubagentObserver {
 
   async #processApproval(projection: LogicalProjection): Promise<void> {
     if (this.#stopped) return;
-    const pending = pendingApprovalOf(projection, this.#redactValues);
-    if (pending === undefined) return;
-    const journal = await this.#journal(projection.taskId);
+    const pending = projection.latest.controlSafe && projection.latest.status["state"] === "running"
+      ? pendingApprovalOf(projection, this.#redactValues) : undefined;
+    if (pending === undefined) {
+      this.#retireCommandGateApproval(projection.latest.runId);
+      return;
+    }
     const launchGeneration = requiredGeneration(projection.latest.config["productGeneration"]);
+    const policyGeneration = this.#policyGeneration;
+    const policyIsCurrent = () => this.#policyGeneration === policyGeneration && this.#runtimePolicyIsCurrent(projection.latest);
     const interactionId = approvalInteractionId(
       this.#context.sessionId,
       launchGeneration,
@@ -296,10 +413,21 @@ export class ManagedSubagentObserver {
       pending.childId,
       pending.id
     );
+    const extensionEvent = { type: "extension_ui_request", id: pending.id, method: pending.method,
+      title: pending.title, placeholder: pending.placeholder ?? "" } as const;
+    const gateRequest = readCommandGateExtensionRequest(extensionEvent);
+    if (gateRequest !== undefined) {
+      await this.#processCommandGateApproval(projection, pending, interactionId, launchGeneration, gateRequest.command?.action === "acquire");
+      return;
+    }
+    this.#retireCommandGateApproval(projection.latest.runId);
+    const journal = await this.#journal(projection.taskId);
     const retained = journal.approval;
+    const requestedPolicy = pending.method === "input" ? parsePolicyDecisionRequest(pending.title) : undefined;
     if (retained !== undefined && retained.runId === projection.latest.runId
         && retained.childId === pending.childId && retained.approvalId === pending.id
-        && retained.interactionId === interactionId) {
+        && retained.interactionId === interactionId && policyIsCurrent()
+        && (requestedPolicy === undefined || requestedPolicy.policyGeneration === policyGeneration)) {
       await this.#writeApprovalControl(projection, pending, retained);
       return;
     }
@@ -307,13 +435,6 @@ export class ManagedSubagentObserver {
     if (pending.method === "input") {
       let delivered: ApprovalDelivery | undefined;
       const observer = this;
-      const extensionEvent = {
-        type: "extension_ui_request",
-        id: pending.id,
-        method: pending.method,
-        title: pending.title,
-        placeholder: pending.placeholder ?? ""
-      } as const;
       const extensionTransport = {
         get closed() { return observer.#stopped; },
         async notify(message: { readonly value: string } | { readonly cancelled: true }) {
@@ -325,35 +446,24 @@ export class ManagedSubagentObserver {
           );
         }
       };
-      let handled = await handleCommandGateExtensionRequest(extensionEvent, {
-        gate: this.#commandConcurrencyGate,
-        sessionId: this.#context.sessionId,
-        generation: this.#context.generation,
-        signal: this.#context.signal,
+      const handled = await handlePolicyDecisionExtensionRequest(extensionEvent, {
+        decide: async (request) => {
+          if (request.policyGeneration !== policyGeneration || !policyIsCurrent()) return "stale";
+          const snapshot = this.#context.policySnapshot;
+          const remoteRoot = this.#context.target.remoteWorkspace?.workspaceRoot;
+          const decision = snapshot === undefined
+            ? "default"
+            : orderedSubagentPolicy(snapshot, request, remoteRoot === undefined ? undefined : remoteRoot.startsWith("/") ? "posix" : "win32");
+          if (decision !== "default") return decision;
+          return { decision, ownerUserInstructions: (this.#context.nativeToolAuthorization?.readOwnerUserInstructions?.() ?? [])
+            .map(text => redactManagedSecrets(text, this.#redactValues)) };
+        },
         transport: extensionTransport,
         isCurrent: () => !this.#stopped
           && this.#context.sessionId === projection.run.sessionId
           && this.#context.generation >= launchGeneration
       }).catch(() => false);
-      if (!handled) {
-        handled = await handlePolicyDecisionExtensionRequest(extensionEvent, {
-          decide: async (request) => {
-            if (request.policyGeneration !== this.#policyGeneration) return "stale";
-            const snapshot = this.#context.policySnapshot;
-            const decision = snapshot === undefined
-              ? "default"
-              : evaluateOrderedPolicyRules(snapshot, request.observation)?.action ?? "default";
-            if (decision !== "default") return decision;
-            return { decision, ownerUserInstructions: (this.#context.nativeToolAuthorization?.readOwnerUserInstructions?.() ?? [])
-              .map(text => redactManagedSecrets(text, this.#redactValues)) };
-          },
-          transport: extensionTransport,
-          isCurrent: () => !this.#stopped
-            && this.#context.sessionId === projection.run.sessionId
-            && this.#context.generation >= launchGeneration
-        }).catch(() => false);
-      }
-      if (!handled || delivered === undefined) {
+      if (!handled || delivered === undefined || this.#policyGeneration !== policyGeneration) {
         delivered = this.#approvalDelivery(projection, pending, interactionId, { cancelled: true });
       }
       await this.#retainAndWriteApproval(journal, projection, pending, delivered);
@@ -362,7 +472,7 @@ export class ManagedSubagentObserver {
 
     let decision: InteractionDecision = { kind: "confirmed", confirmed: false };
     try {
-      decision = await decisionOrCancellation(this.#context.requestInteraction({
+      if (policyIsCurrent()) decision = await decisionOrCancellation(this.#context.requestInteraction({
         id: interactionId,
         kind: "permission",
         title: `Allow delegated Pi tool: ${permissionToolName(pending.title)}`,
@@ -377,15 +487,100 @@ export class ManagedSubagentObserver {
     const confirmed = decision.kind === "confirmed"
       ? decision.confirmed
       : decision.kind === "selected" && (decision.value === "allow_once" || decision.value === "yes");
-    const delivery = this.#approvalDelivery(projection, pending, interactionId, { confirmed });
+    const delivery = this.#approvalDelivery(projection, pending, interactionId, { confirmed: confirmed && policyIsCurrent() });
     await this.#retainAndWriteApproval(journal, projection, pending, delivery);
+  }
+
+  #runtimePolicyIsCurrent(run: PhysicalRun): boolean {
+    const control = this.#runtimeControl;
+    return !this.#stopped && (control === undefined || control.policyGeneration === 0
+      || this.#runtimeControlRuns.get(runtimePolicyOwner(run)) === true);
+  }
+
+  async #processCommandGateApproval(
+    projection: LogicalProjection,
+    pending: PendingApproval,
+    interactionId: string,
+    launchGeneration: number,
+    acquire: boolean
+  ): Promise<void> {
+    const runId = projection.latest.runId;
+    const policyGeneration = this.#policyGeneration;
+    const ownerIsCurrent = () => !this.#stopped
+      && this.#context.sessionId === projection.run.sessionId && this.#context.generation >= launchGeneration
+      && (!acquire || this.#policyGeneration === policyGeneration && this.#runtimePolicyIsCurrent(projection.latest));
+    const resolve = async (signal: AbortSignal, waiting?: CommandGateApproval): Promise<ApprovalResponse> => {
+      let response: ApprovalResponse = { cancelled: true };
+      await handleCommandGateExtensionRequest({ ...pending }, {
+        gate: this.#commandConcurrencyGate,
+        sessionId: this.#context.sessionId,
+        generation: launchGeneration,
+        runId,
+        signal,
+        transport: { closed: false, async notify(message) {
+          response = "value" in message ? { value: message.value } : { cancelled: true };
+        } },
+        isCurrent: () => ownerIsCurrent() && (waiting === undefined || this.#commandGateApprovals.get(runId) === waiting),
+        onAdmitted: waiting === undefined ? undefined : (release) => { waiting.releaseBeforeDispatch = release; }
+      });
+      return response;
+    };
+    const decide = (response: ApprovalResponse, decidedAt?: number) =>
+      this.#approvalDelivery(projection, pending, interactionId, response, decidedAt);
+    if (!acquire || this.#commandConcurrencyGate === undefined) {
+      const response = await resolve(this.#context.signal);
+      await this.#writeApprovalControl(projection, pending, decide(response, acquire ? undefined : pending.requestedAt));
+      return;
+    }
+
+    // Admission is a live service lease. A later refresh uses the current
+    // mailbox revision to reply; it never replays a lease from the journal.
+    const waiting = this.#commandGateApprovals.get(runId);
+    if (waiting?.interactionId !== interactionId) {
+      this.#retireCommandGateApproval(runId);
+      const cancellation = new AbortController();
+      const admission: CommandGateApproval = { interactionId, policyGeneration, cancellation,
+        signal: AbortSignal.any([this.#context.signal, cancellation.signal]), writeAttempted: false };
+      this.#commandGateApprovals.set(runId, admission);
+      const work: Promise<void> = resolve(admission.signal, admission).then(
+        (response) => { admission.delivery = decide(response); },
+        () => { admission.delivery = decide({ cancelled: true }); }
+      ).finally(() => { this.#commandGateWork.delete(work); });
+      this.#commandGateWork.add(work);
+      return;
+    }
+    if (waiting.policyGeneration !== policyGeneration || !ownerIsCurrent()) {
+      if (waiting.writeAttempted) return;
+      waiting.cancellation.abort();
+      waiting.releaseBeforeDispatch?.();
+      waiting.releaseBeforeDispatch = undefined;
+      waiting.delivery = decide({ cancelled: true });
+    }
+    if (waiting.delivery === undefined) return;
+    if (waiting.signal.aborted && waiting.delivery.response.value === "admitted") {
+      if (waiting.writeAttempted) return;
+      waiting.releaseBeforeDispatch?.();
+      waiting.delivery = decide({ cancelled: true });
+    }
+    waiting.writeAttempted = true;
+    waiting.releaseBeforeDispatch = undefined;
+    await this.#writeApprovalControl(projection, pending, waiting.delivery);
+  }
+
+  #retireCommandGateApproval(runId: string): void {
+    const waiting = this.#commandGateApprovals.get(runId);
+    if (waiting === undefined) return;
+    this.#commandGateApprovals.delete(runId);
+    waiting.cancellation.abort();
+    waiting.releaseBeforeDispatch?.();
   }
 
   #approvalDelivery(
     projection: LogicalProjection,
     pending: PendingApproval,
     interactionId: string,
-    response: ApprovalResponse
+    response: ApprovalResponse,
+    decidedAt = Date.now()
   ): ApprovalDelivery {
     return {
       runId: projection.latest.runId,
@@ -393,7 +588,7 @@ export class ManagedSubagentObserver {
       approvalId: pending.id,
       interactionId,
       requestId: deterministicUuid(`${interactionId}\u0000${pending.id}`),
-      decidedAt: Date.now(),
+      decidedAt,
       response
     };
   }
@@ -415,6 +610,8 @@ export class ManagedSubagentObserver {
   ): Promise<void> {
     if (this.#stopped || delivery.runId !== projection.latest.runId || delivery.childId !== pending.childId
         || delivery.approvalId !== pending.id) return;
+    if (delivery.response.value !== undefined && delivery.response.value.length > 1024
+        && (pending.method !== "input" || !pending.title.startsWith(POLICY_DECISION_REQUEST_PREFIX))) return;
     const config = projection.latest.config;
     const value = {
       format: FORMAT,
@@ -551,6 +748,34 @@ export class ManagedSubagentObserver {
   }
 }
 
+function orderedSubagentPolicy(snapshot: PolicySnapshot, request: PolicyDecisionRequest, pathStyle?: "posix" | "win32"): PolicyDecisionResult {
+  const { observation, toolCall } = request;
+  const direct = evaluateOrderedPolicyRules(snapshot, observation)?.action ?? "default";
+  const name = observation.toolName;
+  if (direct === "deny" || observation.toolProviderId !== undefined || name === undefined
+    || !["grep", "find", "ls"].includes(name)) return direct;
+
+  const roots = new Set<string>();
+  if (observation.subjectKind === "file_read") roots.add(observation.workspaceRelativePath ?? ".");
+  const extra: PolicyObservation[] = [];
+  if (toolCall?.toolName === name) {
+    const input = isRecord(toolCall.input) ? toolCall.input : {};
+    const raw = [input.path, input.file_path, input.filePath, input.directory].find((value): value is string =>
+      typeof value === "string" && value.trim() !== "") ?? ".";
+    roots.add(raw);
+    const lexical = policyObservationForToolCall({ name, args: { path: raw } }, {
+      workspaceRoot: snapshot.workspaceRoot, extraReadOnlyRoots: [], ...(pathStyle === undefined ? {} : { pathStyle })
+    });
+    if (lexical.workspaceRelativePath !== undefined) extra.push({ ...lexical, risk: observation.risk });
+  }
+  for (const root of roots) extra.push(...workspaceSubtreePolicyObservations(snapshot, observation, root, "file_read", pathStyle));
+  const decisions = extra.map((item) => evaluateOrderedPolicyRules(snapshot, item)?.action);
+  // A rule for one descendant can restrict the search, while only the direct
+  // observation may grant the entire operation.
+  if (decisions.includes("deny")) return "deny";
+  return decisions.includes("ask") ? "ask" : direct;
+}
+
 /** The hosted reverse-tool port uses the same private manifest and runner-claim
  * validation as observation. A reserved identity never authorizes tool effects. */
 export async function assertManagedSubagentHostedToolScope(input: {
@@ -601,7 +826,8 @@ export async function assertManagedSubagentControlTarget(input: {
     new Map(),
     input.durableStore === undefined
       ? undefined
-      : { projections: [], retryAfterMs: DEFAULT_INTERVAL_MS }
+      : { projections: [], retryAfterMs: DEFAULT_INTERVAL_MS },
+    input.runId
   );
   const projection = assertOwnedManagedSubagentControlTarget(projections, input);
   return currentProviderId(projection.latest.config["route"]);
@@ -632,7 +858,8 @@ export async function writeManagedSubagentDurableControl(input: {
     transcriptCache,
     input.durableStore,
     resultCache,
-    durableState
+    durableState,
+    input.runId
   );
   let projections = await read();
   let projection = assertOwnedManagedSubagentControlTarget(projections, input);
@@ -859,7 +1086,8 @@ async function readLogicalProjections(
   transcriptCache: Map<string, { readonly size: number; readonly records: readonly Record<string, unknown>[] }>,
   durableStore?: PiManagedDurableStore,
   resultCache: Map<string, { readonly size: number; readonly result: Readonly<Record<string, unknown>> }> = new Map(),
-  durableState?: DurableProjectionState
+  durableState?: DurableProjectionState,
+  durableTaskId?: string
 ): Promise<readonly LogicalProjection[]> {
   if (durableStore !== undefined) {
     return readDurableLogicalProjections(
@@ -870,29 +1098,12 @@ async function readLogicalProjections(
       redactValues,
       transcriptCache,
       resultCache,
-      durableState ?? { projections: [], retryAfterMs: DEFAULT_INTERVAL_MS }
+      durableState ?? { projections: [], retryAfterMs: DEFAULT_INTERVAL_MS },
+      durableTaskId
     );
   }
-  const sessionDirectory = join(root, managedSubagentSessionKey(productSessionId));
-  const sessionInfo = await lstat(sessionDirectory).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return undefined;
-    throw error;
-  });
-  if (sessionInfo === undefined) return [];
-  if (!sessionInfo.isDirectory() || sessionInfo.isSymbolicLink() || !samePath(await realpath(sessionDirectory), sessionDirectory)) {
-    throw new Error("managed Subagent session observation root is unsafe");
-  }
   const grouped = new Map<string, PhysicalRun[]>();
-  for (const entry of await readdir(sessionDirectory, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.isSymbolicLink() || !UUID_PATTERN.test(entry.name)) continue;
-    const physical = await readPhysicalRun(
-      join(sessionDirectory, entry.name),
-      productSessionId,
-      productGeneration,
-      redactValues,
-      transcriptCache
-    ).catch(() => undefined);
-    if (physical === undefined) continue;
+  for (const physical of await readLocalPhysicalRuns(root, productSessionId, productGeneration, redactValues, transcriptCache)) {
     const taskId = requiredString(physical.status["taskId"], 256);
     const runs = grouped.get(taskId) ?? [];
     runs.push(physical);
@@ -906,6 +1117,88 @@ async function readLogicalProjections(
   return values.sort((left, right) => left.run.startedAt - right.run.startedAt || left.taskId.localeCompare(right.taskId));
 }
 
+async function readLocalPhysicalRuns(
+  root: string,
+  productSessionId: string,
+  productGeneration: number,
+  redactValues: readonly string[],
+  transcriptCache: Map<string, { readonly size: number; readonly records: readonly Record<string, unknown>[] }>,
+  metadataOnly = false
+): Promise<PhysicalRun[]> {
+  const sessionDirectory = join(root, managedSubagentSessionKey(productSessionId));
+  const sessionInfo = await lstat(sessionDirectory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (sessionInfo === undefined) return [];
+  if (!sessionInfo.isDirectory() || sessionInfo.isSymbolicLink() || !samePath(await realpath(sessionDirectory), sessionDirectory)) {
+    throw new Error("managed Subagent session observation root is unsafe");
+  }
+  const runs: PhysicalRun[] = [];
+  for (const entry of await readdir(sessionDirectory, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || !UUID_PATTERN.test(entry.name)) continue;
+    const physical = await readPhysicalRun(
+      join(sessionDirectory, entry.name),
+      productSessionId,
+      productGeneration,
+      redactValues,
+      transcriptCache,
+      metadataOnly
+    ).catch(() => undefined);
+    if (physical !== undefined) runs.push(physical);
+  }
+  return runs;
+}
+
+function isActivePhysicalRun(status: Readonly<Record<string, unknown>>): boolean {
+  return status["state"] === "queued" || status["state"] === "running";
+}
+
+function runtimePolicyOwner(run: PhysicalRun): string {
+  return JSON.stringify([run.runId, run.config["launchToken"], run.config["runnerInstanceId"], run.config["runnerScriptSha256"]]);
+}
+
+function sameRuntimePolicy(left: Readonly<Record<string, unknown>> | PiRuntimeControl, right: PiRuntimeControl): boolean {
+  return left["generation"] === right.generation && left["policyGeneration"] === right.policyGeneration
+    && left["permissionMode"] === right.permissionMode && left["planMode"] === right.planMode
+    && left["fastMode"] === right.fastMode && left["runtimePolicy"] === right.runtimePolicy
+    && JSON.stringify(left["approvedRoots"]) === JSON.stringify(right.approvedRoots);
+}
+
+async function synchronizeLocalRuntimeControl(run: PhysicalRun, sessionId: string, control: PiRuntimeControl): Promise<boolean> {
+  if (run.config["productGeneration"] !== control.generation) return false;
+  const path = join(run.directory, "runtime", "control.json");
+  if (run.config["runtimeControlPath"] !== path) throw new Error("managed Subagent runtime control path mismatch");
+  const current = await readBoundedJson(path, MAX_JSON_BYTES);
+  if (!isRecord(current) || current["generation"] !== control.generation
+    || !Number.isSafeInteger(current["policyGeneration"]) || number(current["policyGeneration"]) < 0
+    || number(current["policyGeneration"]) > control.policyGeneration
+    || current["runtimePolicy"] !== control.runtimePolicy) {
+    throw new Error("managed Subagent runtime policy crossed its owner or generation fence");
+  }
+  if (current["policyGeneration"] === control.policyGeneration) {
+    if (!sameRuntimePolicy(current, control)) {
+      throw new Error("managed Subagent runtime policy changed without advancing its generation");
+    }
+    return true;
+  }
+  const confirmed = await readPhysicalRun(run.directory, sessionId, control.generation, [], new Map(), true);
+  if (!isActivePhysicalRun(confirmed.status)) return false;
+  if (confirmed.config["launchToken"] !== run.config["launchToken"]
+    || confirmed.config["runnerInstanceId"] !== run.config["runnerInstanceId"]
+    || confirmed.config["runnerScriptSha256"] !== run.config["runnerScriptSha256"]
+    || confirmed.config["runtimeControlPath"] !== path
+    || JSON.stringify(await readBoundedJson(path, MAX_JSON_BYTES)) !== JSON.stringify(current)) {
+    throw new Error("managed Subagent runtime policy owner changed before publication");
+  }
+  await atomicWriteJson(path, control);
+  const written = await readBoundedJson(path, MAX_JSON_BYTES);
+  if (!isRecord(written) || !sameRuntimePolicy(written, control)) {
+    throw new Error("managed Subagent runtime policy publication was not confirmed");
+  }
+  return true;
+}
+
 async function readDurableLogicalProjections(
   store: PiManagedDurableStore,
   productSessionId: string,
@@ -914,11 +1207,13 @@ async function readDurableLogicalProjections(
   redactValues: readonly string[],
   transcriptCache: Map<string, { readonly size: number; readonly records: readonly Record<string, unknown>[] }>,
   resultCache: Map<string, { readonly size: number; readonly result: Readonly<Record<string, unknown>> }>,
-  durableState: DurableProjectionState
+  durableState: DurableProjectionState,
+  taskId?: string
 ): Promise<readonly LogicalProjection[]> {
   const scan = await store.scan({
     sessionId: productSessionId,
     sessionKey: managedSubagentSessionKey(productSessionId),
+    ...(taskId === undefined ? {} : { taskId }),
     ...(durableState.revision === undefined ? {} : { afterRevision: durableState.revision }),
     limitBytes: REMOTE_SCAN_LIMIT_BYTES
   });
@@ -937,6 +1232,7 @@ async function readDurableLogicalProjections(
   }
   const grouped = new Map<string, PhysicalRun[]>();
   for (const snapshot of scan.runs) {
+    if (taskId !== undefined && snapshot.config["taskId"] !== taskId) continue;
     const physical = await readDurablePhysicalRun(
       store,
       snapshot,
@@ -944,12 +1240,13 @@ async function readDurableLogicalProjections(
       productGeneration,
       redactValues,
       transcriptCache,
-      resultCache
+      resultCache,
+      taskId !== undefined
     );
-    const taskId = requiredString(physical.status["taskId"], 256);
-    const runs = grouped.get(taskId) ?? [];
+    const logicalTaskId = requiredString(physical.status["taskId"], 256);
+    const runs = grouped.get(logicalTaskId) ?? [];
     runs.push(physical);
-    grouped.set(taskId, runs);
+    grouped.set(logicalTaskId, runs);
   }
   const values: LogicalProjection[] = [];
   for (const [taskId, physicalRuns] of grouped) {
@@ -967,7 +1264,8 @@ async function readPhysicalRun(
   productSessionId: string,
   productGeneration: number,
   redactValues: readonly string[],
-  transcriptCache: Map<string, { readonly size: number; readonly records: readonly Record<string, unknown>[] }>
+  transcriptCache: Map<string, { readonly size: number; readonly records: readonly Record<string, unknown>[] }>,
+  metadataOnly = false
 ): Promise<PhysicalRun> {
   if (!UUID_PATTERN.test(basename(directory)) || !samePath(await realpath(directory), directory)) {
     throw new Error("managed Subagent physical run path is unsafe");
@@ -1021,6 +1319,10 @@ async function readPhysicalRun(
   ) || claim !== undefined && !claimValid || ownerState === "running" && runnerPid > 0 && !claimValid) {
     throw new Error("managed Subagent process identity mismatch");
   }
+  const active = isActivePhysicalRun(status);
+  const heartbeatAt = timestamp(status["heartbeatAt"], timestamp(status["createdAt"], 0));
+  const controlSafe = !active || Date.now() - heartbeatAt <= RUNNER_HEARTBEAT_STALE_MS;
+  if (metadataOnly) return { runId, directory, config, status, transcript: [], resumeSafe: false, controlSafe };
   const transcriptPath = join(directory, "transcript.jsonl");
   if (status["transcriptPath"] !== transcriptPath || config["transcriptPath"] !== transcriptPath) {
     throw new Error("managed Subagent transcript identity mismatch");
@@ -1059,8 +1361,6 @@ async function readPhysicalRun(
     resumeSafe = nativeInfo !== undefined && nativeInfo.isFile() && !nativeInfo.isSymbolicLink()
       && nativeInfo.size <= 256 * 1024 * 1024 && samePath(await realpath(nativeSessionPath), resolve(nativeSessionPath));
   }
-  const active = status["state"] === "queued" || status["state"] === "running";
-  const heartbeatAt = timestamp(status["heartbeatAt"], timestamp(status["createdAt"], 0));
   return {
     runId,
     directory,
@@ -1069,7 +1369,7 @@ async function readPhysicalRun(
     ...(isRecord(result) ? { result } : {}),
     transcript: transcript.records,
     resumeSafe,
-    controlSafe: !active || Date.now() - heartbeatAt <= RUNNER_HEARTBEAT_STALE_MS
+    controlSafe
   };
 }
 
@@ -1080,7 +1380,8 @@ async function readDurablePhysicalRun(
   productGeneration: number,
   redactValues: readonly string[],
   transcriptCache: Map<string, { readonly size: number; readonly records: readonly Record<string, unknown>[] }>,
-  resultCache: Map<string, { readonly size: number; readonly result: Readonly<Record<string, unknown>> }>
+  resultCache: Map<string, { readonly size: number; readonly result: Readonly<Record<string, unknown>> }>,
+  metadataOnly: boolean
 ): Promise<PhysicalRun> {
   const runId = requiredUuid(snapshot.runId, "run");
   const revision = requiredRevision(snapshot.revision);
@@ -1104,7 +1405,8 @@ async function readDurablePhysicalRun(
   const status = { ...snapshot.status };
   const claim = snapshot.claim === undefined ? undefined : { ...snapshot.claim };
   const taskId = requiredString(status["taskId"], 256);
-  const runnerScript = requiredRemotePath(config["runnerScript"], "runner script");
+  // The broker checks canonical runner and artifact paths on the remote host.
+  // Its projection binds them by identity and revision without returning paths.
   if (
     config["format"] !== FORMAT || owner["format"] !== FORMAT || status["format"] !== FORMAT
     || config["runId"] !== runId || owner["runId"] !== runId || status["runId"] !== runId
@@ -1114,7 +1416,6 @@ async function readDurablePhysicalRun(
     || status["productSessionId"] !== productSessionId || !Number.isSafeInteger(config["productGeneration"])
     || number(config["productGeneration"]) < 0 || number(config["productGeneration"]) > productGeneration
     || config["taskId"] !== taskId || owner["taskId"] !== taskId
-    || owner["runnerScript"] !== runnerScript || status["runnerScript"] !== runnerScript
     || config["runnerScriptSha256"] !== runnerScriptSha256
     || owner["runnerScriptSha256"] !== runnerScriptSha256 || status["runnerScriptSha256"] !== runnerScriptSha256
     || config["runnerInstanceId"] !== runnerInstanceId
@@ -1137,11 +1438,19 @@ async function readDurablePhysicalRun(
       || runnerPid > 0 && status["runnerInstanceId"] !== runnerInstanceId) {
     throw new Error("managed Subagent durable process identity mismatch");
   }
-  const transcriptPath = requiredRemotePath(config["transcriptPath"], "transcript");
-  if (status["transcriptPath"] !== transcriptPath) {
-    throw new Error("managed Subagent durable transcript identity mismatch");
-  }
-
+  const manifest = {
+    runId,
+    directory: `durable:${runId}`,
+    durableRevision: revision,
+    durableControlRevision: controlRevision,
+    durableTranscriptRevision: transcriptRevision,
+    durableResultRevision: resultRevision,
+    config,
+    status,
+    resumeSafe: snapshot.resumeSafe,
+    controlSafe: snapshot.controlSafe
+  };
+  if (metadataOnly) return { ...manifest, transcript: [] };
   const cacheKey = `durable:${runId}:transcript:${transcriptRevision}`;
   let transcript = transcriptCache.get(cacheKey);
   if (transcript === undefined || transcript.size !== snapshot.transcriptBytes) {
@@ -1181,18 +1490,9 @@ async function readDurablePhysicalRun(
     result = { ...cachedResult.result };
   }
   return {
-    runId,
-    directory: `durable:${runId}`,
-    durableRevision: revision,
-    durableControlRevision: controlRevision,
-    durableTranscriptRevision: transcriptRevision,
-    durableResultRevision: resultRevision,
-    config,
-    status,
+    ...manifest,
     ...(result === undefined ? {} : { result }),
-    transcript: transcript.records,
-    resumeSafe: snapshot.resumeSafe,
-    controlSafe: snapshot.controlSafe
+    transcript: transcript.records
   };
 }
 
@@ -1620,19 +1920,22 @@ function pendingApprovalOf(projection: LogicalProjection, redactValues: readonly
   const id = optionalString(value["id"], 512, redactValues);
   const childId = optionalString(value["childId"], 512, redactValues);
   const method = value["method"];
-  const title = optionalString(value["title"], 1024, redactValues);
+  const rawTitle = value["title"];
+  const policyRequest = method === "input" && typeof rawTitle === "string" && rawTitle.startsWith(POLICY_DECISION_REQUEST_PREFIX);
+  const title = optionalString(rawTitle, policyRequest ? MAXIMUM_POLICY_DECISION_TITLE_BYTES : 1024, redactValues);
   const expectedChildId = requiredString(projection.latest.config["childId"], 512);
   if (id === undefined || childId !== expectedChildId || (method !== "confirm" && method !== "input") || title === undefined) {
     return undefined;
   }
   if (method === "confirm" && !title.startsWith("joko:permission:")) return undefined;
-  if (method === "input" && !title.startsWith("joko:command-gate/v1/")
-      && !title.startsWith("joko:policy-decision/v1/")) return undefined;
+  if (method === "input" && !title.startsWith(COMMAND_GATE_REQUEST_PREFIX)
+      && !title.startsWith(POLICY_DECISION_REQUEST_PREFIX)) return undefined;
   return {
     id,
     childId,
     method,
     title,
+    requestedAt: timestamp(value["requestedAt"], Date.now()),
     ...(method === "confirm"
       ? { message: optionalString(value["message"], 8192, redactValues) ?? "" }
       : { placeholder: optionalString(value["placeholder"], 1024, redactValues) })
@@ -1692,14 +1995,6 @@ function requiredDigest(value: unknown, label: string): string {
 
 function requiredRevision(value: unknown): string {
   return requiredDigest(value, "durable revision");
-}
-
-function requiredRemotePath(value: unknown, label: string): string {
-  if (typeof value !== "string" || value.length < 1 || value.length > 32_768
-      || !value.startsWith("/") || value.includes("\0")) {
-    throw new Error(`managed Subagent remote ${label} path is invalid`);
-  }
-  return value;
 }
 
 async function decisionOrCancellation(
@@ -1781,9 +2076,10 @@ function isApprovalDelivery(value: unknown): value is ApprovalDelivery {
   const response = value["response"];
   const fields = [response["confirmed"] !== undefined, response["value"] !== undefined, response["cancelled"] !== undefined]
     .filter(Boolean).length;
-  return fields === 1
+  return fields === 1 && Object.keys(response).length === 1
     && (response["confirmed"] === undefined || typeof response["confirmed"] === "boolean")
-    && (response["value"] === undefined || typeof response["value"] === "string" && response["value"].length <= 1024)
+    && (response["value"] === undefined || typeof response["value"] === "string"
+      && response["value"].length <= MAXIMUM_POLICY_DECISION_REPLY_CHARACTERS)
     && (response["cancelled"] === undefined || response["cancelled"] === true);
 }
 

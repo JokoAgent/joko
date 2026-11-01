@@ -223,12 +223,13 @@ import {
   type ExtensionSourceManager
 } from "./extension-source-manager.js";
 import type { HistoryMaintenanceJob, HistoryMaintenanceResult, HistoryRetention } from "./history-maintenance.js";
-import type {
-  PiProviderAuthFlowRecord,
-  PiProviderAuthPromptAnswer,
-  PiProviderAuthPromptKind,
-  PiProviderAuthPromptRecord,
-  PiProviderAuthSupervisor
+import {
+  PiProviderAuthCredentialCommitStartedError,
+  type PiProviderAuthFlowRecord,
+  type PiProviderAuthPromptAnswer,
+  type PiProviderAuthPromptKind,
+  type PiProviderAuthPromptRecord,
+  type PiProviderAuthSupervisor
 } from "./pi-provider-auth-supervisor.js";
 import {
   clearProviderRateLimit,
@@ -1098,7 +1099,7 @@ interface PageSlice<T> {
 }
 
 type ExtendedSessionHost = SessionHost & {
-  validateTarget(target: import("@joko/core").TargetDescriptor): Promise<void>;
+  validateTarget(target: import("@joko/core").TargetDescriptor, assertPreparedRemoteCurrent?: () => void): Promise<void>;
   listNativeSessions(targetId: string): Promise<readonly import("@joko/core").NativeSessionCandidate[]>;
   scanNativeSessionCatalog(backendId: string, force?: boolean): Promise<import("@joko/core").NativeSessionCatalogResult>;
   scanNativeSessionCatalogSnapshot(backendId: string, force?: boolean): Promise<{
@@ -4343,7 +4344,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
       }
       try {
         return { loginFlow: mapProviderLoginFlow(flowId, supervisor.cancel(flow.opaqueFlowId)) };
-      } catch {
+      } catch (error) {
+        if (error instanceof PiProviderAuthCredentialCommitStartedError) {
+          throw new ConnectError(error.message, Code.FailedPrecondition);
+        }
         throw new ConnectError("Provider login flow is no longer active.", Code.FailedPrecondition);
       }
     }
@@ -16363,7 +16367,7 @@ async function dispatchMutation(
               trusted: false,
               remoteWorkspace: binding
             };
-            await host.validateTarget(descriptor);
+            await host.validateTarget(descriptor, () => authority.assertCurrent(["files", "process"]));
             authority.assertCurrent(["files", "process"]);
             await dependencies.workspaceService.register({
               id: workspaceId,
@@ -16462,7 +16466,7 @@ async function dispatchMutation(
               workspaceRoot: localRoot, managed: false, trusted: false,
               remoteWorkspace: { kind: "ssh", hostTargetId: sourceTargetId, hostId, workspaceRoot: canonical }
             };
-            await host.validateTarget(descriptor);
+            await host.validateTarget(descriptor, () => { dependencies.connections.fence(connection); authority.assertCurrent(); });
             authority.assertCurrent();
             await dependencies.workspaceService.register({
               id: workspaceId, root: canonical, displayName: descriptor.displayName, trusted: false,
@@ -19497,7 +19501,9 @@ async function dispatchMutation(
                     recovery: "Refresh Backend settings before explicitly issuing a new reset operation."
                   });
                 }
-                const result = validateNativeMemoryResetResult(await adapter.resetNativeMemory());
+                const result = validateNativeMemoryResetResult(await adapter.resetNativeMemory(() => {
+                  dependencies.connections.fence(connection);
+                }));
                 if (adapter.readNativeMemoryStatus !== undefined) {
                   try {
                     const status = validateNativeMemoryStatus(await adapter.readNativeMemoryStatus());

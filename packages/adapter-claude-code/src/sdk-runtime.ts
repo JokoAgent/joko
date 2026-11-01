@@ -38,11 +38,11 @@ import {
 } from "./claude-session-store.js";
 
 export const CLAUDE_AGENT_SDK_PACKAGE = "@anthropic-ai/claude-agent-sdk";
-export const CLAUDE_AGENT_SDK_VERSION = "0.3.280";
+export const CLAUDE_AGENT_SDK_VERSION = "0.3.292";
 /** The fixed SDK package metadata binds its bundled executable to this exact
  * CLI version. This is authoritative only while no executable override is
  * supplied; an override must still prove its own version through a live init. */
-export const CLAUDE_AGENT_SDK_CLI_VERSION = "2.1.280";
+export const CLAUDE_AGENT_SDK_CLI_VERSION = "2.1.292";
 export const CLAUDE_MANAGED_AGENT_SERVER = "joko_managed_subagent";
 export const CLAUDE_MANAGED_AGENT_TOOL = "delegate";
 export const CLAUDE_MANAGED_AGENT_TOOL_NAME = `mcp__${CLAUDE_MANAGED_AGENT_SERVER}__${CLAUDE_MANAGED_AGENT_TOOL}`;
@@ -508,6 +508,7 @@ export interface ClaudeTargetRuntime {
 export interface ClaudeRemoteRuntimePort {
   /** The resolver composes a route-owned durable context and native consumption fence. */
   readonly supportsFreshContexts?: boolean;
+  validateRegistration?(target: TargetDescriptor, assertCurrent: () => void): Promise<void>;
   resolve(target: TargetDescriptor, signal?: AbortSignal): Promise<ClaudeTargetRuntime>;
   close(): Promise<void>;
 }

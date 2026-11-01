@@ -4,6 +4,8 @@ import type { PolicyObservation, PolicyRuleEffect } from "@joko/core";
 
 export const POLICY_DECISION_REQUEST_PREFIX = "joko:policy-decision/v1/";
 export const MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS = 8 * 1024;
+export const MAXIMUM_POLICY_DECISION_TITLE_BYTES = POLICY_DECISION_REQUEST_PREFIX.length + MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS;
+export const MAXIMUM_POLICY_DECISION_REPLY_CHARACTERS = 128 * 1024;
 export const MAXIMUM_POLICY_WORKSPACE_RELATIVE_PATH_CHARACTERS = 4_096;
 export const MAXIMUM_POLICY_IDENTIFIER_CHARACTERS = 256;
 
@@ -77,7 +79,8 @@ export function encodePolicyDecisionRequest(request: PolicyDecisionRequest): str
   return encoded;
 }
 
-function parsePolicyDecisionRequest(value: string): PolicyDecisionRequest | undefined {
+export function parsePolicyDecisionRequest(value: string): PolicyDecisionRequest | undefined {
+  if (!value.startsWith(POLICY_DECISION_REQUEST_PREFIX)) return undefined;
   const encoded = value.slice(POLICY_DECISION_REQUEST_PREFIX.length);
   if (
     encoded.length < 1
