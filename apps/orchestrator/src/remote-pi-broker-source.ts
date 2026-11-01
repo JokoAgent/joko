@@ -1,11 +1,15 @@
 import { createHash } from "node:crypto";
 
+import { MANAGED_SUBAGENT_POLICY_APPROVAL_LIMITS } from "@joko/adapter-pi";
+
 export const REMOTE_PI_BROKER_PROTOCOL_VERSION = 1;
+export const REMOTE_PI_MANAGED_SCAN_LIMIT_BYTES = 64 * 1024 * 1024;
+
 export const REMOTE_PI_BROKER_SOURCE = String.raw`
 import { execFile, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -38,6 +42,13 @@ const MANAGED_ARTIFACT_CHUNK_BYTES = 256 * 1024;
 const MANAGED_ARTIFACT_SNAPSHOT_TTL_MS = 15 * 60_000;
 const MANAGED_DELETION_RECEIPT_TTL_MS = 24 * 60 * 60_000;
 const MAX_MANAGED_RUNS = 256;
+const MAX_MANAGED_SCAN_BYTES = ${REMOTE_PI_MANAGED_SCAN_LIMIT_BYTES};
+const MAX_MANAGED_SCAN_SNAPSHOTS = 4;
+const MANAGED_SCAN_SNAPSHOT_TTL_MS = 60_000;
+const MAX_MANAGED_CONTROL_FILE_BYTES = 64 * 1024;
+const MAX_MANAGED_APPROVAL_CONTROL_BYTES = ${MANAGED_SUBAGENT_POLICY_APPROVAL_LIMITS.controlFileBytes};
+const MAX_POLICY_DECISION_REPLY_CHARACTERS = ${MANAGED_SUBAGENT_POLICY_APPROVAL_LIMITS.replyCharacters};
+const POLICY_DECISION_REQUEST_PREFIX = ${JSON.stringify(MANAGED_SUBAGENT_POLICY_APPROVAL_LIMITS.requestPrefix)};
 const DISABLED_MANAGED_RUNNER_DIGEST = "0".repeat(64);
 const FRAME_STDIN = 1;
 const FRAME_STDOUT = 2;
@@ -64,6 +75,11 @@ function launchHash(value) {
   boundedText(value, 64);
   if (!/^[a-f0-9]{64}$/.test(value)) fail();
   return value;
+}
+function brokerSourcePath(root, sourceHash) {
+  return sourceHash === SOURCE_HASH
+    ? resolve(process.argv[1])
+    : join(root, "broker-" + sourceHash + ".mjs");
 }
 function bearer(value) {
   const accepted = boundedText(value, 4096);
@@ -134,37 +150,45 @@ async function acquireProcessLock(lockPath, value) {
     await privateDirectory(temporary).then(() => rm(temporary, { recursive: true })).catch(() => undefined);
   }
 }
-async function releaseProcessLock(lockPath, expectedPid) {
+async function readProcessLock(lockPath) {
   await privateDirectory(lockPath);
   const content = await privateRegularFile(join(lockPath, "owner.json"), 4096);
   const value = JSON.parse(content.toString("utf8"));
-  if (!value || value.version !== VERSION || value.sourceHash !== SOURCE_HASH || value.pid !== expectedPid) fail();
+  if (!value || value.version !== VERSION) fail();
+  return { sourceHash: launchHash(value.sourceHash), pid: positiveInteger(value.pid), startedAt: positiveInteger(value.startedAt) };
+}
+async function releaseProcessLock(lockPath, expectedPid) {
+  const value = await readProcessLock(lockPath);
+  if (value.sourceHash !== SOURCE_HASH || value.pid !== expectedPid) fail();
   await rm(lockPath, { recursive: true });
 }
-async function processMatches(pid, mode, root) {
-  if (!Number.isSafeInteger(pid) || pid < 1) return false;
-  try { process.kill(pid, 0); } catch { return false; }
-  const fingerprint = await processFingerprint(pid);
+async function processMatches(lock, mode, root) {
+  try { process.kill(lock.pid, 0); } catch (error) { return error?.code !== "ESRCH"; }
+  const fingerprint = await processFingerprint(lock.pid);
   if (fingerprint === undefined) {
+    if (process.platform === "linux") {
+      const status = await linuxProcessStatus("/proc/" + lock.pid).catch(() => undefined);
+      if (status?.exited) return false;
+    }
     // Without a trustworthy process-start identity, preserve the lock. PID
     // reuse must never authorize destructive recovery.
     return true;
   }
-  return fingerprint.args.includes(resolve(process.argv[1]))
-    && fingerprint.args.includes(mode) && fingerprint.args.includes(root);
+  const modes = mode === "daemon" ? ["daemon"] : ["bridge", "kill", "store"];
+  return fingerprint.args.length >= 4 && modes.includes(fingerprint.args[2])
+    && sameNativePath(fingerprint.args[1], brokerSourcePath(root, lock.sourceHash))
+    && sameNativePath(fingerprint.args[3], root);
 }
 async function reclaimStaleLock(lockPath, mode, root) {
   let owner;
+  let before;
   try {
-    await privateDirectory(lockPath);
-    const content = await privateRegularFile(join(lockPath, "owner.json"), 4096);
-    if (content.byteLength > 4096) return false;
-    owner = JSON.parse(content.toString("utf8"));
+    before = await lstat(lockPath);
+    owner = await readProcessLock(lockPath);
   } catch { return false; }
-  if (!owner || owner.version !== VERSION || owner.sourceHash !== SOURCE_HASH || !Number.isSafeInteger(owner.startedAt)) return false;
-  if (await processMatches(owner.pid, mode, root)) return false;
-  const info = await lstat(lockPath).catch(() => undefined);
-  if (!info || !info.isDirectory() || info.isSymbolicLink()) return false;
+  if (await processMatches(owner, mode, root)) return false;
+  const after = await lstat(lockPath).catch(() => undefined);
+  if (!after?.isDirectory() || after.isSymbolicLink() || after.dev !== before.dev || after.ino !== before.ino) return false;
   await rm(lockPath, { recursive: true });
   return true;
 }
@@ -453,22 +477,49 @@ function fingerprintIdentity(value) {
     executableHash: value.executableHash
   })).digest("hex");
 }
+async function linuxProcessStatus(proc) {
+  const value = await readFile(proc + "/stat");
+  if (value.byteLength > 16 * 1024) fail();
+  const text = value.toString("utf8");
+  const close = text.lastIndexOf(")");
+  if (close < 1) fail();
+  const fields = text.slice(close + 1).trim().split(/\s+/);
+  const state = fields[0];
+  const startTicks = fields[19];
+  if (state === undefined || startTicks === undefined || !/^[0-9]+$/.test(startTicks)) fail();
+  return { startTicks, exited: state === "Z" || state === "X" };
+}
+async function linuxProcessExecutable(path) {
+  const link = await readlink(path);
+  if (!isAbsolute(link)) fail();
+  const deleted = " (deleted)";
+  if (!link.endsWith(deleted)) return realpath(path);
+
+  // procfs can still open the running image after its pathname is unlinked.
+  // Distinguish that suffix from a literal name that still refers to the image.
+  const image = await stat(path, { bigint: true });
+  const named = await stat(link, { bigint: true }).catch((error) => {
+    if (error?.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (await readlink(path) !== link) fail();
+  if (named?.dev === image.dev && named.ino === image.ino) return realpath(path);
+  return link.slice(0, -deleted.length);
+}
 async function processFingerprint(pid) {
   if (!Number.isSafeInteger(pid) || pid < 1) return undefined;
   if (process.platform === "win32") return windowsProcessFingerprint(pid);
   if (process.platform !== "linux") return undefined;
   try {
-    const processInfo = await lstat("/proc/" + pid);
-    const processStat = await readFile("/proc/" + pid + "/stat");
-    const commandLine = await readFile("/proc/" + pid + "/cmdline");
-    if (processStat.byteLength > 16 * 1024 || commandLine.byteLength === 0 || commandLine.byteLength > 64 * 1024) return undefined;
-    const statText = processStat.toString("utf8");
-    const close = statText.lastIndexOf(")");
-    if (close < 1) return undefined;
-    const fields = statText.slice(close + 1).trim().split(/\s+/);
-    const startTicks = fields[19];
-    if (startTicks === undefined || !/^[0-9]+$/.test(startTicks)) return undefined;
-    const executable = await realpath("/proc/" + pid + "/exe");
+    const proc = "/proc/" + pid;
+    const { startTicks, exited } = await linuxProcessStatus(proc);
+    if (exited) return undefined;
+    const processInfo = await lstat(proc);
+    const commandLine = await readFile(proc + "/cmdline");
+    if (commandLine.byteLength === 0 || commandLine.byteLength > 64 * 1024) return undefined;
+    const executable = await linuxProcessExecutable(proc + "/exe");
+    const confirmed = await linuxProcessStatus(proc);
+    if (confirmed.exited || confirmed.startTicks !== startTicks) return undefined;
     const args = commandLine.toString("utf8").split("\0");
     if (args[args.length - 1] === "") args.pop();
     if (args.length === 0 || args.some((entry) => entry.includes("\0"))) return undefined;
@@ -483,6 +534,35 @@ async function processFingerprint(pid) {
     };
   } catch {
     return undefined;
+  }
+}
+class ProcessIdentityUnconfirmed extends Error {}
+async function recordedProcessFingerprint(expected) {
+  const observed = await processFingerprint(expected.pid);
+  if (process.platform !== "linux") return observed;
+  if (observed !== undefined) {
+    if (observed.startTicks !== expected.startTicks || fingerprintsMatch(observed, expected)) return observed;
+    throw new ProcessIdentityUnconfirmed("The recorded process is alive but its executable or command identity changed.");
+  }
+
+  try {
+    const status = await linuxProcessStatus("/proc/" + expected.pid);
+    if (status.exited || status.startTicks !== expected.startTicks) return undefined;
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      try { process.kill(expected.pid, 0); } catch (probeError) {
+        if (probeError?.code === "ESRCH") return undefined;
+      }
+    }
+  }
+  throw new ProcessIdentityUnconfirmed("The recorded process identity could not be confirmed.");
+}
+async function waitForRecordedProcessFingerprint(expected) {
+  for (;;) {
+    try { return await recordedProcessFingerprint(expected); } catch (error) {
+      if (!(error instanceof ProcessIdentityUnconfirmed)) throw error;
+      await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+    }
   }
 }
 async function trustedWindowsPowerShell() {
@@ -623,11 +703,11 @@ async function bootstrapChildMatches(fingerprint, record) {
 }
 async function bootstrapOwnerProcess(root, record) {
   const expected = [
-    resolve(process.execPath), resolve(process.argv[1]), "owner", root,
+    resolve(process.execPath), brokerSourcePath(root, record.sourceHash), "owner", root,
     record.identity, record.ownerLaunchHash, record.ownerIdentity
   ];
   if (record.owner !== undefined) {
-    const current = await processFingerprint(record.owner.pid);
+    const current = await recordedProcessFingerprint(record.owner);
     if (current === undefined) return undefined;
     if (
       !fingerprintsMatch(current, record.owner) || !sameFingerprintOwner(current)
@@ -652,7 +732,7 @@ async function bootstrapOwnerProcess(root, record) {
 }
 async function bootstrapChildProcess(record) {
   if (record.child !== undefined) {
-    const current = await processFingerprint(record.child.pid);
+    const current = await recordedProcessFingerprint(record.child);
     if (current === undefined) return undefined;
     if (!fingerprintsMatch(current, record.child) || !(await bootstrapChildMatches(current, record))) fail();
     return current;
@@ -693,25 +773,32 @@ async function waitForFingerprint(pid, deadline = Date.now() + START_TIMEOUT_MS)
   }
   fail();
 }
+async function waitForRecordedProcessExit(fingerprint, deadline) {
+  for (;;) {
+    try {
+      if (!fingerprintsMatch(await recordedProcessFingerprint(fingerprint), fingerprint)) return true;
+    } catch (error) {
+      // Linux can clear cmdline/exe before publishing the exit state. This
+      // interval proves neither a different owner nor a completed shutdown.
+      if (!(error instanceof ProcessIdentityUnconfirmed)) throw error;
+    }
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+  }
+}
 async function stopExactProcess(fingerprint, requestedSignal = "SIGTERM") {
-  let current = await processFingerprint(fingerprint.pid);
+  const current = await recordedProcessFingerprint(fingerprint);
   if (current === undefined) return true;
   if (!fingerprintsMatch(current, fingerprint)) return false;
   try { process.kill(fingerprint.pid, signalName(requestedSignal)); } catch {}
   if (requestedSignal !== "SIGKILL") {
-    const deadline = Date.now() + 5_000;
-    while (Date.now() < deadline) {
-      current = await processFingerprint(fingerprint.pid);
-      if (current === undefined || !fingerprintsMatch(current, fingerprint)) return true;
-      await new Promise((resolveWait) => setTimeout(resolveWait, 25));
-    }
-    current = await processFingerprint(fingerprint.pid);
-    if (fingerprintsMatch(current, fingerprint)) {
-      try { process.kill(fingerprint.pid, "SIGKILL"); } catch {}
-    }
+    if (await waitForRecordedProcessExit(fingerprint, Date.now() + 5_000)) return true;
+    const remaining = await recordedProcessFingerprint(fingerprint);
+    if (!fingerprintsMatch(remaining, fingerprint)) return true;
+    try { process.kill(fingerprint.pid, "SIGKILL"); } catch {}
   }
-  while (fingerprintsMatch(await processFingerprint(fingerprint.pid), fingerprint)) {
-    await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+  if (!(await waitForRecordedProcessExit(fingerprint, Date.now() + 5_000))) {
+    throw new ProcessIdentityUnconfirmed("The exact process did not confirm exit.");
   }
   return true;
 }
@@ -894,11 +981,11 @@ function unixSocketPath(parent, name) {
   return path;
 }
 function bootstrapRecord(value, expectedIdentity) {
-  if (!value || typeof value !== "object" || value.version !== VERSION || value.sourceHash !== SOURCE_HASH) fail();
+  if (!value || typeof value !== "object" || value.version !== VERSION) fail();
   if (identity(value.identity) !== expectedIdentity) fail();
   return {
     version: VERSION,
-    sourceHash: SOURCE_HASH,
+    sourceHash: launchHash(value.sourceHash),
     identity: expectedIdentity,
     launchHash: launchHash(value.launchHash),
     ownerLaunchHash: value.ownerLaunchHash === undefined
@@ -943,11 +1030,11 @@ function authorityFence(authority) {
   };
 }
 function ownerRecord(value, expectedIdentity) {
-  if (!value || typeof value !== "object" || value.version !== VERSION || value.sourceHash !== SOURCE_HASH) fail();
+  if (!value || typeof value !== "object" || value.version !== VERSION) fail();
   if (identity(value.identity) !== expectedIdentity) fail();
   const record = {
     version: VERSION,
-    sourceHash: SOURCE_HASH,
+    sourceHash: launchHash(value.sourceHash),
     identity: expectedIdentity,
     launchHash: launchHash(value.launchHash),
     ownerLaunchHash: value.ownerLaunchHash === undefined
@@ -1136,7 +1223,7 @@ async function ownerControl(path, request) {
 function exactOwnerCommand(fingerprint, root, record) {
   const expected = [
     resolve(process.execPath),
-    resolve(process.argv[1]),
+    brokerSourcePath(root, record.sourceHash),
     "owner",
     root,
     record.identity,
@@ -1150,7 +1237,7 @@ function exactChildCommand(fingerprint, request, executable = request.executable
   return exactProcessArguments(fingerprint.args, expected);
 }
 function exactJanitorCommand(fingerprint, root, record) {
-  const expected = [resolve(process.execPath), ...janitorArguments(root, record)];
+  const expected = [resolve(process.execPath), ...janitorArguments(root, record, brokerSourcePath(root, record.sourceHash))];
   return exactProcessArguments(fingerprint.args, expected);
 }
 function exactProcessArguments(actual, expected) {
@@ -1167,7 +1254,7 @@ async function inspectLiveOwner(root, sessionIdentity) {
   await privateSocket(paths.socketPath);
   await privateSocket(paths.controlSocketPath);
   const owner = await processFingerprint(record.owner.pid);
-  if (!fingerprintsMatch(owner, record.owner) || !exactOwnerCommand(owner, root, record)) fail();
+  if (!fingerprintsMatch(owner, record.owner) || !sameFingerprintOwner(owner) || !exactOwnerCommand(owner, root, record)) fail();
   const deadline = Date.now() + START_TIMEOUT_MS;
   for (;;) {
     const challenge = randomBytes(32).toString("hex");
@@ -1187,7 +1274,7 @@ async function inspectLiveOwner(root, sessionIdentity) {
         && createHash("sha256").update(JSON.stringify(committedAuthority)).digest("hex") !== record.committedAuthorityDigest
     ) fail();
     const janitor = await processFingerprint(record.janitor.pid);
-    if (!fingerprintsMatch(janitor, record.janitor) || !exactJanitorCommand(janitor, root, record)) fail();
+    if (!fingerprintsMatch(janitor, record.janitor) || !sameFingerprintOwner(janitor) || !exactJanitorCommand(janitor, root, record)) fail();
     if (!status.terminal) {
       const child = await processFingerprint(record.child.pid);
       if (child === undefined && Date.now() < deadline) {
@@ -1203,7 +1290,7 @@ async function writeReaped(paths, record) {
   await privateDirectory(paths.sessionRoot);
   await atomicJson(paths.reapedPath, {
     version: VERSION,
-    sourceHash: SOURCE_HASH,
+    sourceHash: record.sourceHash ?? SOURCE_HASH,
     identity: record.identity,
     ownerIdentity: record.ownerIdentity,
     childIdentity: fingerprintIdentity(record.child),
@@ -1214,7 +1301,7 @@ async function validReaped(paths, record) {
   try {
     const content = await privateRegularFile(paths.reapedPath, 4096);
     const value = JSON.parse(content.toString("utf8"));
-    return value && value.version === VERSION && value.sourceHash === SOURCE_HASH
+    return value && value.version === VERSION && (value.sourceHash === record.sourceHash || value.sourceHash === SOURCE_HASH)
       && value.identity === record.identity && value.ownerIdentity === record.ownerIdentity
       && value.childIdentity === fingerprintIdentity(record.child)
       && Number.isSafeInteger(value.reapedAt) && value.reapedAt > 0;
@@ -1257,11 +1344,11 @@ function verifiesStoredAuthorityFence(recovery, fence) {
     && recovery.processStartIdentity === fence.childIdentity;
 }
 function tombstoneRecord(value, expectedIdentity) {
-  if (!value || typeof value !== "object" || value.version !== VERSION || value.sourceHash !== SOURCE_HASH) fail();
+  if (!value || typeof value !== "object" || value.version !== VERSION) fail();
   if (identity(value.identity) !== expectedIdentity) fail();
   const record = {
     version: VERSION,
-    sourceHash: SOURCE_HASH,
+    sourceHash: launchHash(value.sourceHash),
     identity: expectedIdentity,
     ownerIdentity: launchHash(value.ownerIdentity),
     launchHash: launchHash(value.launchHash),
@@ -1295,7 +1382,7 @@ async function persistTombstone(paths, value) {
   await privateDirectory(paths.sessionsRoot);
   await atomicJson(paths.tombstonePath, {
     version: VERSION,
-    sourceHash: SOURCE_HASH,
+    sourceHash: value.sourceHash,
     identity: value.identity,
     ownerIdentity: value.ownerIdentity,
     launchHash: value.launchHash,
@@ -1317,7 +1404,7 @@ async function persistTombstone(paths, value) {
 async function writeTombstone(paths, record) {
   return persistTombstone(paths, {
     version: VERSION,
-    sourceHash: SOURCE_HASH,
+    sourceHash: record.sourceHash,
     identity: record.identity,
     ownerIdentity: record.ownerIdentity,
     launchHash: record.launchHash,
@@ -1411,9 +1498,9 @@ async function managedRemovalTombstoneResult(paths, value, expectedIdentity) {
     deletionReceipt: removal.deletionReceipt
   };
 }
-function janitorArguments(root, record) {
+function janitorArguments(root, record, sourcePath = process.argv[1]) {
   return [
-    process.argv[1], "janitor", root, record.identity, record.launchHash, record.ownerIdentity,
+    sourcePath, "janitor", root, record.identity, record.launchHash, record.ownerIdentity,
     String(record.owner.pid), record.owner.startTicks, record.owner.commandHash, record.owner.executableHash,
     String(record.child.pid), record.child.startTicks, record.child.commandHash, record.child.executableHash,
     record.managedEnabled ? "1" : "0",
@@ -1438,7 +1525,7 @@ async function spawnRecoveryJanitor(root, paths, record) {
   janitor.unref();
   const deadline = Date.now() + START_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    const child = await processFingerprint(record.child.pid);
+    const child = await recordedProcessFingerprint(record.child);
     if (!fingerprintsMatch(child, record.child)) {
       if (await validReaped(paths, record)) return;
     }
@@ -1448,8 +1535,8 @@ async function spawnRecoveryJanitor(root, paths, record) {
 }
 async function cleanupReapedSession(paths, record) {
   if (!(await validReaped(paths, record))) fail();
-  const owner = await processFingerprint(record.owner.pid);
-  const child = await processFingerprint(record.child.pid);
+  const owner = await recordedProcessFingerprint(record.owner);
+  const child = await recordedProcessFingerprint(record.child);
   if (fingerprintsMatch(owner, record.owner) || fingerprintsMatch(child, record.child)) fail();
   await writeTombstone(paths, record);
   await privateDirectory(paths.sessionRoot);
@@ -1471,7 +1558,7 @@ async function recoverDeadOwner(root, sessionIdentity) {
     if (error && error.code === "ENOENT") return false;
     throw error;
   }
-  const owner = await processFingerprint(record.owner.pid);
+  const owner = await recordedProcessFingerprint(record.owner);
   if (fingerprintsMatch(owner, record.owner)) return false;
   let bootstrap;
   try {
@@ -1481,7 +1568,7 @@ async function recoverDeadOwner(root, sessionIdentity) {
   }
   if (bootstrap !== undefined) {
     if (
-      bootstrap.ownerIdentity !== record.ownerIdentity
+      bootstrap.sourceHash !== record.sourceHash || bootstrap.ownerIdentity !== record.ownerIdentity
       || bootstrap.ownerLaunchHash !== record.ownerLaunchHash
       || await bootstrapOwnerProcess(root, bootstrap) !== undefined
     ) fail();
@@ -1491,7 +1578,7 @@ async function recoverDeadOwner(root, sessionIdentity) {
       && !(await stopExactProcess(pendingChild, "SIGTERM"))
     ) fail();
   }
-  const observedChild = await processFingerprint(record.child.pid);
+  const observedChild = await recordedProcessFingerprint(record.child);
   const child = fingerprintsMatch(observedChild, record.child) ? observedChild : undefined;
   if (child !== undefined) await spawnRecoveryJanitor(root, paths, record);
   else if (!(await validReaped(paths, record))) await writeReaped(paths, record);
@@ -1507,7 +1594,7 @@ async function spawnBootstrapReaper(root, record, child) {
   reaper.unref();
   const deadline = Date.now() + START_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    const current = await processFingerprint(child.pid);
+    const current = await recordedProcessFingerprint(child);
     if (current === undefined) return;
     if (!fingerprintsMatch(current, child)) fail();
     await new Promise((resolveWait) => setTimeout(resolveWait, 25));
@@ -1533,7 +1620,7 @@ async function runBootstrapSentinel(root, expectedIdentity, expectedHash, expect
   const paths = sessionPaths(canonicalRoot, expectedIdentity);
   for (;;) {
     const record = await readBootstrapRecord(paths, expectedIdentity);
-    if (record.launchHash !== expectedHash || record.ownerIdentity !== expectedOwnerIdentity) fail();
+    if (record.sourceHash !== SOURCE_HASH || record.launchHash !== expectedHash || record.ownerIdentity !== expectedOwnerIdentity) fail();
     const owner = await bootstrapOwnerProcess(canonicalRoot, record);
     const child = await bootstrapChildProcess(record);
     if (owner !== undefined) {
@@ -1554,14 +1641,23 @@ async function recoverIncompleteBootstrap(root, sessionIdentity) {
   try {
     record = await readBootstrapRecord(paths, sessionIdentity);
   } catch (error) {
-    if (error && error.code === "ENOENT") return undefined;
-    throw error;
+    if (error?.code !== "ENOENT") throw error;
+    // The manager can exit between mkdir and the bootstrap marker. An owner
+    // cannot have been spawned for an empty directory without that marker.
+    try {
+      await privateDirectory(paths.sessionRoot);
+      await rmdir(paths.sessionRoot);
+      return { recovered: true };
+    } catch (directoryError) {
+      if (directoryError?.code === "ENOENT" || directoryError?.code === "ENOTEMPTY") return undefined;
+      throw directoryError;
+    }
   }
   const deadline = Date.now() + START_TIMEOUT_MS;
   while (Date.now() < deadline) {
     try {
       const live = await inspectLiveOwner(root, sessionIdentity);
-      if (live.record.ownerIdentity !== record.ownerIdentity) fail();
+      if (live.record.sourceHash !== record.sourceHash || live.record.ownerIdentity !== record.ownerIdentity) fail();
       return { live };
     } catch (error) {
       if (error && error.code !== "ENOENT") {
@@ -1966,7 +2062,7 @@ async function managedResumeSafety(layout, config, status, runId) {
     return false;
   }
 }
-async function inspectManagedRun(session, sessionId, runId) {
+async function inspectManagedRun(session, sessionId, runId, taskId) {
   if (!exactUuid(runId)) fail();
   const layout = managedSessionLayout(session, sessionId);
   await privateDirectory(layout.runRoot);
@@ -1979,6 +2075,8 @@ async function inspectManagedRun(session, sessionId, runId) {
   const ownerPath = join(runDirectory, "owner.json");
   const claimPath = join(runDirectory, "runner.claim.json");
   const runnerScript = join(runDirectory, "joko-managed-subagent-runner.cjs");
+  const scopedConfig = taskId === undefined ? undefined : await privateRegularFile(configPath, 512 * 1024);
+  if (scopedConfig !== undefined && parsedPrivateRecord(scopedConfig).taskId !== taskId) return undefined;
   const [
     configBytes,
     statusBytes,
@@ -1990,13 +2088,13 @@ async function inspectManagedRun(session, sessionId, runId) {
     transcriptSnapshot,
     resultSnapshot
   ] = await Promise.all([
-    privateRegularFile(configPath, 512 * 1024),
+    scopedConfig ?? privateRegularFile(configPath, 512 * 1024),
     privateRegularFile(statusPath, 512 * 1024),
     privateRegularFile(ownerPath, 512 * 1024),
     optionalPrivateRegularFile(claimPath, 64 * 1024),
     privateRegularFile(runnerScript, 512 * 1024),
-    optionalPrivateRegularFile(join(runDirectory, "control.json"), 64 * 1024),
-    optionalPrivateRegularFile(join(runDirectory, "approval-control.json"), 64 * 1024),
+    optionalPrivateRegularFile(join(runDirectory, "control.json"), MAX_MANAGED_CONTROL_FILE_BYTES),
+    optionalPrivateRegularFile(join(runDirectory, "approval-control.json"), MAX_MANAGED_APPROVAL_CONTROL_BYTES),
     optionalPrivateRegularFileSnapshot(join(runDirectory, "transcript.jsonl"), 50 * 1024 * 1024),
     optionalPrivateRegularFileSnapshot(join(runDirectory, "result.json"), 512 * 1024)
   ]);
@@ -2025,6 +2123,7 @@ async function inspectManagedRun(session, sessionId, runId) {
     || owner.productSessionId !== layout.sessionId || owner.runnerInstanceId !== runnerInstanceId
     || owner.runnerScript !== runnerScript || owner.runnerScriptSha256 !== runnerScriptSha256
     || !["reserved", "running"].includes(owner.state)
+    || taskId !== undefined && (status.taskId !== taskId || owner.taskId !== taskId)
   ) fail();
   if (config.nativeAuthRequired === true) {
     if (
@@ -2134,6 +2233,7 @@ async function inspectManagedRun(session, sessionId, runId) {
     controlRevision,
     runDirectory,
     configPath,
+    runtimeControlPath: config.runtimeControlPath,
     statusRecord: status,
     transcriptSnapshot,
     resultSnapshot,
@@ -2145,6 +2245,7 @@ function publicManagedSnapshot(snapshot) {
   const {
     runDirectory,
     configPath,
+    runtimeControlPath,
     statusRecord,
     transcriptSnapshot,
     resultSnapshot,
@@ -2201,6 +2302,9 @@ function managedArtifactRevision(session, run, kind, artifact) {
 function attachManagedArtifactRevisions(session, snapshot) {
   snapshot.transcriptRevision = managedArtifactRevision(session, snapshot, "transcript", snapshot.transcriptSnapshot);
   snapshot.resultRevision = managedArtifactRevision(session, snapshot, "result", snapshot.resultSnapshot);
+  snapshot.revision = digestBytes(Buffer.from(JSON.stringify([
+    snapshot.revision, snapshot.transcriptRevision, snapshot.resultRevision
+  ])));
   return snapshot;
 }
 function sameOpenFileIdentity(info, snapshot) {
@@ -2262,11 +2366,42 @@ async function readManagedArtifactSnapshot(snapshot, offset, maximumReadBytes) {
     await handle.close();
   }
 }
+function managedScanResponse(session, limitBytes, revision, unchanged, runs, nextPage) {
+  const response = assertManagedResponseSecretFree(session, {
+    ok: true, revision, unchanged, retryAfterMs: 1_000, runs,
+    ...(nextPage === undefined ? {} : { nextPage })
+  });
+  if (Buffer.byteLength(JSON.stringify(response)) > limitBytes) fail();
+  return response;
+}
+function managedScanPage(session, scanId, scan, index) {
+  const more = index + 1 < scan.pages.length;
+  const response = managedScanResponse(session, scan.limitBytes, scan.revision, false, scan.pages[index],
+    more ? { scanId, index: index + 1 } : undefined);
+  if (more) scan.deadline = performance.now() + MANAGED_SCAN_SNAPSHOT_TTL_MS;
+  else session.managedScanSnapshots.delete(scanId);
+  return response;
+}
 async function scanManagedRuns(session, value) {
   const layout = managedSessionLayout(session, value.sessionId, value.sessionKey);
-  const limitBytes = value.limitBytes;
-  if (!Number.isSafeInteger(limitBytes) || limitBytes < 1 || limitBytes > 1024 * 1024) fail();
+  if (!Number.isSafeInteger(value.limitBytes) || value.limitBytes < 1 || value.limitBytes > MAX_CONTROL_BYTES) fail();
+  const limitBytes = Math.min(MAX_CONTROL_BYTES - 4096, value.limitBytes);
+  const taskId = value.taskId === undefined ? undefined : boundedText(value.taskId, 256);
   const afterRevision = value.afterRevision === undefined ? undefined : launchHash(value.afterRevision);
+  const scans = session.managedScanSnapshots;
+  const now = performance.now();
+  for (const [scanId, scan] of scans) {
+    if (scan.deadline <= now || scan.epoch !== session.authorityEpoch || scan.generation !== session.childGeneration) {
+      scans.delete(scanId);
+    }
+  }
+  if (value.page !== undefined) {
+    const page = value.page;
+    if (!page || !exactUuid(page.scanId) || !Number.isSafeInteger(page.index) || page.index < 1 || afterRevision !== undefined) fail();
+    const scan = scans.get(page.scanId);
+    if (scan === undefined || scan.taskId !== taskId || scan.limitBytes !== limitBytes || page.index >= scan.pages.length) fail();
+    return managedScanPage(session, page.scanId, scan, page.index);
+  }
   await privateDirectory(layout.runRoot);
   let entries;
   try {
@@ -2285,26 +2420,46 @@ async function scanManagedRuns(session, value) {
   }
   runIds.sort();
   const snapshots = [];
+  let bytes = 0;
   for (const runId of runIds) {
-    snapshots.push(attachManagedArtifactRevisions(
-      session,
-      await inspectManagedRun(session, layout.sessionId, runId)
-    ));
+    const inspected = await inspectManagedRun(session, layout.sessionId, runId, taskId);
+    if (inspected === undefined) continue;
+    const run = publicManagedSnapshot(attachManagedArtifactRevisions(session, inspected));
+    const size = Buffer.byteLength(JSON.stringify(run)) + 1;
+    bytes += size;
+    if (bytes > MAX_MANAGED_SCAN_BYTES) fail();
+    snapshots.push({ run, size });
   }
   const revision = digestBytes(Buffer.from(JSON.stringify([
     layout.sessionId,
-    ...snapshots.map((snapshot) => [snapshot.runId, snapshot.revision])
+    ...snapshots.map(({ run }) => [run.runId, run.revision])
   ])));
-  const unchanged = afterRevision === revision;
-  const runs = unchanged ? [] : snapshots.map(publicManagedSnapshot);
-  const response = assertManagedResponseSecretFree(session, {
-    ok: true,
-    revision,
-    unchanged,
-    retryAfterMs: 1_000,
-    runs
-  });
-  if (Buffer.byteLength(JSON.stringify(response)) > Math.min(MAX_CONTROL_BYTES - 4096, limitBytes)) fail();
+  if (afterRevision === revision) return managedScanResponse(session, limitBytes, revision, true, []);
+  const headerBytes = Buffer.byteLength(JSON.stringify({ ok: true, revision, unchanged: false, retryAfterMs: 1_000, runs: [] }));
+  if (headerBytes + Math.max(0, bytes - 1) <= limitBytes) {
+    return managedScanResponse(session, limitBytes, revision, false, snapshots.map(({ run }) => run));
+  }
+  const maximumPageBytes = limitBytes - headerBytes - 128;
+  const pages = [[]];
+  let pageBytes = 0;
+  for (const { run, size } of snapshots) {
+    if (size > maximumPageBytes) fail();
+    if (pageBytes + size > maximumPageBytes) {
+      pages.push([]);
+      pageBytes = 0;
+    }
+    pages.at(-1).push(run);
+    pageBytes += size;
+  }
+  const cachedBytes = [...scans.values()].reduce((sum, scan) => sum + scan.bytes, 0);
+  if (scans.size >= MAX_MANAGED_SCAN_SNAPSHOTS || cachedBytes + bytes > MAX_MANAGED_SCAN_BYTES) fail();
+  const scanId = randomUUID();
+  const scan = {
+    taskId, limitBytes, revision, pages, bytes, epoch: session.authorityEpoch,
+    generation: session.childGeneration, deadline: now + MANAGED_SCAN_SNAPSHOT_TTL_MS
+  };
+  const response = managedScanPage(session, scanId, scan, 0);
+  scans.set(scanId, scan);
   return response;
 }
 async function readManagedTail(session, value) {
@@ -2340,6 +2495,7 @@ function validateManagedControlValue(snapshot, sessionId, kind, value) {
     || value.productSessionId !== sessionId || value.productGeneration !== snapshot.config.productGeneration
     || value.taskId !== snapshot.config.taskId || !Number.isFinite(value.requestedAt)
   ) fail();
+  let maximumBytes = MAX_MANAGED_CONTROL_FILE_BYTES;
   if (kind === "control") {
     if (!["stop", "steer", "follow_up"].includes(value.action)) fail();
     if (value.action === "stop") {
@@ -2353,17 +2509,20 @@ function validateManagedControlValue(snapshot, sessionId, kind, value) {
       || pendingApproval.id !== value.approvalId || pendingApproval.childId !== value.childId
       || typeof value.approvalId !== "string" || value.approvalId.length < 1 || value.approvalId.length > 512
       || !(value.confirmed === true || value.confirmed === false || typeof value.value === "string" || value.cancelled === true)
-      || typeof value.value === "string" && value.value.length > 1024
     ) fail();
+    const policyRequest = pendingApproval.method === "input" && typeof pendingApproval.title === "string"
+      && pendingApproval.title.startsWith(POLICY_DECISION_REQUEST_PREFIX);
+    if (typeof value.value === "string" && value.value.length > (policyRequest ? MAX_POLICY_DECISION_REPLY_CHARACTERS : 1024)) fail();
+    if (policyRequest) maximumBytes = MAX_MANAGED_APPROVAL_CONTROL_BYTES;
   }
-  if (Buffer.byteLength(JSON.stringify(value)) > 64 * 1024) fail();
-  return structuredClone(value);
+  return { control: structuredClone(value), maximumBytes };
 }
 async function previousManagedControlSequence(snapshot, sessionId, kind) {
   const path = join(snapshot.runDirectory, kind === "control" ? "control.json" : "approval-control.json");
   let bytes;
-  try { bytes = await privateRegularFile(path, 64 * 1024); }
-  catch (error) {
+  try {
+    bytes = await privateRegularFile(path, kind === "approval" ? MAX_MANAGED_APPROVAL_CONTROL_BYTES : MAX_MANAGED_CONTROL_FILE_BYTES);
+  } catch (error) {
     if (error && error.code === "ENOENT") return 0;
     throw error;
   }
@@ -2389,7 +2548,7 @@ async function writeManagedControl(session, value) {
     || launchHash(value.expectedControlRevision) !== snapshot.controlRevision
     || !["control", "approval"].includes(value.kind)
   ) fail();
-  const requestedControl = validateManagedControlValue(snapshot, value.sessionId, value.kind, value.value);
+  const { control: requestedControl, maximumBytes } = validateManagedControlValue(snapshot, value.sessionId, value.kind, value.value);
   const previousSequence = await previousManagedControlSequence(
     snapshot,
     value.sessionId,
@@ -2401,6 +2560,7 @@ async function writeManagedControl(session, value) {
     ...requestedControl,
     seq: Math.max(previousSequence + 1, Date.now())
   };
+  if (Buffer.byteLength(JSON.stringify(control)) > maximumBytes) fail();
   await atomicJson(join(snapshot.runDirectory, value.kind === "control" ? "control.json" : "approval-control.json"), control);
   const refreshed = await inspectManagedRun(session, value.sessionId, value.runId);
   const receipt = digestBytes(Buffer.from(JSON.stringify([
@@ -2415,7 +2575,56 @@ async function writeManagedControl(session, value) {
     receipt
   });
 }
+function managedRuntimePolicy(value, generation) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || value.generation !== generation
+    || !Number.isSafeInteger(value.policyGeneration) || value.policyGeneration < 0
+    || !["ask", "auto", "bypassPermissions"].includes(value.permissionMode)
+    || typeof value.planMode !== "boolean" || typeof value.fastMode !== "boolean"
+    || value.runtimePolicy !== "standard" || !Array.isArray(value.approvedRoots)) fail();
+  const approvedRoots = value.approvedRoots.map((root) => {
+    const path = boundedText(root?.path, 4096);
+    if (!isAbsolute(path) || !sameNativePath(resolve(path), path)
+      || !["read_only", "read_write"].includes(root.access)) fail();
+    return { path, access: root.access };
+  });
+  return {
+    generation, policyGeneration: value.policyGeneration, permissionMode: value.permissionMode,
+    planMode: value.planMode, fastMode: value.fastMode, runtimePolicy: value.runtimePolicy, approvedRoots
+  };
+}
+async function writeManagedRuntimeControl(session, value) {
+  if (session.managedRemoval !== undefined) fail();
+  const control = managedRuntimePolicy(value.control, session.authority.runtimeGeneration);
+  const currentRun = async () => {
+    const run = await inspectManagedRun(session, value.sessionId, value.runId);
+    if (value.runnerInstanceId !== run.runnerInstanceId || value.launchToken !== run.launchToken
+      || value.runnerScriptSha256 !== run.runnerScriptSha256) fail();
+    return run;
+  };
+  const run = await currentRun();
+  if (run.terminal || run.config.productGeneration !== session.childGeneration) return { ok: true, updated: false };
+  const path = join(run.runDirectory, "runtime", "control.json");
+  if (run.runtimeControlPath !== path) fail();
+  await privateDirectory(dirname(path));
+  const previous = await privateRegularFile(path, 512 * 1024);
+  const current = managedRuntimePolicy(parsedPrivateRecord(previous), session.childGeneration);
+  const next = { ...control, generation: session.childGeneration };
+  if (current.policyGeneration > next.policyGeneration) fail();
+  if (current.policyGeneration === next.policyGeneration) {
+    if (JSON.stringify(current) !== JSON.stringify(next)) fail();
+    return { ok: true, updated: true };
+  }
+  const confirmed = await currentRun();
+  if (confirmed.terminal) return { ok: true, updated: false };
+  if (confirmed.runtimeControlPath !== path || confirmed.config.productGeneration !== session.childGeneration
+    || !previous.equals(await privateRegularFile(path, 512 * 1024))) fail();
+  await atomicJson(path, { ...next, writtenAt: new Date().toISOString() });
+  const written = managedRuntimePolicy(parsedPrivateRecord(await privateRegularFile(path, 512 * 1024)), session.childGeneration);
+  if (JSON.stringify(written) !== JSON.stringify(next)) fail();
+  return { ok: true, updated: true };
+}
 async function completeManagedRemoval(session, layout, terminalRunIds) {
+  session.managedScanSnapshots.clear();
   if (session.managedRemoval !== undefined) {
     const previous = managedRemovalRecord(session.managedRemoval);
     if (previous.sessionId !== layout.sessionId || previous.sessionKey !== layout.sessionKey) fail();
@@ -2613,6 +2822,7 @@ async function managedStoreOperation(session, value) {
   if (value.operation === "scan") return scanManagedRuns(session, value);
   if (value.operation === "read-tail") return readManagedTail(session, value);
   if (value.operation === "write-control") return writeManagedControl(session, value);
+  if (value.operation === "write-runtime-control") return writeManagedRuntimeControl(session, value);
   if (value.operation === "stop-remove-session") return stopAndRemoveManagedSession(session, value);
   if (value.operation === "finalize-deletion") return finalizeManagedDeletion(session, value);
   fail();
@@ -3193,7 +3403,8 @@ async function runSessionOwner(root, request, ownerIdentity) {
   await privateDirectory(paths.sessionRoot);
   const bootstrapMarker = await readBootstrapRecord(paths, request.identity);
   if (
-    bootstrapMarker.launchHash !== request.launchHash || bootstrapMarker.ownerIdentity !== ownerIdentity
+    bootstrapMarker.sourceHash !== SOURCE_HASH || bootstrapMarker.launchHash !== request.launchHash
+    || bootstrapMarker.ownerIdentity !== ownerIdentity
     || bootstrapMarker.spawnIdentity !== request.authority.spawnIdentity
   ) fail();
   const relayConnections = new Set();
@@ -3332,6 +3543,7 @@ async function runSessionOwner(root, request, ownerIdentity) {
       inputTail: Promise.resolve(),
       nativeAuthGenerations: new Map(),
       nativeAuthReservations: new Map(),
+      managedScanSnapshots: new Map(),
       managedArtifactSnapshots: new Map(),
       managedArtifactSnapshotChunks: 0,
       managedRemoval: undefined,
@@ -3370,7 +3582,7 @@ async function runSessionOwner(root, request, ownerIdentity) {
         closeListeningServer(relayServer)
       ]);
       if (session.committed) {
-        const currentChild = await processFingerprint(session.childFingerprint.pid);
+        const currentChild = await recordedProcessFingerprint(session.childFingerprint);
         if (fingerprintsMatch(currentChild, session.childFingerprint)) fail();
         await writeTombstone(paths, ownerRecord(ownerMetadata(session), session.identity));
       }
@@ -3933,6 +4145,8 @@ async function runSessionOwner(root, request, ownerIdentity) {
           const recovery = normalizeRecovery(value.authority);
           const verification = verifyRecovery(session, recovery);
           if (!verification.valid && !verifyManagedRemovalRecovery(session, recovery)) fail();
+          if (value.operation === "write-runtime-control"
+            && (!verification.valid || recovery.runtimeGeneration !== session.authority.runtimeGeneration)) fail();
           const result = await managedStoreOperation(session, value);
           return {
             ...result,
@@ -4059,8 +4273,8 @@ async function runJanitor(root, expectedIdentity, expectedHash, expectedOwnerIde
   };
   let childReaped = false;
   for (;;) {
-    const currentOwner = await processFingerprint(owner.pid);
-    const currentChild = await processFingerprint(child.pid);
+    const currentOwner = await waitForRecordedProcessFingerprint(owner);
+    const currentChild = await waitForRecordedProcessFingerprint(child);
     if (fingerprintsMatch(currentOwner, owner)) {
       if (currentChild === undefined || !fingerprintsMatch(currentChild, child)) {
         if (!childReaped) {
@@ -4078,16 +4292,16 @@ async function runJanitor(root, expectedIdentity, expectedHash, expectedOwnerIde
     try { process.kill(child.pid, "SIGTERM"); } catch {}
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline) {
-      const candidate = await processFingerprint(child.pid);
+      const candidate = await waitForRecordedProcessFingerprint(child);
       if (candidate === undefined) return finishOwnerLoss();
       if (!fingerprintsMatch(candidate, child)) return;
       await new Promise((resolveWait) => setTimeout(resolveWait, 50));
     }
-    const candidate = await processFingerprint(child.pid);
+    const candidate = await waitForRecordedProcessFingerprint(child);
     if (fingerprintsMatch(candidate, child)) {
       try { process.kill(child.pid, "SIGKILL"); } catch {}
     }
-    while (fingerprintsMatch(await processFingerprint(child.pid), child)) {
+    while (fingerprintsMatch(await waitForRecordedProcessFingerprint(child), child)) {
       await new Promise((resolveWait) => setTimeout(resolveWait, 25));
     }
     return finishOwnerLoss();
@@ -4106,7 +4320,7 @@ async function runBootstrapReaper(root, expectedIdentity, expectedHash, expected
     executableHash: launchHash(values[3])
   };
   if (record.child !== undefined && !fingerprintsMatch(record.child, child)) fail();
-  const current = await processFingerprint(child.pid);
+  const current = await recordedProcessFingerprint(child);
   if (current === undefined) return;
   if (!fingerprintsMatch(current, child) || !(await bootstrapChildMatches(current, record))) fail();
   if (!(await stopExactProcess(child, "SIGTERM"))) fail();
@@ -4155,7 +4369,7 @@ async function spawnOwner(root, request, rawRequest) {
   while (Date.now() < deadline) {
     try {
       const live = await inspectLiveOwner(root, request.identity);
-      if (live.record.ownerIdentity !== ownerIdentity) fail();
+      if (live.record.sourceHash !== SOURCE_HASH || live.record.ownerIdentity !== ownerIdentity) fail();
       return live;
     } catch {
       if (owner.exitCode !== null || owner.signalCode !== null) break;
@@ -4267,12 +4481,21 @@ async function runDaemon(managedRoot) {
     });
     return { ...configured, reattached: true };
   });
+  let markManagerReady;
+  const managerReady = new Promise((resolveReady) => { markManagerReady = resolveReady; });
   const manager = createServer((socket) => {
     socket.setTimeout(30_000, () => socket.destroy());
-    void readControlLine(socket).then(async ({ value }) => {
+    socket.on("error", () => undefined);
+    void managerReady.then((ready) => {
+      if (!ready) fail();
+      return readControlLine(socket);
+    }).then(async ({ value, tail }) => {
+      if (tail.byteLength !== 0) fail();
       if (value && value.action === "hello") {
         writeControl(socket, { ok: true, version: VERSION, sourceHash: SOURCE_HASH });
-        return socket.end();
+        if (value.expectedSourceHash !== SOURCE_HASH) return socket.end();
+        ({ value, tail } = await readControlLine(socket));
+        if (tail.byteLength !== 0) fail();
       }
       if (value && value.action === "kill") {
         const key = identity(value.identity);
@@ -4364,57 +4587,98 @@ async function runDaemon(managedRoot) {
     });
   });
   manager.maxConnections = 128;
-  await new Promise((resolveListen, rejectListen) => {
-    manager.once("error", rejectListen);
-    manager.listen(managerSocket, resolveListen);
-  });
-  if (process.platform !== "win32") await chmod(managerSocket, 0o600);
-  await atomicJson(join(root, "broker.json"), {
-    version: VERSION,
-    sourceHash: SOURCE_HASH,
-    pid: process.pid,
-    socket: managerSocket,
-    startedAt: Date.now()
-  });
+  try {
+    await new Promise((resolveListen, rejectListen) => {
+      manager.once("error", rejectListen);
+      manager.listen(managerSocket, resolveListen);
+    });
+    if (process.platform !== "win32") await chmod(managerSocket, 0o600);
+    await atomicJson(join(root, "broker.json"), { ...daemonOwner, socket: managerSocket });
+  } catch (error) {
+    markManagerReady(false);
+    await closeListeningServer(manager);
+    throw error;
+  }
   const release = () => {
     void rm(managerSocket, { force: true });
     void releaseProcessLock(daemonLock, process.pid).catch(() => undefined);
   };
   process.once("exit", release);
+  markManagerReady(true);
+}
+
+async function probeManager(root) {
+  const socketPath = unixSocketPath(root, "broker.sock");
+  const socket = createConnection(socketPath);
+  socket.setTimeout(START_TIMEOUT_MS, () => socket.destroy());
+  try {
+    await new Promise((resolveConnect, rejectConnect) => {
+      socket.once("connect", resolveConnect);
+      socket.once("error", rejectConnect);
+    });
+    writeControl(socket, { action: "hello", expectedSourceHash: SOURCE_HASH });
+    const { value, tail } = await readControlLine(socket);
+    if (tail.byteLength !== 0 || value?.ok !== true || value.version !== VERSION) fail();
+    const sourceHash = launchHash(value.sourceHash);
+    await privateSocket(socketPath);
+    if (sourceHash !== SOURCE_HASH) {
+      socket.destroy();
+      return { sourceHash };
+    }
+    socket.setTimeout(0);
+    return { sourceHash, socket };
+  } catch (error) {
+    socket.destroy();
+    if (error?.code === "ENOENT" || error?.code === "ECONNREFUSED") return undefined;
+    throw error;
+  }
+}
+
+async function retireManager(root, sourceHash) {
+  const lock = await readProcessLock(join(root, "daemon.lock"));
+  const content = await privateRegularFile(join(root, "broker.json"), 4096);
+  const metadata = JSON.parse(content.toString("utf8"));
+  if (lock.sourceHash !== sourceHash || metadata?.version !== VERSION || metadata.sourceHash !== sourceHash
+    || metadata.pid !== lock.pid || metadata.socket !== unixSocketPath(root, "broker.sock")
+    || positiveInteger(metadata.startedAt) < lock.startedAt) fail();
+  const fingerprint = await processFingerprint(lock.pid);
+  if (fingerprint === undefined) {
+    if (!(await processMatches(lock, "daemon", root))) return;
+    fail();
+  }
+  const expected = [resolve(process.execPath), brokerSourcePath(root, sourceHash), "daemon", root];
+  if (!sameFingerprintOwner(fingerprint) || !sameNativePath(fingerprint.executable, process.execPath)
+    || !exactProcessArguments(fingerprint.args, expected)) fail();
+  // Owners and their janitors have independent sockets and lifetimes.
+  if (!(await stopExactProcess(fingerprint))) fail();
 }
 
 async function connectManager(root, recoveryAttempt = 0) {
-  const socketPath = unixSocketPath(root, "broker.sock");
-  const connect = () => new Promise((resolveConnect, rejectConnect) => {
-    const socket = createConnection(socketPath);
-    socket.once("connect", () => resolveConnect(socket));
-    socket.once("error", rejectConnect);
-  });
-  try { return await connect(); } catch {}
+  const existing = await probeManager(root);
+  if (existing?.socket !== undefined) return existing.socket;
   const lockPath = join(root, "start.lock");
-  await secureDirectory(root);
-  let ownsLock = false;
+  const startOwner = { version: VERSION, sourceHash: SOURCE_HASH, pid: process.pid, startedAt: Date.now() };
+  const ownsLock = await acquireProcessLock(lockPath, startOwner);
   try {
-    const startOwner = { version: VERSION, sourceHash: SOURCE_HASH, pid: process.pid, startedAt: Date.now() };
-    ownsLock = await acquireProcessLock(lockPath, startOwner);
     if (!ownsLock && recoveryAttempt < 1 && await reclaimStaleLock(lockPath, "bridge", root)) {
       return connectManager(root, recoveryAttempt + 1);
     }
     if (ownsLock) {
-      const daemonEnvironment = { JOKO_REMOTE_BROKER_SOURCE_HASH: SOURCE_HASH };
-      for (const name of ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "SystemRoot", "WINDIR"]) {
-        if (typeof process.env[name] === "string") daemonEnvironment[name] = process.env[name];
-      }
-      const child = spawn(process.execPath, [process.argv[1], "daemon", root], { detached: true, stdio: "ignore", env: daemonEnvironment });
+      const current = await probeManager(root);
+      if (current?.socket !== undefined) return current.socket;
+      if (current !== undefined) await retireManager(root, current.sourceHash);
+      const child = spawn(process.execPath, [process.argv[1], "daemon", root], {
+        detached: true,
+        stdio: "ignore",
+        env: safeDaemonEnvironment()
+      });
       child.unref();
     }
-  } catch (error) {
-    throw error;
-  }
-  const deadline = Date.now() + START_TIMEOUT_MS;
-  try {
+    const deadline = Date.now() + START_TIMEOUT_MS;
     while (Date.now() < deadline) {
-      try { return await connect(); } catch { await new Promise((resolveWait) => setTimeout(resolveWait, 50)); }
+      const current = await probeManager(root);
+      if (current?.socket !== undefined) return current.socket;
+      await new Promise((resolveWait) => setTimeout(resolveWait, 50));
     }
     throw new Error("Remote runtime broker did not become ready.");
   } finally {
@@ -4424,11 +4688,14 @@ async function connectManager(root, recoveryAttempt = 0) {
 
 async function requestManager(root, request) {
   const socket = await connectManager(root);
-  writeControl(socket, request);
-  const response = await readControlLine(socket);
-  socket.end();
-  if (!response.value || response.value.ok !== true) fail();
-  return response.value;
+  try {
+    writeControl(socket, request);
+    const response = await readControlLine(socket);
+    if (!response.value || response.value.ok !== true) fail();
+    return response.value;
+  } finally {
+    socket.end();
+  }
 }
 
 async function runBridge(root, expectedIdentity, expectedHash, terminalFence) {

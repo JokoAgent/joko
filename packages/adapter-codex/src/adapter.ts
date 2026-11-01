@@ -3,6 +3,7 @@ import type { Dirent, Stats } from "node:fs";
 import { mkdtemp, readFile, readdir, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, isAbsolute, join, normalize, posix as posixPath, relative, resolve, sep, win32 as win32Path } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   CAPABILITIES,
   catalogModelReferencePricing,
@@ -24,6 +25,7 @@ import {
   MEMORY_NATIVE_LIVE_LOCAL_OPTION,
   MEMORY_NATIVE_RESET_LOCAL_OPTION,
   type AdapterContext,
+  type AcceptedNativeTurnOutcome,
   type PartnerLearningTurnHandle,
   type PartnerLearningToolAuthority,
   type BackendDescriptor,
@@ -182,6 +184,8 @@ export interface CodexRemoteRuntime {
   readonly executionDomain: string;
   /** Synchronous target/host/transport generation fence. */
   readonly assertCurrent: () => void;
+  /** Rechecks installation admission when opening or discovering native sessions. */
+  readonly assertNewSessionAdmitted?: (signal?: AbortSignal) => Promise<void>;
   /** Uses the exact installed executable and transport authority of this runtime. */
   readonly openExecServerProcess?: (signal: AbortSignal) => Promise<CodexNativeProcess>;
   /** Owner-private, Target-bound standard MCP route factory. */
@@ -232,6 +236,7 @@ export interface CodexMcpOpenInput extends CodexMcpSessionInput {
 }
 
 export interface CodexRemoteRuntimePort {
+  validateRegistration?(target: TargetDescriptor, assertCurrent: () => void): Promise<void>;
   resolve(target: TargetDescriptor, signal?: AbortSignal): Promise<CodexRemoteRuntime>;
   shutdown(): Promise<void>;
   forceShutdown?(): Promise<void>;
@@ -424,6 +429,7 @@ interface CodexReadScope {
   readonly profileKey: string;
   readonly remote: boolean;
   readonly pathStyle: "posix" | "win32";
+  readonly assertNewSessionAdmitted?: CodexRemoteRuntime["assertNewSessionAdmitted"];
   readonly openExecServerProcess?: CodexRemoteRuntime["openExecServerProcess"];
   readonly openMcpBridge?: CodexRemoteRuntime["openMcpBridge"];
   readonly prepareNativeSkills?: CodexRemoteRuntime["prepareNativeSkills"];
@@ -1100,12 +1106,20 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     });
   }
 
-  async validateTarget(target: TargetDescriptor): Promise<void> {
+  async validateTarget(target: TargetDescriptor, assertPreparedRemoteCurrent?: () => void): Promise<void> {
     // Registering a local Target validates only its path authority. A missing
     // optional Codex executable must not prevent the Orchestrator from
     // starting; the first runtime-bearing operation performs the audited
     // smart-generation handshake and can retry after installation.
-    await this.#readScope(target, undefined, false);
+    if (target.remoteWorkspace !== undefined && assertPreparedRemoteCurrent !== undefined) {
+      this.#assertOpen();
+      this.#assertTargetBackend(target);
+      validatedRemoteCodexPathStyle(target);
+      if (!this.#remoteRuntimes?.validateRegistration) throw remoteTargetUnsupported();
+      await this.#remoteRuntimes.validateRegistration(target, assertPreparedRemoteCurrent);
+      return;
+    }
+    await this.#readScope(target, undefined, { startLocalHost: false });
   }
 
   async createSession(input: CreateNativeSessionInput, context: AdapterContext): Promise<NativeSessionBinding> {
@@ -1120,7 +1134,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     if (input.target.remoteWorkspace !== undefined && input.nativeStart?.kind !== "attach") {
       throw remoteMutationUnsupported("create or fork a native Session");
     }
-    const scope = await this.#readScope(input.target, context.signal);
+    const scope = await this.#readScope(input.target, context.signal, { requireNewSessionAdmission: true });
     if (input.nativeStart?.kind === "attach") {
       const binding = bindingFromReference(input.nativeStart.nativeReference, context.generation);
       const resumed = await this.#resumeSession(binding, context, true);
@@ -1640,7 +1654,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   }
 
   async listNativeSessions(target: TargetDescriptor): Promise<readonly NativeSessionCandidate[]> {
-    const scope = await this.#readScope(target);
+    const scope = await this.#readScope(target, undefined, { requireNewSessionAdmission: true });
     const cwd = scope.workspaceRoot;
     const candidates: NativeSessionCandidate[] = [];
     const nativeIds = new Set<string>();
@@ -1678,13 +1692,12 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
             modifiedAt: Math.max(0, Math.trunc((thread.updatedAt ?? thread.createdAt ?? 0) * 1_000)),
             state: thread.status?.["type"] === "systemError" ? "error" : "ready"
           });
-          if (candidates.length >= this.#maximumDiscoveredThreads) {
-            scope.assertCurrent();
-            return candidates;
-          }
+          if (candidates.length >= this.#maximumDiscoveredThreads) break;
         }
+        if (candidates.length >= this.#maximumDiscoveredThreads) break;
         cursor = nextPaginationCursor(page.nextCursor, seenCursors, "CODEX_THREAD_PAGINATION_INVALID", "native Session discovery");
       } while (cursor !== undefined);
+      await scope.assertNewSessionAdmitted?.();
       scope.assertCurrent();
       return candidates;
     } catch (error) {
@@ -3218,17 +3231,10 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   async #readScope(
     target: TargetDescriptor,
     signal?: AbortSignal,
-    startLocalHost = true
+    options?: { readonly startLocalHost?: boolean; readonly requireNewSessionAdmission?: boolean }
   ): Promise<CodexReadScope> {
     this.#assertOpen();
-    if (target.backendId !== this.id) {
-      throw adapterError({
-        code: "CODEX_TARGET_BACKEND_MISMATCH",
-        message: "The selected Target belongs to another Backend instance.",
-        phase: "provision",
-        recovery: "Choose a Target owned by this Codex Backend instance."
-      });
-    }
+    this.#assertTargetBackend(target);
     if (target.remoteWorkspace === undefined) {
       this.#hosted?.assertCurrent();
       if (!isAbsolute(target.workspaceRoot)) {
@@ -3249,7 +3255,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
           recovery: "Restore the Target workspace and retry."
         });
       }
-      const hostGeneration = startLocalHost ? await this.#ensureLocalHostStarted() : undefined;
+      const hostGeneration = options?.startLocalHost === false ? undefined : await this.#ensureLocalHostStarted();
       return {
         host: this.#host,
         ...(hostGeneration === undefined ? {} : { hostGeneration }),
@@ -3270,28 +3276,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         }
       };
     }
-    const pathStyle = remoteWorkspacePathStyle(target.remoteWorkspace);
-    if (!validRemoteWorkspaceIdentity(target.remoteWorkspace)
-      || pathStyle === undefined
-      || !isNormalizedAbsoluteRemotePath(target.remoteWorkspace.workspaceRoot, pathStyle)
-      || (target.workspaceRoot === target.remoteWorkspace.workspaceRoot
-        ? !isNormalizedAbsoluteRemotePath(target.workspaceRoot, pathStyle)
-        : !isNormalizedAbsoluteLocalPath(target.workspaceRoot))) {
-      throw adapterError({
-        code: "CODEX_REMOTE_TARGET_PATH_INVALID",
-        message: "The remote Target workspace binding must contain an exact execution identity and canonical native paths.",
-        phase: "provision",
-        recovery: "Repair the remote Target workspace binding."
-      });
-    }
-    if (this.#remoteRuntimes === undefined) {
-      throw adapterError({
-        code: "CODEX_REMOTE_TARGET_UNSUPPORTED",
-        message: "This Codex Backend instance does not provide a remote app-server transport.",
-        phase: "provision",
-        recovery: "Configure the remote Codex runtime before opening this Target."
-      });
-    }
+    const pathStyle = validatedRemoteCodexPathStyle(target);
+    if (this.#remoteRuntimes === undefined) throw remoteTargetUnsupported();
     try {
       if (signal?.aborted) throw remoteRuntimeCancelled();
       const runtime = await this.#remoteRuntimes.resolve(target, signal);
@@ -3302,6 +3288,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         throw new ProtocolShapeError("remote Codex runtime scope is invalid");
       }
       runtime.assertCurrent();
+      if (options?.requireNewSessionAdmission) await runtime.assertNewSessionAdmitted?.(signal);
       const hostGeneration = await runtime.host.ensureStarted();
       runtime.assertCurrent();
       if (!runtime.host.isActiveGeneration(hostGeneration)
@@ -3320,6 +3307,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         profileKey: runtime.profileKey,
         remote: true,
         pathStyle,
+        ...(runtime.assertNewSessionAdmitted === undefined ? {} : { assertNewSessionAdmitted: runtime.assertNewSessionAdmitted }),
         ...(runtime.openExecServerProcess === undefined ? {} : { openExecServerProcess: runtime.openExecServerProcess }),
         ...(runtime.openMcpBridge === undefined ? {} : { openMcpBridge: runtime.openMcpBridge }),
         ...(target.remoteWorkspace.kind === "ssh" && runtime.prepareNativeSkills !== undefined
@@ -4700,8 +4688,9 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         onDisconnect: async (fault) => {
           if (!this.#matchesCallbackFence(runtime, input.hostGeneration) || runtime.disconnectTerminalEmitted) return;
           const activeYieldClaim = runtime.yieldContinuation;
+          const activeTurnId = runtime.state.activeTurnId;
           const ownsRootTerminal = activeYieldClaim === undefined
-            ? runtime.yieldTerminalOwner === undefined
+            ? runtime.yieldTerminalOwner === undefined && (runtimeHasProductWork(runtime) || runtime.pendingTurnStart !== undefined)
             : claimYieldProductTerminal(runtime, activeYieldClaim);
           runtime.dispatchLifetime.abort();
           this.#cancelYieldContinuation(runtime);
@@ -4711,9 +4700,12 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
           runtime.smartRoute = undefined;
           runtime.disconnectTerminalEmitted = true;
           this.#cancelPendingServerRequests(runtime);
-          runtime.state.activeTurnId = undefined;
           const context = runtime.activeTurnContext ?? runtime.context;
           const emit = runtime.partnerLearningTurn?.emit ?? context.emit;
+          const observe = activeYieldClaim === undefined && activeTurnId !== undefined && fault.code === "process_exited"
+            && context.observeAcceptedNativeTurn !== undefined
+            ? () => context.observeAcceptedNativeTurn!(activeTurnId).catch(() => undefined) : undefined;
+          if (observe === undefined) runtime.state.activeTurnId = undefined;
           await this.#emitNativeTaskPayloads(
             runtime,
             runtime.nativeTasks.terminateActive("failed", {
@@ -4730,25 +4722,31 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
             false
           );
           if (ownsRootTerminal && this.#matchesCallbackFence(runtime, input.hostGeneration)) {
-            await emit({
-              type: "error",
-              error: {
-                code: "CODEX_APP_SERVER_DISCONNECTED",
-                message: "The Codex app-server disconnected during the native Session.",
-                phase: "stream",
-                retryable: true,
-                stateMayHaveChanged: fault.stateMayHaveChanged,
-                recovery: "Reconnect and resume the native thread before sending additional work."
-              },
-              terminal: true
-            }, { namespace: "codex.app_server", fields: { state: "disconnected" } });
-            if (this.#matchesCallbackFence(runtime, input.hostGeneration)) {
-              await emit({ type: "done", outcome: "failed" }, {
-                namespace: "codex.app_server",
-                fields: { state: "disconnected" }
-              });
+            const current = () => this.#matchesCallbackFence(runtime, input.hostGeneration);
+            const settle = async (outcome: AcceptedNativeTurnOutcome | "retired" | undefined) => {
+              if (!current() || outcome === "in_progress") return;
+              runtime.state.activeTurnId = undefined;
+              if (outcome === "retired") return;
+              const metadata = { namespace: "codex.app_server", fields: { state: outcome === undefined ? "disconnected" : "reconciled" } };
+              if (outcome === undefined || outcome === "failed") await emit({ type: "error", terminal: true, error: {
+                code: outcome === undefined ? "CODEX_APP_SERVER_DISCONNECTED" : "CODEX_NATIVE_TURN_FAILED",
+                message: outcome === undefined ? "The Codex app-server disconnected during the native Session."
+                  : "The original Codex turn failed on the remote Host.",
+                phase: "stream", retryable: true, stateMayHaveChanged: outcome === "failed" || fault.stateMayHaveChanged,
+                recovery: outcome === undefined ? "Reconnect and resume the native thread before sending additional work."
+                  : "Inspect the original native turn before sending additional work."
+              } }, metadata);
+              if (current()) await emit({ type: "done", outcome: outcome ?? "failed" }, metadata);
+            };
+            const observed = await observe?.();
+            if (observed === "in_progress" && observe !== undefined) {
+              // Keep the original accepted Run in its queue position while
+              // observing the same native turn through the read-only route.
+              void observeDisconnectedTurn(observe, current, context.signal).then(settle).catch(() => undefined);
+            } else {
+              await settle(observed);
             }
-          }
+          } else runtime.state.activeTurnId = undefined;
           this.#settleCompaction(runtime, adapterError({
             code: "CODEX_COMPACTION_INTERRUPTED",
             message: "The Codex app-server disconnected during native compaction.",
@@ -6267,6 +6265,12 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         recovery: "Retry through the owning Session and Target."
       });
     }
+  }
+
+  #assertTargetBackend(target: TargetDescriptor): void {
+    if (target.backendId === this.id) return;
+    throw adapterError({ code: "CODEX_TARGET_BACKEND_MISMATCH", message: "The selected Target belongs to another Backend instance.",
+      phase: "provision", recovery: "Choose a Target owned by this Codex Backend instance." });
   }
 
   #assertBackendContext(context: AdapterContext): void {
@@ -7815,6 +7819,27 @@ function isNormalizedAbsoluteLocalPath(value: string): boolean {
     && normalize(value) === value;
 }
 
+function validatedRemoteCodexPathStyle(target: TargetDescriptor): "posix" | "win32" {
+  const binding = target.remoteWorkspace;
+  const pathStyle = remoteWorkspacePathStyle(binding);
+  if (binding === undefined || !validRemoteWorkspaceIdentity(binding) || pathStyle === undefined
+    || !isNormalizedAbsoluteRemotePath(binding.workspaceRoot, pathStyle)
+    || (target.workspaceRoot === binding.workspaceRoot
+      ? !isNormalizedAbsoluteRemotePath(target.workspaceRoot, pathStyle)
+      : !isNormalizedAbsoluteLocalPath(target.workspaceRoot))) {
+    throw adapterError({ code: "CODEX_REMOTE_TARGET_PATH_INVALID",
+      message: "The remote Target workspace binding must contain an exact execution identity and canonical native paths.",
+      phase: "provision", recovery: "Repair the remote Target workspace binding." });
+  }
+  return pathStyle;
+}
+
+function remoteTargetUnsupported() {
+  return adapterError({ code: "CODEX_REMOTE_TARGET_UNSUPPORTED",
+    message: "This Codex Backend instance does not provide a remote app-server transport.",
+    phase: "provision", recovery: "Configure the remote Codex runtime before opening this Target." });
+}
+
 function remoteWorkspacePathStyle(
   binding: TargetDescriptor["remoteWorkspace"]
 ): "posix" | "win32" | undefined {
@@ -8384,6 +8409,22 @@ function stateFromRuntime(runtime: SessionRuntime, thread?: NativeThread): Nativ
     planMode: runtime.planMode,
     ...(runtime.state.usage === undefined ? {} : { usage: runtime.state.usage })
   };
+}
+
+async function observeDisconnectedTurn(
+  observe: () => Promise<AcceptedNativeTurnOutcome | "retired" | undefined>,
+  current: () => boolean,
+  signal: AbortSignal
+): Promise<AcceptedNativeTurnOutcome | "retired"> {
+  let interval = 1_000;
+  while (current() && !signal.aborted) {
+    await delay(interval, undefined, { signal, ref: false });
+    if (!current()) break;
+    const observed = await observe();
+    if (observed !== undefined && observed !== "in_progress") return observed;
+    interval = Math.min(interval * 2, 15_000);
+  }
+  return "retired";
 }
 
 function runtimeHasProductWork(runtime: SessionRuntime): boolean {

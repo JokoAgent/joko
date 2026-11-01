@@ -32,6 +32,7 @@ import type {
   NativeSessionForkResult,
   NativeSessionNavigationResult,
   NativeHistoryProjection,
+  AcceptedNativeTurnOutcome,
   NativeSessionState,
   NativeSessionStart,
   MessageAutomationOrigin,
@@ -351,11 +352,14 @@ interface NativeDispatchRecoveryJournal {
   readonly entries: readonly NativeDispatchRecoveryBaseline[];
 }
 
-interface NativeDispatchRecoveryCompletion {
+interface NativeDispatchHistoryOwnership {
   readonly baseline: NativeDispatchRecoveryBaseline;
-  readonly outcome: "completed" | "aborted" | "failed";
+  readonly outcome: AcceptedNativeTurnOutcome;
   readonly nativeEntryIds: ReadonlySet<string>;
+  readonly codexTurnId?: string;
 }
+
+type NativeDispatchRecoveryCompletion = NativeDispatchHistoryOwnership & { readonly outcome: Exclude<AcceptedNativeTurnOutcome, "in_progress"> };
 
 interface ReviewRuntimeFlight {
   readonly accepted: Promise<void>;
@@ -1552,14 +1556,19 @@ export class SessionHost {
   }
 
   /** Validate adapter ownership and workspace safety without mutating product state. */
-  async validateTarget(target: TargetDescriptor): Promise<void> {
+  async validateTarget(target: TargetDescriptor, assertPreparedRemoteCurrent?: () => void): Promise<void> {
     this.#assertOpen();
     const adapter = this.requireAdapter(target.backendId);
     const generation = this.requireAdapterGeneration(target.backendId, adapter);
     const release = this.beginBackendAdmissionEffect(target.backendId);
     try {
       this.assertCurrentAdapterGeneration(target.backendId, adapter, generation);
-      await adapter.validateTarget(target);
+      if (assertPreparedRemoteCurrent === undefined) await adapter.validateTarget(target);
+      else {
+        assertPreparedRemoteCurrent();
+        await adapter.validateTarget(target, assertPreparedRemoteCurrent);
+        assertPreparedRemoteCurrent();
+      }
       this.assertCurrentAdapterGeneration(target.backendId, adapter, generation);
     } finally {
       release();
@@ -10289,6 +10298,7 @@ export class SessionHost {
               retired = true;
             } catch (error) {
               if (!(error instanceof BackendRetirementTimeoutError)) {
+                if (error instanceof JokoError && error.publicError.code === "PI_PROCESS_KILL_UNCONFIRMED") throw error;
                 // A completed close rejection may already have retired native
                 // state. Preserve the prior fail-closed restoration behavior.
                 retired = true;
@@ -11545,6 +11555,12 @@ export class SessionHost {
         this.#store.setSetting("service", sessionId, PRIVATE_CREATION_RECEIPT_KEY, { version: 1, operationId: claim.operation.id, phase: "prepared" } satisfies PrivateCreationReceipt);
         input.assertServiceScope(); await input.beforeNativeCreation(sessionId, runtimeTarget); input.assertServiceScope();
       }
+      const creationAuthority = authorized && runtimeTarget.remoteWorkspace?.kind === "ssh" ? {
+        assertNativeCreationCurrent: () => {
+          this.#assertOpen();
+          this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+        }
+      } : {};
       let context = { ...this.provisionalContext(
         sessionId,
         runtimeTarget,
@@ -11637,7 +11653,7 @@ export class SessionHost {
               if (provisionalReadiness !== undefined && "connection" in input && this.assertProvisionalCreationReady(input) !== provisionalReadiness) {
                 throw new StoreError("Draft runtime approval changed before native startup.");
               }
-              binding = await adapter.createSession({ target: runtimeTarget, name: input.title,
+              binding = await adapter.createSession({ target: runtimeTarget, name: input.title, ...creationAuthority,
                 ...(!attaching && routedInput.providerId !== undefined ? { providerId: routedInput.providerId } : {}),
                 ...(!attaching && routedInput.modelId !== undefined ? { modelId: routedInput.modelId } : {}),
                 ...(!attaching && routedInput.effort !== undefined ? { effort: routedInput.effort } : {}),
@@ -14468,6 +14484,26 @@ export class SessionHost {
       ...(binding === undefined ? {} : { binding }),
       ...(operationId === undefined ? {} : { operationId }),
       signal,
+      ...(runId !== undefined && attemptId !== undefined && runtimePolicy === undefined
+        && target.remoteWorkspace?.kind === "ssh" && backend.adapterKind === "codex"
+        && this.#store.findRun(runId)?.descriptor.source === "user" ? {
+          observeAcceptedNativeTurn: async (nativeTurnId: string) => {
+            const state = (): QueueItemRecord["state"] | undefined => {
+              if (this.#disposed || this.#store.getBackend(target.backendId).descriptor.instanceGeneration !== backendInstanceGeneration) return undefined;
+              const session = this.#store.getSession(sessionId).descriptor, run = this.#store.findRun(runId)?.descriptor;
+              const item = this.#store.findQueueItemByRunId(sessionId, runId);
+              return session.binding.generation === generation && session.binding.opaqueRef === binding?.opaqueRef
+                && !session.archived && session.deletedAt === undefined
+                && run?.source === "user" && run.activeAttemptId === attemptId
+                && item?.attemptId === attemptId && item.operationId === operationId ? item.state : undefined;
+            };
+            const before = state();
+            if (before === "dispatching") return undefined;
+            if (before !== "backend_accepted") return "retired";
+            const observed = await this.synchronizeNativeHistory(sessionId, {}, { runId, attemptId, nativeTurnId });
+            return state() === "backend_accepted" ? observed : "retired";
+          }
+        } : {}),
       ...(this.#partnerLearning === undefined || runtimePolicy === "review_read_only" || runId === undefined || attemptId === undefined
         ? {} : { capturePartnerLearningTurn: (input: { readonly nativeOccurrence: string; readonly nativeTurnId?: string }) =>
           this.capturePartnerLearningTurn(context, runId, attemptId, input) }),
@@ -14758,9 +14794,19 @@ export class SessionHost {
           return current;
         };
         assertArtifactAuthority(this.#store);
-        const artifact = await this.#artifactStore.ingestPath(sourcePath, { ...options, expiresAt: Date.now() + 10 * 60_000 });
+        const { openFile, ...metadata } = options ?? {};
+        const staging = { ...metadata, expiresAt: Date.now() + 10 * 60_000 };
+        const artifact = openFile === undefined
+          ? await this.#artifactStore.ingestPath(sourcePath, staging)
+          : await this.#artifactStore.ingestFileHandle(openFile.handle, {
+            ...staging, expectedSize: openFile.expectedSize, signal,
+            beforeFinalize: async () => {
+              await openFile.assertCurrent();
+              assertArtifactAuthority(this.#store);
+            }
+          });
         let localSource: Awaited<ReturnType<typeof validateLocalArtifactSource>> | undefined;
-        if (target.remoteWorkspace === undefined) {
+        if (openFile === undefined && target.remoteWorkspace === undefined) {
           try {
             const validated = await validateLocalArtifactSource({
               workspaceRoot: target.workspaceRoot,
@@ -15897,10 +15943,11 @@ export class SessionHost {
 
   private synchronizeNativeHistory(
     sessionId: string,
-    allowance: BackendSideEffectAdmissionAllowance = {}
-  ): Promise<void> {
+    allowance: BackendSideEffectAdmissionAllowance = {},
+    confirmation?: { readonly runId: string; readonly attemptId: string; readonly nativeTurnId: string }
+  ): Promise<AcceptedNativeTurnOutcome | undefined> {
     const active = this.#active.get(sessionId);
-    if (active?.adapter.getNativeHistoryProjection === undefined) return Promise.resolve();
+    if (active?.adapter.getNativeHistoryProjection === undefined) return Promise.resolve(undefined);
     let lease: ActiveBackendSideEffectLease;
     try {
       lease = this.beginActiveBackendSideEffect(sessionId, active, undefined, allowance);
@@ -15909,7 +15956,7 @@ export class SessionHost {
     }
     const previous = this.#nativeHistoryTails.get(sessionId) ?? Promise.resolve();
     const operation = previous.catch(() => undefined).then(async () => {
-      if (this.#disposed) return;
+      if (this.#disposed) return undefined;
       this.assertActiveBackendSideEffectLease(lease);
       const stored = lease.stored;
       const history = await active.adapter.getNativeHistoryProjection!(lease.context);
@@ -15939,6 +15986,7 @@ export class SessionHost {
               : candidateRecovery!.outcome === "aborted" ? "aborted" : "failed"
           )
         : undefined;
+      let confirmed: AcceptedNativeTurnOutcome | undefined;
       const recovered = this.#store.transaction((store) => {
         const journal = nativeDispatchRecoveryJournal(store.findSetting(
           "session",
@@ -15951,10 +15999,14 @@ export class SessionHost {
           ? undefined
           : nativeDispatchRecoveryIsCompleted(store, current.descriptor, baseline, history);
         const acceptedOwners = journal?.entries.flatMap((entry) => {
-          const ownership = nativeDispatchHistoryOwnership(store, current.descriptor, entry, history, "accepted");
+          const ownership = nativeDispatchHistoryOwnership(store, current.descriptor, entry, history, "accepted", confirmation?.nativeTurnId);
           return ownership === undefined ? [] : [ownership];
         }) ?? [];
         const historyOwner = recovered ?? (acceptedOwners.length === 1 ? acceptedOwners[0] : undefined);
+        if (confirmation !== undefined && recovered === undefined && historyOwner !== undefined
+          && historyOwner.baseline.runId === confirmation.runId && historyOwner.baseline.attemptId === confirmation.attemptId
+          && historyOwner.codexTurnId === confirmation.nativeTurnId) confirmed = historyOwner.outcome;
+        if (confirmation !== undefined && (confirmed === undefined || confirmed === "in_progress")) return undefined;
         this.appendNativeHistory(
           store,
           current.descriptor,
@@ -16039,6 +16091,7 @@ export class SessionHost {
         void this.reconcileScheduledWorktrees();
         void this.drain(sessionId);
       }
+      return confirmed;
     }).finally(() => lease.release());
     const tail = operation.then(() => undefined, () => undefined);
     this.#nativeHistoryTails.set(sessionId, tail);
@@ -17930,7 +17983,8 @@ function nativeDispatchRecoveryIsCompleted(
   baseline: NativeDispatchRecoveryBaseline,
   history: NativeHistoryProjection
 ): NativeDispatchRecoveryCompletion | undefined {
-  return nativeDispatchHistoryOwnership(store, session, baseline, history, "recovery");
+  const ownership = nativeDispatchHistoryOwnership(store, session, baseline, history, "recovery");
+  return ownership === undefined || ownership.outcome === "in_progress" ? undefined : { ...ownership, outcome: ownership.outcome };
 }
 
 function nativeDispatchHistoryOwnership(
@@ -17938,8 +17992,9 @@ function nativeDispatchHistoryOwnership(
   session: SessionDescriptor,
   baseline: NativeDispatchRecoveryBaseline,
   history: NativeHistoryProjection,
-  mode: "recovery" | "accepted"
-): NativeDispatchRecoveryCompletion | undefined {
+  mode: "recovery" | "accepted",
+  expectedCodexTurnId?: string
+): NativeDispatchHistoryOwnership | undefined {
   const lineage = history.activeLineage;
   if (
     (mode === "recovery" ? session.binding.generation <= baseline.generation
@@ -17976,7 +18031,6 @@ function nativeDispatchHistoryOwnership(
     || (mode === "recovery" ? attempt.descriptor.endedAt === undefined : attempt.descriptor.endedAt !== undefined)) return undefined;
 
   const suffixLineage = lineage.slice(baseline.lineageCount);
-  if (suffixLineage.length < 2) return undefined;
   let expectedParent = baseline.activeEntryId;
   const suffixIds = new Set<string>();
   for (const entry of suffixLineage) {
@@ -18001,10 +18055,43 @@ function nativeDispatchHistoryOwnership(
   if (suffixLineage.slice(1).some((entry) => (eventsByEntry.get(entry.entryId) ?? []).some((event) =>
     event.payload.type === "message_complete" && event.payload.role === "user"))) return undefined;
 
-  const terminalEvents = eventsByEntry.get(suffixLineage.at(-1)!.entryId) ?? [];
+  let terminalIndex = suffixLineage.length - 1;
+  if (mode === "recovery" && store.getBackend(session.backendId).descriptor.adapterKind === "pi"
+    && userMessages[0]!.metadata?.namespace === "pi.native_history") {
+    while (terminalIndex > 0) {
+      const entryId = suffixLineage[terminalIndex]!.entryId;
+      const projections = eventsByEntry.get(entryId);
+      const control = projections?.[0];
+      if (projections?.length !== 1 || control?.metadata?.namespace !== "pi.native_history" || control.contentIndex !== 0
+        || control.metadata.fields["nativeEntryType"] !== control.projectionKind || control.payload.type !== "status"
+        || !(control.projectionKind === "model_change" && control.payload.key === "pi.history.model"
+          || control.projectionKind === "thinking_level_change" && control.payload.key === "pi.history.thinking_level")) break;
+      // A restored profile can append these controls after the completed
+      // turn. Preserve their history without attributing them to that Run.
+      suffixIds.delete(entryId);
+      terminalIndex -= 1;
+    }
+  }
+  const terminalEvents = eventsByEntry.get(suffixLineage[terminalIndex]!.entryId) ?? [];
   const terminalAssistantMessages = terminalEvents.filter((event) =>
     event.payload.type === "message_complete" && event.payload.role === "assistant");
-  if (terminalAssistantMessages.length !== 1) return undefined;
+  const turnId = userMessages[0]!.metadata?.fields["turnId"];
+  const codexTurnStatus = (key: string, state: string): boolean =>
+    typeof turnId === "string" && turnId !== ""
+    && terminalEvents.some(event => event.projectionKind === "turn_status" && event.contentIndex === 0
+      && event.payload.type === "status" && event.payload.key === key && event.metadata?.fields["turnStatus"] === state)
+    && [...eventsByEntry.values()].every(events => events.every(event =>
+      event.metadata?.namespace === "codex.native_history" && event.metadata.fields["turnId"] === turnId));
+  if (expectedCodexTurnId !== undefined && turnId === expectedCodexTurnId) {
+    if (codexTurnStatus("native_turn_in_progress", "inProgress")) return { baseline, outcome: "in_progress", nativeEntryIds: suffixIds, codexTurnId: turnId };
+    if (codexTurnStatus("native_turn_failed", "failed")) return { baseline, outcome: "failed", nativeEntryIds: suffixIds, codexTurnId: turnId };
+    if (codexTurnStatus("native_turn_interrupted", "interrupted")) return { baseline, outcome: "aborted", nativeEntryIds: suffixIds, codexTurnId: turnId };
+  }
+  if (mode === "recovery" && terminalAssistantMessages.length === 0 && codexTurnStatus("native_turn_failed", "failed")) {
+    return { baseline, outcome: "failed", nativeEntryIds: suffixIds };
+  }
+  if (terminalIndex < 1 || terminalAssistantMessages.length !== 1) return undefined;
+  if (terminalIndex < suffixLineage.length - 1 && terminalAssistantMessages[0]!.metadata?.namespace !== "pi.native_history") return undefined;
   const terminalOutcome = terminalAssistantMessages[0]!.metadata?.fields["nativeTerminalOutcome"];
   if (terminalOutcome !== "completed" && terminalOutcome !== "aborted" && terminalOutcome !== "failed") {
     return undefined;
@@ -18012,7 +18099,8 @@ function nativeDispatchHistoryOwnership(
   return {
     baseline,
     outcome: terminalOutcome,
-    nativeEntryIds: suffixIds
+    nativeEntryIds: suffixIds,
+    ...(typeof turnId === "string" && terminalOutcome === "completed" && codexTurnStatus("native_turn_completed", "completed") ? { codexTurnId: turnId } : {})
   };
 }
 

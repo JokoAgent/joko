@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
@@ -2657,7 +2658,7 @@ describe("SessionHost", () => {
     expect(adapter.effortSelections).toEqual([]);
   });
 
-  it("reconciles protocol-valid native history after service recovery without publishing replay or redispatching durable input", { timeout: 20_000 }, async () => {
+  it.each(["ssh", "local profile restore"] as const)("reconciles protocol-valid native history after service recovery without redispatching (%s)", { timeout: 20_000 }, async location => {
     const directory = mkdtempSync(join(tmpdir(), "joko-host-service-recovery-"));
     const store = new OperationalStore(join(directory, "store.db"));
     const repository = new OperationalArtifactRepository(store);
@@ -2684,7 +2685,8 @@ describe("SessionHost", () => {
       includeManagedSubagentTools: () => false,
       validateRemoteWorkspace: async () => undefined,
       processFactory: (spec) => {
-        const processHandle = new HostServiceRecoveryProcess(spec, nativeEntries, { recovering });
+        const processHandle = new HostServiceRecoveryProcess(spec, nativeEntries, { recovering,
+          appendModelControl: recovering && location === "local profile restore" });
         processes.push(processHandle);
         return processHandle;
       }
@@ -2698,8 +2700,8 @@ describe("SessionHost", () => {
         id: "remote-target",
         backendId: "pi",
         displayName: "Remote target",
-        workspaceRoot: "/workspace",
-        remoteWorkspace: { kind: "ssh", hostTargetId: "remote-target", hostId: "host-a", workspaceRoot: "/workspace" },
+        workspaceRoot: location === "ssh" ? "/workspace" : directory,
+        ...(location === "ssh" ? { remoteWorkspace: { kind: "ssh" as const, hostTargetId: "remote-target", hostId: "host-a", workspaceRoot: "/workspace" } } : {}),
         managed: true,
         trusted: true
       } as const;
@@ -2744,9 +2746,19 @@ describe("SessionHost", () => {
       expect(processes).toHaveLength(2);
       expect(processes[0]!.spec.args).toContain("--session-id");
       expect(processes[1]!.spec.args).toContain("--session");
-      expect(processes[1]!.spec.env.JOKO_PI_REMOTE_RECOVERY_IDENTITY)
-        .toBe(processes[0]!.spec.env.JOKO_PI_REMOTE_RECOVERY_IDENTITY);
-      expect(processes[0]!.spec.env.JOKO_PI_REMOTE_RECOVERY_IDENTITY).toMatch(/^[a-f0-9]{64}$/u);
+      if (location === "ssh") {
+        expect(processes[1]!.spec.env.JOKO_PI_REMOTE_RECOVERY_IDENTITY)
+          .toBe(processes[0]!.spec.env.JOKO_PI_REMOTE_RECOVERY_IDENTITY);
+        expect(processes[0]!.spec.env.JOKO_PI_REMOTE_RECOVERY_IDENTITY).toMatch(/^[a-f0-9]{64}$/u);
+      } else {
+        const commands = processes[1]!.commands.map(command => command.type);
+        expect(commands.indexOf("set_model")).toBeGreaterThanOrEqual(0);
+        expect(commands.indexOf("get_entries")).toBeGreaterThan(commands.indexOf("set_model"));
+        expect(nativeEntries.at(-1)).toMatchObject({ type: "model_change", provider: "local", modelId: "test-model" });
+        const control = store.listEvents({ sessionId }).find(event => event.payload.type === "status" && event.payload.key === "pi.history.model");
+        expect(control).toBeDefined();
+        expect(control?.runId).toBeUndefined();
+      }
       expect(processes[1]!.commands.filter((command: Record<string, unknown>) => command.type === "prompt")).toHaveLength(0);
       expect(store.getQueueItem(dispatch.value.queueItemId).state).toBe("completed");
       expect(store.getRun(dispatch.value.runId).descriptor.state).toBe("completed");
@@ -2758,7 +2770,7 @@ describe("SessionHost", () => {
           : []);
       expect(projectedText.filter((text) => text === "completed while service was unavailable")).toHaveLength(1);
       expect(projectedText).not.toContain("stale replay must remain private");
-      expect(processes[1]!.commands.slice(0, 3).map((command: Record<string, unknown>) => command.type))
+      if (location === "ssh") expect(processes[1]!.commands.slice(0, 3).map(command => command.type))
         .toEqual(["clear_queue", "abort", "get_state"]);
     } finally {
       await recoveredHost?.dispose().catch(() => undefined);
@@ -2791,6 +2803,14 @@ describe("SessionHost", () => {
       initialPrefix: true,
       mutate(entries: Record<string, unknown>[]) {
         entries.splice(entries.length - 1, 1);
+      }
+    },
+    {
+      label: "has an unrelated control entry after the assistant",
+      initialPrefix: true,
+      mutate(entries: Record<string, unknown>[]) {
+        entries.push({ type: "session_info", id: "unrelated-session-info", parentId: hostServiceLeafId(entries),
+          timestamp: new Date(20).toISOString(), name: "Unrelated session change" });
       }
     }
   ])("keeps an uncertain dispatch fenced when recovered native history $label", { timeout: 20_000 }, async ({ initialPrefix, mutate }) => {
@@ -3675,6 +3695,56 @@ describe("SessionHost", () => {
     expect(fixture.store.getBackend(adapter.id).descriptor.instanceGeneration).toBe(current.instanceGeneration);
   });
 
+  it("keeps the previous Pi task owned until a retried Backend replacement confirms exit", async () => {
+    const previous = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    const replacement = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    const fixture = await createFixture(previous);
+    const { sessionId } = (await fixture.host.createSession({
+      operationId: "create-pi-unconfirmed-retirement",
+      connection: fixture.connection,
+      targetId: "target-one",
+      title: "Pi retirement confirmation",
+      fastMode: false,
+      permissionMode: "ask",
+      planMode: false
+    })).value;
+    const originalBinding = fixture.store.getSession(sessionId).descriptor.binding;
+    const current = fixture.store.getBackend(previous.id).descriptor;
+    const close = vi.spyOn(previous, "closeSession").mockRejectedValueOnce(new JokoError({
+      code: "PI_PROCESS_KILL_UNCONFIRMED", message: "Pi did not confirm exit", phase: "shutdown",
+      retryable: true, stateMayHaveChanged: true, recovery: "Confirm the prior process exit and retry."
+    }));
+    const resumePrevious = vi.spyOn(previous, "resumeSession");
+    const replace = () => {
+      const { generation } = fixture.store.reserveBackendInstanceGeneration({ backendId: previous.id, adapterKind: current.adapterKind });
+      return fixture.host.replaceBackendInstance({
+        backendId: previous.id,
+        expectedCurrentGeneration: current.instanceGeneration,
+        perform: async (hooks) => {
+          await hooks.preparePrevious(replacement, generation);
+          const publication = fixture.store.publishBackendInstanceDescriptor({
+            descriptor: { ...current, instanceGeneration: generation },
+            expectedCurrentGeneration: current.instanceGeneration
+          });
+          if (publication.status !== "published") throw new Error("Fixture publication lost its generation fence.");
+          hooks.activateCurrent();
+        }
+      });
+    };
+
+    await expect(replace()).rejects.toMatchObject({ publicError: { code: "PI_PROCESS_KILL_UNCONFIRMED" } });
+    expect(fixture.host.currentAdapter(previous.id)).toBe(previous);
+    expect(fixture.host.isSessionActive(sessionId)).toBe(true);
+    expect(fixture.store.getBackend(previous.id).descriptor.instanceGeneration).toBe(current.instanceGeneration);
+    expect(resumePrevious).not.toHaveBeenCalled();
+
+    await replace();
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(fixture.host.currentAdapter(previous.id)).toBe(replacement);
+    expect(fixture.host.isSessionActive(sessionId)).toBe(true);
+    expect(fixture.store.getSession(sessionId).descriptor.binding).toEqual(originalBinding);
+  });
+
   it("returns only a durable, identity-matching Session export BlobRef", async () => {
     const fixture = await createFixture();
     const sessionId = (await fixture.host.createSession({
@@ -3703,6 +3773,33 @@ describe("SessionHost", () => {
 
     exportSession.mockResolvedValue({ ...artifact, id: "missing-export-artifact" });
     await expect(fixture.host.exportSession(sessionId)).rejects.toThrow("Artifact does not exist or has expired.");
+  });
+
+  it("adopts a staged Session export from its original handle after checking its owner", async () => {
+    const fixture = await createFixture();
+    const sessionId = (await fixture.host.createSession({ operationId: "create-staged-export", connection: fixture.connection,
+      targetId: "target-one", title: "Staged export", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    const exported = Buffer.from("<!doctype html><title>Staged export</title>");
+    const sourcePath = join(fixture.directory, "staged-export.html");
+    const misleadingPath = join(fixture.directory, "other-export.html");
+    writeFileSync(sourcePath, exported);
+    writeFileSync(misleadingPath, "different contents");
+    let current = false;
+    const assertCurrent = vi.fn(async () => { if (!current) throw new Error("Staged export source retired."); });
+    vi.spyOn(fixture.adapter, "exportSession").mockImplementation(async (context) => {
+      const handle = await open(sourcePath, "r");
+      try {
+        return await context.storeArtifact(misleadingPath, { fileName: "staged-export.html", mimeType: "text/html",
+          openFile: { handle, expectedSize: exported.length, assertCurrent } });
+      } finally { await handle.close(); }
+    });
+    await expect(fixture.host.exportSession(sessionId)).rejects.toThrow("Staged export source retired.");
+    expect(fixture.store.listEvents({ sessionId, limit: 100 }).filter((event) => event.payload.type === "artifact")).toHaveLength(0);
+    current = true;
+    const blob = await fixture.host.exportSession(sessionId);
+    expect(blob.sha256).toBe(createHash("sha256").update(exported).digest("hex"));
+    expect(fixture.store.hasArtifactSource(blob.id)).toBe(false);
+    expect(assertCurrent).toHaveBeenCalledTimes(2);
   });
 
   it("captures only the first exact local Backend source and revalidates it on every reveal", async () => {
@@ -14658,6 +14755,95 @@ describe("SessionHost", () => {
     await eventually(() => store.getRun(importedQueued.value.runId).descriptor.state === "completed");
   });
 
+  it.each(["user only", "reasoning", "different turn", "accepted completion", "accepted still running"] as const)("settles SSH Codex only with exact original native terminal evidence (%s)", { timeout: 20_000 }, async suffix => {
+    const directory = mkdtempSync(join(tmpdir(), "joko-remote-codex-terminal-"));
+    const store = new OperationalStore(join(directory, "store.db"));
+    const artifacts = new ArtifactStore({ rootDirectory: join(directory, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [directory] });
+    const remote = new FakeCodexAppServer(), hosts: SessionHost[] = [];
+    cleanups.push(async () => {
+      for (const host of hosts.reverse()) await host.dispose().catch(() => undefined);
+      store.close(); rmSync(directory, { recursive: true, force: true });
+    });
+    await artifacts.initialize();
+    const open = async () => {
+      const local = new FakeCodexAppServer();
+      const localHost = new CodexAppServerHost({ transportFactory: () => local.createTransport() });
+      const remoteHost = new CodexAppServerHost({ transportFactory: () => remote.createTransport() });
+      const adapter = new CodexBackendAdapter({ id: "codex-terminal", instanceGeneration: 7, host: localHost, profileDirectory: directory,
+        remoteRuntimes: { resolve: async () => ({ host: remoteHost, workspaceRoot: "/srv/project", profileKey: "b".repeat(64),
+          executionDomain: "ssh-codex-terminal-fixture", assertCurrent: () => undefined }), shutdown: () => remoteHost.shutdown() } });
+      const host = new SessionHost(store, artifacts, [adapter], { backendDescriptors: [await adapter.describe()] });
+      hosts.push(host); await host.initialize(); return { host, adapter };
+    };
+    const { host, adapter } = await open();
+    const target = { id: "codex-terminal-target", backendId: adapter.id, displayName: "Remote project", workspaceRoot: directory, managed: false, trusted: true,
+      remoteWorkspace: { kind: "ssh" as const, hostTargetId: "codex-terminal-target", hostId: "remote-host", workspaceRoot: "/srv/project" } };
+    await host.registerTarget(target);
+    const threadId = remote.seedThread("/srv/project");
+    const nativeReference = (await adapter.listNativeSessions(target))[0]!.nativeReference;
+    const connection = store.createConnection({ id: "codex-terminal-owner", name: "Owner", authKeyDigest: "fixture" });
+    const sessionId = (await host.createSession({ operationId: "codex-terminal-create", connection, targetId: target.id, title: "Recover terminal state",
+      fastMode: false, permissionMode: "ask", planMode: false, nativeStart: { kind: "attach", nativeReference } })).value.sessionId;
+    const admitted = host.enqueueInput({ operationId: "codex-terminal-input", connection, sessionId,
+      prompt: { text: "Persist the original user input", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    await eventually(() => store.getQueueItem(admitted.queueItemId).state === "backend_accepted");
+    const thread = remote.threads.get(threadId)!, turn = thread.turns.at(-1)!;
+    if (suffix === "accepted completion" || suffix === "accepted still running") {
+      const originalProxy = remote.transport!;
+      const next = suffix === "accepted still running" ? host.enqueueInput({ operationId: "codex-terminal-next", connection, sessionId,
+        prompt: { text: "Next queued input", images: [], files: [], mentions: [], disposition: "prompt" } }).value : undefined;
+      if (next !== undefined) {
+        expect(turn["status"]).toBe("inProgress");
+        await originalProxy.exit();
+        expect(remote.transport).not.toBe(originalProxy);
+        expect(store.getQueueItem(admitted.queueItemId).state).toBe("backend_accepted");
+        expect(store.getQueueItem(next.queueItemId).state).toBe("accepted");
+        expect(remote.transport?.requests.filter(request => request.method === "turn/start")).toEqual([]);
+      }
+      const items = turn["items"];
+      if (!Array.isArray(items)) throw new Error("The fixture turn has no native items.");
+      turn["items"] = [...items, { type: "agentMessage", id: "retained-completion", text: "Original native result", phase: null, memoryCitation: null, delivery: null }];
+      turn["status"] = "completed";
+      thread.status = { type: "idle" };
+      if (next === undefined) await originalProxy.exit();
+      await eventually(() => store.getQueueItem(admitted.queueItemId).state === "completed", 8_000);
+      const run = store.getRun(admitted.runId).descriptor;
+      expect(run).toMatchObject({ state: "completed", activeAttemptId: admitted.attemptId });
+      expect(store.getAttempt(admitted.attemptId).descriptor.error).toBeUndefined();
+      const events = store.listEvents({ sessionId });
+      expect(events.some(event => event.runId === admitted.runId && event.payload.type === "message_complete"
+        && event.payload.blocks.some(block => block.kind === "text" && block.text === "Original native result"))).toBe(true);
+      expect(events.some(event => event.payload.type === "error" && event.payload.error.code === "CODEX_APP_SERVER_DISCONNECTED")).toBe(false);
+      expect(remote.transport).not.toBe(originalProxy);
+      if (next === undefined) expect(remote.transport?.requests.filter(request => request.method === "turn/start")).toEqual([]);
+      else {
+        await eventually(() => store.getQueueItem(next.queueItemId).state === "backend_accepted");
+        expect(remote.transport?.requests.filter(request => request.method === "turn/start").map(request => request.params)).toEqual([
+          expect.objectContaining({ threadId, input: [{ type: "text", text: "Next queued input", text_elements: [] }] })
+        ]);
+        await remote.completeTurn(threadId, "Next native result");
+        await eventually(() => store.getQueueItem(next.queueItemId).state === "completed");
+      }
+      return;
+    }
+    thread.status = { type: "idle" };
+    turn["status"] = "failed";
+    if (suffix === "reasoning") {
+      const items = turn["items"];
+      if (!Array.isArray(items)) throw new Error("The fixture turn has no native items.");
+      turn["items"] = [...items, { type: "reasoning", id: "retained-reasoning", summary: ["Stopped before writing an answer"], content: [] }];
+    }
+    if (suffix === "different turn") thread.turns.push({ id: "unrelated-terminal-turn", status: "failed", items: [], error: null });
+
+    const { host: restarted } = await open();
+    expect(store.getRun(admitted.runId).descriptor.state).toBe("dispatch_unknown");
+    await restarted.getTree(sessionId);
+    const expected = suffix === "different turn" ? "dispatch_unknown" : "failed";
+    expect(store.getQueueItem(admitted.queueItemId).state).toBe(expected);
+    expect(store.getRun(admitted.runId).descriptor.state).toBe(expected);
+    expect(remote.transport?.requests.filter(request => request.method === "turn/start")).toEqual([]);
+  });
+
   it("reconciles remote Codex text acceptance and terminal receipts with the durable Queue, Run, Attempt, and Operation", async () => {
     const directory = mkdtempSync(join(tmpdir(), "joko-remote-codex-dispatch-host-"));
     const store = new OperationalStore(join(directory, "store.db"));
@@ -16193,13 +16379,13 @@ interface HostServiceRecoveryProcessOptions {
   readonly outcome?: "completed" | "aborted" | "failed";
   readonly persistNativeTurn?: boolean;
   readonly mutatePrefixOnPrompt?: boolean;
+  readonly appendModelControl?: boolean;
 }
 
 class HostServiceRecoveryProcess extends EventEmitter implements PiProcessHandle {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
   readonly stdin: Writable;
-  readonly pid: number;
   readonly serviceRecovery: { readonly required: true } | undefined;
   readonly spec: PiProcessSpec;
   readonly commands: Record<string, unknown>[] = [];
@@ -16220,8 +16406,7 @@ class HostServiceRecoveryProcess extends EventEmitter implements PiProcessHandle
     this.spec = spec;
     this.#entries = entries;
     this.#options = options;
-    this.serviceRecovery = options.recovering ? { required: true } : undefined;
-    this.pid = options.recovering ? 702 : 701;
+    this.serviceRecovery = options.recovering && spec.remoteWorkspace !== undefined ? { required: true } : undefined;
     const sessionDirectory = hostServiceArgument(spec.args, "--session-dir");
     const resumedSession = hostServiceOptionalArgument(spec.args, "--session");
     this.#sessionId = hostServiceOptionalArgument(spec.args, "--session-id") ??
@@ -16391,6 +16576,12 @@ class HostServiceRecoveryProcess extends EventEmitter implements PiProcessHandle
         return;
       }
       case "set_model":
+        if (this.#options.appendModelControl) {
+          const entry = { type: "model_change", id: `service-recovery-model-${this.#entries.length}`, parentId: hostServiceLeafId(this.#entries),
+            timestamp: new Date(20).toISOString(), provider: command.provider, modelId: command.modelId };
+          this.#entries.push(entry);
+          writeFileSync(this.#sessionFile, `${JSON.stringify(entry)}\n`, { flag: "a" });
+        }
         this.#success(command, {
           provider: String(command.provider ?? "local"),
           id: String(command.modelId ?? "test-model"),
