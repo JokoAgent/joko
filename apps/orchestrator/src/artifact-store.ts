@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { copyFile, type FileHandle, lstat, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
+import { copyFile, type FileHandle, lstat, mkdir, open, realpath, rename, rm, stat, unlink } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Readable } from "node:stream";
@@ -32,6 +32,7 @@ export interface TransferTicket {
 export interface ArtifactRepository {
   putArtifact(record: ArtifactRecord): Promise<void>;
   getArtifact(id: string): Promise<ArtifactRecord | undefined>;
+  recordStorageAccess?(id: string, at: number): void;
   findPermanentArtifact(input: { readonly storagePath: string; readonly mimeType: string; readonly fileName?: string }): Promise<ArtifactRecord | undefined>;
   createTransferTicket(ticket: TransferTicket): Promise<void>;
   consumeTransferTicket(id: string, secretDigest: string, direction: TransferTicket["direction"], now: number): Promise<TransferTicket | undefined>;
@@ -313,6 +314,7 @@ export class ArtifactStore {
     const artifact = await this.requireArtifact(blob.id);
     assertBlobIdentity(blob, artifact);
     await this.verifyStoragePath(artifact);
+    this.#recordStorageAccess(artifact);
     return artifact.storagePath;
   }
 
@@ -338,6 +340,7 @@ export class ArtifactStore {
         || createHash("sha256").update(data).digest("hex") !== artifact.sha256.toLowerCase()) {
         throw new Error("Artifact content changed after it was registered.");
       }
+      if (dispatch === undefined) this.#recordStorageAccess(artifact);
       return { data, mimeType: artifact.mimeType };
     } finally {
       await handle.close().catch(() => undefined);
@@ -386,6 +389,7 @@ export class ArtifactStore {
       // Bind the stream to the verified handle. Opening by path after the
       // verification would leave a replace-with-symlink race between those
       // two operations. autoClose transfers handle ownership to the stream.
+      this.#recordStorageAccess(artifact);
       return { artifact, stream: handle.createReadStream({ autoClose: true, start: 0 }) };
     } catch (error) {
       await handle.close().catch(() => undefined);
@@ -393,15 +397,31 @@ export class ArtifactStore {
     }
   }
 
+  #recordStorageAccess(artifact: ArtifactRecord): void {
+    if (!artifact.mimeType.startsWith("image/")) return;
+    try {
+      this.#options.repository.recordStorageAccess?.(artifact.id, this.#now());
+    } catch {
+      // Optional retention bookkeeping must not interrupt reads.
+    }
+  }
+
   async garbageCollect(): Promise<number> {
     const records = await this.#options.repository.deleteExpiredArtifacts(this.#now());
+    const failures: unknown[] = [];
     let collected = 0;
     for (const record of records) {
-      await this.verifyStoragePath(record);
-      if (await this.#options.repository.hasLiveStorageReference(record.storagePath)) continue;
-      await rm(record.storagePath, { force: true });
-      collected += 1;
+      try {
+        const verified = await this.verifyStoragePath(record).catch(ignoreMissingArtifactFile);
+        if (verified === undefined) continue;
+        if (await this.#options.repository.hasLiveStorageReference(record.storagePath)) continue;
+        const removed = await unlink(record.storagePath).then(() => true, ignoreMissingArtifactFile);
+        if (removed) collected += 1;
+      } catch (error) {
+        failures.push(error);
+      }
     }
+    if (failures.length > 0) throw new AggregateError(failures, "Some expired artifact files could not be removed.");
     return collected;
   }
 
@@ -582,6 +602,11 @@ export class ArtifactStore {
     }
     return { canonical, info };
   }
+}
+
+function ignoreMissingArtifactFile(error: unknown): undefined {
+  if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;
+  return undefined;
 }
 
 function sameFileIdentity(
