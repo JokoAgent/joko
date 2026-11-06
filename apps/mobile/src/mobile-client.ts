@@ -68,10 +68,10 @@ import {
   SetSessionPermissionMutationSchema, SetSessionPlanModeMutationSchema, TargetState, capabilityNames,
   StartReviewMutationSchema, TriggerScheduleMutationSchema, UpdateScheduleMutationSchema,
   UpdateVoiceInputServiceSettingsMutationSchema, VoiceInputServiceSettingsPatchSchema,
-  FileKind, ImageRefSchema, ResourceKind, RuntimeCommandInputMode,
+  FileKind, ImageRefSchema, ResourceKind, RuntimeCommandInputMode, WorkspaceFileChangeKind, WorkspaceKind,
   type Artifact, type BackendDescriptor, type BlobRef, type Device, type DiscoveredNodeRecord, type Event, type EventCursor, type FilePreview, type FileRevision, type Interaction,
   type Operation, type OperationMutation, type QueueControl, type QueueItem, type Schedule, type Session, type Snapshot, type Target, type TaskTagDeletePreview,
-  type WorkspaceEntry, type WorkspaceSearchMatch
+  type WorkspaceEntry, type WorkspaceFileChange, type WorkspaceSearchMatch
 } from "@joko/contracts";
 import { mobileVoiceCredentialBindingChanged, type MobileVoiceSettingsTransport } from "./mobile-voice-service-settings";
 import { McpAppNativeOperation, McpAppOperation, McpAppNativeServiceOperateRequestSchema, McpAppServiceOperateRequestSchema } from "@joko/contracts";
@@ -198,6 +198,7 @@ import {
   workspaceBasename,
   workspaceEntryRevisionKey,
   workspaceParentPath,
+  workspaceSearchEntryRevision,
   type MobileFileSearchResult,
   type MobileFilePreview,
   type MobileFilesComposerResult,
@@ -333,13 +334,15 @@ import {
 } from "./mobile-workspace-path-paste";
 import {
   mergeMobileNewTaskUnsentInput,
+  normalizeMobileNewTaskWorktree,
   type MobileNewTaskCreateSubmission,
   type MobileNewTaskDraft,
   type MobileNewTaskDraftIdentity,
   type MobileNewTaskDraftSnapshot,
   type MobileNewTaskDraftStore,
   type MobileNewTaskSendSubmission,
-  type MobileNewTaskSubmission
+  type MobileNewTaskSubmission,
+  type MobileNewTaskWorktree
 } from "./new-task-draft-store";
 import {
   assertMobileModelSelection,
@@ -7178,25 +7181,29 @@ export class MobileClient {
       return;
     }
     if (context.key !== this.#state.files.authorityKey) return;
+    const epoch = this.#filesEpoch;
     this.#filesListAbort?.abort();
     this.#filesSearchAbort?.abort();
     this.#filesPreviewAbort?.abort();
     await this.#releaseFilesBinaryPreviews().catch(() => undefined);
-    if (!this.#currentFiles(this.#filesEpoch, context.key)) return;
+    if (!this.#currentFiles(epoch, context.key) || this.#credential !== context.credential) return;
     if (this.#filesRefreshTimer !== undefined) clearTimeout(this.#filesRefreshTimer);
     this.#filesRefreshTimer = undefined;
-    const epoch = this.#filesEpoch;
-    const location = this.#state.files.location;
-    const search = {
-      query: this.#state.files.searchQuery,
-      mode: this.#state.files.searchMode,
-      caseSensitive: this.#state.files.searchCaseSensitive
-    };
     this.#set({ files: { ...this.#state.files, status: "loading", preview: undefined, error: undefined } });
-    if (!await this.#loadFiles(context, location, epoch)) return;
-    if (search.query && this.#currentFiles(epoch, context.key)) {
-      await this.searchFiles(search.query, search.mode, search.caseSensitive);
+    await this.#reloadFiles(context, epoch);
+    if (this.#currentFiles(epoch, context.key) && this.#credential === context.credential && context.authority.watchSupported
+      && this.#state.files.status === "ready" && (this.#state.files.watchStatus === "idle" || this.#state.files.watchStatus === "error")) {
+      void this.#watchFiles(context, epoch);
     }
+  }
+
+  async #reloadFiles(context: MobileFilesContext, epoch: number, watchSignal?: AbortSignal): Promise<void> {
+    const current = () => !watchSignal?.aborted && this.#currentFiles(epoch, context.key) && this.#credential === context.credential;
+    if (!current()) return;
+    const location = this.#state.files.location;
+    if (!await this.#loadFiles(context, location, epoch, watchSignal) || !current()) return;
+    const { searchQuery, searchMode, searchCaseSensitive } = this.#state.files;
+    if (searchQuery) await this.searchFiles(searchQuery, searchMode, searchCaseSensitive);
   }
 
   async openFilesDirectory(relativePath: string): Promise<void> {
@@ -7329,9 +7336,10 @@ export class MobileClient {
     const path = artifact ? "" : canonicalWorkspacePath(source.kind === "workspace-entry" ? source.entry.relativePath
       : source.kind === "search-result" && source.result.kind !== "artifact" ? source.result.kind === "workspace-content" ? source.result.match.relativePath : source.result.relativePath : "");
     const title = artifact ? artifactTitle(artifact) : workspaceBasename(path);
+    const opening = { title, sourceLabel: artifact ? "Generated" : path, workspacePath: artifact ? undefined : path,
+      mediaType: artifact?.blob?.mediaType ?? "application/octet-stream", byteSize: artifact?.blob?.byteSize ?? 0n, revisionKey: "resolving:" + title };
     this.#set({ files: { ...this.#state.files, previewPager: undefined,
-      preview: prior?.kind === "text" && prior.sourceLabel === path ? prior : { title, sourceLabel: artifact ? "Generated" : path,
-        mediaType: artifact?.blob?.mediaType ?? "application/octet-stream", byteSize: artifact?.blob?.byteSize ?? 0n, revisionKey: "resolving:" + title, kind: "loading" } } });
+      preview: prior?.kind === "text" && prior.workspacePath === path ? prior : { ...opening, kind: "loading" } } });
     let timedOut = false;
     const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, 15_000);
     try {
@@ -7357,8 +7365,10 @@ export class MobileClient {
         const entry = directory.entries.find((item) => item.relativePath === path);
         if (!directory.revision || !entry?.revision || entry.kind !== FileKind.REGULAR) throw new Error("The selected preview file is no longer available.");
         if (source.kind === "workspace-entry" && !sameFilesWorkspaceEntry(entry, source.entry)) throw new Error("The selected preview file changed.");
-        if (source.kind === "search-result" && source.result.kind === "workspace-content"
-          && (!source.result.match.revision || workspaceEntryRevisionKey(source.result.match.revision) !== workspaceEntryRevisionKey(entry.revision))) throw new Error("The file search result changed.");
+        if (source.kind === "search-result" && source.result.kind === "workspace-content") {
+          const observed = workspaceSearchEntryRevision(source.result.match);
+          if (!observed || workspaceEntryRevisionKey(observed) !== workspaceEntryRevisionKey(entry.revision)) throw new Error("The file search result changed.");
+        }
         pages = mobileWorkspacePreviewPages(directory.entries, sort, entry, source.kind === "search-result" ? source : { kind: "workspace-entry", entry });
         window = { kind: "workspace", parent, revision: directory.revision }; selectedKey = JSON.stringify(["workspace", entry.workspaceId, path]);
       }
@@ -7381,8 +7391,7 @@ export class MobileClient {
     } catch (error) {
       if (!this.#currentFiles(epoch, context.key) || this.#filesPagerOpeningAbort !== controller || controller.signal.aborted && !timedOut) return;
       this.#retireFilesPreviewPager();
-      this.#set({ files: { ...this.#state.files, previewPager: undefined, preview: { title, sourceLabel: artifact ? "Generated" : path,
-        mediaType: artifact?.blob?.mediaType ?? "application/octet-stream", byteSize: artifact?.blob?.byteSize ?? 0n,
+      this.#set({ files: { ...this.#state.files, previewPager: undefined, preview: { ...opening,
         revisionKey: "unavailable:" + title, kind: "error", reason: timedOut ? "The file preview timed out. Open Files again." : message(error) } } });
     } finally { clearTimeout(deadline); if (this.#filesPagerOpeningAbort === controller) this.#filesPagerOpeningAbort = undefined; }
   }
@@ -7400,6 +7409,7 @@ export class MobileClient {
     const abort = () => controller.abort(); lease.controller.signal.addEventListener("abort", abort, { once: true });
     lease.descriptor = { ...lease.descriptor, index };
     const base = { title: page.title, sourceLabel: page.kind === "workspace" ? page.entry.relativePath : "Generated",
+      workspacePath: page.kind === "workspace" ? page.entry.relativePath : undefined,
       mediaType: page.mediaType, byteSize: page.byteSize, revisionKey: page.key };
     this.#set({ files: { ...this.#state.files, previewPager: lease.descriptor, preview: { ...base, kind: "loading" } } });
     let timedOut = false; let windowChanged: string | undefined; const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, 15_000);
@@ -7498,10 +7508,11 @@ export class MobileClient {
       return;
     }
     if (result.kind === "workspace-content") {
-      if (!result.match.revision) throw new Error("The search result is missing its observed file revision.");
+      const revision = workspaceSearchEntryRevision(result.match);
+      if (!revision) throw new Error("The search result is missing its observed file revision.");
       await this.#previewWorkspaceFile(
         result.match.relativePath,
-        result.match.revision,
+        revision,
         workspaceBasename(result.match.relativePath)
       );
       return;
@@ -9660,6 +9671,40 @@ export class MobileClient {
     return key && this.network.objectiveRpc ? `${key}\u001fobjective-create\u001f${this.#epoch}` : undefined;
   }
 
+  newTaskWorktreeOwnerKey(targetId: string): string | undefined {
+    const key = this.#newTaskAuthorityKey(targetId), owner = this.#state.owner;
+    const target = uniqueValue(owner?.targets ?? [], candidate => candidate.targetId === targetId);
+    const workspace = uniqueValue(owner?.workspaces ?? [], candidate => candidate.workspaceId === target?.workspaceId
+      && candidate.targetId === targetId);
+    return key && target?.location?.kind.case === "serviceNode" && workspace?.kind === WorkspaceKind.USER_PROJECT
+      ? `${key}\u001fnew-task-worktree\u001f${this.#epoch}` : undefined;
+  }
+
+  async loadNewTaskWorktree(targetId: string, signal?: AbortSignal): Promise<MobileAutomationWorktreeProof> {
+    const credential = this.#ready(), key = this.newTaskWorktreeOwnerKey(targetId);
+    if (!key) throw new Error("Choose a current local project before loading Worktree options.");
+    const assertCurrent = () => {
+      if (signal?.aborted || this.#credential !== credential || this.newTaskWorktreeOwnerKey(targetId) !== key) {
+        throw new Error("The project or saved node changed while Worktree options were loading.");
+      }
+    };
+    let probe: Awaited<ReturnType<MobileNetwork["probeTargetWorktree"]>>;
+    try {
+      probe = await this.network.probeTargetWorktree(credential, targetId, signal ?? this.#abort?.signal);
+    } catch (error) {
+      const code = (error as { readonly code?: number }).code;
+      if (code !== Code.Unimplemented && code !== Code.Unavailable) throw error;
+      probe = { targetId, eligibility: "unavailable", canRefreshRemote: false };
+    }
+    assertCurrent();
+    if (probe.targetId !== targetId) throw new Error("The Worktree probe returned a different project.");
+    const sources = probe.eligibility === "eligible"
+      ? await this.network.listTargetWorktreeSources(credential, targetId, signal ?? this.#abort?.signal) : [];
+    assertCurrent();
+    return { targetId, eligibility: probe.eligibility, canRefreshRemote: probe.canRefreshRemote,
+      sources: sources.map(source => ({ ...source })) };
+  }
+
   newTaskModels(targetId: string) {
     if (!this.#newTaskAuthorityKey(targetId)) return [];
     const owner = this.#state.owner;
@@ -9789,8 +9834,9 @@ export class MobileClient {
   }
 
   async create(targetId: string, name: string, firstInput: MobileComposerDraft, objective?: MobileObjectiveInput, collaboration?: MobileWorkerForm,
-    uploadObserver?: MobileNewTaskUploadObserver): Promise<MobileNewTaskResult> {
+    uploadObserver?: MobileNewTaskUploadObserver, worktree?: MobileNewTaskWorktree): Promise<MobileNewTaskResult> {
     const input = normalizeMobileComposerDraft(firstInput);
+    const worktreeInput = worktree === undefined ? undefined : normalizeMobileNewTaskWorktree(worktree);
     const objectiveInput = objective === undefined ? undefined : normalizeMobileObjectiveInput(objective);
     const workerForm = collaboration === undefined ? undefined : normalizeMobileWorkerForm(collaboration);
     if (workerForm && (!this.newTaskCollaborationOwnerKey(targetId) || workerForm.sourceScope !== this.newTaskCollaborationScope(targetId, workerForm.targetId))) throw new Error("The collaboration projects or saved node changed. Confirm the retained configuration again.");
@@ -9822,6 +9868,7 @@ export class MobileClient {
     }
     const authorityKey = this.#newTaskAuthorityKey(targetId);
     if (!authorityKey) throw new Error("The selected project authority is unavailable.");
+    if (worktreeInput && !this.newTaskWorktreeOwnerKey(targetId)) throw new Error("This project cannot create an isolated Worktree task.");
     const receivingModel = resolveMobileExplicitNewTaskModelAuthority(owner, backend.backendId, this.newTaskModelSelection(targetId))
       ?? resolveMobileNewTaskDefaultModelAuthority(owner, backend.backendId);
     const attachmentControls = this.newTaskAttachmentControls(targetId);
@@ -9840,7 +9887,8 @@ export class MobileClient {
     this.#newTaskSubmissionActive = true;
     this.#newTaskUploadObserver = uploadObserver;
     try {
-      const submission = await this.newTaskDrafts.beginSubmission(identity, { targetId, name, input, ...(workerForm ? { collaboration: workerForm } : {}) }, {
+      const submission = await this.newTaskDrafts.beginSubmission(identity, { targetId, name, input,
+        ...(worktreeInput === undefined ? {} : { worktree: worktreeInput }), ...(workerForm ? { collaboration: workerForm } : {}) }, {
         connectionId: credential.connectionId,
         serverId: credential.serverId,
         backendId: target.backendId,
@@ -9856,6 +9904,15 @@ export class MobileClient {
       }
       try {
         await this.network.prepareTarget(credential, target, this.#abort?.signal);
+        if (submission.worktree) {
+          const proof = await this.loadNewTaskWorktree(targetId);
+          this.#assertNewTaskCreateAuthority(submission);
+          if (proof.eligibility !== "eligible" || submission.worktree.sourceRef !== undefined
+            && !proof.sources.some(source => source.ref === submission.worktree!.sourceRef)
+            || submission.worktree.refreshRemote && !proof.canRefreshRemote) {
+            throw new Error("The selected Worktree source is unavailable. Review the retained draft and reload its branches.");
+          }
+        }
         if (objectiveInput === undefined) await this.#validateNewTaskSubmissionInput(submission, authorityKey);
         else this.#assertNewTaskCreateAuthority(submission);
       } catch (error) {
@@ -9904,7 +9961,10 @@ export class MobileClient {
           })
         }),
         permissionMode: PermissionMode.ASK,
-        initialPlacement: NativeSessionPlacement.PROJECT
+        initialPlacement: NativeSessionPlacement.PROJECT,
+        useWorktree: submission.worktree !== undefined,
+        ...(submission.worktree?.sourceRef === undefined ? {} : { worktreeSourceRef: submission.worktree.sourceRef }),
+        refreshWorktreeRemote: submission.worktree?.refreshRemote ?? false
       }) }
     });
   }
@@ -9922,7 +9982,8 @@ export class MobileClient {
       || !target || target.backendId !== submission.backendId || target.state !== TargetState.ACTIVE
       || !revision || revision.value.toString(10) !== submission.targetRevision
       || (revision.etag || undefined) !== submission.targetRevisionEtag
-      || !backend || !supportsText(backend) || submission.model !== null && !model) {
+      || !backend || !supportsText(backend) || submission.model !== null && !model
+      || submission.worktree !== undefined && !this.newTaskWorktreeOwnerKey(submission.targetId)) {
       throw new Error("The project or Backend changed while this task was being prepared. Review the retained draft and try again.");
     }
   }
@@ -13284,7 +13345,8 @@ export class MobileClient {
       }
       if (!result.accepted) return { kind: "rejected" };
       this.#messageRewindPreviews.delete(preview);
-      this.#clearHistory(); await this.refresh();
+      if (mode === "dialogue") this.#clearHistory();
+      await this.refresh();
       if (cleanupError && this.#foreground && this.#activeProfileId === profileId) this.#set({ error: cleanupError });
       return this.#foreground && this.#activeProfileId === profileId && this.#state.selectedId === session.sessionId
         ? { kind: "rewound", mode } : { kind: "retired" };
@@ -15516,7 +15578,7 @@ export class MobileClient {
       throw new Error("The selected Workspace file is no longer in the current file index.");
     }
     if (source.kind === "search-result" && source.result.kind === "workspace-content") {
-      const revision = source.result.match.revision;
+      const revision = workspaceSearchEntryRevision(source.result.match);
       if (!revision || workspaceEntryRevisionKey(revision) !== workspaceEntryRevisionKey(entry.revision)) {
         throw new Error("The selected Workspace search result changed before it could be shared.");
       }
@@ -15882,7 +15944,7 @@ export class MobileClient {
     }
     workspaceEntryRevisionKey(entry.revision);
     if (source.result.kind === "workspace-content") {
-      const observed = source.result.match.revision;
+      const observed = workspaceSearchEntryRevision(source.result.match);
       if (!observed || workspaceEntryRevisionKey(observed) !== workspaceEntryRevisionKey(entry.revision)) {
         throw new Error("The Workspace search result changed before it could be added.");
       }
@@ -16036,13 +16098,21 @@ export class MobileClient {
   async #loadFiles(
     context: MobileFilesContext,
     location: MobileFilesState["location"],
-    epoch: number
+    epoch: number,
+    watchSignal?: AbortSignal
   ): Promise<boolean> {
     this.#filesListAbort?.abort();
     const controller = new AbortController();
     this.#filesListAbort = controller;
+    const abort = () => controller.abort();
+    watchSignal?.addEventListener("abort", abort, { once: true });
+    if (watchSignal?.aborted) abort();
     const parentPath = location.kind === "workspace" ? location.path : "";
+    const ownerEpoch = this.#epoch;
+    const current = () => !controller.signal.aborted && this.#filesListAbort === controller
+      && this.#credential === context.credential && this.#currentFiles(epoch, context.key);
     try {
+      if (!current()) return false;
       const [directory, index, artifacts] = await Promise.all([
         this.network.listWorkspaceDirectory(
           context.credential,
@@ -16061,73 +16131,93 @@ export class MobileClient {
           controller.signal
         )
       ]);
-      if (controller.signal.aborted || this.#filesListAbort !== controller
-        || !this.#currentFiles(epoch, context.key)) return false;
+      if (!current()) return false;
+      const files = this.#state.files;
+      const keepLists = watchSignal !== undefined && files.status === "ready";
       this.#set({ files: {
-        ...this.#state.files,
+        ...files,
         status: "ready",
         authorityKey: context.key,
         sessionId: context.authority.sessionId,
         workspace: context.authority.workspace,
-        location: this.#state.files.location.kind === "generated" ? this.#state.files.location : location,
-        entries: sortWorkspaceEntries(directory.entries),
+        location: files.location.kind === "generated" ? files.location : location,
+        entries: keepLists && directory.revision === files.directoryRevision ? files.entries : sortWorkspaceEntries(directory.entries),
         directoryRevision: directory.revision,
         fileIndex: [...index.paths].sort((left, right) => left.localeCompare(right, "en", { numeric: true })),
         fileIndexRevision: index.revision,
         fileIndexTruncated: index.truncated,
-        artifacts: sortArtifacts(artifacts.artifacts),
+        artifacts: keepLists && artifacts.revision === files.artifactsRevision ? files.artifacts : sortArtifacts(artifacts.artifacts),
         artifactsRevision: artifacts.revision,
         error: undefined
       } });
       return true;
     } catch (error) {
-      if (controller.signal.aborted || !this.#currentFiles(epoch, context.key)) return false;
-      this.#set({ files: { ...this.#state.files, status: "error", error: message(error) } });
+      if (!current() || await this.#invalidateRevokedOwnerRead(error, ownerEpoch, context.credential) || !current()) return false;
+      const files = this.#state.files;
+      const retain = watchSignal !== undefined && files.status === "ready" && (error as { code?: number })?.code !== Code.PermissionDenied;
+      if (!retain && files.preview !== undefined) {
+        this.closeFilesPreview();
+        if (!current()) return false;
+      }
+      this.#set({ files: { ...this.#state.files, status: retain ? "ready" : "error", error: message(error) } });
       return false;
     } finally {
+      watchSignal?.removeEventListener("abort", abort);
       if (this.#filesListAbort === controller) this.#filesListAbort = undefined;
     }
   }
 
   async #watchFiles(context: MobileFilesContext, epoch: number): Promise<void> {
+    if (!this.#currentFiles(epoch, context.key) || this.#credential !== context.credential) return;
     this.#filesWatchAbort?.abort();
     const controller = new AbortController();
     this.#filesWatchAbort = controller;
-    if (!this.#currentFiles(epoch, context.key)) return;
-    this.#set({ files: { ...this.#state.files, watchStatus: "watching", watchError: undefined } });
+    const ownerEpoch = this.#epoch;
+    const current = () => !controller.signal.aborted && this.#filesWatchAbort === controller
+      && this.#credential === context.credential && this.#currentFiles(epoch, context.key);
+    let retryDelay = 250;
     try {
-      for await (const _change of this.network.watchWorkspace(
-        context.credential,
-        context.authority.workspace.workspaceId,
-        controller.signal
-      )) {
-        if (controller.signal.aborted || this.#filesWatchAbort !== controller
-          || !this.#currentFiles(epoch, context.key)) return;
-        this.#scheduleFilesRefresh(context, epoch);
+      while (current()) {
+        this.#set({ files: { ...this.#state.files, watchStatus: "watching", watchError: undefined } });
+        if (!current()) return;
+        let watchError = "Workspace change monitoring ended before Files was closed.";
+        let retry = true;
+        try {
+          for await (const change of this.network.watchWorkspace(context.credential, context.authority.workspace.workspaceId, controller.signal)) {
+            if (!current()) return;
+            if (change.kind !== WorkspaceFileChangeKind.RESYNC) retryDelay = 250;
+            this.#scheduleFilesRefresh(context, epoch, controller.signal, change);
+          }
+        } catch (error) {
+          if (!current() || await this.#invalidateRevokedOwnerRead(error, ownerEpoch, context.credential) || !current()) return;
+          const code = (error as { code?: number })?.code;
+          retry = !isRevoked(error) && code !== Code.PermissionDenied && code !== Code.FailedPrecondition
+            && code !== Code.NotFound && code !== Code.Unimplemented && code !== Code.InvalidArgument;
+          watchError = message(error);
+        }
+        if (!current()) return;
+        // A broken stream may have missed a change to the displayed Workspace file.
+        if (this.#state.files.preview?.workspacePath !== undefined) this.closeFilesPreview();
+        if (!current()) return;
+        this.#set({ files: { ...this.#state.files, watchStatus: retry ? "error" : "unavailable", watchError } });
+        if (!retry) return;
+        await mobileTaskSharingDelay(retryDelay, controller.signal).catch(() => undefined);
+        retryDelay = Math.min(retryDelay * 2, 2_000);
       }
-      if (!controller.signal.aborted && this.#currentFiles(epoch, context.key)) {
-        this.#set({ files: { ...this.#state.files, watchStatus: "error",
-          watchError: "Workspace change monitoring ended before Files was closed." } });
-      }
-    } catch (error) {
-      if (controller.signal.aborted || !this.#currentFiles(epoch, context.key)) return;
-      this.#set({ files: { ...this.#state.files, watchStatus: "error", watchError: message(error) } });
     } finally {
+      controller.abort();
       if (this.#filesWatchAbort === controller) this.#filesWatchAbort = undefined;
     }
   }
 
-  #scheduleFilesRefresh(context: MobileFilesContext, epoch: number): void {
-    this.#filesPreviewAbort?.abort();
-    this.#filesPreviewAbort = undefined;
-    void this.#releaseFilesBinaryPreviews().catch(() => undefined);
-    if (this.#state.files.preview) {
-      this.#set({ files: { ...this.#state.files, preview: undefined } });
-    }
+  #scheduleFilesRefresh(context: MobileFilesContext, epoch: number, signal: AbortSignal, change: WorkspaceFileChange): void {
+    const path = this.#state.files.preview?.workspacePath;
+    if (path !== undefined && workspaceWatchChangeAffectsPath(change, path)) this.closeFilesPreview();
+    if (signal.aborted || !this.#currentFiles(epoch, context.key) || this.#credential !== context.credential) return;
     if (this.#filesRefreshTimer !== undefined) clearTimeout(this.#filesRefreshTimer);
     this.#filesRefreshTimer = setTimeout(() => {
       this.#filesRefreshTimer = undefined;
-      if (this.#currentFiles(epoch, context.key)) void this.refreshFiles();
+      void this.#reloadFiles(context, epoch, signal);
     }, 180);
   }
 
@@ -16143,7 +16233,7 @@ export class MobileClient {
     this.#filesPreviewAbort = controller;
     const epoch = this.#filesEpoch;
     const provisional = {
-      title: workspaceBasename(path), sourceLabel: path, mediaType: "application/octet-stream",
+      title: workspaceBasename(path), sourceLabel: path, workspacePath: path, mediaType: "application/octet-stream",
       byteSize: 0n, revisionKey: `resolving:${path}`
     };
     this.#set({ files: { ...this.#state.files, preview: { ...provisional, kind: "loading" } } });
@@ -16185,7 +16275,7 @@ export class MobileClient {
     const epoch = this.#filesEpoch;
     const page = this.#filesPreviewPager?.descriptor.pages[this.#filesPreviewPager.descriptor.index];
     const provisional = {
-      title, sourceLabel: path, mediaType: page?.kind === "workspace" && page.entry.relativePath === path ? page.mediaType : "application/octet-stream",
+      title, sourceLabel: path, workspacePath: path, mediaType: page?.kind === "workspace" && page.entry.relativePath === path ? page.mediaType : "application/octet-stream",
       byteSize: revision.byteSize, revisionKey: workspaceEntryRevisionKey(revision)
     };
     this.#set({ files: { ...this.#state.files, preview: { ...provisional, kind: "loading" } } });
@@ -16270,6 +16360,7 @@ export class MobileClient {
     const base = {
       title,
       sourceLabel: entry.relativePath,
+      workspacePath: entry.relativePath,
       fileName: workspaceBasename(entry.relativePath),
       mediaType,
       byteSize: revision.byteSize,
@@ -16834,7 +16925,7 @@ export class MobileClient {
               "session-shell", "session-reset", "session-review", "session-clone", "session-fork", "session-side-chat", "session-rewind", "workspace-rewind", "task-tag", "model-favorite"].includes(pending.kind)
             && this.#current(epoch)) {
             await this.refresh();
-            if ((pending.kind === "message-delete" || messageRewind) && this.#foreground
+            if ((pending.kind === "message-delete" || pending.kind === "session-rewind") && this.#foreground
               && this.#state.selectedId === pending.sessionId) this.#clearHistory();
             return;
           }
@@ -17158,6 +17249,15 @@ function filesComposerSourceIsCurrent(files: MobileFilesState, source: MobileFil
   return files.searchResults.includes(source.result);
 }
 
+function workspaceWatchChangeAffectsPath(change: WorkspaceFileChange, path: string): boolean {
+  if (change.kind === WorkspaceFileChangeKind.RESYNC) return false;
+  if (change.kind === WorkspaceFileChangeKind.OVERFLOW || change.relativePath === path) return true;
+  if (change.kind === WorkspaceFileChangeKind.RENAMED
+    && (change.previousRelativePath === path || path.startsWith(`${change.previousRelativePath}/`))) return true;
+  return (change.kind === WorkspaceFileChangeKind.RENAMED || change.kind === WorkspaceFileChangeKind.DELETED)
+    && path.startsWith(`${change.relativePath}/`);
+}
+
 function mobileFilesWorkspaceClipboardValue(relativePath: string): Pick<MobileFilesClipboardLease, "text" | "kind"> {
   const path = canonicalWorkspacePath(relativePath);
   if (!path) throw new Error("The canonical Workspace file path is unavailable.");
@@ -17302,8 +17402,9 @@ function mobileGalleryPageMatchesFilesSource(
     ? source.result.match.relativePath
     : source.result.relativePath;
   if (page.source.relativePath !== path) return false;
-  return source.result.kind !== "workspace-content" || !source.result.match.revision
-    || page.source.revisionKey === workspaceEntryRevisionKey(source.result.match.revision);
+  if (source.result.kind !== "workspace-content") return true;
+  const revision = workspaceSearchEntryRevision(source.result.match);
+  return revision !== undefined && page.source.revisionKey === workspaceEntryRevisionKey(revision);
 }
 
 function mobileFilesGalleryWindowKey(files: MobileFilesState): string {
@@ -17328,7 +17429,8 @@ function mobileFilesGalleryWindowKey(files: MobileFilesState): string {
   const search = files.searchResults.map((result) => {
     if (result.kind === "artifact") return `artifact:${result.artifact.artifactId}`;
     if (result.kind === "workspace-name") return `name:${result.relativePath}`;
-    return `content:${result.match.relativePath}:${result.match.revision ? workspaceEntryRevisionKey(result.match.revision) : ""}`;
+    const revision = workspaceSearchEntryRevision(result.match);
+    return `content:${result.match.relativePath}:${revision ? workspaceEntryRevisionKey(revision) : ""}`;
   }).join("\u001d");
   return [
     files.authorityKey ?? "",

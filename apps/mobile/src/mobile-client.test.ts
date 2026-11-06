@@ -980,6 +980,14 @@ function memoryOfflineCache(now: () => number = () => 1_500) {
   };
 }
 
+function configureNewTaskWorktree(network: MobileNetwork) {
+  vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: automationAuthoringOwnerSnapshot });
+  vi.mocked(network.listTargetWorktreeSources).mockResolvedValue([
+    { ref: "refs/heads/review", displayName: "review", commit: "a".repeat(40), remote: false, current: false }
+  ]);
+  return { sourceRef: "refs/heads/review", refreshRemote: true };
+}
+
 function fakeNetwork(): MobileNetwork {
   return {
     inspect: vi.fn(async () => node),
@@ -7039,8 +7047,37 @@ describe("native mobile connection and operation ownership", () => {
     expect(saved.pending()).toEqual([]);
   });
 
-  it("retains a first message, creates with the exact Target revision, and sends with the creation result generation", async () => {
+  it("keeps a selected Worktree draft without creating when its branch disappears", async () => {
+    const network = fakeNetwork(), drafts = memoryDraftStores();
+    const worktree = configureNewTaskWorktree(network);
+    vi.mocked(network.listTargetWorktreeSources).mockResolvedValue([]);
+    const app = client(network, memoryStorage(credential).storage, undefined, undefined, undefined, undefined, drafts);
+    await app.start();
+    await expect(app.create("target", "Review", plainTextMobileComposerDraft("Keep this input"),
+      undefined, undefined, undefined, worktree)).rejects.toThrow(/Worktree source is unavailable/);
+    expect(network.submit).not.toHaveBeenCalled();
+    expect(drafts.newTask.readSync({ profileId: credential.profileId })).toEqual({
+      targetId: "target", name: "Review", input: plainTextMobileComposerDraft("Keep this input"), worktree
+    });
+  });
+
+  it("retires a pending new-task Worktree lookup on background before loading its branches", async () => {
+    const network = fakeNetwork(); configureNewTaskWorktree(network);
+    let release!: (value: Awaited<ReturnType<MobileNetwork["probeTargetWorktree"]>>) => void;
+    vi.mocked(network.probeTargetWorktree).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    const reading = app.loadNewTaskWorktree("target");
+    app.setForeground(false);
+    release({ targetId: "target", eligibility: "eligible", canRefreshRemote: true });
+    await expect(reading).rejects.toThrow(/project or saved node changed/);
+    expect(network.listTargetWorktreeSources).not.toHaveBeenCalled();
+    expect(network.submit).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("retains a first message, creates with the exact Target revision, and sends with the creation result generation, Worktree=%s", async isolated => {
     const network = fakeNetwork();
+    const worktree = isolated ? configureNewTaskWorktree(network) : undefined;
     const drafts = memoryDraftStores();
     let operation = 0;
     vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => {
@@ -7069,13 +7106,16 @@ describe("native mobile connection and operation ownership", () => {
     const app = client(network, memoryStorage(credential).storage, undefined, undefined,
       () => `operation-${++operation}`, undefined, drafts);
     await app.start();
-    await expect(app.create("target", "Work", plainTextMobileComposerDraft("hello"))).resolves.toEqual({
+    await expect(app.create("target", "Work", plainTextMobileComposerDraft("hello"), undefined, undefined, undefined, worktree)).resolves.toEqual({
       sessionId: "session", created: true, sent: true, definitive: true
     });
-    expect(network.prepareTarget).toHaveBeenCalledWith(credential, snapshot.targets[0], expect.any(AbortSignal));
+    expect(network.prepareTarget).toHaveBeenCalledWith(credential,
+      (isolated ? automationAuthoringOwnerSnapshot : snapshot).targets[0], expect.any(AbortSignal));
+    expect(network.probeTargetWorktree).toHaveBeenCalledTimes(isolated ? 1 : 0);
     expect(vi.mocked(network.submit).mock.calls[0]?.[2]).toMatchObject({
       preconditions: [{ entity: { id: "target" }, expectedRevision: { value: 3n } }],
-      payload: { case: "createSession", value: { backendId: "backend", targetId: "target", displayName: "Work" } }
+      payload: { case: "createSession", value: { backendId: "backend", targetId: "target", displayName: "Work",
+        useWorktree: isolated, ...(isolated ? { worktreeSourceRef: worktree!.sourceRef, refreshWorktreeRemote: true } : {}) } }
     });
     expect(vi.mocked(network.submit).mock.calls[1]?.[2]).toMatchObject({
       preconditions: [{ entity: { id: "session" }, expectedGeneration: 8n }],
@@ -7559,8 +7599,9 @@ describe("native mobile connection and operation ownership", () => {
     })).rejects.toThrow(/authority changed/u);
   });
 
-  it("retains an editable new-task draft after a definitive creation failure", async () => {
+  it.each([false, true])("retains an editable new-task draft after a definitive creation failure, Worktree=%s", async isolated => {
     const network = fakeNetwork();
+    const worktree = isolated ? configureNewTaskWorktree(network) : undefined;
     const drafts = memoryDraftStores();
     vi.mocked(network.submit).mockResolvedValueOnce(create(OperationSchema, {
       operationId: "operation-create",
@@ -7572,12 +7613,12 @@ describe("native mobile connection and operation ownership", () => {
       () => "operation-create", undefined, drafts);
     await app.start();
 
-    await expect(app.create("target", "Work", plainTextMobileComposerDraft("keep this first message"))).resolves.toEqual({
+    await expect(app.create("target", "Work", plainTextMobileComposerDraft("keep this first message"), undefined, undefined, undefined, worktree)).resolves.toEqual({
       created: false, sent: false, definitive: true
     });
     expect(network.submit).toHaveBeenCalledOnce();
     expect(drafts.newTask.readSync({ profileId: credential.profileId })).toEqual({
-      targetId: "target", name: "Work", input: plainTextMobileComposerDraft("keep this first message")
+      targetId: "target", name: "Work", input: plainTextMobileComposerDraft("keep this first message"), ...(worktree ? { worktree } : {})
     });
     expect(drafts.composer.readSync({ profileId: credential.profileId, sessionId: "session" })).toBeNull();
   });
@@ -7610,26 +7651,28 @@ describe("native mobile connection and operation ownership", () => {
     expect(app.state.error).toMatch(/wrong durable identity/);
   });
 
-  it("reconciles an unknown creation after restart and sends the retained text only once", async () => {
+  it.each([false, true])("reconciles an unknown creation after restart and sends the retained text only once, Worktree=%s", async isolated => {
     const saved = memoryStorage(credential);
     const drafts = memoryDraftStores();
     let operation = 0;
     const nextId = () => `operation-${++operation}`;
     const firstNetwork = fakeNetwork();
+    const worktree = isolated ? configureNewTaskWorktree(firstNetwork) : undefined;
     vi.mocked(firstNetwork.submit).mockRejectedValueOnce(new Error("creation reply lost"));
     const first = client(firstNetwork, saved.storage, undefined, undefined, nextId, undefined, drafts);
     await first.start();
 
-    await expect(first.create("target", "Recovered", plainTextMobileComposerDraft("resume this exact input"))).resolves.toEqual({
+    await expect(first.create("target", "Recovered", plainTextMobileComposerDraft("resume this exact input"), undefined, undefined, undefined, worktree)).resolves.toEqual({
       created: false, sent: false, definitive: false
     });
     expect(saved.pending()).toMatchObject([{ operationId: "operation-1", kind: "create", state: "unknown" }]);
     expect(drafts.newTask.readSync({ profileId: credential.profileId })?.submission).toMatchObject({
-      phase: "creating", createOperationId: "operation-1", input: plainTextMobileComposerDraft("resume this exact input")
+      phase: "creating", createOperationId: "operation-1", input: plainTextMobileComposerDraft("resume this exact input"), ...(worktree ? { worktree } : {})
     });
     first.dispose();
 
     const recoveredNetwork = fakeNetwork();
+    if (isolated) configureNewTaskWorktree(recoveredNetwork);
     vi.mocked(recoveredNetwork.getOperation).mockImplementation(async (_credential, operationId) => create(OperationSchema, {
       operationId,
       connectionId: credential.connectionId,
@@ -7655,6 +7698,7 @@ describe("native mobile connection and operation ownership", () => {
     await recovered.start();
 
     expect(recoveredNetwork.submit).toHaveBeenCalledOnce();
+    expect(recoveredNetwork.probeTargetWorktree).not.toHaveBeenCalled();
     expect(vi.mocked(recoveredNetwork.submit).mock.calls[0]?.[2]).toMatchObject({
       preconditions: [{ entity: { id: "session" }, expectedGeneration: 8n }],
       payload: { case: "sendInput", value: { input: { parts: [{ content: { case: "text", value: "resume this exact input" } }] } } }
@@ -11802,6 +11846,17 @@ describe("native message rewinds", () => {
     return (await app.loadTaskMessageRewindPreview(controls.authorityKey, "rewind-complete", new AbortController().signal))!;
   }
 
+  async function openOldRewindWindow(app: MobileClient, network: MobileNetwork, events: readonly Event[]) {
+    const source = events.map(item => create(EventSchema, { ...item, cursor: { ...item.cursor!, opaqueToken: `cursor-${item.cursor!.sequence}` } }));
+    vi.mocked(network.readAround).mockResolvedValueOnce(source);
+    await app.around("rewind-complete");
+    const earlier = event("earlier-neighbor", 19n);
+    vi.mocked(network.readHistory).mockResolvedValueOnce({ events: [earlier], before: earlier.cursor });
+    await app.older();
+    expect(app.state.window).toEqual([earlier, ...source]);
+    return { window: app.state.window, before: earlier.cursor };
+  }
+
   it("persists approved input and body-free receipt before native dialogue rewind, then merges the draft before receipt clearance and refreshes new history", async () => {
     const f = fixture(); const saved = memoryStorage(credential); const drafts = memoryDraftStores();
     const identity = { profileId: credential.profileId, sessionId: "session" };
@@ -11842,7 +11897,10 @@ describe("native message rewinds", () => {
       return f.operation(operationId, "files");
     });
     f.files.workspaceId = "owned-workspace";
+    const oldEvents = f.state.events;
+    f.state.events = [event("latest-window", 24n)];
     const app = client(f.network, saved.storage, undefined, undefined, undefined, undefined, drafts); await app.start();
+    const history = await openOldRewindWindow(app, f.network, oldEvents);
     expect(app.taskMessageRewindControls("rewind-complete")).toMatchObject({ canDialogue: false, canFiles: true });
     const value = await preview(app);
     await expect(app.commitTaskMessageRewind(value, "dialogue", new AbortController().signal)).rejects.toThrow(/preview changed/u);
@@ -11850,6 +11908,24 @@ describe("native message rewinds", () => {
     expect(f.network.listWorkspaceChangeSets).toHaveBeenCalledWith(credential, "owned-workspace", "session", expect.any(AbortSignal));
     expect(f.network.previewWorkspaceRewind).toHaveBeenCalledWith(credential, "owned-workspace", "checkpoint", expect.any(AbortSignal));
     expect(drafts.composer.readSync(identity)?.text).toBe("Keep draft"); expect(saved.pending()).toEqual([]);
+    expect(app.state).toMatchObject({ ...history, historyEnd: false });
+    expect(app.state.detail?.timeline.map(item => item.eventId)).toEqual(["latest-window"]);
+  });
+
+  it("keeps the currently loaded old window when the original files-only rewind receipt is reconciled", async () => {
+    const f = fixture(false); const saved = memoryStorage(credential);
+    const oldEvents = f.state.events;
+    f.state.events = [event("latest-window", 24n)];
+    const app = client(f.network, saved.storage); await app.start();
+    const history = await openOldRewindWindow(app, f.network, oldEvents);
+    vi.mocked(f.network.submit).mockRejectedValueOnce(new Error("response lost"));
+    await expect(app.commitTaskMessageRewind(await preview(app), "files", new AbortController().signal)).resolves.toEqual({ kind: "unknown" });
+    expect(saved.pending()).toMatchObject([{ kind: "workspace-rewind", operationId: "operation-1" }]);
+    vi.mocked(f.network.getOperation).mockResolvedValueOnce(f.operation("operation-1", "files"));
+    await app.reconcile();
+    expect(saved.pending()).toEqual([]);
+    expect(app.state).toMatchObject({ ...history, historyEnd: false });
+    expect(f.network.submit).toHaveBeenCalledOnce();
   });
 
   it("reconciles a lost response after restart from private retained input when the original Event is gone, without resending", async () => {
@@ -12433,20 +12509,36 @@ describe("native current-task Files ownership", () => {
     expect(app.state.files.previewPager).toBeUndefined(); expect(app.state.files.preview).toBeUndefined();
   });
 
-  it("opens a content search result in its actual parent and preserves its initial verified text window", async () => {
+  it.each(["meta", "remote-meta"])("opens and shares a content match with a separate %s entry version", async (kind) => {
     const parent = "docs"; const path = parent + "/page.txt";
+    const digest = sha256Hex(new TextEncoder().encode("page"));
+    const entryRevision = create(FileRevisionSchema, { opaqueRevision: `${kind}:page-r1`, byteSize: 4n });
     const page = create(WorkspaceEntrySchema, { workspaceId: "workspace", relativePath: path, displayName: "page.txt",
-      kind: FileKind.REGULAR, mediaType: "text/plain", revision: { opaqueRevision: "page-r1", byteSize: 4n } });
+      kind: FileKind.REGULAR, mediaType: "text/plain", revision: entryRevision });
     const sibling = create(WorkspaceEntrySchema, { ...page, relativePath: parent + "/next.txt", displayName: "next.txt" });
+    const filePreviewEntry = create(WorkspaceEntrySchema, { ...page,
+      revision: create(FileRevisionSchema, { opaqueRevision: `sha256:${digest}:4`, byteSize: 4n, sha256Hex: digest }) });
+    const searchRevision = create(FileRevisionSchema, { opaqueRevision: kind === "meta" ? `sha256:${digest}:4` : `sha256:${"a".repeat(64)}` });
+    let directoryEntries = [page, sibling];
     const network = fakeNetwork(); configureFiles(network);
     vi.mocked(network.listWorkspaceDirectory).mockImplementation(async (_credential, _workspace, directory) => ({
-      entries: directory === parent ? [page, sibling] : [sourceDirectory], revision: "directory-" + directory }));
+      entries: directory === parent ? directoryEntries : [sourceDirectory], revision: "directory-" + directory }));
     vi.mocked(network.searchWorkspace).mockResolvedValue({ matches: [create(WorkspaceSearchMatchSchema, {
-      relativePath: path, revision: page.revision, linePreview: "page" })], revision: "search-r1", truncated: false, totalFiles: 1 });
-    vi.mocked(network.readWorkspaceFile).mockResolvedValue(create(FilePreviewSchema, { entry: page,
+      relativePath: path, revision: searchRevision, entryRevision: page.revision, linePreview: "page" })], revision: "search-r1", truncated: false, totalFiles: 1 });
+    vi.mocked(network.readWorkspaceFile).mockResolvedValue(create(FilePreviewSchema, { entry: filePreviewEntry,
       content: { case: "text", value: { utf8Text: "page", startByte: 0n, endByte: 4n, totalLines: 1 } } }));
-    const app = client(network, memoryStorage(credential).storage); await app.start(); await app.openFiles(); await app.searchFiles("page", "content", false);
+    const blob = create(BlobRefSchema, { blobId: "page-blob", fileName: "page.txt", mediaType: "text/plain", byteSize: 4n, sha256Hex: digest });
+    vi.mocked(network.materializeWorkspaceFileBlob).mockResolvedValue({ entry: filePreviewEntry, blob });
+    vi.mocked(network.authorizeBlobDownload).mockResolvedValue({ url: "http://192.168.1.20:4318/v1/blobs/page-ticket", headers: {},
+      blobId: blob.blobId, fileName: blob.fileName, mediaType: blob.mediaType, byteSize: 4, sha256Hex: blob.sha256Hex });
+    const perform = vi.fn(async (request: Parameters<MobileFileShare["perform"]>[0]) => { await request.assertCurrent(); request.onDispatch?.(); });
+    const app = client(network, memoryStorage(credential).storage, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, { perform });
+    await app.start(); await app.openFiles(); await app.searchFiles("page", "content", false);
     const source = { kind: "search-result" as const, result: app.state.files.searchResults[0]! };
+    await app.shareFilesItem(source);
+    expect(network.materializeWorkspaceFileBlob).toHaveBeenCalledExactlyOnceWith(credential, "workspace", path, page.revision, expect.any(AbortSignal));
+    expect(perform).toHaveBeenCalledOnce();
     await app.previewFileSearchResult(source.result); const original = app.state.files.preview;
     await app.openFilesPreviewPager(source);
     expect(app.state.files.location).toEqual({ kind: "workspace", path: "" });
@@ -12460,6 +12552,10 @@ describe("native current-task Files ownership", () => {
     expect(app.state.files.previewPager?.index).toBe(0);
     await app.selectFilesPreviewPage(pager.id, pager.pages[1]!.key);
     expect(app.state.files.preview).toMatchObject({ kind: "text", title: "page.txt", text: "page" });
+    const changedRevision = create(FileRevisionSchema, { ...entryRevision, opaqueRevision: `${kind}:page-r2` });
+    directoryEntries = [create(WorkspaceEntrySchema, { ...page, revision: changedRevision }), sibling];
+    await expect(app.shareFilesItem(source)).rejects.toThrow(/search result changed/u);
+    expect(network.materializeWorkspaceFileBlob).toHaveBeenCalledOnce();
   });
 
   it("shares the visible original revision and rejects actions from a previous page before dispatch", async () => {
@@ -14793,7 +14889,7 @@ describe("native current-task Files ownership", () => {
     })).resolves.toBe("reference");
     vi.mocked(network.searchWorkspace).mockResolvedValueOnce({
       matches: [create(WorkspaceSearchMatchSchema, {
-        relativePath: "README.md", revision, linePreview: "# Joko"
+        relativePath: "README.md", revision: { opaqueRevision: `sha256:${"a".repeat(64)}` }, entryRevision: revision, linePreview: "# Joko"
       })],
       revision: "search-content-1",
       truncated: false,
@@ -15132,5 +15228,169 @@ describe("native current-task Files ownership", () => {
     await vi.waitFor(() => expect(network.listWorkspaceDirectory).toHaveBeenCalledTimes(2));
     expect(network.listWorkspaceFileIndex).toHaveBeenCalledTimes(2);
     expect(network.listSessionArtifacts).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([WorkspaceFileChangeKind.RENAMED, WorkspaceFileChangeKind.DELETED, WorkspaceFileChangeKind.OVERFLOW])(
+    "keeps the current Files window on unrelated changes and RESYNC, then retires it on %s", async (kind) => {
+      const network = fakeNetwork();
+      configureFiles(network);
+      const file = create(WorkspaceEntrySchema, { ...readme, relativePath: "docs/a.txt", displayName: "a.txt", mediaType: "text/plain" });
+      vi.mocked(network.listWorkspaceDirectory).mockImplementation(async (_credential, _workspace, path) => ({
+        entries: path === "docs" ? [file] : [sourceDirectory], revision: `directory:${path}`
+      }));
+      vi.mocked(network.readWorkspaceFile).mockResolvedValue(create(FilePreviewSchema, {
+        entry: file, content: { case: "text", value: { utf8Text: "sample", startByte: 0n, endByte: 6n, totalLines: 1 } }
+      }));
+      const queued: WorkspaceFileChange[] = [];
+      let wake: (() => void) | undefined;
+      let sequence = 0n;
+      vi.mocked(network.watchWorkspace).mockImplementation(async function* (_credential, _workspace, signal) {
+        while (!signal.aborted) {
+          if (queued.length === 0) await new Promise<void>((resolve) => {
+            const resume = () => {
+              signal.removeEventListener("abort", resume);
+              wake = undefined;
+              resolve();
+            };
+            wake = resume;
+            signal.addEventListener("abort", resume, { once: true });
+          });
+          if (signal.aborted) return;
+          const change = queued.shift();
+          if (change) yield change;
+        }
+      });
+      const publish = async (kind: WorkspaceFileChangeKind, relativePath = "", previousRelativePath = "") => {
+        sequence += 1n;
+        queued.push(create(WorkspaceFileChangeSchema, { workspaceId: "workspace", kind, relativePath, previousRelativePath,
+          sequence, streamRevision: `watch-${sequence}` }));
+        wake?.();
+        await vi.advanceTimersByTimeAsync(180);
+      };
+      const app = client(network, memoryStorage(credential).storage);
+      vi.useFakeTimers();
+      await app.start();
+      await app.openFiles();
+      await app.openFilesDirectory("docs");
+      await app.openFilesPreviewPager({ kind: "workspace-entry", entry: app.state.files.entries[0]! });
+      const { preview, previewPager } = app.state.files;
+      if (preview?.kind !== "text" || !previewPager) throw new Error("The Workspace text pager did not open.");
+      expect(preview.text).toBe("sample");
+      vi.mocked(network.listWorkspaceFileIndex).mockResolvedValue({ paths: [file.relativePath, "src/b.txt"], revision: "index-2", truncated: false });
+
+      await publish(WorkspaceFileChangeKind.MODIFIED, "src/b.txt");
+      expect(app.state.files.fileIndex).toContain("src/b.txt");
+      expect(app.state.files.preview).toBe(preview);
+      expect(app.state.files.previewPager).toBe(previewPager);
+      await publish(WorkspaceFileChangeKind.RESYNC);
+      expect(app.state.files.preview).toBe(preview);
+      expect(app.state.files.previewPager).toBe(previewPager);
+      expect(network.readWorkspaceFile).toHaveBeenCalledTimes(1);
+      const copy = await app.prepareFileTextSourceCopy(preview, new AbortController().signal);
+      expect(copy.text).toBe("sample");
+      copy.assertCurrent();
+
+      if (kind === WorkspaceFileChangeKind.RENAMED) await publish(kind, "docs/renamed.txt", "docs/a.txt");
+      else await publish(kind, kind === WorkspaceFileChangeKind.DELETED ? "docs" : "");
+      expect(app.state.files.preview).toBeUndefined();
+      expect(app.state.files.previewPager).toBeUndefined();
+      expect(() => copy.assertCurrent()).toThrow(/source changed/u);
+
+      app.openGeneratedFiles();
+      vi.mocked(network.downloadBlob).mockResolvedValue({ bytes: new TextEncoder().encode("report"), mediaType: "text/plain" });
+      await app.openFilesPreviewPager({ kind: "artifact", artifact: app.state.files.artifacts[0]! });
+      const generated = app.state.files.preview;
+      const generatedPager = app.state.files.previewPager;
+      expect(generated).toMatchObject({ kind: "text", text: "report" });
+      expect(generatedPager).toBeDefined();
+      await publish(WorkspaceFileChangeKind.OVERFLOW);
+      expect(app.state.files.preview).toBe(generated);
+      expect(app.state.files.previewPager).toBe(generatedPager);
+    }
+  );
+
+  it.each([
+    { failure: "clean close", manual: false }, { failure: "clean close", manual: true }, { failure: "unavailable", manual: false }
+  ])("restores the same Files watch after $failure with manual refresh=$manual", async ({ failure, manual }) => {
+    const network = fakeNetwork();
+    configureFiles(network);
+    let finishFirst!: () => void;
+    let sendNext!: () => void;
+    const change = create(WorkspaceFileChangeSchema, { workspaceId: "workspace", kind: WorkspaceFileChangeKind.RESYNC,
+      sequence: 1n, streamRevision: "watch-1" });
+    const watch = vi.mocked(network.watchWorkspace).mockImplementationOnce(async function* () {
+      yield change;
+      await new Promise<void>((resolve) => { finishFirst = resolve; });
+      if (failure === "unavailable") throw new ConnectError("Stream disconnected", Code.Unavailable);
+    }).mockImplementation(async function* (_credential, _workspace, signal) {
+      await new Promise<void>((resolve) => { sendNext = resolve; });
+      yield create(WorkspaceFileChangeSchema, { ...change, sequence: 2n, streamRevision: "watch-2" });
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) resolve(); else signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    });
+    const app = client(network, memoryStorage(credential).storage);
+    vi.useFakeTimers();
+    await app.start();
+    await app.openFiles();
+    await vi.advanceTimersByTimeAsync(180);
+    finishFirst();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app.state.files).toMatchObject({ status: "ready", watchStatus: "error" });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(watch).toHaveBeenCalledTimes(1);
+    if (manual) await app.refreshFiles(); else await vi.advanceTimersByTimeAsync(1);
+    expect(watch).toHaveBeenCalledTimes(2);
+    expect(watch).toHaveBeenLastCalledWith(credential, "workspace", expect.any(AbortSignal));
+    expect(app.state.files).toMatchObject({ status: "ready", watchStatus: "watching" });
+    const fresh = create(WorkspaceEntrySchema, { ...readme, relativePath: "after.txt", displayName: "after.txt" });
+    vi.mocked(network.listWorkspaceDirectory).mockResolvedValue({ entries: [fresh], revision: "after-watch" });
+    sendNext();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(app.state.files.entries).toEqual([fresh]);
+    expect(watch).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels a scheduled Files watch retry when the user leaves and creates a fresh watch on reopen", async () => {
+    const network = fakeNetwork();
+    configureFiles(network);
+    const watch = vi.mocked(network.watchWorkspace).mockImplementationOnce(async function* () { return; });
+    const app = client(network, memoryStorage(credential).storage);
+    vi.useFakeTimers();
+    await app.start();
+    await app.openFiles();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app.state.files.watchStatus).toBe("error");
+    const retired = watch.mock.calls[0]![2];
+    app.closeFiles();
+    expect(retired.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(watch).toHaveBeenCalledTimes(1);
+    await app.openFiles();
+    expect(app.state.files.watchStatus).toBe("watching");
+    expect(watch).toHaveBeenCalledTimes(2);
+    expect(watch.mock.calls[1]![2]).not.toBe(retired);
+  });
+
+  it.each([Code.PermissionDenied, Code.Unauthenticated])("retires a rejected Files watch without retrying (%s)", async (code) => {
+    const network = fakeNetwork();
+    configureFiles(network);
+    const watch = vi.mocked(network.watchWorkspace).mockImplementationOnce(async function* () { throw new ConnectError("Files watch denied", code); });
+    const storage = memoryStorage(credential).storage;
+    const app = client(network, storage);
+    vi.useFakeTimers();
+    await app.start();
+    await app.openFiles();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(watch.mock.calls[0]![2].aborted).toBe(true);
+    if (code === Code.Unauthenticated) {
+      expect(app.state.status).toBe("revoked");
+      expect(storage.deleteCredential).toHaveBeenCalledWith(credential.profileId);
+    } else {
+      expect(app.state.files).toMatchObject({ status: "ready", watchStatus: "unavailable", watchError: expect.stringContaining("Files watch denied") });
+      await app.refreshFiles();
+    }
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(watch).toHaveBeenCalledTimes(1);
   });
 });

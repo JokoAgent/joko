@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, rmdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
@@ -189,17 +189,59 @@ it("rejects every remote mutation through an intermediate link before delegating
   } finally { await f.close(); }
 });
 
+it("rejects a recursive Device peer delete when the parent is redirected before the agent executes", async () => {
+  const f = await fixture();
+  try {
+    const parent = join(f.root, "parent"), retained = join(f.root, "retained-parent");
+    await mkdir(join(parent, "tree"), { recursive: true });
+    await mkdir(join(f.outside, "tree"));
+    await writeFile(join(parent, "tree", "marker.txt"), "original project bytes");
+    await writeFile(join(f.outside, "tree", "marker.txt"), "outside bytes");
+    const entry = (await f.workspaces.list("workspace", "parent")).find(item => item.path === "parent/tree");
+    expect(entry?.revision).toBeDefined();
+    const remove = f.files.remove.bind(f.files);
+    vi.spyOn(f.files, "remove").mockImplementationOnce(async (path, options) => {
+      await rename(parent, retained);
+      await symlink(f.outside, parent, process.platform === "win32" ? "junction" : "dir");
+      return remove(path, options);
+    });
+    await expect(f.workspaces.deleteEntry("workspace", { path: "parent/tree", expectedRevision: entry!.revision,
+      confirmRecursive: true })).rejects.toThrow();
+    expect(await readFile(join(retained, "tree", "marker.txt"), "utf8")).toBe("original project bytes");
+    expect(await readFile(join(f.outside, "tree", "marker.txt"), "utf8")).toBe("outside bytes");
+  } finally { await f.close(); }
+});
+
+it("cancels an agent rename while its local path checks are pending", async () => {
+  const f = await fixture();
+  try {
+    const source = join(f.root, "before.txt"), destination = join(f.root, "after.txt");
+    await writeFile(source, "original project bytes");
+    const cancellation = new AbortController();
+    const pending = f.files.rename(source, destination, cancellation.signal);
+    cancellation.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(await readFile(source, "utf8")).toBe("original project bytes");
+    await expect(readFile(destination, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  } finally { await f.close(); }
+});
+
 it("searches past 200 matches in one remote file with stable pages and exact totals", { timeout: 30_000 }, async () => {
   const f = await fixture();
   try {
     await writeFile(join(f.root, "matches.txt"), Array.from({ length: 305 }, (_, index) => `match ${index + 1}`).join("\n"));
-    const first = await f.workspaces.searchPage("workspace", "match", { maximumResults: 50 });
-    const later = await f.workspaces.searchPage("workspace", "match", { maximumResults: 50, offset: 200 });
+    const first = await f.workspaces.searchPage("workspace", "match", { maximumResults: 50, includeEntryRevisions: true });
+    const later = await f.workspaces.searchPage("workspace", "match", { maximumResults: 50, offset: 200, includeEntryRevisions: true });
     const final = await f.workspaces.searchPage("workspace", "match", { maximumResults: 50, offset: 300 });
     expect(first).toMatchObject({ totalResults: 305, totalFiles: 1, truncated: true, nextOffset: 50 });
+    const entry = (await f.workspaces.list("workspace")).find(candidate => candidate.path === "matches.txt");
+    expect(entry?.revision).toMatch(/^remote-(?:meta|version):/u);
+    expect(first.matches.every(match => match.entryRevision?.revision === entry?.revision && match.revision !== entry?.revision)).toBe(true);
+    expect(later.matches[0]?.entryRevision).toEqual(entry);
     expect(later.matches[0]).toMatchObject({ path: "matches.txt", line: 201 });
     expect(later.revision).toBe(first.revision); expect(final.revision).toBe(first.revision);
     expect(final.matches).toHaveLength(5); expect(final.truncated).toBe(false); expect(final.nextOffset).toBeUndefined();
+    expect(final.matches[0]?.entryRevision).toBeUndefined();
     expect(f.requests.filter(request => request.executable === "rg").every(request => request.args.includes("--sort") && !request.args.includes("--max-count"))).toBe(true);
   } finally { await f.close(); }
 });

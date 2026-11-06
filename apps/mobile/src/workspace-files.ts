@@ -47,6 +47,7 @@ interface MobilePreviewBase {
   readonly title: string;
   readonly fileName?: string;
   readonly sourceLabel: string;
+  readonly workspacePath?: string;
   readonly mediaType: string;
   readonly byteSize: bigint;
   readonly revisionKey: string;
@@ -250,6 +251,10 @@ export function workspaceEntryRevisionKey(revision: FileRevision | undefined): s
     ? ""
     : `${revision.modifiedAt.seconds.toString(10)}.${revision.modifiedAt.nanos}`;
   return [revision.opaqueRevision, revision.sha256Hex, revision.byteSize.toString(10), modified].join(":");
+}
+
+export function workspaceSearchEntryRevision(match: WorkspaceSearchMatch): FileRevision | undefined {
+  return match.entryRevision ?? match.revision;
 }
 
 export function sortWorkspaceEntries(entries: readonly WorkspaceEntry[]): WorkspaceEntry[] {

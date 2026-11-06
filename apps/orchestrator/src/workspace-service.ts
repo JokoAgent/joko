@@ -166,8 +166,9 @@ export interface WorkspaceSearchResult {
   readonly preview: string;
   /** Every authoritative rg UTF-8 byte range, relative to the preview line. */
   readonly submatches: readonly WorkspaceSearchSubmatch[];
-  /** File metadata fence observed immediately after ripgrep completed. */
+  /** Search-specific revision, including the original text digest for replacement. */
   readonly revision: string;
+  readonly entryRevision?: WorkspaceEntryRecord;
 }
 
 export interface WorkspaceSearchSubmatch {
@@ -183,6 +184,7 @@ export interface WorkspaceSearchOptions {
   readonly caseSensitive?: boolean;
   /** Defaults to false so untrusted user input is always a literal string. */
   readonly regularExpression?: boolean;
+  readonly includeEntryRevisions?: boolean;
 }
 
 export interface WorkspaceSearchPage {
@@ -334,7 +336,8 @@ export class WorkspaceTextFileWriteError extends Error {
 
   constructor(
     message: string,
-    readonly kind: "invalid" | "stale" | "unsupported" | "too_large" | "write_failed"
+    readonly kind: "invalid" | "stale" | "unsupported" | "too_large" | "write_failed",
+    readonly fileSystemErrorCode?: string
   ) {
     super(message);
     this.name = "WorkspaceTextFileWriteError";
@@ -919,8 +922,10 @@ export class WorkspaceService {
         assertCurrent();
         try {
           await this.#commitWorkspaceTextFile(temporaryPath, before.absolute);
-        } catch {
-          throw new WorkspaceTextFileWriteError("Workspace text could not be committed safely.", "write_failed");
+        } catch (error) {
+          const code = nodeErrorCode(error);
+          throw new WorkspaceTextFileWriteError("Workspace text could not be committed safely.", "write_failed",
+            code !== undefined && /^E[A-Z0-9]{1,23}$/u.test(code) ? code : undefined);
         }
         assertCurrent();
 
@@ -1046,16 +1051,16 @@ export class WorkspaceService {
       readonly expectedRevision: string;
       readonly confirmRecursive: boolean;
     },
-    assertCurrent?: () => void
+    request?: WorkspaceFileRequestAuthority
   ): Promise<void> {
     if (this.#isRemote(workspaceId)) {
-      return this.#remoteInvoke(workspaceId, "deleteEntry", [input]);
+      return this.#remoteInvoke(workspaceId, "deleteEntry", [input], request);
     }
     const workspace = this.requireWorkspace(workspaceId);
     const canonicalPath = canonicalWorkspaceMutationPath(input.path);
     requireWorkspaceEntryRevision(input.expectedRevision);
     return this.#serializeWorkspaceFileMutation(`${workspace.root}\0*`, async () => {
-      assertCurrent?.();
+      request?.assertCurrent();
       const source = await this.#resolveWorkspaceMutationEntry(workspace, canonicalPath);
       assertWorkspaceEntryRevision(source.info, input.expectedRevision);
       if (source.info.isDirectory() && !input.confirmRecursive) {
@@ -1069,7 +1074,7 @@ export class WorkspaceService {
       if (this.requireWorkspace(workspaceId) !== workspace) {
         throw new WorkspaceEntryMutationError("The workspace changed before the entry could be deleted.", "stale");
       }
-      assertCurrent?.();
+      request?.assertCurrent();
       try {
         await rename(source.absolute, tombstonePath);
       } catch (error) {
@@ -1241,7 +1246,7 @@ export class WorkspaceService {
         const parsed = workspaceSearchResultFromRipgrep(event.match);
         let revision = revisions.get(parsed.path);
         if (revision === undefined) {
-          revision = await this.#workspaceSearchResultRevision(workspace, parsed.path);
+          revision = (await this.#workspaceSearchResultRevision(workspace, parsed.path)).revision;
           revisions.set(parsed.path, revision);
         }
         parsedMatches.push(parsed);
@@ -1254,9 +1259,10 @@ export class WorkspaceService {
     }
   }
 
-  async searchPage(workspaceId: string, query: string, options?: WorkspaceSearchOptions): Promise<WorkspaceSearchPage> {
+  async searchPage(workspaceId: string, query: string, options?: WorkspaceSearchOptions, request?: WorkspaceFileRequestAuthority): Promise<WorkspaceSearchPage> {
+    request?.assertCurrent();
     if (this.#isRemote(workspaceId)) {
-      return this.#remoteInvoke(workspaceId, "searchPage", [query, options]);
+      return this.#remoteInvoke(workspaceId, "searchPage", [query, options], request);
     }
     if (query.trim() === "") return {
       matches: [],
@@ -1266,11 +1272,18 @@ export class WorkspaceService {
       revision: workspaceSearchResultSetRevision([])
     };
     const workspace = this.requireWorkspace(workspaceId);
+    const assertCurrent = (): void => {
+      request?.assertCurrent();
+      if (options?.includeEntryRevisions && this.#workspaces.get(workspaceId) !== workspace) {
+        throw new WorkspaceSearchError("The workspace changed while resolving search entries.", "result_changed");
+      }
+    };
     const pageSize = normalizeWorkspaceSearchPageSize(options?.maximumResults);
     const offset = normalizeWorkspaceSearchOffset(options?.offset);
     const scanLimit = offset + pageSize + 1;
     const args = [
       "--json",
+      "--hidden",
       "--crlf",
       "--line-number",
       "--column",
@@ -1283,9 +1296,10 @@ export class WorkspaceService {
     if (options?.caseSensitive !== true) args.push("--ignore-case");
     if (options?.regularExpression !== true) args.push("--fixed-strings");
     if (options?.glob !== undefined) args.push("--glob", options.glob);
-    args.push("--", query, ".");
+    args.push("--glob", "!.git/**", "--", query, ".");
     try {
       const result = await runProcess(this.#ripgrepExecutable, args, workspace.root, 30_000, 16 * 1024 * 1024, new Set([0, 1, 2]));
+      assertCurrent();
       if (result.exitCode === 2) {
         throw new WorkspaceSearchError(
           options?.regularExpression === true
@@ -1310,18 +1324,20 @@ export class WorkspaceService {
       parsedMatches.sort(compareWorkspaceSearchResults);
       const selected = parsedMatches.slice(offset, offset + pageSize);
       const matches: WorkspaceSearchResult[] = [];
-      const revisions = new Map<string, string>();
+      const versions = new Map<string, { readonly revision: string; readonly entryRevision: WorkspaceEntryRecord }>();
       for (const match of selected) {
-        let revision = revisions.get(match.path);
-        if (revision === undefined) {
+        let version = versions.get(match.path);
+        if (version === undefined) {
           try {
-            revision = await this.#workspaceSearchResultRevision(workspace, match.path);
+            version = await this.#workspaceSearchResultRevision(workspace, match.path);
           } catch {
             throw new WorkspaceSearchError(`Workspace search result changed before it could be revision-fenced: ${match.path}`, "result_changed");
           }
-          revisions.set(match.path, revision);
+          assertCurrent();
+          versions.set(match.path, version);
         }
-        matches.push({ ...match, revision });
+        matches.push({ ...match, revision: version.revision,
+          ...(options?.includeEntryRevisions ? { entryRevision: version.entryRevision } : {}) });
       }
       const truncated = parsedMatches.length > offset + matches.length;
       return {
@@ -1333,6 +1349,7 @@ export class WorkspaceService {
         ...(truncated ? { nextOffset: offset + matches.length } : {})
       };
     } catch (error) {
+      request?.assertCurrent();
       throw workspaceSearchErrorFromUnknown(error);
     }
   }
@@ -3022,13 +3039,16 @@ export class WorkspaceService {
     }
   }
 
-  async #workspaceSearchResultRevision(workspace: WorkspaceRegistration, canonicalPath: string): Promise<string> {
+  async #workspaceSearchResultRevision(workspace: WorkspaceRegistration, canonicalPath: string): Promise<{ readonly revision: string; readonly entryRevision: WorkspaceEntryRecord }> {
     const resolved = await this.#resolveWorkspaceTextFile(workspace, canonicalPath);
     const mediaType = inferMediaType(canonicalPath);
     if (
       resolved.info.size > WORKSPACE_TEXT_FILE_MAXIMUM_BYTES
       || (!isTextMediaType(mediaType) && mediaType !== "application/octet-stream")
-    ) return metadataFileRevision(resolved.info);
+    ) {
+      const revision = metadataFileRevision(resolved.info);
+      return { revision, entryRevision: workspaceFileEntry(canonicalPath, resolved.info, revision) };
+    }
 
     const handle = await open(resolved.absolute, "r");
     try {
@@ -3042,7 +3062,7 @@ export class WorkspaceService {
       if (current.absolute !== resolved.absolute || !sameFileState(after, current.info)) {
         throw new WorkspaceSearchError("Workspace search result changed while its revision was computed.", "result_changed");
       }
-      return workspaceTextFileRevision(bytes);
+      return { revision: workspaceTextFileRevision(bytes), entryRevision: workspaceFileEntry(canonicalPath, after, metadataFileRevision(after)) };
     } finally {
       await handle.close();
     }
