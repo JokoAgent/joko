@@ -124,7 +124,7 @@ const CREATE_PROPERTIES = {
   prompt: { type: "string", minLength: 1, maxLength: 262_144, description: "Prompt sent for each agent run." },
   kind: { type: "string", enum: ["cron", "interval", "one_shot", "manual"], description: "Recurrence kind." },
   cronExpr: { type: "string", minLength: 1, maxLength: 256, description: "Five-field cron expression." },
-  intervalMs: { type: "integer", minimum: 1_000, description: "Anchored interval in milliseconds." },
+  intervalMs: { type: "integer", minimum: 1_000, description: "Interval in milliseconds. An automatically triggered script waits this long after completion." },
   runAt: { type: "integer", minimum: 0, description: "One-shot Unix timestamp in milliseconds." },
   timezone: { type: "string", minLength: 1, maxLength: 128, description: "IANA timezone identifier." },
   recurring: { type: "boolean", description: "False turns the next cron occurrence into a one-shot task." },
@@ -186,6 +186,14 @@ export const SCHEDULER_TOOLS: readonly McpToolDescriptor[] = [
       id: ID_SCHEMA,
       expectedRevision: REVISION_SCHEMA,
       ...CREATE_PROPERTIES,
+      intervalMs: {
+        anyOf: [CREATE_PROPERTIES.intervalMs, { type: "null" }],
+        description: "Set an interval in milliseconds, or pass null with cronExpr to clear the interval. Omit to keep it."
+      },
+      targetSessionId: {
+        anyOf: [CREATE_PROPERTIES.targetSessionId, { type: "null" }],
+        description: "Set an existing task binding, or pass null to clear it. Omit to keep it."
+      },
       expireAt: { anyOf: [CREATE_PROPERTIES.expireAt, { type: "null" }] },
       preRunHook: { anyOf: [PRE_RUN_HOOK_SCHEMA, { type: "null" }] },
       scriptConfig: { anyOf: [SCRIPT_CONFIG_SCHEMA, { type: "null" }] }
@@ -343,6 +351,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
           if (schedule.kind !== "manual" && nextRunAt === undefined) {
             throw new SchedulerToolError("INVALID_STATE", "This one-shot schedule has expired and cannot be resumed.");
           }
+          this.#assertScriptWorkspace(safeScheduleExtensions(schedule.executionSnapshot), schedule.targetId);
           const resumed = this.#store.upsertSchedule(copySchedule(schedule, {
             enabled: true,
             nextRunAt,
@@ -422,6 +431,12 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     return schedule;
   }
 
+  #assertScriptWorkspace(extension: ScheduleExtensionSnapshot, targetId: string): void {
+    if (extension.executionMode === "script" && this.#store.getTarget(targetId).descriptor.remoteWorkspace !== undefined) {
+      throw new SchedulerToolError("INVALID_PARAMS", "Script schedules require a project on this node.");
+    }
+  }
+
   async #create(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor): Promise<ScheduleRecord> {
     assertKeys(input, Object.keys(CREATE_PROPERTIES));
     validateAgentKind(input["agentKind"], caller.backendId);
@@ -438,6 +453,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       ? ""
       : requiredText(input, "prompt", 262_144));
     assertExecutionCompatibility(extension, scheduleWorktreeConfiguration(executionSnapshot), binding, prompt);
+    this.#assertScriptWorkspace(extension, caller.targetId);
     return this.#store.upsertSchedule({
       id: randomUUID(),
       backendId: caller.backendId,
@@ -485,12 +501,14 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     const prompt = hasOwn(input, "prompt")
       ? promptInput(requiredText(input, "prompt", 262_144))
       : current.prompt;
+    const extension = safeScheduleExtensions(executionSnapshot);
     assertExecutionCompatibility(
-      safeScheduleExtensions(executionSnapshot),
+      extension,
       scheduleWorktreeConfiguration(executionSnapshot),
       binding,
       prompt
     );
+    this.#assertScriptWorkspace(extension, current.targetId);
     return this.#store.upsertSchedule({
       id: current.id,
       backendId: current.backendId,

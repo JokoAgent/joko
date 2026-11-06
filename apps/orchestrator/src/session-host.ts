@@ -790,6 +790,8 @@ export interface EnqueueServiceInput {
   readonly collaborationReportOrigin?: CollaborationReportOrigin;
   readonly taskMessageOrigin?: TaskMessageOrigin;
   readonly overrides?: TurnExecutionOverrides;
+  /** The service owner will wake dispatch after its enclosing transaction commits. */
+  readonly deferDispatch?: true;
   /** Runs inside the same Store transaction after Queue admission and before
    * dispatch can start. Trusted service owners use this to bind their durable
    * projection to the exact Queue identity. */
@@ -2241,7 +2243,7 @@ export class SessionHost {
       if (!claim.claimed) { check(); return; }
       // A started receipt is deliberately retained on failure. Recovery must
       // inspect the original worktree lease instead of repeating an unknown effect.
-      await this.#worktrees.restore(input.sessionId);
+      await this.#worktrees.restore(input.sessionId, { assertCurrent: check });
       this.#store.completeDeferredEffectOperation(input.operationId, claim.operation.bodyHash, commit);
     });
   }
@@ -3630,7 +3632,7 @@ export class SessionHost {
         expiry.unref();
         this.#protectedMessagingPrompts.set(queueItemId, { prompt: acceptedPrompt, expiry });
       }
-      void this.drain(input.sessionId);
+      if (input.deferDispatch !== true) void this.drain(input.sessionId);
     }
     return execution;
   }
@@ -3651,7 +3653,7 @@ export class SessionHost {
     let validationCause: unknown;
     let validationFailure: PublicError | undefined;
     try {
-      this.validateTurnOverrides(sessionId, overrides);
+      this.validateTurnOverrides(sessionId, overrides, { checkInheritedRoute: true });
       acceptedPrompt = this.canonicalQueuedPrompt(sessionId, input.schedule.prompt);
       assertPromptInlineTextRanges(acceptedPrompt);
       this.assertInputCapabilities(sessionId, acceptedPrompt);
@@ -7202,13 +7204,18 @@ export class SessionHost {
     );
   }
 
-  private validateTurnOverrides(sessionId: string, overrides: TurnExecutionOverrides | undefined): void {
-    if (overrides === undefined) return;
+  private validateTurnOverrides(
+    sessionId: string,
+    overrides: TurnExecutionOverrides | undefined,
+    options: { readonly checkInheritedRoute?: boolean } = {}
+  ): void {
+    if (overrides === undefined && !options.checkInheritedRoute) return;
     const stored = this.#store.getSession(sessionId);
     const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
-    const hasProvider = overrides.providerId !== undefined;
-    const hasModel = overrides.modelId !== undefined;
-    if (hasProvider !== hasModel || (overrides.providerId?.trim() === "") || (overrides.modelId?.trim() === "")) {
+    const { providerId, modelId } = overrides ?? {};
+    const hasProvider = providerId !== undefined;
+    const hasModel = modelId !== undefined;
+    if (hasProvider !== hasModel || providerId?.trim() === "" || modelId?.trim() === "") {
       throw turnOverrideError("TURN_OVERRIDE_MODEL_INVALID", "Per-turn model selection requires both provider and model IDs.");
     }
     if (hasProvider && (stored.descriptor.providerId === undefined || stored.descriptor.modelId === undefined)) {
@@ -7218,8 +7225,7 @@ export class SessionHost {
       );
     }
     const modelChanged = hasProvider && hasModel && (
-      overrides.providerId !== stored.descriptor.providerId ||
-      overrides.modelId !== stored.descriptor.modelId
+      providerId !== stored.descriptor.providerId || modelId !== stored.descriptor.modelId
     );
     if (modelChanged && backend.capabilities.get("model.switch")?.supported !== true) {
       throw turnOverrideError(
@@ -7227,8 +7233,8 @@ export class SessionHost {
         "The selected Backend does not support per-turn model switching."
       );
     }
-    const effectiveProviderId = overrides.providerId ?? stored.descriptor.providerId;
-    const effectiveModelId = overrides.modelId ?? stored.descriptor.modelId;
+    const effectiveProviderId = providerId ?? stored.descriptor.providerId;
+    const effectiveModelId = modelId ?? stored.descriptor.modelId;
     const effectiveModel = effectiveProviderId === undefined || effectiveModelId === undefined
       ? undefined
       : backend.models.find((candidate) =>
@@ -7240,7 +7246,7 @@ export class SessionHost {
       );
     }
     if (
-      modelChanged && effectiveProviderId !== undefined && effectiveModelId !== undefined
+      (modelChanged || options.checkInheritedRoute) && effectiveProviderId !== undefined && effectiveModelId !== undefined
       && !this.#modelRoutingEnabled(backend.id, effectiveProviderId, effectiveModelId)
     ) {
       throw turnOverrideError(
@@ -7248,6 +7254,7 @@ export class SessionHost {
         "The requested per-turn model is disabled for new routes."
       );
     }
+    if (overrides === undefined) return;
     if (overrides.effort !== undefined) {
       if (overrides.effort.trim() === "") throw turnOverrideError("TURN_OVERRIDE_EFFORT_INVALID", "Per-turn effort must not be empty.");
       if (stored.descriptor.effort === undefined) {
@@ -7274,8 +7281,8 @@ export class SessionHost {
     const effectiveFastMode = overrides.fastMode ?? stored.descriptor.fastMode;
     this.validateFastSelection(
       stored.descriptor.backendId,
-      overrides.providerId ?? stored.descriptor.providerId,
-      overrides.modelId ?? stored.descriptor.modelId,
+      effectiveProviderId,
+      effectiveModelId,
       effectiveFastMode,
       "Applying the per-turn model policy"
     );
@@ -7292,17 +7299,17 @@ export class SessionHost {
     if (
       overrides.permissionMode !== undefined &&
       overrides.permissionMode !== "ask" &&
+      overrides.permissionMode !== "acceptEdits" &&
       overrides.permissionMode !== "auto" &&
       overrides.permissionMode !== "bypassPermissions"
     ) {
       throw turnOverrideError("TURN_OVERRIDE_PERMISSION_INVALID", "Per-turn permission mode is invalid.");
     }
-    if (overrides.permissionMode !== undefined && overrides.permissionMode !== stored.descriptor.permissionMode) {
-      const change = backend.capabilities.get("permission.change");
-      const modes = backend.capabilities.get("permission.modes");
+    if (overrides.permissionMode !== undefined) {
+      const changed = overrides.permissionMode !== stored.descriptor.permissionMode;
       if (
-        change?.supported !== true || modes?.supported !== true ||
-        !modes.options?.includes(overrides.permissionMode)
+        (changed && backend.capabilities.get("permission.change")?.supported !== true)
+        || ((changed || overrides.permissionMode === "acceptEdits") && !supportsPermissionMode(backend, overrides.permissionMode))
       ) {
         throw turnOverrideError(
           "TURN_OVERRIDE_PERMISSION_UNSUPPORTED",
@@ -10882,7 +10889,8 @@ export class SessionHost {
 
   /** Stops existing handles only; native history and queued input remain durable. */
   async pausePartnerSession(input: { readonly sessionId: string; readonly operationId: string;
-    readonly assertCurrent: () => void; readonly pauseGoal: () => Promise<void>; readonly cancelQueued?: boolean }): Promise<void> {
+    readonly assertCurrent: () => void; readonly pauseGoal: () => Promise<void>; readonly cancelQueued?: boolean;
+    readonly commitStop?: () => void }): Promise<void> {
     this.#assertOpen(); input.assertCurrent();
     if (!this.#partnerSessionPaused(input.sessionId)) throw new StoreError("Partner pause requires its durable owner.");
     if (this.#partnerPauseFlights.has(input.sessionId)) throw new StoreError("The previous Partner shutdown is still settling.");
@@ -10905,6 +10913,7 @@ export class SessionHost {
           store.cancelQueueItem({ queueItemId: item.id, traceId: `${input.operationId}:stopped` });
           if (item.attemptId !== undefined && store.getAttempt(item.attemptId).descriptor.endedAt === undefined) store.finishAttempt(item.attemptId);
         }
+        input.commitStop?.();
       });
     })().finally(() => {
       if (this.#partnerPauseFlights.get(input.sessionId) === task) this.#partnerPauseFlights.delete(input.sessionId);
@@ -10941,9 +10950,9 @@ export class SessionHost {
     } catch { return false; }
   }
 
-  /** Stops only the canonical runtime. Native replacement waits for a new user input. */
+  /** Stops only the owned runtime. Pending input waits for a new user admission. */
   async restartPartnerSession(input: { readonly sessionId: string; readonly operationId: string;
-    readonly assertCurrent: () => void; readonly pauseGoal: () => Promise<void> }): Promise<void> {
+    readonly pauseEmptyQueue: boolean; readonly assertCurrent: () => void; readonly pauseGoal: () => Promise<void> }): Promise<void> {
     this.#assertOpen(); input.assertCurrent();
     if (!this.#partnerSessionRestarting(input.sessionId)) throw new StoreError("Partner restart requires its durable owner.");
     if (this.#runtimeRestartFlights.has(input.sessionId)) throw new StoreError("The previous runtime close is still settling.");
@@ -10953,8 +10962,11 @@ export class SessionHost {
     this.#clearSessionRuntimeRecovery(input.sessionId); this.clearRunSilenceWatchdog(input.sessionId);
     try { this.#store.runOperation({ id: input.operationId, kind: "restart_partner_runtime", body: { sessionId: input.sessionId } }, (store) => {
       const control = store.getQueueControl(input.sessionId);
-      if (!control.paused) store.setQueuePaused({ sessionId: input.sessionId, paused: true,
-        resumeOnUserInput: true, reason: "Runtime restarted; waiting for user input.", traceId: `restart:${input.operationId}` });
+      if (!control.paused && (input.pauseEmptyQueue
+        || store.listQueueItems({ sessionId: input.sessionId, states: ["accepted"], limit: 1 }).length > 0)) {
+        store.setQueuePaused({ sessionId: input.sessionId, paused: true,
+          resumeOnUserInput: true, reason: "Runtime restarted; waiting for user input.", traceId: `restart:${input.operationId}` });
+      }
       return { sessionId: input.sessionId };
     }); } catch (error) { this.#runtimeRestartFences.delete(input.sessionId); throw error; }
     const controller = new AbortController();
@@ -12099,6 +12111,10 @@ export class SessionHost {
             { version: 1, operationId: claim.operation.id, phase: "creating" } satisfies PrivateCreationReceipt);
           if ("serviceKind" in input && (input.serviceKind === "personal_development" || input.workerWorkspace !== undefined)) personalNativeCreationDispatched = true;
           for (;;) {
+            if (operationKind === "create_scheduled_session" && input.permissionMode === "acceptEdits"
+              && !supportsPermissionMode(this.#store.getBackend(runtimeTarget.backendId).descriptor, input.permissionMode)) {
+              throw turnOverrideError("SESSION_PERMISSION_MODE_UNSUPPORTED", "The selected Backend does not support the scheduled task permission mode.");
+            }
             try {
               if (groupAssignment) {
                 groupAssignment.assertCurrent();
@@ -19469,6 +19485,11 @@ function extraDirectoryCapabilityInvariant(backendId: string): JokoError {
     stateMayHaveChanged: false,
     recovery: "Refresh or replace the Backend before changing approved extra directories."
   });
+}
+
+function supportsPermissionMode(backend: BackendDescriptor, mode: PermissionMode): boolean {
+  const capability = backend.capabilities.get("permission.modes");
+  return capability?.supported === true && capability.options?.includes(mode) === true;
 }
 
 function turnOverrideError(code: string, message: string): JokoError {

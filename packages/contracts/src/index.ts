@@ -3,6 +3,7 @@ export * from "./model-speed.js";
 export * from "./session-context-budget.js";
 export * from "./extension-settings-bridge.js";
 export * from "./session-archive.js";
+export * from "./schedule-run-identity.js";
 export * from "./remote-desktop-viewer.js";
 export * from "./desktop-remote-desktop.js";
 export * from "./remote-desktop-system-action.js";
