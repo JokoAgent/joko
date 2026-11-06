@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Code } from "@connectrpc/connect";
+import { PiAdapterError, PiRpcTransport } from "@joko/adapter-pi";
 import {
   CreatePartnerRequestSchema,
   PartnerCapabilitiesSchema,
@@ -17,7 +18,7 @@ import {
   RunState
 } from "@joko/contracts";
 import { chromium, type Browser, type Page, type Request, type Response, type Route } from "playwright-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { queueRunIdFrom, sendInputMutation, submit } from "./operations.js";
 import {
@@ -48,8 +49,10 @@ const mountedIt = MOUNTED_CHAIN_ENABLED ? it : it.skip;
 describe("mounted Partner collaboration product chain", () => {
   let fixture: RealPiSystemFixture | undefined;
   let browser: Browser | undefined;
+  let restoreNativeRpcObservation: (() => void) | undefined;
 
   afterEach(async ({ task }) => {
+    restoreNativeRpcObservation?.(); restoreNativeRpcObservation = undefined;
     if (task.result?.state === "fail" && process.env.RUNNER_TEMP !== undefined) {
       try {
         const page = browser?.contexts()[0]?.pages()[0];
@@ -80,6 +83,145 @@ describe("mounted Partner collaboration product chain", () => {
     await fixture?.close({ removeRoot: true });
     fixture = undefined;
   });
+
+  mountedIt("retains an independent Pi task result in the original Partner conversation after reload", async () => {
+    const command = "PARTNER_TASK_RECEIPT_FIXTURE";
+    const objective = "Read the independent fixture output";
+    const title = "Independent inspection";
+    const result = "Retained output from the independent task.";
+    let permissionReviews = 0;
+    fixture = await RealPiSystemFixture.start({
+      webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true,
+      providerResponder: async ({ request, requestNumber }) => {
+        if (JSON.stringify(request.body).includes("You are a permission reviewer for one tool call")) {
+          permissionReviews++;
+          return { kind: "text", text: JSON.stringify({ verdict: "allow", reason: "The independent task uses the owned fixture." }) };
+        }
+        if (lastMessageRole(request) === "tool") return { kind: "text", text: "Independent task accepted." };
+        const input = latestUserText(request);
+        if (input.includes(command)) return { kind: "tool", name: requiredToolName(request, "start_session_task"),
+          arguments: { title, instruction: objective }, callId: `independent-receipt-${requestNumber}` };
+        return { kind: "text", text: input.includes(objective) ? result : "Return acknowledged." };
+      }
+    });
+    const manager = await fixture.pair("Receipt fixture owner");
+    const partner = await createPartner(fixture, manager, "Aster", "orbit");
+    const challenge = required((await fixture.anonymous.connection.beginPairing({ deviceDisplayName: "Receipt fixture Web" })).challenge, "the pairing challenge");
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "en-US" });
+    await page.goto(`${fixture.baseUrl}/#/partners`, { waitUntil: "domcontentloaded" });
+    await page.locator(".connection-tabs > button").nth(2).click();
+    await page.locator('details.device-authorization__manual > summary').click();
+    await page.getByLabel("Joko node address").fill(fixture.baseUrl);
+    await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challengeId));
+    await page.getByLabel("Device name").fill("Receipt fixture Web");
+    await page.locator("form.pair-form button[type=submit]").click();
+    await page.locator(partnerCard(partner.partnerId)).waitFor({ state: "visible", timeout: 30_000 });
+    await page.goto(`${fixture.baseUrl}/#/tasks/${encodeURIComponent(partner.canonicalSessionId)}`);
+    const parentRunId = await sendPartnerPrompt(fixture, manager, partner.canonicalSessionId, command);
+
+    const request = page.locator('.partner-task-receipt[data-partner-task-status="preparing"]').filter({ hasText: title });
+    const outcome = page.locator('.partner-task-receipt[data-partner-task-status="completed"]').filter({ hasText: result });
+    let phase = "preparing card";
+    try {
+      await request.waitFor({ state: "visible", timeout: 30_000 });
+      phase = "completed card";
+      await outcome.waitFor({ state: "visible", timeout: 30_000 });
+    } catch (error) {
+      const { store, partnerSessionTasks } = fixture.application;
+      const sessionId = partner.canonicalSessionId;
+      const history = store.listEvents({ sessionId, order: "desc", limit: 120 });
+      const start = history.find(event => event.runId === parentRunId && event.payload.type === "tool_result"
+        && event.payload.name.endsWith("start_session_task"))?.payload;
+      const tool = start?.type === "tool_result" ? {
+        isError: start.isError,
+        code: /"code"\s*:\s*"([A-Z_]{1,64})"/u.exec(start.output.replace(/\\"/gu, '"'))?.[1],
+        phase: /Auto-review blocked this tool call|The user declined this tool call|The current owner policy or delegated task authority denied this tool call|Joko policy changed while permission was pending|The original tool turn (?:was not acknowledged|bridge is unavailable)|MCP bridge request failed with status [0-9]{3}|MCP tool failed/u.exec(start.output)?.[0],
+        hasTitle: start.output.includes(title)
+      } : undefined;
+      const storedReceipts = (activeNativeTimeline: boolean) => store.listEvents({ sessionId, activeNativeTimeline, order: "desc", limit: 120 })
+        .flatMap(event => event.payload.type === "partner_session_task_receipt" ? [event.payload.receipt.status] : []);
+      const connectReceipts = await manager.clients.session.listSessionTimeline({ sessionId, limit: 120 }, { signal: AbortSignal.timeout(3_000) })
+        .then(value => value.events.flatMap(event => event.payload?.kind.case === "partnerSessionTaskReceipt" ? [event.payload.kind.value.status] : []),
+          () => "unavailable");
+      const tasks = partnerSessionTasks?.list(partner.partnerId).filter(task => task.title === title).slice(0, 4)
+        .map(task => ({ status: task.status, hasSession: task.sessionId !== undefined, hasRun: task.runId !== undefined,
+          deliveredExecution: task.deliveredExecution, hasError: task.error !== undefined }));
+      const permissions = store.listInteractions({ sessionId, runId: parentRunId })
+        .filter(interaction => interaction.kind === "permission").map(interaction => interaction.status);
+      throw new Error(`Independent task ${phase} was not visible. ${JSON.stringify({ tool, permissionReviews, permissions, tasks, stored: storedReceipts(false),
+        active: storedReceipts(true), connectReceipts })}`, { cause: error });
+    }
+    expect(await outcome.innerText()).toContain("Completed · #1");
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await outcome.waitFor({ state: "visible", timeout: 30_000 });
+    expect(await request.count()).toBe(1);
+    expect(await outcome.count()).toBe(1);
+    const child = required(fixture.application.partnerSessionTasks!.list(partner.partnerId).find(task => task.title === title)?.sessionId,
+      "the independent child session");
+    await outcome.getByRole("button", { name: "Open task", exact: true }).click();
+    await waitFor(async () => page.url(), url => new URL(url).hash === `#/tasks/${encodeURIComponent(child)}`, "the original independent child task");
+  }, 120_000);
+
+  mountedIt("starts and controls an independent Pi task only from the original owner's active topic input", async () => {
+    const start = "START_TOPIC_TASK_FIXTURE", blocked = "SERVICE_TOPIC_TASK_FIXTURE", inspect = "CHECK_TOPIC_TASK_FIXTURE";
+    const title = "Private topic inspection", objective = "Inspect the independent topic fixture.", result = "Independent topic output.";
+    let taskId: string | undefined;
+    fixture = await RealPiSystemFixture.start({ enableInternalServer: true, providerResponder: async ({ request, requestNumber }) => {
+      if (JSON.stringify(request.body).includes("You are a permission reviewer for one tool call")) {
+        return { kind: "text", text: JSON.stringify({ verdict: "allow", reason: "The fixture tool has the bounded local scope." }) };
+      }
+      if (lastMessageRole(request) === "tool") return { kind: "text", text: "Original tool result acknowledged." };
+      const input = latestUserText(request);
+      if (input.includes(start) || input.includes(blocked)) return { kind: "tool", name: requiredToolName(request, "start_session_task"),
+        arguments: { title, instruction: objective }, callId: `topic-start-${requestNumber}` };
+      if (input.includes(inspect)) return { kind: "tool", name: requiredToolName(request, "check_session_task"),
+        arguments: { task_id: required(taskId, "the original task ID") }, callId: `topic-check-${requestNumber}` };
+      const seed = /TOPIC_SEED_FIXTURE_[AB]/u.exec(input)?.[0];
+      if (seed !== undefined) return { kind: "text", text: `Root for ${seed}` };
+      return { kind: "text", text: input.includes(objective) ? result : "Private result received." };
+    } });
+    const active = fixture, { store, sessionHost, partnerSessionTasks } = active.application;
+    const manager = await active.pair("Topic fixture owner");
+    const partner = await createPartner(active, manager, "Aster", "orbit");
+    const makeTopic = async (suffix: string) => {
+      const seed = `TOPIC_SEED_FIXTURE_${suffix}`, sessionId = partner.canonicalSessionId;
+      await sendPartnerPrompt(active, manager, sessionId, seed);
+      const event = required(store.listEvents({ sessionId }).find(event => event.payload.type === "message_complete"
+        && event.payload.role === "assistant" && event.payload.blocks.some(block => block.kind === "text" && block.text === `Root for ${seed}`)), "the visible original message");
+      const origin = required(store.findVisibleSessionMessageOrigin({ sessionId, eventId: event.id }), "the original message identity");
+      const profile = required((await manager.clients.partner.getPartner({ partnerId: partner.partnerId })).partner, "the current Partner");
+      const topic = await manager.clients.partner.ensurePartnerTopic({ operationId: `owned-topic-${suffix}`, partnerId: partner.partnerId,
+        expectedPartnerRevision: profile.revision, root: { sessionId, eventId: event.id, messageId: origin.messageId, generation: BigInt(event.generation) } });
+      return required(topic.topic?.sessionId, "the original topic task");
+    };
+    const topic = await makeTopic("A"), sibling = await makeTopic("B");
+    const taskTool = (sessionId: string, name: string) => store.listEvents({ sessionId }).flatMap(event => event.payload.type === "tool_result"
+      && event.payload.name.endsWith(name) ? [event.payload] : []).at(-1);
+    const serviceInput = sessionHost.enqueueServiceInput({ operationId: "service-topic-fixture", sessionId: topic, source: "system",
+      prompt: { text: blocked, images: [], files: [], mentions: [], disposition: "prompt" } });
+    await waitFor(async () => store.getRun(serviceInput.value.runId).descriptor.state, state => state === "completed", "the service topic input to settle", 30_000);
+    expect(taskTool(topic, "start_session_task")).toMatchObject({ isError: true, output: expect.stringContaining("TASK_CALLER_CHANGED") });
+    expect(partnerSessionTasks!.list(partner.partnerId)).toEqual([]);
+
+    await sendPartnerPrompt(active, manager, topic, start);
+    const task = required(await waitFor(async () => partnerSessionTasks!.list(partner.partnerId)[0], item => item?.deliveredExecution === 1,
+      "the result to return to the original topic", 30_000), "the completed independent task");
+    taskId = task.id;
+    expect(task).toMatchObject({ parentSessionId: topic, status: "completed", result });
+    const returned = required(store.findOperation<{ runId: string }>(`${task.id}:result:1`)?.response, "the exact result Queue receipt");
+    expect(store.getRun(returned.runId).descriptor.sessionId).toBe(topic);
+    const receipts = (sessionId: string) => store.listEvents({ sessionId }).flatMap(event => event.payload.type === "partner_session_task_receipt" ? [event.payload.receipt] : []);
+    expect(receipts(topic)).toMatchObject([{ taskId, status: "preparing" }, { taskId, status: "completed", result }]);
+    expect(receipts(partner.canonicalSessionId)).toEqual([]);
+    expect(receipts(sibling)).toEqual([]);
+    await sendPartnerPrompt(active, manager, topic, inspect);
+    expect(taskTool(topic, "check_session_task")).toMatchObject({ isError: false, output: expect.stringContaining(taskId) });
+    await sendPartnerPrompt(active, manager, sibling, inspect);
+    expect(taskTool(sibling, "check_session_task")).toMatchObject({ isError: true, output: expect.stringContaining("TASK_INVALID") });
+    await sendPartnerPrompt(active, manager, partner.canonicalSessionId, inspect);
+    expect(taskTool(partner.canonicalSessionId, "check_session_task")).toMatchObject({ isError: true, output: expect.stringContaining("TASK_INVALID") });
+  }, 150_000);
 
   mountedIt("discovers, installs without a model, configures and reopens a bundled partner with disabled routines through production Web", async () => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), keepRoot: true, enableInternalServer: true });
@@ -306,6 +448,39 @@ describe("mounted Partner collaboration product chain", () => {
     let releaseCancelledChild: (() => void) | undefined;
     const cancelledChildGate = new Promise<void>((resolve) => { releaseCancelledChild = resolve; });
     const responder = partnerResponder(() => targetPartnerId, cancelledChildGate);
+    const nativeRpcs: Array<{ runtime: number; command: string; startedAt: number; endedAt?: number;
+      state: "pending" | "fulfilled" | "rejected"; errorCode?: string }> = [];
+    const nativeEvents: Array<{ runtime: number; type: string; at: number }> = [];
+    const activeTransports = new Map<number, PiRpcTransport>(), stopEventObservers: Array<() => void> = [];
+    const nativeState = (response: unknown) => {
+      const data = (response as { readonly data?: Record<string, unknown> }).data;
+      return data === undefined ? undefined : { isStreaming: data["isStreaming"], isCompacting: data["isCompacting"],
+        pendingMessageCount: data["pendingMessageCount"] };
+    };
+    const runtimeIds = new WeakMap<PiRpcTransport, number>(); let runtimeCount = 0;
+    const originalRequest = PiRpcTransport.prototype.request;
+    const observation = vi.spyOn(PiRpcTransport.prototype, "request").mockImplementation(function (this: PiRpcTransport, command, options) {
+      let runtime = runtimeIds.get(this);
+      if (runtime === undefined) { runtime = ++runtimeCount; runtimeIds.set(this, runtime); }
+      // The Adapter already owns the event subscription by prompt admission.
+      // Observing earlier would consume its buffered initialization events.
+      if (command.type === "prompt" && !activeTransports.has(runtime)) {
+        const observedRuntime = runtime; activeTransports.set(runtime, this);
+        stopEventObservers.push(this.onEvent(event => {
+          nativeEvents.push({ runtime: observedRuntime, type: event.type, at: Date.now() });
+          if (nativeEvents.length > 96) nativeEvents.shift();
+        }));
+      }
+      const receipt: (typeof nativeRpcs)[number] = { runtime, command: command.type, startedAt: Date.now(), state: "pending" };
+      nativeRpcs.push(receipt); if (nativeRpcs.length > 96) nativeRpcs.shift();
+      const pending = originalRequest.call(this, command, options);
+      void pending.then(() => { receipt.state = "fulfilled"; receipt.endedAt = Date.now(); }, error => {
+        receipt.state = "rejected"; receipt.endedAt = Date.now();
+        receipt.errorCode = error instanceof PiAdapterError ? error.publicError.code : "UNCLASSIFIED";
+      });
+      return pending;
+    });
+    restoreNativeRpcObservation = () => { observation.mockRestore(); for (const stop of stopEventObservers) stop(); };
 
     fixture = await RealPiSystemFixture.start({
       webDirectory,
@@ -558,10 +733,22 @@ describe("mounted Partner collaboration product chain", () => {
         stopDelegation.click().then(() => { cancellationClicked = true; })
       ]);
     } catch (cause) {
+      const run = fixture.application.store.findRun(cancellable.runId)?.descriptor;
+      const queue = run?.sessionId === undefined ? undefined : fixture.application.store.findQueueItemByRunId(run.sessionId, run.id);
+      const pendingAbort = nativeRpcs.findLast(receipt => receipt.command === "abort" && receipt.state === "pending");
+      const transport = pendingAbort && activeTransports.get(pendingAbort.runtime);
+      const afterAbort = transport === undefined ? undefined : await originalRequest.call(transport, { type: "get_state" }, { timeoutMs: 2_000 })
+        .then(response => ({ state: nativeState(response) }), error => ({ errorCode: error instanceof PiAdapterError ? error.publicError.code : "UNCLASSIFIED" }));
       throw new Error(`The inline delegation cancellation did not settle: ${JSON.stringify({
         clicked: cancellationClicked, pointer: await pointerReceipt.evaluate(receipt => receipt.events).catch(() => []),
         requests: cancellationRequests, failures: cancellationFailures,
-        card: (await cancelCard.textContent({ timeout: 5_000 }))?.slice(-2_000), browserErrors
+        card: (await cancelCard.textContent({ timeout: 5_000 }))?.slice(-2_000), browserErrors,
+        nativeRpcs: nativeRpcs.slice(-48), nativeEvents: nativeEvents.slice(-48), afterAbort,
+        cancelledChildProviderRequests: fixture.providerRequests.filter(request => latestUserText(request).includes(CANCEL_OBJECTIVE)).length,
+        run: run === undefined ? undefined : { id: run.id, sessionId: run.sessionId, state: run.state,
+          activeAttemptId: run.activeAttemptId, endedAt: run.endedAt, errorCode: run.error?.code },
+        queue: queue === undefined ? undefined : { id: queue.id, state: queue.state, attemptId: queue.attemptId,
+          backendInstanceGeneration: queue.backendInstanceGeneration }
       })}`, { cause });
     } finally {
       page.off("request", observeCancellation); page.off("requestfailed", observeCancellationFailure);
@@ -747,7 +934,7 @@ async function sendPartnerPrompt(
   manager: Awaited<ReturnType<RealPiSystemFixture["pair"]>>,
   sessionId: string,
   prompt: string
-): Promise<void> {
+): Promise<string> {
   const generation = BigInt(fixture.application.store.getSession(sessionId).descriptor.binding.generation);
   const submitted = await submit(
     manager.clients.operation,
@@ -771,6 +958,7 @@ async function sendPartnerPrompt(
     );
   }
   expect(settled.run?.state).toBe(RunState.SUCCEEDED);
+  return runId;
 }
 
 async function waitForDelegation(

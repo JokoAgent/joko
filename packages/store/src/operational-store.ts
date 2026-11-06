@@ -26,6 +26,7 @@ import type {
   DeviceContentProjection,
   EventPayload,
   PartnerLearningFeedback,
+  PartnerSessionTaskReceipt,
   PartnerLearningReceipt,
   PartnerLearningTurnSource,
   InteractionDecision,
@@ -10844,7 +10845,28 @@ export class OperationalStore {
     if (input.payload.type === "partner_learning_changed") {
       throw new StoreError("Learning feedback is owned by the Store, not Session adapters.");
     }
+    if (input.payload.type === "partner_session_task_receipt") {
+      throw new StoreError("Partner task receipts are owned by the Partner service, not Session adapters.");
+    }
     return this.appendSessionEvent(input);
+  }
+
+  recordPartnerSessionTaskReceipt(id: string, sessionId: string, receipt: PartnerSessionTaskReceipt): void {
+    if (!Number.isInteger(receipt.execution) || receipt.execution < 1 || receipt.execution > 0xffff_ffff) {
+      throw new StoreError("Partner task receipt execution is invalid.");
+    }
+    this.write(() => {
+      const existing = this.findEvent(id, { includeTombstoned: true });
+      if (existing !== undefined) {
+        if (existing.sessionId !== sessionId || existing.payload.type !== "partner_session_task_receipt"
+          || existing.payload.receipt.taskId !== receipt.taskId || existing.payload.receipt.execution !== receipt.execution
+          || existing.payload.receipt.status !== receipt.status) throw new StoreError("The Partner task receipt identity belongs to another execution.");
+        return;
+      }
+      const session = this.getSession(sessionId).descriptor;
+      this.appendSessionEvent({ id, sessionId, backendId: session.backendId, targetId: session.targetId,
+        generation: session.binding.generation, traceId: id, payload: { type: "partner_session_task_receipt", receipt } });
+    });
   }
 
   private appendSessionEvent(input: AppendEventInput): PersistedEvent {
@@ -12854,6 +12876,9 @@ export class OperationalStore {
               WHERE inherited.session_id = side_chat.id AND inherited.entry_id = json_extract(${eventAlias}.payload_json, '$.payload.nativeHistory.identity.entryId'))
           )
       ) AND (
+        (json_extract(${eventAlias}.payload_json, '$.payload.type') = 'partner_session_task_receipt'
+          AND EXISTS (SELECT 1 FROM product_sessions AS receipt_session
+            WHERE receipt_session.id = ${eventAlias}.session_id AND receipt_session.deleted_at IS NULL)) OR
         EXISTS (
           SELECT 1 FROM retained_context_events AS retained
           WHERE retained.session_id = ${eventAlias}.session_id AND retained.event_cursor = ${eventAlias}.global_cursor
@@ -15422,6 +15447,30 @@ export class OperationalStore {
       WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?
       ORDER BY next_run_at, id LIMIT ? OFFSET ?
     `).all(at, normalizeLimit(limit, 100), normalizeOffset(offset)) as Row[]).map(scheduleFromRow);
+  }
+
+  /** Repair the retained future time only while the successful Agent admission
+   * transaction still owns the Schedule revision. Edits and pauses own a new revision. */
+  reconcileConsumedOneShotSchedules(): void {
+    this.assertOpen();
+    const rows = this.database.prepare(`
+      SELECT schedule.* FROM schedules AS schedule
+      WHERE schedule.kind = 'one_shot' AND schedule.enabled = 0
+        AND schedule.next_run_at > schedule.last_run_at
+        AND EXISTS (
+          SELECT 1 FROM schedule_run_history AS history
+          JOIN queue_items AS item ON item.run_id = history.run_id AND item.session_id = history.session_id
+          JOIN operations AS operation ON operation.id = item.operation_id
+          WHERE history.schedule_id = schedule.id AND history.fired_at = schedule.last_run_at
+            AND history.status = 'success' AND operation.kind = 'schedule_dispatch'
+            AND operation.status = 'completed' AND operation.revision = schedule.revision
+        )
+    `).all() as Row[];
+    for (const row of rows) {
+      const { nextRunAt: _retainedNextRunAt, ...schedule } = scheduleFromRow(row);
+      if (this.findPendingScheduleDeletionCleanupForSchedule(schedule.id) !== undefined) continue;
+      this.upsertSchedule({ ...schedule, expectedRevision: schedule.revision });
+    }
   }
 
   deleteSchedule(id: string, expectedRevision?: bigint, deletionOperationId?: string): ScheduleRecord {
