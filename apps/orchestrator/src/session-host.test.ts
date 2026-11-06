@@ -165,6 +165,51 @@ it("does not start a draft Agent when Project Trust or resource approval is miss
   expect(adapter.creations).toBe(0); expect(f.store.listSessions()).toEqual([]);
 });
 
+it("acknowledges draft prewarm for an active existing task without draft startup capability", async () => {
+  const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+  const f = await createFixture(adapter);
+  const { providerId, modelId } = PI_LIKE_PROFILE.models[0]!;
+  const { value: { sessionId } } = await f.host.createSession({
+    operationId: "create-active-existing-prewarm-task", connection: f.connection, targetId: "target-one", title: "Existing task",
+    providerId, modelId, permissionMode: "ask", planMode: false, fastMode: false
+  });
+  expect(f.host.isSessionActive(sessionId)).toBe(true);
+  expect(f.store.getBackend(adapter.id).descriptor.capabilities.get("session.prewarm")?.supported).not.toBe(true);
+  const original = f.store.getSession(sessionId).descriptor.binding;
+  const resume = vi.spyOn(adapter, "resumeSession");
+  await f.host.prewarmSession(sessionId, f.connection, "", original.generation);
+  expect(f.store.getSession(sessionId).descriptor.binding).toEqual(original);
+  expect(resume).not.toHaveBeenCalled();
+});
+
+it("leaves an ordinary cold task generation available for its first input after close", async () => {
+  const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+  const describe = adapter.describe.bind(adapter);
+  vi.spyOn(adapter, "describe").mockImplementation(async () => {
+    const backend = await describe();
+    return { ...backend, adapterKind: "pi", capabilities: new Map(backend.capabilities)
+      .set("session.prewarm", { key: "session.prewarm", supported: true }) };
+  });
+  const f = await createFixture(adapter, { assertPrewarmResources: () => "approved-resources" });
+  const { providerId, modelId } = PI_LIKE_PROFILE.models[0]!;
+  const { value: { sessionId } } = await f.host.createSession({ operationId: "create-ordinary-prewarm-task", connection: f.connection,
+    targetId: "target-one", title: "Existing task", providerId, modelId, permissionMode: "ask", planMode: false, fastMode: false });
+  const send = (operationId: string, text: string) => f.host.enqueueInput({ operationId, connection: f.connection, sessionId,
+    prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+  const first = send("ordinary-before-close", "Use the original context");
+  await vi.waitFor(() => expect(f.store.getQueueItem(first.queueItemId).state).toBe("completed"));
+  await f.host.closeIfActive(sessionId);
+  const binding = f.store.getSession(sessionId).descriptor.binding;
+  const resume = vi.spyOn(adapter, "resumeSession");
+
+  await f.host.prewarmSession(sessionId, f.connection, "", binding.generation);
+  expect(resume).not.toHaveBeenCalled();
+  expect(f.store.getSession(sessionId).descriptor.binding).toEqual(binding);
+  const input = send("ordinary-after-close", "Continue the original context");
+  await vi.waitFor(() => expect(f.store.getQueueItem(input.queueItemId).state).toBe("completed"));
+  expect(resume).toHaveBeenCalledExactlyOnceWith(binding, expect.objectContaining({ sessionId, generation: binding.generation + 1 }));
+});
+
 it("retains closed native usage through placeholder readings and fences it when the native binding changes", async () => {
   class UsageAdapter extends FakeBackendAdapter {
     placeholder = false;
@@ -3761,6 +3806,7 @@ describe("SessionHost", () => {
     await expect(replace()).rejects.toMatchObject({ publicError: { code: "PI_PROCESS_KILL_UNCONFIRMED" } });
     expect(fixture.host.currentAdapter(previous.id)).toBe(previous);
     expect(fixture.host.isSessionActive(sessionId)).toBe(true);
+    expect(fixture.store.getSession(sessionId).descriptor.binding).toEqual(originalBinding);
     expect(fixture.store.getBackend(previous.id).descriptor.instanceGeneration).toBe(current.instanceGeneration);
     expect(resumePrevious).not.toHaveBeenCalled();
 
@@ -3768,7 +3814,9 @@ describe("SessionHost", () => {
     expect(close).toHaveBeenCalledTimes(2);
     expect(fixture.host.currentAdapter(previous.id)).toBe(replacement);
     expect(fixture.host.isSessionActive(sessionId)).toBe(true);
-    expect(fixture.store.getSession(sessionId).descriptor.binding).toEqual(originalBinding);
+    expect(fixture.store.getSession(sessionId).descriptor.binding).toEqual({
+      ...originalBinding, generation: originalBinding.generation + 1
+    });
   });
 
   it("returns only a durable, identity-matching Session export BlobRef", async () => {
@@ -5102,6 +5150,43 @@ describe("SessionHost", () => {
       "cancelled",
       "cancelled"
     ]);
+  });
+
+  it("rejects original Stop and AbortRetry after a newer Run owns the same task", async () => {
+    const adapter = new SingleSettlementFakeAdapter();
+    const fixture = await createFixture(adapter);
+    const sessionId = (await fixture.host.createSession({ operationId: "run-control-owner-session", connection: fixture.connection,
+      targetId: "target-one", title: "Run control owner", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    const enqueue = (text: string) => fixture.host.enqueueInput({ operationId: `run-control-${text}`, connection: fixture.connection,
+      sessionId, prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    const first = enqueue("original");
+    await eventually(() => fixture.store.getQueueItem(first.queueItemId).state === "backend_accepted");
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => { release = resolve; });
+    const abort = vi.spyOn(adapter, "abort").mockImplementationOnce(async (context) => {
+      await delayed;
+      context.assertRunControlCurrent?.();
+    });
+    const abortRetry = vi.spyOn(adapter, "abortRetry").mockImplementation(async (context) => { context.assertRunControlCurrent?.(); });
+    const stale = { publicError: { code: "RUN_CONTROL_TARGET_CHANGED", stateMayHaveChanged: false } };
+    const pending = expect(fixture.host.abort(sessionId, first.runId)).rejects.toMatchObject(stale);
+    let next: ReturnType<typeof enqueue>;
+    try {
+      await eventually(() => abort.mock.calls.length === 1);
+      await adapter.settle(sessionId);
+      await eventually(() => fixture.store.getRun(first.runId).descriptor.state === "completed");
+      next = enqueue("current");
+      await eventually(() => fixture.store.getQueueItem(next.queueItemId).state === "backend_accepted");
+    } finally { release(); await pending; }
+    await expect(fixture.host.abort(sessionId, first.runId)).rejects.toMatchObject(stale);
+    await expect(fixture.host.abortRetry(sessionId, first.runId)).rejects.toMatchObject(stale);
+    expect(abort).toHaveBeenCalledOnce();
+    expect(abortRetry).not.toHaveBeenCalled();
+    expect(fixture.store.getRun(next.runId).descriptor.state).toBe("running");
+    await fixture.host.abortRetry(sessionId, next.runId);
+    expect(abortRetry).toHaveBeenCalledOnce();
+    await fixture.host.abort(sessionId, next.runId);
+    await eventually(() => fixture.store.getRun(next.runId).descriptor.state === "aborted");
   });
 
   it("keeps an uncertain joined dispatch fenced while settling the known prompt and follow-up", async () => {
@@ -7226,7 +7311,7 @@ describe("SessionHost", () => {
     expect(adapter.abortCalls).toBe(1);
     expect(fixture.host.isSessionActive(targetSessionId)).toBe(false);
     await expect(fixture.host.abort(targetSessionId, owned.value.runId)).rejects.toMatchObject({
-      publicError: { code: "BACKEND_PROVIDER_AUTHENTICATION_REQUIRED" }
+      publicError: { code: "RUN_CONTROL_TARGET_CHANGED", stateMayHaveChanged: false }
     });
 
     adapter.holdNativeAcceptance = false;
@@ -14891,6 +14976,114 @@ describe("SessionHost", () => {
     await eventually(() => store.getRun(child!.descriptor.id).descriptor.state === "completed");
   });
 
+  it.each(["with surviving cursors", "from an earlier pending deletion"] as const)(
+    "deletes a local Codex reply and cold-dispatches only the next input in a replacement context %s", async (recovery) => {
+    const directory = mkdtempSync(join(tmpdir(), "joko-codex-delete-host-"));
+    const databasePath = join(directory, "store.db");
+    const fake = new FakeCodexAppServer();
+    const openHost = async (store: OperationalStore, instanceGeneration: number) => {
+      const artifacts = new ArtifactStore({ rootDirectory: join(directory, "artifacts"),
+        repository: new OperationalArtifactRepository(store), ingestRoots: [directory] });
+      await artifacts.initialize();
+      const nativeHost = new CodexAppServerHost({ transportFactory: () => fake.createTransport() });
+      const adapter = new CodexBackendAdapter({ id: "codex-delete-local", instanceGeneration, host: nativeHost, profileDirectory: directory });
+      const descriptor = await adapter.describe();
+      const host = new SessionHost(store, artifacts, [adapter], { backendDescriptors: [descriptor] });
+      cleanups.push(async () => {
+        await host.dispose();
+        await adapter.dispose();
+        await nativeHost.shutdown();
+      });
+      await host.initialize();
+      return { host, adapter, descriptor, nativeHost };
+    };
+    const store = new OperationalStore(databasePath);
+    cleanups.push(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+    const first = await openHost(store, 7);
+    expect(first.descriptor.capabilities.get("session.message_delete")).toMatchObject({ supported: true, options: ["service_node_only"] });
+    await first.host.registerTarget({ id: "codex-delete-target", backendId: first.adapter.id, displayName: "Codex target",
+      workspaceRoot: directory, managed: true, trusted: true });
+    const connection = store.createConnection({ id: "codex-delete-device", name: "Device", authKeyDigest: "digest" });
+    const sessionId = (await first.host.createSession({ operationId: "create-codex-delete", connection, targetId: "codex-delete-target",
+      title: "Delete reply", providerId: "openai", modelId: "gpt-test", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    const source = store.getSession(sessionId).descriptor.binding;
+    const submit = (host: SessionHost, operationId: string, text: string) => host.enqueueInput({ operationId, connection, sessionId,
+      prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    for (const [index, reply] of ["Retain this answer", "Erase this answer"].entries()) {
+      const queued = submit(first.host, `codex-delete-original-${index}`, `Original request ${index}`);
+      await eventually(() => store.getQueueItem(queued.queueItemId).state === "backend_accepted");
+      await fake.completeTurn(source.nativeSessionId!, reply);
+      await eventually(() => store.getRun(queued.runId).descriptor.state === "completed");
+    }
+    await first.host.inspect(sessionId);
+    const replies = store.listEvents({ sessionId, activeNativeTimeline: true }).filter(event =>
+      event.payload.type === "message_complete" && event.payload.role === "assistant");
+    expect(replies).toHaveLength(2);
+    const snapshotBeforeDeletion = activeNativeTimeline(store.listEvents({ sessionId }), source);
+    expect(snapshotBeforeDeletion.filter(event => event.payload.type === "message_complete" && event.payload.role === "assistant")
+      .map(event => event.id)).toEqual(replies.map(event => event.id));
+    const [kept, erased] = replies;
+    if (kept?.payload.type !== "message_complete" || erased === undefined) throw new Error("Expected both original replies.");
+    const identity = kept.payload.nativeHistory?.identity;
+    if (identity === undefined) throw new Error("Expected the original native message identity.");
+    const remove = (operationId: string) => first.host.deleteSessionMessage({ operationId, connection, sessionId, eventId: erased.id,
+      body: { sessionId, eventId: erased.id }, result: ids => ids });
+
+    appendSessionEvent(store, sessionId, "codex-delete-background-running", Date.now(), {
+      type: "background_task", taskId: "codex-delete-background", title: "Command", state: "running"
+    });
+    await expect(remove("codex-delete-busy")).rejects.toMatchObject({ publicError: { code: "SESSION_MESSAGE_DELETE_NOT_IDLE" } });
+    appendSessionEvent(store, sessionId, "codex-delete-background-completed", Date.now(), {
+      type: "background_task", taskId: "codex-delete-background", title: "Command", state: "completed"
+    });
+    expect((await remove("codex-delete-reply")).value).toContain(erased.id);
+    expect(store.findPendingContextRebuild(sessionId)).toMatchObject({ reason: "message_deletion", state: "pending" });
+    expect(assistantReplies(true).map(event => event.id)).toEqual([kept.id]);
+    expect(store.getSessionContextHandoff(sessionId)).toBeUndefined();
+    expect(fake.threads.size).toBe(1);
+    if (recovery === "from an earlier pending deletion") store.deleteSetting("session", sessionId, "runtime.retained_context_events");
+    await first.host.dispose();
+    await first.adapter.dispose();
+    await first.nativeHost.shutdown();
+    store.close();
+
+    const reopened = new OperationalStore(databasePath);
+    cleanups.push(() => reopened.close());
+    const second = await openHost(reopened, advanceBackendInstanceGeneration(reopened, first.adapter.id));
+    const queued = submit(second.host, "codex-delete-followup", "Next explicit request");
+    await eventually(() => reopened.getQueueItem(queued.queueItemId).state === "backend_accepted");
+    const current = reopened.getSession(sessionId);
+    const replacement = current.descriptor.binding.nativeSessionId!;
+    expect(replacement).not.toBe(source.nativeSessionId);
+    const handoff = reopened.getSessionContextHandoff(sessionId);
+    expect(handoff).toContain("Retain this answer");
+    expect(handoff).toContain("Original request 1");
+    expect(handoff).not.toContain("Erase this answer");
+    const requests = (method: string) => fake.transport!.requests.filter(request => request.method === method);
+    expect(requests("thread/start")).toHaveLength(1);
+    expect(requests("thread/start")[0]?.params).toMatchObject({ developerInstructions: expect.stringContaining(handoff!) });
+    // The first resume attaches the replacement. Permission restoration also
+    // uses thread/resume once the native thread is already loaded.
+    const [attachment] = requests("thread/resume");
+    expect(attachment?.params).toMatchObject({ threadId: replacement, developerInstructions: expect.stringContaining(handoff!) });
+    expect(requests("turn/start").map(request => request.params)).toEqual([expect.objectContaining({ threadId: replacement,
+      input: [{ type: "text", text: "Next explicit request", text_elements: [] }] })]);
+    expect(fake.transport!.requests.indexOf(attachment!)).toBeLessThan(fake.transport!.requests.indexOf(requests("turn/start")[0]!));
+    await fake.completeTurn(replacement, "New answer");
+    await eventually(() => reopened.getRun(queued.runId).descriptor.state === "completed");
+
+    const product = reopened.listEvents({ sessionId, activeNativeTimeline: true });
+    const snapshot = activeNativeTimeline(reopened.listEvents({ sessionId }), current.descriptor.binding, reopened.getRetainedSessionContextCursors(sessionId));
+    for (const timeline of [product, snapshot]) {
+      expect(timeline.map(event => event.id)).toContain(kept.id);
+      expect(timeline.map(event => event.id)).not.toContain(erased.id);
+    }
+    expect(reopened.findVisibleSessionMessageOrigin({ sessionId, nativeBoundaryId: identity.entryId })).toBeUndefined();
+    const mapped = toProtoEvent(kept, { session: current }).payload?.kind;
+    expect(mapped).toMatchObject({ case: "messageCompleted", value: { messageId: identity.entryId } });
+    expect(mapped?.case === "messageCompleted" && mapped.value.nativeIdentity).toBeUndefined();
+  });
+
   it("commits a local Codex Session before binding its standard MCP route for the durable first turn", async () => {
     const directory = mkdtempSync(join(tmpdir(), "joko-local-codex-mcp-host-"));
     const store = new OperationalStore(join(directory, "store.db"));
@@ -15058,7 +15251,7 @@ describe("SessionHost", () => {
 
     const { host: restarted } = await open();
     expect(store.getRun(admitted.runId).descriptor.state).toBe("dispatch_unknown");
-    await restarted.getTree(sessionId);
+    await restarted.inspect(sessionId);
     const expected = suffix === "different turn" ? "dispatch_unknown" : "failed";
     expect(store.getQueueItem(admitted.queueItemId).state).toBe(expected);
     expect(store.getRun(admitted.runId).descriptor.state).toBe(expected);
@@ -16661,7 +16854,7 @@ class HostServiceRecoveryProcess extends EventEmitter implements PiProcessHandle
         }
       }
     });
-    if (options.recovering) {
+    if (this.serviceRecovery !== undefined) {
       queueMicrotask(() => {
         this.#send({ type: "response", id: "old-service-request", command: "prompt", success: true });
         this.#send({ type: "message_start", message: { role: "assistant", content: [] } });
