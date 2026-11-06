@@ -34,7 +34,7 @@ import { sniffMediaMime } from "./extension-cards/media-sniff.js";
 import { BUILTIN_BROWSER_RECIPES, BUILTIN_BROWSER_SITE_GUIDES } from "./browser-builtin-catalog.js";
 import { BROWSER_RECIPE_AUTHOR_RULES, BROWSER_WORKFLOW_RULES } from "./browser-rules.js";
 import { hasSecretPages, isSecretPage } from "./input-handoff/secretTaint.js";
-import type { BrowserTransferCoordinator } from "./browser-transfers.js";
+import type { BrowserTransferConnection, BrowserTransferCoordinator } from "./browser-transfers.js";
 import type { BridgeToolCallContext, BridgeToolProvider, McpCallResult, McpToolDescriptor } from "./mcp-router.js";
 import type {
   BrowserBridgeEffectAuthority,
@@ -84,6 +84,11 @@ const MAXIMUM_WAIT_MILLISECONDS = 30_000;
 const MAXIMUM_DIAGNOSTIC_READ_LIMIT = 100;
 const MAXIMUM_INLINE_BINARY_BYTES = 10 * 1024 * 1024;
 const MAXIMUM_UNIFIED_RESULT_BYTES = 200_000;
+
+interface RemoteBrowserDirectoryScope {
+  readonly proof: string;
+  readonly pageIds: readonly string[];
+}
 
 const unifiedActions = [
   "doctor", "status", "setBackend", "start", "stop", "profiles", "tabs", "open", "focus", "close",
@@ -416,6 +421,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   readonly #state: OperationalBrowserState | undefined;
   readonly #enabledForNewSessions: (targetId: string) => boolean;
   readonly #remoteNodes: BrowserRemoteNodeRouter | undefined;
+  readonly #localNodeId: string | undefined;
   readonly #userKnowledge: BrowserUserKnowledgeLayer | undefined;
   readonly #setBackend: ((mode: BrowserTargetMode, assertCurrent: () => void) => Promise<BrowserTargetMode>) | undefined;
   readonly #recipes = new Map<string, BrowserRecipe>();
@@ -440,6 +446,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     readonly state?: OperationalBrowserState;
     readonly enabledForNewSessions?: (targetId: string) => boolean;
     readonly remoteNodes?: BrowserRemoteNodeRouter;
+    readonly localNodeId?: string;
     readonly userKnowledge?: BrowserUserKnowledgeLayer;
     readonly setBackend?: (mode: BrowserTargetMode, assertCurrent: () => void) => Promise<BrowserTargetMode>;
   }) {
@@ -449,6 +456,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     this.#state = input.state;
     this.#enabledForNewSessions = input.enabledForNewSessions ?? (() => true);
     this.#remoteNodes = input.remoteNodes;
+    this.#localNodeId = input.localNodeId;
     this.#userKnowledge = input.userKnowledge;
     this.#setBackend = input.setBackend;
     for (const raw of BUILTIN_BROWSER_RECIPES) {
@@ -504,11 +512,12 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     name: string,
     arguments_: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
-    context?: BridgeToolCallContext
+    context?: BridgeToolCallContext,
+    directoryPages?: ReadonlySet<string>
   ): Promise<McpCallResult> {
     const task = this.#tail.then(
-      () => this.#executeWithContext(name, arguments_, signal, context),
-      () => this.#executeWithContext(name, arguments_, signal, context)
+      () => this.#executeWithContext(name, arguments_, signal, context, directoryPages),
+      () => this.#executeWithContext(name, arguments_, signal, context, directoryPages)
     );
     this.#tail = task.then(() => undefined, () => undefined);
     return task;
@@ -518,7 +527,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     name: string,
     arguments_: Readonly<Record<string, unknown>>,
     signal: AbortSignal | undefined,
-    context: BridgeToolCallContext | undefined
+    context: BridgeToolCallContext | undefined,
+    directoryPages?: ReadonlySet<string>
   ): Promise<McpCallResult> {
     this.#activeContext = context;
     this.#activePageIds = new Set<string>();
@@ -533,7 +543,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         !/^sha256:[a-f0-9]{64}$/u.test(context.requestBodyHash ?? "")
       )) throw new Error("Browser bridge request authority is invalid.");
       this.#assertSessionContext();
-      let result = await this.#execute(name, arguments_, signal);
+      let result = await this.#execute(name, arguments_, signal, directoryPages);
       signal?.throwIfAborted();
       this.#assertSessionContext();
       for (const pageId of this.#activePageIds) this.#assertPageContext(pageId);
@@ -562,7 +572,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   async #execute(
     name: string,
     input: Readonly<Record<string, unknown>>,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    directoryPages?: ReadonlySet<string>
   ): Promise<McpCallResult> {
     signal?.throwIfAborted();
     assertKnownArguments(name, input);
@@ -620,7 +631,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         }
       }
       case "browser":
-        return this.#executeUnified(input, signal);
+        return this.#executeUnified(input, signal, directoryPages);
       case "list_pages":
         return this.#withLease(async () => textResult({ pages: (await this.#listVisiblePages()).map(publicPage) }));
       case "open_page": {
@@ -785,13 +796,11 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       }
       case "upload_artifact": {
         const pageId = requiredString(input, "page_id", 512);
-        this.#assertPageContext(pageId);
+        const uploadOwner = this.#uploadOwner(pageId, signal);
         const selector = agentSelector(input);
         const artifactId = requiredString(input, "artifact_id", 512);
         const artifact = await this.#artifacts.get(artifactId);
-        const transfer = await this.#transfers.upload(artifact, pageId, selector, {
-          id: `pi-browser:${this.generation}`
-        });
+        const transfer = await this.#transfers.upload(artifact, pageId, selector, uploadOwner);
         this.#assertPageContext(pageId);
         return textResult({ transfer: publicTransfer(transfer) });
       }
@@ -814,7 +823,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
 
   async #executeUnified(
     input: Readonly<Record<string, unknown>>,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    directoryPages?: ReadonlySet<string>
   ): Promise<McpCallResult> {
     signal?.throwIfAborted();
     const action = requiredEnum(input, "action", unifiedActions);
@@ -869,7 +879,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
           generation: this.#browser.generation,
           target: this.#browser.targetMode,
           proxy: this.#browser.proxyState(),
-          pages: this.#browser.running ? (await this.#listVisiblePages()).map(publicPage) : []
+          pages: this.#browser.running ? (await this.#listVisiblePages(directoryPages)).map(publicPage) : []
         });
       case "setBackend": {
         const requested = requiredEnum(input, "backend", ["external", "sidebar"] as const);
@@ -912,7 +922,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
           }))
         });
       case "tabs":
-        return this.#result(action, { tabs: (await this.#listVisiblePages()).map(publicPage) });
+        return this.#result(action, { tabs: (await this.#listVisiblePages(directoryPages)).map(publicPage) });
       case "open": {
         const candidate = optionalString(input, "url", 8_192);
         const label = optionalString(input, "label", 256);
@@ -1002,13 +1012,14 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       }
       case "upload": {
         const pageId = this.#unifiedPageId(input);
+        const uploadOwner = this.#uploadOwner(pageId, signal);
         const artifactIds = requiredStringArray(input, "paths", 16, 512);
         const selector = this.#browser.resolveElementSelector(pageId, unifiedElementTarget(input, "inputRef"));
         const uploaded = [];
         for (const artifactId of artifactIds) {
           signal?.throwIfAborted();
           const artifact = await this.#artifacts.get(artifactId);
-          const transfer = await this.#transfers.upload(artifact, pageId, selector, { id: `pi-browser:${this.generation}` });
+          const transfer = await this.#transfers.upload(artifact, pageId, selector, uploadOwner);
           uploaded.push(publicTransfer(transfer));
         }
         this.#assertPageContext(pageId);
@@ -1243,7 +1254,6 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     input: Readonly<Record<string, unknown>>,
     signal: AbortSignal | undefined
   ): Promise<McpCallResult> {
-    this.#remoteResultActive = true;
     const nodeId = requiredString(input, "node", 512);
     const route = await this.#remoteNodes?.resolve(nodeId);
     if (route === undefined || route.id !== nodeId || !route.available) {
@@ -1257,6 +1267,18 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       throw new Error(`Remote Browser node does not advertise action:${action}.`);
     }
     const actKind = validateRemoteBrowserInput(action, input);
+    const context = this.#activeContext;
+    if (context !== undefined && action === "stop") {
+      throw new Error("A Session-scoped call cannot stop a shared remote Browser node.");
+    }
+    if (nodeId === this.#localNodeId) {
+      // This bridge already owns the queue and the original Session authority.
+      signal?.throwIfAborted(); this.#assertSessionContext();
+      const result = await this.#executeUnified(copyRemoteArguments(input), signal);
+      this.#assertRemoteRoute(route, generation);
+      return result;
+    }
+    this.#remoteResultActive = true;
     const recipeId = action === "recipe" || action === "saveRecipe"
       ? isRecord(input["recipeDraft"]) ? validateRecipe(input["recipeDraft"]).id : requiredString(input, "recipeId", 256) : undefined;
     const recipeKey = recipeId === undefined ? undefined : JSON.stringify([nodeId, recipeId]);
@@ -1283,10 +1305,6 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       throw new Error("Remote Browser node does not advertise artifact-upload.");
     }
     const remoteProviderId = remoteBrowserAuthorityId(nodeId);
-    const context = this.#activeContext;
-    if (context !== undefined && action === "stop") {
-      throw new Error("A Session-scoped call cannot stop a shared remote Browser node.");
-    }
     const pageId = context === undefined ? undefined : scopedRemotePageId(action, input);
     if (pageId !== undefined) this.#assertRemotePageContext(remoteProviderId, pageId, generation);
 
@@ -1323,7 +1341,11 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       }
     }
 
-    const result = await route.call({ action, arguments: copyRemoteArguments(input) }, signal);
+    const directory = context !== undefined && (action === "tabs" || action === "status") ? {
+      proof: randomUUID(), pageIds: this.#ownedRemotePages(remoteProviderId, generation).map(page => page.pageId)
+    } satisfies RemoteBrowserDirectoryScope : undefined;
+    const arguments_ = copyRemoteArguments(input);
+    const result = await route.call({ action, arguments: directory === undefined ? arguments_ : { ...arguments_, directoryScope: directory } }, signal);
     this.#assertRemoteRoute(route, generation);
     signal?.throwIfAborted(); this.#assertSessionContext();
     if (context !== undefined) {
@@ -1344,9 +1366,9 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         recipeTask!.remoteVerified.set(recipeKey, { site: verification["site"], digest: verification["digest"], epoch: recipeEpoch });
       }
     }
-    const projected = context === undefined
+    const projected = context === undefined || !result.ok
       ? result.data
-      : this.#projectRemoteOwnedData(action, result.data, remoteProviderId, generation);
+      : this.#projectRemoteOwnedData(action, result.data, remoteProviderId, generation, directory);
     return this.#remoteResult(action, nodeId, generation, route, result, projected);
   }
 
@@ -1382,12 +1404,20 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     action: BrowserAutomationAction,
     data: unknown,
     browserProviderId: string,
-    browserGeneration: number
+    browserGeneration: number,
+    scope?: RemoteBrowserDirectoryScope
   ): unknown {
-    if (!isRecord(data)) return data;
     const listKey = action === "tabs" ? "tabs" : action === "status" ? "pages" : undefined;
     if (listKey !== undefined) {
-      const candidates = Array.isArray(data[listKey]) ? data[listKey] : [];
+      const verified = scope !== undefined && isRecord(data) && data["directoryProof"] === scope.proof;
+      const directory = verified && isRecord(data) ? data["directory"] : data;
+      if (!isRecord(directory)) throw new Error("Remote Browser page directory could not be verified.");
+      const candidates = directory[listKey];
+      if (!Array.isArray(candidates)) {
+        if (!verified || scope === undefined) throw new Error("Remote Browser page directory could not be verified.");
+        for (const id of scope.pageIds) this.#assertRemotePageContext(browserProviderId, id, browserGeneration);
+        return directory;
+      }
       const visible = candidates.filter((candidate) => {
         if (!isRecord(candidate) || typeof candidate["id"] !== "string") return false;
         try {
@@ -1397,23 +1427,24 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
           return false;
         }
       });
-      return { ...data, [listKey]: visible };
+      return action === "tabs" ? { tabs: visible } : { running: directory["running"], generation: directory["generation"],
+        target: directory["target"], proxy: directory["proxy"], pages: visible };
     }
-    if (action === "doctor") {
-      return { ...data, pageCount: this.#ownedRemotePageCount(browserProviderId, browserGeneration) };
+    if (action === "doctor" && isRecord(data)) {
+      return { ...data, pageCount: this.#ownedRemotePages(browserProviderId, browserGeneration).length };
     }
     return data;
   }
 
-  #ownedRemotePageCount(browserProviderId: string, browserGeneration: number): number {
+  #ownedRemotePages(browserProviderId: string, browserGeneration: number): readonly RecoverableBrowserPageRecord[] {
     const context = this.#activeContext;
-    if (context === undefined || this.#state === undefined) return 0;
+    if (context === undefined || this.#state === undefined) return [];
     return this.#state.recoverablePages(browserProviderId, new Set()).filter((page) =>
       page.generation === browserGeneration &&
       page.sessionId === context.sessionId &&
       page.targetId === context.targetId &&
       page.bindingGeneration === context.generation
-    ).length;
+    );
   }
 
   async #remoteResult(
@@ -1522,7 +1553,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   async #observeBrowserFlow(name: string, input: Readonly<Record<string, unknown>>, result: McpCallResult, signal?: AbortSignal): Promise<McpCallResult> {
     try {
       const args = name === "browser" ? input : name === "call_tool" && input["name"] === "browser" ? optionalRecord(input, "args") : undefined;
-      if (!args || args["target"] === "node") return result;
+      if (!args || args["target"] === "node" && args["node"] !== this.#localNodeId) return result;
       const action = args["action"], request = optionalRecord(args, "request");
       if (action === "stop") { this.#recipeTasks.clear(); return result; }
       if (!["open", "navigate", "close", "act", "extract", "recipe"].includes(String(action))) return result;
@@ -1708,10 +1739,10 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       recipe: recipe.id,
       provenance: draft === undefined ? this.#recipeProvenance(recipe.id) : "user",
       steps: completed,
-      ...(verifying ? { verified, ...(verified ? { verification: { id: recipe.id, site, digest: createHash("sha256").update(JSON.stringify(authored)).digest("hex") } } : {}),
+      ...(verifying ? { verified,
         message: "Execution does not save or activate a recipe. Use saveRecipe with the unchanged draft." } : {}),
       ...(recipe.output === undefined ? {} : { output: resolveRecipeOutput(recipe.output, vars) })
-    });
+    }, verified ? { id: recipe.id, site: site!, digest: createHash("sha256").update(JSON.stringify(authored)).digest("hex") } : undefined);
   }
 
   async #suspendRecipe(recipe: BrowserRecipe, expectedRecipe: string | null, signal?: AbortSignal): Promise<string | undefined> {
@@ -1932,11 +1963,30 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     return page;
   }
 
-  async #listVisiblePages(): Promise<readonly BrowserPageState[]> {
+  #uploadOwner(pageId: string, signal: AbortSignal | undefined): BrowserTransferConnection {
+    const context = this.#activeContext;
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      if (this.#activeContext !== context) throw new Error("The Browser tool invocation has retired.");
+      context?.assertCurrent?.();
+      this.#assertPageContext(pageId);
+    };
+    assertCurrent();
+    const documentId = this.#browser.uploadDocumentId(pageId);
+    if (documentId === undefined) throw new Error("The Browser upload document is unavailable.");
+    return { id: `pi-browser:${this.generation}`, documentId, assertCurrent };
+  }
+
+  async #listVisiblePages(directoryPages?: ReadonlySet<string>): Promise<readonly BrowserPageState[]> {
     const context = this.#activeContext;
     const generation = this.#browser.generation;
     this.#assertSessionContext();
-    const pages = await this.#browser.listPages();
+    const all = await this.#browser.listPages();
+    const pages = directoryPages === undefined ? all : all.filter(page => directoryPages.has(page.id));
+    if (directoryPages !== undefined) {
+      if (this.#browser.generation !== generation) throw new Error("Browser page authority changed during enumeration.");
+      for (const page of pages) this.#activePageIds.add(page.id);
+    }
     if (context === undefined) return pages;
     if (this.#state === undefined || this.#browser.generation !== generation) {
       throw new Error("Browser page authority changed during enumeration.");
@@ -2070,11 +2120,18 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     if (epoch !== this.#resultEpoch) { this.#results.clear(); this.#recipeTasks.clear(); this.#resultEpoch = epoch; }
     return epoch;
   }
-  #mixedResult(action: string, data: unknown, extraContent: readonly unknown[]): McpCallResult {
-    const payload = { ok: true, action, data: action === "readResult" ? data : sanitizePublicPayload(data, 0) };
-    return { content: [{ type: "text", text: JSON.stringify(payload) }, ...extraContent], structuredContent: payload, isError: false };
+  #mixedResult(action: string, data: unknown, extraContent: readonly unknown[],
+    recipeVerification?: { readonly id: string; readonly site: string; readonly digest: string }): McpCallResult {
+    const publicData = action === "readResult" ? data : sanitizePublicPayload(data, 0);
+    // This receipt is computed by the host after a successful guarded trial.
+    // Its digest is protocol metadata, not opaque page text to redact.
+    const payload = { ok: true, action, data: recipeVerification === undefined ? publicData
+      : { ...publicData as Readonly<Record<string, unknown>>, verification: recipeVerification } };
+    return { content: [{ type: "text", text: serializeBrowserPayload(payload) }, ...extraContent], structuredContent: payload, isError: false };
   }
-  #result(action: string, data: unknown): McpCallResult { return this.#mixedResult(action, data, []); }
+  #result(action: string, data: unknown, recipeVerification?: { readonly id: string; readonly site: string; readonly digest: string }): McpCallResult {
+    return this.#mixedResult(action, data, [], recipeVerification);
+  }
 
   async #closeOwnedPage(pageId: string, result: () => McpCallResult): Promise<McpCallResult> {
     this.#assertPageContext(pageId);
@@ -2088,11 +2145,18 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   }
 }
 
+function serializeBrowserPayload(value: unknown): string {
+  // Durable receipts canonicalize object keys. Produce the same text before
+  // persistence and on replay so an acknowledged effect keeps its exact reply.
+  return JSON.stringify(value, (_key, item: unknown) => isRecord(item)
+    ? Object.fromEntries(Object.entries(item).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) : item);
+}
+
 function boundedBrowserResult(payload: { readonly ok: true; readonly action: string; readonly data: unknown }, extraContent: readonly unknown[], retained?: { readonly cache: BrowserResultCache; readonly source: BrowserResultSource }): McpCallResult {
   const action = payload.action;
   const digest = retained?.cache.digest(payload, retained.source);
   if (digest) return { content: [{ type: "text", text: JSON.stringify(digest) }, ...extraContent], structuredContent: digest, isError: !digest.ok };
-  const serialized = JSON.stringify(payload);
+  const serialized = serializeBrowserPayload(payload);
   if (Buffer.byteLength(serialized, "utf8") > MAXIMUM_UNIFIED_RESULT_BYTES) {
     const byteSize = Buffer.byteLength(serialized, "utf8");
     let previewCharacters = Math.min(serialized.length, Math.floor(MAXIMUM_UNIFIED_RESULT_BYTES / 2));
