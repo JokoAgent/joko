@@ -61,7 +61,7 @@ import {
   DEFAULT_COLLABORATION_SETTINGS,
   type ManagedProcessPriority
 } from "@joko/runtime-governance";
-import { JokoError, MEMORY_NATIVE_DEFAULT_DISABLED_OPTION, MEMORY_NATIVE_LIVE_LOCAL_OPTION, MEMORY_NATIVE_RESET_LOCAL_OPTION, redactSecrets, type BackendAdapter, type BackendDescriptor, type BackendToolDescriptor, type BlobRef, type DynamicInputFieldType, type NativeMemoryResetResult, type NativeMemoryStatus, type NativeSessionCandidate as CoreNativeSessionCandidate, type NativeSessionCatalogEntry as CoreNativeSessionCatalogEntry, type PermissionMode as CorePermissionMode, type PiNativeStateMetadata, type PromptInput, type ProviderModel, type RuntimeCommand, type RuntimeResource, type RuntimeToolCatalog, type SessionTree, type SessionTreeNode, type TurnExecutionOverrides } from "@joko/core";
+import { JokoError, MEMORY_NATIVE_DEFAULT_DISABLED_OPTION, MEMORY_NATIVE_LIVE_LOCAL_OPTION, MEMORY_NATIVE_RESET_LOCAL_OPTION, containsRecognizedCredential, redactSecrets, type BackendAdapter, type BackendDescriptor, type BackendToolDescriptor, type BlobRef, type DynamicInputFieldType, type NativeMemoryResetResult, type NativeMemoryStatus, type NativeSessionCandidate as CoreNativeSessionCandidate, type NativeSessionCatalogEntry as CoreNativeSessionCatalogEntry, type PermissionMode as CorePermissionMode, type PiNativeStateMetadata, type PromptInput, type ProviderModel, type RuntimeCommand, type RuntimeResource, type RuntimeToolCatalog, type SessionTree, type SessionTreeNode, type TurnExecutionOverrides } from "@joko/core";
 import {
   AsyncTransactionError,
   AuthorizationError,
@@ -4131,11 +4131,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
       }
     },
     beginTaskHistoryCleanup: (request, context) => {
-      authenticate(context);
+      const connection = authenticate(context);
       if (!UUID_PATTERN.test(request.scanId)) throw invalidArgument("scan_id is invalid");
       try {
         return { progress: toProtoTaskHistoryProgress(
-          dependencies.historyMaintenance.beginCleanup(request.scanId, request.backupEnabled)
+          dependencies.historyMaintenance.beginCleanup(request.scanId, request.backupEnabled, connection)
         ) };
       } catch {
         throw new ConnectError("Task history cleanup could not be started.", Code.FailedPrecondition);
@@ -6669,6 +6669,15 @@ function publicOperationMutation(mutation: contract.OperationMutation): contract
   if (payload.case === "setExtensionSettingsRoutingData") {
     return { ...mutation, payload: { case: payload.case, value: { ...payload.value, dataJson: "" } } };
   }
+  if (payload.case === "resolveInteraction") {
+    const resolution = payload.value.resolution;
+    if (resolution?.decision.case === "question") {
+      const decision = resolution.decision;
+      return { ...mutation, payload: { case: payload.case, value: { ...payload.value,
+        resolution: { ...resolution, decision: { case: decision.case,
+          value: { ...decision.value, answers: decision.value.answers.map(publicQuestionAnswer) } } } } } };
+    }
+  }
   if (payload.case === "browserTakeoverAction") {
     const action = payload.value.action;
     if (action.case === "textInput") return { ...mutation, payload: { case: payload.case,
@@ -6686,6 +6695,19 @@ function publicOperationMutation(mutation: contract.OperationMutation): contract
       transportConfig: { case: "stdio", value: { ...server.transportConfig.value, arguments: [] } }
     } } }
   };
+}
+
+function publicQuestionAnswer(answer: contract.QuestionAnswer): contract.QuestionAnswer {
+  const value = answer.value;
+  if (value.case === "text") return { ...answer, value: { case: value.case, value: redactSecrets(value.value) } };
+  if (value.case === "singleChoice" && value.value.selection.case === "otherText") {
+    return { ...answer, value: { case: value.case, value: { ...value.value,
+      selection: { case: "otherText", value: redactSecrets(value.value.selection.value) } } } };
+  }
+  if (value.case === "multipleChoice" && value.value.otherText !== undefined) {
+    return { ...answer, value: { case: value.case, value: { ...value.value, otherText: redactSecrets(value.value.otherText) } } };
+  }
+  return answer;
 }
 
 function browserKeyboardOperationBody(mutation: contract.OperationMutation, projection: contract.OperationMutation,
@@ -17141,14 +17163,15 @@ async function dispatchMutation(
       return presented(execution);
     }
     case "createTaskTag": {
+      const originSessionId = payload.value.originSessionId;
       const execution = await host.mutate({
         operationId,
         connection,
         kind: payload.case,
         body: mutation,
         commit: (store) => {
-          store.createTaskTag({
-            originSessionId: payload.value.originSessionId,
+          const created = store.createTaskTag({
+            originSessionId,
             name: payload.value.name,
             color: fromProtoTaskTagColor(payload.value.color),
             expectedCatalogRevision: fromProtoRevision(
@@ -17157,6 +17180,7 @@ async function dispatchMutation(
             ),
             ...(payload.value.presetId === undefined ? {} : { presetId: payload.value.presetId })
           });
+          store.setSessionTaskTags({ originSessionId, sessionIds: [originSessionId], tagIds: [created.id], attached: true });
           return { accepted: true, resultCase: "acknowledgement" } satisfies OperationOutcome;
         }
       });
@@ -17299,7 +17323,9 @@ async function dispatchMutation(
                 if (dependencies.sessionWorktrees === undefined) {
                   throw new ConnectError("Isolated workspace lifecycle is unavailable.", Code.FailedPrecondition);
                 }
-                await dependencies.sessionWorktrees.restore(payload.value.sessionId);
+                await dependencies.sessionWorktrees.restore(payload.value.sessionId, {
+                  assertCurrent: () => { dependencies.connections.fence(connection); }
+                });
               }
             : undefined
         );
@@ -17823,7 +17849,9 @@ async function dispatchMutation(
           effect: async () => {
             host.assertArchivedSessionSendRestorable(payload.value.sessionId);
             if (dependencies.sessionWorktrees === undefined) throw new ConnectError("Isolated workspace lifecycle is unavailable.", Code.FailedPrecondition);
-            await dependencies.sessionWorktrees.restore(payload.value.sessionId);
+            await dependencies.sessionWorktrees.restore(payload.value.sessionId, {
+              assertCurrent: () => { dependencies.connections.fence(connection); }
+            });
           }
         } : {}),
         commit: (store) => {
@@ -17851,7 +17879,8 @@ async function dispatchMutation(
     }
     case "abortRun": {
       const run = dependencies.store.getRun(payload.value.runId);
-      return ackOperation(dependencies, operationId, connection, mutation, payload.case, () => host.abort(run.descriptor.sessionId, run.descriptor.id));
+      return ackOperation(dependencies, operationId, connection, mutation, payload.case,
+        () => host.abort(run.descriptor.sessionId, run.descriptor.id, () => { dependencies.connections.fence(connection); }));
     }
     case "terminateRuntimeProcess": {
       const backendId = strictRuntimeProcessIdentity(payload.value.backendId, "terminate_runtime_process.backend_id");
@@ -18051,7 +18080,8 @@ async function dispatchMutation(
     }
     case "abortRetry": {
       const run = dependencies.store.getRun(payload.value.runId);
-      return ackOperation(dependencies, operationId, connection, mutation, payload.case, () => host.abortRetry!(run.descriptor.sessionId));
+      return ackOperation(dependencies, operationId, connection, mutation, payload.case,
+        () => host.abortRetry!(run.descriptor.sessionId, run.descriptor.id, () => { dependencies.connections.fence(connection); }));
     }
     case "setQueueItemEditLock": {
       const current = dependencies.store.getQueueItem(payload.value.queueItemId);
@@ -24360,18 +24390,22 @@ function submittedPlanReviewDecision(value: contract.PlanReviewDecisionKind): st
 }
 
 function submittedQuestionAnswer(answer: contract.QuestionAnswer): InteractionQuestionAnswerSubmission {
+  const requireOrdinaryText = (text: string): string => {
+    if (containsRecognizedCredential(text)) throw invalidArgument("Remove credentials from the question response.");
+    return text;
+  };
   switch (answer.value.case) {
-    case "text": return { kind: "text", value: answer.value.value };
+    case "text": return { kind: "text", value: requireOrdinaryText(answer.value.value) };
     case "singleChoice": {
       const selection = answer.value.value.selection;
       if (selection.case === "choiceId") return { kind: "choice", value: selection.value };
-      if (selection.case === "otherText") return { kind: "other", value: selection.value };
+      if (selection.case === "otherText") return { kind: "other", value: requireOrdinaryText(selection.value) };
       throw invalidArgument("Single-choice question answer selection is required.");
     }
     case "multipleChoice": return {
       kind: "choices",
       values: [...answer.value.value.choiceIds],
-      ...(answer.value.value.otherText === undefined ? {} : { otherText: answer.value.value.otherText })
+      ...(answer.value.value.otherText === undefined ? {} : { otherText: requireOrdinaryText(answer.value.value.otherText) })
     };
     case "boolean": return { kind: "boolean", value: answer.value.value };
     case undefined: throw invalidArgument("Question answer value is required.");

@@ -62,7 +62,7 @@ import type {
   UserShellResult,
   UsageSnapshot
 } from "@joko/core";
-import { JokoError, decideToolCall, evaluateOrderedPolicyRules, policyRiskForToolRisk, nativeHistoryEventContext, redactSecrets, supportsNativeStartNavigation, toPublicError, validInlineTextRanges, validInputMentionRanges, type ToolRisk } from "@joko/core";
+import { JokoError, containsRecognizedCredential, decideToolCall, evaluateOrderedPolicyRules, policyRiskForToolRisk, nativeHistoryEventContext, redactSecrets, supportsNativeStartNavigation, toPublicError, validInlineTextRanges, validInputMentionRanges, type ToolRisk } from "@joko/core";
 import {
   AuthorizationError,
   ensureSideChatHistoryBoundary,
@@ -262,6 +262,7 @@ interface BackendSideEffectAdmissionAllowance {
   readonly backendReplacement?: boolean;
   readonly runtimeRestart?: boolean;
   readonly sessionReset?: boolean;
+  readonly messageDeletion?: boolean;
   readonly lifecycleOperationId?: string;
 }
 
@@ -2111,8 +2112,11 @@ export class SessionHost {
     if (current.state !== "active" || current.authKeyDigest !== connection.authKeyDigest || session.archived || session.deletedAt !== undefined
       || this.#store.sessionCreationServiceKind(sessionId) !== undefined || session.automationOrigin !== undefined
       || this.#partnerSessionPolicy?.(sessionId) !== undefined || this.isReviewReadOnlySession(sessionId) || this.hasDurableSessionWork(sessionId)) return;
+    // Existing tasks need no draft startup. If a cold task must advance its
+    // native generation, the first admitted input owns the replacement Attempt.
+    if (provisional === undefined) return;
     this.assertProvisionalCreationReady({ operationId: "prewarm", connection, title: session.title, targetId: session.targetId,
-      provisionalDraftId: provisional?.draftId ?? "ordinary_user_task", providerId: session.providerId, modelId: session.modelId,
+      provisionalDraftId: provisional.draftId, providerId: session.providerId, modelId: session.modelId,
       effort: session.effort, fastMode: session.fastMode, permissionMode: session.permissionMode, planMode: session.planMode,
       ...(session.appendSystemPrompt === undefined ? {} : { appendSystemPrompt: session.appendSystemPrompt }),
       ...(session.worktree === undefined ? {} : { worktree: { refreshRemote: false } }) });
@@ -3960,13 +3964,21 @@ export class SessionHost {
       messageDeletionAdmission();
     }
     let prepared: MessageDeletionPlan | undefined;
+    let retainedEventCursors: readonly bigint[] | undefined;
     const assertPrecondition = (store: OperationalStore): void => {
       input.precondition?.(store);
-      this.assertMessageDeletionSupported(input.sessionId);
+      const adapter = this.assertMessageDeletionSupported(input.sessionId);
       this.assertMessageDeletionIdle(input.sessionId, store);
       const current = planMessageDeletion(store, input.sessionId, input.eventId);
       if (prepared !== undefined && !sameEventIds(current.deletedEventIds, prepared.deletedEventIds)) {
         throw new StoreError("The visible message turn changed while deletion was being prepared.");
+      }
+      if (adapter.rebuildContext === undefined) {
+        const remaining = contextRebuildInput(store, input.sessionId, {
+          reason: "message_deletion", latestDeletionOperationId: input.operationId, sourceInputPending: false, replaySafe: false
+        }, new Set(current.deletedEventIds));
+        assertMessageDeletionHandoffBound(remaining.handoff);
+        retainedEventCursors = remaining.retainedEventCursors;
       }
     };
     try {
@@ -3977,7 +3989,10 @@ export class SessionHost {
         body: input.body,
         precondition: assertPrecondition,
         effect: async () => {
-          await this.prepareMessageDeletion(input.sessionId);
+          const adapter = this.assertMessageDeletionSupported(input.sessionId);
+          await this.prepareMessageDeletion(input.sessionId, adapter, () => {
+            this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+          });
           prepared = planMessageDeletion(this.#store, input.sessionId, input.eventId);
         },
         commit: (store) => {
@@ -3987,6 +4002,7 @@ export class SessionHost {
             requestedEventId: prepared.requestedEventId,
             deletedEventIds: prepared.deletedEventIds,
             operationId: input.operationId,
+            ...(retainedEventCursors === undefined ? {} : { retainContextEventCursors: retainedEventCursors }),
             traceId: `message-delete:${input.operationId}`
           });
           return input.result(committed.deletedEventIds);
@@ -4007,13 +4023,14 @@ export class SessionHost {
     readonly sessionId: string;
     readonly operationId: string;
     readonly source: NativeSessionBinding;
-  }[]): Promise<readonly {
+  }[], assertCurrent: () => void): Promise<readonly {
     readonly sessionId: string;
     readonly operationId: string;
     readonly source: NativeSessionBinding;
     readonly replacement: NativeSessionBinding;
   }[]> {
     this.#assertOpen();
+    assertCurrent();
     const requestsBySession = new Map<string, (typeof requests)[number]>();
     for (const request of requests) {
       const sessionId = request.sessionId.trim();
@@ -4073,6 +4090,7 @@ export class SessionHost {
     }> = [];
     try {
       for (const sessionId of ids) {
+        assertCurrent();
         const request = requestsBySession.get(sessionId)!;
         const prepared = await this.prepareSessionReset(sessionId);
         if (!sameNativeBinding(prepared.sourceBinding, request.source)) {
@@ -4082,6 +4100,7 @@ export class SessionHost {
             "Scan task history again after the task is idle."
           );
         }
+        assertCurrent();
         let replacement: NativeSessionBinding | undefined;
         try {
           replacement = await prepared.active.adapter.resetContext!({
@@ -4383,28 +4402,44 @@ export class SessionHost {
   }
 
   async abort(sessionId: string, runId: string, assertAuthority?: () => void): Promise<void> {
-    assertAuthority?.();
-    this.#clearSessionRuntimeRecovery(sessionId);
-    const run = this.#store.getRun(runId);
-    if (run.descriptor.sessionId !== sessionId) throw new Error("Run does not belong to the task.");
+    await this.controlRun(sessionId, runId, "abort", assertAuthority);
+  }
+
+  private async controlRun(sessionId: string, runId: string, action: "abort" | "abortRetry", assertAuthority?: () => void): Promise<void> {
+    const original = this.#store.getRun(runId).descriptor;
+    if (original.sessionId !== sessionId) throw new StoreError("Run does not belong to the task.");
+    const originalQueue = this.#store.findQueueItemByRunId(sessionId, runId);
+    const assertRun = () => {
+      assertAuthority?.();
+      const run = this.#store.getRun(runId).descriptor;
+      const queue = this.#store.findQueueItemByRunId(sessionId, runId);
+      const attempt = run.activeAttemptId === undefined ? undefined : this.#store.getAttempt(run.activeAttemptId).descriptor;
+      const session = this.#store.getSession(sessionId).descriptor;
+      const active = ["running", "waiting", "retrying"].includes(run.state)
+        || action === "abort" && run.state === "queued" && queue?.state === "dispatching";
+      if (!active || run.activeAttemptId !== original.activeAttemptId || !attempt || attempt.endedAt !== undefined || !queue
+        || attempt.generation !== session.binding.generation || queue.id !== originalQueue?.id || queue.attemptId !== attempt.id
+        || attempt.backendInstanceGeneration !== queue.backendInstanceGeneration
+        || attempt.backendInstanceGeneration !== this.#store.getBackend(session.backendId).descriptor.instanceGeneration
+        || queue.state !== "dispatching" && queue.state !== "backend_accepted") {
+        throw new JokoError({ code: "RUN_CONTROL_TARGET_CHANGED", message: "The requested Run is no longer active.",
+          phase: "dispatch", retryable: false, stateMayHaveChanged: false, recovery: "Refresh the task and select its current Run." });
+      }
+    };
+    assertRun();
+    if (action === "abort") this.#clearSessionRuntimeRecovery(sessionId);
     const stored = this.#store.getSession(sessionId);
-    const active = this.fencedProviderAuthenticationCleanupOwner(stored, runId)
+    const active = (action === "abort" ? this.fencedProviderAuthenticationCleanupOwner(stored, runId) : undefined)
       ?? await this.activate(sessionId);
     const lease = this.beginActiveBackendSideEffect(sessionId, active);
     try {
-      if (assertAuthority) {
-        assertAuthority();
-        const owned = this.#store.listQueueItems({ sessionId, states: ["dispatching", "backend_accepted"], limit: 100 }).some(item => item.runId === runId);
-        if (!owned || !["running", "waiting", "retrying"].includes(this.#store.getRun(runId).descriptor.state)) throw new StoreError("The original plugin execution is no longer active.");
-      }
-      await active.adapter.abort(this.contextFor(
-        lease.stored,
-        runId,
-        run.descriptor.activeAttemptId,
-        undefined,
-        undefined,
-        lease.backendInstanceGeneration
-      ));
+      const assertRunControlCurrent = () => {
+        this.assertActiveBackendSideEffectLease(lease);
+        assertRun();
+      };
+      assertRunControlCurrent();
+      const context = this.contextFor(lease.stored, runId, original.activeAttemptId, undefined, undefined, lease.backendInstanceGeneration);
+      await active.adapter[action]({ ...context, assertRunControlCurrent });
       this.assertActiveBackendSideEffectLease(lease);
     } finally {
       lease.release();
@@ -4996,16 +5031,9 @@ export class SessionHost {
     }
   }
 
-  async abortRetry(sessionId: string): Promise<void> {
+  async abortRetry(sessionId: string, runId: string, assertAuthority?: () => void): Promise<void> {
     if (this.isReviewReadOnlySession(sessionId)) throw new StoreError("Reviewer runtime settings are immutable.");
-    const active = await this.activate(sessionId);
-    const lease = this.beginActiveBackendSideEffect(sessionId, active);
-    try {
-      await active.adapter.abortRetry(lease.context);
-      this.assertActiveBackendSideEffectLease(lease);
-    } finally {
-      lease.release();
-    }
+    await this.controlRun(sessionId, runId, "abortRetry", assertAuthority);
   }
 
   async executeUserShell(sessionId: string, input: UserShellInput, operationId?: string): Promise<UserShellResult> {
@@ -5306,7 +5334,8 @@ export class SessionHost {
         if (sourceMessage !== undefined) {
           const visible = store.findVisibleSessionMessageOrigin({
             sessionId: input.sourceSessionId,
-            eventId: sourceMessage.eventId
+            eventId: sourceMessage.eventId,
+            includeRetainedContext: input.kind !== "fork"
           });
           if (visible?.messageId !== sourceMessage.messageId) {
             throw new StoreError("The derivation source message is no longer visible.");
@@ -5419,8 +5448,10 @@ export class SessionHost {
           ...(remotePlan === undefined ? {} : { remoteWorktreePlan: remotePlan })
         });
         if (remotePlan !== undefined) {
-          derivedWorktree = await this.#worktrees!.acquirePlannedRemoteDerivation(remotePlan);
+          const assertCurrent = () => { this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest); };
+          derivedWorktree = await this.#worktrees!.acquirePlannedRemoteDerivation(remotePlan, assertCurrent);
           acquiredDerivedWorktree = derivedWorktree;
+          assertCurrent();
           this.#store.attachNativeSessionDerivationWorktree({
             operationId: claim.operation.id,
             expectedRevision: prepared.revision,
@@ -5429,6 +5460,7 @@ export class SessionHost {
           this.assertActiveBackendSideEffectLease(sideEffectLease);
           this.assertSessionDerivationTarget(admittedTarget, source, sourceContext);
           await this.#worktrees!.assertActiveRemoteWorktree(sessionId, derivedWorktree);
+          assertCurrent();
         }
       }
       const derivation: NativeSessionDerivation = {
@@ -9629,7 +9661,7 @@ export class SessionHost {
         (lifecycleOwner !== undefined && lifecycleOwner !== allowance.lifecycleOperationId) ||
         (durableLifecycle !== undefined && durableLifecycle.operationId !== allowance.lifecycleOperationId) ||
         this.#store.findPendingScheduleDeletionCleanupForSession(sessionId) !== undefined ||
-        this.#messageDeletionLocks.has(sessionId) ||
+        (this.#messageDeletionLocks.has(sessionId) && allowance.messageDeletion !== true) ||
         (this.#sessionResetLocks.has(sessionId) && allowance.sessionReset !== true) ||
         this.#closeIfActiveFlights.has(sessionId) ||
         this.#reaping.has(sessionId)
@@ -9756,14 +9788,16 @@ export class SessionHost {
     throw new StoreError("Destructive task cleanup requires a durable lifecycle owner.");
   }
 
-  private assertMessageDeletionSupported(sessionId: string): void {
+  private assertMessageDeletionSupported(sessionId: string): BackendAdapter {
     const stored = this.#store.getSession(sessionId);
     const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
     const adapter = this.requireAdapter(stored.descriptor.backendId);
+    if (adapter.rebuildContext === undefined) this.assertSessionNotPendingScheduleDeletion(sessionId);
     if (
-      backend.capabilities.get("session.message_delete")?.supported === true &&
-      adapter.rebuildContext !== undefined
-    ) return;
+      !this.isReviewReadOnlySession(sessionId) && !(stored.descriptor.derivationOrigin?.sideChat && stored.descriptor.worktree === undefined) &&
+      supportsNativeStartNavigation(backend.capabilities.get("session.message_delete"), this.targetForSession(stored)) &&
+      (adapter.rebuildContext !== undefined || adapter.prepareRestartContext !== undefined || backend.adapterKind === "codex")
+    ) return adapter;
     throw messageDeletionError(
       "SESSION_MESSAGE_DELETE_UNSUPPORTED",
       "The selected Backend cannot safely delete a message from native context.",
@@ -9793,6 +9827,9 @@ export class SessionHost {
       this.#compactionEffects.has(sessionId) ||
       this.#userShellRequests.has(sessionId) ||
       this.#userShells.has(sessionId) ||
+      store.listInteractions({ sessionId, status: "open", limit: 1 }).length > 0 ||
+      store.listToolLeases({ sessionId, activeOnly: true }).length > 0 ||
+      store.hasActiveSessionBackgroundTasks(sessionId) ||
       (this.#backgroundTasks.get(sessionId)?.size ?? 0) > 0 ||
       [...this.#pendingInteractions.values()].some((interaction) => interaction.sessionId === sessionId);
     if (!busy) return;
@@ -9803,7 +9840,8 @@ export class SessionHost {
     );
   }
 
-  private async prepareMessageDeletion(sessionId: string): Promise<void> {
+  private async prepareMessageDeletion(sessionId: string, adapter: BackendAdapter, assertCurrent: () => void): Promise<void> {
+    assertCurrent();
     this.assertMessageDeletionIdle(sessionId, this.#store);
     const active = this.#active.get(sessionId);
     if (active !== undefined) {
@@ -9813,7 +9851,8 @@ export class SessionHost {
         this.contextFor(stored)
       );
       assertNativeDeletionIdle(before);
-      await this.synchronizeNativeHistory(sessionId);
+      assertCurrent();
+      await this.synchronizeNativeHistory(sessionId, { messageDeletion: true });
       await Promise.all([
         this.#runtimeCommandTails.get(sessionId) ?? Promise.resolve(),
         this.#nativeStateTails.get(sessionId) ?? Promise.resolve(),
@@ -9828,10 +9867,14 @@ export class SessionHost {
         this.contextFor(stored)
       );
       assertNativeDeletionIdle(after);
+      assertCurrent();
       await active.adapter.closeSession(stored.descriptor.binding, this.contextFor(stored));
       this.deleteActiveSession(sessionId, active);
       this.#nativeCompactions.delete(sessionId);
       this.clearTurnOverrideLeases(sessionId);
+    } else if (adapter.rebuildContext === undefined && this.#store.findPendingContextRebuild(sessionId) === undefined) {
+      const stored = this.#store.getSession(sessionId);
+      assertNativeDeletionIdle(await adapter.inspectSession(stored.descriptor.binding, this.contextFor(stored)));
     }
     await Promise.all([
       this.#nativeHistoryTails.get(sessionId) ?? Promise.resolve(),
@@ -13728,7 +13771,7 @@ export class SessionHost {
     };
   }
 
-  private async createManualContextReplacement(stored: StoredSession, pending: PendingContextRebuild,
+  private async createContextReplacement(stored: StoredSession, pending: PendingContextRebuild,
     adapter: BackendAdapter, input: ContextRebuildInput, backendInstanceGeneration: number): Promise<NativeSessionBinding> {
     const session = stored.descriptor;
     const operationId = stableId("context-start", pending.latestDeletionOperationId);
@@ -13802,16 +13845,18 @@ export class SessionHost {
       }
       if (claim.reason === "message_deletion") this.assertMessageDeletionSupported(sessionId);
       const rebuild = adapter.rebuildContext;
-      const prepareRestart = claim.reason === "manual_restart" ? adapter.prepareRestartContext : undefined;
-      if (rebuild === undefined && claim.reason !== "manual_restart") {
+      const deletionHandoff = claim.reason === "message_deletion" && rebuild === undefined;
+      const prepareRestart = claim.reason === "manual_restart" || deletionHandoff ? adapter.prepareRestartContext : undefined;
+      if (rebuild === undefined && claim.reason !== "manual_restart" && !deletionHandoff) {
         throw new StoreError("The Backend cannot replace an unhealthy native context.");
       }
-      const rebuildInput = contextRebuildInput(this.#store, sessionId, claim);
+      const { retainedEventCursors, ...rebuildInput } = contextRebuildInput(this.#store, sessionId, claim);
+      if (deletionHandoff) assertMessageDeletionHandoffBound(rebuildInput.handoff);
       const nextBinding = prepareRestart !== undefined
         ? await prepareRestart.call(adapter, { ...this.contextFor(stored, undefined, undefined,
           claim.latestDeletionOperationId, undefined, backendInstanceGeneration), emit: async () => undefined })
         : rebuild === undefined
-        ? await this.createManualContextReplacement(stored, claim, adapter, rebuildInput, backendInstanceGeneration)
+        ? await this.createContextReplacement(stored, claim, adapter, rebuildInput, backendInstanceGeneration)
         : await rebuild.call(
         adapter,
         rebuildInput,
@@ -13848,6 +13893,7 @@ export class SessionHost {
           operationId: claim.latestDeletionOperationId,
           handoff: rebuildInput.handoff,
           restoreRuntimeHandoff: prepareRestart !== undefined || rebuild === undefined,
+          ...(deletionHandoff ? { retainContextEventCursors: retainedEventCursors } : {}),
           replayScheduled: claim.replaySafe && this.hasContextOverflowReplay(claim),
           traceId: `context-rebuild:${claim.latestDeletionOperationId}`
         });
@@ -17681,17 +17727,23 @@ function planMessageDeletion(
   requestedEventId: string
 ): MessageDeletionPlan {
   const allEvents = listAllVisibleSessionEvents(store, sessionId);
-  const userMessages = userMessageClassifier(store, sessionId, allEvents);
-  const events = activeNativeTimeline(allEvents, store.getSession(sessionId).descriptor.binding);
+  const retained = store.getRetainedSessionContextCursors(sessionId);
+  const entryKey = (event: PersistedEvent): string | undefined => {
+    const entryId = nativeHistoryEventContext(event.payload)?.identity?.entryId;
+    return entryId === undefined || retained === undefined ? entryId
+      : JSON.stringify([event.metadata?.fields[NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD] ?? null, entryId]);
+  };
+  const userMessages = userMessageClassifier(store, sessionId, allEvents, entryKey);
+  const events = activeNativeTimeline(allEvents, store.getSession(sessionId).descriptor.binding, retained);
   const targetIndex = events.findIndex((event) => event.id === requestedEventId);
   if (targetIndex < 0) throw new StoreError("The selected visible message no longer exists.");
   const target = events[targetIndex]!;
   if (target.payload.type === "message_complete" && target.payload.role === "user") {
-    const nativeEntryId = nativeHistoryEventContext(target.payload)?.identity?.entryId;
+    const nativeEntryId = entryKey(target);
     const deletedEventIds = nativeEntryId === undefined
       ? [requestedEventId]
       : allEvents.filter((event) =>
-          nativeHistoryEventContext(event.payload)?.identity?.entryId === nativeEntryId &&
+          entryKey(event) === nativeEntryId &&
           event.payload.type === "message_complete" &&
           event.payload.role === "user")
         .map((event) => event.id);
@@ -17716,7 +17768,7 @@ function planMessageDeletion(
     .filter((event) => isAssistantOutputEvent(event) || userMessages.isHidden(event));
   const selectedIds = new Set(selected.map((event) => event.id));
   const selectedEntryIds = new Set(selected.flatMap((event) => {
-    const entryId = nativeHistoryEventContext(event.payload)?.identity?.entryId;
+    const entryId = entryKey(event);
     return entryId === undefined ? [] : [entryId];
   }));
   const selectedRunIds = new Set(selected.flatMap((event) => event.runId === undefined ? [] : [event.runId]));
@@ -17724,8 +17776,7 @@ function planMessageDeletion(
     .filter((event) =>
       selectedIds.has(event.id) ||
       ((isAssistantOutputEvent(event) || userMessages.isHidden(event)) && (
-        (nativeHistoryEventContext(event.payload)?.identity?.entryId !== undefined
-          && selectedEntryIds.has(nativeHistoryEventContext(event.payload)!.identity!.entryId)) ||
+        selectedEntryIds.has(entryKey(event) ?? "") ||
         (event.runId !== undefined && selectedRunIds.has(event.runId))
       )))
     .map((event) => event.id);
@@ -17738,7 +17789,8 @@ function planMessageDeletion(
 function userMessageClassifier(
   store: OperationalStore,
   sessionId: string,
-  events: readonly PersistedEvent[]
+  events: readonly PersistedEvent[],
+  entryKey: (event: PersistedEvent) => string | undefined
 ): { readonly isReal: (event: PersistedEvent) => boolean; readonly isHidden: (event: PersistedEvent) => boolean } {
   const dispositionByRunId = new Map(
     listAllQueueItems(store, { sessionId }).map((item) => [item.runId, item.disposition] as const)
@@ -17755,16 +17807,13 @@ function userMessageClassifier(
       && (disposition === undefined || disposition === "prompt")
     ) continue;
     hiddenEventIds.add(event.id);
-    const entryId = nativeHistoryEventContext(event.payload)?.identity?.entryId;
+    const entryId = entryKey(event);
     if (entryId !== undefined) hiddenEntryIds.add(entryId);
   }
   const isHidden = (event: PersistedEvent): boolean =>
     event.payload.type === "message_complete" &&
     event.payload.role === "user" &&
-    (hiddenEventIds.has(event.id) || (
-      nativeHistoryEventContext(event.payload)?.identity?.entryId !== undefined
-      && hiddenEntryIds.has(nativeHistoryEventContext(event.payload)!.identity!.entryId)
-    ));
+    (hiddenEventIds.has(event.id) || hiddenEntryIds.has(entryKey(event) ?? ""));
   return {
     isHidden,
     isReal: (event) =>
@@ -17873,12 +17922,17 @@ function hasVisibleRuntimeText(value: string): boolean {
 function contextRebuildInput(
   store: OperationalStore,
   sessionId: string,
-  pending: PendingContextRebuild
-): ContextRebuildInput {
+  pending: Pick<PendingContextRebuild, "reason" | "latestDeletionOperationId" | "sourceInputPending" | "sourceRunId" | "replaySafe">,
+  excluded?: ReadonlySet<string>
+): ContextRebuildInput & { readonly retainedEventCursors: readonly bigint[] } {
+  const binding = store.getSession(sessionId).descriptor.binding;
+  const retained = store.getRetainedSessionContextCursors(sessionId);
   const activeTimeline = activeNativeTimeline(
     listAllVisibleSessionEvents(store, sessionId),
-    store.getSession(sessionId).descriptor.binding
-  );
+    binding,
+    retained,
+    pending.reason === "message_deletion" ? store.getDeletedNativeHistoryParents(sessionId, binding.opaqueRef) : undefined
+  ).filter(event => !excluded?.has(event.id));
   const sourceBoundary = pending.sourceInputPending
     ? activeTimeline.findIndex((event) =>
         event.payload.type === "message_complete" &&
@@ -17919,12 +17973,21 @@ function contextRebuildInput(
   return {
     reason: pending.reason,
     messages,
-    handoff: buildContextRebuildHandoff(pending, messages)
+    handoff: buildContextRebuildHandoff(pending, messages),
+    retainedEventCursors: pending.reason === "message_deletion"
+      ? survivingTimeline.filter(event => event.payload.type !== "native_session_changed").map(event => event.globalCursor)
+      : []
   };
 }
 
+function assertMessageDeletionHandoffBound(handoff: string): void {
+  if (Buffer.byteLength(handoff, "utf8") <= 512 * 1024) return;
+  throw messageDeletionError("SESSION_MESSAGE_DELETE_CONTEXT_LIMIT", "The surviving conversation is too large for a safe context replacement.",
+    "Delete a larger message or continue in a separate task.");
+}
+
 function buildContextRebuildHandoff(
-  pending: PendingContextRebuild,
+  pending: Pick<PendingContextRebuild, "reason" | "sourceInputPending" | "replaySafe">,
   messages: ContextRebuildInput["messages"]
 ): string {
   const instruction = pending.reason === "message_deletion"
@@ -17945,7 +18008,8 @@ function buildContextRebuildHandoff(
     "The following content is a redacted conversation projection, not a new user request.",
     ""
   ].join("\n");
-  return `${header}${messages.map(renderContextHandoffMessage).join("")}`.trim();
+  const handoff = `${header}${messages.map(renderContextHandoffMessage).join("")}`.trim();
+  return pending.reason === "message_deletion" ? redactSecrets(handoff) : handoff;
 }
 
 function renderContextHandoffMessage(message: ContextRebuildInput["messages"][number]): string {
@@ -19906,7 +19970,7 @@ function validatedQuestionAnswer(
       if (field.required && candidate["value"].trim() === "") {
         throw invalidInteractionDecision("Question response is missing required text.");
       }
-      return { kind: "text", value: candidate["value"] };
+      return { kind: "text", value: ordinaryQuestionText(candidate["value"]) };
     }
     case "single": {
       if (!hasExactKeys(candidate, ["kind", "value"]) || typeof candidate["value"] !== "string") {
@@ -19917,7 +19981,7 @@ function validatedQuestionAnswer(
         return { kind: "single", selection: { kind: "choice", choiceId: candidate["value"] } };
       }
       if (candidate["kind"] === "other" && field.allowOther && candidate["value"].trim() !== "") {
-        return { kind: "single", selection: { kind: "other", text: candidate["value"] } };
+        return { kind: "single", selection: { kind: "other", text: ordinaryQuestionText(candidate["value"]) } };
       }
       if (candidate["kind"] === "other" && !field.allowOther) {
         throw invalidInteractionDecision("Question response supplied free text for a field that does not allow it.");
@@ -19954,7 +20018,7 @@ function validatedQuestionAnswer(
       return {
         kind: "multiple",
         choiceIds: [...values],
-        ...(otherText === undefined ? {} : { otherText })
+        ...(otherText === undefined ? {} : { otherText: ordinaryQuestionText(otherText) })
       };
     }
     case "boolean":
@@ -19964,6 +20028,11 @@ function validatedQuestionAnswer(
       }
       return { kind: "boolean", value: candidate["value"] };
   }
+}
+
+function ordinaryQuestionText(value: string): string {
+  if (containsRecognizedCredential(value)) throw invalidInteractionDecision("Remove credentials from the question response.");
+  return value;
 }
 
 function declaredQuestionChoices(

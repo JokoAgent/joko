@@ -72,6 +72,8 @@ export interface AdapterContext {
   readonly inputQueueItemId?: QueueItemId;
   /** Host-owned attachments appended for this dispatch, outside the durable user input. */
   readonly transientPromptAttachments?: Pick<PromptInput, "images" | "files">;
+  /** Private authority of the requested Run and Attempt for an interrupt. */
+  readonly assertRunControlCurrent?: () => void;
   /** Reads a disconnected, already admitted native turn through its original durable receipt. */
   readonly observeAcceptedNativeTurn?: (nativeTurnId: string) => Promise<AcceptedNativeTurnOutcome | "retired" | undefined>;
   /** Private authority for one user-owned dispatch. A Backend may recover a

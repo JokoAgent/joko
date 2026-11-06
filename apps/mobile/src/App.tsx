@@ -99,6 +99,7 @@ import {
   mobileUpdates
 } from "./storage";
 import nativeNotifications from "./native-notifications";
+import { useMobileHomeViewPreference } from "./mobile-home-view-preference";
 import { MobilePushController } from "./mobile-push-controller";
 import {
   MobileAppLifecycleCoordinator,
@@ -287,7 +288,7 @@ import {
   buildMobileHomeSections, buildMobileHomeNavigationLayout, createSwipeRowRegistry,
   type MobileHomeStatusFilter
 } from "./home-navigation";
-import { MobileTaskHomeNavigation, type MobileHomeNavigationIntent, type MobileHomeViewState,
+import { MobileTaskHomeNavigation, type MobileHomeNavigationIntent, type MobileHomeViewChange, type MobileHomeViewState,
   type MobileTaskHomeNavigationScope } from "./mobile-task-home-navigation";
 import { mobilePartnerRosterSourceKey } from "./mobile-partner-roster";
 import {
@@ -630,17 +631,14 @@ export function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [homeDrawerMounted, setHomeDrawerMounted] = useState(false);
   const [homeSearchFocusRequest, setHomeSearchFocusRequest] = useState(0);
-  const [storedHomeView, setStoredHomeView] = useState(() => ({ sourceKey: mobileHomeSourceKey(state),
-    view: { search: "", statusFilter: "active" } as MobileHomeViewState }));
   const taskHomeNavigationRef = useRef<TaskHomeNavigationPort | undefined>(undefined);
   const registerTaskHomeNavigation = useCallback((port: TaskHomeNavigationPort) => {
     taskHomeNavigationRef.current = port;
     return () => { if (taskHomeNavigationRef.current === port) taskHomeNavigationRef.current = undefined; };
   }, []);
   const homeSourceKey = mobileHomeSourceKey(state);
-  const homeViewState = storedHomeView.sourceKey === homeSourceKey ? storedHomeView.view
-    : { search: "", statusFilter: "active" } as const;
-  const setHomeViewState = (view: MobileHomeViewState): void => setStoredHomeView({ sourceKey: homeSourceKey, view });
+  const { view: homeViewState, change: setHomeViewState } = useMobileHomeViewPreference(homeSourceKey,
+    state.saved.some(profile => profile.profileId === state.activeProfileId) ? mobilePlainStorage : undefined);
   const [focusTaskComposer, setFocusTaskComposer] = useState(false);
   const [incomingShareRequestRevision, setIncomingShareRequestRevision] = useState(0);
   const [nativeIntentRevision, setNativeIntentRevision] = useState(0);
@@ -1244,7 +1242,7 @@ type ScreenProps = { colors: Colors; state: MobileClient["state"]; locale: Mobil
 export type TaskHomeNavigationPort = (intent: MobileHomeNavigationIntent, deferred?: boolean) => (() => void) | undefined;
 export interface TaskHomeNavigationProps {
   readonly viewState: MobileHomeViewState;
-  readonly onViewStateChange: (next: MobileHomeViewState) => void;
+  readonly onViewStateChange: MobileHomeViewChange;
   readonly incomingShare: MobileIncomingShareSnapshot;
   readonly menuButtonRef: RefObject<View | null>;
   readonly searchFocusRequest: number;
@@ -1306,7 +1304,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   onNew: () => void; onSelect: () => void; onMenu: () => void;
   incomingShare: MobileIncomingShareSnapshot; onOpenShare: () => void;
   menuButtonRef: RefObject<View | null>; searchFocusRequest: number;
-  viewState?: MobileHomeViewState; onViewStateChange?: (next: MobileHomeViewState) => void;
+  viewState?: MobileHomeViewState; onViewStateChange?: MobileHomeViewChange;
   currentSessionId?: string; runNavigation?: (intent: MobileHomeNavigationIntent) => void;
   foreground?: boolean; host?: "home" | "drawer" | "persistent";
   newTaskInSystemBar?: boolean;
@@ -1314,9 +1312,9 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
 }) {
   const [localViewState, setLocalViewState] = useState<MobileHomeViewState>({ search: "", statusFilter: "active" });
   const { search, statusFilter } = viewState ?? localViewState;
-  const setViewState = onViewStateChange ?? setLocalViewState;
+  const setViewState: MobileHomeViewChange = onViewStateChange ?? setLocalViewState;
   const setSearch = (search: string): void => setViewState({ search, statusFilter });
-  const setStatusFilter = (statusFilter: MobileHomeStatusFilter): void => setViewState({ search, statusFilter });
+  const setStatusFilter = (statusFilter: MobileHomeStatusFilter): void => setViewState({ search, statusFilter }, true);
   const [localError, setLocalError] = useState("");
   const [copyNotice, setCopyNotice] = useState("");
   const [copyBusy, setCopyBusy] = useState(false);
@@ -1574,7 +1572,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     {copyNotice && <Notice text={copyNotice} colors={colors} locale={locale}
       dismissAccessibilityLabel={mobileMessage(locale, "actions.dismissCopyNotice")}
       onDismiss={() => setCopyNotice("")} />}
-    <PendingReceipts items={state.pending.filter((item) => ["rename", "pin", "archive", "delete"].includes(item.kind))}
+    <PendingReceipts items={state.pending.filter((item) => ["rename", "pin", "archive", "delete", "task-tag"].includes(item.kind))}
       colors={colors} locale={locale} disabled={state.status !== "connected"} onError={setLocalError} />
     <SectionList sections={listSections} keyExtractor={(item) => item.session.sessionId}
       ListHeaderComponent={onPartners && <MobileHomePartners roster={partnerRoster} groups={partnerGroupRoster} storage={mobilePlainStorage}
@@ -1665,6 +1663,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       </View>
     </Modal>
     <MobileTaskTagsSheet
+      fromHome
       visible={state.status === "connected" && taskTagSessionId !== undefined}
       session={state.owner?.sessions.find((session) => session.sessionId === taskTagSessionId)}
       catalog={state.owner?.taskTagCatalog}
@@ -3674,16 +3673,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     readonly ownerKey?: string; readonly ids: ReadonlySet<string>;
   }>({ ids: new Set() });
   const [imageViewportPulse, setImageViewportPulse] = useState(0);
-  const [visibleImageRows, setVisibleImageRows] = useState<ReadonlySet<string>>(new Set());
-  const imageViewability = useRef({ itemVisiblePercentThreshold: 1, minimumViewTime: 80 }).current;
-  const onImageRowsVisible = useMemo(() => ({ viewableItems }: { readonly viewableItems: readonly { readonly item: MobileWorkItem<TimelineRow>; readonly isViewable: boolean }[] }) => {
-    const rowIds = (item: MobileWorkItem<TimelineRow>): string[] => isWorkGroup(item) ? item.children.flatMap(rowIds) : [item.id];
-    const next = new Set(viewableItems.filter((item) => item.isViewable).flatMap((item) => rowIds(item.item)));
-    setVisibleImageRows((previous) => previous.size === next.size && [...next].every((id) => previous.has(id)) ? previous : next);
-    setVisiblePartnerRows((previous) => previous.ownerKey === partnerConversationTransport?.ownerKey
-      && previous.ids.size === next.size && [...next].every((id) => previous.ids.has(id)) ? previous
-      : { ownerKey: partnerConversationTransport?.ownerKey, ids: next });
-  }, [partnerConversationTransport?.ownerKey]);
+  const [timelineVisibility, setTimelineVisibility] = useState<{ key: string; ids: ReadonlySet<string> }>();
+  const timelineViewability = useRef({ itemVisiblePercentThreshold: 1, minimumViewTime: 80 }).current;
   const screenshotMessageViewsRef = useRef(new Map<string, View>());
   const messageFocusRetryRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const messageFocusRetryKeyRef = useRef<string | undefined>(undefined);
@@ -3710,6 +3701,17 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     ? { profileId: taskDraftProfileId!, sessionId: state.selectedId }
     : undefined;
   const draftIdentityKey = draftIdentity ? mobileComposerDraftIdentityKey(draftIdentity) : undefined;
+  const timelineListKey = `${draftIdentityKey ?? ""}\u001f${partnerConversationTransport?.ownerKey ?? ""}`;
+  const visibleTimelineRows = timelineVisibility?.key === timelineListKey ? timelineVisibility.ids : undefined;
+  const onTimelineRowsVisible = useMemo(() => ({ viewableItems }: { readonly viewableItems: readonly { readonly item: MobileWorkItem<TimelineRow>; readonly isViewable: boolean }[] }) => {
+    const rowIds = (item: MobileWorkItem<TimelineRow>): string[] => isWorkGroup(item) ? item.children.flatMap(rowIds) : [item.id];
+    const next = new Set(viewableItems.filter((item) => item.isViewable).flatMap((item) => rowIds(item.item)));
+    setTimelineVisibility((previous) => previous?.key === timelineListKey
+      && previous.ids.size === next.size && [...next].every((id) => previous.ids.has(id)) ? previous : { key: timelineListKey, ids: next });
+    setVisiblePartnerRows((previous) => previous.ownerKey === partnerConversationTransport?.ownerKey
+      && previous.ids.size === next.size && [...next].every((id) => previous.ids.has(id)) ? previous
+      : { ownerKey: partnerConversationTransport?.ownerKey, ids: next });
+  }, [timelineListKey, partnerConversationTransport?.ownerKey]);
   draftIdentityRef.current = draftIdentity;
   useEffect(() => {
     copyGenerationRef.current += 1;
@@ -4014,6 +4016,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const advertisedQueueCapabilities = client.taskQueueCapabilities();
   const queueCapabilities = workerReadOnly ? { ...advertisedQueueCapabilities, edit: false, cancel: false, reorder: false } : advertisedQueueCapabilities;
   const interactions = state.status === "connected" ? client.taskInteractions() : [];
+  const resolveDisplayedInteraction = interactions.length > 0 ? client.captureTaskInteractionResolver() : undefined;
   const inputHandoffApi = state.status === "connected" && !workerReadOnly ? client.taskInputHandoffApi?.() : undefined;
   const runtimeControls = state.status === "connected" ? client.taskRuntimeControls() : undefined;
   useEffect(() => {
@@ -4597,6 +4600,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const voice = useMobileVoiceInput({
     transport: voiceTransport,
     draftOwnerKey: draftIdentityKey,
+    permissionPromptConnection: Platform.OS === "android" && state.taskSource?.kind !== "joined"
+      && (state.status === "connected" || state.status === "connecting") ? state.status : undefined,
     enabled: composerOwnerReady && queueEdit === undefined && interactions.length === 0 && !conversationShare.active
       && state.status === "connected" && !state.busy && !composerOperationPending && !attachmentBusy,
     readDraft: () => composerDraftRef.current,
@@ -6208,7 +6213,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     runNavigation={(intent) => { requestTaskHomeNavigation(intent, host === "drawer"); }} />;
   const renderTimelineImage = (item: TimelineRow, image: NonNullable<TimelineRow["images"]>[number], index: number): ReactNode => <MobileTimelineImage key={image.pageId} client={client} page={image}
             eventId={image.sourceEventId ?? item.eventId} ownerKey={client.timelineImagePreviewOwnerKey()}
-            eligible={visibleImageRows.has(item.id) && client.timelineImagePreviewOwnerKey() !== undefined && !drawerOpen && !messageActionsVisible && !taskActionsVisible
+            eligible={visibleTimelineRows?.has(item.id) === true && client.timelineImagePreviewOwnerKey() !== undefined && !drawerOpen && !messageActionsVisible && !taskActionsVisible
               && !interactionVisible && !contextVisible && imageGallery.view === undefined && imageEditorLease === undefined && photoLibraryLease === undefined}
             viewportRef={timelineViewportRef} viewportPulse={imageViewportPulse} maximumWidth={Math.max(1, homeLayout.detailWidth - 64)}
             colors={colors} locale={locale} openLabel={mobileMessage(locale, "task.openImage", { index: index + 1, count: (item.images?.length ?? 1), name: image.title })}
@@ -6259,10 +6264,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     if (!taskMountedRef.current || AppState.currentState !== "active" || client.state.taskSource !== state.taskSource) return false;
     return client.sendRichAnswer(richAnswerSourceKey, text, receiptKey);
   };
-  const renderTimelineItem = (item: MobileWorkItem<TimelineRow>, compactThinking = false): ReactElement => {
+  const renderTimelineItem = (item: MobileWorkItem<TimelineRow>, focused: boolean, compactThinking = false): ReactElement => {
     if (isWorkGroup(item)) return <MobileWorkGroupCard blockKey={item.id} ownerKey={blockOwnerKey} streaming={item.streaming}
       enabled={state.status === "connected" || state.status === "offline"} colors={colors} locale={locale}>
-      {item.children.map((child) => <Fragment key={child.id}>{renderTimelineItem(child, true)}</Fragment>)}
+      {item.children.map((child) => <Fragment key={child.id}>{renderTimelineItem(child, focused, true)}</Fragment>)}
     </MobileWorkGroupCard>;
     if (item.pendingSend && state.activeProfileId) {
       const record = item.pendingSend.outboxId ? localOutbox.find(record => record.id === item.pendingSend!.outboxId) : undefined;
@@ -6373,6 +6378,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
             requestTaskHomeNavigation({ kind: "session", sessionId: target }, drawerMountedRef.current);
           }} /> : delegatedOnly ? undefined : item.extensionCard ? <MobileExtensionCard card={item.extensionCard} colors={colors} locale={locale}
             enabled={state.status === "connected" && !conversationShare.active} readOnly={state.taskSource?.kind === "joined"} /> : item.mcpApp ? <MobileMcpAppCard card={item.mcpApp} colors={colors} locale={locale}
+            visible={focused || visibleTimelineRows?.has(item.id) === true}
             enabled={state.status === "connected" && !conversationShare.active} readOnly={state.taskSource?.kind === "joined"} /> : item.messageParts ? item.messageParts.map((part) => {
           if (part.kind === "thinking") return <MobileThinkingCard key={part.thinking.key} thinking={part.thinking}
             ownerKey={blockOwnerKey} colors={colors} locale={locale} enabled={state.status === "connected" || state.status === "offline"}
@@ -6468,7 +6474,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         label: partnerRead.partner.displayName, settingsLabel: mobileMessage(locale, "partnerProfile.open", { name: partnerRead.partner.displayName }),
         disabled: !partnerProfileTransport || state.busy || attachmentBusy || voice.busy,
         onOpen: openRuntimeControls } : undefined}
-      titleAccessory={<MobileTaskTagDots tags={session?.taskTags} locale={locale} dark={colors.dark} />}
+      titleAccessory={<MobileTaskTagDots tags={session?.taskTags} locale={locale} maximum={7} dark={colors.dark} />}
       subtitle={session ? sessionState(session.state, locale) : mobileMessage(locale, "task.loading")}
       navigationLabel={mobileMessage(locale, "common.backTo", { label: mobileMessage(locale, "common.tasks") })}
       onNavigate={() => { requestTaskHomeNavigation({ kind: "home" }, drawerMounted); }}
@@ -6605,9 +6611,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     </View>}
     {conversationShare.notice && <Banner text={conversationShare.notice} colors={colors} />}
     <View ref={timelineViewportRef} collapsable={false} style={styles.fill} onLayout={() => setImageViewportPulse((value) => value + 1)}>
-    <FlatList key={`${draftIdentityKey ?? ""}\u001f${partnerConversationTransport?.ownerKey ?? ""}`} ref={timelineListRef} data={displayRows}
-      extraData={{ selection: conversationShare.selectedIds, visibleImageRows, imageViewportPulse, searchFocus }} keyExtractor={(row) => !isWorkGroup(row) && row.kind === "user" && row.operationId ? `local-send:${row.operationId}` : row.id} style={styles.fill} contentContainerStyle={styles.list}
-      viewabilityConfig={imageViewability} onViewableItemsChanged={onImageRowsVisible}
+    <FlatList key={timelineListKey} ref={timelineListRef} data={displayRows}
+      extraData={{ selection: conversationShare.selectedIds, visibleTimelineRows, imageViewportPulse, searchFocus }} keyExtractor={(row) => !isWorkGroup(row) && row.kind === "user" && row.operationId ? `local-send:${row.operationId}` : row.id} style={styles.fill} contentContainerStyle={styles.list}
+      viewabilityConfig={timelineViewability} onViewableItemsChanged={onTimelineRowsVisible}
       scrollEventThrottle={100} onScroll={() => setImageViewportPulse((value) => value + 1)}
       onScrollToIndexFailed={({ averageItemLength, index }) => {
         const search = searchScrollRef.current;
@@ -6661,11 +6667,15 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           <Action label={mobileDelegatedTaskMessage(locale, "retry")} colors={colors} compact onPress={delegated.retry} />
         </View>}
       </View> : undefined}
-      renderItem={({ item }) => <View style={searchVisible && searchFocus?.scope === searchScope && searchFocus.itemKey === item.id ? { borderLeftWidth: 2, borderLeftColor: colors.accent } : undefined}>{partnerIdentity.partner && !isWorkGroup(item) ? <MobilePartnerConversationRow row={item}
-        ownerKey={partnerConversationTransport!.ownerKey} preset={partnerIdentity.partner.avatar} partner={partnerIdentity.partner} timestamp={partnerTimeGroups.get(item.id)}
-        colors={colors} locale={locale} animate={state.status === "connected" && state.window === undefined && !state.historyBusy}>
-        {renderTimelineItem(item)}
-      </MobilePartnerConversationRow> : renderTimelineItem(item)}</View>} />
+      renderItem={({ item }) => {
+        const focused = searchVisible && searchFocus?.scope === searchScope && searchFocus.itemKey === item.id;
+        const content = renderTimelineItem(item, focused);
+        return <View style={focused ? { borderLeftWidth: 2, borderLeftColor: colors.accent } : undefined}>{partnerIdentity.partner && !isWorkGroup(item) ? <MobilePartnerConversationRow row={item}
+          ownerKey={partnerConversationTransport!.ownerKey} preset={partnerIdentity.partner.avatar} partner={partnerIdentity.partner} timestamp={partnerTimeGroups.get(item.id)}
+          colors={colors} locale={locale} animate={state.status === "connected" && state.window === undefined && !state.historyBusy}>
+          {content}
+        </MobilePartnerConversationRow> : content}</View>;
+      }} />
     </View>
     <View testID="task.controls-viewport" pointerEvents="box-none" style={controlsRegion}>
     {state.window !== undefined && localOutbox.length > 0 && <View style={styles.queueRegion} testID="task.local-outbox">
@@ -7152,7 +7162,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       busy={state.busy || interactionMutationPending} colors={colors}
       onSelect={setSelectedInteractionId} onMinimize={() => setInteractionVisible(false)}
       onResolve={async (interaction, submission) => {
-        const completed = await client.resolveInteraction(interaction.interactionId, submission);
+        const completed = await resolveDisplayedInteraction?.(interaction, submission) ?? false;
         if (completed) setInteractionVisible(true);
         return completed;
       }}
