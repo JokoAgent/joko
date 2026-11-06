@@ -2319,6 +2319,7 @@ export class PiBackendAdapter implements
         approvedRoots,
         writtenAt: new Date().toISOString()
       };
+      context.assertExtraDirectoriesCurrent?.(directories);
       await this.#applyRuntimeControl(runtime, nextControl);
     });
   }
