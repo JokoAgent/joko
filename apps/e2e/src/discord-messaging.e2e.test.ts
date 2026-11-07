@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+
 import { create } from "@bufbuild/protobuf";
 import {
   DiscordEmojiReactions,
@@ -12,6 +14,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   DISCORD_SYSTEM_BOT_ID,
+  DISCORD_SYSTEM_DM_ID,
   DISCORD_SYSTEM_GUILD_ID,
   DISCORD_SYSTEM_OWNER_ID,
   DISCORD_SYSTEM_ROOT_CHANNEL_ID,
@@ -43,7 +46,7 @@ describe("Discord Messaging production product chain", () => {
     discord = undefined;
   });
 
-  it("uses authenticated Connect, direct REST + Gateway, an approved thread, attachments, resume, and restart recovery", { timeout: 120_000 }, async () => {
+  it("uses authenticated Connect, REST + Gateway, thread recovery, and a fresh context in the original owner task", { timeout: 120_000 }, async () => {
     discord = await DiscordSystemFixture.start();
     const attachmentBytes = new TextEncoder().encode("discord attachment product-chain evidence\n");
     discord.addAttachment({
@@ -58,7 +61,7 @@ describe("Discord Messaging production product chain", () => {
     const paired = await fixture.pair("Discord Messaging E2 owner");
     const authKey = paired.authKey;
 
-    await paired.clients.messaging.putMessagingRoute({
+    const initialRoute = {
       targetId: "workspace-real-pi",
       providerId: REAL_PI_PROVIDER_ID,
       modelId: REAL_PI_MODEL_ID,
@@ -66,7 +69,8 @@ describe("Discord Messaging production product chain", () => {
       fastMode: false,
       permissionMode: PermissionMode.ASK,
       planMode: false
-    });
+    };
+    await paired.clients.messaging.putMessagingRoute(initialRoute);
     const created = required((await paired.clients.messaging.createMessagingConnection({
       channel: MessagingChannel.DISCORD,
       ownerProviderUserId: DISCORD_SYSTEM_OWNER_ID,
@@ -112,8 +116,9 @@ describe("Discord Messaging production product chain", () => {
       15_000
     );
 
-    discord.enqueueThreadMessage({
+    discord.enqueueMessage({
       messageId: FIRST_MESSAGE_ID,
+      channelId: DISCORD_SYSTEM_THREAD_ID,
       text: "Inspect the attached note in this approved thread.",
       attachmentId: ATTACHMENT_ID
     });
@@ -123,6 +128,9 @@ describe("Discord Messaging production product chain", () => {
       "the real Pi reply to leave through Discord REST",
       60_000
     );
+    const firstReply = required(discord.outboundMessages.find(message => message.text === FIRST_REPLY), "confirmed edited reply");
+    expect(discord.methods).toContain(`PATCH channels/${DISCORD_SYSTEM_THREAD_ID}/messages/${firstReply.messageId}`);
+    expect(discord.methods.filter(method => method === `POST channels/${DISCORD_SYSTEM_THREAD_ID}/messages`)).toHaveLength(1);
 
     const firstRequest = required(fixture.application.store.listMessagingInboundRequests()[0], "first Discord request");
     expect(firstRequest).toMatchObject({
@@ -191,8 +199,9 @@ describe("Discord Messaging production product chain", () => {
       15_000
     );
 
-    discord.enqueueThreadMessage({
+    discord.enqueueMessage({
       messageId: SECOND_MESSAGE_ID,
+      channelId: DISCORD_SYSTEM_THREAD_ID,
       text: "Continue in the same visible thread task after restart."
     });
     await waitFor(
@@ -205,7 +214,8 @@ describe("Discord Messaging production product chain", () => {
         providerRequests: fixture!.providerRequests.length,
         diagnostics: JSON.stringify(fixture!.application.store.listDiagnostics({ limit: 8 }), (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value)
       }),
-      (state) => state.messages.some((message) => message.text === SECOND_REPLY),
+      (state) => state.messages.some((message) => message.text === SECOND_REPLY && state.deliveries.some((delivery) =>
+        delivery.kind === "text" && delivery.status === "sent" && delivery.providerMessageId === message.messageId)),
       "the restarted Discord worker to deliver the second reply",
       60_000
     );
@@ -216,23 +226,106 @@ describe("Discord Messaging production product chain", () => {
       `discord:message:${FIRST_MESSAGE_ID}`,
       `discord:message:${SECOND_MESSAGE_ID}`
     ]);
+    const secondRequest = required(requests.find((request) => request.providerMessageId === SECOND_MESSAGE_ID), "restarted Discord request");
+    const admittedAttempt = fixture.application.store.getAttempt(required(secondRequest.attemptId, "admitted Attempt")).descriptor;
+    const queue = fixture.application.store.getQueueItem(required(secondRequest.queueItemId, "original accepted Queue item"));
+    const activeAttempt = fixture.application.store.getAttempt(required(queue.attemptId, "renewed Queue Attempt")).descriptor;
+    expect(activeAttempt.runId).toBe(secondRequest.runId);
+    expect(activeAttempt.generation).toBeGreaterThan(admittedAttempt.generation);
+    const finalDelivery = required(fixture.application.store.listMessagingDeliveries()
+      .find((delivery) => delivery.dedupeKey === `run:${queue.runId}:answer`), "restarted Discord final delivery");
+    expect(finalDelivery.status).toBe("sent");
     const restartedConversation = required(
       fixture.application.store.listMessagingConversations({ connectionId: created.connectionId })[0],
       "restarted Discord conversation"
     );
     expect(restartedConversation.sessionId).toBe(sessionId);
+    expect(restartedConversation.sessionGeneration).toBe(activeAttempt.generation);
     expect((await restartedClients.session.getSession({ sessionId })).session?.sessionId).toBe(sessionId);
     expect(fixture.providerRequests).toHaveLength(1);
-    expect(discord.outboundMessages).toContainEqual(expect.objectContaining({
+    expect(discord.outboundMessages.filter((message) => message.replyToMessageId === SECOND_MESSAGE_ID)).toEqual([expect.objectContaining({
       channelId: DISCORD_SYSTEM_THREAD_ID,
       text: SECOND_REPLY,
+      messageId: finalDelivery.providerMessageId,
       replyToMessageId: SECOND_MESSAGE_ID
-    }));
+    })]);
+
+    const audioMessageId = "900000000000000003";
+    const audioAttachmentId = "888888888888888889";
+    const audio = await readFile(new URL("../../desktop/resources/native-task-status-sounds/ring-chime.mp3", import.meta.url));
+    discord.addAttachment({ id: audioAttachmentId, fileName: "discord-chime.mp3", bytes: audio, mimeType: "audio/mpeg" });
+    discord.enqueueMessage({
+      messageId: audioMessageId, channelId: DISCORD_SYSTEM_DM_ID,
+      text: "Inspect this direct audio attachment.", attachmentId: audioAttachmentId
+    });
+    await waitFor(
+      async () => discord?.outboundMessages ?? [],
+      (messages) => messages.some((message) => message.channelId === DISCORD_SYSTEM_DM_ID
+        && message.replyToMessageId === audioMessageId && message.text === SECOND_REPLY),
+      "the Discord owner DM audio turn to finish",
+      30_000
+    );
+    const audioRequest = required(fixture.application.store.listMessagingInboundRequests()
+      .find((request) => request.providerMessageId === audioMessageId), "Discord audio request");
+    expect(audioRequest.status).toBe("completed");
+    expect(audioRequest.artifactIds).toHaveLength(1);
+    expect(fixture.application.store.getMessagingConversation(audioRequest.conversationId!)).toMatchObject({
+      conversationKind: "direct", providerConversationId: DISCORD_SYSTEM_DM_ID
+    });
+    const storedAudio = fixture.application.store.getArtifact(audioRequest.artifactIds[0]!);
+    expect(storedAudio.blob).toMatchObject({ fileName: "discord-chime.mp3", mimeType: "audio/mpeg", byteLength: audio.byteLength });
+    expect((await fixture.application.artifacts.readBlob(storedAudio.blob)).data).toEqual(audio);
+    expect(fixture.providerRequests).toHaveLength(2);
+    const audioPath = await fixture.application.artifacts.resolveBlobPath(storedAudio.blob);
+    expect(JSON.stringify(fixture.providerRequests[1]?.body)).toContain(JSON.stringify(audioPath).slice(1, -1));
+
+    const store = fixture.application.store;
+    const direct = store.getMessagingConversation(audioRequest.conversationId!);
+    const directSessionId = required(direct.sessionId, "Discord owner task Session");
+    await waitFor(async () => {
+      try { fixture!.application.sessionHost.assertSessionLifecycleIdle(directSessionId); return true; }
+      catch { return false; }
+    }, ready => ready, "the original Discord owner task to settle", 10_000);
+    const originalDirect = store.getSession(directSessionId).descriptor;
+    const restartRoute = required((await restartedClients.messaging.putMessagingRoute({
+      ...initialRoute, connectionId: created.connectionId, permissionMode: PermissionMode.AUTO
+    })).route, "Discord connection default for the restart");
+    expect(restartRoute.scopeKey).not.toBe(direct.routeScopeKey);
+    const resetId = "900000000000000004";
+    discord.enqueueMessage({ messageId: resetId, channelId: DISCORD_SYSTEM_DM_ID, text: "/new" });
+    await waitFor(async () => discord?.outboundMessages ?? [], messages => messages.some(message =>
+      message.channelId === DISCORD_SYSTEM_DM_ID && message.replyToMessageId === resetId && message.text === "A new conversation is ready."),
+    "the original Discord owner task to start a fresh context", 25_000);
+    const resetDirect = store.getSession(directSessionId).descriptor;
+    expect(resetDirect).toMatchObject({ id: directSessionId, targetId: originalDirect.targetId,
+      backendId: originalDirect.backendId, permissionMode: "auto", binding: { generation: originalDirect.binding.generation + 1 } });
+    expect(resetDirect.binding.opaqueRef).not.toBe(originalDirect.binding.opaqueRef);
+    expect(store.getMessagingConversation(direct.id)).toMatchObject({ status: "active", sessionId: directSessionId,
+      sessionGeneration: resetDirect.binding.generation, routeScopeKey: restartRoute.scopeKey, permissionMode: "auto" });
+    expect(store.getMessagingConversation(restartedConversation.id).sessionGeneration).toBe(restartedConversation.sessionGeneration);
+    expect(store.listEvents({ sessionId: directSessionId }).map(event => event.payload.type)).not.toContain("message_complete");
+    expect(store.listEvents({ sessionId: directSessionId, includeTombstoned: true }).map(event => event.payload.type)).toContain("message_complete");
+    expect((await fixture.application.artifacts.readBlob(storedAudio.blob)).data).toEqual(audio);
+    expect(fixture.providerRequests).toHaveLength(2);
+
+    const freshId = "900000000000000005";
+    const freshPrompt = "Read this newly started Discord conversation.";
+    discord.enqueueMessage({ messageId: freshId, channelId: DISCORD_SYSTEM_DM_ID, text: freshPrompt });
+    await waitFor(async () => discord?.outboundMessages ?? [], messages => messages.some(message =>
+      message.channelId === DISCORD_SYSTEM_DM_ID && message.replyToMessageId === freshId && message.text === SECOND_REPLY),
+    "the first Pi turn in the new Discord context", 25_000);
+    const fresh = required(store.listMessagingInboundRequests().find(request => request.providerMessageId === freshId), "fresh Discord request");
+    expect(store.getQueueItem(fresh.queueItemId!).sessionId).toBe(directSessionId);
+    expect(store.listMessagingInboundRequests().some(request => request.providerMessageId === resetId)).toBe(false);
+    expect(fixture.providerRequests).toHaveLength(3);
+    const freshProviderBody = JSON.stringify(fixture.providerRequests[2]?.body);
+    expect(freshProviderBody).toContain(freshPrompt);
+    expect(freshProviderBody).not.toContain("Inspect this direct audio attachment.");
 
     const durableProjection = JSON.stringify({
       settings: fixture.application.store.listSettings(),
       connections: fixture.application.store.listMessagingConnections(),
-      requests,
+      requests: fixture.application.store.listMessagingInboundRequests(),
       deliveries: fixture.application.store.listMessagingDeliveries(),
       diagnostics: fixture.application.store.listDiagnostics({ limit: 200 })
     }, (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value);

@@ -38,6 +38,8 @@ export interface MessagingInboundAttachment {
   readonly fileName: string;
   readonly mimeType: string | null;
   readonly byteLength: number | null;
+  /** Native audio/video candidates require a recognized media type before adoption. */
+  readonly audioVideo?: "audio" | "video";
 }
 
 export interface MessagingUnsupportedPart {
@@ -68,6 +70,12 @@ export interface MessagingInboundMessage {
   readonly attachments: readonly MessagingInboundAttachment[];
   readonly unsupported: readonly MessagingUnsupportedPart[];
   readonly replyContext: MessagingReplyContext | null;
+  /** Telegram's same-lane explicit reply media, separate from the sender's own attachments. */
+  readonly telegramReplyParts?: {
+    readonly attachments: readonly MessagingInboundAttachment[];
+    readonly unsupported: readonly MessagingUnsupportedPart[];
+  };
+  readonly telegramMediaGroupId?: string;
 }
 
 export interface MessagingInboundInteraction {

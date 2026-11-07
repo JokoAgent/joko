@@ -1,10 +1,15 @@
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
+import { mkdir, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
   MessagingTransportError,
+  TelegramTransport,
+  normalizeDiscordUpdates,
+  normalizeTelegramUpdates,
   type DingTalkCallbackUpdate,
   type DingTalkNormalizationResult,
   type DingTalkPollResult,
@@ -38,8 +43,8 @@ import {
   type WeChatRawMessage,
   type WeChatTransportOptions
 } from "@joko/messaging";
-import type { AdapterContext, BlobRef, EventPayload, InteractionDecision, MessageBlock, PromptInput } from "@joko/core";
-import { OperationalStore } from "@joko/store";
+import type { AdapterContext, BlobRef, DurableNativeDispatchPreparation, EventPayload, InteractionDecision, MessageBlock, NativeHistoryProjection, PromptInput } from "@joko/core";
+import { OperationalStore, PartnerStore } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -59,6 +64,8 @@ import {
   type WeComMessagingConfiguration
 } from "./messaging-manager.js";
 import { SessionHost } from "./session-host.js";
+import { PartnerManager } from "./partner-manager.js";
+import { PartnerMessagingRuntime } from "./partner-messaging.js";
 import { mkdtempSync } from "./test-paths.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -68,6 +75,848 @@ afterEach(async () => {
 });
 
 describe("MessagingManager", () => {
+  it.each(["reply", "permission"] as const)("recovers a %s made durable before Messaging initializes", async (outcome) => {
+    const fixture = await createFixture(undefined, () => new ControlledReplyAdapter(), () => new StreamingDiscordTransport());
+    const enqueue = fixture.store.enqueueQueueItem.bind(fixture.store);
+    vi.spyOn(fixture.store, "enqueueQueueItem").mockImplementationOnce((input) => {
+      const queue = enqueue(input);
+      fixture.store.setQueuePaused({ sessionId: queue.sessionId, paused: true, traceId: "fixture:hold-messaging-before-restart" });
+      return queue;
+    });
+    const connection = await enableReplyStream(fixture, "discord");
+    await vi.waitFor(() => expect(fixture.store.listMessagingInboundRequests()[0]?.status).toBe("queued"));
+    await vi.waitFor(() => expect(fixture.store.getMessagingConnection(connection.id).cursor).toBe("discord-cursor-1"));
+    const request = fixture.store.listMessagingInboundRequests()[0]!;
+    const queue = fixture.store.getQueueItem(request.queueItemId!);
+    expect(queue.state).toBe("accepted");
+    await fixture.manager.close();
+    await fixture.host.dispose();
+
+    const adapter = new ControlledReplyAdapter();
+    const transport = new StreamingDiscordTransport();
+    const card = vi.spyOn(transport, "sendInteractionCard");
+    const poll = vi.spyOn(transport, "poll");
+    let manager!: MessagingManager;
+    const runSettled = vi.fn((input: Parameters<MessagingManager["onRunSettled"]>[0]) => manager.onRunSettled(input));
+    const interactionOpened = vi.fn((input: Parameters<MessagingManager["onInteractionOpened"]>[0]) => manager.onInteractionOpened(input));
+    const host = new SessionHost(fixture.store, fixture.artifacts, [adapter], {
+      onServiceRunSettled: runSettled,
+      onServiceInteractionOpened: interactionOpened,
+      onServiceInteractionSettled: (input) => manager.onInteractionSettled(input)
+    });
+    const options: MessagingManagerOptions = {
+      store: fixture.store, credentials: fixture.credentials, sessionHost: host, artifacts: fixture.artifacts,
+      createDiscordTransport: (input) => transport.bind(input), retryDelayMs: 5, pollTimeoutSeconds: 0
+    };
+    manager = new MessagingManager(options);
+    cleanups.push(async () => { await manager.close(); await host.dispose(); });
+    fixture.store.setQueuePaused({ sessionId: queue.sessionId, paused: false, traceId: "fixture:resume-messaging-after-restart" });
+    await host.initialize();
+    await vi.waitFor(() => expect(adapter.context).toBeDefined());
+    if (outcome === "reply") {
+      await adapter.finish("Recovered before Messaging was ready.");
+      await vi.waitFor(() => expect(runSettled).toHaveBeenCalledWith(expect.objectContaining({ runId: request.runId, outcome: "completed" })));
+      expect(fixture.store.getRun(request.runId!).descriptor.state).toBe("completed");
+    } else {
+      void adapter.context!.requestInteraction({
+        id: "startup-permission", kind: "permission", title: "Run command", toolName: "shell",
+        summary: "Run the approved command.", risk: "high", choices: ["allow_once", "deny_once"]
+      }).catch(() => undefined);
+      await vi.waitFor(() => expect(interactionOpened).toHaveBeenCalledWith({ sessionId: queue.sessionId, interactionId: "startup-permission" }));
+      expect(fixture.store.getInteraction("startup-permission").status).toBe("open");
+    }
+    const dedupeKey = outcome === "reply" ? `run:${request.runId}:answer` : "interaction:startup-permission:open";
+    const receipt = () => fixture.store.findMessagingDeliveryByDedupe({
+      connectionId: connection.id, channelGeneration: connection.generation, dedupeKey
+    });
+    expect(receipt()).toBeUndefined();
+    expect(fixture.store.getMessagingInboundRequest(request.id).status).toBe("queued");
+
+    await manager.initialize();
+    await vi.waitFor(() => expect(receipt()?.status).toBe("sent"));
+    await vi.waitFor(() => expect(poll).toHaveBeenCalledTimes(1));
+    const deliveryId = receipt()!.id;
+    if (outcome === "reply") {
+      expect(fixture.store.getMessagingInboundRequest(request.id).status).toBe("completed");
+      expect([...transport.sentText, ...transport.stream.edits].some(({ text }) => text === "Recovered before Messaging was ready.")).toBe(true);
+    } else {
+      expect(card).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("Run command") }));
+    }
+    const effects = transport.sentText.length + transport.stream.edits.length + card.mock.calls.length;
+    await manager.close();
+    manager = new MessagingManager(options);
+    await manager.initialize();
+    await vi.waitFor(() => expect(poll).toHaveBeenCalledTimes(2));
+    expect(receipt()?.id).toBe(deliveryId);
+    expect(transport.sentText.length + transport.stream.edits.length + card.mock.calls.length).toBe(effects);
+  });
+
+  it.each(["telegram", "discord"] as const)("stops the exact %s turn and cancels its queued inputs before the Backend can drain them", async channel => {
+    const telegram = new FakeTelegramTransport({ events: [], groupObservations: [], ignored: [] });
+    const discord = new FakeDiscordTransport();
+    const adapter = new ControlledReplyAdapter();
+    const input = [
+      { id: 1, text: "/stop" },
+      { id: 2, text: "Keep this turn active" },
+      { id: 3, text: "!stop", sticker: true },
+      { id: 4, text: "！STOP" },
+      { id: 4, text: "！STOP" }
+    ];
+    const date = Math.floor(Date.now() / 1_000);
+    const messageId = (id: number) => channel === "telegram" ? String(id) : `99999999999999999${id}`;
+    const gates = input.map(() => deliveryGate());
+    const telegramPoll = vi.spyOn(telegram, "poll");
+    const discordPoll = vi.spyOn(discord, "poll");
+    vi.spyOn(telegram, "normalize").mockImplementation(updates => normalizeTelegramUpdates(updates, {
+      connectionId: telegram.connectionId, ownerUserId: "42", bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" }
+    }));
+    vi.spyOn(discord, "normalize").mockImplementation(updates => normalizeDiscordUpdates(updates, {
+      connectionId: discord.connectionId, ownerUserId: "111111111111111111", ownerConversationId: "444444444444444444",
+      bot: { id: "222222222222222222", username: "joko_test_bot", displayName: "Joko" }, groupActivation: {}
+    }));
+    input.forEach((message, index) => {
+      telegramPoll.mockImplementationOnce(async ({ signal }) => {
+        await gates[index]!.wait;
+        signal?.throwIfAborted();
+        return { nextCursor: String(index + 11), updates: [{ update_id: message.id + 10, message: {
+          message_id: message.id, chat: { id: 42, type: "private" }, date,
+          from: { id: 42, first_name: "Owner", is_bot: false }, text: message.text,
+          ...(message.sticker ? { sticker: { emoji: "📎" } } : {})
+        } }] };
+      });
+      discordPoll.mockImplementationOnce(async ({ signal }) => {
+        await gates[index]!.wait;
+        signal?.throwIfAborted();
+        return { nextCursor: `discord-stop-${index}`, updates: [{ sequence: message.id, eventType: "MESSAGE_CREATE",
+          channel: { id: "444444444444444444", type: 1 },
+          message: { id: messageId(message.id), channel_id: "444444444444444444", timestamp: new Date().toISOString(),
+            author: { id: "111111111111111111", username: "owner" }, content: message.text,
+            ...(message.sticker ? { sticker_items: [{ id: "888888888888888888", name: "Sticker" }] } : {})
+          }
+        }] };
+      });
+    });
+    const fixture = await createFixture(() => telegram, () => adapter, () => discord);
+    cleanups.push(() => gates.forEach(gate => gate.release()));
+    const transport = channel === "telegram" ? telegram : discord;
+    const send = vi.spyOn(adapter, "send");
+    const connection = await enableReplyStream(fixture, channel);
+    const requests = () => fixture.store.listMessagingInboundRequests({ connectionId: connection.id });
+    const repliesTo = (id: number) => transport.sentText.filter(row => row.replyToMessageId === messageId(id));
+    gates[0]!.release();
+    await vi.waitFor(() => expect(repliesTo(1)).toMatchObject([{ text: "No active task needed stopping." }]));
+    expect(fixture.store.listSessions()).toEqual([]);
+
+    gates[1]!.release();
+    await vi.waitFor(() => {
+      const runId = requests().find(request => request.providerMessageId === messageId(2))?.runId;
+      expect(runId).toBeDefined();
+      expect(fixture.store.getRun(runId!).descriptor.state).toBe("running");
+    }, { timeout: 5_000 });
+    const active = requests().find(request => request.providerMessageId === messageId(2))!;
+    const activeQueue = fixture.store.getQueueItem(active.queueItemId!);
+    gates[2]!.release();
+    await vi.waitFor(() => expect(requests().find(request => request.providerMessageId === messageId(3))?.status).toBe("queued"));
+    const pending = requests().find(request => request.providerMessageId === messageId(3))!;
+    expect(fixture.store.getQueueItem(pending.queueItemId!).body.text).toContain("Sticker");
+    const independent = fixture.host.enqueueServiceInput({
+      operationId: "independent-input", sessionId: activeQueue.sessionId, source: "system",
+      prompt: { disposition: "prompt", text: "Independent input", images: [], files: [], mentions: [] }
+    }).value;
+    const nativeAbort = adapter.abort.bind(adapter);
+    const abortRun = vi.spyOn(fixture.host, "abort");
+    const abort = vi.spyOn(adapter, "abort").mockImplementation(async context => {
+      expect(context.sessionId).toBe(activeQueue.sessionId);
+      expect(context.assertRunControlCurrent).toBeDefined();
+      context.assertRunControlCurrent?.();
+      expect(fixture.store.getQueueItem(pending.queueItemId!).state).toBe("cancelled");
+      expect(fixture.store.getQueueItem(independent.queueItemId).state).toBe("accepted");
+      return nativeAbort(context);
+    });
+    gates[3]!.release();
+    await vi.waitFor(() => expect(repliesTo(4)).toMatchObject([{ text: "Stopped the current turn. Cancelled 1 queued message." }]), { timeout: 5_000 });
+    expect(abortRun).toHaveBeenCalledExactlyOnceWith(activeQueue.sessionId, active.runId, expect.any(Function));
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(fixture.store.getRun(active.runId!).descriptor.state).toBe("aborted");
+    expect(requests()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ providerMessageId: messageId(2), status: "cancelled" }),
+      expect.objectContaining({ providerMessageId: messageId(3), status: "cancelled" })
+    ]));
+    await vi.waitFor(() => expect(send.mock.calls.map(([prompt]) => prompt.text)).toEqual(["Keep this turn active", "Independent input"]));
+
+    gates[4]!.release();
+    const cursor = channel === "telegram" ? "15" : "discord-stop-4";
+    await vi.waitFor(() => expect(fixture.store.getMessagingConnection(connection.id).cursor).toBe(cursor));
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(repliesTo(4)).toHaveLength(1);
+    expect(requests()).toHaveLength(2);
+    const receipts = fixture.store.listMessagingInteractions({ connectionId: connection.id });
+    expect(receipts.map(({ status, payload }) => ({ status, payload }))).toEqual([
+      { status: "completed", payload: { format: 1, action: "stop" } },
+      { status: "completed", payload: { format: 1, action: "stop" } }
+    ]);
+  }, 15_000);
+
+  it("opens a fresh Telegram direct task, archives the original lane, and replays /new once", async () => {
+    const transport = new FakeTelegramTransport({ events: [], groupObservations: [], ignored: [] });
+    const adapter = new ControlledReplyAdapter();
+    const inputs = [
+      { id: 1, text: "/new" },
+      { id: 2, text: "Work in the original task" },
+      { id: 3, text: "Queue for the original task" },
+      { id: 4, text: "/new" },
+      { id: 4, text: "/new" },
+      { id: 5, text: "/new", senderId: 7 },
+      { id: 6, text: "Work in the fresh task" },
+      { id: 7, text: "/new" }
+    ];
+    const gates = inputs.map(() => deliveryGate());
+    const poll = vi.spyOn(transport, "poll");
+    const date = Math.floor(Date.now() / 1_000);
+    vi.spyOn(transport, "normalize").mockImplementation(updates => normalizeTelegramUpdates(updates, {
+      connectionId: transport.connectionId, ownerUserId: "42", bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" }
+    }));
+    inputs.forEach((input, index) => poll.mockImplementationOnce(async ({ signal }) => {
+      await gates[index]!.wait;
+      signal?.throwIfAborted();
+      return { nextCursor: String(index + 11), updates: [{ update_id: index + 10, message: {
+        message_id: input.id, chat: { id: 42, type: "private" }, date,
+        from: { id: input.senderId ?? 42, first_name: "Owner", is_bot: false }, text: input.text
+      } }] };
+    }));
+    const fixture = await createFixture(() => transport, () => adapter);
+    cleanups.push(() => gates.forEach(gate => gate.release()));
+    const send = vi.spyOn(adapter, "send");
+    const connection = await enableTelegramReply(fixture, "telegram-direct-new");
+    const notice = (id: string) => transport.sentText.filter(row => row.replyToMessageId === id);
+    const requestFor = (id: string) => fixture.store.listMessagingInboundRequests({ connectionId: connection.id })
+      .find(request => request.providerMessageId === id);
+
+    gates[0]!.release();
+    await vi.waitFor(() => expect(notice("1")).toMatchObject([{ text: "A new conversation is ready." }]), { timeout: 5_000 });
+    const original = fixture.store.listMessagingConversations({ connectionId: connection.id })[0]!;
+    const originalSession = original.sessionId!;
+    expect(send).not.toHaveBeenCalled();
+
+    gates[1]!.release();
+    await vi.waitFor(() => expect(fixture.store.getRun(requestFor("2")!.runId!).descriptor.state).toBe("running"));
+    await adapter.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Output in the original task" }] });
+    gates[2]!.release();
+    await vi.waitFor(() => expect(requestFor("3")?.status).toBe("queued"));
+    gates[3]!.release();
+    await vi.waitFor(() => expect(notice("4")).toMatchObject([{ text: "A new conversation is ready. Previous task history was archived." }]), { timeout: 8_000 });
+    const freshSession = fixture.store.getMessagingConversation(original.id).sessionId!;
+    expect(freshSession).not.toBe(originalSession);
+    expect(fixture.store.getSession(originalSession).descriptor.archived).toBe(true);
+    expect(fixture.store.getQueueItem(requestFor("2")!.queueItemId!)).toMatchObject({ sessionId: originalSession, state: "cancelled" });
+    expect(fixture.store.getQueueItem(requestFor("3")!.queueItemId!)).toMatchObject({ sessionId: originalSession, state: "cancelled" });
+    expect(fixture.store.listEvents({ sessionId: originalSession }).map(({ payload }) => payload))
+      .toContainEqual(expect.objectContaining({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Output in the original task" }] }));
+
+    gates[4]!.release();
+    gates[5]!.release();
+    gates[6]!.release();
+    await vi.waitFor(() => expect(adapter.context?.sessionId).toBe(freshSession));
+    expect(send.mock.calls.map(([prompt, context]) => [prompt.text, context.sessionId])).toEqual([
+      ["Work in the original task", originalSession], ["Work in the fresh task", freshSession]
+    ]);
+    expect(notice("4")).toHaveLength(1);
+    expect(notice("5")).toHaveLength(0);
+    expect(fixture.store.listMessagingInteractions({ connectionId: connection.id }).map(({ status, payload }) => ({ status, payload })))
+      .toEqual(Array.from({ length: 2 }, () => ({ status: "completed", payload: { format: 1, action: "new" } })));
+    expect(fixture.store.listSessions({ includeArchived: true })).toHaveLength(2);
+
+    const foreign = fixture.host.enqueueServiceInput({ operationId: "new-command-other-input", sessionId: freshSession, source: "system",
+      prompt: { disposition: "prompt", text: "Keep this other input", images: [], files: [], mentions: [] } }).value;
+    gates[7]!.release();
+    await vi.waitFor(() => expect(notice("7")).toMatchObject([{ text: "Finish the other work in the original task before starting a new conversation." }]));
+    expect(fixture.store.getMessagingConversation(original.id).sessionId).toBe(freshSession);
+    expect(fixture.store.getQueueItem(foreign.queueItemId).state).toBe("accepted");
+    expect(fixture.store.getRun(requestFor("6")!.runId!).descriptor.state).toBe("running");
+  }, 20_000);
+
+  it("restarts the original Discord direct task on the current default with only its old timeline hidden", async () => {
+    const transport = new FakeDiscordTransport();
+    const originalAdapter = new ControlledReplyAdapter();
+    const destinationAdapter = new ControlledReplyAdapter({
+      ...PI_LIKE_PROFILE, id: "discord-default-backend",
+      capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "session.reset"
+        ? { ...capability, supported: false } : capability.key === "permission.modes"
+          ? { ...capability, options: PI_LIKE_PROFILE.permissionModes } : capability)
+    });
+    const inputs = [
+      { id: 1, text: "/new" },
+      { id: 2, text: "Original Discord prompt" },
+      { id: 3, text: "/new" },
+      { id: 4, text: "/new" },
+      { id: 4, text: "/new" },
+      { id: 5, text: "New Discord prompt" },
+      { id: 6, text: "/new" },
+      { id: 7, text: "/new" }
+    ];
+    const gates = inputs.map(() => deliveryGate());
+    const poll = vi.spyOn(transport, "poll");
+    const messageId = (id: number) => `99999999999999999${id}`;
+    vi.spyOn(transport, "normalize").mockImplementation(updates => normalizeDiscordUpdates(updates, {
+      connectionId: transport.connectionId, ownerUserId: "111111111111111111", ownerConversationId: "444444444444444444",
+      bot: { id: "222222222222222222", username: "joko_test_bot", displayName: "Joko" }, groupActivation: {}
+    }));
+    inputs.forEach((message, index) => poll.mockImplementationOnce(async ({ signal }) => {
+      await gates[index]!.wait;
+      signal?.throwIfAborted();
+      return { nextCursor: `discord-new-${index}`, updates: [{
+        sequence: index + 1, eventType: "MESSAGE_CREATE", channel: { id: "444444444444444444", type: 1 },
+        message: { id: messageId(message.id), channel_id: "444444444444444444", timestamp: new Date().toISOString(),
+          author: { id: "111111111111111111", username: "owner" }, content: message.text }
+      }] };
+    }));
+    const fixture = await createFixture(undefined, () => [originalAdapter, destinationAdapter], () => transport);
+    cleanups.push(() => gates.forEach(gate => gate.release()));
+    const { store, host } = fixture;
+    const alternateRoot = join(fixture.root, "alternate-workspace");
+    await mkdir(alternateRoot);
+    await host.registerTarget({ id: "target-two", backendId: destinationAdapter.id, displayName: "Other workspace",
+      workspaceRoot: alternateRoot, managed: true, trusted: true });
+    const connection = await enableReplyStream(fixture, "discord");
+    const requestFor = (id: number) => store.listMessagingInboundRequests({ connectionId: connection.id })
+      .find(request => request.providerMessageId === messageId(id));
+    const notices = (id: number) => transport.sentText.filter(row => row.replyToMessageId === messageId(id));
+    const nativeCreate = vi.spyOn(destinationAdapter, "createSession");
+
+    gates[0]!.release();
+    await vi.waitFor(() => expect(notices(1)).toMatchObject([{ text: "A new conversation is ready." }]), { timeout: 5_000 });
+    const conversation = store.listMessagingConversations({ connectionId: connection.id })[0]!;
+    const sessionId = conversation.sessionId!;
+    expect(requestFor(1)).toBeUndefined();
+    gates[1]!.release();
+    await vi.waitFor(() => expect(originalAdapter.context?.sessionId).toBe(sessionId), { timeout: 5_000 });
+    await originalAdapter.finish("Original Discord answer");
+    await vi.waitFor(() => expect(requestFor(2)?.status).toBe("completed"), { timeout: 5_000 });
+    await vi.waitFor(() => host.assertSessionLifecycleIdle(sessionId));
+    const original = store.getSession(sessionId).descriptor;
+    const oldMessage = store.listEvents({ sessionId }).find(event => event.payload.type === "message_complete"
+      && event.payload.role === "assistant")!;
+    const oldRun = requestFor(2)!.runId!;
+    const artifact = await fixture.artifacts.ingestBytes(pngBytes(), {
+      fileName: "original.png", mimeType: "image/png", expiresAt: Date.now() + 60_000
+    });
+    store.transaction(() => store.adoptSessionArtifact({ blob: store.getArtifact(artifact.id).blob, sessionId, runId: oldRun }));
+    const newRoute = fixture.manager.putRoute({ connectionId: connection.id, targetId: "target-two", providerId: "vision", modelId: "multimodal",
+      effort: "high", permissionMode: "auto", fastMode: false, planMode: true });
+    const originalConversation = store.getMessagingConversation(conversation.id);
+
+    const enqueue = store.enqueueMessagingDelivery.bind(store);
+    const rejectSuccessNotice = vi.fn(() => { throw new Error("The command receipt could not be committed."); });
+    const notice = vi.spyOn(store, "enqueueMessagingDelivery").mockImplementation(input => {
+      const payload = input.payload;
+      if (input.kind === "notice" && input.dedupeKey.startsWith("command:") && typeof payload === "object" && payload !== null
+        && "text" in payload && payload.text === "A new conversation is ready."
+        && "replyToMessageId" in payload && payload.replyToMessageId === messageId(3)) {
+        notice.mockRestore();
+        return rejectSuccessNotice();
+      }
+      return enqueue(input);
+    });
+    gates[2]!.release();
+    await vi.waitFor(() => expect(notices(3)).toMatchObject([{ text: "The original Discord task is still available." }]), { timeout: 5_000 });
+    expect(rejectSuccessNotice).toHaveBeenCalledOnce();
+    expect(nativeCreate).toHaveBeenCalledOnce();
+    expect(store.getSession(sessionId).descriptor.binding).toEqual(original.binding);
+    expect(store.getMessagingConversation(conversation.id)).toEqual(originalConversation);
+    expect(store.listEvents({ sessionId }).map(event => event.id)).toContain(oldMessage.id);
+    expect(store.findUnresolvedDiscordConversationRestart(sessionId)).toBeUndefined();
+
+    gates[3]!.release();
+    await vi.waitFor(() => expect(notices(4)).toMatchObject([{ text: "A new conversation is ready.",
+      address: { providerConversationId: "444444444444444444" } }]), { timeout: 5_000 });
+    const restarted = store.getSession(sessionId).descriptor;
+    expect(restarted).toMatchObject({ id: sessionId, targetId: original.targetId, backendId: destinationAdapter.id,
+      providerId: "vision", modelId: "multimodal", effort: "high", permissionMode: "auto", planMode: true, archived: false,
+      binding: { generation: original.binding.generation + 1 } });
+    expect(restarted.binding.opaqueRef).not.toBe(original.binding.opaqueRef);
+    expect(store.getMessagingConversation(conversation.id)).toMatchObject({ status: "active", sessionId, targetId: original.targetId,
+      routeScopeKey: newRoute.scopeKey, backendId: destinationAdapter.id, sessionGeneration: restarted.binding.generation,
+      providerId: "vision", modelId: "multimodal", effort: "high", permissionMode: "auto", planMode: true });
+    expect(store.listSessions({ includeArchived: true })).toHaveLength(1);
+    expect(store.listEvents({ sessionId }).map(event => event.id)).not.toContain(oldMessage.id);
+    expect(store.listEvents({ sessionId, includeTombstoned: true }).map(event => event.id)).toContain(oldMessage.id);
+    expect(store.listRuns({ sessionId }).map(run => run.descriptor.id)).toContain(oldRun);
+    expect(store.listArtifacts({ sessionId })).toContainEqual(expect.objectContaining({
+      blob: expect.objectContaining({ id: artifact.id }), sessionId, runId: oldRun
+    }));
+    expect(nativeCreate.mock.calls).toHaveLength(2);
+    expect(nativeCreate).toHaveBeenLastCalledWith(expect.objectContaining({
+      nativeStart: { kind: "new" }, target: expect.objectContaining({ id: original.targetId, workspaceRoot: fixture.root })
+    }), expect.objectContaining({ sessionId, generation: restarted.binding.generation }));
+
+    gates[4]!.release();
+    await vi.waitFor(() => expect(store.getMessagingConnection(connection.id).cursor).toBe("discord-new-4"));
+    expect(notices(4)).toHaveLength(1);
+    expect(nativeCreate.mock.calls).toHaveLength(2);
+    gates[5]!.release();
+    await vi.waitFor(() => expect(destinationAdapter.context?.sessionId).toBe(sessionId), { timeout: 5_000 });
+    await destinationAdapter.finish("New Discord answer");
+    await vi.waitFor(() => expect(requestFor(5)?.status).toBe("completed"), { timeout: 5_000 });
+    await vi.waitFor(() => host.assertSessionLifecycleIdle(sessionId));
+
+    nativeCreate.mockRejectedValueOnce(new Error("The native creation receipt was lost."));
+    gates[6]!.release();
+    await vi.waitFor(() => expect(notices(6)).toMatchObject([{ text: "The new conversation could not be confirmed. Check the original task." }]));
+    const unknown = store.findUnresolvedDiscordConversationRestart(sessionId);
+    expect(unknown).toBeDefined();
+    expect(store.getOperation(unknown!)).toMatchObject({ status: "failed", error: { stateMayHaveChanged: true } });
+    gates[7]!.release();
+    await vi.waitFor(() => expect(notices(7)).toMatchObject([{ text: "The new conversation could not be confirmed. Check the original task." }]));
+    expect(nativeCreate.mock.calls).toHaveLength(3);
+    expect(store.getSession(sessionId).descriptor.binding).toEqual(restarted.binding);
+    expect(store.listMessagingInboundRequests({ connectionId: connection.id })).toHaveLength(2);
+  }, 25_000);
+
+  it.each(["telegram", "discord"] as const)("serializes %s progress before the final and retains the channel's final-message lifecycle", async channel => {
+    const adapter = new ControlledReplyAdapter(), transport = channel === "telegram" ? new StreamingTelegramTransport() : new StreamingDiscordTransport();
+    const fixture = await createFixture(channel === "telegram" ? () => transport as StreamingTelegramTransport : undefined, () => adapter,
+      channel === "discord" ? () => transport as StreamingDiscordTransport : undefined, undefined, undefined, undefined, undefined, undefined, undefined, { telegramMs: 5, discordMs: 5 });
+    await enableReplyStream(fixture, channel); await vi.waitFor(() => expect(adapter.context).toBeDefined());
+    await adapter.emit({ type: "tool_start", callId: "read-one", name: "read", input: "private-tool-argument" });
+    await vi.waitFor(() => expect([...transport.sentText, ...transport.stream.edits].some(row => row.text.includes("Using read"))).toBe(true));
+    await adapter.emit({ type: "tool_result", callId: "read-one", name: "read", output: "private-tool-result", isError: false });
+    await adapter.emit({ type: "text_delta", blockId: "answer", delta: "Draft" });
+    await vi.waitFor(() => expect(transport.stream.edits.some(row => row.text === "Draft")).toBe(true));
+    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; }); cleanups.push(() => release());
+    transport.stream.beforeEdit = input => input.text.includes("late draft") ? gate : Promise.resolve();
+    await adapter.emit({ type: "text_delta", blockId: "answer", delta: " late draft" });
+    await vi.waitFor(() => expect(transport.stream.attempts.some(row => row.text.includes("late draft"))).toBe(true));
+    const image = await fixture.artifacts.ingestBytes(pngBytes(), { fileName: "stream-result.png", mimeType: "image/png" });
+    await adapter.emit(generatedImageResult(image));
+    await adapter.finish("Final " + "x".repeat(4_200));
+    await vi.waitFor(() => expect(fixture.store.listMessagingInboundRequests()[0]?.status).toBe("completed"));
+    expect(transport.stream.attempts.some(row => row.text.startsWith("Final"))).toBe(false);
+    expect(transport.sentText.some(row => row.text.startsWith("Final"))).toBe(false);
+    release();
+    await vi.waitFor(() => {
+      const answers = fixture.store.listMessagingDeliveries().filter(row => row.dedupeKey.endsWith(":answer"));
+      expect(answers.length).toBeGreaterThan(1); expect(answers.every(row => row.status === "sent")).toBe(true);
+      if (channel === "telegram") expect(transport.stream.removed).toHaveLength(1);
+    });
+    const start = fixture.store.listMessagingDeliveries().find(row => row.dedupeKey.endsWith(":progress:start"))!;
+    const first = fixture.store.listMessagingDeliveries().find(row => row.dedupeKey.endsWith(":answer") && row.partIndex === 0)!;
+    if (channel === "discord") {
+      expect(first.providerMessageId).toBe(start.providerMessageId); expect(transport.stream.removed).toEqual([]);
+      expect(transport.stream.edits.at(-1)?.text).toMatch(/^Final/u);
+    } else expect(first.providerMessageId).not.toBe(start.providerMessageId);
+    expect(JSON.stringify([...transport.sentText, ...transport.stream.edits])).not.toMatch(/private-tool-argument|private-tool-result/u);
+    const count = transport.sentText.length + transport.stream.edits.length;
+    await adapter.emit({ type: "text_delta", blockId: "answer", delta: "too late" });
+    await new Promise(resolve => setTimeout(resolve, 30)); expect(transport.sentText.length + transport.stream.edits.length).toBe(count);
+  });
+
+  it.each([1, 2])("holds all %i Discord final parts while the poll worker competes with an in-flight edit", async (partCount) => {
+    const adapter = new ControlledReplyAdapter();
+    const transport = new StreamingDiscordTransport();
+    const fixture = await createFixture(undefined, () => adapter, () => transport,
+      undefined, undefined, undefined, undefined, undefined, undefined, { telegramMs: 5, discordMs: 5 });
+    const secondPoll = deliveryGate();
+    const secondTyping = deliveryGate();
+    const progressReceipt = deliveryGate();
+    const secondMessageId = "999999999999999992";
+    const poll = transport.poll.bind(transport);
+    vi.spyOn(transport, "poll").mockImplementation(async (input) => {
+      if (input.cursor !== "discord-cursor-1") return poll(input);
+      await secondPoll.wait;
+      const update = (await poll({ ...input, cursor: null })).updates[0];
+      if (update?.message === undefined) throw new Error("Missing Discord message fixture.");
+      return {
+        updates: [{ ...update, sequence: 2, message: { ...update.message, id: secondMessageId, content: "Second Discord input" } }],
+        nextCursor: "discord-cursor-2"
+      };
+    });
+    const typing = vi.spyOn(transport, "sendTyping").mockImplementationOnce(async () => undefined)
+      .mockImplementationOnce(() => secondTyping.wait);
+    const editDispatched = vi.fn(({ text }: ReplyEditInput) => text === "Draft" ? progressReceipt.wait : undefined);
+    transport.stream.beforeEditReceipt = editDispatched;
+
+    const connection = await enableReplyStream(fixture, "discord");
+    await vi.waitFor(() => expect(adapter.context).toBeDefined());
+    const firstRequest = fixture.store.listMessagingInboundRequests()[0]!;
+    const opener = (requestId: string) => fixture.store.findMessagingDeliveryByDedupe({
+      connectionId: connection.id, channelGeneration: connection.generation, dedupeKey: `request:${requestId}:progress:start`
+    });
+    await vi.waitFor(() => expect(opener(firstRequest.id)?.status).toBe("sent"));
+    const carrierId = opener(firstRequest.id)?.providerMessageId;
+
+    secondPoll.release();
+    await vi.waitFor(() => expect(typing).toHaveBeenCalledTimes(2));
+    await adapter.emit({ type: "text_delta", blockId: "answer", delta: "Draft" });
+    await vi.waitFor(() => expect(editDispatched).toHaveBeenCalledWith(expect.objectContaining({ messageId: carrierId, text: "Draft" })));
+    await adapter.finish(partCount === 1 ? "Final answer" : `Final ${"answer ".repeat(400)}`);
+    const final = () => fixture.store.listMessagingDeliveries({ connectionId: connection.id })
+      .filter((row) => row.dedupeKey === `run:${firstRequest.runId}:answer`);
+    const secondRequest = fixture.store.listMessagingInboundRequests().find((row) => row.providerMessageId === secondMessageId)!;
+
+    secondTyping.release();
+    await vi.waitFor(() => expect(opener(secondRequest.id)?.status).toBe("sent"));
+    expect(fixture.store.listMessagingDeliveries({ connectionId: connection.id, statuses: ["dispatching"] })).toMatchObject([
+      { kind: "notice", dedupeKey: expect.stringContaining(`request:${firstRequest.id}:progress:frame:`) }
+    ]);
+    expect(final().map((row) => row.status)).toEqual(Array(partCount).fill("pending"));
+    expect(transport.stream.edits).toEqual([]);
+
+    progressReceipt.release();
+    await vi.waitFor(() => expect(final().map((row) => row.status)).toEqual(Array(partCount).fill("sent")));
+    expect(transport.stream.edits).toMatchObject([
+      { messageId: carrierId, text: "Draft" },
+      { messageId: carrierId, text: expect.stringMatching(/^Final answer/u) }
+    ]);
+    expect(final().find((row) => row.partIndex === 0)?.providerMessageId).toBe(carrierId);
+  });
+
+  it("rotates only the owner's original Partner Telegram topic and keeps the adopted task after restart", async () => {
+    const transport = new FakeTelegramTransport({ events: [], groupObservations: [], ignored: [] });
+    const pending: TelegramUpdate[] = [];
+    vi.spyOn(transport, "poll").mockImplementation(async ({ signal }) => {
+      while (pending.length === 0) {
+        signal?.throwIfAborted();
+        await new Promise<void>(resolve => setTimeout(resolve, 5));
+      }
+      const updates = pending.splice(0);
+      return { updates, nextCursor: String(updates.at(-1)!.update_id + 1) };
+    });
+    vi.spyOn(transport, "normalize").mockImplementation(updates => normalizeTelegramUpdates(updates, {
+      connectionId: transport.connectionId, ownerUserId: "42",
+      bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" }
+    }));
+    const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE,
+      capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+        ? { ...capability, options: ["ask"] } : capability) });
+    const fixture = await createFixture(() => transport, () => adapter);
+    const { store, host } = fixture;
+    const profiles = new PartnerStore(join(fixture.root, "partners.db"));
+    cleanups.push(async () => { try { await fixture.manager.close(); } finally { profiles.close(); } });
+    const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: host,
+      homesRoot: join(fixture.root, "homes"), workspaceService: { register: async input => input, unregister: () => undefined } });
+    const partner = await partners.createPartner({ requestId: "telegram-topic-partner", expectedDirectoryRevision: profiles.directoryState().revision,
+      displayName: "Ada", avatar: "orbit", identitySource: "A Partner who replies to the owner.", templateId: "general", usesDirectoryDefaults: false,
+      capabilities: { modelChain: [{ backendId: adapter.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }],
+        permissionMode: "ask", planMode: false } });
+    const attachRuntime = (messaging: MessagingManager) => {
+      const runtime = new PartnerMessagingRuntime({ store, profiles, partners, host, messaging, pauseGoal: async () => undefined });
+      messaging.setPartnerRuntime(runtime);
+      host.setMessagingQueueGuard(item => runtime.assertQueueCurrent(item), (item, request) => runtime.reviewTool(item, request));
+      return runtime;
+    };
+    const runtime = attachRuntime(fixture.manager);
+    const owner = store.createConnection({ id: "telegram-ui-owner", name: "Owner", authKeyDigest: "telegram-ui-auth" });
+    const created = fixture.manager.createTelegramConnection({ ownerProviderUserId: "42" });
+    const bound = await runtime.setBinding({ operationId: "telegram-topic-binding", owner, connectionId: created.id, partnerId: partner.id,
+      expectedBindingRevision: 0, expectedConnectionRevision: created.revision, expectedConnectionGeneration: created.generation,
+      expectedPartnerRevision: partner.revision });
+    const connection = await replaceCredential(fixture, bound.connection, "telegram-topic-partner", true);
+    const mention = "@joko_test_bot";
+    const accept = async (updateId: number, messageId: number, threadId: number, text: string, senderId = 42) => {
+      pending.push({ update_id: updateId, message: {
+        message_id: messageId, message_thread_id: threadId, is_topic_message: true, date: Math.floor(Date.now() / 1_000),
+        chat: { id: -100555, type: "supergroup" }, from: { id: senderId, first_name: "Sender", is_bot: false }, text,
+        ...(text.startsWith(mention) ? { entities: [{ type: "mention", offset: 0, length: mention.length }] } : {})
+      } });
+      await vi.waitFor(() => expect(store.getMessagingConnection(connection.id).cursor).toBe(String(updateId + 1)), { timeout: 5_000 });
+    };
+    const topic = (id: string) => store.listMessagingConversations({ connectionId: connection.id }).find(row => row.providerThreadId === id)!;
+    const requests = () => store.listMessagingInboundRequests({ connectionId: connection.id });
+    const notices = (id: string) => transport.sentText.filter(row => row.replyToMessageId === id);
+
+    await accept(10, 10, 7, "/new");
+    await accept(11, 11, 8, "/new");
+    await vi.waitFor(() => expect(notices("10")).toMatchObject([{ address: { providerThreadId: "7" }, text: "A new conversation is ready." }]), { timeout: 5_000 });
+    const original = topic("7");
+    const sibling = topic("8");
+    expect(original.sessionId).toBeDefined();
+    expect(sibling.sessionId).toBeDefined();
+    expect(sibling.sessionId).not.toBe(original.sessionId);
+    expect(requests()).toHaveLength(0);
+
+    await accept(12, 12, 7, `${mention} Work in the first topic task`);
+    await vi.waitFor(() => expect(requests().find(row => row.providerMessageId === "12")?.status).toBe("completed"), { timeout: 5_000 });
+    const enqueue = store.enqueueMessagingDelivery.bind(store);
+    const admission = vi.spyOn(store, "enqueueMessagingDelivery").mockImplementation(input => {
+      if (input.kind === "notice" && input.dedupeKey.startsWith("command:")) {
+        admission.mockRestore();
+        throw new Error("The command notice could not be committed.");
+      }
+      return enqueue(input);
+    });
+    await accept(13, 13, 7, "/new");
+    await vi.waitFor(() => expect(notices("13")).toMatchObject([{ address: { providerThreadId: "7" },
+      text: "The new conversation could not be confirmed. Check the original task." }]), { timeout: 5_000 });
+    expect(topic("7").sessionId).toBe(original.sessionId);
+    expect(store.getSession(original.sessionId!).descriptor.archived).toBe(false);
+    const failedLink = profiles.listSessionLinks(partner.id, "channel")
+      .find(link => link.sessionId !== original.sessionId && link.sessionId !== sibling.sessionId)!;
+    expect(host.isPrivateSessionCreationClosed(failedLink.channelOperationId!, failedLink.sessionId)).toBe(true);
+
+    await accept(14, 14, 7, "/new");
+    await vi.waitFor(() => expect(notices("14")).toMatchObject([{ address: { providerThreadId: "7" },
+      text: "A new conversation is ready. Previous task history was archived." }]), { timeout: 5_000 });
+    const replacement = topic("7");
+    expect(replacement).toMatchObject({ id: original.id, partnerId: partner.id, permissionMode: "ask" });
+    expect(replacement.sessionId).not.toBe(original.sessionId);
+    expect(store.getSession(original.sessionId!).descriptor.archived).toBe(true);
+    expect(profiles.getSessionLink(failedLink.sessionId)).toBeUndefined();
+    expect(profiles.getSessionLink(original.sessionId!)).toMatchObject({ partnerId: partner.id, role: "channel" });
+    expect(profiles.getSessionLink(replacement.sessionId!)).toMatchObject({ partnerId: partner.id, role: "channel" });
+    expect(topic("8").sessionId).toBe(sibling.sessionId);
+    expect(store.getSession(sibling.sessionId!).descriptor.archived).toBe(false);
+    expect(store.getSession(partner.canonicalSessionId!).descriptor.archived).toBe(false);
+    expect(runtime.connectionsForSession(replacement.sessionId!, partner.homeTargetId, "telegram").map(row => row.id)).toEqual([connection.id]);
+
+    await accept(15, 14, 7, "/new");
+    await accept(16, 16, 7, "/new", 56);
+    expect(notices("14")).toHaveLength(1);
+    expect(notices("16")).toHaveLength(0);
+    expect(topic("7").sessionId).toBe(replacement.sessionId);
+    await fixture.restartManager(attachRuntime);
+    await accept(17, 17, 7, `${mention} Work in the adopted topic task`);
+    await vi.waitFor(() => expect(requests().find(row => row.providerMessageId === "17")?.status).toBe("completed"), { timeout: 5_000 });
+    expect(requests()).toHaveLength(2);
+    expect(store.getQueueItem(requests().find(row => row.providerMessageId === "12")!.queueItemId!).sessionId).toBe(original.sessionId);
+    expect(store.getQueueItem(requests().find(row => row.providerMessageId === "17")!.queueItemId!).sessionId).toBe(replacement.sessionId);
+  }, 20_000);
+
+  it.each([{ finalStatus: "sent", continuations: 1 }, { finalStatus: "unknown", continuations: 2 }] as const)(
+    "preserves the Discord carrier for a $finalStatus final after $continuations Partner continuations",
+    async ({ finalStatus, continuations }) => {
+      const adapter = new ControlledReplyAdapter({ ...PI_LIKE_PROFILE,
+        capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+          ? { ...capability, options: ["ask"] } : capability) });
+      const transport = new StreamingDiscordTransport();
+      const originalPoll = transport.poll.bind(transport);
+      vi.spyOn(transport, "poll").mockImplementationOnce(async input => {
+        const first = await originalPoll(input);
+        const update = first.updates[0]!;
+        return { ...first, updates: [...first.updates, { ...update, sequence: 2, message: {
+          ...update.message!, id: "999999999999999992", content: "/new"
+        } }] };
+      });
+      vi.spyOn(transport, "normalize").mockImplementation(updates => normalizeDiscordUpdates(updates, {
+        connectionId: transport.connectionId, ownerUserId: "111111111111111111", ownerConversationId: "444444444444444444",
+        bot: { id: "222222222222222222", username: "joko_test_bot", displayName: "Joko" }, groupActivation: {}
+      }));
+      const fixture = await createFixture(undefined, () => adapter, () => transport,
+        undefined, undefined, undefined, undefined, undefined, undefined, { telegramMs: 5, discordMs: 5 }, () => 10);
+      const profiles = new PartnerStore(join(fixture.root, "partners.db"));
+      cleanups.push(async () => { try { await fixture.manager.close(); } finally { profiles.close(); } });
+      const partners = new PartnerManager({ store: profiles, operationalStore: fixture.store, sessionHost: fixture.host,
+        homesRoot: join(fixture.root, "homes"), workspaceService: { register: async input => input, unregister: () => undefined } });
+      const partner = await partners.createPartner({ requestId: "discord-recovery-create", expectedDirectoryRevision: profiles.directoryState().revision,
+        displayName: "Ada", avatar: "orbit", identitySource: "A Partner who replies to the owner.", templateId: "general", usesDirectoryDefaults: false,
+        capabilities: { modelChain: [{ backendId: adapter.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }],
+          permissionMode: "ask", planMode: false } });
+      expect(partner.initializationState).toBe("ready");
+      const attachPartnerRuntime = (messaging: MessagingManager) => {
+        const runtime = new PartnerMessagingRuntime({ store: fixture.store, profiles, partners, host: fixture.host, messaging, pauseGoal: async () => undefined });
+        messaging.setPartnerRuntime(runtime);
+        fixture.host.setMessagingQueueGuard(item => runtime.assertQueueCurrent(item), (item, request) => runtime.reviewTool(item, request));
+        return runtime;
+      };
+      const runtime = attachPartnerRuntime(fixture.manager);
+      const owner = fixture.store.createConnection({ id: "discord-ui-owner", name: "Owner", authKeyDigest: "discord-ui-auth" });
+      const created = fixture.manager.createDiscordConnection({ ownerProviderUserId: "111111111111111111",
+        configuration: { ...DEFAULT_DISCORD_MESSAGING_CONFIGURATION, emojiReactions: "off", lifecycleAnnouncements: false } });
+      const bound = await runtime.setBinding({ operationId: "discord-recovery-bind", owner, connectionId: created.id, partnerId: partner.id,
+        expectedBindingRevision: 0, expectedConnectionRevision: created.revision, expectedConnectionGeneration: created.generation,
+        expectedPartnerRevision: partner.revision });
+      const connection = await replaceCredential(fixture, bound.connection, "discord-recovery", true);
+      await vi.waitFor(() => expect(adapter.context?.sessionId).toBe(partner.canonicalSessionId), { timeout: 5_000 });
+      await vi.waitFor(() => expect(transport.sentText).toContainEqual(expect.objectContaining({ replyToMessageId: "999999999999999992",
+        text: "This chat shares the Partner's long-running task. To restart its context, use Joko." })));
+      expect(fixture.store.findPendingContextRebuild(partner.canonicalSessionId!)).toBeUndefined();
+      expect(fixture.store.listMessagingInboundRequests({ connectionId: connection.id })).toHaveLength(1);
+      const request = fixture.store.listMessagingInboundRequests({ connectionId: connection.id })[0]!;
+      const activeRunId = () => {
+        const queueId = adapter.context?.inputQueueItemId;
+        return queueId === undefined ? undefined : fixture.store.getQueueItem(queueId).runId;
+      };
+      expect(activeRunId()).toBe(request.runId);
+      const generation = adapter.context!.generation;
+      const delivery = (dedupeKey: string) => fixture.store.findMessagingDeliveryByDedupe({ connectionId: connection.id,
+        channelGeneration: connection.generation, dedupeKey });
+      const start = () => delivery(`request:${request.id}:progress:start`);
+      const removal = () => delivery(`request:${request.id}:progress:remove`);
+      await vi.waitFor(() => expect(start()?.status).toBe("sent"));
+      await adapter.emit({ type: "text_delta", blockId: "progress", delta: "Work in progress" });
+      await vi.waitFor(() => expect(transport.stream.edits).toContainEqual(expect.objectContaining({ text: "Work in progress" })));
+
+      let settledRun = request.runId!;
+      for (let index = 0; index < continuations; index++) {
+        const parent = settledRun;
+        await adapter.emit({ type: "error", terminal: true, error: { code: "UPSTREAM_STREAM_INTERRUPTED",
+          message: "The original stream was interrupted.", phase: "retry", retryable: false, stateMayHaveChanged: true, recovery: "Continue." } });
+        await adapter.emit({ type: "done", outcome: "failed" });
+        await vi.waitFor(() => {
+          const child = fixture.store.findRunByParentId(parent)?.descriptor;
+          expect(child?.id).toBeDefined();
+          expect(activeRunId()).toBe(child?.id);
+          expect(adapter.context?.generation).toBe(generation);
+        }, { timeout: 5_000 });
+        settledRun = activeRunId()!;
+        expect(fixture.store.findMessagingInboundRequestByRunId(settledRun)?.id).toBe(request.id);
+        expect(fixture.store.getMessagingInboundRequest(request.id).status).toBe("queued");
+      }
+
+      const finalReceipt = deliveryGate();
+      transport.stream.beforeEditReceipt = async ({ text }) => {
+        if (text !== "Recovered final answer") return;
+        await finalReceipt.wait;
+        if (finalStatus === "unknown") throw new MessagingTransportError("network", "Final edit ACK lost.", { effect: "unknown", retryable: true });
+      };
+      await adapter.finish("Recovered final answer");
+      const final = () => delivery(`run:${settledRun}:answer`);
+      await vi.waitFor(() => expect(final()?.status).toBe("dispatching"));
+      expect(removal()).toBeUndefined();
+      finalReceipt.release();
+      await vi.waitFor(() => expect(final()?.status).toBe(finalStatus));
+      expect(fixture.store.getMessagingInboundRequest(request.id)).toMatchObject({ status: "completed", runId: request.runId });
+      expect(delivery(`run:${request.runId}:answer`)).toBeUndefined();
+      expect(final()?.attempts).toBe(1);
+      if (finalStatus === "sent") expect(final()?.providerMessageId).toBe(start()?.providerMessageId);
+      const edits = transport.stream.attempts.length;
+      await fixture.restartManager(attachPartnerRuntime);
+      expect(final()?.status).toBe(finalStatus);
+      expect(final()?.attempts).toBe(1);
+      expect(transport.stream.attempts).toHaveLength(edits);
+      expect(removal()).toBeUndefined();
+      expect(transport.stream.removed).toEqual([]);
+    }, 20_000
+  );
+
+  it("retains a Telegram progress carrier when the independent final ACK is unknown, including after restart", async () => {
+    const adapter = new ControlledReplyAdapter(), transport = new StreamingTelegramTransport();
+    const fixture = await createFixture(() => transport, () => adapter, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { telegramMs: 5, discordMs: 5 });
+    await enableReplyStream(fixture, "telegram"); await vi.waitFor(() => expect(adapter.context).toBeDefined());
+    await adapter.emit({ type: "text_delta", blockId: "answer", delta: "Draft" });
+    await vi.waitFor(() => expect(transport.sentText).toHaveLength(1));
+    transport.unknownFinal = true; await adapter.finish("Final answer");
+    await vi.waitFor(() => expect(fixture.store.listMessagingDeliveries({ statuses: ["unknown"] }).some(row => row.dedupeKey.endsWith(":answer"))).toBe(true));
+    const attempts = transport.textAttempts; expect(transport.stream.removed).toEqual([]);
+    await fixture.restartManager(); expect(transport.textAttempts).toBe(attempts); expect(transport.stream.removed).toEqual([]);
+  });
+
+  it("sends a Telegram answer in order after the first part receives a retry_after", async () => {
+    const adapter = new ControlledReplyAdapter();
+    const transport = new StreamingTelegramTransport();
+    const fixture = await createFixture(() => transport, () => adapter);
+    const poll = transport.poll.bind(transport), normalize = transport.normalize.bind(transport);
+    vi.spyOn(transport, "poll").mockImplementation(async input => {
+      if (input.cursor === null) return poll(input);
+      await new Promise<void>(resolve => setTimeout(resolve, 15));
+      input.signal?.throwIfAborted();
+      return { updates: [], nextCursor: input.cursor };
+    });
+    vi.spyOn(transport, "normalize").mockImplementation(updates => updates.length === 0
+      ? { events: [], groupObservations: [], ignored: [] } : normalize(updates));
+    const send = transport.sendTextPart.bind(transport);
+    const attempts: { part: "first" | "tail"; at: number }[] = [];
+    const retryAfterMs = 250;
+    vi.spyOn(transport, "sendTextPart").mockImplementation(async input => {
+      const part = input.text.startsWith("FirstSegment") ? "first" : "tail";
+      attempts.push({ part, at: Date.now() });
+      if (attempts.length === 1 && part === "first") throw new MessagingTransportError("rate_limited", "Telegram asked to retry.",
+        { effect: "none", retryable: true, providerStatus: 429, retryAfterMs });
+      return send(input);
+    });
+    const connection = await enableTelegramReply(fixture, "telegram-ordered");
+    await vi.waitFor(() => expect(adapter.context).toBeDefined());
+    await adapter.finish(`FirstSegment${"x".repeat(4_200)}`);
+    const request = fixture.store.listMessagingInboundRequests({ connectionId: connection.id })[0]!;
+    const deliveries = () => fixture.store.listMessagingDeliveries({ connectionId: connection.id })
+      .filter(delivery => delivery.dedupeKey === `run:${request.runId}:answer`).sort((a, b) => a.partIndex - b.partIndex);
+    await vi.waitFor(() => expect(deliveries().map(({ status }) => status)).toEqual(["sent", "sent"]), { timeout: 5_000 });
+    expect(attempts.map(({ part }) => part)).toEqual(["first", "first", "tail"]);
+    expect(attempts[1]!.at - attempts[0]!.at).toBeGreaterThanOrEqual(retryAfterMs);
+    expect(deliveries().map(({ attempts }) => attempts)).toEqual([2, 1]);
+  });
+
+  it("admits a pure Telegram group summon with context and does not run for a bare display name", async () => {
+    const from = { id: 99, first_name: "Guest", is_bot: false };
+    const chat = { id: -100555, type: "supergroup" as const };
+    const date = Math.floor(Date.now() / 1_000), mention = "@joko_test_bot";
+    const batch: TelegramUpdate[] = [
+      { update_id: 9, message: { message_id: 77, from, chat, date, text: "Joko has a schedule today" } },
+      { update_id: 10, message: { message_id: 78, from, chat, date, text: mention,
+        entities: [{ type: "mention", offset: 0, length: mention.length }] } }
+    ];
+    const transport = new FakeTelegramTransport(normalizeTelegramUpdates(batch, { connectionId: "placeholder", ownerUserId: "42",
+      bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" } }));
+    const adapter = new ControlledReplyAdapter();
+    const fixture = await createFixture(() => transport, () => adapter);
+    const connection = await enableTelegramReply(fixture, "telegram-summon");
+    await vi.waitFor(() => expect(adapter.context?.inputQueueItemId).toBeDefined());
+    const requests = fixture.store.listMessagingInboundRequests({ connectionId: connection.id });
+    expect(requests).toMatchObject([{ providerMessageId: "78", status: "queued" }]);
+    const queue = fixture.store.getQueueItem(adapter.context!.inputQueueItemId!);
+    expect(queue.body.text).toContain("<group_chat_context>\n[Guest] Joko has a schedule today\n</group_chat_context>");
+    expect(queue.body.text).toContain("The speaker explicitly called the bot without adding a text request.");
+    expect(queue.body.text).not.toContain("<ambient_mode>");
+    expect(queue.executionOverrides?.permissionMode).toBe("ask");
+    await vi.waitFor(() => expect(transport.typing).toHaveLength(1));
+    await adapter.finish("I read the earlier context.");
+    await vi.waitFor(() => expect(transport.sentText).toMatchObject([{ text: "I read the earlier context." }]));
+    expect(fixture.store.getMessagingInboundRequest(requests[0]!.id).status).toBe("completed");
+  });
+
+  it("retires a pending stream when its original connection generation is disabled", async () => {
+    const adapter = new ControlledReplyAdapter(), transport = new StreamingTelegramTransport();
+    const fixture = await createFixture(() => transport, () => adapter, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { telegramMs: 20, discordMs: 20 });
+    const enabled = await enableReplyStream(fixture, "telegram"); await vi.waitFor(() => expect(adapter.context).toBeDefined());
+    await adapter.emit({ type: "text_delta", blockId: "answer", delta: "Draft" });
+    const current = fixture.store.getMessagingConnection(enabled.id);
+    await fixture.manager.setEnabled({ connectionId: current.id, expectedRevision: current.revision, expectedGeneration: current.generation, enabled: false });
+    const sent = transport.sentText.length, edited = transport.stream.edits.length;
+    await adapter.finish("Final answer"); await new Promise(resolve => setTimeout(resolve, 40));
+    expect(transport.sentText).toHaveLength(sent); expect(transport.stream.edits).toHaveLength(edited); expect(transport.stream.removed).toEqual([]);
+  });
+
+  it("publishes Discord's final independently after an uncertain progress edit and never replays that edit", async () => {
+    const adapter = new ControlledReplyAdapter(), transport = new StreamingDiscordTransport();
+    const fixture = await createFixture(undefined, () => adapter, () => transport, undefined, undefined, undefined, undefined, undefined, undefined, { telegramMs: 5, discordMs: 5 });
+    await enableReplyStream(fixture, "discord"); await vi.waitFor(() => expect(adapter.context).toBeDefined());
+    await vi.waitFor(() => expect(transport.sentText).toHaveLength(1)); transport.stream.unknownEdit = true;
+    await adapter.emit({ type: "text_delta", blockId: "answer", delta: "Draft" });
+    await vi.waitFor(() => expect(fixture.store.listMessagingDeliveries({ statuses: ["unknown"] })).toHaveLength(1));
+    await adapter.finish("Final answer");
+    await vi.waitFor(() => { expect(transport.sentText.some(row => row.text === "Final answer")).toBe(true); expect(transport.stream.removed).toHaveLength(1); });
+    const attempts = transport.stream.attempts.length; await fixture.restartManager(); expect(transport.stream.attempts).toHaveLength(attempts);
+    expect(transport.stream.edits).toEqual([]);
+  });
+
+  it.each(["telegram", "discord"] as const)("keeps an unknown %s opener single-attempt while delivering an independent final", async channel => {
+    const adapter = new ControlledReplyAdapter(), transport = channel === "telegram" ? new StreamingTelegramTransport() : new StreamingDiscordTransport(); transport.unknownStart = true;
+    const fixture = await createFixture(channel === "telegram" ? () => transport as StreamingTelegramTransport : undefined, () => adapter,
+      channel === "discord" ? () => transport as StreamingDiscordTransport : undefined, undefined, undefined, undefined, undefined, undefined, undefined, { telegramMs: 5, discordMs: 5 });
+    await enableReplyStream(fixture, channel); await vi.waitFor(() => expect(adapter.context).toBeDefined());
+    await adapter.emit({ type: "text_delta", blockId: "answer", delta: "Draft" });
+    await vi.waitFor(() => expect(fixture.store.listMessagingDeliveries({ statuses: ["unknown"] })).toHaveLength(1));
+    await adapter.finish("Final answer");
+    await vi.waitFor(() => expect(transport.sentText.some(row => row.text === "Final answer")).toBe(true));
+    expect(transport.stream.removed).toEqual([]); expect(transport.stream.edits).toEqual([]);
+    await fixture.restartManager();
+    expect(fixture.store.listMessagingDeliveries({ statuses: ["unknown"] })[0]?.attempts).toBe(1);
+    expect(transport.sentText.filter(row => row.text === "Final answer")).toHaveLength(1);
+  });
+
+  it.each(["telegram", "discord"] as const)("keeps %s NO_REPLY prefixes silent and retires only its confirmed carrier", async channel => {
+    const adapter = new ControlledReplyAdapter(), transport = channel === "telegram" ? new StreamingTelegramTransport() : new StreamingDiscordTransport();
+    const fixture = await createFixture(channel === "telegram" ? () => transport as StreamingTelegramTransport : undefined, () => adapter,
+      channel === "discord" ? () => transport as StreamingDiscordTransport : undefined, undefined, undefined, undefined, undefined, undefined, undefined, { telegramMs: 5, discordMs: 5 });
+    await enableReplyStream(fixture, channel); await vi.waitFor(() => expect(adapter.context).toBeDefined());
+    if (channel === "discord") await vi.waitFor(() => expect(transport.sentText).toHaveLength(1));
+    await adapter.emit({ type: "text_delta", blockId: "answer", delta: "NO_" }); await new Promise(resolve => setTimeout(resolve, 25));
+    expect([...transport.sentText, ...transport.stream.edits].some(row => row.text.includes("NO_"))).toBe(false);
+    await adapter.finish("NO_REPLY");
+    await vi.waitFor(() => { expect(fixture.store.listMessagingInboundRequests()[0]?.status).toBe("completed");
+      if (channel === "discord") expect(transport.stream.removed).toHaveLength(1); });
+    expect(fixture.store.listMessagingDeliveries().some(row => row.dedupeKey.endsWith(":answer"))).toBe(false);
+  });
+
   it("orders a fast failed Slack run's accepted and terminal reactions after durable ACK", async () => {
     const transport = new FastFailureSlackTransport();
     const fixture = await createFixture(
@@ -358,8 +1207,112 @@ describe("MessagingManager", () => {
     }
   });
 
+  it("wakes only an unclaimed WeChat text reply retry when the same peer supplies a different context", async () => {
+    const transport = new FakeWeChatTransport(weChatDirectBatch());
+    let sameContext!: () => void, changedContext!: () => void;
+    const same = new Promise<void>(resolve => { sameContext = resolve; });
+    const changed = new Promise<void>(resolve => { changedContext = resolve; });
+    const poll = transport.poll.bind(transport), normalize = transport.normalize.bind(transport);
+    vi.spyOn(transport, "poll").mockImplementation(async input => {
+      if (input.cursor !== "wechat-cursor-1" && input.cursor !== "wechat-cursor-2") return poll(input);
+      const isNew = input.cursor === "wechat-cursor-2";
+      await Promise.race([isNew ? changed : same, waitForAbort(input.signal)]);
+      return { updates: [{ client_id: isNew ? "changed-context" : "same-context" }], nextCursor: isNew ? "wechat-cursor-3" : "wechat-cursor-2" };
+    });
+    vi.spyOn(transport, "normalize").mockImplementation(updates => {
+      const batch = normalize(updates), messageId = updates[0]?.client_id;
+      if (messageId !== "same-context" && messageId !== "changed-context") return batch;
+      const base = batch.events[0]!;
+      if (base.kind !== "message") throw new Error("Expected a WeChat message.");
+      return { ...batch, events: [{ ...base, messageId, providerRequestIds: [`wechat:${messageId}`], text: `Reply from ${messageId}` }],
+        privateContexts: [{ messageId, providerConversationId: base.address.providerConversationId,
+          contextToken: messageId === "same-context" ? "private-context-a" : "rotated-context-a" }] };
+    });
+    const firstDeliveries = new Map<string, string>();
+    const send = transport.sendTextPart.bind(transport);
+    const calls = vi.spyOn(transport, "sendTextPart").mockImplementation(async input => {
+      const peer = input.address.providerConversationId;
+      if (!input.context) throw new Error("Expected a WeChat reply context.");
+      if (!firstDeliveries.has(peer)) {
+        firstDeliveries.set(peer, input.context.clientId);
+        throw new MessagingTransportError("provider_rejected", "WeChat did not accept the reply.", { retryable: true, effect: "none", retryAfterMs: 300_000 });
+      }
+      if (input.context.contextToken === "private-context-a") {
+        throw new MessagingTransportError("malformed_response", "WeChat reply outcome is unknown.", { retryable: false, effect: "unknown" });
+      }
+      return send(input);
+    });
+    const fixture = await createFixture(undefined, undefined, undefined, undefined, undefined, undefined, () => transport);
+    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const created = fixture.manager.createWeChatConnection();
+    const enabled = await fixture.manager.commitWeChatAuthorization({ clientConnectionId: "desktop-one", connectionId: created.id,
+      expectedRevision: created.revision, expectedGeneration: created.generation, expectedCredentialReferenceId: null, expectedCredentialGeneration: null,
+      expectedEnabled: false, credentials: { token: "weChat-private-token", botId: "wx-bot", userId: "wx-account", baseUrl: "https://ilinkai.weixin.qq.com" }, enable: true });
+    const deliveries = () => fixture.store.listMessagingDeliveries({ connectionId: enabled.id });
+    await vi.waitFor(() => expect(deliveries().filter(row => row.kind === "text" && row.status === "pending" && row.attempts === 1)).toHaveLength(2), { timeout: 5_000 });
+    const original = fixture.store.getMessagingDelivery(firstDeliveries.get("wx-peer-a")!);
+    const otherPeer = fixture.store.getMessagingDelivery(firstDeliveries.get("wx-peer-b")!);
+    expect(original.availableAt).toBeGreaterThan(Date.now());
+
+    sameContext();
+    await vi.waitFor(() => expect(deliveries().filter(row => row.status === "unknown")).toHaveLength(1), { timeout: 5_000 });
+    const unknown = deliveries().find(row => row.status === "unknown")!;
+    expect(fixture.store.getMessagingDelivery(original.id)).toEqual(original);
+    changedContext();
+    await vi.waitFor(() => expect(fixture.store.getMessagingDelivery(original.id)).toMatchObject({ status: "sent", attempts: 2 }), { timeout: 5_000 });
+    expect(Date.now()).toBeLessThan(original.availableAt);
+    expect(calls.mock.calls.filter(([input]) => input.context?.clientId === original.id).map(([input]) => input.context?.contextToken))
+      .toEqual(["private-context-a", "rotated-context-a"]);
+    expect(fixture.store.getMessagingDelivery(otherPeer.id)).toEqual(otherPeer);
+    expect(fixture.store.getMessagingDelivery(unknown.id)).toEqual(unknown);
+  });
+
+  it("keeps the canonical Partner task open when its WeChat owner sends /new", async () => {
+    const batch = weChatDirectBatch(), base = batch.events[0]!;
+    if (base.kind !== "message") throw new Error("Expected a WeChat message.");
+    const userId = "wx-account";
+    const transport = new FakeWeChatTransport({ ...batch, events: [{ ...base, text: "/new",
+      address: { ...base.address, providerConversationId: userId }, speaker: { ...base.speaker, providerUserId: userId, isOwner: true }
+    }], privateContexts: [{ ...batch.privateContexts[0]!, providerConversationId: userId }] });
+    const partnerAdapter = () => new FakeBackendAdapter({
+      ...PI_LIKE_PROFILE,
+      capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+        ? { ...capability, options: ["ask"] } : capability)
+    });
+    const f = await createFixture(undefined, partnerAdapter, undefined, undefined, undefined, undefined, () => transport);
+    const profiles = new PartnerStore(join(f.root, "partners.db"));
+    cleanups.push(async () => { try { await f.manager.close(); } finally { profiles.close(); } });
+    const partners = new PartnerManager({ store: profiles, operationalStore: f.store, sessionHost: f.host, homesRoot: join(f.root, "homes"),
+      workspaceService: { register: async input => input, unregister: () => undefined } });
+    const partner = await partners.createPartner({ requestId: "wechat-partner-create", expectedDirectoryRevision: profiles.directoryState().revision,
+      displayName: "Ada", avatar: "orbit", identitySource: "A Partner who shares this private WeChat conversation.", templateId: "general", usesDirectoryDefaults: false,
+      capabilities: { modelChain: [{ backendId: f.adapter.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }], permissionMode: "ask", planMode: false } });
+    expect(partner.initializationErrorCode).toBeUndefined();
+    expect(partner.initializationState).toBe("ready");
+    const sessionId = partner.canonicalSessionId!;
+    const runtime = new PartnerMessagingRuntime({ store: f.store, profiles, partners, host: f.host, messaging: f.manager, pauseGoal: async () => undefined });
+    f.manager.setPartnerRuntime(runtime);
+    const owner = f.store.createConnection({ id: "wechat-ui-owner", name: "Owner", authKeyDigest: "wechat-ui-auth" });
+    const created = f.manager.createWeChatConnection();
+    const bound = await runtime.setBinding({ operationId: "wechat-partner-bind", owner, connectionId: created.id, partnerId: partner.id,
+      expectedBindingRevision: 0, expectedConnectionRevision: created.revision, expectedConnectionGeneration: created.generation, expectedPartnerRevision: partner.revision });
+    const original = f.store.getSession(sessionId).descriptor;
+    expect(f.host.canRestartPartnerSession(sessionId)).toBe(true);
+    const restart = vi.spyOn(f.host, "restartPartnerSession"), close = vi.spyOn(f.adapter, "closeSession");
+    const enabled = await f.manager.commitWeChatAuthorization({ clientConnectionId: owner.id, connectionId: created.id,
+      expectedRevision: bound.connection.revision, expectedGeneration: bound.connection.generation, expectedCredentialReferenceId: null, expectedCredentialGeneration: null,
+      expectedEnabled: false, credentials: { token: "weChat-private-token", botId: "wx-bot", userId, baseUrl: "https://ilinkai.weixin.qq.com" }, enable: true });
+    await vi.waitFor(() => expect(transport.sentText).toMatchObject([{ text: expect.stringContaining("shares the Partner's long-running task") }]), { timeout: 5_000 });
+    expect(runtime.lanes(enabled.id)).toMatchObject([{ kind: "owner_dm", sessionId, generation: original.binding.generation }]);
+    expect(f.store.getSession(sessionId).descriptor.binding).toEqual(original.binding);
+    expect(f.store.findPendingContextRebuild(sessionId)).toBeUndefined();
+    expect(f.store.listSettings("service", "partner.messaging.v1").filter(row => row.key.startsWith("restart:"))).toEqual([]);
+    expect(restart).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it("runs WeChat commands through one peer's durable task and keeps the previous task on /new", async () => {
-    const commands = ["/new", "/permission auto", "/status", "/stop all"];
+    const commands = ["/new", "/permission auto", "/permission AcCePtEdItS", "/permission bypassPermissions", "/status", "/stop all"];
     const batch = weChatDirectBatch();
     const transport = new FakeWeChatTransport({
       ...batch,
@@ -375,11 +1328,13 @@ describe("MessagingManager", () => {
         contextToken: `private-command-${index}`
       }))
     });
+    const permissionModes = ["ask", "acceptEdits", "auto", "bypassPermissions"] as const;
     const adapter = new FakeBackendAdapter({
       ...PI_LIKE_PROFILE,
+      permissionModes,
       capabilities: [
         ...PI_LIKE_PROFILE.capabilities.map((capability) => capability.key === "permission.modes"
-          ? { key: "permission.modes", supported: true, options: ["ask", "auto", "bypassPermissions"] }
+          ? { key: "permission.modes", supported: true, options: [...permissionModes] }
           : capability),
         { key: "permission.change", supported: true }
       ]
@@ -413,16 +1368,20 @@ describe("MessagingManager", () => {
     const taskIds = fixture.store.listSessions().map((session) => session.descriptor.id);
     expect(taskIds).toContain(conversation.sessionId);
     expect(taskIds).toHaveLength(2);
+    expect(fixture.store.getSession(conversation.sessionId!).descriptor.permissionMode).toBe("acceptEdits");
+    expect(fixture.store.getSession(taskIds.find((id) => id !== conversation.sessionId)!).descriptor.permissionMode).toBe("ask");
     expect(transport.sentText.map((entry) => entry.text)).toEqual([
       expect.stringContaining("new conversation is ready"),
       expect.stringContaining("Permission changed to auto"),
+      "Permission changed to acceptEdits.",
+      expect.stringContaining("Current permission: acceptEdits. Available: ask, acceptEdits, auto, bypassPermissions."),
       expect.stringContaining("pending task"),
       expect.stringContaining("Only the connected account")
     ]);
     expect(transport.sentText.every((entry) => entry.context?.contextToken.startsWith("private-command-")))
       .toBe(true);
     expect(fixture.store.listMessagingInteractions({ connectionId: enabled.id, limit: 20 })
-      .map((interaction) => interaction.status)).toEqual(["completed", "completed", "completed", "completed"]);
+      .map((interaction) => interaction.status)).toEqual(commands.map(() => "completed"));
   });
 
   it("refreshes WeChat typing and persists bounded progress notices until the run settles", async ({ signal, onTestFailed, onTestFinished }) => {
@@ -651,6 +1610,421 @@ describe("MessagingManager", () => {
     await vi.waitFor(() => {
       expect(fixture.store.listMessagingDeliveries().every((delivery) => delivery.status === "sent")).toBe(true);
     }, { timeout: 2_000 });
+  });
+
+  it("keeps verified Telegram album media across a partial attachment retry", async () => {
+    const from = { id: 42, first_name: "Owner", is_bot: false };
+    const chat = { id: 42, type: "private" as const };
+    const date = Math.floor(Date.now() / 1_000);
+    const album = { from, chat, date, media_group_id: "album" };
+    const video = (id: string) => ({ file_id: id, file_unique_id: `unique-${id}`, file_name: `${id}.mp4` });
+    const batch = normalizeTelegramUpdates([
+      { update_id: 9, message: { ...album, message_id: 77, caption: "Compare the clip and the frame.", video: video("spoofed") } },
+      { update_id: 10, message: { ...album, message_id: 78, video: video("missing") } },
+      { update_id: 11, message: { ...album, message_id: 79, video: video("clip") } },
+      { update_id: 12, message: { ...album, message_id: 80, photo: [{ file_id: "frame", file_unique_id: "frame",
+        width: 1, height: 1 }] } }
+    ], { connectionId: "placeholder", ownerUserId: "42", bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" } });
+    const transport = new FakeTelegramTransport(batch);
+    let frameAttempts = 0;
+    const clip = Buffer.from("00000014667479706d7034320000000069736f6d", "hex");
+    const jpeg = Buffer.from("ffd8ffe000104a46494600010100000100010000ffd9", "hex");
+    const download = vi.spyOn(transport, "downloadAttachment").mockImplementation(async attachment => {
+      const { providerFileId, fileName } = attachment;
+      if (providerFileId === "missing") throw new MessagingTransportError("provider_rejected", "Missing test clip.",
+        { effect: "none", retryable: false });
+      if (providerFileId === "clip") return { bytes: clip, fileName, mimeType: "application/octet-stream" };
+      if (providerFileId === "frame") {
+        frameAttempts += 1;
+        if (frameAttempts === 1) throw new MessagingTransportError("network", "Interrupted photo download.",
+          { effect: "none", retryable: true });
+        return { bytes: jpeg, fileName, mimeType: "image/jpeg" };
+      }
+      return { bytes: pngBytes(), fileName, mimeType: "video/mp4" };
+    });
+    const fixture = await createFixture(() => transport, () => new AttachmentFakeAdapter(true));
+    const connection = await enableTelegramReply(fixture, "telegram-native-album");
+    const requests = () => fixture.store.listMessagingInboundRequests({ connectionId: connection.id });
+    await vi.waitFor(() => expect(requests()).toMatchObject([{ status: "completed", providerMessageId: "77" }]), { timeout: 5_000 });
+    const request = requests()[0]!;
+    expect(download.mock.calls.map(([attachment]) => attachment.providerFileId))
+      .toEqual(["spoofed", "missing", "clip", "frame", "spoofed", "missing", "frame"]);
+    expect(fixture.store.listMessagingRequestArtifactOrdinals(request.id)).toEqual([2, 3]);
+    const queue = fixture.store.getQueueItem(request.queueItemId!);
+    expect(queue.body.text).toContain("Compare the clip and the frame.");
+    expect(queue.body.text).toContain("[Unsupported video] spoofed.mp4");
+    expect(queue.body.text).toContain("[Unsupported download] missing.mp4");
+    expect(queue.body.images).toHaveLength(1);
+    expect(queue.body.files).toMatchObject([{ blob: { fileName: "clip.mp4", mimeType: "video/mp4", byteLength: clip.length } }]);
+    expect((await fixture.artifacts.readBlob(queue.body.files[0]!.blob)).data).toEqual(clip);
+  });
+
+  it.each(["current", "quoted"] as const)("releases staged %s Telegram media when the connection is disabled before adoption", async source => {
+    const sender = { from: { id: 42, first_name: "Owner", is_bot: false },
+      chat: { id: 42, type: "private" as const }, date: Math.floor(Date.now() / 1_000) };
+    const voice = { file_id: "voice-77", file_unique_id: "unique-voice" };
+    const message: NonNullable<TelegramUpdate["message"]> = source === "current"
+      ? { ...sender, message_id: 77, voice }
+      : { ...sender, message_id: 77, text: "Review this", reply_to_message: { ...sender, message_id: 76, voice } };
+    const batch = normalizeTelegramUpdates([{ update_id: 9, message }],
+      { connectionId: "placeholder", ownerUserId: "42", bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" } });
+    const transport = new FakeTelegramTransport(batch);
+    vi.spyOn(transport, "downloadAttachment").mockImplementation(async attachment => ({
+      bytes: Buffer.from("OggS"), fileName: attachment.fileName, mimeType: "audio/ogg"
+    }));
+    const adapter = new AttachmentFakeAdapter(true);
+    const send = vi.spyOn(adapter, "send");
+    const fixture = await createFixture(() => transport, () => adapter);
+    const held = deliveryGate();
+    const ingest = fixture.artifacts.ingestBytes.bind(fixture.artifacts);
+    let stagedId: string | undefined;
+    vi.spyOn(fixture.artifacts, "ingestBytes").mockImplementationOnce(async (...args) => {
+      const artifact = await ingest(...args);
+      stagedId = artifact.id;
+      await held.wait;
+      return artifact;
+    });
+    const release = vi.spyOn(fixture.store, "releaseArtifactStaging");
+    const connection = await enableTelegramReply(fixture, "telegram-retired-media");
+    await vi.waitFor(() => expect(stagedId).toBeDefined());
+    const current = fixture.store.getMessagingConnection(connection.id);
+    await fixture.manager.setEnabled({ connectionId: current.id, expectedRevision: current.revision,
+      expectedGeneration: current.generation, enabled: false });
+    held.release();
+    await vi.waitFor(() => expect(release).toHaveBeenCalledWith([stagedId]));
+    expect(fixture.store.listMessagingInboundRequests({ connectionId: connection.id })).toMatchObject([{ artifactIds: [] }]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(["available", "missing", "protected"] as const)("preserves a Telegram reply turn with %s quoted media", async condition => {
+    const chat = { id: 42, type: "private" as const }, date = Math.floor(Date.now() / 1_000);
+    const quoted = { message_id: 76, chat, date, caption: "The original image", has_protected_content: condition === "protected",
+      photo: [{ file_id: "quote-photo", file_unique_id: "unique-quote", width: 1, height: 1 }] };
+    const update: TelegramUpdate = { update_id: 9, message: { message_id: 77, chat, date,
+      from: { id: 42, first_name: "Owner", is_bot: false },
+      text: "Describe that image.", reply_to_message: quoted } };
+    const batch = normalizeTelegramUpdates([update], { connectionId: "placeholder", ownerUserId: "42",
+      bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" } });
+    const transport = new FakeTelegramTransport(batch);
+    vi.spyOn(transport, "poll").mockImplementationOnce(async () => ({ updates: [update], nextCursor: "10" }));
+    const jpeg = Buffer.from("ffd8ffe000104a46494600010100000100010000ffd9", "hex");
+    const download = vi.spyOn(transport, "downloadAttachment").mockImplementation(async attachment => {
+      if (condition === "missing") throw new MessagingTransportError("provider_rejected", "Quoted media was removed.",
+        { effect: "none", retryable: false });
+      return { bytes: jpeg, fileName: attachment.fileName, mimeType: "image/jpeg" };
+    });
+    const fixture = await createFixture(() => transport, () => new AttachmentFakeAdapter(true));
+    const persistPoll = vi.spyOn(fixture.store, "saveMessagingPollBatch");
+    const connection = await enableTelegramReply(fixture, "telegram-quoted-photo");
+    const requests = () => fixture.store.listMessagingInboundRequests({ connectionId: connection.id });
+    await vi.waitFor(() => expect(requests()).toMatchObject([{ status: "completed", providerMessageId: "77" }]));
+    const request = requests()[0]!;
+    const queue = fixture.store.getQueueItem(request.queueItemId!);
+    expect(queue.body.text).toContain("Describe that image.");
+    if (condition === "available") {
+      expect(download).toHaveBeenCalledTimes(1);
+      expect(download).toHaveBeenCalledWith(expect.objectContaining({ providerFileId: "quote-photo" }), expect.any(AbortSignal));
+      expect(queue.body.images).toHaveLength(1);
+      const blob = queue.body.images[0]!.blob;
+      expect(request.artifactIds).toEqual([blob.id]);
+      expect(fixture.store.getArtifact(blob.id)).toMatchObject({ sessionId: queue.sessionId, runId: queue.runId });
+      expect((await fixture.artifacts.readBlob(blob)).data).toEqual(jpeg);
+    } else {
+      expect(request.artifactIds).toEqual([]);
+      expect(queue.body.images).toEqual([]);
+      if (condition === "missing") {
+        expect(download).toHaveBeenCalledTimes(1);
+        expect(queue.body.text).toContain("[Unsupported download] Quoted attachment:");
+      } else {
+        expect(download).not.toHaveBeenCalled();
+        expect(persistPoll).not.toHaveBeenCalled();
+        expect(queue.body.text).not.toContain("The original image");
+      }
+    }
+  });
+
+  it.each(["completed", "failed"] as const)("sends only the selected Telegram topic media when the first dispatch is %s", async firstOutcome => {
+    const chat = { id: -100123, type: "supergroup" as const, title: "Design" };
+    const date = Math.floor(Date.now() / 1_000);
+    const sender = { id: 53, first_name: "Participant", is_bot: false };
+    const topic = { chat, date, is_topic_message: true, message_thread_id: 7, from: sender };
+    const photo = (id: number, overrides: Partial<NonNullable<TelegramUpdate["message"]>> = {}): TelegramUpdate => ({
+      update_id: id, message: { ...topic, message_id: id, caption: `Photo ${id}`,
+        photo: [{ file_id: `photo-${id}`, file_unique_id: `photo-unique-${id}`, width: 1, height: 1 }], ...overrides }
+    });
+    const document = (id: number): TelegramUpdate => ({ update_id: id, message: { ...topic, message_id: id,
+      caption: `Document ${id}`, document: { file_id: `file-${id}`, file_unique_id: `file-unique-${id}`,
+        file_name: `notes-${id}.txt`, mime_type: "text/plain" } } });
+    const summon = (id: number): TelegramUpdate => ({ update_id: id, message: { ...topic, message_id: id,
+      text: `@joko_test_bot Review the attachments for ${id}.`, entities: [{ type: "mention", offset: 0, length: "@joko_test_bot".length }] } });
+    const longMessages: TelegramUpdate[] = [25, 26, 27].map(id => ({ update_id: id, message: {
+      ...topic, message_id: id, text: `Discussion ${id} ${"x".repeat(1_000)}`
+    } }));
+    const first = [photo(1, { date: date - 25 * 3_600 }), photo(2, { has_protected_content: true }),
+      photo(3, { message_thread_id: 8 }), ...[10, 11, 12, 13, 14, 15, 16].map(id => photo(id)),
+      ...[20, 21, 22, 23, 24].map(document), ...longMessages, photo(29, { caption: `Photo outside window ${"x".repeat(1_000)}` }),
+      summon(30), photo(31)];
+    const transport = new FakeTelegramTransport({ events: [], groupObservations: [], ignored: [] });
+    const next = deliveryGate();
+    vi.spyOn(transport, "poll").mockResolvedValueOnce({ updates: first, nextCursor: "32" })
+      .mockImplementationOnce(async ({ signal }) => {
+        await next.wait;
+        signal?.throwIfAborted();
+        return { updates: [summon(32)], nextCursor: "33" };
+      });
+    cleanups.push(next.release);
+    vi.spyOn(transport, "normalize").mockImplementation(updates => normalizeTelegramUpdates(updates, {
+      connectionId: transport.connectionId, ownerUserId: "42", bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" }
+    }));
+    const adapter = new AttachmentFakeAdapter(true);
+    const fixture = await createFixture(() => transport, () => adapter);
+    const jpeg = Buffer.from("ffd8ffe000104a46494600010100000100010000ffd9", "hex");
+    const fileBytes = Buffer.from("group document\n");
+    const download = vi.spyOn(transport, "downloadAttachment").mockImplementation(async attachment => {
+      const request = fixture.store.listMessagingInboundRequests().find(item => item.status === "queued");
+      expect(fixture.store.getQueueItem(request!.queueItemId!).state).toBe("dispatching");
+      if (attachment.providerFileId === "file-24") throw new MessagingTransportError("provider_rejected", "The file was removed.",
+        { effect: "none", retryable: false });
+      return { bytes: attachment.kind === "image" ? jpeg : fileBytes, fileName: attachment.fileName,
+        mimeType: attachment.kind === "image" ? "image/jpeg" : "text/plain" };
+    });
+    const nativeSend = adapter.send.bind(adapter);
+    const paths: string[] = [];
+    let firstDispatch = true;
+    const send = vi.spyOn(adapter, "send").mockImplementation(async (prompt, context) => {
+      const reject = firstDispatch && firstOutcome === "failed";
+      firstDispatch = false;
+      for (const { blob } of prompt.images) expect((await fixture.artifacts.readBlob(blob)).data).toEqual(jpeg);
+      for (const { blob } of prompt.files) {
+        const path = await fixture.artifacts.resolveBlobPath(blob);
+        expect(await readFile(path)).toEqual(fileBytes);
+        paths.push(path);
+      }
+      if (reject) throw new Error("Backend declined the first group turn.");
+      await context.emit({ type: "message_complete", role: "user", blocks: [
+        { kind: "text", text: prompt.text }, ...prompt.images.map(({ blob }) => ({ kind: "image" as const, blob }))
+      ] });
+      return nativeSend(prompt, context);
+    });
+    const connection = await enableTelegramReply(fixture, "telegram-group-media");
+    const requests = () => fixture.store.listMessagingInboundRequests({ connectionId: connection.id });
+    await vi.waitFor(() => expect(requests()).toMatchObject([{ status: firstOutcome, providerMessageId: "30" }]), { timeout: 5_000 });
+    const firstPrompt = send.mock.calls[0]![0];
+    expect(firstPrompt).toMatchObject({ images: Array.from({ length: 6 }, () => ({ blob: { mimeType: "image/jpeg" } })),
+      files: [21, 22, 23].map(id => ({ blob: { fileName: `notes-${id}.txt` } })) });
+    expect(firstPrompt.text).toContain("[Unavailable group attachment download] notes-24.txt");
+    expect(firstPrompt.text).toContain("Additional group attachments omitted by the media limit: 2.");
+    expect(firstPrompt.text).toContain("Discussion 27");
+    expect(firstPrompt.text).not.toContain("Photo outside window");
+    expect(firstPrompt.text).not.toContain("Photo 31");
+    expect(download.mock.calls.map(([attachment]) => attachment.providerFileId)).toEqual([
+      "photo-11", "photo-12", "photo-13", "photo-14", "photo-15", "photo-16", "file-21", "file-22", "file-23", "file-24"
+    ]);
+    const request = requests()[0]!;
+    const queue = fixture.store.getQueueItem(request.queueItemId!);
+    expect(request.artifactIds).toEqual([]);
+    expect(queue.body).toMatchObject({ images: [], files: [] });
+    expect(fixture.store.getOperation(request.operationId!).body).toMatchObject({ prompt: queue.body });
+    const userMessages = fixture.store.listEvents({ sessionId: queue.sessionId }).map(event => event.payload)
+      .filter(event => event.type === "message_complete" && event.role === "user");
+    if (firstOutcome === "completed") {
+      expect(queue.backendAcceptedAt).toBeDefined();
+      expect(userMessages).toContainEqual(expect.objectContaining({ acceptedInput: queue.body,
+        blocks: [{ kind: "text", text: queue.body.text }] }));
+    } else {
+      expect(queue.backendAcceptedAt).toBeUndefined();
+      expect(userMessages).toEqual([]);
+    }
+    expect(fixture.store.listArtifacts()).toEqual([]);
+    expect(paths).toHaveLength(3);
+    for (const path of paths) await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+
+    next.release();
+    await vi.waitFor(() => expect(requests().find(item => item.providerMessageId === "32")?.status).toBe("completed"), { timeout: 5_000 });
+    expect(send).toHaveBeenCalledTimes(2);
+    const secondPrompt = send.mock.calls[1]![0];
+    const secondDownloads = download.mock.calls.slice(10).map(([attachment]) => attachment.providerFileId);
+    if (firstOutcome === "completed") {
+      expect(secondPrompt).toMatchObject({ images: [{ blob: { mimeType: "image/jpeg" } }], files: [] });
+      expect(secondDownloads).toEqual(["photo-31"]);
+    } else {
+      expect(secondPrompt.images).toHaveLength(6);
+      expect(secondPrompt.files).toHaveLength(3);
+      expect(secondDownloads).toEqual(["photo-12", "photo-13", "photo-14", "photo-15", "photo-16",
+        "file-21", "file-22", "file-23", "file-24", "photo-31"]);
+    }
+  }, 12_000);
+
+  it.each(["connection retirement", "owner stop"] as const)("releases Telegram group bytes before dispatch on %s", async cause => {
+    const sender = { chat: { id: -100124, type: "supergroup" as const }, date: Math.floor(Date.now() / 1_000),
+      is_topic_message: true, message_thread_id: 7, from: { id: 53, first_name: "Participant", is_bot: false } };
+    const updates: TelegramUpdate[] = [1, 2].map(id => ({ update_id: id, message: { ...sender, message_id: id,
+      caption: `Background photo ${id}`, photo: [{ file_id: `photo-${id}`, file_unique_id: `unique-${id}`, width: 1, height: 1 }] } }));
+    updates.push({ update_id: 3, message: { ...sender, message_id: 3,
+      text: "@joko_test_bot Review the photos.", entities: [{ type: "mention", offset: 0, length: "@joko_test_bot".length }] } });
+    const transport = new FakeTelegramTransport({ events: [], groupObservations: [], ignored: [] });
+    const poll = vi.spyOn(transport, "poll").mockResolvedValueOnce({ updates, nextCursor: "4" });
+    const otherTopic = deliveryGate(), ownTopic = deliveryGate();
+    const owner = { ...sender, from: { id: 42, first_name: "Owner", is_bot: false } };
+    if (cause === "owner stop") {
+      poll.mockImplementationOnce(async () => {
+        await otherTopic.wait;
+        return { updates: [
+          { update_id: 4, message: { ...sender, message_id: 4, text: "!stop" } },
+          { update_id: 5, message: { ...owner, message_id: 5, message_thread_id: 8, text: "!stop" } }
+        ], nextCursor: "6" };
+      }).mockImplementationOnce(async () => {
+        await ownTopic.wait;
+        return { updates: [{ update_id: 6, message: { ...owner, message_id: 6, text: "!stop" } }], nextCursor: "7" };
+      });
+    }
+    vi.spyOn(transport, "normalize").mockImplementation(messages => normalizeTelegramUpdates(messages, {
+      connectionId: transport.connectionId, ownerUserId: "42", bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" }
+    }));
+    const held = deliveryGate();
+    const jpeg = Buffer.from("ffd8ffe000104a46494600010100000100010000ffd9", "hex");
+    const download = vi.spyOn(transport, "downloadAttachment").mockImplementation(async attachment => {
+      if (attachment.providerFileId === "photo-2") await held.wait;
+      return { bytes: jpeg, fileName: attachment.fileName, mimeType: "image/jpeg" };
+    });
+    const adapter = new AttachmentFakeAdapter(true);
+    const send = vi.spyOn(adapter, "send");
+    const abort = vi.spyOn(adapter, "abort");
+    const fixture = await createFixture(() => transport, () => adapter);
+    cleanups.push(held.release, otherTopic.release, ownTopic.release);
+    const connection = await enableTelegramReply(fixture, "telegram-retired-group-media");
+    await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    const incoming = join(fixture.root, "artifacts", "incoming");
+    const staged = (await readdir(incoming)).filter(name => name.startsWith("dispatch-input-"));
+    expect(staged).toHaveLength(1);
+    expect(await readFile(join(incoming, staged[0]!))).toEqual(jpeg);
+    expect(send).not.toHaveBeenCalled();
+
+    const request = fixture.store.listMessagingInboundRequests({ connectionId: connection.id })[0]!;
+    const queue = fixture.store.getQueueItem(request.queueItemId!);
+    if (cause === "owner stop") {
+      otherTopic.release();
+      await vi.waitFor(() => expect(transport.sentText.find(row => row.replyToMessageId === "5"))
+        .toMatchObject({ address: { providerThreadId: "8" }, text: "No active task needed stopping." }));
+      expect(transport.sentText.some(row => row.replyToMessageId === "4")).toBe(false);
+      expect(fixture.store.getQueueItem(queue.id).state).toBe("dispatching");
+      ownTopic.release();
+      await vi.waitFor(() => expect(transport.sentText.find(row => row.replyToMessageId === "6"))
+        .toMatchObject({ address: { providerThreadId: "7" }, text: "Cancelled 1 queued message." }));
+      expect(fixture.store.getQueueItem(queue.id).state).toBe("cancelled");
+      await expect(readFile(join(incoming, staged[0]!))).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      const current = fixture.store.getMessagingConnection(connection.id);
+      await fixture.manager.setEnabled({ connectionId: current.id, expectedRevision: current.revision,
+        expectedGeneration: current.generation, enabled: false });
+    }
+    held.release();
+    await vi.waitFor(async () => expect((await readdir(incoming)).filter(name => name.startsWith("dispatch-input-"))).toEqual([]));
+    await vi.waitFor(() => expect(fixture.host.observeQueueDispatch(queue)).toBeUndefined());
+    expect(send.mock.calls.every(([prompt]) => prompt.images.length === 0 && prompt.files.length === 0)).toBe(true);
+    if (cause === "owner stop") {
+      expect(send).not.toHaveBeenCalled();
+      expect(abort).not.toHaveBeenCalled();
+    }
+    expect(fixture.store.listMessagingInboundRequests({ connectionId: connection.id })).toMatchObject([{ status: "cancelled", artifactIds: [] }]);
+    expect(fixture.store.listArtifacts()).toEqual([]);
+  }, 12_000);
+
+  it("runs protected Telegram text once without downloading its voice or retaining the input", async () => {
+    const privateText = "protectedtelegrambodya17c";
+    const transport = new ProtectedTelegramTransport(privateText, true);
+    const download = vi.spyOn(transport, "downloadAttachment");
+    const adapter = new ProtectedTelegramAdapter();
+    const fixture = await createFixture(() => transport, () => adapter);
+    const persistPoll = vi.spyOn(fixture.store, "saveMessagingPollBatch");
+    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const connection = fixture.manager.createTelegramConnection({ ownerProviderUserId: "42",
+      configuration: { ...DEFAULT_TELEGRAM_MESSAGING_CONFIGURATION, groupActivation: { "-100555": "mention" } } });
+    await replaceCredential(fixture, connection, "protected-text", true);
+    await vi.waitFor(() => expect(fixture.store.listMessagingInboundRequests()[0]).toMatchObject({ protectedContent: true, status: "completed" }));
+    const request = fixture.store.listMessagingInboundRequests()[0]!;
+    const queue = fixture.store.getQueueItem(request.queueItemId!);
+    expect(adapter.received).toHaveLength(1);
+    expect(download).not.toHaveBeenCalled();
+    expect(request.artifactIds).toEqual([]);
+    expect(persistPoll).not.toHaveBeenCalled();
+    expect(adapter.received[0]).toContain(privateText);
+    expect(adapter.received[0]).toContain("[Unsupported protected_media]");
+    expect(adapter.history.events[0]?.payload).toMatchObject({ role: "user", blocks: [{ text: expect.stringContaining(privateText) }] });
+    expect(queue.body.text).toBe("[Protected message]");
+    expect(fixture.store.getOperation(request.operationId!).body).toMatchObject({ prompt: { text: "[Protected message]" } });
+    expect(fixture.store.listEvents({ sessionId: queue.sessionId }).some(event => event.payload.type === "message_complete" && event.payload.role === "user")).toBe(false);
+    expect(fixture.store.searchSessionMessages({ scope: { sessionId: queue.sessionId }, query: privateText, limit: 20 }).matches).toEqual([]);
+    await vi.waitFor(() => expect(transport.sentText.some(entry => entry.text.includes("The protected request was handled."))).toBe(true));
+    await expect(fixture.host.exportPortableSession({ sessionId: queue.sessionId }))
+      .rejects.toMatchObject({ publicError: { code: "PROTECTED_NATIVE_EXPORT_UNAVAILABLE" } });
+  });
+
+  it("settles a protected Telegram Queue after losing the process-local prompt without sending a placeholder", async () => {
+    const transport = new ProtectedTelegramTransport("protectedpendingbodyd81a");
+    const fixture = await createFixture(() => transport);
+    const enqueue = fixture.store.enqueueQueueItem.bind(fixture.store);
+    vi.spyOn(fixture.store, "enqueueQueueItem").mockImplementationOnce(input => {
+      const queue = enqueue(input);
+      fixture.store.setQueuePaused({ sessionId: queue.sessionId, paused: true, traceId: "fixture:pause-before-dispatch" });
+      return queue;
+    });
+    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const connection = fixture.manager.createTelegramConnection({ ownerProviderUserId: "42",
+      configuration: { ...DEFAULT_TELEGRAM_MESSAGING_CONFIGURATION, groupActivation: { "-100555": "mention" } } });
+    await replaceCredential(fixture, connection, "protected-restart", true);
+    await vi.waitFor(() => expect(fixture.store.listMessagingInboundRequests()[0]).toMatchObject({ protectedContent: true, status: "queued" }));
+    const request = fixture.store.listMessagingInboundRequests()[0]!;
+    const queue = fixture.store.getQueueItem(request.queueItemId!);
+    expect(queue).toMatchObject({ state: "accepted", body: { text: "[Protected message]" } });
+    await fixture.manager.close();
+    await fixture.host.dispose();
+    fixture.store.setQueuePaused({ sessionId: queue.sessionId, paused: false, traceId: "fixture:resume-after-restart" });
+    const coldAdapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    const send = vi.spyOn(coldAdapter, "send");
+    const coldHost = new SessionHost(fixture.store, fixture.artifacts, [coldAdapter]);
+    try {
+      await coldHost.initialize();
+      await vi.waitFor(() => expect(fixture.store.getQueueItem(queue.id)).toMatchObject({ state: "failed", error: { code: "PROTECTED_INPUT_EXPIRED" } }));
+      expect(send).not.toHaveBeenCalled();
+    } finally { await coldHost.dispose(); }
+  });
+
+  it("dispatches a durable Telegram Markdown reply through the actual renderer and confirms only its final plain receipt", async () => {
+    class RenderedTransport extends FakeTelegramTransport {
+      readonly bodies: Record<string, unknown>[] = [];
+      outbound?: TelegramTransport;
+      override bind(options: TelegramTransportOptions): this {
+        super.bind(options);
+        this.outbound = new TelegramTransport({ ...options, fetch: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+          this.bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return new Response(JSON.stringify(this.bodies.length === 1
+            ? { ok: false, error_code: 400, description: "Can't parse entities" }
+            : { ok: true, result: { message_id: 901 } }), { status: this.bodies.length === 1 ? 400 : 200 });
+        }) as typeof fetch });
+        return this;
+      }
+      override sendTextPart(input: Parameters<TelegramTransport["sendTextPart"]>[0]) { return this.outbound!.sendTextPart(input); }
+    }
+    class ReplyAdapter extends FakeBackendAdapter {
+      override async send(_input: PromptInput, context: AdapterContext) {
+        await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "**Answer**\n```ts\n    const value = '<&>';\n```" }] });
+        await context.emit({ type: "done", outcome: "completed" });
+      }
+    }
+    const transport = new RenderedTransport(directMessageBatch());
+    const fixture = await createFixture(() => transport, () => new ReplyAdapter(PI_LIKE_PROFILE));
+    const connection = await enableTelegramReply(fixture, "formatted-reply");
+    await vi.waitFor(() => {
+      const deliveries = fixture.store.listMessagingDeliveries({ connectionId: connection.id }).filter(item => item.kind === "text");
+      expect(deliveries).toHaveLength(1);
+      expect(deliveries[0]).toMatchObject({ status: "sent", providerMessageId: "901", attempts: 1 });
+    });
+    expect(transport.bodies).toHaveLength(2);
+    expect(transport.bodies[0]).toMatchObject({ parse_mode: "HTML", text: "<b>Answer</b>\n<pre><code class=\"language-ts\">    const value = '&lt;&amp;&gt;';</code></pre>" });
+    expect(transport.bodies[1]).toMatchObject({ text: "**Answer**\n```ts\n    const value = '<&>';\n```" });
+    expect(transport.bodies[1]).not.toHaveProperty("parse_mode");
+    expect(transport.bodies[1]!.chat_id).toBe(transport.bodies[0]!.chat_id);
   });
 
   it("keeps an uncertain outbound Telegram effect unknown and never sends it again after reconnect", async () => {
@@ -1092,6 +2466,43 @@ describe("MessagingManager", () => {
     expect(transport.sentText.some((entry) => entry.text === "Joko's Discord connection is being disabled.")).toBe(true);
     expect(fixture.store.listMessagingDeliveries().filter((delivery) => delivery.kind === "notice"))
       .toHaveLength(2);
+  });
+
+  it("delivers Discord lifecycle notices once per service lifetime on the same connection generation", async () => {
+    const transport = new FakeDiscordTransport();
+    const fixture = await createFixture(undefined, undefined, () => transport);
+    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const created = fixture.manager.createDiscordConnection({
+      ownerProviderUserId: "111111111111111111",
+      configuration: { ...DEFAULT_DISCORD_MESSAGING_CONFIGURATION, lifecycleAnnouncements: true }
+    });
+    const enabled = await replaceCredential(fixture, created, "discord-repeated-lifecycle", true);
+    const sent = (phase: "connected" | "shutdown") => fixture.store.listMessagingDeliveries({
+      connectionId: enabled.id, statuses: ["sent"]
+    }).filter((delivery) => delivery.dedupeKey.startsWith(`lifecycle:${phase}:`));
+
+    await vi.waitFor(() => expect(sent("connected")).toHaveLength(1));
+    await fixture.manager.close();
+    expect(sent("shutdown")).toHaveLength(1);
+    const priorShutdown = sent("shutdown")[0]!;
+    const stale = fixture.store.enqueueMessagingDelivery({
+      connectionId: enabled.id, expectedChannelGeneration: enabled.generation, conversationId: priorShutdown.conversationId,
+      dedupeKey: `lifecycle:shutdown:generation:${enabled.generation}`,
+      kind: "notice", partIndex: 0, partCount: 1, payload: priorShutdown.payload, payloadHash: priorShutdown.payloadHash,
+      createdAt: Date.now()
+    });
+
+    await fixture.restartManager();
+    await vi.waitFor(() => {
+      expect(sent("connected")).toHaveLength(2);
+      expect(fixture.store.getMessagingDelivery(stale.id).status).toBe("cancelled");
+    });
+    await fixture.manager.close();
+    expect(sent("shutdown")).toHaveLength(2);
+    expect(fixture.store.getMessagingConnection(enabled.id).generation).toBe(enabled.generation);
+    const lifecycleTexts = ["Joko is connected and ready on Discord.", "Joko is disconnecting from Discord."];
+    expect(transport.sentText.map(({ text }) => text).filter((text) => lifecycleTexts.includes(text)))
+      .toEqual([...lifecycleTexts, ...lifecycleTexts]);
   });
 
   it("projects terminal Discord Gateway credential loss without retrying the retired worker", async () => {
@@ -1930,12 +3341,14 @@ class FakeDiscordTransport {
     return waitForAbort(input.signal);
   }
 
-  normalize(_updates: readonly DiscordGatewayUpdate[]): DiscordNormalizationResult {
+  normalize(updates: readonly DiscordGatewayUpdate[]): DiscordNormalizationResult {
+    const message = updates[0]?.message;
+    const messageId = message?.id ?? "999999999999999991";
     return {
       events: [{
         kind: "message",
-        providerRequestIds: ["discord:message:999999999999999991"],
-        messageId: "999999999999999991",
+        providerRequestIds: [`discord:message:${messageId}`],
+        messageId,
         address: this.ownerAddress(),
         speaker: {
           providerUserId: "111111111111111111",
@@ -1945,7 +3358,7 @@ class FakeDiscordTransport {
           isOwner: true
         },
         occurredAt: Date.now(),
-        text: "Hello from Discord",
+        text: message?.content ?? "Hello from Discord",
         ambient: false,
         protectedContent: false,
         attachments: [],
@@ -2002,6 +3415,55 @@ class FakeDiscordTransport {
   }
   async answerInteraction(): Promise<void> {}
   async close(): Promise<void> {}
+}
+
+interface ReplyEditInput {
+  readonly address: MessagingAddress; readonly messageId: string; readonly text: string;
+  readonly assertCurrent?: () => void; readonly signal?: AbortSignal;
+}
+class ControlledReplyEffects {
+  readonly attempts: ReplyEditInput[] = []; readonly edits: ReplyEditInput[] = []; readonly removed: string[] = [];
+  beforeEdit?: (input: ReplyEditInput) => Promise<void>; unknownEdit = false;
+  beforeEditReceipt?: (input: ReplyEditInput) => Promise<void> | undefined;
+  async edit(input: ReplyEditInput) {
+    this.attempts.push(input); await this.beforeEdit?.(input); input.signal?.throwIfAborted(); input.assertCurrent?.();
+    if (this.beforeEditReceipt !== undefined) await this.beforeEditReceipt(input);
+    if (this.unknownEdit) throw new MessagingTransportError("network", "Progress ACK lost.", { effect: "unknown", retryable: true });
+    this.edits.push(input); return { providerMessageId: input.messageId, address: input.address };
+  }
+  async remove(input: { readonly address: MessagingAddress; readonly messageId: string; readonly assertCurrent?: () => void; readonly signal?: AbortSignal }) {
+    input.signal?.throwIfAborted(); input.assertCurrent?.(); this.removed.push(input.messageId);
+    return { providerMessageId: input.messageId, address: input.address };
+  }
+}
+
+function deliveryGate(): { readonly wait: Promise<void>; readonly release: () => void } {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  cleanups.push(release);
+  return { wait, release };
+}
+class StreamingTelegramTransport extends FakeTelegramTransport {
+  readonly stream = new ControlledReplyEffects(); unknownFinal = false; unknownStart = false;
+  constructor() { super(directMessageBatch()); }
+  editTextPart(input: ReplyEditInput) { return this.stream.edit(input); }
+  removeTextPart(input: Parameters<ControlledReplyEffects["remove"]>[0]) { return this.stream.remove(input); }
+  override async sendTextPart(input: Parameters<FakeTelegramTransport["sendTextPart"]>[0]) {
+    if (this.unknownStart) { this.unknownStart = false; this.textAttempts++; throw new MessagingTransportError("network", "Opener ACK lost.", { effect: "unknown", retryable: true }); }
+    if (this.unknownFinal && input.text.startsWith("Final")) {
+      this.textAttempts++; throw new MessagingTransportError("network", "Final ACK lost.", { effect: "unknown", retryable: true });
+    }
+    return super.sendTextPart(input);
+  }
+}
+class StreamingDiscordTransport extends FakeDiscordTransport {
+  readonly stream = new ControlledReplyEffects(); unknownStart = false;
+  override async sendTextPart(input: Parameters<FakeDiscordTransport["sendTextPart"]>[0]) {
+    if (this.unknownStart) { this.unknownStart = false; throw new MessagingTransportError("network", "Opener ACK lost.", { effect: "unknown", retryable: true }); }
+    return super.sendTextPart(input);
+  }
+  editTextPart(input: ReplyEditInput) { return this.stream.edit(input); }
+  removeTextPart(input: Parameters<ControlledReplyEffects["remove"]>[0]) { return this.stream.remove(input); }
 }
 
 class AuthLossDiscordTransport extends FakeDiscordTransport {
@@ -3086,6 +4548,37 @@ class BoundedAlbumPagesTransport extends FakeTelegramTransport {
   }
 }
 
+class ProtectedTelegramAdapter extends FakeBackendAdapter {
+  readonly received: string[] = [];
+  history: NativeHistoryProjection = { events: [], activeLineage: [] };
+  constructor() { super(PI_LIKE_PROFILE); }
+  async getNativeHistoryProjection(): Promise<NativeHistoryProjection> { return this.history; }
+  async sendWithDurableNativeDispatchFence(input: PromptInput, context: AdapterContext,
+    persist: (preparation: DurableNativeDispatchPreparation) => Promise<void>): Promise<void> {
+    const inputFingerprint = createHash("sha256").update(input.text).digest("hex");
+    await persist({ inputFingerprint, nativeHistory: this.history });
+    this.received.push(input.text);
+    const echo = { type: "message_complete", role: "user", blocks: [{ kind: "text", text: input.text }] } as const;
+    this.history = { events: [{ nativeEntryId: "protected-user-entry", projectionKind: "message_complete", contentIndex: 0,
+      payload: echo, metadata: { namespace: "fixture", fields: { nativeDispatchFingerprint: inputFingerprint } } }],
+      activeEntryId: "protected-user-entry", activeLineage: [{ entryId: "protected-user-entry" }] };
+    await context.emit(echo);
+    await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "The protected request was handled." }] });
+    await context.emit({ type: "done", outcome: "completed" });
+  }
+}
+
+class ControlledReplyAdapter extends FakeBackendAdapter {
+  context?: AdapterContext;
+  constructor(profile = PI_LIKE_PROFILE) { super(profile); }
+  override async send(_input: PromptInput, context: AdapterContext): Promise<void> { this.context = context; }
+  async emit(event: EventPayload): Promise<void> { if (!this.context) throw new Error("No admitted reply run."); await this.context.emit(event); }
+  async finish(text: string): Promise<void> {
+    await this.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text }] });
+    await this.emit({ type: "done", outcome: "completed" });
+  }
+}
+
 class AttachmentFakeAdapter extends FakeBackendAdapter {
   blocks: readonly MessageBlock[] = [{ kind: "text", text: "Files are ready." }];
   events: readonly EventPayload[] = [];
@@ -3124,6 +4617,14 @@ async function enableTelegramReply(fixture: Awaited<ReturnType<typeof createFixt
     ...DEFAULT_TELEGRAM_MESSAGING_CONFIGURATION, emojiReactions: "off"
   } });
   return replaceCredential(fixture, created, suffix, true);
+}
+
+async function enableReplyStream(fixture: Awaited<ReturnType<typeof createFixture>>, channel: "telegram" | "discord") {
+  fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+  const created = channel === "telegram" ? fixture.manager.createTelegramConnection({ ownerProviderUserId: "42", configuration: {
+    ...DEFAULT_TELEGRAM_MESSAGING_CONFIGURATION, emojiReactions: "off" } }) : fixture.manager.createDiscordConnection({ ownerProviderUserId: "111111111111111111",
+    configuration: { ...DEFAULT_DISCORD_MESSAGING_CONFIGURATION, emojiReactions: "off", lifecycleAnnouncements: false } });
+  return replaceCredential(fixture, created, `${channel}-stream`, true);
 }
 
 async function enableFeishuReply(fixture: Awaited<ReturnType<typeof createFixture>>) {
@@ -3305,14 +4806,16 @@ class SequentialInteractionAdapter extends FakeBackendAdapter {
 
 async function createFixture(
   transportFactory?: (options: TelegramTransportOptions) => FakeTelegramTransport,
-  adapterFactory?: () => FakeBackendAdapter,
+  adapterFactory?: () => FakeBackendAdapter | readonly [FakeBackendAdapter, ...FakeBackendAdapter[]],
   discordTransportFactory?: (options: DiscordTransportOptions) => FakeDiscordTransport,
   dingTalkTransportFactory?: (options: DingTalkTransportOptions) => FakeDingTalkTransport,
   feishuTransportFactory?: (options: FeishuTransportOptions) => FakeFeishuTransport,
   weComTransportFactory?: (options: WeComTransportOptions) => FakeWeComTransport,
   weChatTransportFactory?: (options: WeChatTransportOptions) => FakeWeChatTransport,
   weChatPresenceTiming?: MessagingManagerOptions["weChatPresenceTiming"],
-  slackTransportFactory?: (options: SlackTransportOptions) => FastFailureSlackTransport
+  slackTransportFactory?: (options: SlackTransportOptions) => FastFailureSlackTransport,
+  replyStreamTiming?: MessagingManagerOptions["replyStreamTiming"],
+  sessionRuntimeRecoveryDelayMs?: (attempt: number) => number
 ) {
   const root = mkdtempSync(join(tmpdir(), "joko-messaging-manager-"));
   const store = new OperationalStore(join(root, "operational.db"));
@@ -3328,9 +4831,13 @@ async function createFixture(
     storagePath: join(root, "credentials.json")
   });
   await credentials.initialize();
-  const adapter = adapterFactory?.() ?? new FakeBackendAdapter(PI_LIKE_PROFILE);
+  const providedAdapters = adapterFactory?.() ?? new FakeBackendAdapter(PI_LIKE_PROFILE);
+  const adapters = providedAdapters instanceof FakeBackendAdapter ? [providedAdapters] : providedAdapters;
+  const adapter = adapters[0]!;
   let manager: MessagingManager | undefined;
-  const host = new SessionHost(store, artifacts, [adapter], {
+  const host = new SessionHost(store, artifacts, adapters, {
+    ...(sessionRuntimeRecoveryDelayMs === undefined ? {} : { sessionRuntimeRecoveryDelayMs }),
+    prepareTelegramHistory: async input => manager?.prepareTelegramHistory(input),
     onServiceRunSettled: (input) => manager?.onRunSettled(input),
     onServiceInteractionOpened: (input) => manager?.onInteractionOpened(input),
     onServiceInteractionSettled: (input) => manager?.onInteractionSettled(input)
@@ -3352,6 +4859,7 @@ async function createFixture(
     artifacts,
     retryDelayMs: 5,
     ...(weChatPresenceTiming === undefined ? {} : { weChatPresenceTiming }),
+    ...(replyStreamTiming === undefined ? {} : { replyStreamTiming }),
     pollTimeoutSeconds: 0,
     ...(transportFactory === undefined ? {} : {
       createTelegramTransport: (input) => transportFactory(input).bind(input)
@@ -3384,9 +4892,10 @@ async function createFixture(
     rmSync(root, { recursive: true, force: true });
   });
   return { root, store, artifacts, credentials, adapter, host, get manager() { return manager!; },
-    async restartManager() {
+    async restartManager(configure?: (current: MessagingManager) => void) {
       await manager?.close();
       manager = new MessagingManager(options);
+      configure?.(manager);
       await manager.initialize();
     }
   };
@@ -3453,6 +4962,28 @@ function weChatDirectBatch(): WeChatNormalizationResult {
       { messageId: "wx-peer-b-incoming", providerConversationId: "wx-peer-b", contextToken: "private-context-b" }
     ]
   };
+}
+
+class ProtectedTelegramTransport extends FakeTelegramTransport {
+  readonly #update: TelegramUpdate;
+  constructor(text: string, includeVoice = false) {
+    const mention = "@joko_test_bot";
+    const entities = [{ type: "mention", offset: 0, length: mention.length }];
+    const update: TelegramUpdate = { update_id: 9, message: {
+      message_id: 77, from: { id: 42, first_name: "Owner", is_bot: false },
+      chat: { id: -100555, type: "supergroup" }, date: Math.floor(Date.now() / 1000),
+      has_protected_content: true,
+      ...(includeVoice ? { caption: `${mention} ${text}`, caption_entities: entities,
+        voice: { file_id: "protected-voice", file_unique_id: "unique-protected-voice" } }
+        : { text: `${mention} ${text}`, entities })
+    } };
+    super(normalizeTelegramUpdates([update], { connectionId: "placeholder", ownerUserId: "42",
+      bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" } }));
+    this.#update = update;
+  }
+  override async poll(input: Parameters<FakeTelegramTransport["poll"]>[0]): Promise<TelegramPollResult> {
+    return input.cursor === null ? { updates: [this.#update], nextCursor: "10" } : super.poll(input);
+  }
 }
 
 function directMessageBatch(): TelegramNormalizationResult {
