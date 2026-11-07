@@ -1,19 +1,22 @@
 import { create } from "@bufbuild/protobuf";
-import type { Client } from "@connectrpc/connect";
-import { ExtensionAuthorizationPhase, OperationMutationSchema, type ExtensionOAuthFlow, type ExtensionOAuthService,
+import { Code, ConnectError, type Client } from "@connectrpc/connect";
+import { EXTENSION_SECRET_CHECK_FAILED, ExtensionAuthorizationPhase, OperationMutationSchema, type ExtensionOAuthFlow, type ExtensionOAuthService,
   type CredentialUploadTicket, type OperationMutation, type ExtensionNetworkService, type ExtensionService,
-  type ExtensionSettingsCall, type ExtensionSettingsHost, type ExtensionPickedDirectoryDeposit } from "@joko/contracts";
+  type ExtensionSettingsAgentModel, type ExtensionSettingsCall, type ExtensionSettingsHost, type ExtensionPickedDirectoryDeposit } from "@joko/contracts";
 
-/** The host declined before dispatch or the original operation was confirmed rejected. */
+const settingsRejections = { cancelled: "The settings change was cancelled.", rejected: "The settings change was rejected.",
+  "check-failed": EXTENSION_SECRET_CHECK_FAILED } as const;
+
+/** A rejection whose outcome is already known to the host. */
 export class ExtensionSettingsRejected extends Error {
-  constructor(reason: "cancelled" | "rejected") {
-    super(reason === "cancelled" ? "The settings change was cancelled." : "The settings change was rejected.");
+  constructor(reason: keyof typeof settingsRejections) {
+    super(settingsRejections[reason]);
     this.name = "ExtensionSettingsRejected";
   }
 }
 
 export const extensionSettingsReadOnly = (kind: ExtensionSettingsCall["kind"]): boolean =>
-  ["context.get", "routing.get", "setup.get", "oauth.get", "connections.get", "secret.check", "library.open"].includes(kind);
+  ["context.get", "agent-models.get", "routing.get", "setup.get", "oauth.get", "connections.get", "secret.check", "library.open"].includes(kind);
 
 export interface ExtensionSettingsProjection {
   readonly extensionId: string; readonly revision: bigint; readonly name: string;
@@ -28,6 +31,7 @@ export interface ExtensionSettingsClient<E extends ExtensionSettingsProjection> 
   readonly api: Client<typeof ExtensionService>;
   readonly oauth?: Client<typeof ExtensionOAuthService>;
   readonly connections?: Client<typeof ExtensionNetworkService>;
+  readonly modelVisible?: (model: ExtensionSettingsAgentModel) => boolean;
   readonly upload: (ticket: CredentialUploadTicket, value: string, signal: AbortSignal) => Promise<string>;
   readonly fresh: (signal: AbortSignal) => Promise<E>;
   readonly current: () => void;
@@ -103,6 +107,25 @@ export async function executeExtensionSettingsCall<E extends ExtensionSettingsPr
       } finally { void client.api.closeExtensionDirectoryPicker({ pickerId }, { timeoutMs: 5_000 }).catch(() => undefined); }
     }
     case "context.get": return { context: { locale: host.locale ?? "en" } };
+    case "agent-models.get": {
+      try {
+        const response = await client.api.listExtensionSettingsAgentModels({ surfaceId: client.surface.surfaceId }, rpc);
+        current(); await client.fresh(signal); current();
+        const result = { ok: true, models: response.models.map(model => ({
+          id: model.id, name: model.name, agent: model.agent, providerId: model.providerId, providerName: model.providerName,
+          efforts: model.efforts, defaultEffort: model.defaultEffort ?? null, visible: client.modelVisible?.(model) ?? model.defaultVisible
+        })) };
+        // Leave room for the original mobile settings response envelope.
+        if (new TextEncoder().encode(JSON.stringify(result)).byteLength > 190 * 1024) throw new Error("The model catalog exceeds the settings response limit.");
+        return result;
+      } catch (error) {
+        current();
+        if (ConnectError.from(error).code === Code.PermissionDenied) {
+          return { ok: false, errorCode: "PERMISSION_DENIED", message: "Plugin settings permission is unavailable." };
+        }
+        throw error;
+      }
+    }
     case "routing.get": return readRouting();
     case "routing.set": {
       await client.submit(extension, create(OperationMutationSchema, { payload: { case: "setExtensionSettingsRoutingData", value: {
@@ -137,7 +160,15 @@ export async function executeExtensionSettingsCall<E extends ExtensionSettingsPr
       const response = await client.api.beginExtensionSecretCheck({ surfaceId: client.surface.surfaceId, secretKey: call.key }, rpc);
       current(); if (!response.ticket) throw new Error("The candidate validation channel is unavailable.");
       const ticket = await client.upload(response.ticket, call.value, signal); current();
-      const result = await client.api.checkExtensionSecret({ surfaceId: client.surface.surfaceId, secretKey: call.key, credentialUploadTicketId: ticket }, { signal, timeoutMs: 18_000 }); current();
+      const result = await client.api.checkExtensionSecret({ surfaceId: client.surface.surfaceId, secretKey: call.key, credentialUploadTicketId: ticket }, { signal, timeoutMs: 18_000 })
+        .catch((error: unknown) => {
+          current();
+          if (error instanceof ConnectError && error.code === Code.FailedPrecondition && error.rawMessage === EXTENSION_SECRET_CHECK_FAILED) {
+            throw new ExtensionSettingsRejected("check-failed");
+          }
+          throw error;
+        });
+      current();
       const expiry = result.expiresAt ? Number(result.expiresAt.seconds) * 1000 + Math.floor(result.expiresAt.nanos / 1_000_000) : undefined;
       return { valid: result.valid, ...(expiry === undefined ? {} : { expiresAt: new Date(expiry).toISOString() }) };
     }
