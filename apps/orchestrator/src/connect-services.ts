@@ -2,6 +2,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { captureModelPriceReference, createModelPriceOverrideValues, modelPriceOverrideConflict, modelPricesWithOverride, modelTokenPricesAt, type ModelPriceReferenceSnapshot } from "@joko/core";
 import { priceMicros, toProtoModelPriceOverrideValues } from "./model-pricing-projection.js";
 import type { ExtensionSettingsManager } from "./extension-settings.js";
+import { ExtensionSecretCheckUpstreamError } from "./extension-secret-check.js";
 import type { ExtensionDirectoryPicker, ExtensionDirectoryPage, PickedExtensionDirectory } from "./extension-directory-picker.js";
 import { readWorkerWorkspaceBinding } from "./collaboration-worker-workspace.js";
 import { createServerAccessConnectService } from './server-access-connect-service.js';
@@ -4762,6 +4763,19 @@ export function createConnectServices(application: OrchestratorApplication, proj
       context.signal.throwIfAborted(); dependencies.connections.fence(connection);
       return { routingData: dependencies.extensionSettings!.read(surface) };
     },
+    listExtensionSettingsAgentModels: async (request, context) => {
+      const connection = authenticate(context);
+      const surface = await requireExtensionSettingsSurface(dependencies, request.surfaceId, connection.id);
+      context.signal.throwIfAborted(); dependencies.connections.fence(connection);
+      if (!dependencies.extensionMainViews!.isSurfaceCurrent(surface.id, connection.id)) {
+        throw new ConnectError("Plugin settings document retired.", Code.PermissionDenied);
+      }
+      assertCurrentExtensionMainViewAuthority(dependencies, surface.authority);
+      if (!dependencies.extensionCatalog!.get(surface.authority.extensionId).enabled) {
+        throw new ConnectError("The plugin is unavailable.", Code.FailedPrecondition);
+      }
+      return { models: localExtensionSettingsAgentModels(dependencies) };
+    },
     beginExtensionSecretCheck: async (request, context) => {
       const connection = authenticate(context);
       const surface = await requireExtensionSettingsSurface(dependencies, request.surfaceId, connection.id);
@@ -4778,7 +4792,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
         if (!dependencies.extensionMainViews!.isSurfaceCurrent(surface.id, connection.id)) throw new Error("Plugin settings document retired.");
         assertCurrentExtensionMainViewAuthority(dependencies, surface.authority);
       };
-      const result = await dependencies.extensionSettings!.check(surface, request.secretKey, request.credentialUploadTicketId, connection.id, context.signal, assertCurrent);
+      const result = await dependencies.extensionSettings!.check(surface, request.secretKey, request.credentialUploadTicketId, connection.id, context.signal, assertCurrent)
+        .catch(async (error: unknown) => {
+          if (!(error instanceof ExtensionSecretCheckUpstreamError)) throw error;
+          await requireExtensionSettingsSurface(dependencies, request.surfaceId, connection.id); assertCurrent();
+          throw new ConnectError(contract.EXTENSION_SECRET_CHECK_FAILED, Code.FailedPrecondition);
+        });
       await requireExtensionSettingsSurface(dependencies, request.surfaceId, connection.id); assertCurrent();
       return { valid: result.valid, ...(result.expiresAt === undefined ? {} : { expiresAt: toProtoTimestamp(result.expiresAt) }) };
     },
@@ -6625,6 +6644,9 @@ export function toProtoOperation(
 
 function publicOperationMutation(mutation: contract.OperationMutation): contract.OperationMutation {
   const payload = mutation.payload;
+  if (payload.case === "setExtensionSettingsRoutingData") {
+    return { ...mutation, payload: { case: payload.case, value: { ...payload.value, dataJson: "" } } };
+  }
   if (payload.case === "browserTakeoverAction") {
     const action = payload.value.action;
     if (action.case === "textInput") return { ...mutation, payload: { case: payload.case,
@@ -11246,6 +11268,26 @@ async function requireExtensionSettingsSurface(dependencies: ConnectServiceDepen
   const surface = await extensionMainViewEffect(() => dependencies.extensionMainViews!.getSurface(surfaceId, connectionId));
   if (!surface.authority.settings) throw new ConnectError("This document does not own plugin settings.", Code.PermissionDenied);
   return surface;
+}
+
+function localExtensionSettingsAgentModels(dependencies: ConnectServiceDependencies): contract.ExtensionSettingsAgentModel[] {
+  return dependencies.store.listBackends().flatMap(({ descriptor: backend }) => {
+    const agent = backend.adapterKind === "claude-agent-sdk-stdio" ? "claude-code" : backend.adapterKind;
+    if (agent !== "codex" && agent !== "claude-code" && agent !== "pi") return [];
+    return dependencies.sessionHost.listSelectableTaskModels(backend.id).flatMap(model => {
+      const outputs = model.declaredOutputModalities;
+      if (outputs?.length && !outputs.some(output => output.toLowerCase() === "text")) return [];
+      const source = projectModelSource(dependencies, toProtoModelDescriptor(backend.id, model));
+      if (!source.available || source.source?.kind !== contract.ModelSourceKind.LOCAL || source.source.grouped) return [];
+      const efforts = backend.capabilities.get("model.effort")?.supported === true ? [...model.thinkingLevels] : [];
+      return [create(contract.ExtensionSettingsAgentModelSchema, {
+        backendId: backend.id, id: model.modelId, name: model.displayName, agent,
+        providerId: model.providerId, providerName: source.source.displayName, efforts,
+        defaultEffort: model.defaultEffort && efforts.includes(model.defaultEffort) ? model.defaultEffort : undefined,
+        defaultVisible: model.defaultVisible ?? true
+      })];
+    });
+  });
 }
 
 function mapExtensionDirectoryPage(page: ExtensionDirectoryPage): contract.ExtensionDirectoryPickerPage {
@@ -21977,11 +22019,12 @@ async function dispatchMutation(
       const surface = await requireExtensionSettingsSurface(dependencies, payload.value.surfaceId, connection.id);
       if (surface.extensionId !== payload.value.extensionId) throw invalidArgument("Settings document belongs to another plugin.");
       const assertCurrent = () => {
-        dependencies.connections.fence(connection); requireCurrentExtensionMutation(dependencies, surface.extensionId, expectedRevision);
+        dependencies.connections.fence(connection);
         if (!dependencies.extensionMainViews!.isSurfaceCurrent(surface.id, connection.id)) throw new Error("Plugin settings document retired.");
         assertCurrentExtensionMainViewAuthority(dependencies, surface.authority);
       };
       assertCurrent();
+      requireCurrentExtensionMutation(dependencies, surface.extensionId, expectedRevision);
       return effectOperation(dependencies, operationId, connection, mutation, payload.case,
         { accepted: true, resultCase: "acknowledgement", entityId: surface.extensionId }, async () => {
           assertCurrent(); await dependencies.extensionCatalog!.clearSetupCredential(surface.extensionId, payload.value.fieldId, expectedRevision, assertCurrent);
@@ -22195,21 +22238,26 @@ async function dispatchMutation(
       if (payload.value.expectedRevision === undefined) throw invalidArgument("expected_revision is required");
       const expectedRevision = fromProtoRevision(payload.value.expectedRevision, "revoke_extension_setup.expected_revision");
       const entry = requireExtensionMutation(dependencies, payload.value.extensionId, expectedRevision);
+      const assertCurrent = () => { dependencies.connections.fence(connection); };
       return effectOperation(dependencies, operationId, connection, mutation, payload.case, {
         accepted: true,
         resultCase: "acknowledgement",
         entityId: entry.id
       }, async () => extensionCatalogEffect(async () => {
+        assertCurrent();
         const current = requireExtensionMutation(dependencies, entry.id, expectedRevision);
-        await dependencies.extensionCatalog!.revokeSetup(current.id, expectedRevision);
+        await dependencies.extensionCatalog!.revokeSetup(current.id, expectedRevision, assertCurrent);
         if (current.owner.kind === "mcp" && dependencies.mcpRouter !== undefined) {
           const serverId = current.owner.serverId;
           const server = dependencies.mcpRouter.list().find((candidate) => candidate.id === serverId);
           if (server?.enabled === true) {
+            assertCurrent();
             await dependencies.mcpRouter.restart(server.id);
+            assertCurrent();
             await dependencies.refreshPiGeneration?.();
           }
         }
+        assertCurrent();
         reconcileExtensionCatalog(dependencies);
       }));
     }
