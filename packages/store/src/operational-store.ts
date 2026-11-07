@@ -6145,7 +6145,7 @@ export class OperationalStore {
     });
   }
 
-  /** Starts a fresh visible task for one direct peer without erasing the prior task history. */
+  /** Binds a fresh task to the existing address and retains prior task history. */
   rebindMessagingConversationSession(input: {
     readonly conversationId: string;
     readonly expectedRevision: bigint;
@@ -6162,10 +6162,11 @@ export class OperationalStore {
       assertMessagingRevision("Messaging conversation", current.id, current.revision, input.expectedRevision);
       const connection = this.getMessagingConnection(current.connectionId);
       assertMessagingGeneration(connection, input.expectedChannelGeneration);
-      if (current.status !== "active" || current.conversationKind !== "direct"
+      const ordinaryTelegramGroup = connection.channel === "telegram" && current.conversationKind === "group" && current.partnerId === undefined;
+      if (current.status !== "active" || current.conversationKind !== "direct" && !ordinaryTelegramGroup
         || current.channelGeneration !== connection.generation
         || current.sessionId !== input.expectedSessionId || current.sessionId === input.sessionId) {
-        throw new StoreError("Messaging direct conversation cannot switch a stale task binding.");
+        throw new StoreError("Messaging conversation cannot switch a stale task binding.");
       }
       if (this.listRuns({ sessionId: current.sessionId, activeOnly: true, limit: 1 }).length > 0
         || this.listQueueItems({
@@ -6439,6 +6440,18 @@ export class OperationalStore {
         at,
         revision
       );
+      if (input.wakeWeChatTextReplies === true && connection.channel === "wechat" && sourceKind === "request"
+        && conversation.conversationKind === "direct" && conversation.status === "active"
+        && current?.materialGeneration === materialGeneration) {
+        // An attempted row returns to pending only through the known-failure retry path.
+        this.database.prepare(`
+          UPDATE messaging_deliveries
+          SET available_at = ?, updated_at = ?, revision = ?
+          WHERE connection_id = ? AND channel_generation = ? AND conversation_id = ?
+            AND status = 'pending' AND attempts > 0 AND available_at > ?
+            AND kind = 'text' AND dedupe_key GLOB 'run:*:answer'
+        `).run(at, at, revision, connection.id, connection.generation, conversation.id, at);
+      }
       return this.getMessagingConversationContext(conversation.id);
     });
   }
@@ -6665,6 +6678,14 @@ export class OperationalStore {
     return request;
   }
 
+  listMessagingRequestArtifactOrdinals(requestId: string): number[] {
+    this.assertOpen();
+    const rows = this.database.prepare(`
+      SELECT ordinal FROM messaging_request_artifacts WHERE request_id = ? ORDER BY ordinal
+    `).all(requestId) as Row[];
+    return rows.map((row) => numberValue(row["ordinal"]));
+  }
+
   findMessagingInboundRequestByProviderId(input: {
     readonly connectionId: string;
     readonly channelGeneration: number;
@@ -6732,6 +6753,7 @@ export class OperationalStore {
     readonly connectionId?: string;
     readonly statuses?: readonly MessagingInboundRequestStatus[];
     readonly limit?: number;
+    readonly offset?: number;
   } = {}): MessagingInboundRequestRecord[] {
     this.assertOpen();
     const clauses: string[] = [];
@@ -6749,8 +6771,8 @@ export class OperationalStore {
     const rows = this.database.prepare(`
       SELECT id FROM messaging_inbound_requests
       ${clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`}
-      ORDER BY received_at DESC, id DESC LIMIT ?
-    `).all(...params, limit) as Row[];
+      ORDER BY received_at DESC, id DESC LIMIT ? OFFSET ?
+    `).all(...params, limit, normalizeOffset(input.offset)) as Row[];
     return rows.map((row) => this.getMessagingInboundRequest(stringValue(row["id"])));
   }
 
@@ -6998,6 +7020,26 @@ export class OperationalStore {
     `).all(input.conversationId, limit) as Row[]).map(messagingGroupObservationFromRow);
   }
 
+  latestAcceptedTelegramGroupMessageId(conversationId: string, beforeMessageId: number): number | undefined {
+    this.assertOpen();
+    if (!Number.isSafeInteger(beforeMessageId) || beforeMessageId <= 0) return undefined;
+    const row = this.database.prepare(`
+      SELECT MAX(CAST(request.provider_message_id AS INTEGER)) AS message_id
+      FROM messaging_inbound_requests request
+      JOIN messaging_conversations conversation ON conversation.id = request.conversation_id
+      JOIN messaging_channels channel ON channel.id = request.connection_id
+      JOIN queue_items queue ON queue.id = request.queue_item_id AND queue.run_id = request.run_id
+        AND queue.operation_id = request.operation_id
+      WHERE conversation.id = ? AND conversation.conversation_kind = 'group'
+        AND channel.channel = 'telegram' AND conversation.connection_id = channel.id
+        AND request.channel_generation = conversation.channel_generation
+        AND request.provider_message_id NOT GLOB '*[^0-9]*'
+        AND CAST(request.provider_message_id AS INTEGER) BETWEEN 1 AND ?
+        AND queue.backend_accepted_at IS NOT NULL
+    `).get(conversationId, beforeMessageId - 1) as Row | undefined;
+    return row?.["message_id"] == null ? undefined : numberValue(row["message_id"]);
+  }
+
   enqueueMessagingDelivery(input: EnqueueMessagingDeliveryInput): MessagingDeliveryRecord {
     return this.transaction(() => {
       const connection = this.getMessagingConnection(input.connectionId);
@@ -7006,10 +7048,12 @@ export class OperationalStore {
         throw new StoreError("Messaging delivery requires a managed connection credential.");
       }
       const conversation = this.getMessagingConversation(input.conversationId);
+      const observedNotice = input.allowObservedConversation === true && input.kind === "notice"
+        && conversation.status === "observed" && (connection.channel === "telegram" || connection.channel === "discord");
       if (
         conversation.connectionId !== connection.id ||
         conversation.channelGeneration !== connection.generation ||
-        conversation.status !== "active"
+        (conversation.status !== "active" && !observedNotice)
       ) {
         throw new StoreError("Messaging delivery conversation authority is stale.");
       }
@@ -7111,6 +7155,16 @@ export class OperationalStore {
     return row === undefined ? undefined : messagingDeliveryFromRow(row);
   }
 
+  hasUnknownMessagingDelivery(input: { readonly connectionId: string; readonly channelGeneration: number;
+    readonly conversationId: string; readonly dedupeKeyPrefix: string }): boolean {
+    this.assertOpen();
+    const connectionId = messagingIdentity(input.connectionId, "connection ID"), generation = messagingPositiveInteger(input.channelGeneration, "channel generation");
+    const conversationId = messagingIdentity(input.conversationId, "conversation ID"), prefix = messagingIdentity(input.dedupeKeyPrefix, "delivery dedupe prefix", 512);
+    return this.database.prepare(`SELECT 1 FROM messaging_deliveries WHERE connection_id = ? AND channel_generation = ?
+      AND conversation_id = ? AND status = 'unknown' AND substr(dedupe_key, 1, length(?)) = ? LIMIT 1`)
+      .get(connectionId, generation, conversationId, prefix, prefix) !== undefined;
+  }
+
   getMessagingDelivery(id: string): MessagingDeliveryRecord {
     const delivery = this.findMessagingDelivery(id);
     if (delivery === undefined) throw new NotFoundError("Messaging delivery", id);
@@ -7174,11 +7228,61 @@ export class OperationalStore {
       if (!connection.enabled || connection.runtimeStatus !== "connected") return undefined;
       const claimToken = messagingClaimToken(input.claimToken);
       const at = messagingTimestamp(input.claimedAt ?? this.now(), "delivery claim time");
+      if (connection.channel === "telegram") {
+        // A retryable rejection is returned to pending by the worker. If an
+        // earlier part is still terminal at claim time, its tail cannot be sent.
+        this.database.prepare(`
+          UPDATE messaging_deliveries AS tail
+          SET status = 'cancelled', updated_at = MAX(updated_at, ?), revision = ?
+          WHERE tail.connection_id = ? AND tail.channel_generation = ? AND tail.status = 'pending'
+            AND tail.part_index > 0 AND tail.kind IN ('text', 'file') AND tail.dedupe_key GLOB 'run:*:answer'
+            AND EXISTS (
+              SELECT 1 FROM messaging_deliveries AS prior
+              WHERE prior.connection_id = tail.connection_id AND prior.channel_generation = tail.channel_generation
+                AND prior.conversation_id = tail.conversation_id AND prior.dedupe_key = tail.dedupe_key
+                AND prior.part_index < tail.part_index AND prior.status IN ('failed', 'unknown', 'cancelled')
+            )
+        `).run(at, asSqlInteger(this.requireActiveRevision()), connection.id, connection.generation);
+      }
+      // A Discord final can edit the same carrier as an in-flight progress effect.
+      // Keep it pending through that effect's receipt, and keep its remaining parts behind the first.
       const row = this.database.prepare(`
-        SELECT * FROM messaging_deliveries
-        WHERE connection_id = ? AND channel_generation = ? AND status = 'pending' AND available_at <= ?
-        ORDER BY available_at, created_at, id LIMIT 1
-      `).get(connection.id, connection.generation, at) as Row | undefined;
+        SELECT delivery.* FROM messaging_deliveries AS delivery
+        WHERE delivery.connection_id = ? AND delivery.channel_generation = ?
+          AND delivery.status = 'pending' AND delivery.available_at <= ?
+          AND NOT (
+            ? = 'telegram' AND delivery.part_index > 0 AND delivery.kind IN ('text', 'file')
+            AND delivery.dedupe_key GLOB 'run:*:answer'
+            AND NOT EXISTS (
+              SELECT 1 FROM messaging_deliveries AS previous
+              WHERE previous.connection_id = delivery.connection_id AND previous.channel_generation = delivery.channel_generation
+                AND previous.conversation_id = delivery.conversation_id AND previous.dedupe_key = delivery.dedupe_key
+                AND previous.part_index = delivery.part_index - 1 AND previous.status = 'sent'
+            )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM messaging_deliveries AS first_part
+            WHERE ? = 'discord' AND first_part.connection_id = delivery.connection_id
+              AND first_part.channel_generation = delivery.channel_generation
+              AND first_part.conversation_id = delivery.conversation_id
+              AND first_part.dedupe_key = delivery.dedupe_key AND first_part.part_index = 0
+              AND first_part.kind = 'text' AND json_type(first_part.payload_json, '$.streamFinalRequestId') = 'text'
+              AND (
+                (delivery.part_index > 0 AND first_part.status IN ('pending', 'dispatching'))
+                OR (delivery.part_index = 0 AND EXISTS (
+                  SELECT 1 FROM messaging_deliveries AS progress
+                  WHERE progress.connection_id = delivery.connection_id
+                    AND progress.channel_generation = delivery.channel_generation
+                    AND progress.conversation_id = delivery.conversation_id
+                    AND progress.status = 'dispatching' AND progress.kind = 'notice'
+                    AND json_extract(progress.payload_json, '$.replyStream.phase') IN ('start', 'edit')
+                    AND json_extract(progress.payload_json, '$.replyStream.requestId')
+                      = json_extract(first_part.payload_json, '$.streamFinalRequestId')
+                ))
+              )
+          )
+        ORDER BY delivery.available_at, delivery.created_at, delivery.id LIMIT 1
+      `).get(connection.id, connection.generation, at, connection.channel, connection.channel) as Row | undefined;
       if (row === undefined) return undefined;
       const current = messagingDeliveryFromRow(row);
       const result = this.database.prepare(`
@@ -7306,6 +7410,7 @@ export class OperationalStore {
     readonly connectionId: string;
     readonly expectedChannelGeneration: number;
     readonly conversationId: string;
+    readonly allowObservedConversation?: true;
     readonly providerRequestId: string;
     readonly providerInteractionId: string;
     readonly providerMessageId: string;
@@ -7318,10 +7423,12 @@ export class OperationalStore {
       const connection = this.getMessagingConnection(input.connectionId);
       assertMessagingGeneration(connection, input.expectedChannelGeneration);
       const conversation = this.getMessagingConversation(input.conversationId);
+      const observedCommand = input.allowObservedConversation === true && conversation.status === "observed"
+        && (connection.channel === "telegram" || connection.channel === "discord");
       if (
         conversation.connectionId !== connection.id ||
         conversation.channelGeneration !== connection.generation ||
-        conversation.status !== "active"
+        (conversation.status !== "active" && !observedCommand)
       ) throw new StoreError("Messaging interaction conversation authority is stale.");
       const providerRequestId = messagingIdentity(input.providerRequestId, "provider request ID", 512);
       const providerInteractionId = messagingIdentity(input.providerInteractionId, "provider interaction ID", 512);
@@ -7335,11 +7442,22 @@ export class OperationalStore {
         SELECT * FROM messaging_interactions
         WHERE connection_id = ? AND channel_generation = ? AND provider_request_id = ?
       `).get(connection.id, connection.generation, providerRequestId) as Row | undefined;
-      if (existingRow !== undefined) {
-        const existing = messagingInteractionFromRow(existingRow);
+      // A channel command can be redelivered with a new transport request ID.
+      // Its original conversation/message identity still owns the effect.
+      const replayedCommand = existingRow === undefined && input.allowObservedConversation === true
+        ? this.database.prepare(`
+            SELECT * FROM messaging_interactions
+            WHERE connection_id = ? AND channel_generation = ? AND provider_interaction_id = ?
+          `).get(connection.id, connection.generation, providerInteractionId) as Row | undefined
+        : undefined;
+      const receipt = existingRow ?? replayedCommand;
+      if (receipt !== undefined) {
+        const existing = messagingInteractionFromRow(receipt);
         if (
           existing.actionHash !== actionHash || serializeJson(existing.payload) !== payloadJson ||
-          existing.providerInteractionId !== providerInteractionId
+          existing.providerInteractionId !== providerInteractionId ||
+          (input.allowObservedConversation === true &&
+            (existing.conversationId !== conversation.id || existing.providerMessageId !== providerMessageId))
         ) throw new StoreError("Messaging interaction dedupe identity conflicts with durable history.");
         return existing;
       }
@@ -11606,48 +11724,7 @@ export class OperationalStore {
       const artifactBoundary = rowBoundary("artifacts");
       const leaseBoundary = rowBoundary("tool_leases");
 
-      this.database.prepare(`
-        INSERT OR IGNORE INTO message_event_tombstones(
-          event_id, session_id, deletion_operation_id, deleted_at, revision
-        )
-        SELECT event.id, event.session_id, ?, ?, ?
-        FROM events AS event
-        WHERE event.session_id = ? AND event.global_cursor <= ?
-      `).run(operationId, at, revision, sessionId, asSqlInteger(eventBoundary));
-      this.database.prepare("DELETE FROM native_history_current_markers WHERE session_id = ?")
-        .run(sessionId);
-      this.database.prepare("DELETE FROM native_history_canonical_identities WHERE session_id = ?")
-        .run(sessionId);
-      this.database.prepare(`
-        DELETE FROM message_search_fts
-        WHERE rowid IN (
-          SELECT global_cursor FROM events
-          WHERE session_id = ? AND global_cursor <= ?
-        )
-      `).run(sessionId, asSqlInteger(eventBoundary));
-      if (this.messageVectorAvailable) {
-        this.database.prepare(`
-          UPDATE ${MESSAGE_SEARCH_VECTOR_TABLE} SET live = 0
-          WHERE rowid IN (
-            SELECT global_cursor FROM events
-            WHERE session_id = ? AND global_cursor <= ?
-          )
-        `).run(sessionId, asSqlInteger(eventBoundary));
-      }
-      this.database.prepare(`
-        DELETE FROM message_embedding_records
-        WHERE event_cursor IN (
-          SELECT global_cursor FROM events
-          WHERE session_id = ? AND global_cursor <= ?
-        )
-      `).run(sessionId, asSqlInteger(eventBoundary));
-      this.database.prepare(`
-        DELETE FROM message_embedding_jobs
-        WHERE event_cursor IN (
-          SELECT global_cursor FROM events
-          WHERE session_id = ? AND global_cursor <= ?
-        )
-      `).run(sessionId, asSqlInteger(eventBoundary));
+      this.retireSessionTimeline(sessionId, operationId, eventBoundary, at);
 
       // Runtime observations/widgets are context state, while user choices
       // such as model, permission mode, and approved directories remain Session
@@ -11710,12 +11787,148 @@ export class OperationalStore {
     });
   }
 
+  private retireSessionTimeline(sessionId: string, operationId: string, eventBoundary: bigint, at: number): void {
+    const revision = asSqlInteger(this.requireActiveRevision());
+    this.database.prepare(`
+      INSERT OR IGNORE INTO message_event_tombstones(
+        event_id, session_id, deletion_operation_id, deleted_at, revision
+      )
+      SELECT event.id, event.session_id, ?, ?, ?
+      FROM events AS event
+      WHERE event.session_id = ? AND event.global_cursor <= ?
+    `).run(operationId, at, revision, sessionId, asSqlInteger(eventBoundary));
+    this.database.prepare("DELETE FROM native_history_current_markers WHERE session_id = ?")
+      .run(sessionId);
+    this.database.prepare("DELETE FROM native_history_canonical_identities WHERE session_id = ?")
+      .run(sessionId);
+    this.database.prepare(`
+      DELETE FROM message_search_fts
+      WHERE rowid IN (
+        SELECT global_cursor FROM events
+        WHERE session_id = ? AND global_cursor <= ?
+      )
+    `).run(sessionId, asSqlInteger(eventBoundary));
+    if (this.messageVectorAvailable) {
+      this.database.prepare(`
+        UPDATE ${MESSAGE_SEARCH_VECTOR_TABLE} SET live = 0
+        WHERE rowid IN (
+          SELECT global_cursor FROM events
+          WHERE session_id = ? AND global_cursor <= ?
+        )
+      `).run(sessionId, asSqlInteger(eventBoundary));
+    }
+    this.database.prepare(`
+      DELETE FROM message_embedding_records
+      WHERE event_cursor IN (
+        SELECT global_cursor FROM events
+        WHERE session_id = ? AND global_cursor <= ?
+      )
+    `).run(sessionId, asSqlInteger(eventBoundary));
+    this.database.prepare(`
+      DELETE FROM message_embedding_jobs
+      WHERE event_cursor IN (
+        SELECT global_cursor FROM events
+        WHERE session_id = ? AND global_cursor <= ?
+      )
+    `).run(sessionId, asSqlInteger(eventBoundary));
+  }
+
+  findUnresolvedDiscordConversationRestart(sessionId: string): string | undefined {
+    this.assertOpen();
+    const row = this.database.prepare(`
+      SELECT id FROM operations
+      WHERE kind = 'restart_discord_conversation' AND connection_id IS NULL
+        AND json_extract(body_json, '$.sessionId') = ?
+        AND (status = 'started' OR (status = 'failed'
+          AND COALESCE(json_extract(error_json, '$.stateMayHaveChanged'), 1) <> 0))
+      ORDER BY created_at, id LIMIT 1
+    `).get(sessionId) as Row | undefined;
+    return row === undefined ? undefined : stringValue(row["id"]);
+  }
+
+  /** Discord retains its original product task and workspace when replacing native context. */
+  commitDiscordConversationRestart(input: {
+    readonly operationId: string;
+    readonly conversation: MessagingConversationRecord;
+    readonly route: MessagingRouteRecord;
+    readonly source: StoredSession;
+    readonly binding: NativeSessionBinding;
+    readonly providerId?: string;
+    readonly modelId?: string;
+    readonly effort?: string;
+    readonly runtimeControlGeneration: number;
+  }): StoredSession {
+    return this.write(() => {
+      const operation = this.getOperation(input.operationId);
+      const conversation = this.getMessagingConversation(input.conversation.id);
+      const connection = this.getMessagingConnection(conversation.connectionId);
+      const route = this.resolveMessagingRoute(connection.id);
+      const sessionId = input.source.descriptor.id;
+      const session = this.getSession(sessionId);
+      if (operation.kind !== "restart_discord_conversation" || operation.connectionId !== undefined || operation.status !== "started"
+        || !isRecord(operation.body) || operation.body["conversationId"] !== conversation.id || operation.body["sessionId"] !== sessionId
+        || connection.channel !== "discord" || !connection.enabled || connection.generation !== conversation.channelGeneration
+        || conversation.status !== "active" || conversation.conversationKind !== "direct" || conversation.partnerId !== undefined
+        || conversation.sessionId !== sessionId || conversation.revision !== input.conversation.revision
+        || conversation.targetId !== session.descriptor.targetId || conversation.backendId !== session.descriptor.backendId
+        || conversation.sessionGeneration !== session.descriptor.binding.generation
+        || route.scopeKey !== input.route.scopeKey || route.revision !== input.route.revision
+        || session.revision !== input.source.revision || session.descriptor.archived || session.descriptor.deletedAt !== undefined
+        || this.sessionCreationServiceKind(sessionId) !== "messaging"
+        || input.binding.generation !== session.descriptor.binding.generation + 1
+        || input.binding.opaqueRef === session.descriptor.binding.opaqueRef) {
+        throw new StoreError("Discord conversation restart lost its original task or route.");
+      }
+      if (this.listRuns({ sessionId, activeOnly: true, limit: 1 }).length > 0
+        || this.listQueueItems({ sessionId, states: ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"], limit: 1 }).length > 0
+        || this.listInteractions({ sessionId, status: "open", limit: 1 }).length > 0) {
+        throw new StoreError("Discord cannot restart while the original task is active.");
+      }
+      this.assertNativeBindingNeverAdopted(route.backendId, input.binding.opaqueRef);
+      const at = this.now();
+      const eventBoundary = this.latestEventCursor();
+      this.retireSessionTimeline(sessionId, input.operationId, eventBoundary, at);
+      this.database.prepare("DELETE FROM settings WHERE scope_type = 'session' AND scope_id = ? AND key LIKE 'runtime.%'").run(sessionId);
+      this.deleteSetting("session", sessionId, RETAINED_CONTEXT_EVENTS_KEY);
+      this.database.prepare("DELETE FROM session_context_rebuilds WHERE session_id = ?").run(sessionId);
+      this.database.prepare("DELETE FROM session_context_handoffs WHERE session_id = ?").run(sessionId);
+      new SessionRuntimeHandoffStore(this).save(sessionId, { format: 1, generation: input.runtimeControlGeneration, parked: [] });
+
+      // Exclude this conversation from the generation trigger while the Session
+      // changes. The same transaction restores it with the full route snapshot.
+      this.database.prepare("UPDATE messaging_conversations SET status = 'retired' WHERE id = ?")
+        .run(conversation.id);
+      this.database.prepare("UPDATE product_sessions SET backend_id = ?, provider_id = ?, model_id = ? WHERE id = ?")
+        .run(route.backendId, input.providerId ?? null, input.modelId ?? null, sessionId);
+      const updated = this.updateSession(sessionId, {
+        binding: input.binding, effort: input.effort ?? null, fastMode: route.fastMode,
+        permissionMode: route.permissionMode, planMode: route.planMode
+      }, session.revision, at);
+      assertMessagingSessionMatchesRoute(updated, route, route.permissionMode, session.descriptor.targetId);
+      this.setSetting("session", sessionId, NATIVE_BLANK_RECOVERY_SETTING_KEY, true, at);
+      this.database.prepare("UPDATE session_objectives SET session_generation = ?, revision = ? WHERE session_id = ?")
+        .run(input.binding.generation, asSqlInteger(this.requireActiveRevision()), sessionId);
+      const rebound = this.database.prepare(`
+        UPDATE messaging_conversations SET status = 'active', session_generation = ?, route_scope_key = ?, backend_id = ?, provider_id = ?,
+          model_id = ?, effort = ?, fast_mode = ?, permission_mode = ?, plan_mode = ?, updated_at = ?, revision = ?
+        WHERE id = ? AND revision = ? AND status = 'retired'
+      `).run(input.binding.generation, route.scopeKey, route.backendId, input.providerId ?? null, input.modelId ?? null,
+        input.effort ?? null, speedInt(route.fastMode), route.permissionMode, boolInt(route.planMode),
+        Math.max(conversation.createdAt, at), asSqlInteger(this.requireActiveRevision()), conversation.id, asSqlInteger(conversation.revision));
+      if (rebound.changes !== 1) throw new StoreError("Discord conversation restart did not adopt the selected route.");
+      const event = this.publishHistoryPruned({ sessionId, activeContextReset: true, operationId: input.operationId, prunedAt: at });
+      this.clearSessionAttentionFromLifecycle(updated, event, `${event.traceId}:attention-generation`, input.operationId);
+      return this.getSession(sessionId);
+    });
+  }
+
   /** Durable invalidation emitted after an offline-safe history replacement.
    * It is intentionally content-free and becomes the first surviving event so
    * every connected client discards its pre-maintenance Timeline projection. */
   publishHistoryPruned(input: {
     readonly sessionId: string;
     readonly activeContextReset: boolean;
+    readonly operationId?: string;
     readonly prunedAt?: number;
   }): PersistedEvent {
     return this.write(() => {
@@ -11725,6 +11938,7 @@ export class OperationalStore {
         backendId: session.descriptor.backendId,
         targetId: session.descriptor.targetId,
         sessionId: session.descriptor.id,
+        ...(input.operationId === undefined ? {} : { operationId: input.operationId }),
         generation: session.descriptor.binding.generation,
         emittedAt: prunedAt,
         traceId: `history-pruned:${session.descriptor.id}:${prunedAt}`,
@@ -23386,13 +23600,14 @@ function messagingRevisionConflict(
 function assertMessagingSessionMatchesRoute(
   session: StoredSession,
   route: MessagingRouteRecord,
-  expectedPermissionMode: MessagingRouteRecord["permissionMode"]
+  expectedPermissionMode: MessagingRouteRecord["permissionMode"],
+  workspaceTargetId = route.targetId
 ): void {
   const descriptor = session.descriptor;
   // Unspecified model axes delegate to Backend defaults; the binding persists
   // the Session's resolved values while every explicitly selected axis stays exact.
   if (
-    descriptor.targetId !== route.targetId || descriptor.backendId !== route.backendId ||
+    descriptor.targetId !== workspaceTargetId || descriptor.backendId !== route.backendId ||
     (route.providerId !== undefined && descriptor.providerId !== route.providerId) ||
     (route.modelId !== undefined && descriptor.modelId !== route.modelId) ||
     (route.effort !== undefined && descriptor.effort !== route.effort) || descriptor.fastMode !== route.fastMode ||

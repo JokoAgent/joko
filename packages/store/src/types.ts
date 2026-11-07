@@ -1039,6 +1039,8 @@ interface PutMessagingConversationContextInputBase {
   readonly expectedRevision: bigint | null;
   readonly sealed: SealedMessagingConversationContext;
   readonly updatedAt?: UnixMillis;
+  /** A new plain-text WeChat request supplied a different verified reply context. */
+  readonly wakeWeChatTextReplies?: boolean;
 }
 
 export type PutMessagingConversationContextInput = PutMessagingConversationContextInputBase & (
@@ -1193,6 +1195,8 @@ export interface EnqueueMessagingDeliveryInput {
   readonly connectionId: string;
   readonly expectedChannelGeneration: number;
   readonly conversationId: string;
+  /** An idle task-control notice can be sent before the conversation has a Session. */
+  readonly allowObservedConversation?: true;
   readonly dedupeKey: string;
   readonly kind: MessagingDeliveryKind;
   readonly partIndex: number;
