@@ -117,7 +117,7 @@ vi.mock("react-native", async () => {
     Pressable: element("button"),
     Modal: ({ visible, children, onDismiss }: { visible: boolean; children: React.ReactNode; onDismiss?: () => void }) => {
       if (onDismiss) native.dismiss = onDismiss;
-      return visible ? React.createElement("div", { "data-testid": "partnerDeletion.sheet" }, children) : null;
+      return visible ? React.createElement("div", { role: "dialog", "data-testid": "partnerDeletion.sheet" }, children) : null;
     },
     ScrollView: element("div"),
     RefreshControl: () => null,
@@ -215,8 +215,8 @@ async function render(active?: MobilePartnerDirectoryTransport, initializationTr
   });
 }
 
-async function press(label: string) {
-  const button = Array.from(container.querySelectorAll("button"))
+async function press(label: string, scope: ParentNode = container) {
+  const button = Array.from(scope.querySelectorAll("button"))
     .find((candidate) => candidate.getAttribute("aria-label") === label || candidate.textContent === label);
   expect(button, `Missing accessible button ${label}`).toBeTruthy();
   await act(async () => button!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
@@ -432,18 +432,39 @@ it("pastes an image into the mounted group composer and reuses its uploaded byte
 });
 
 describe("MobilePartnerDirectoryScreen", () => {
-  it("opens the real import sheet and waits for native dismissal before opening its owned saved task", async () => {
+  it("preserves explicit import credentials and waits for native dismissal before opening the saved task", async () => {
     const active = transport(); const values = new Map<string, string>();
     const api: PartnerImportApi = { ownerKey: active.ownerKey, newRequestId: () => "mobile_directory_import_0001",
       sources: vi.fn(async () => [create(PartnerImportSourceSchema, { id: "source", name: "Native analyst" })]),
-      preview: vi.fn(async () => create(PartnerImportPreviewPageSchema, { id: "preview", source: { id: "source", name: "Native analyst" }, name: "Local analyst", total: 1,
-        entries: [{ id: "identity", index: 0, name: "Identity", category: PartnerImportCategory.PERSONALITY, selected: true }] })),
+      preview: vi.fn(async () => create(PartnerImportPreviewPageSchema, { id: "preview", source: { id: "source", name: "Native analyst" }, name: "Local analyst", total: 4,
+        entries: [
+          { id: "identity", index: 0, name: "Identity", category: PartnerImportCategory.PERSONALITY, selected: true },
+          { id: "work", index: 1, name: "Work credential", category: PartnerImportCategory.CONNECTIONS, exclusiveWith: ["personal"] },
+          { id: "personal", index: 2, name: "Personal credential", category: PartnerImportCategory.CONNECTIONS, exclusiveWith: ["work"] },
+          { id: "other", index: 3, name: "Independent credential", category: PartnerImportCategory.CONNECTIONS }
+        ] })),
       status: vi.fn(async () => undefined), retry: vi.fn(), start: vi.fn(async selection => create(PartnerImportResultSchema, { requestId: selection.requestId,
         partnerId: "imported", canonicalSessionId: "imported-task", saved: true, savedEntryIds: ["identity"], status: PartnerImportStatus.COMPLETE })) };
     const editor = new PartnerImportEditor(api, new PartnerImportReceipts({ getItem: async key => values.get(key) ?? null,
       setItem: async (key, value) => { values.set(key, value); }, removeItem: async key => { values.delete(key); } }, "node"));
     await render(active, undefined, undefined, undefined, undefined, undefined, undefined, () => editor);
-    await press("Import a local agent"); await press("Native analyst"); await press("Save Partner");
+    await press("Import a local agent"); await press("Native analyst");
+    await press("Connections");
+    expect([...editor.state.selected]).toEqual(["identity", "other"]);
+    expect(container.querySelector('[aria-label="Connections"]')?.getAttribute("aria-checked")).toBe("mixed");
+    await press("Connections · 1 / 3 ›"); await press("Work credential");
+    expect(container.querySelector('[aria-label="Select all"]')?.getAttribute("aria-checked")).toBe("true");
+    await press("Select all");
+    expect([...editor.state.selected]).toEqual(["identity"]);
+    await press("Work credential"); await press("Select all");
+    expect([...editor.state.selected]).toEqual(["identity", "work", "other"]);
+    const importSheet = container.querySelector('[role="dialog"]');
+    expect(importSheet).not.toBeNull();
+    await press("Back", importSheet!);
+    expect(container.querySelector('[aria-label="Connections"]')?.getAttribute("aria-checked")).toBe("true");
+    await press("Connections");
+    expect([...editor.state.selected]).toEqual(["identity"]);
+    await press("Save Partner");
     expect(api.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "Local analyst", deferSetup: true, requestId: "mobile_directory_import_0001" }), expect.any(AbortSignal));
     expect(onOpenTask).not.toHaveBeenCalled(); expect(container.textContent).not.toContain("Save Partner"); expect(values.size).toBe(0);
     await act(async () => native.dismiss!()); expect(onOpenTask).toHaveBeenCalledExactlyOnceWith("imported-task"); expect(editor.active).toBe(false);
@@ -540,6 +561,45 @@ describe("MobilePartnerDirectoryScreen", () => {
     expect(onBack).not.toHaveBeenCalled(); expect(onOpenTask).not.toHaveBeenCalled();
     await render(active, { ...initialization, ownerKey: "another-node" });
     expect((container.querySelector('[aria-label="Open Pending\'s task"]') as HTMLButtonElement).disabled).toBe(true);
+  });
+  it("opens the same Partner when a model is configured elsewhere while Mobile remains on setup", async () => {
+    vi.useFakeTimers();
+    try {
+      const active = transport();
+      const failed = { ...pending, initializationState: "error" as const, invitationStage: "failed" as const,
+        initializationErrorCode: "modelUnavailable" as const };
+      const ready = profile({ partnerId: failed.partnerId, displayName: failed.displayName, revision: failed.revision + 1n,
+        profileVersion: failed.profileVersion + 1n });
+      vi.mocked(active.list).mockResolvedValue({ ...catalog, partners: [failed] });
+      const load = vi.fn(async (): Promise<MobilePartnerDirectoryProfile> => failed);
+      const initialization: MobilePartnerInitializationTransport = { ownerKey: active.ownerKey, load,
+        retry: vi.fn(), configure: vi.fn(), open: vi.fn(async (partner: MobilePartnerDirectoryProfile) => ({ sessionId: partner.canonicalSessionId! })) };
+      await render(active, initialization);
+      await press("View Pending's setup");
+      expect(container.textContent).toContain(mobileMessage("en", "partnerInitialization.reason.modelUnavailable"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(initialization.open).not.toHaveBeenCalled();
+
+      await render(active, initialization, undefined, undefined, undefined, undefined, undefined, undefined, { rosterActive: false });
+      await act(async () => { await vi.advanceTimersByTimeAsync(7500); });
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(onOpenTask).not.toHaveBeenCalled();
+
+      await render(active, initialization);
+      expect(load).toHaveBeenCalledTimes(3);
+      load.mockResolvedValue(ready);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      expect(load).toHaveBeenCalledTimes(4);
+      expect(load).toHaveBeenLastCalledWith(failed.partnerId, expect.any(AbortSignal));
+      expect(initialization.open).toHaveBeenCalledExactlyOnceWith(ready, expect.any(AbortSignal));
+      expect(onOpenTask).toHaveBeenCalledExactlyOnceWith(ready.canonicalSessionId);
+      expect(initialization.retry).not.toHaveBeenCalled();
+      expect(initialization.configure).not.toHaveBeenCalled();
+      expect(active.open).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(7500); });
+      expect(load).toHaveBeenCalledTimes(4);
+    } finally { vi.useRealTimers(); }
   });
   it("shows activity, disables unavailable entries, searches and opens an exact Partner task", async () => {
     const active = transport();
@@ -641,6 +701,36 @@ describe("MobilePartnerDirectoryScreen", () => {
     await press(mobileMessage("en", "partnerInitialization.retry"));
     expect(initialization.retry).toHaveBeenCalledWith(failed, expect.any(AbortSignal));
     expect(onOpenTask).toHaveBeenCalledWith("remote-canonical");
+  });
+
+  it("cancels remote Partner preparation on Back before the directory unmounts", async () => {
+    const remote = { profileId: "remote", origin: "https://remote.test", serverId: "remote-node", connectionId: "remote-connection",
+      deviceId: "phone", displayName: "Remote node" };
+    const source = { key: mobilePartnerRosterSourceKey(remote), profile: remote, current: false };
+    const roster = new MobilePartnerRoster({ getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined },
+      async (_id, signal) => ({ sourceKey: source.key, ownerKey: "remote-roster", profile: remote, isCurrent: () => !signal.aborted,
+        list: async () => ({ ...catalog, partners: [pending] }), observation: () => undefined,
+        canonical: async () => { throw new Error("Unfinished Partner cannot open a generic Task."); } }));
+    roster.setSources([source]);
+    let navigation: AbortSignal | undefined;
+    let finish!: () => void;
+    const adopt: NonNullable<MobilePartnerDirectoryScreenProps["onOpenSourceInitialization"]> = async (_source, partner, signal) => {
+      navigation = signal;
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { ownerKey: "remote-owner", partnerId: partner.partnerId };
+    };
+    await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      { roster, onOpenSourceInitialization: adopt });
+    await act(async () => { await vi.waitFor(() => expect(roster.snapshot[0]?.status).toBe("online")); });
+    await act(async () => container.querySelector<HTMLButtonElement>(
+      '[data-testid="partnerDirectory.sourceItem.remote.pending"] [data-testid="partnerDirectory.item.pending"]')!.click());
+    expect(navigation?.aborted).toBe(false);
+    onBack.mockImplementation(() => expect(navigation?.aborted).toBe(true));
+    await press(mobileMessage("en", "common.back"));
+    expect(onBack).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    expect(container.querySelector('[data-testid="partnerInitialization.screen"]')).toBeNull();
+    expect(onOpenTask).not.toHaveBeenCalled();
   });
 
   it("opens cached Partner text read-only and retires it when the original source is forgotten", async () => {
