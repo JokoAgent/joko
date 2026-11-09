@@ -10,6 +10,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import {
   createClaudeCodeAdapter,
+  readClaudeWorkflowProgressFromProfile,
   CLAUDE_MANAGED_PROVIDER_SUPPORT,
   type ClaudeCodeCredentialPort
 } from "@joko/adapter-claude-code";
@@ -1293,6 +1294,7 @@ export async function createOrchestratorApplication(
   // origin. This endpoint follows the actual bind and is not discoverable.
   const bridgeEndpoint = internalBridgeEndpoint(config);
   let sessionHostForPi: SessionHost | undefined;
+  let modelWorkingContext: ModelWorkingContextCoordinator | undefined;
   const piHostCapabilities = [
     "review.isolated",
     ...HOST_COMPOSED_CAPABILITIES,
@@ -1380,6 +1382,12 @@ export async function createOrchestratorApplication(
       await remotePiProcesses.validate(binding, signal);
     },
     providers: providerSnapshot.providers,
+    canRefreshIdleModelEndpoint: sessionId => {
+      const session = store.findSession(sessionId)?.descriptor;
+      return session !== undefined && !session.archived && session.deletedAt === undefined
+        && store.listQueueItems({ sessionId, states: ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"], limit: 1 }).length === 0
+        && store.listRuns({ sessionId, states: ["queued", "running", "waiting", "retrying", "dispatch_unknown"], limit: 1 }).length === 0;
+    },
     nativeModels: providerAuth.listNativeModels().filter((model) =>
       availableNativeProviderIds.has(model.providerId)
       && modelRoutingEnabled(store, piBackendId, model.providerId, model.modelId)),
@@ -1402,6 +1410,9 @@ export async function createOrchestratorApplication(
     resolveMakerMemoryPrompt: (context, bridge) => bridge?.tools.some(tool => tool.serverId === MAKER_MEMORY_PROVIDER_ID)
       ? makerMemory.runtimePrompt(context.target.id)
       : undefined,
+    resolveModelAutoCompactionThreshold: (context, selection) => modelWorkingContext?.configuredAutoCompactionThreshold({
+      backendId: context.target.backendId, ...selection
+    }),
     isCompactionMemoryEnabled: (context) => makerMemory.enabledForBackend(context.target.backendId),
     onCompactionDigest: (input) => { makerMemory.writeCompactionDigest(input); },
     mcpBridge: bridgeGeneration.baseSnapshot,
@@ -1573,7 +1584,7 @@ export async function createOrchestratorApplication(
               captureSkillSourceAuthority: (workspaceId, signal) => remoteWorkspaceFiles.captureSkillSourceAuthority(workspaceId, signal),
               nativeSkillJournalRoot: join(config.dataDirectory, "remote-codex-skill-mounts", instanceId, String(generation))
             }),
-            resolveNativeMemoryEnabled: () => makerMemory.nativeEnabledForBackend(instanceId, false),
+            resolveNativeMemoryEnabled: () => makerMemory.nativeEnabledForBackend(instanceId),
             resolveNativeSkills: (context, signal) => piResources.runtimeSkillSnapshot(instanceId, context.target.id, signal, partnerConnections?.targetSkillReferences(privateResourceTarget(context) ?? context.target.id), context),
             resolveNativeSkillPolicy: context => partnerConnections?.nativeSkillPolicy(context),
             managedProviders,
@@ -1847,6 +1858,8 @@ export async function createOrchestratorApplication(
       providerDisplayName: providerId => store.getBackend(claudeCodeBackendId).descriptor.providers?.find(provider => provider.providerId === providerId)?.displayName ?? providerId,
       capabilities: () => store.getBackend(claudeCodeBackendId).descriptor.capabilities, version: () => store.getBackend(claudeCodeBackendId).descriptor.version,
       models: () => nativeRemoteModels(claudeCodeBackendId),
+      readWorkflowProgress: (home, input) => readClaudeWorkflowProgressFromProfile(input, { configurationDirectory: join(home, "claude"),
+        projectDirectoryName: process.env["CLAUDE_CODE_PROJECT_DIR_NAME"], redactValues: [home], redactText: value => credentials.redactText(value) }),
       create: creation => createHostedAgentClaudeAdapter({ creation, backendId: claudeCodeBackendId, providers, credentialPort: claudeCodeCredentialPort,
         fetch: claudeCodeOAuthFetch, ...(config.claudeCodeExecutable === undefined ? {} : { pathToExecutable: config.claudeCodeExecutable }) })
     }] });
@@ -1908,7 +1921,6 @@ export async function createOrchestratorApplication(
   let partnerSessionTasks: PartnerSessionTaskManager | undefined;
   let partnerTodos: PartnerTodoManager | undefined;
   let managedModelRuntimeForSession: ManagedModelRuntimeSystem | undefined;
-  let modelWorkingContext: ModelWorkingContextCoordinator | undefined;
   let sessionContextBudget: SessionContextBudgetCoordinator | undefined;
   const sessionHost: SessionHost = startupSessionHost = new SessionHost(store, artifacts, initialAdapters, {
     partnerLearning: {
@@ -2123,6 +2135,7 @@ export async function createOrchestratorApplication(
       const computer = hostedAgents.settings.captureComputer(), provider = hostedAgents.settings.captureProvider(input.backendId, input.providerId);
       const assertCurrent = () => { computer(); provider(); hostedAgents.assertGuestSelection(principal, input); }; assertCurrent(); return assertCurrent;
     },
+    captureWorkflowReadAccess: (principal, input) => hostedAgents.captureWorkflowReadAccess(principal, input),
     capture: (member, principal, modelIds, assertCurrent) => providerGroups!.captureHosted(member, principal, modelIds, assertCurrent) }));
   const personalDevelopmentRoot = join(config.dataDirectory, "personal-development");
   personalDevelopmentNativeBroker = new PersonalDevelopmentNativeBroker({
@@ -2171,7 +2184,10 @@ export async function createOrchestratorApplication(
     store,
     providers,
     sessionHost,
-    currentOwner: () => closed ? undefined : workingContextOwner
+    currentOwner: () => closed ? undefined : workingContextOwner,
+    defaultAutoCompactionThreshold: backendId => backendId === piBackendId ? projectPiSettingsDefaults(effectivePiSettings(
+      baseSettings, store.findSetting<unknown>("service", "orchestrator", `settings.pi.${backendId}`)?.value
+    )).autoCompactionThresholdPercent : undefined
   });
   sessionContextBudget = new SessionContextBudgetCoordinator(store, modelWorkingContext,
     (sessionId, target, check) => sessionHost.refreshModelWorkingContexts([target], check, undefined, sessionId),

@@ -51,7 +51,7 @@ import { createConnectTransport, createConnectionFetch, endpointTransportForNewD
 import { assertTrustedEndpointServerId, EndpointTrustError, formatTrustedNodeInvitation, irohTransportForRecipient, isEndpointTrustError, isLoopbackEndpoint, normalizeEndpointPublicKey, observeEndpointTrustFailure, pairingVerificationOrigin, requireIrohRelayInvitationRequest, type NewDeviceAuthorizationOptions, type NodePairingInvitation } from "@joko/connection-transport/trust";
 import { createWebTaskSharingApi } from "./task-sharing-api.js";
 import type { TaskSharingApi } from "@joko/contracts";
-import { TaskShareRuntimeService, BackgroundTaskOutputState, type BackgroundTaskOutput, type TaskShareRuntimeControl } from "@joko/contracts";
+import { TaskShareRuntimeService, BackgroundTaskOutputState, BackgroundWorkflowProgressSchema, type BackgroundTaskOutput, type TaskShareRuntimeControl } from "@joko/contracts";
 import { streamSharedOwnerEvents } from "./shared-owner-events.js";
 import { createTerminalGateway } from "./terminal-gateway.js";
 import { createPersonalDevelopmentGateway } from "./personal-development-gateway.js";
@@ -6812,7 +6812,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const output = result.output;
     if (!output || output.sessionId !== sessionId || output.backgroundTaskId !== backgroundTaskId
       || ![BackgroundTaskOutputState.AVAILABLE, BackgroundTaskOutputState.UNAVAILABLE, BackgroundTaskOutputState.FAILED].includes(output.state)
-      || new TextEncoder().encode(output.text).byteLength > 262_144) throw new GatewayError("The background output response changed owner or exceeded its limit.");
+      || new TextEncoder().encode(output.text).byteLength > 262_144
+      || output.workflow !== undefined && toBinary(BackgroundWorkflowProgressSchema, output.workflow).byteLength > 262_144) throw new GatewayError("The background output response changed owner or exceeded its limit.");
     return output;
   }
 
@@ -7947,6 +7948,22 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     validateWorkingContextTarget(target); validateWorkingContextObservation(observed);
     const scope = this.captureActionScope(signal);
     const response = await createClient(BackendService, scope.transport).resetModelWorkingContext({ operationId: randomUuid(), target: workingContextRoute(target), relatedTargets: (target.relatedTargets ?? []).map(workingContextRoute), expectedRevision: { value: observed.revision }, expectedSourceRevision: observed.sourceRevision }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return mapModelWorkingContext(response.context, target);
+  }
+
+  async setModelAutoCompactionThreshold(target: ModelWorkingContextRoute, observed: Pick<ModelWorkingContextView, "revision" | "sourceRevision">, percent: number | null, signal?: AbortSignal): Promise<ModelWorkingContextView> {
+    validateWorkingContextTarget(target);
+    validateWorkingContextObservation(observed);
+    if (percent !== null && !validModelCompactionPercent(percent)) throw new GatewayError("Invalid model compaction threshold.");
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(BackendService, scope.transport).setModelWorkingContext({
+      operationId: randomUuid(), target: workingContextRoute(target), expectedRevision: { value: observed.revision },
+      expectedSourceRevision: observed.sourceRevision,
+      autoCompactionThresholdChange: percent === null
+        ? { case: "restoreAutoCompactionThreshold", value: true }
+        : { case: "autoCompactionThresholdPercent", value: percent }
+    }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     return mapModelWorkingContext(response.context, target);
   }
@@ -12722,6 +12739,9 @@ function projectTimelineEvent(
     }
     case "retryChanged": {
       const maxAttempts = kind.value.maxAttempts;
+      const code = kind.value.error?.code;
+      const source = code === "PI_SUMMARIZATION_RETRY" ? "summarization"
+        : kind.value.state === RetryState.WAITING && code !== "CLAUDE_CODE_API_RETRY" ? "auto" : "unknown";
       replaceOrAppend({
         id: event.eventId,
         ...(kind.value.runId || event.identity?.runId ? { runId: kind.value.runId || event.identity?.runId } : {}),
@@ -12732,7 +12752,7 @@ function projectTimelineEvent(
         text: kind.value.error?.message || `Attempt ${kind.value.attemptNumber}`,
         retry: {
           state: retryTimelineState(kind.value.state),
-          source: kind.value.error?.code === "PI_SUMMARIZATION_RETRY" ? "summarization" : kind.value.state === RetryState.WAITING ? "auto" : "unknown",
+          source,
           attemptNumber: kind.value.attemptNumber,
           ...(maxAttempts === undefined || maxAttempts <= 0 ? {} : { maxAttempts }),
           ...(kind.value.retryAt === undefined ? {} : { retryAt: timestampMs(kind.value.retryAt) }),
@@ -19391,15 +19411,23 @@ function validateWorkingContextTarget(target: ModelWorkingContextTarget): void {
 function validateWorkingContextObservation(view: Pick<ModelWorkingContextView, "revision" | "sourceRevision">): void {
   if (view.revision < 0n || !validCatalogSnapshotToken(view.sourceRevision)) throw new GatewayError("Invalid working context observation.");
 }
+function validModelCompactionPercent(value: number): boolean { return Number.isSafeInteger(value) && value >= 50 && value <= 95; }
 function mapModelWorkingContext(context: ProtoModelWorkingContextView | undefined, target: ModelWorkingContextTarget): ModelWorkingContextView {
   if (context?.target === undefined || context.revision === undefined || context.target.backendId !== target.backendId || context.target.providerId !== target.providerId || context.target.modelId !== target.modelId) throw new GatewayError("Working context ownership changed.");
   const tokens = (value: bigint | undefined): number | undefined => { if (value === undefined) return undefined; const number = Number(value); if (!Number.isSafeInteger(number) || number <= 0) throw new GatewayError("Invalid working context value."); return number; };
+  const { autoCompactionThresholdPercent, defaultAutoCompactionThresholdPercent } = context;
+  if (defaultAutoCompactionThresholdPercent !== undefined && !validModelCompactionPercent(defaultAutoCompactionThresholdPercent)
+    || autoCompactionThresholdPercent !== undefined && (defaultAutoCompactionThresholdPercent === undefined || !validModelCompactionPercent(autoCompactionThresholdPercent))) {
+    throw new GatewayError("Invalid model compaction threshold metadata.");
+  }
   const view: ModelWorkingContextView = {
     target: workingContextRoute(target), revision: context.revision.value, sourceRevision: context.sourceRevision,
     ...(context.limitTokens === undefined ? {} : { limitTokens: tokens(context.limitTokens) }),
     ...(context.defaultContextWindowTokens === undefined ? {} : { defaultContextWindowTokens: tokens(context.defaultContextWindowTokens) }),
     ...(context.effectiveContextWindowTokens === undefined ? {} : { effectiveContextWindowTokens: tokens(context.effectiveContextWindowTokens) }),
     customized: context.customized, mixed: context.mixed, canConfigure: context.canConfigure,
+    ...(autoCompactionThresholdPercent === undefined ? {} : { autoCompactionThresholdPercent }),
+    ...(defaultAutoCompactionThresholdPercent === undefined ? {} : { defaultAutoCompactionThresholdPercent }),
     ...(context.blockedReason === undefined ? {} : { blockedReason: context.blockedReason }),
     ...(context.nativeContext === undefined ? {} : {
       nativeContext: {
