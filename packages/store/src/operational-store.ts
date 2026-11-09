@@ -8327,6 +8327,22 @@ export class OperationalStore {
     return undefined;
   }
 
+  /** Native read-only history may use only bindings actually adopted by this task. */
+  listSessionNativeBindings(sessionId: string, backendId: string, throughGeneration: number, adoptedThrough: number, limit = 200): NativeSessionBinding[] {
+    this.assertOpen();
+    this.getSession(sessionId);
+    if (!Number.isSafeInteger(throughGeneration) || throughGeneration < 0 || !Number.isSafeInteger(adoptedThrough) || adoptedThrough < 0
+      || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new StoreError("Native binding history bounds are invalid.");
+    return (this.database.prepare(`
+      SELECT native_opaque_ref, native_session_id, first_generation FROM native_binding_adoptions
+      WHERE session_id = ? AND backend_id = ? AND first_generation <= ? AND adopted_at <= ?
+      ORDER BY adopted_at DESC, revision DESC, native_opaque_ref LIMIT ?
+    `).all(sessionId, nonBlank(backendId, "Native binding Backend ID"), throughGeneration, adoptedThrough, limit) as Row[]).map(row => ({
+      opaqueRef: stringValue(row["native_opaque_ref"]), generation: numberValue(row["first_generation"]),
+      ...(row["native_session_id"] === null ? {} : { nativeSessionId: stringValue(row["native_session_id"]) })
+    }));
+  }
+
   private recordNativeBindingAdoption(sessionId: string, backendId: string, binding: NativeSessionBinding, at: number): void {
     this.database.prepare(`
       INSERT OR IGNORE INTO native_binding_adoptions(
@@ -8576,6 +8592,8 @@ export class OperationalStore {
       "providerId" | "modelId" | "effort" | "fastMode" | "binding">>, "effort"> & {
         /** `null` explicitly clears a stale effort when the selected model exposes none. */
         readonly effort?: string | null;
+        /** An explicit restore changes visibility without recording new task activity. */
+        readonly preserveActivityOnRestore?: true;
       },
     expectedRevision?: bigint,
     now = this.now(),
@@ -8634,7 +8652,7 @@ export class OperationalStore {
           ? null
           : asSqlInteger(descriptor.summarySourceCursor),
         clearSummary ? null : descriptor.summaryUpdatedAt ?? null,
-        now,
+        patch.archived === false && patch.preserveActivityOnRestore ? descriptor.updatedAt : now,
         asSqlInteger(this.requireActiveRevision()),
         id,
         asSqlInteger(current.revision)
@@ -10481,19 +10499,19 @@ export class OperationalStore {
       }
       const at = options.at ?? this.now();
       const row = this.database.prepare(`
-        SELECT q.id, q.attempt_id FROM queue_items q
+        SELECT q.id, q.attempt_id, q.backend_instance_generation FROM queue_items q
         JOIN queue_controls control ON control.session_id = q.session_id
         JOIN product_sessions session ON session.id = q.session_id
         JOIN backends backend ON backend.id = session.backend_id
         JOIN attempts attempt ON attempt.id = q.attempt_id AND attempt.run_id = q.run_id
-        WHERE q.state = 'accepted' AND q.backend_instance_generation IS NULL
-          AND attempt.backend_instance_generation IS NULL
+        WHERE q.state = 'accepted'
+          AND (q.backend_instance_generation IS NULL OR q.backend_instance_generation = backend.instance_generation)
+          AND attempt.backend_instance_generation IS q.backend_instance_generation
           AND q.session_id = ? AND control.paused = 0
           AND NOT EXISTS (
             SELECT 1 FROM queue_items preceding
             WHERE preceding.session_id = q.session_id
               AND preceding.state = 'accepted'
-              AND preceding.backend_instance_generation IS NULL
               AND (
                 preceding.position < q.position
                 OR (
@@ -10523,37 +10541,39 @@ export class OperationalStore {
       `).get(sessionId, at, at, options.backendInstanceGeneration) as Row | undefined;
       if (row === undefined) return undefined;
       const id = stringValue(row["id"]);
-      const attemptId = stringValue(row["attempt_id"]);
-      const attemptResult = this.database.prepare(`
-        UPDATE attempts
-        SET backend_instance_generation = ?, revision = ?
-        WHERE id = ? AND backend_instance_generation IS NULL
-          AND EXISTS (
-            SELECT 1
-            FROM queue_items queue
-            JOIN product_sessions session ON session.id = queue.session_id
-            JOIN backends backend ON backend.id = session.backend_id
-            WHERE queue.id = ? AND queue.state = 'accepted'
-              AND queue.attempt_id = attempts.id
-              AND queue.run_id = attempts.run_id
-              AND queue.backend_instance_generation IS NULL
-              AND backend.instance_generation = ?
-          )
-      `).run(
-        options.backendInstanceGeneration,
-        asSqlInteger(this.requireActiveRevision()),
-        attemptId,
-        id,
-        options.backendInstanceGeneration
-      );
-      if (attemptResult.changes !== 1) {
-        throw new StoreError("The queue Attempt Backend instance claim lost its authority fence.");
+      if (row["backend_instance_generation"] === null) {
+        const attemptResult = this.database.prepare(`
+          UPDATE attempts
+          SET backend_instance_generation = ?, revision = ?
+          WHERE id = ? AND backend_instance_generation IS NULL
+            AND EXISTS (
+              SELECT 1
+              FROM queue_items queue
+              JOIN product_sessions session ON session.id = queue.session_id
+              JOIN backends backend ON backend.id = session.backend_id
+              WHERE queue.id = ? AND queue.state = 'accepted'
+                AND queue.attempt_id = attempts.id
+                AND queue.run_id = attempts.run_id
+                AND queue.backend_instance_generation IS NULL
+                AND backend.instance_generation = ?
+            )
+        `).run(
+          options.backendInstanceGeneration,
+          asSqlInteger(this.requireActiveRevision()),
+          stringValue(row["attempt_id"]),
+          id,
+          options.backendInstanceGeneration
+        );
+        if (attemptResult.changes !== 1) {
+          throw new StoreError("The queue Attempt Backend instance claim lost its authority fence.");
+        }
       }
       const result = this.database.prepare(`
         UPDATE queue_items
         SET state = 'dispatching', backend_instance_generation = ?,
             dispatched_at = ?, updated_at = ?, revision = ?
-        WHERE id = ? AND state = 'accepted' AND backend_instance_generation IS NULL
+        WHERE id = ? AND state = 'accepted'
+          AND (backend_instance_generation IS NULL OR backend_instance_generation = ?)
           AND EXISTS (
             SELECT 1
             FROM product_sessions session
@@ -10573,6 +10593,7 @@ export class OperationalStore {
         at,
         asSqlInteger(this.requireActiveRevision()),
         id,
+        options.backendInstanceGeneration,
         options.backendInstanceGeneration,
         options.backendInstanceGeneration
       );
@@ -10609,11 +10630,13 @@ export class OperationalStore {
       const at = this.now();
       const attemptId = `attempt-${randomUUID()}`;
       this.finishAttempt(attempt.id, error, at);
+      // The earlier send was rejected, but the Queue's Backend instance
+      // ownership is immutable. Its new Attempt keeps the same owner.
       this.createAttempt({ id: attemptId, runId: item.runId, ordinal: attempt.ordinal + 1,
-        generation: attempt.generation, startedAt: at });
+        generation: attempt.generation, backendInstanceGeneration: item.backendInstanceGeneration, startedAt: at });
       this.database.prepare(`
         UPDATE queue_items SET state = 'accepted', disposition = 'prompt', attempt_id = ?,
-          backend_instance_generation = NULL, dispatched_at = NULL, body_hash = ?, body_json = ?,
+          dispatched_at = NULL, body_hash = ?, body_json = ?,
           updated_at = ?, revision = ? WHERE id = ?
       `).run(attemptId, operationBodyHash(body), serializeJson(body), at, asSqlInteger(this.requireActiveRevision()), item.id);
       this.appendQueueEvent(this.getQueueItem(item.id), session, `dispatch:${item.id}:steer-fallback`);
@@ -12214,6 +12237,19 @@ export class OperationalStore {
         AND json_extract(event.payload_json, '$.payload.type') = 'background_task'
       ORDER BY event.global_cursor
     `).all(normalizedSessionId) as Row[]).map(eventFromRow);
+  }
+
+  findSessionBackgroundTaskEvent(sessionId: string, taskId: string): PersistedEvent | undefined {
+    this.assertOpen(); this.getSession(sessionId);
+    const row = this.database.prepare(`
+      SELECT event.* FROM events AS event
+      LEFT JOIN message_event_tombstones AS tombstone ON tombstone.event_id = event.id
+      WHERE event.session_id = ? AND tombstone.event_id IS NULL
+        AND json_extract(event.payload_json, '$.payload.type') = 'background_task'
+        AND json_extract(event.payload_json, '$.payload.taskId') = ?
+      ORDER BY event.global_cursor DESC LIMIT 1
+    `).get(sessionId, nonBlank(taskId, "Background task ID")) as Row | undefined;
+    return row === undefined ? undefined : eventFromRow(row);
   }
 
   /**

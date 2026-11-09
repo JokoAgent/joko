@@ -8304,6 +8304,56 @@ describe("SessionHost", () => {
     expect(adapter.resumeCalls).toBe(resumes);
   });
 
+  it("reads the durable workflow owner after task termination, runtime close and Host restart without resuming it", async () => {
+    const adapter = new BackgroundTaskRuntimeFakeAdapter(), fixture = await createFixture(adapter);
+    const sessionId = (await fixture.host.createSession({ operationId: "create-durable-workflow", connection: fixture.connection,
+      targetId: "target-one", title: "Workflow", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    const result = { status: "available" as const, text: "", totalBytes: 300, truncated: false, capturedAtMs: Date.now(),
+      workflow: { runId: "workflow-run", status: "done", phases: [{ index: 1, title: "Review" }], agents: [{ label: "Reviewer", state: "done" }], logs: ["Durable log"] } };
+    const output = vi.fn(async (input: import("@joko/core").BackgroundWorkflowReadInput) => { input.assertCurrent(); return result; });
+    Object.assign(adapter, { getBackgroundWorkflowProgress: output });
+    expect((await fixture.host.getBackgroundTaskOutput(sessionId, "missing-workflow")).status).toBe("unavailable"); expect(output).not.toHaveBeenCalled();
+    await adapter.emitBackgroundTask({ taskId: "owned-workflow", title: "Review", state: "running" });
+    expect((await fixture.host.getBackgroundTaskOutput(sessionId, "owned-workflow")).workflow).toEqual(result.workflow);
+    const adopted = fixture.store.getSession(sessionId).descriptor.binding;
+    expect(output.mock.calls[0]![0].bindings).toContainEqual(adopted);
+    expect(output.mock.calls[0]![0].target.workspaceRoot).toBe(fixture.directory);
+    await adapter.emitBackgroundTask({ taskId: "owned-workflow", title: "Review", state: "completed" });
+    await fixture.host.close(sessionId);
+    const resumes = adapter.resumeCalls;
+    expect((await fixture.host.getBackgroundTaskOutput(sessionId, "owned-workflow")).workflow).toEqual(result.workflow);
+    expect(adapter.resumeCalls).toBe(resumes);
+    await fixture.host.dispose();
+    const restartedAdapter = new BackgroundTaskRuntimeFakeAdapter(); Object.assign(restartedAdapter, { getBackgroundWorkflowProgress: output });
+    const restarted = new SessionHost(fixture.store, fixture.artifacts, [restartedAdapter]);
+    cleanups.push(() => restarted.dispose()); await restarted.initialize();
+    expect((await restarted.getBackgroundTaskOutput(sessionId, "owned-workflow")).workflow?.logs).toEqual(["Durable log"]);
+    expect(restartedAdapter.resumeCalls).toBe(0);
+    expect(fixture.store.findSessionBackgroundTaskEvent(sessionId, "owned-workflow")?.payload).toMatchObject({ state: "completed" });
+  });
+
+  it("rejects workflow observations when their task generation, target revision or caller authority retires during IO", async () => {
+    const adapter = new BackgroundTaskRuntimeFakeAdapter(), fixture = await createFixture(adapter);
+    const sessionId = (await fixture.host.createSession({ operationId: "create-workflow-race", connection: fixture.connection,
+      targetId: "target-one", title: "Workflow", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    await adapter.emitBackgroundTask({ taskId: "owned-workflow", title: "Review", state: "running" });
+    let mutate: () => Promise<void> | void = () => undefined;
+    const output = vi.fn(async (input: import("@joko/core").BackgroundWorkflowReadInput) => {
+      await mutate(); input.assertCurrent(); return { status: "available" as const, text: "", totalBytes: 0, truncated: false, capturedAtMs: Date.now(),
+        workflow: { runId: "workflow-run", status: "running", phases: [], agents: [], logs: [] } };
+    });
+    Object.assign(adapter, { getBackgroundWorkflowProgress: output });
+    const abort = new AbortController(); mutate = () => abort.abort();
+    await expect(fixture.host.getBackgroundTaskOutput(sessionId, "owned-workflow", 16_384, { signal: abort.signal })).rejects.toThrow();
+    mutate = async () => { await fixture.host.registerTarget({ ...fixture.store.getTarget("target-one").descriptor, displayName: "Replaced target" }); };
+    await expect(fixture.host.getBackgroundTaskOutput(sessionId, "owned-workflow")).rejects.toThrow(/owner changed/u);
+    mutate = () => {
+      const session = fixture.store.getSession(sessionId);
+      fixture.store.updateSession(sessionId, { binding: { ...session.descriptor.binding, generation: session.descriptor.binding.generation + 1 } }, session.revision);
+    };
+    await expect(fixture.host.getBackgroundTaskOutput(sessionId, "owned-workflow")).rejects.toThrow(/owner changed/u);
+  });
+
   it("persists one observable active-to-terminal background task edge", async () => {
     const adapter = new BackgroundTaskRuntimeFakeAdapter();
     const fixture = await createFixture(adapter);
@@ -15202,16 +15252,28 @@ describe("SessionHost", () => {
     const source = store.getSession(sessionId).descriptor.binding;
     const submit = (host: SessionHost, operationId: string, text: string) => host.enqueueInput({ operationId, connection, sessionId,
       prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
-    for (const [index, reply] of ["Retain this answer", "Erase this answer"].entries()) {
+    const originalReplies = ["Retain this answer", "Erase this answer"];
+    const assistantReplies = (activeNativeTimeline: boolean) => store.listEvents({ sessionId, activeNativeTimeline })
+      .flatMap(event => event.payload.type === "message_complete" && event.payload.role === "assistant"
+        ? [{ ...event, payload: event.payload }] : []);
+    for (const [index, reply] of originalReplies.entries()) {
       const queued = submit(first.host, `codex-delete-original-${index}`, `Original request ${index}`);
       await eventually(() => store.getQueueItem(queued.queueItemId).state === "backend_accepted");
       await fake.completeTurn(source.nativeSessionId!, reply);
       await eventually(() => store.getRun(queued.runId).descriptor.state === "completed");
+      expect(fake.threads.get(source.nativeSessionId!)?.turns[index]).toMatchObject({ status: "completed",
+        items: expect.arrayContaining([expect.objectContaining({ type: "agentMessage", text: reply })]) });
     }
     await first.host.inspect(sessionId);
-    const replies = store.listEvents({ sessionId, activeNativeTimeline: true }).filter(event =>
-      event.payload.type === "message_complete" && event.payload.role === "assistant");
-    expect(replies).toHaveLength(2);
+    await vi.waitFor(() => {
+      expect(assistantReplies(true).map(event => event.payload.blocks), JSON.stringify({
+        marker: store.findLatestNativeSessionChange(sessionId)?.payload,
+        durable: assistantReplies(false).map(event => ({ blocks: event.payload.blocks, identity: event.payload.nativeHistory?.identity })),
+        diagnostics: store.listDiagnostics({ limit: 5 }).map(({ code, component, message }) => ({ code, component, message }))
+      }, (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value))
+        .toEqual(originalReplies.map(text => [{ kind: "text", text }]));
+    });
+    const replies = assistantReplies(true);
     const snapshotBeforeDeletion = activeNativeTimeline(store.listEvents({ sessionId }), source);
     expect(snapshotBeforeDeletion.filter(event => event.payload.type === "message_complete" && event.payload.role === "assistant")
       .map(event => event.id)).toEqual(replies.map(event => event.id));
