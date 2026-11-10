@@ -77,6 +77,7 @@ export const CAPABILITIES = [
   "model.working_context",
   "provider.managed_catalog",
   "provider.account_usage",
+  "provider.account_resets",
   "provider.login",
   "provider.logout",
   "provider.refresh",
@@ -421,6 +422,7 @@ export interface ProviderModel {
     | "openai-completions"
     | string;
   readonly contextWindow: number;
+  readonly contextWindowMax?: number;
   readonly maxOutputTokens: number;
   readonly contextWindowSource?: "declared" | "estimated";
   readonly maxOutputTokensSource?: "declared" | "estimated";
@@ -635,6 +637,32 @@ export interface ProviderAccountUsageSnapshot {
   readonly observedAt: number;
 }
 
+export interface NativeModelUsage {
+  readonly modelId: string;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly totalTokens: number;
+  readonly cost: number;
+  readonly tokensComplete: boolean;
+  readonly costComplete: boolean;
+}
+
+/** Closed native requests whose counters are included in the same accounting stream. */
+export interface NativeUsageRequest {
+  readonly requestId: string;
+  readonly modelId: string;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly totalTokens: number;
+  readonly fastMode: boolean;
+  readonly requestedAt: number;
+  readonly cacheWrite1hTokens?: number;
+}
+
 export interface UsageSnapshot {
   /** Native accounting-stream provenance for the Adapter/Host port, never a service Run total. */
   readonly nativeAccounting?: {
@@ -642,6 +670,9 @@ export interface UsageSnapshot {
     readonly tokensComplete: boolean;
     readonly costComplete: boolean;
     readonly costEstimated: boolean;
+    /** Cumulative per-model portions of this same stream, including native internal tasks. */
+    readonly models?: readonly NativeModelUsage[];
+    readonly requests?: readonly NativeUsageRequest[];
   };
   readonly inputTokens: number;
   readonly outputTokens: number;
