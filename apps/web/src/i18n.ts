@@ -3,8 +3,10 @@ import { presentJokoServiceTerminology } from "./i18n/service-terminology.js";
 import { deviceAuthorizationEnglish, deviceAuthorizationChinese } from './i18n/device-authorization.js';
 import { connectionEntriesEnglish, connectionEntriesChinese } from './i18n/connection-entries.js';
 import { serverAccessEnglish, serverAccessChinese } from '@joko/contracts/server-access';
+import { providerAccountResetEnglish, providerAccountResetChinese } from '@joko/contracts';
 
 const en = {
+  ...providerAccountResetEnglish,
   "contextBudget.title": "Task context budget",
   "contextBudget.help": "Applies to this task at a safe runtime boundary. The context ring continues to show the Backend's actual window. Model limits and physical capacity take precedence.",
   "contextBudget.default": "Model default ({tokens})",
@@ -509,7 +511,8 @@ const en = {
   "settings.modelAdvanced.contextReadOnly": "Working context cannot be changed on this route.",
   "settings.modelAdvanced.resetContext": "Restore default context",
   "settings.modelAdvanced.contextInvalid": "Enter a whole number from {min} to 100,000 K, or clear the field to restore the default.",
-  "settings.modelAdvanced.overCapacity": "This budget exceeds the declared model window. The upstream may reject it; this setting does not enlarge the model's capacity.",
+  "settings.modelAdvanced.overCapacity": "This budget exceeds the reported model capacity. The upstream may reject it; this setting does not enlarge the model's capacity.",
+  "settings.modelAdvanced.maximumContext": "Maximum context capacity",
   "settings.modelAdvanced.contextFailed": "Working context could not be saved or loaded. The last committed value was read again where possible.",
   "settings.modelAdvanced.compactionThreshold": "Pi auto-compaction threshold",
   "settings.modelAdvanced.compactionThresholdHint": "Set how much of the working context Pi can use before it compacts this model's context automatically.",
@@ -6618,6 +6621,7 @@ export type MessageKey = keyof typeof en;
 export const messageKeys: readonly MessageKey[] = Object.freeze(Object.keys(en) as MessageKey[]);
 
 const zhBase: Record<MessageKey, string> = {
+  ...providerAccountResetChinese,
   "contextBudget.title": "任务上下文预算",
   "contextBudget.help": "仅用于本任务，在安全的运行边界生效。上下文圆环继续显示 Backend 的实际窗口；模型级上限和物理容量优先。",
   "contextBudget.default": "跟随模型默认（{tokens}）",
@@ -7205,7 +7209,8 @@ const zhBase: Record<MessageKey, string> = {
   "settings.modelAdvanced.contextReadOnly": "此路由的工作上下文不可更改。",
   "settings.modelAdvanced.resetContext": "恢复默认上下文",
   "settings.modelAdvanced.contextInvalid": "输入 {min} 至 100,000 K 的整数，或清空字段以恢复默认。",
-  "settings.modelAdvanced.overCapacity": "此预算超过模型声明的窗口，上游可能拒绝；该设置不会扩大模型容量。",
+  "settings.modelAdvanced.overCapacity": "此预算超过模型报告的容量，上游可能拒绝；该设置不会扩大模型容量。",
+  "settings.modelAdvanced.maximumContext": "最大上下文容量",
   "settings.modelAdvanced.contextFailed": "无法保存或加载工作上下文。已尽可能重新读取最后提交的值。",
   "settings.modelAdvanced.compactionThreshold": "Pi 自动压缩阈值",
   "settings.modelAdvanced.compactionThresholdHint": "设置此模型使用多少工作上下文后，Pi 自动开始压缩。",

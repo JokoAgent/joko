@@ -399,6 +399,7 @@ export interface ModelAdvancedMetadataView {
   readonly outboundProtocol?: string;
   readonly protocolMode?: "matching" | "compatibility" | "unknown";
   readonly contextWindowSource?: "declared" | "estimated";
+  readonly contextWindowMax?: number;
   readonly maxOutputTokensSource?: "declared" | "estimated";
 }
 
@@ -3940,7 +3941,12 @@ export interface ProviderModelConfigurationView {
   readonly supportsFastMode: boolean;
   readonly defaultVisible?: boolean;
   readonly supportsTools?: boolean;
+  readonly inheritedFields?: readonly ProviderModelInheritedFieldView[];
+  readonly contextWindowMaxTokens?: number;
 }
+
+export type ProviderModelInheritedFieldView = "name" | "contextWindowTokens" | "maximumOutputTokens" | "inputModalities"
+  | "reasoning" | "thinkingLevels" | "supportsFastMode" | "supportsTools";
 
 export interface ProviderSamplingConfigurationView {
   readonly temperature?: number;
@@ -6204,6 +6210,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   getSessionContextBudget?(sessionId: string, generation: bigint, signal?: AbortSignal): Promise<import("@joko/contracts").SessionContextBudgetView>;
   setSessionContextBudget?(observed: import("@joko/contracts").SessionContextBudgetView, tokens: number | undefined, signal?: AbortSignal): Promise<void>;
   readProviderAccountBalance?(backendId: string, providerId: string, forceRefresh: boolean, signal?: AbortSignal): Promise<import("@joko/contracts").ProviderAccountBalanceResult>;
+  providerAccountResets?(): import("@joko/contracts").ProviderAccountResetApi | undefined;
   readTaskProviderGroupUsage?(sessionId: string, generation: bigint, signal?: AbortSignal): Promise<import("./provider-group-task-usage.js").TaskProviderGroupUsageView | undefined>;
   readTaskProviderGroupRebalance?(sessionId: string, generation: bigint, signal?: AbortSignal): Promise<import("@joko/contracts").ProviderGroupRebalanceView | undefined>;
   getArtifactStorageStats(protectedSha256?: readonly string[]): Promise<ArtifactStorageMaintenanceView>;

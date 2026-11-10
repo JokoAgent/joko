@@ -17,7 +17,7 @@ import { ModelSourceKind, PermissionMode } from "@joko/contracts";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
-import { mobileUsageProviderKey, type MobileProviderUsageTransport } from "./mobile-account-usage";
+import { mobileUsageProviderKey, mobileAccountResetControls, type MobileProviderUsageTransport } from "./mobile-account-usage";
 import { MobileAccountUsageSummary, mobileModelAccountQuotaLabel } from "./MobileAccountUsageSummary";
 import { MobileModelQuotaBar } from "./MobileModelQuotaBar";
 import { mobileAccountUsageWindows } from "./mobile-account-usage";
@@ -245,6 +245,7 @@ export function MobileRuntimeControlsSheet({
             onRemoveFavorite={() => activeFavorite && mutateFavorite({ kind: "remove", favoriteId: activeFavorite.favoriteId })} />}
           {view.kind === "model" && activeRoute && providerUsageTransport?.providers.some(provider => provider.backendId === activeRoute.backendId && provider.providerId === activeRoute.providerId)
             && <MobileAccountUsageSummary snapshot={accountUsage.snapshots[mobileUsageProviderKey(activeRoute)]}
+              reset={mobileAccountResetControls(providerUsageTransport, activeRoute.backendId, activeRoute.providerId, activeRoute.source?.kind)}
               modelId={activeRoute.modelId} providerName={activeRoute.providerName} loading={accountUsage.loading} failed={accountUsage.failed}
               now={accountUsage.now} colors={colors} locale={locale} />}
           {view.kind === "permission" && <PermissionOptions controls={controls} disabled={disabled} locale={locale}
@@ -340,6 +341,7 @@ function RootControls({ controls, routes, query, disabled, colors, locale, onQue
           {showProvider && <Text style={[styles.providerHeading, { color: colors.muted }]}>{mobileModelSourceLabel(route)}</Text>}
           {showProvider && providerUsageTransport?.providers.some(provider => provider.backendId === route.backendId && provider.providerId === route.providerId)
             && <MobileAccountUsageSummary snapshot={accountUsage.snapshots[mobileUsageProviderKey(route)]} providerName={route.providerName}
+              reset={mobileAccountResetControls(providerUsageTransport, route.backendId, route.providerId, route.source?.kind)}
               loading={accountUsage.loading} failed={accountUsage.failed} now={accountUsage.now} colors={colors} locale={locale} />}
           <Pressable accessibilityRole="radio" accessibilityState={{ selected, disabled }} disabled={disabled}
             accessibilityLabel={`${route.displayName}, ${route.providerName}`}
@@ -435,6 +437,8 @@ function ModelOptions({ route, controls, selection, favorite, disabled, colors, 
       <Text style={[styles.modelTitle, { color: colors.ink }]}>{route.displayName}</Text>
       <Text style={[styles.caption, { color: colors.muted }]}>{route.providerName} · {route.providerId}/{route.modelId}</Text>
       <Text style={[styles.caption, { color: colors.muted }]}>{formatMobileTokenLimit(route.contextWindowTokens, locale)}</Text>
+      <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, route.contextWindowSource === "declared" ? "controls.contextDeclared" : route.contextWindowSource === "estimated" ? "controls.contextEstimated" : "controls.contextUnknown")}</Text>
+      {route.contextWindowMaxTokens !== undefined && <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "controls.maximumContext", { tokens: formatMobileTokenLimit(route.contextWindowMaxTokens, locale) })}</Text>}
     </View>
     {(route.canSetEffort ?? controls.canSetEffort) && route.efforts.length > 0 && <>
       <SectionTitle label={mobileMessage(locale, "common.effort")} colors={colors} />
