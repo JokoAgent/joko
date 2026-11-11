@@ -12,7 +12,9 @@ import { readSessionArchivePreview } from "@joko/contracts";
 import { builtinSkillIntentForText, resolveBuiltinSkillDraft } from "./builtin-skill-intent.js";
 import { projectProviderGroupRebalance } from "@joko/contracts";
 import { McpAppService, McpAppServiceOperateRequestSchema, McpAppServiceOperateResponseSchema } from "@joko/contracts";
-import { EXTENSION_MAIN_VIEW_KEEPALIVE_HEADER, ExtensionCardService, ExtensionNetworkService, ExtensionOAuthService, ExtensionTaskService, ExtensionOAuthServiceGetFlowRequestSchema, ExtensionOAuthServiceGetFlowResponseSchema, ExtensionAuthorizationPhase } from "@joko/contracts";
+import { EXTENSION_MAIN_VIEW_KEEPALIVE_HEADER, EXTENSION_OAUTH_INVALIDATION_SCOPE, ExtensionCardService, ExtensionNetworkService, ExtensionOAuthService,
+  ExtensionTaskService, ExtensionOAuthServiceGetFlowRequestSchema, ExtensionOAuthServiceGetFlowResponseSchema, ExtensionAuthorizationPhase,
+  SnapshotInvalidationReason } from "@joko/contracts";
 import { extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import type { McpAppApi } from "./model.js";
 import type { ExtensionProjectView, ExtensionProjectStateView } from "./model.js";
@@ -704,6 +706,7 @@ import type {
   ExtensionLibrarySessionView,
   ExtensionLibrarySourceMatch,
   ExtensionLibrarySqlResultView,
+  ExtensionLibrarySqlStatementView,
   ExtensionLibrarySqlValueView,
   ExtensionLibraryTrashEntryView,
   ExtensionMainViewIconView,
@@ -6324,6 +6327,38 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return mapExtensionMainViewSurface(response.surface);
   }
 
+  async openExtensionTaskView(extensionId: string, expectedRevision: bigint, sessionId: string, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView> {
+    const scope = this.captureActionScope(signal), client = createClient(ExtensionService, scope.transport);
+    const response = await client.openExtensionTaskView({ extensionId, expectedRevision: { value: expectedRevision }, sessionId }, { signal: scope.signal });
+    try {
+      scope.signal.throwIfAborted();
+      if (!response.surface) throw new GatewayError("Orchestrator returned an empty plugin task view.");
+      const surface = mapExtensionMainViewSurface(response.surface);
+      if (surface.extensionId !== extensionId || surface.purpose !== "task" || surface.taskSessionId !== sessionId) {
+        throw new GatewayError("Orchestrator returned a plugin page for another task.");
+      }
+      return surface;
+    } catch (error) {
+      if (response.surface?.surfaceId) void client.closeExtensionMainView({ surfaceId: response.surface.surfaceId }, { timeoutMs: 5_000 }).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async watchExtensionTaskViews(focusedSessionId: string | undefined, signal: AbortSignal,
+    onOpen: (event: import("./model.js").ExtensionTaskViewOpenView) => void): Promise<void> {
+    const scope = this.captureActionScope(signal), client = createClient(ExtensionService, scope.transport);
+    for await (const response of client.watchExtensionTaskViews({ focusedSessionId: focusedSessionId ?? "" }, { signal: scope.signal })) {
+      scope.signal.throwIfAborted();
+      const event = response.open;
+      if (!event) continue;
+      if (!/^[a-f0-9-]{36}$/u.test(event.requestId) || !/^extension_[a-f0-9]{32}$/u.test(event.extensionId)
+        || !event.extensionRevision?.value || !/^[A-Za-z0-9._:-]{1,512}$/u.test(event.sessionId)) {
+        throw new GatewayError("Orchestrator returned an invalid plugin task-view request.");
+      }
+      onOpen({ ...event, extensionRevision: event.extensionRevision.value });
+    }
+  }
+
   async closeExtensionMainView(surfaceId: string, signal?: AbortSignal): Promise<boolean> {
     const scope = this.captureActionScope(signal);
     const response = await createClient(ExtensionService, scope.transport).closeExtensionMainView(
@@ -11291,7 +11326,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           const changedGuestBinding = sharedTask && !duplicate && kind?.case === "sessionChanged" && kind.value.session !== undefined
             && kind.value.session.sessionId === this.#rawSnapshot?.sessions[0]?.sessionId
             && kind.value.session.nativeBinding?.runtimeGeneration !== this.#rawSnapshot?.sessions[0]?.nativeBinding?.runtimeGeneration;
-          const invalidated = kind?.case === "projectionInvalidated" || changedGuestBinding;
+          const invalidated = (kind?.case === "projectionInvalidated" && !isExtensionOAuthInvalidation(event)) || changedGuestBinding;
           const matchedDeletion = this.messageDeletionFromEvent(event);
           const deletionApplied = matchedDeletion?.deletion.applied === "receipt";
           if (matchedDeletion !== undefined) {
@@ -11917,6 +11952,12 @@ export interface EventProjectionResult {
   readonly refresh: "none" | "batched" | "authoritative";
 }
 
+function isExtensionOAuthInvalidation(event: Event): boolean {
+  const kind = event.payload?.kind;
+  return kind?.case === "projectionInvalidated" && kind.value.scope === EXTENSION_OAUTH_INVALIDATION_SCOPE
+    && kind.value.reason === SnapshotInvalidationReason.PROJECTION_REBUILT;
+}
+
 /**
  * Applies one already continuity-checked event to the client projection.
  * Entity events contain complete replacements, while token/tool/status events
@@ -11944,6 +11985,8 @@ export function projectSnapshotEvent(
   const kind = event.payload?.kind;
 
   if (kind?.case === "projectionInvalidated") {
+    if (isExtensionOAuthInvalidation(event)) return { rawSnapshot: raw, snapshot: cursor === undefined ? projected
+      : { ...projected, extensionOAuthRevision: cursor.sequence }, refresh: "none" };
     return { ...retireTimelineHistory(raw, projected, undefined, cursor?.sequence), refresh: "authoritative" };
   }
   if (kind?.case === undefined) {
@@ -13913,6 +13956,7 @@ export function mapSnapshot(
     resources: snapshot.resources.filter((resource) => resource.state !== ResourceState.REMOVED).map(mapResource),
     extensions: snapshot.extensionCatalog?.entries.map(mapExtensionCatalogEntry) ?? [],
     extensionCatalogRevision: snapshot.extensionCatalog?.revision?.value ?? 0n,
+    extensionOAuthRevision: snapshot.resumeCursor?.sequence ?? 0n,
     extensionCatalogRecovered: snapshot.extensionCatalog?.recoveredFromCorruption ?? false,
     commands: snapshot.runtimeCommands.filter((command) => command.loaded).map(mapRuntimeCommand),
     remoteConnections: snapshot.connections.map(mapRemoteConnection),
@@ -18525,6 +18569,8 @@ function mapExtensionCatalogEntry(extension: ProtoExtensionCatalogEntry): Extens
   const settings = extension.settings === undefined ? undefined : { ...(extension.settings.title === undefined ? {} : { title: extension.settings.title }),
     height: extension.settings.height, mobileCustom: extension.settings.mobileCustom };
   if (settings && (!Number.isInteger(settings.height) || settings.height < 160 || settings.height > 800 || settings.title !== undefined && (!settings.title.trim() || settings.title.length > 80))) throw new GatewayError("Plugin settings declaration is invalid.");
+  const taskView = extension.taskView === undefined ? undefined : { title: extension.taskView.title };
+  if (taskView?.title !== undefined && (!taskView.title.trim() || taskView.title.length > 64)) throw new GatewayError("Plugin task-view declaration is invalid.");
   return {
     id: extension.extensionId,
     revision,
@@ -18542,6 +18588,7 @@ function mapExtensionCatalogEntry(extension: ProtoExtensionCatalogEntry): Extens
     description: extension.description,
     enabled: extension.enabled,
     ...(mainView === undefined ? {} : { mainView }),
+    ...(taskView === undefined ? {} : { taskView }),
     ...(library === undefined ? {} : { library }),
     ...(settings === undefined ? {} : { settings }),
     sidebarSupported: extension.sidebarSupported,
@@ -18656,6 +18703,7 @@ function mapExtensionMainViewSurface(surface: ProtoExtensionMainViewSurface): Ex
     || surface.backendId.trim() === "" || backendRevision === undefined || backendRevision < 1n
     || backendGeneration === undefined || expiresAt === undefined || !Number.isSafeInteger(expiresAt) || expiresAt < 0
     || !validExtensionSurfaceEndpoint(surface.endpoint, surface.surfaceId) || surface.mobileSettings && !surface.settings
+    || surface.taskSessionId !== undefined && (surface.settings || !/^[A-Za-z0-9._:-]{1,512}$/u.test(surface.taskSessionId))
     || surface.title !== undefined && (surface.title.trim() !== surface.title || surface.title.length === 0 || surface.title.length > 80)) {
     throw new GatewayError("Orchestrator returned an invalid Extension main-view surface.");
   }
@@ -18676,6 +18724,7 @@ function mapExtensionMainViewSurface(surface: ProtoExtensionMainViewSurface): Ex
     ...(icon === undefined ? {} : { icon }),
     expiresAt,
     ...(surface.settings ? { purpose: "settings" as const } : {}),
+    ...(surface.taskSessionId === undefined ? {} : { purpose: "task" as const, taskSessionId: surface.taskSessionId }),
     ...(surface.mobileSettings ? { mobileSettings: true as const } : {})
   };
 }
@@ -18802,9 +18851,11 @@ function mapExtensionLibraryGrace(value: ProtoExtensionLibraryGraceEntry): Exten
 }
 
 function mapExtensionLibraryCall(call: ExtensionLibraryCallView) {
-  const statement = (value: { readonly sql: string; readonly parameters?: readonly ExtensionLibrarySqlValueView[] }) => ({
+  const statement = (value: ExtensionLibrarySqlStatementView) => ({
     sql: value.sql,
-    parameters: (value.parameters ?? []).map(mapExtensionLibrarySqlValueInput)
+    parameters: (value.parameters ?? []).map(mapExtensionLibrarySqlValueInput),
+    namedParameters: Object.fromEntries(Object.entries(value.namedParameters ?? {})
+      .map(([name, parameter]) => [name, mapExtensionLibrarySqlValueInput(parameter)] as const))
   });
   switch (call.kind) {
     case "read": return create(ExtensionLibraryCallSchema, { operation: { case: "read", value: {
