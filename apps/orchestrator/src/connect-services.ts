@@ -210,6 +210,7 @@ import {
 } from "./extension-library-manager.js";
 import {
   ExtensionLibraryError,
+  ExtensionLibraryFileNotFoundError,
   type ExtensionLibraryEntry,
   type ExtensionLibraryWriteResult
 } from "./extension-library-vault.js";
@@ -220,6 +221,7 @@ import {
   type ExtensionMainViewManager,
   type ExtensionMainViewSurface as NativeExtensionMainViewSurface
 } from "./extension-main-view-manager.js";
+import { localExtensionTaskViewSession, type ExtensionTaskViewDispatcher, type ExtensionTaskViewOpen } from "./extension-task-view-dispatcher.js";
 import type {
   ExtensionPackageExportAuthority as NativeExtensionPackageExportAuthority,
   ExtensionPackageExportJob as NativeExtensionPackageExportJob,
@@ -593,6 +595,7 @@ export interface ConnectServiceDependencies {
   readonly extensionProjects?: ExtensionProjectPolicies;
   readonly extensionLibraries?: ExtensionLibraryManager;
   readonly extensionMainViews?: ExtensionMainViewManager;
+  readonly extensionTaskViews?: ExtensionTaskViewDispatcher;
   readonly extensionSettings?: ExtensionSettingsManager;
   readonly extensionDirectoryPicker?: ExtensionDirectoryPicker;
   readonly extensionPackagePublisher?: ExtensionPackagePublisher;
@@ -1406,6 +1409,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     ...(application.extensionProjects === undefined ? {} : { extensionProjects: application.extensionProjects }),
     ...(application.extensionLibraries === undefined ? {} : { extensionLibraries: application.extensionLibraries }),
     ...(application.extensionMainViews === undefined ? {} : { extensionMainViews: application.extensionMainViews }),
+    ...(application.extensionTaskViews === undefined ? {} : { extensionTaskViews: application.extensionTaskViews }),
     ...(application.extensionSettings === undefined ? {} : { extensionSettings: application.extensionSettings }),
     ...(application.extensionDirectoryPicker === undefined ? {} : { extensionDirectoryPicker: application.extensionDirectoryPicker }),
     ...(application.extensionPackagePublisher === undefined ? {} : { extensionPackagePublisher: application.extensionPackagePublisher }),
@@ -1985,7 +1989,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const authenticated = authenticate(context);
       const queue = new AsyncEventQueue(context.signal);
       const stopRevocation = dependencies.connections.onRevoked(authenticated.id, () => queue.close());
-      const unsubscribe = dependencies.store.subscribe((item) => queue.push(item));
+      const unsubscribe = dependencies.store.subscribe((item) => { queue.push(item); });
       try {
         const highWater = dependencies.store.health().globalCursor;
         const after = request.afterCursor === undefined
@@ -4809,6 +4813,48 @@ export function createConnectServices(application: OrchestratorApplication, proj
         assertAuthorityCurrent
       }));
       return { surface: mapExtensionMainViewSurface(surface) };
+    },
+    openExtensionTaskView: async (request, context) => {
+      const connection = authenticate(context);
+      if (!dependencies.extensionMainViews || !dependencies.extensionTaskViews) {
+        throw new ConnectError("Plugin task views are unavailable.", Code.Unimplemented);
+      }
+      const sessionId = nonBlankRequest(request.sessionId, "session_id");
+      const authority = requireExtensionMainViewAuthority(dependencies, nonBlankRequest(request.extensionId, "extension_id"),
+        fromProtoRevision(request.expectedRevision, "open_extension_task_view.expected_revision"), false, undefined, sessionId);
+      ensureExtensionSurfaceRevocation(connection.id);
+      const surface = await extensionMainViewEffect(() => dependencies.extensionMainViews!.open({ authority, connectionId: connection.id,
+        assertAuthorityCurrent: () => { dependencies.connections.fence(connection); assertCurrentExtensionMainViewAuthority(dependencies, authority); }
+      }));
+      try {
+        context.signal.throwIfAborted();
+        dependencies.connections.fence(connection);
+        assertCurrentExtensionMainViewAuthority(dependencies, authority);
+        return { surface: mapExtensionMainViewSurface(surface) };
+      } catch (error) {
+        await dependencies.extensionMainViews.closeSurface(surface.id, connection.id).catch(() => undefined);
+        throw error;
+      }
+    },
+    watchExtensionTaskViews: async function* (request, context) {
+      const connection = authenticate(context), dispatcher = dependencies.extensionTaskViews;
+      if (!dispatcher) throw new ConnectError("Plugin task views are unavailable.", Code.Unimplemented);
+      if (request.focusedSessionId && !/^[A-Za-z0-9._:-]{1,512}$/u.test(request.focusedSessionId)) throw invalidArgument("focused_session_id is invalid");
+      const queue = new AsyncEventQueue<ExtensionTaskViewOpen>(context.signal, 32);
+      const assertCurrent = () => { context.signal.throwIfAborted(); dependencies.connections.fence(connection); };
+      const unregister = dispatcher.register({ connectionId: connection.id, focusedSessionId: request.focusedSessionId || undefined,
+        assertCurrent, send: event => queue.push(event) });
+      const revoke = dependencies.connections.onRevoked(connection.id, () => { unregister(); queue.close(); });
+      try {
+        yield create(contract.WatchExtensionTaskViewsResponseSchema, {});
+        for (let event = await queue.next(); event !== undefined; event = await queue.next()) {
+          assertCurrent();
+          yield create(contract.WatchExtensionTaskViewsResponseSchema, { open: create(contract.ExtensionTaskViewOpenSchema, {
+            requestId: event.requestId, extensionId: event.extensionId, extensionRevision: toProtoRevision(event.extensionRevision),
+            sessionId: event.sessionId, focus: event.focus
+          }) });
+        }
+      } finally { revoke(); unregister(); queue.close(); }
     },
     openExtensionSettings: async (request, context) => {
       const connection = authenticate(context);
@@ -7793,7 +7839,7 @@ function eventContext(
   item: PersistedEvent,
   dependencies: ConnectServiceDependencies
 ): Parameters<typeof toProtoEvent>[1] {
-  if (item.payload.type === "device_changed") return {};
+  if (item.payload.type === "device_changed" || item.payload.type === "extension_oauth_changed") return {};
   const store = dependencies.store;
   let session: StoredSession | undefined;
   let target: StoredTarget | undefined;
@@ -7848,8 +7894,8 @@ function eventContext(
 }
 
 function eventMatchesScope(item: PersistedEvent, scope: contract.SnapshotScope | undefined, dependencies: ConnectServiceDependencies): boolean {
-  if (item.payload.type === "device_changed") return scope?.kind.case === undefined || scope.kind.case === "owner";
-  if (item.payload.type === "task_tag_catalog_changed") return scope?.kind.case === undefined || scope.kind.case === "owner";
+  if (item.payload.type === "device_changed" || item.payload.type === "task_tag_catalog_changed"
+    || item.payload.type === "extension_oauth_changed") return scope?.kind.case === undefined || scope.kind.case === "owner";
   if (scope?.kind.case !== "session" && dependencies.partnerGroupRuntime?.isGroupSession(item.sessionId) === true) return false;
   switch (scope?.kind.case) {
     case undefined:
@@ -7875,16 +7921,17 @@ class AsyncEventQueue<T = PersistedEvent> {
   readonly #waiters: Array<(value: T | undefined) => void> = [];
   #closed = false;
 
-  constructor(signal: AbortSignal) {
+  constructor(signal: AbortSignal, private readonly capacity = Number.POSITIVE_INFINITY) {
     this.#signal = signal;
     signal.addEventListener("abort", () => this.close(), { once: true });
   }
 
-  push(value: T): void {
-    if (this.#closed) return;
+  push(value: T): boolean {
+    if (this.#closed || this.#signal.aborted || this.#values.length >= this.capacity) return false;
     const waiter = this.#waiters.shift();
     if (waiter === undefined) this.#values.push(value);
     else waiter(value);
+    return true;
   }
 
   next(): Promise<T | undefined> {
@@ -11511,6 +11558,9 @@ function mapExtensionCatalogEntry(item: NativeExtensionCatalogDescriptor): contr
       ...(item.settings.title === undefined ? {} : { title: item.settings.title }), height: item.settings.height ?? 360,
       mobileCustom: item.settings.mobileHtml !== undefined
     }) }),
+    ...(item.taskView === undefined ? {} : { taskView: create(contract.ExtensionTaskViewDescriptorSchema, {
+      ...(item.taskView.title === undefined ? {} : { title: item.taskView.title })
+    }) }),
     ...(item.mainView === undefined
       ? {}
       : {
@@ -11602,7 +11652,8 @@ function requireExtensionMainViewAuthority(
   extensionId: string,
   expectedExtensionRevision: bigint,
   currentOnly = false,
-  settings?: { readonly mobile: boolean }
+  settings?: { readonly mobile: boolean },
+  taskSessionId?: string
 ): NativeExtensionMainViewAuthority {
   if (dependencies.piResources === undefined || dependencies.extensionCatalog === undefined) {
     throw new ConnectError("Extension main views are unavailable.", Code.Unimplemented);
@@ -11610,10 +11661,15 @@ function requireExtensionMainViewAuthority(
   const extension = currentOnly
     ? requireCurrentExtensionMutation(dependencies, extensionId, expectedExtensionRevision)
     : requireExtensionMutation(dependencies, extensionId, expectedExtensionRevision);
-  const declaration = settings ? extension.settings : extension.mainView;
+  const taskView = taskSessionId === undefined ? undefined : extension.taskView;
+  const declaration = taskSessionId !== undefined ? taskView : settings ? extension.settings : extension.mainView;
   if (extension.owner.kind !== "resource" || !extension.installed || declaration === undefined
-    || !settings && (!extension.enabled || !extension.sidebarSupported || extension.setup.state !== "ready" && extension.setup.state !== "not_required")) {
+    || !settings && (!extension.enabled || taskSessionId === undefined && !extension.sidebarSupported || extension.setup.state !== "ready" && extension.setup.state !== "not_required")) {
     throw new ConnectError("Extension main view is not ready.", Code.FailedPrecondition);
+  }
+  const task = taskSessionId === undefined ? undefined : localExtensionTaskViewSession(dependencies.store, taskSessionId);
+  if (taskSessionId !== undefined && (!task || !dependencies.extensionProjects?.enabledForTarget(extensionId, task.targetId))) {
+    throw new ConnectError("The original task cannot host this plugin page.", Code.PermissionDenied);
   }
   let resource: NativePiResourceDescriptor;
   try {
@@ -11629,7 +11685,8 @@ function requireExtensionMainViewAuthority(
   } : undefined;
   const matchingDetails = resource.resourceDetails.filter((detail) => detail.kind === "extension"
     && detail.entryPath === declaration.extensionEntry
-    && (settingsDescriptor ? detail.settings?.html === settingsDescriptor.html
+    && (taskView ? detail.taskView?.html === taskView.html && detail.taskView?.title === taskView.title
+      : settingsDescriptor ? detail.settings?.html === settingsDescriptor.html
       && detail.settings?.mobileHtml === settingsDescriptor.mobileHtml && detail.settings?.title === settingsDescriptor.title
       && detail.settings?.height === settingsDescriptor.height : detail.mainView?.html === extension.mainView?.html
     && detail.mainView?.title === extension.mainView?.title
@@ -11655,7 +11712,8 @@ function requireExtensionMainViewAuthority(
     packageName: resource.packageIdentity,
     ...(resource.version === undefined ? {} : { packageVersion: resource.version }),
     extensionEntry: declaration.extensionEntry,
-    mainView: settingsDescriptor ? { html: settings?.mobile ? settingsDescriptor.mobileHtml ?? settingsDescriptor.html : settingsDescriptor.html,
+    mainView: taskView ? { html: taskView.html, title: taskView.title }
+      : settingsDescriptor ? { html: settings?.mobile ? settingsDescriptor.mobileHtml ?? settingsDescriptor.html : settingsDescriptor.html,
       ...(settingsDescriptor.title === undefined ? {} : { title: settingsDescriptor.title }) } : {
       html: extension.mainView!.html,
       ...(extension.mainView!.open === undefined ? {} : { open: extension.mainView!.open }),
@@ -11665,7 +11723,9 @@ function requireExtensionMainViewAuthority(
       ...(extension.mainView!.icon === undefined ? {} : { icon: extension.mainView!.icon })
     },
     ...(settingsDescriptor === undefined ? {} : { settings: settingsDescriptor, ...(settings?.mobile ? { mobileSettings: true as const } : {}) }),
-    ...(settings || extension.library === undefined ? {} : { library: { schemaVersion: extension.library.schemaVersion } })
+    ...(taskView === undefined || task === undefined ? {} : { taskView: { html: taskView.html, title: taskView.title,
+      sessionId: task.id, sessionCreatedAt: task.createdAt, targetId: task.targetId } }),
+    ...(settings || taskView || extension.library === undefined ? {} : { library: { schemaVersion: extension.library.schemaVersion } })
   };
 }
 
@@ -11678,7 +11738,8 @@ function assertCurrentExtensionMainViewAuthority(
     expected.extensionId,
     dependencies.extensionCatalog!.get(expected.extensionId).revision,
     true,
-    expected.settings === undefined ? undefined : { mobile: expected.mobileSettings === true }
+    expected.settings === undefined ? undefined : { mobile: expected.mobileSettings === true },
+    expected.taskView?.sessionId
   );
   if (current.extensionId !== expected.extensionId || current.resourceId !== expected.resourceId
     || current.backendId !== expected.backendId || current.backendRevision !== expected.backendRevision
@@ -11689,6 +11750,7 @@ function assertCurrentExtensionMainViewAuthority(
     || current.mainView.icon !== expected.mainView.icon
     || current.mainView.open !== expected.mainView.open || current.mainView.side !== expected.mainView.side
     || current.mainView.multiple !== expected.mainView.multiple
+    || JSON.stringify(current.taskView) !== JSON.stringify(expected.taskView)
     || JSON.stringify(current.settings) !== JSON.stringify(expected.settings) || current.mobileSettings !== expected.mobileSettings
     || current.library?.schemaVersion !== expected.library?.schemaVersion
     || (current.library === undefined) !== (expected.library === undefined)) throw new Error("Extension main-view authority changed.");
@@ -12740,7 +12802,10 @@ async function extensionLibraryEffect<T>(action: () => T | Promise<T>): Promise<
               : error.code === "READ_ONLY" || error.code === "UNAVAILABLE" || error.code === "CORRUPT" || error.code === "SQL_FAILED"
                 ? Code.FailedPrecondition
                 : Code.Internal;
-    throw new ConnectError(redactSecrets(error.message), code);
+    const details = error instanceof ExtensionLibraryFileNotFoundError
+      ? [{ desc: contract.ErrorInfoSchema, value: create(contract.ErrorInfoSchema, { code: contract.EXTENSION_LIBRARY_FILE_NOT_FOUND }) }]
+      : undefined;
+    throw new ConnectError(redactSecrets(error.message), code, undefined, details);
   }
 }
 
@@ -12994,14 +13059,14 @@ async function dispatchExtensionLibraryCall(
         connectionId,
         operation.value.handleId,
         statement.sql,
-        statement.parameters.map(nativeExtensionLibrarySqlValue)
+        nativeExtensionLibrarySqlParameters(statement)
       );
       return librarySqlCallResult(value);
     }
     case "sqlBatch": {
       const values = await manager.databaseBatch(sessionId, connectionId, operation.value.handleId, operation.value.statements.map((statement) => ({
         sql: statement.sql,
-        parameters: statement.parameters.map(nativeExtensionLibrarySqlValue)
+        parameters: nativeExtensionLibrarySqlParameters(statement)
       })));
       return create(contract.ExtensionLibraryCallResultSchema, {
         result: { case: "sqlBatch", value: create(contract.ExtensionLibrarySqlBatchResultSchema, {
@@ -13042,6 +13107,13 @@ async function dispatchExtensionLibraryCall(
 function requiredLibrarySqlStatement(value: contract.ExtensionLibrarySqlStatement | undefined): contract.ExtensionLibrarySqlStatement {
   if (value === undefined) throw invalidArgument("sql statement is required");
   return value;
+}
+
+function nativeExtensionLibrarySqlParameters(statement: contract.ExtensionLibrarySqlStatement): import("./extension-library-sql.js").ExtensionLibrarySqlParameters {
+  const named = Object.entries(statement.namedParameters);
+  if (named.length === 0) return statement.parameters.map(nativeExtensionLibrarySqlValue);
+  if (statement.parameters.length > 0) throw invalidArgument("A SQL statement must choose named or positional parameters.");
+  return Object.fromEntries(named.map(([name, value]) => [name, nativeExtensionLibrarySqlValue(value)] as const));
 }
 
 function nativeExtensionLibrarySqlValue(value: contract.ExtensionLibrarySqlValue): import("./extension-library-sql.js").ExtensionLibrarySqlValue {
@@ -13139,7 +13211,8 @@ function mapExtensionMainViewSurface(surface: NativeExtensionMainViewSurface): c
     backendId: surface.authority.backendId,
     backendRevision: toProtoRevision(surface.authority.backendRevision),
     backendGeneration: BigInt(surface.authority.backendGeneration),
-    settings: surface.authority.settings !== undefined, mobileSettings: surface.authority.mobileSettings === true
+    settings: surface.authority.settings !== undefined, mobileSettings: surface.authority.mobileSettings === true,
+    ...(surface.authority.taskView === undefined ? {} : { taskSessionId: surface.authority.taskView.sessionId })
   });
 }
 
