@@ -2730,7 +2730,7 @@ describe("SessionHost", () => {
     expect(adapter.effortSelections).toEqual([]);
   });
 
-  it.each(["ssh", "local profile restore"] as const)("reconciles protocol-valid native history after service recovery without redispatching (%s)", { timeout: 20_000 }, async location => {
+  it.each(["ssh", "local profile restore", "local image"] as const)("reconciles protocol-valid native history after service recovery without redispatching (%s)", { timeout: 20_000 }, async location => {
     const directory = mkdtempSync(join(tmpdir(), "joko-host-service-recovery-"));
     const store = new OperationalStore(join(directory, "store.db"));
     const repository = new OperationalArtifactRepository(store);
@@ -2740,6 +2740,8 @@ describe("SessionHost", () => {
       ingestRoots: [directory]
     });
     await artifacts.initialize();
+    const imageBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const image = location === "local image" ? await artifacts.ingestBytes(imageBytes, { fileName: "pixel.png", mimeType: "image/png" }) : undefined;
     const nativeEntries: Record<string, unknown>[] = [];
     const processes: HostServiceRecoveryProcess[] = [];
     const piRoot = join(directory, "pi");
@@ -2752,12 +2754,13 @@ describe("SessionHost", () => {
         baseUrl: "http://127.0.0.1:11434/v1",
         api: "openai-completions",
         keyless: true,
-        models: [{ id: "test-model", contextWindow: 32_768, maxTokens: 4_096 }]
+        models: [{ id: "test-model", contextWindow: 32_768, maxTokens: 4_096, input: ["text", "image"] }]
       }],
+      readBlob: blob => artifacts.readBlob(blob),
       includeManagedSubagentTools: () => false,
       validateRemoteWorkspace: async () => undefined,
       processFactory: (spec) => {
-        const processHandle = new HostServiceRecoveryProcess(spec, nativeEntries, { recovering,
+        const processHandle = new HostServiceRecoveryProcess(spec, nativeEntries, { recovering, supportsImages: image !== undefined,
           appendModelControl: recovering && location === "local profile restore" });
         processes.push(processHandle);
         return processHandle;
@@ -2800,7 +2803,7 @@ describe("SessionHost", () => {
         sessionId,
         prompt: {
           text: "persisted input",
-          images: [],
+          images: image === undefined ? [] : [{ blob: image }],
           files: [],
           mentions: [],
           disposition: "prompt"
@@ -2822,7 +2825,7 @@ describe("SessionHost", () => {
         expect(processes[1]!.spec.env.JOKO_PI_REMOTE_RECOVERY_IDENTITY)
           .toBe(processes[0]!.spec.env.JOKO_PI_REMOTE_RECOVERY_IDENTITY);
         expect(processes[0]!.spec.env.JOKO_PI_REMOTE_RECOVERY_IDENTITY).toMatch(/^[a-f0-9]{64}$/u);
-      } else {
+      } else if (location === "local profile restore") {
         const commands = processes[1]!.commands.map(command => command.type);
         expect(commands.indexOf("set_model")).toBeGreaterThanOrEqual(0);
         expect(commands.indexOf("get_entries")).toBeGreaterThan(commands.indexOf("set_model"));
@@ -2842,6 +2845,13 @@ describe("SessionHost", () => {
           : []);
       expect(projectedText.filter((text) => text === "completed while service was unavailable")).toHaveLength(1);
       expect(projectedText).not.toContain("stale replay must remain private");
+      if (image !== undefined) {
+        const user = store.listEvents({ sessionId, activeNativeTimeline: true }).find(event => event.pi?.entryId === "service-recovery-user" && event.payload.type === "message_complete");
+        const assistant = store.listEvents({ sessionId, activeNativeTimeline: true }).find(event => event.pi?.entryId === "service-recovery-assistant" && event.payload.type === "message_complete");
+        expect(user?.payload).toMatchObject({ blocks: expect.arrayContaining([{ kind: "image", blob: expect.objectContaining({ sha256: image.sha256 }) }]) });
+        expect(assistant).toMatchObject({ runId: dispatch.value.runId, operationId: "service-recovery-input" });
+        expect(store.findSetting("session", sessionId, "native.dispatch.recovery")).toBeUndefined();
+      }
       if (location === "ssh") expect(processes[1]!.commands.slice(0, 3).map(command => command.type))
         .toEqual(["clear_queue", "abort", "get_state"]);
     } finally {
@@ -15367,7 +15377,8 @@ describe("SessionHost", () => {
       && fixture.store.getRun(continuation.descriptor.id).descriptor.state === "completed");
   });
 
-  it("runs the mounted Codex plan-review execute path through a durable Queue before native dispatch", async () => {
+  const planReviewDecisions = ["execute", "refine", "stay", "dismiss"] as const;
+  it.each(planReviewDecisions)("holds the mounted Codex Queue until plan review settles with %s", async (decision) => {
     const directory = mkdtempSync(join(tmpdir(), "joko-codex-plan-host-"));
     const store = new OperationalStore(join(directory, "store.db"));
     const repository = new OperationalArtifactRepository(store);
@@ -15425,10 +15436,29 @@ describe("SessionHost", () => {
       sessionId,
       prompt: { text: "Plan the change", images: [], files: [], mentions: [], disposition: "prompt" }
     });
-    await eventually(() => fake.transport?.requests.filter((request) => request.method === "turn/start").length === 1);
+    const turnStarts = () => fake.transport?.requests.filter((request) => request.method === "turn/start") ?? [];
+    await eventually(() => turnStarts().length === 1
+      && store.getRun(source.value.runId).descriptor.state === "running");
     const binding = store.getSession(sessionId).descriptor.binding;
+    const queued = host.enqueueInput({
+      operationId: "send-while-codex-plan-runs",
+      connection,
+      sessionId,
+      prompt: { text: "Already queued", images: [], files: [], mentions: [], disposition: "prompt" }
+    });
+    expect(store.getQueueItem(queued.value.queueItemId).state).toBe("accepted");
+    let reviewWasReadyAtPublication = false;
+    const unsubscribe = store.subscribe((event) => {
+      if (event.sessionId === sessionId && event.payload.type === "interaction_opened") {
+        reviewWasReadyAtPublication = store.getRun(source.value.runId).descriptor.state === "completed"
+          && store.getQueueItem(source.value.queueItemId).state === "completed"
+          && store.getQueueItem(queued.value.queueItemId).state === "accepted";
+      }
+    });
     await completeFakeCodexPlanTurn(fake, binding.nativeSessionId!, "1. Inspect\n2. Implement");
     await eventually(() => store.listInteractions({ sessionId, status: "open" }).length === 1);
+    unsubscribe();
+    expect(reviewWasReadyAtPublication).toBe(true);
     const interaction = store.listInteractions({ sessionId, status: "open" })[0]!;
     expect(interaction).toMatchObject({
       runId: source.value.runId,
@@ -15439,26 +15469,49 @@ describe("SessionHost", () => {
       }
     });
 
-    host.resolveInteraction(
-      interaction.id,
-      interaction.generation,
-      { kind: "plan_review", decision: "execute", feedback: "" },
-      "test:mounted-codex-plan-execute"
-    );
+    // Exercise another real drain trigger after Done while the card is open.
+    host.drainQueuedInput(sessionId);
+    await nextTurn();
+    expect(store.getRun(source.value.runId).descriptor.state).toBe("completed");
+    expect(store.getQueueItem(queued.value.queueItemId).state).toBe("accepted");
+    expect(turnStarts()).toHaveLength(1);
+
+    const feedback = decision === "refine" ? "Narrow the second step" : "";
+    if (decision === "dismiss") {
+      host.dismissInteraction(interaction.id, interaction.generation, "Owner dismissed review", "test:mounted-plan-dismiss");
+    } else {
+      host.resolveInteraction(interaction.id, interaction.generation,
+        { kind: "plan_review", decision, feedback }, `test:mounted-plan-${decision}`);
+    }
+    expect(store.getInteraction(interaction.id).status).toBe(decision === "dismiss" ? "dismissed" : "resolved");
+    expect(store.getSession(sessionId).descriptor.planMode).toBe(decision !== "execute");
     const child = store.findRunByParentId(source.value.runId);
-    expect(child?.descriptor).toMatchObject({ source: "system", state: "queued" });
-    await eventually(() => fake.transport?.requests.filter((request) => request.method === "turn/start").length === 2);
-    expect(fake.transport?.requests.filter((request) => request.method === "turn/start").at(-1)?.params)
-      .toMatchObject({
-        clientUserMessageId: store.findQueueItemByRunId(sessionId, child!.descriptor.id)?.operationId,
-        input: [{ type: "text", text: "Implement the plan.", text_elements: [] }],
-        collaborationMode: {
-          mode: "default",
-          settings: { developer_instructions: null }
-        }
+    if (decision === "execute" || decision === "refine") {
+      expect(child?.descriptor).toMatchObject({ source: "system", state: "queued" });
+    } else expect(child).toBeUndefined();
+
+    await eventually(() => turnStarts().length === 2);
+    expect(turnStarts().at(-1)?.params).toMatchObject({
+      clientUserMessageId: "send-while-codex-plan-runs",
+      input: [{ type: "text", text: "Already queued", text_elements: [] }],
+      collaborationMode: {
+        mode: decision === "execute" ? "default" : "plan",
+        settings: { developer_instructions: null }
+      }
+    });
+    await fake.completeTurn(binding.nativeSessionId!, "Queued input handled");
+    await eventually(() => store.getRun(queued.value.runId).descriptor.state === "completed");
+    if (child !== undefined) {
+      await eventually(() => turnStarts().length === 3);
+      expect(turnStarts().at(-1)?.params).toMatchObject({
+        clientUserMessageId: store.findQueueItemByRunId(sessionId, child.descriptor.id)?.operationId,
+        input: [{ type: "text", text: decision === "execute" ? "Implement the plan." : feedback, text_elements: [] }],
+        collaborationMode: { mode: decision === "execute" ? "default" : "plan" }
       });
-    await fake.completeTurn(binding.nativeSessionId!, "Implemented");
-    await eventually(() => store.getRun(child!.descriptor.id).descriptor.state === "completed");
+      await fake.completeTurn(binding.nativeSessionId!, "Plan continuation handled");
+      await eventually(() => store.getRun(child.descriptor.id).descriptor.state === "completed");
+    }
+    expect(turnStarts()).toHaveLength(child === undefined ? 2 : 3);
   });
 
   it.each(["with surviving cursors", "from an earlier pending deletion"] as const)(
@@ -17309,6 +17362,7 @@ function reviewSeal() {
 }
 
 interface HostServiceRecoveryProcessOptions {
+  readonly supportsImages?: boolean;
   readonly recovering: boolean;
   readonly outcome?: "completed" | "aborted" | "failed";
   readonly persistNativeTurn?: boolean;
@@ -17424,7 +17478,7 @@ class HostServiceRecoveryProcess extends EventEmitter implements PiProcessHandle
             name: "Test Model",
             api: "openai-completions",
             reasoning: true,
-            input: ["text"],
+            input: this.#options.supportsImages ? ["text", "image"] : ["text"],
             contextWindow: 32_768,
             maxTokens: 4_096,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
@@ -17481,7 +17535,7 @@ class HostServiceRecoveryProcess extends EventEmitter implements PiProcessHandle
             timestamp: new Date(10).toISOString(),
             message: {
               role: "user",
-              content: [{ type: "text", text: String(command.message ?? "") }],
+              content: [{ type: "text", text: String(command.message ?? "") }, ...(Array.isArray(command.images) ? command.images : [])],
               timestamp: 10
             }
           };
@@ -17522,7 +17576,7 @@ class HostServiceRecoveryProcess extends EventEmitter implements PiProcessHandle
           name: "Test Model",
           api: "openai-completions",
           reasoning: true,
-          input: ["text"],
+          input: this.#options.supportsImages ? ["text", "image"] : ["text"],
           contextWindow: 32_768,
           maxTokens: 4_096,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
