@@ -5,9 +5,12 @@ import { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from "node:timers";
-import { create } from "@bufbuild/protobuf";
+import { create, fromBinary } from "@bufbuild/protobuf";
 import {
   CompactionState,
+  GetSessionStatisticsRequestSchema,
+  ListRuntimeCommandsRequestSchema,
+  ListSessionResourcesRequestSchema,
   MessageRole,
   OperationState,
   RunState,
@@ -15,13 +18,13 @@ import {
   SessionSnapshotScopeSchema,
   SnapshotScopeSchema
 } from "@joko/contracts";
-import { _electron, type ElectronApplication, type Page } from "playwright-core";
+import { _electron, type ElectronApplication, type Page, type Request } from "playwright-core";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { waitFor } from "./fixture.js";
 import { createE2eClients } from "./connect-clients.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
-import { createPackagedDesktopStartupEvidence } from "./packaged-desktop-startup.js";
+import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
 import {
   REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, REAL_PI_RESPONSE_TEXT, RealPiSystemFixture,
   startLocalProvider, type CapturedProviderRequest
@@ -42,6 +45,7 @@ describe("packaged Desktop Pi compaction", () => {
   let profileDirectory: string | undefined;
   let releasePendingProvider: (() => void) | undefined;
   let providerServer: Server | undefined;
+  let connectedDesktopIdentity: OwnedProcessIdentity | undefined;
   let managedDesktopIdentity: OwnedProcessIdentity | undefined;
   let lifecycleStarted: number | undefined;
   const lifecyclePhases: { phase: string; elapsedMs: number }[] = [];
@@ -64,8 +68,12 @@ describe("packaged Desktop Pi compaction", () => {
     releasePendingProvider?.();
     releasePendingProvider = undefined;
     if (managedDesktopIdentity !== undefined) await terminateOwnedWindowsProcess(managedDesktopIdentity);
-    else if (desktop !== undefined) await closePackagedDesktop(desktop);
+    else if (connectedDesktopIdentity !== undefined) {
+      if (task.result?.state === "fail" || desktop === undefined) await terminateOwnedWindowsProcess(connectedDesktopIdentity);
+      else await closeConnectedWindowsDesktop(desktop, connectedDesktopIdentity);
+    } else if (desktop !== undefined) await closePackagedDesktop(desktop);
     managedDesktopIdentity = undefined;
+    connectedDesktopIdentity = undefined;
     desktop = undefined;
     await fixture?.close({ removeRoot: true });
     fixture = undefined;
@@ -89,9 +97,10 @@ describe("packaged Desktop Pi compaction", () => {
     const challenge = await currentFixture.anonymous.connection.beginPairing({ deviceDisplayName: deviceName });
     if (challenge.challenge === undefined) throw new Error("Desktop pairing returned no challenge.");
     const pairingCode = currentFixture.pairingCode(challenge.challenge.challengeId);
+    const executablePath = resolve(process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE!);
     profileDirectory = await mkdtemp(join(tmpdir(), "joko-pi-desktop-"));
     desktop = await _electron.launch({
-      executablePath: process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE!,
+      executablePath,
       args: process.platform === "linux" && process.env.JOKO_DESKTOP_SMOKE_NO_SANDBOX === "1" ? ["--no-sandbox"] : [],
       env: {
         ...process.env,
@@ -103,32 +112,56 @@ describe("packaged Desktop Pi compaction", () => {
       },
       timeout: 60_000
     });
-    const userDataPath = await desktop.evaluate(({ app }) => app.getPath("userData"));
-    const profileRelative = relative(profileDirectory, userDataPath);
+    if (process.platform === "win32") {
+      const launcherPid = desktop.process().pid;
+      if (launcherPid === undefined) throw new Error("Packaged Pi Desktop returned no spawned process ID.");
+      connectedDesktopIdentity = await readLaunchedWindowsDesktopProcess(launcherPid, executablePath);
+    }
+    const page = await desktop.firstWindow({ timeout: 60_000 });
+    const profile = await withDesktopDeadline(desktop.evaluate(({ app }) => ({ pid: process.pid, path: app.getPath("userData") })),
+      15_000, "Packaged Pi Main did not report its process and profile.");
+    if (connectedDesktopIdentity !== undefined && profile.pid !== connectedDesktopIdentity.pid) {
+      throw new Error("Packaged Pi Desktop returned a different Main process.");
+    }
+    const profileRelative = relative(profileDirectory, profile.path);
     if (profileRelative.startsWith("..") || isAbsolute(profileRelative)) {
       throw new Error("Packaged Desktop did not use its isolated test profile.");
     }
-    await desktop.evaluate(({ app, BrowserWindow }) => {
+    await withDesktopDeadline(desktop.evaluate(({ app, BrowserWindow }) => {
+      type ObservedWindow = ReturnType<typeof BrowserWindow.getAllWindows>[number];
       const startedAt = Date.now(), events: unknown[] = [], observed = new Set<number>();
-      const state = (window: Electron.BrowserWindow) => window.isDestroyed() ? { id: window.id, destroyed: true }
+      const state = (window: ObservedWindow) => window.isDestroyed() ? { id: window.id, destroyed: true }
         : { id: window.id, visible: window.isVisible(), focused: window.isFocused(), minimized: window.isMinimized(), loading: window.webContents.isLoading() };
-      const observe = (window: Electron.BrowserWindow): void => {
+      const observe = (window: ObservedWindow): void => {
         if (observed.has(window.id)) return;
         observed.add(window.id);
         const record = (type: string): void => { if (events.length < 32) events.push({ type, elapsedMs: Date.now() - startedAt, ...state(window) }); };
         record("observed");
-        for (const name of ["ready-to-show", "show", "hide", "focus", "blur", "minimize", "restore", "closed"] as const) window.on(name, () => record(name));
-        for (const name of ["did-finish-load", "render-process-gone"] as const) window.webContents.on(name, () => record(name));
+        window.on("ready-to-show", () => record("ready-to-show"));
+        window.on("show", () => record("show"));
+        window.on("hide", () => record("hide"));
+        window.on("focus", () => record("focus"));
+        window.on("blur", () => record("blur"));
+        window.on("minimize", () => record("minimize"));
+        window.on("restore", () => record("restore"));
+        window.on("closed", () => record("closed"));
+        window.webContents.on("did-finish-load", () => record("did-finish-load"));
+        window.webContents.on("render-process-gone", () => record("render-process-gone"));
       };
       BrowserWindow.getAllWindows().forEach(observe); app.on("browser-window-created", (_event, window) => observe(window));
       (globalThis as typeof globalThis & { __jokoPairingWindowObservation?: { events: unknown[]; current: () => unknown[] } })
         .__jokoPairingWindowObservation = { events, current: () => BrowserWindow.getAllWindows().map(state) };
-    });
-    const page = await desktop.firstWindow({ timeout: 60_000 });
+    }), 5_000, "Packaged Pi Main did not install the window observation.");
     await page.locator(".connection-screen").waitFor({ state: "visible", timeout: 30_000 });
     const pairingTab = page.locator(".connection-tabs > button").nth(2);
     try {
       await pairingTab.click();
+      const nativeWindow = await desktop.browserWindow(page);
+      try {
+        expect(await nativeWindow.evaluate(window => window.isVisible())).toBe(true);
+      } finally {
+        await nativeWindow.dispose();
+      }
     } catch (error) {
       let deadline: NodeJS.Timeout | number | undefined;
       const observation = await Promise.race([
@@ -150,10 +183,10 @@ describe("packaged Desktop Pi compaction", () => {
         new Promise<undefined>(resolveObservation => { deadline = setNodeTimeout(() => resolveObservation(undefined), 2_000); })
       ]).finally(() => clearNodeTimeout(deadline));
       console.info("Packaged Pi pairing control:", JSON.stringify(observation ?? null));
-      const native = await desktop.evaluate(() => {
+      const native = await withDesktopDeadline(desktop.evaluate(() => {
         const receipt = (globalThis as typeof globalThis & { __jokoPairingWindowObservation?: { events: unknown[]; current: () => unknown[] } }).__jokoPairingWindowObservation;
         return receipt ? { events: receipt.events, windows: receipt.current() } : undefined;
-      }).catch(() => undefined);
+      }), 2_000, "Packaged Pi window observation timed out.").catch(() => undefined);
       console.info("Packaged Pi pairing window lifecycle:", JSON.stringify(native ?? null));
       throw error;
     }
@@ -296,6 +329,13 @@ describe("packaged Desktop Pi compaction", () => {
 
     const page = await launchConnectedDesktop(fixture, "Packaged Pi Desktop");
     const errors = observePageErrors(page);
+    const conflicts: string[] = [];
+    page.on("response", (response) => {
+      if (response.status() !== 409 || conflicts.length >= 16) return;
+      const { pathname } = new URL(response.url());
+      const endpoint = /^\/joko\.v1\.[A-Za-z0-9]+Service\/[A-Za-z0-9]+$/u.test(pathname) ? pathname : "other";
+      conflicts.push(`${response.request().method()} ${endpoint}`);
+    });
     const route = async (sessionId: string) => {
       await page.evaluate((id) => { window.location.hash = `/tasks/${encodeURIComponent(id)}`; }, sessionId);
       await page.locator(`.session-pane [data-timeline-session-id='${sessionId}']`)
@@ -316,24 +356,46 @@ describe("packaged Desktop Pi compaction", () => {
 
     const confirmCompact = async (sessionId = compactSessionId) => {
       const pane = page.locator(`.session-pane[data-input-session-id='${sessionId}']`);
-      const witness = await page.evaluateHandle(() => {
-        const events: Array<{ type: string; sessionId?: string; generation?: string; target?: string; className?: string | null; button?: string | null; pressTargetStillMounted?: boolean }> = [];
+      const control = pane.getByRole("button", { name: "Click to compact context" });
+      const witness = await control.evaluateHandle((button) => {
+        const bounds = (element: Element | null): number[] | undefined => {
+          if (!element?.isConnected) return undefined;
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return [x, y, width, height];
+        };
+        const events: unknown[] = [];
         let pressTarget: Element | undefined;
         const capture = (event: Event) => {
-          if (events.length >= 12) return;
+          if (events.length >= 12 || !(event instanceof MouseEvent)) return;
           const target = event.target instanceof Element ? event.target : undefined;
           if (event.type === "pointerdown") pressTarget = target;
           const owner = target?.closest<HTMLElement>(".session-pane");
           events.push({ type: event.type, target: target?.tagName, className: target?.getAttribute("class"),
-            button: target?.closest("button")?.getAttribute("aria-label"), pressTargetStillMounted: pressTarget?.isConnected,
+            button: target?.closest("button")?.getAttribute("aria-label"), hitOriginalButton: event.composedPath().includes(button),
+            point: [event.clientX, event.clientY], buttonBounds: bounds(button), statusbarBounds: bounds(button.closest(".composer-statusbar")),
+            pressTargetStillMounted: pressTarget?.isConnected,
             sessionId: owner?.dataset.inputSessionId, generation: owner?.dataset.inputSessionGeneration });
         };
         const types = ["pointerdown", "pointerup", "click"];
         for (const type of types) document.addEventListener(type, capture, true);
         return { events, stop: () => { for (const type of types) document.removeEventListener(type, capture, true); } };
+      }).catch(async (cause: unknown) => {
+        const [view, owner] = await Promise.all([
+          pane.evaluate(element => ({ generation: (element as HTMLElement).dataset.inputSessionGeneration,
+            contextRole: element.querySelector(".context-capacity-ring")?.tagName,
+            contextLabel: element.querySelector(".context-capacity-ring")?.getAttribute("aria-label"),
+            busy: element.querySelector(".compact-action-feedback--busy, .compaction-status") !== null,
+            stopButton: element.querySelector('button[aria-label="Stop"]') !== null
+          }), undefined, { timeout: 2_000 }).catch(() => undefined),
+          manager.clients.session.getSession({ sessionId }, { timeoutMs: 2_000 }).then(({ session }) => ({
+            state: session?.state, generation: session?.nativeBinding?.runtimeGeneration.toString(),
+            usedTokens: session?.context?.usedTokens.toString(), runtimeAttached: session?.nativeBinding?.runtimeAttached
+          })).catch(() => undefined)
+        ]);
+        throw new Error(`The packaged task did not expose its compaction control: ${JSON.stringify({ sessionId, view, owner, conflicts, errors: errors.slice(-6) })}`, { cause });
       });
       try {
-        await pane.getByRole("button", { name: "Click to compact context" }).click();
+        await control.click();
         await confirmation.getByRole("button", { name: "Compact", exact: true }).click();
       } catch (error) {
         const [pointer, view, owner] = await Promise.all([
@@ -345,7 +407,7 @@ describe("packaged Desktop Pi compaction", () => {
           manager.clients.session.getSession({ sessionId }).then(result => ({ state: result.session?.state,
             generation: result.session?.nativeBinding?.runtimeGeneration.toString() })).catch(() => undefined)
         ]);
-        throw new Error(`Packaged compact confirmation did not open or accept: ${JSON.stringify({ sessionId, owner, view, pointer, errors: errors.slice(-6) })}`, { cause: error });
+        throw new Error(`Packaged compact confirmation did not open or accept: ${JSON.stringify({ sessionId, owner, view, pointer, conflicts, errors: errors.slice(-6) })}`, { cause: error });
       } finally {
         await witness.evaluate(value => value.stop()).catch(() => undefined);
         await witness.dispose().catch(() => undefined);
@@ -365,6 +427,7 @@ describe("packaged Desktop Pi compaction", () => {
 
     await send(compactSessionId, "A new Desktop turn is available to summarize.");
     const requestsBeforeSummary = fixture.providerRequests.length;
+    const completedBeforeSummary = (await timelineStates(compactSessionId)).filter(state => state === CompactionState.COMPLETED).length;
     holdNextSummary = true;
     await confirmCompact();
     await waitFor(() => Promise.resolve(fixture!.providerRequests.length), (count) => count > requestsBeforeSummary,
@@ -373,7 +436,8 @@ describe("packaged Desktop Pi compaction", () => {
     releaseSummary?.();
     releasePendingProvider = undefined;
     await waitFor(() => timelineStates(compactSessionId),
-      (states) => states.includes(CompactionState.COMPLETED), "Desktop completed compaction", 30_000);
+      (states) => states.filter(state => state === CompactionState.COMPLETED).length > completedBeforeSummary,
+      "Desktop completed the held compaction", 30_000);
     expect(await page.locator(".compact-action-feedback").count()).toBe(0);
     await route(compactSessionId);
     await page.getByText("Context compacted", { exact: true }).first().waitFor({ state: "visible", timeout: 30_000 });
@@ -674,9 +738,13 @@ describe("packaged Desktop Pi compaction", () => {
     await page.evaluate((id) => { window.location.hash = `/tasks/${encodeURIComponent(id)}`; }, sessionId);
     await page.getByText("Context compacted", { exact: true }).first()
       .waitFor({ state: "visible", timeout: 30_000 });
-    await waitFor(() => managedClients.session.getSession({ sessionId }),
+    const beforeExit = await waitFor(() => managedClients.session.getSession({ sessionId }),
       (response) => response.session?.state === SessionState.IDLE,
       "managed Desktop Pi task idle before complete exit", 30_000);
+    const originalBinding = beforeExit.session?.nativeBinding;
+    if (!originalBinding?.opaqueReference || originalBinding.runtimeGeneration === 0n) {
+      throw new Error("Managed Desktop Pi did not expose its original native task binding.");
+    }
 
     if (managedDesktopIdentity === undefined) throw new Error("Managed Desktop lost its process identity before restart.");
     if (profileDirectory === undefined) throw new Error("Managed Desktop lost its isolated profile before restart.");
@@ -733,13 +801,43 @@ describe("packaged Desktop Pi compaction", () => {
     const resumedSnapshot = await resumedClients.event.getSnapshot({ scope: sessionScope });
     expect(resumedSnapshot.snapshot?.timeline.some((item) => item.payload?.kind.case === "compactionChanged"
       && item.payload.kind.value.state === CompactionState.COMPLETED)).toBe(true);
+    const bindingBeforeRoute = resumedSnapshot.snapshot?.sessions.find(session => session.sessionId === sessionId)?.nativeBinding;
+    const requestsBeforeRoute = requests.length;
+    const resumedOrigin = new URL(resumedConnection.origin).origin;
+    const readSessionId = new Map<string, (body: Uint8Array) => string>([
+      ["GetSessionStatistics", body => fromBinary(GetSessionStatisticsRequestSchema, body).sessionId],
+      ["ListRuntimeCommands", body => fromBinary(ListRuntimeCommandsRequestSchema, body).sessionId],
+      ["ListSessionResources", body => fromBinary(ListSessionResourcesRequestSchema, body).sessionId]
+    ]);
+    const sessionReadReceipts = new Map<Request, { method: string; startedAt: number; status?: number; finishedAt?: number; failed?: string }>();
+    const observeRead = (request: Request): void => {
+      if (request.method() !== "POST" || sessionReadReceipts.size >= 24) return;
+      const url = new URL(request.url());
+      const method = url.pathname.split("/").at(-1) ?? "";
+      const read = readSessionId.get(method);
+      if (url.origin !== resumedOrigin || url.pathname !== `/joko.v1.SessionService/${method}` || read === undefined) return;
+      const body = request.postDataBuffer();
+      if (body === null) return;
+      try {
+        if (read(body) === sessionId) sessionReadReceipts.set(request, { method, startedAt: Date.now() });
+      } catch { /* Unrelated or unreadable requests do not identify the original task. */ }
+    };
+    resumedPage.on("request", observeRead);
+    resumedPage.on("response", (response) => {
+      const receipt = sessionReadReceipts.get(response.request());
+      if (receipt) { receipt.status = response.status(); receipt.finishedAt = Date.now(); }
+    });
+    resumedPage.on("requestfailed", (request) => {
+      const receipt = sessionReadReceipts.get(request);
+      if (receipt) { receipt.failed = request.failure()?.errorText ?? "unknown"; receipt.finishedAt = Date.now(); }
+    });
     await resumedPage.evaluate((id) => { window.location.hash = `/tasks/${encodeURIComponent(id)}`; }, sessionId);
     await resumedPage.locator(`.session-pane [data-timeline-session-id='${sessionId}']`)
       .waitFor({ state: "visible", timeout: 30_000 });
     await resumedPage.getByText("Context compacted", { exact: true }).first()
       .waitFor({ state: "visible", timeout: 30_000 });
-    const generationBeforeResume = (await resumedClients.session.getSession({ sessionId }))
-      .session?.nativeBinding?.runtimeGeneration;
+    const bindingBeforeDraft = (await resumedClients.session.getSession({ sessionId })).session?.nativeBinding;
+    const generationBeforeResume = bindingBeforeDraft?.runtimeGeneration;
     const uiGeneration = async () => resumedPage.locator(`.session-pane[data-input-session-id='${sessionId}']`)
       .getAttribute("data-input-session-generation");
     if (generationBeforeResume !== undefined) {
@@ -751,10 +849,40 @@ describe("packaged Desktop Pi compaction", () => {
       .operations.map(operation => operation.operationId));
     await resumedPage.locator(".session-pane [data-composer-editor='true'] .composer-rich-editor__content")
       .fill("The managed Desktop Pi task continues after process restart.");
-    await waitFor(async () => (await resumedClients.operation.listOperations({ sessionId })).operations
-      .find(operation => operation.mutation?.payload.case === "prewarmSession" && !existingOperations.has(operation.operationId)),
-    operation => operation?.state === OperationState.SUCCEEDED, "the resumed task's draft prewarm acknowledgement", 30_000);
-    expect((await resumedClients.session.getSession({ sessionId })).session?.nativeBinding?.runtimeGeneration).toBe(generationBeforeResume);
+    const readPrewarm = async (timeoutMs?: number) => (await resumedClients.operation.listOperations({ sessionId }, { timeoutMs })).operations
+      .find(operation => operation.mutation?.payload.case === "prewarmSession" && !existingOperations.has(operation.operationId));
+    const bindingObservation = (binding: typeof bindingBeforeDraft) => binding === undefined ? undefined : {
+      generation: binding.runtimeGeneration.toString(), originalNativeReference: binding.opaqueReference === originalBinding.opaqueReference
+    };
+    try {
+      const prewarm = await waitFor(() => readPrewarm(), operation => operation?.state === OperationState.SUCCEEDED,
+        "the resumed task's draft prewarm acknowledgement", 30_000);
+      expect(prewarm?.mutation?.preconditions.find(value => value.entity?.id === sessionId)?.expectedGeneration).toBe(generationBeforeResume);
+      const bindingAfterPrewarm = (await resumedClients.session.getSession({ sessionId })).session?.nativeBinding;
+      expect(bindingAfterPrewarm?.runtimeGeneration).toBe(generationBeforeResume);
+      expect(bindingAfterPrewarm?.opaqueReference === originalBinding.opaqueReference).toBe(true);
+    } catch (cause) {
+      const [binding, operation, changes] = await Promise.all([
+        resumedClients.session.getSession({ sessionId }, { timeoutMs: 2_000 }).then(response => response.session?.nativeBinding).catch(() => undefined),
+        readPrewarm(2_000).catch(() => undefined),
+        resumedClients.session.listSessionTimeline({ sessionId, limit: 40 }, { timeoutMs: 2_000 })
+          .then(response => response.events.filter(event => event.payload?.kind.case === "sessionChanged").slice(-8)
+            .map(event => ({ generation: event.identity?.generation?.toString(),
+              occurredAt: event.occurredAt && Number(event.occurredAt.seconds) * 1_000 + event.occurredAt.nanos / 1_000_000 })))
+          .catch(() => [])
+      ]);
+      console.error("Managed packaged Pi: cold reopen and draft prewarm.", JSON.stringify({
+        beforeExit: bindingObservation(originalBinding), beforeRoute: bindingObservation(bindingBeforeRoute),
+        beforeDraft: bindingObservation(bindingBeforeDraft), afterPrewarm: bindingObservation(binding),
+        sessionReads: [...sessionReadReceipts.values()], sessionChanges: changes,
+        operation: operation && { state: operation.state, errorCode: operation.error?.code,
+          expectedGeneration: operation.mutation?.preconditions.find(value => value.entity?.id === sessionId)?.expectedGeneration.toString(),
+          acceptedAt: operation.acceptedAt && Number(operation.acceptedAt.seconds) * 1_000 + operation.acceptedAt.nanos / 1_000_000 },
+        providerRequestsBeforeDraft: requestsBeforeResume - requestsBeforeRoute,
+        providerRequestsSinceDraft: requests.length - requestsBeforeResume
+      }));
+      throw cause;
+    }
     await resumedPage.locator(".session-pane").getByRole("button", { name: "Send", exact: true }).click();
     try {
       await waitFor(() => Promise.resolve(requests.length), (count) => count > requestsBeforeResume,
@@ -1049,29 +1177,53 @@ function observePageErrors(page: Page): string[] {
   return errors;
 }
 
+async function withDesktopDeadline<T>(operation: Promise<T>, milliseconds: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setNodeTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_resolve, reject) => { timer = setNodeTimeout(() => reject(new Error(message)), milliseconds); })
+    ]);
+  } finally {
+    clearNodeTimeout(timer);
+  }
+}
+
+async function closeConnectedWindowsDesktop(application: ElectronApplication, identity: OwnedProcessIdentity): Promise<void> {
+  try {
+    await withDesktopDeadline(application.evaluate(({ app }) => {
+      setTimeout(() => app.exit(0), 50);
+      return true;
+    }), 5_000, "Packaged Pi Desktop did not acknowledge the exit request.");
+    await waitFor(() => readOwnedWindowsProcess(identity.pid), (candidate) => candidate === undefined,
+      "Packaged Pi Desktop exit", 8_000);
+  } catch {
+    await terminateOwnedWindowsProcess(identity);
+  }
+}
+
 async function closePackagedDesktop(application: ElectronApplication): Promise<void> {
-  const [mainPid, executablePath] = await Promise.all([
-    application.evaluate(() => process.pid),
-    application.evaluate(({ app }) => app.getPath("exe"))
-  ]);
+  const { mainPid, executablePath } = await withDesktopDeadline(application.evaluate(({ app }) => ({
+    mainPid: process.pid, executablePath: app.getPath("exe")
+  })), 5_000, "Packaged Pi Desktop did not report its cleanup identity.");
   if (resolve(executablePath).toLowerCase()
     !== resolve(process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE!).toLowerCase()) {
     throw new Error("Packaged Desktop cleanup refused an unexpected executable.");
   }
   // Closing the page follows close-to-tray. Schedule a full exit on the exact
   // main process after the evaluation acknowledgement reaches the harness.
-  await application.evaluate(({ app }) => {
+  await withDesktopDeadline(application.evaluate(({ app }) => {
     setTimeout(() => app.exit(0), 50);
     return true;
-  });
+  }), 5_000, "Packaged Pi Desktop did not acknowledge the exit request.");
   try {
     await waitFor(() => Promise.resolve(processIsAlive(mainPid)), (alive) => !alive,
       "Packaged Desktop application exit", 8_000);
   } catch {
-    const current = await application.evaluate(({ app }) => ({
+    const current = await withDesktopDeadline(application.evaluate(({ app }) => ({
       pid: process.pid,
       executablePath: app.getPath("exe")
-    })).catch(() => undefined);
+    })), 5_000, "Packaged Pi Desktop did not revalidate its cleanup identity.").catch(() => undefined);
     if (current?.pid !== mainPid || current.executablePath.toLowerCase() !== executablePath.toLowerCase()) {
       throw new Error("Packaged Desktop cleanup could not confirm its original process identity.");
     }
