@@ -2412,6 +2412,8 @@ const en = {
   "subagents.runningGroup": "Running",
   "subagents.finishedGroup": "Finished",
   "subagents.loadEarlier": "Load earlier subagents",
+  "subagents.loadMoreTranscript": "Load more transcript",
+  "subagents.reloadTranscript": "Reload transcript from the start",
   "subagents.stopping": "Stopping subagent…",
   "subagents.sendShortcutTitle": "Send shortcut: {shortcut}",
   "subagents.sendShortcutHint": "{shortcut} sends · Shift+Enter adds a line",
@@ -5801,6 +5803,9 @@ const en = {
   "settings.addHeader": "Add header binding",
   "settings.modelsRequired": "Models (at least one required)",
   "settings.newModel": "New model",
+  "settings.modelPurpose": "Model purpose",
+  "settings.modelPurposeChat": "Conversation",
+  "settings.modelPurposeSpeech": "Speech synthesis",
   "settings.modelId": "Model ID",
   "settings.apiOverride": "Model API override",
   "settings.inheritProvider": "Inherit provider API",
@@ -6632,6 +6637,9 @@ export type MessageKey = keyof typeof en;
 export const messageKeys: readonly MessageKey[] = Object.freeze(Object.keys(en) as MessageKey[]);
 
 const zhBase: Record<MessageKey, string> = {
+  "settings.modelPurpose": "模型用途",
+  "settings.modelPurposeChat": "对话",
+  "settings.modelPurposeSpeech": "语音合成",
   ...providerAccountResetChinese,
   "contextBudget.title": "任务上下文预算",
   "contextBudget.help": "仅用于本任务，在安全的运行边界生效。上下文圆环继续显示 Backend 的实际窗口；模型级上限和物理容量优先。",
@@ -9639,6 +9647,8 @@ const zhBase: Record<MessageKey, string> = {
   "subagents.runningGroup": "运行中",
   "subagents.finishedGroup": "已结束",
   "subagents.loadEarlier": "加载更早的子 Agent",
+  "subagents.loadMoreTranscript": "加载更多对话记录",
+  "subagents.reloadTranscript": "从头重新加载对话记录",
   "subagents.stopping": "正在停止子 Agent…",
   "subagents.sendShortcutTitle": "发送快捷键：{shortcut}",
   "subagents.sendShortcutHint": "{shortcut} 发送 · Shift+Enter 换行",
