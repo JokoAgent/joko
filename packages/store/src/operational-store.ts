@@ -57,7 +57,10 @@ import {
   type AudioArtifactMetadata,
   type BlobRef,
   isNativeNavigationTarget,
+  NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD,
+  NATIVE_HISTORY_ASSISTANT_STREAM_FIELD,
   NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD,
+  NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD,
   NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD,
   nativeHistoryEventContext,
   redactSecrets
@@ -3511,6 +3514,7 @@ export class OperationalStore {
       readonly nativeSessionBlank?: boolean;
       readonly localRuntimeBackendSelection?: boolean;
       readonly derivationOperationId?: string;
+      readonly piTreeForkEntryId?: string;
       readonly nativeCatalogAdoptionOperationId?: string;
       readonly automationOccurrenceRouting?: { readonly backendId: string; readonly targetId: string };
     } = {}
@@ -3558,6 +3562,10 @@ export class OperationalStore {
             runId: sessionAutomationIdentity(descriptor.automationOrigin.runId, "Session automation Run ID")
           };
       const derivationOrigin = normalizeSessionDerivationOrigin(descriptor.derivationOrigin);
+      if (options.piTreeForkEntryId !== undefined && (options.derivationOperationId === undefined
+        || derivationOrigin?.kind !== "fork" || derivationOrigin.sideChat || derivationOrigin.sourceEventId === undefined)) {
+        throw new StoreError("A Pi tree fork requires its original derivation and user message anchor.");
+      }
       if (automationOrigin !== undefined) {
         const schedule = this.getSchedule(automationOrigin.scheduleId);
         const routing = options.automationOccurrenceRouting ?? schedule;
@@ -3580,10 +3588,9 @@ export class OperationalStore {
           throw new StoreError("Session derivation source does not match its backend and target.");
         }
         if (derivationOrigin.sourceEventId !== undefined) {
-          const sourceMessage = this.findVisibleSessionMessageOrigin({
-            sessionId: derivationOrigin.sourceSessionId,
-            eventId: derivationOrigin.sourceEventId
-          });
+          const sourceMessage = options.piTreeForkEntryId === undefined
+            ? this.findVisibleSessionMessageOrigin({ sessionId: derivationOrigin.sourceSessionId, eventId: derivationOrigin.sourceEventId })
+            : this.findPiTreeForkMessageOrigin(derivationOrigin.sourceSessionId, options.piTreeForkEntryId, derivationOrigin.sourceEventId);
           if (sourceMessage?.messageId !== derivationOrigin.sourceMessageId) {
             throw new StoreError("Session derivation message identity is not visible in its source task.");
           }
@@ -11207,6 +11214,20 @@ export class OperationalStore {
     readonly completedAssistantOnly?: boolean;
     readonly includeRetainedContext?: boolean;
   }): { readonly messageId: string; readonly eventId: string } | undefined {
+    return this.findSessionMessageOrigin(input);
+  }
+
+  /** Resolve the exact user node for a Pi tree fork through its current native binding. */
+  findPiTreeForkMessageOrigin(sessionId: string, entryId: string, eventId?: string): { readonly messageId: string; readonly eventId: string } | undefined {
+    const source = this.getSession(sessionId).descriptor;
+    if (source.remoteWorkspace || source.worktree || this.getBackend(source.backendId).descriptor.adapterKind !== "pi") return undefined;
+    return this.findSessionMessageOrigin({
+      sessionId, role: "user", includeRetainedContext: false, ...(eventId === undefined ? {} : { eventId })
+    }, { source, entryId: nonBlank(entryId, "Pi tree fork entry ID") });
+  }
+
+  private findSessionMessageOrigin(input: Parameters<OperationalStore["findVisibleSessionMessageOrigin"]>[0],
+    piTreeFork?: { readonly source: SessionDescriptor; readonly entryId: string }): { readonly messageId: string; readonly eventId: string } | undefined {
     this.assertOpen();
     const sessionId = nonBlank(input.sessionId, "Session message origin Session ID");
     this.getSession(sessionId);
@@ -11246,6 +11267,13 @@ export class OperationalStore {
       )`);
       params.push(boundaryId, boundaryId);
     }
+    if (piTreeFork !== undefined) {
+      const { source, entryId } = piTreeFork;
+      clauses.push("event.backend_id = ?", "event.target_id = ?", "event.generation = ?",
+        "json_extract(event.payload_json, '$.payload.nativeHistory.identity.entryId') = ?",
+        `json_extract(event.metadata_json, '$.${NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD}') = ?`);
+      params.push(source.backendId, source.targetId, source.binding.generation, entryId, nativeBindingFingerprint(source.binding.opaqueRef));
+    }
     if (input.nativeBoundaryId !== undefined || input.includeRetainedContext === false) {
       clauses.push(`NOT EXISTS (SELECT 1 FROM retained_context_events AS retained
         WHERE retained.session_id = event.session_id AND retained.event_cursor = event.global_cursor)`);
@@ -11257,7 +11285,7 @@ export class OperationalStore {
       FROM events AS event
       LEFT JOIN message_event_tombstones AS tombstone ON tombstone.event_id = event.id
       WHERE ${clauses.join(" AND ")}
-        ${nativeVisibility?.clause("event") ?? ""}
+        ${piTreeFork === undefined ? nativeVisibility?.clause("event") ?? "" : ""}
       ORDER BY event.global_cursor DESC
       LIMIT 1
     `).get(...params) as Row | undefined;
@@ -12903,6 +12931,7 @@ export class OperationalStore {
     const replacesPath = `$.${NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD}`;
     return {
       ctes: `
+        native_visibility_cursor AS (SELECT ? AS cursor),
         current_native_marker AS (
           SELECT
             marker.session_id,
@@ -12967,7 +12996,7 @@ export class OperationalStore {
               )
             )
         )`,
-      params: [asSqlInteger(highWater), ...scopeParams, ...scopeParams, ...scopeParams, asSqlInteger(highWater), ...scopeParams],
+      params: [asSqlInteger(highWater), asSqlInteger(highWater), ...scopeParams, ...scopeParams, ...scopeParams, asSqlInteger(highWater), ...scopeParams],
       clause: (eventAlias) => ` AND NOT EXISTS (
         SELECT 1 FROM product_sessions AS side_chat
         WHERE side_chat.id = ${eventAlias}.session_id AND side_chat.derivation_kind = 'side_chat'
@@ -13082,6 +13111,10 @@ export class OperationalStore {
             )
           )
         )
+      ) AND (
+        EXISTS (SELECT 1 FROM retained_context_events AS retained
+          WHERE retained.session_id = ${eventAlias}.session_id AND retained.event_cursor = ${eventAlias}.global_cursor)
+        OR ${nativeAssistantObservationVisible(eventAlias, "(SELECT cursor FROM native_visibility_cursor)")}
       )`
     };
   }
@@ -14744,6 +14777,7 @@ export class OperationalStore {
         AND json_extract(event.payload_json, '$.payload.objectiveContinuation') IS NULL
         AND json_extract(event.payload_json, '$.payload.inputHandoffContinuation') IS NULL
         AND (json_extract(event.payload_json, '$.payload.role') <> 'user' OR json_extract(event.payload_json, '$.payload.partnerPrivateOrigin') IS NULL)
+        AND ${nativeAssistantObservationVisible("event", "?")}
         AND (
           (
             identity.entry_id IS NOT NULL
@@ -14777,6 +14811,7 @@ export class OperationalStore {
       sessionId,
       snapshot.historyBindingFingerprint,
       sessionId,
+      asSqlInteger(throughCursor),
       asSqlInteger(throughCursor),
       snapshot.historyBindingFingerprint,
       leafId ?? null,
@@ -21176,6 +21211,27 @@ function withSessionAttention(
       }
     }
   };
+}
+
+function nativeAssistantObservationVisible(eventAlias: string, throughCursor: string): string {
+  return `(${eventAlias}.namespace IS NOT 'claude-code'
+    OR ${eventAlias}.run_id IS NULL OR ${eventAlias}.attempt_id IS NULL OR ${eventAlias}.operation_id IS NULL
+    OR (json_extract(${eventAlias}.metadata_json, '$.${NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD}') IS NULL
+      AND json_extract(${eventAlias}.payload_json, '$.payload.type') <> 'text_delta')
+    OR NOT EXISTS (
+      SELECT 1 FROM events AS replacement
+      WHERE replacement.run_id = ${eventAlias}.run_id
+        AND replacement.global_cursor > ${eventAlias}.global_cursor AND replacement.global_cursor <= ${throughCursor}
+        AND replacement.attempt_id = ${eventAlias}.attempt_id AND replacement.operation_id = ${eventAlias}.operation_id
+        AND replacement.session_id = ${eventAlias}.session_id AND replacement.backend_id = ${eventAlias}.backend_id
+        AND replacement.target_id = ${eventAlias}.target_id AND replacement.namespace = 'claude-code.native_history'
+        AND json_extract(replacement.metadata_json, '$.${NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD}') IS NOT NULL
+        AND (json_extract(replacement.metadata_json, '$.${NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD}') = ${eventAlias}.id OR (
+          json_extract(${eventAlias}.payload_json, '$.payload.type') = 'text_delta'
+          AND json_extract(replacement.metadata_json, '$.${NATIVE_HISTORY_ASSISTANT_STREAM_FIELD}') =
+            json_extract(${eventAlias}.payload_json, '$.payload.blockId')
+        ))
+    ))`;
 }
 
 function isRunUsageCompletion(event: PersistedEvent): boolean {

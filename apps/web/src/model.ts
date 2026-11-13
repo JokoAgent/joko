@@ -1640,6 +1640,8 @@ export interface TimelineItemView {
   readonly assistantStreamAttempt?: string;
   /** Exact Run attempt and cursor generation that own received assistant text. */
   readonly streamAttempt?: string;
+  /** This received item's sampling stream ended without authoritative native completion. */
+  readonly samplingInterrupted?: boolean;
   /** Durable event used to reload an around-message window for persistent deep links. */
   readonly sourceEventId?: string;
   /** Opaque native entry identity when the generated event contract supplied one. */
@@ -1682,6 +1684,11 @@ export interface TimelineItemView {
   readonly endedAt?: number;
   /** Latest observed delta time for this exact thinking block, not its completion or duration. */
   readonly lastActivityAt?: number;
+  readonly thinkingCompleted?: boolean;
+  readonly thinkingRedacted?: boolean;
+  readonly thinkingDurationMs?: number;
+  readonly thinkingStreamOwner?: string;
+  readonly thinkingStreamBlockId?: string;
   readonly title?: string;
   readonly text?: string;
   readonly streaming?: boolean;
@@ -1813,6 +1820,8 @@ export interface TimelineAutomationOriginView {
 export interface TimelineRetryView {
   readonly state: "waiting" | "started" | "aborted" | "succeeded" | "exhausted" | "unknown";
   readonly source: "auto" | "summarization" | "unknown";
+  readonly attemptId?: string;
+  readonly generation?: bigint;
   readonly attemptNumber: number;
   readonly maxAttempts?: number;
   readonly retryAt?: number;

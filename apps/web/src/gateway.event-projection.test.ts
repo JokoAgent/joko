@@ -75,6 +75,61 @@ import { Code, ConnectError } from "@connectrpc/connect";
 
 const serviceNodeLocation = { kind: { case: "serviceNode" as const, value: {} } } as const;
 
+describe("independent thinking completion", () => {
+  const scoped = (sequence: bigint, kind: any, scope = {}) => create(EventSchema, { eventId: `thinking-${sequence}`,
+    cursor: { generation: 1n, sequence }, occurredAt: { seconds: sequence },
+    identity: { backendId: "pi", targetId: "target", sessionId: "task", runId: "run", attemptId: "attempt", generation: 4n, ...scope },
+    payload: { kind } });
+  const delta = scoped(1n, { case: "thinkingDelta", value: { messageId: "original-block", contentIndex: 0, delta: "Draft" } });
+  const completion = (scope = {}) => scoped(4n, { case: "messageCompleted", value: { messageId: "completed-message", role: MessageRole.ASSISTANT, blocks: [
+    { content: { case: "thinking", value: { text: "Final reasoning", streamBlockId: "original-block", durationMs: 2_500n } } },
+    { content: { case: "text", value: "Answer" } }
+  ] } }, scope);
+
+  it("seals the original card before the full message and adopts its exact source without changing the completion id", () => {
+    let raw = create(SnapshotSchema, { generation: 1n });
+    let snapshot = mapSnapshot(raw);
+    const apply = (event: Event) => { ({ rawSnapshot: raw, snapshot } = projectSnapshotEvent(raw, snapshot, event)); };
+    apply(delta);
+    const originalId = snapshot.timelineBySession.get("task")?.[0]?.id;
+    const terminal = scoped(2n, { case: "thinkingDelta", value: { messageId: "original-block", contentIndex: 0, delta: "", final: true,
+      finalText: "Final reasoning", durationMs: 2_500n } });
+    apply(terminal);
+    expect(snapshot.timelineBySession.get("task")).toMatchObject([{ id: originalId, text: "Final reasoning", streaming: false, thinkingCompleted: true, thinkingDurationMs: 2_500 }]);
+    apply(scoped(3n, { case: "thinkingDelta", value: { messageId: "original-block", contentIndex: 0, delta: " late" } }));
+    expect(snapshot.timelineBySession.get("task")?.[0]?.text).toBe("Final reasoning");
+    const final = completion();
+    const originalWire = toBinary(EventSchema, final);
+    apply(final);
+    expect(snapshot.timelineBySession.get("task")?.filter(item => item.kind === "thinking")).toMatchObject([
+      { id: originalId, messageId: "completed-message", sourceEventId: final.eventId, text: "Final reasoning", streaming: false, thinkingDurationMs: 2_500 }
+    ]);
+    expect(snapshot.timelineBySession.get("task")).toHaveLength(2);
+    expect(toBinary(EventSchema, final)).toEqual(originalWire);
+    apply(scoped(5n, { case: "thinkingDelta", value: { messageId: "original-block", contentIndex: 0, delta: " late after adoption" } }));
+    expect(snapshot.timelineBySession.get("task")).toHaveLength(2);
+    expect(snapshot.timelineBySession.get("task")?.[0]?.text).toBe("Final reasoning");
+    const empty = create(SnapshotSchema, { generation: 1n });
+    const first = projectSnapshotEvent(empty, mapSnapshot(empty), delta);
+    const hidden = projectSnapshotEvent(first.rawSnapshot, first.snapshot, scoped(2n, { case: "thinkingDelta", value: {
+      messageId: "original-block", contentIndex: 0, delta: "", final: true, hidden: true, finalText: "PRIVATE"
+    } }));
+    const adopted = projectSnapshotEvent(hidden.rawSnapshot, hidden.snapshot, final).snapshot;
+    expect(adopted.timelineBySession.get("task")?.find(item => item.kind === "thinking"))
+      .toMatchObject({ text: "", thinkingRedacted: true, streaming: false });
+  });
+
+  it.each([{ backendId: "codex" }, { targetId: "other" }, { sessionId: "other" }, { runId: "other" },
+    { attemptId: "other" }, { attemptId: "" }, { backendId: "" }, { targetId: "" }, { generation: 5n }])("retains the original thinking when a completion cites it from another owner: %j", scope => {
+    const raw = create(SnapshotSchema, { generation: 1n });
+    const first = projectSnapshotEvent(raw, mapSnapshot(raw), delta);
+    const result = projectSnapshotEvent(first.rawSnapshot, first.snapshot, completion(scope)).snapshot;
+    const all = [...result.timelineBySession.values()].flat().filter(item => item.kind === "thinking");
+    expect(all).toHaveLength(2);
+    expect(all.find(item => item.text === "Draft")).toMatchObject({ streaming: true, thinkingStreamOwner: expect.any(String) });
+  });
+});
+
 describe("event continuity", () => {
   const eventAt = (sequence: bigint, generation = 7n): Event => create(EventSchema, {
     eventId: `event-${sequence}`,
@@ -2632,6 +2687,49 @@ describe("incremental event projection", () => {
     const raw = create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n } });
     const event = create(EventSchema, { eventId: "branch-marker", cursor: { generation: 1n, sequence: 1n }, identity: { sessionId: "session-1" }, payload: { kind: { case: "nativeSessionChanged", value: { productSessionId: "session-1", opaqueNativeReference: "native-ref" } } } });
     expect(projectSnapshotEvent(raw, mapSnapshot(raw), event).refresh).toBe("authoritative");
+  });
+
+  it("retains a sampling-interrupted native item independently of later replies and clears it only on its own completion", () => {
+    const identity = { backendId: "codex-instance", targetId: "project", sessionId: "session-1", runId: "run", attemptId: "attempt", generation: 7n };
+    const delta = create(EventSchema, { eventId: "native-A-delta", identity, cursor: { generation: 14n, sequence: 1n },
+      payload: { kind: { case: "textDelta", value: { messageId: "native-item-A", delta: "Received partial text." } } } });
+    const payload = create(EventPayloadSchema, { kind: { case: "statusStream", value: {
+      statusId: "codex_sampling_interrupted:native-item-A", terminal: true, label: "Response interrupted" } } });
+    const marker = create(EventSchema, { eventId: "native-A-interrupted", identity, cursor: { generation: 14n, sequence: 2n }, payload });
+    const raw = create(SnapshotSchema, { generation: 14n, resumeCursor: { generation: 14n, sequence: 1n }, timeline: [delta] });
+    for (const changed of [{ runId: "other" }, { attemptId: "other" }, { generation: 8n }]) {
+      const stale = create(EventSchema, { eventId: marker.eventId, identity: { ...identity, ...changed }, cursor: marker.cursor, payload });
+      const items = projectSnapshotEvent(raw, mapSnapshot(raw), stale).snapshot.timelineBySession.get("session-1");
+      expect(items).toMatchObject([{ id: "native-item-A", streaming: true }]);
+      expect(items?.[0]?.samplingInterrupted).toBeUndefined();
+    }
+    const otherService = create(SnapshotSchema, { generation: 15n, resumeCursor: { generation: 15n, sequence: 1n }, timeline: [delta] });
+    const later = create(EventSchema, { eventId: marker.eventId, identity, cursor: { generation: 15n, sequence: 2n }, payload });
+    expect(projectSnapshotEvent(otherService, mapSnapshot(otherService), later).snapshot.timelineBySession.get("session-1")?.[0]?.streaming).toBe(true);
+    const interrupted = projectSnapshotEvent(raw, mapSnapshot(raw), marker);
+    const partial = interrupted.snapshot.timelineBySession.get("session-1")?.[0];
+    expect(partial).toMatchObject({ id: "native-item-A", text: "Received partial text.", streaming: false,
+      samplingInterrupted: true, sourceEventId: delta.eventId });
+    expect(partial?.completionCursor).toBeUndefined(); expect(partial?.nativeEntryId).toBeUndefined();
+    expect(mapSnapshot(interrupted.rawSnapshot).timelineBySession.get("session-1"))
+      .toEqual(interrupted.snapshot.timelineBySession.get("session-1"));
+    const residual = create(EventSchema, { eventId: "residual-A", identity, cursor: { generation: 14n, sequence: 3n },
+      payload: { kind: { case: "textDelta", value: { messageId: "native-item-A", delta: " Late received bytes." } } } });
+    expect(projectSnapshotEvent(interrupted.rawSnapshot, interrupted.snapshot, residual).snapshot.timelineBySession.get("session-1")?.[0])
+      .toMatchObject({ samplingInterrupted: true, streaming: false, text: "Received partial text. Late received bytes." });
+    const complete = (id: string, sequence: bigint) => create(EventSchema, { eventId: `${id}-complete`, identity,
+      cursor: { generation: 14n, sequence }, payload: { kind: { case: "messageCompleted", value: {
+        messageId: id, role: MessageRole.ASSISTANT, nativeIdentity: { entryId: id }, blocks: [{ content: { case: "text", value: `Full ${id}.` } }] } } } });
+    const withB = projectSnapshotEvent(interrupted.rawSnapshot, interrupted.snapshot, complete("native-item-B", 4n));
+    expect(withB.snapshot.timelineBySession.get("session-1")?.[0]).toEqual(partial);
+    expect(withB.snapshot.timelineBySession.get("session-1")).toHaveLength(2);
+    const authoritativeA = projectSnapshotEvent(withB.rawSnapshot, withB.snapshot, complete("native-item-A", 5n));
+    const finalA = authoritativeA.snapshot.timelineBySession.get("session-1")?.find(item => item.id === "native-item-A");
+    expect(finalA).toMatchObject({ text: "Full native-item-A.", streaming: false, nativeEntryId: "native-item-A" });
+    expect(finalA?.samplingInterrupted).toBeUndefined();
+    const repeated = create(EventSchema, { eventId: "repeated-marker", identity, cursor: { generation: 14n, sequence: 6n }, payload });
+    expect(projectSnapshotEvent(authoritativeA.rawSnapshot, authoritativeA.snapshot, repeated).snapshot.timelineBySession.get("session-1"))
+      .toEqual(authoritativeA.snapshot.timelineBySession.get("session-1"));
   });
 
   it.each(["runDone", "runAborted", "terminalError"] as const)("ends received native text on its exact %s without inventing a message completion", terminalKind => {
