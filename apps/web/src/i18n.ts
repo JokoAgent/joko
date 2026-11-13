@@ -1986,6 +1986,8 @@ const en = {
   "permission.fullHelp": "Not an OS sandbox. The selected Backend can use the service account to read credentials or modify approved extra directories.",
   "partners.fullAccessConfirmationRequired": "Full access has not been saved. Retry to review and explicitly confirm this exact draft.",
   "timeline.thinking": "Thinking",
+  "timeline.thinkingDuration": "Thinking · {seconds}s",
+  "timeline.thinkingHidden": "Thinking hidden",
   "timeline.tool": "Tool",
   "timeline.result": "Result",
   "timeline.compaction": "Context compacted",
@@ -2077,6 +2079,7 @@ const en = {
   "timeline.pastedTextTitle": "Pasted text",
   "timeline.usageTokens": "{tokens} tokens",
   "timeline.modelSubstitution": "This turn used {actual} instead of the selected model {selected}.",
+  "timeline.samplingInterrupted": "Response interrupted",
   "timeline.usageCostLine": "Cost this turn: {cost}",
   "timeline.usageEstimated": "Cost includes estimates",
   "timeline.usageCostIncomplete": "A complete cost total is unavailable for this turn",
@@ -6654,6 +6657,8 @@ export type MessageKey = keyof typeof en;
 export const messageKeys: readonly MessageKey[] = Object.freeze(Object.keys(en) as MessageKey[]);
 
 const zhBase: Record<MessageKey, string> = {
+  "timeline.thinkingDuration": "思考 · {seconds} 秒",
+  "timeline.thinkingHidden": "思考已隐藏",
   "settings.modelPurpose": "模型用途",
   "settings.modelPurposeChat": "对话",
   "settings.modelPurposeSpeech": "语音合成",
@@ -9572,6 +9577,7 @@ const zhBase: Record<MessageKey, string> = {
   "timeline.usageTokens": "{tokens} tokens",
   "timeline.usageCostLine": "本轮消耗：{cost}",
   "timeline.modelSubstitution": "本轮使用了 {actual}，原先选择的模型为 {selected}。",
+  "timeline.samplingInterrupted": "回复已中断",
   "timeline.usageEstimated": "费用包含估算值",
   "timeline.usageCostIncomplete": "本轮完整费用合计暂不可用",
   "timeline.usageTokensIncomplete": "仅显示已报告的 token 用量，本轮统计不完整",

@@ -173,7 +173,7 @@ import {
   shouldDismissComposerKeyboard
 } from "./composer-layout";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
-import { timelineRows, type TimelineRow } from "./timeline";
+import { mobileCodexReconnect, timelineRows, type TimelineRow } from "./timeline";
 import { MobileThinkingCard } from "./MobileThinkingCard";
 import { MobileWorkGroupCard } from "./MobileWorkGroupCard";
 import { MobilePlanCard } from "./MobilePlanCard";
@@ -3971,6 +3971,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     ...(state.detail?.timeline ?? []),
     ...state.live
   ], [state.detail?.timeline, state.live, state.older, state.window]);
+  const codexReconnect = useMemo(() => actualSessionStreaming && state.window === undefined
+    ? mobileCodexReconnect(taskTimelineEvents, state.selectedId, session?.nativeBinding?.runtimeGeneration, state.detail?.generation, state.detail?.runs ?? [])
+    : undefined, [actualSessionStreaming, session?.nativeBinding?.runtimeGeneration, state.detail?.generation, state.detail?.runs, state.selectedId, state.window, taskTimelineEvents]);
   const delegated = useMobileDelegatedTasks(client, delegatedControls, taskTimelineEvents, state.detail?.backgroundTasks);
   const delegatedEntries = useMemo(() => delegatedControls && delegated.ownerKey === delegatedControls.surfaceOwnerKey
     ? delegated.entries : [], [delegated.entries, delegated.ownerKey, delegatedControls?.surfaceOwnerKey]);
@@ -6801,7 +6804,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           if (part.kind === "artifact") return renderTimelineArtifact(part.artifact);
           return <MobileMarkdownMessage key={`${markdownOwnerKey}/part/${part.contentIndex}`} text={part.text}
             colors={colors} locale={locale} ownerKey={`${markdownOwnerKey}/part/${part.contentIndex}`}
-            answerStateKey={JSON.stringify([client.answerStateOwnerKey(), item.id, part.contentIndex])} streaming={!item.completed}
+            answerStateKey={JSON.stringify([client.answerStateOwnerKey(), item.id, part.contentIndex])} streaming={!item.completed && !item.samplingInterrupted}
             onSendRichAnswer={item.kind === "assistant" ? sendRichAnswer : undefined}
             resourceText={item.text}
             resourceClient={client} messageId={item.id}
@@ -6810,7 +6813,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         }) : item.tool ? <MobileToolCallCard key={markdownOwnerKey} call={item.tool} ownerKey={markdownOwnerKey} colors={colors} locale={locale}
           enabled={state.status === "connected" || state.status === "offline"} />
           : item.kind === "assistant" ? <MobileMarkdownMessage key={markdownOwnerKey} text={item.text} colors={colors} locale={locale}
-          answerStateKey={JSON.stringify([client.answerStateOwnerKey(), item.id])} streaming={!item.completed}
+          answerStateKey={JSON.stringify([client.answerStateOwnerKey(), item.id])} streaming={!item.completed && !item.samplingInterrupted}
           onSendRichAnswer={sendRichAnswer}
           ownerKey={markdownOwnerKey} resourceClient={client} messageId={item.id}
           resourceOwnerKey={item.completed && !item.optimistic ? client.markdownResourceOwnerKey() : undefined}
@@ -6829,6 +6832,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
             })}</Text>
           </View> : <Text selectable={!item.optimistic} style={[styles.body, { color: colors.ink }]}>{partnerIdentity.partner && item.runStopped
             ? mobileMessage(locale, "partnerConversation.stopped") : item.text}</Text>}
+        {item.samplingInterrupted && <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "task.samplingInterrupted")}</Text>}
         {!conversationShare.active && <MobileMessageRunFacts row={item} locale={locale} colors={colors} />}
         {delegatedCards.map(renderDelegatedCard)}
         {partnerRead.ready && partnerIdentity.partner && item.kind === "assistant" && item.completed && item.assistantBodyPresent === true
@@ -7016,9 +7020,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       </ScrollView>}
     </View>}
     <Text accessibilityLiveRegion="polite" style={[styles.caption, styles.queue, { color: colors.muted }]}>
-      {mobileMessage(locale, state.liveStatus === "streaming" ? "task.live"
-        : state.liveStatus === "verifying" ? "task.checkingLive"
-          : state.liveStatus === "polling" ? "task.polling" : "task.updatesPaused")}
+      {codexReconnect ? mobileMessage(locale, "task.codexReconnecting", codexReconnect)
+        : mobileMessage(locale, state.liveStatus === "streaming" ? "task.live"
+          : state.liveStatus === "verifying" ? "task.checkingLive"
+            : state.liveStatus === "polling" ? "task.polling" : "task.updatesPaused")}
     </Text>
     {state.status === "offline" && state.offlineSnapshotAt !== undefined
       && <MobileOfflineNotice cachedAt={state.offlineSnapshotAt} locale={locale} colors={colors} />}

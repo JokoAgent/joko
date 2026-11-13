@@ -17117,6 +17117,10 @@ async function dispatchMutation(
         if (payload.value.displayName !== undefined) {
           descriptor = { ...descriptor, displayName: payload.value.displayName };
         }
+        const displayNameOnly = existing.descriptor.remoteWorkspace?.kind === "ssh"
+          && dependencies.store.getBackend(existing.descriptor.backendId).descriptor.adapterKind === "codex"
+          && payload.value.location === undefined && payload.value.pinned === undefined
+          && descriptor.displayName !== existing.descriptor.displayName;
         const execution = await host.mutate({
           operationId,
           connection,
@@ -17129,10 +17133,16 @@ async function dispatchMutation(
               ...(payload.value.pinned === undefined ? {} : { pinned: payload.value.pinned })
             });
             return { accepted: true, resultCase: "target", entityId: descriptor.id } satisfies OperationOutcome;
+          },
+          afterCommit: ({ replayed }) => {
+            if (!displayNameOnly || replayed) return;
+            const current = dependencies.store.getTarget(descriptor.id);
+            dependencies.workspaceService.changeRemoteDisplayName(targetWorkspaceRegistration(current).id, current.descriptor.displayName);
+            dependencies.sessionHost.adoptTargetDisplayNameChange(existing, current);
           }
         });
         const current = dependencies.store.getTarget(descriptor.id);
-        if (!isTargetDeleted(current)) await registerTargetWorkspace(dependencies, current);
+        if (!isTargetDeleted(current)) await registerTargetWorkspace(dependencies, current, { reuseExistingSsh: displayNameOnly });
         return presented(execution);
       });
     }
@@ -18240,10 +18250,17 @@ async function dispatchMutation(
         operationId, connection, kind: payload.case, body: mutation,
         // Stopping can advance the very Run revision that authorized the effect.
         preconditionScope: fencedRunRevision ? "claim" : "claim-and-commit",
-        effect: () => host.abort(run.descriptor.sessionId, run.descriptor.id, () => {
-          dependencies.connections.fence(connection);
-          if (fencedRunRevision) validatePreconditions(dependencies.store, mutation);
-        }),
+        complete: async (commit) => {
+          let stoppedBeforeDispatch: OperationExecution<OperationOutcome> | undefined;
+          await host.abort(run.descriptor.sessionId, run.descriptor.id, () => {
+            dependencies.connections.fence(connection);
+            if (fencedRunRevision) validatePreconditions(dependencies.store, mutation);
+          }, {
+            ownerStop: true,
+            completeBeforeDispatch: (finalize) => { stoppedBeforeDispatch = commit(finalize); }
+          });
+          return stoppedBeforeDispatch ?? commit();
+        },
         commit: store => {
           if (fencedRunRevision && otherPreconditions.length > 0) {
             validatePreconditions(store, { ...mutation, preconditions: otherPreconditions });
@@ -23452,7 +23469,7 @@ function withOperationPreconditions(
       validatePreconditions(store, mutation);
       input.precondition?.(store);
     };
-    if (input.effect !== undefined) {
+    if (input.effect !== undefined || input.complete !== undefined) {
       return host.mutate({ ...input, precondition: protocolPrecondition });
     }
     return host.mutate({

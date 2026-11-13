@@ -44,6 +44,8 @@ export class ScriptedRpcTransport implements RpcTransport {
       if (!this.#running || options.signal?.aborted) throw new TransportFault("closed", "The scripted request retired during preparation.");
       options.beforeDispatch?.();
     }
+    if (!this.#running || options.signal?.aborted) throw new TransportFault("closed", "The scripted request retired before write.");
+    options.onDispatch?.();
     this.requests.push({ method, params, options });
     return this.#handler(method, params, options);
   }
@@ -208,8 +210,7 @@ export class FakeCodexAppServer {
     return this.#thread(threadId).memoryEnabled;
   }
 
-  async completeTurn(threadId: string, text = "completed response"): Promise<void> {
-    const transport = this.#requireTransport();
+  async completeTurn(threadId: string, text = "completed response", transport = this.#requireTransport()): Promise<void> {
     const thread = this.#thread(threadId);
     const turn = thread.turns.at(-1);
     if (turn === undefined) throw new Error("No fake turn is active.");

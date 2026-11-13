@@ -2,7 +2,7 @@ import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/p
 import { materializeImageAttachment } from "./image-attachment.js";
 import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
-import { assistantStreamAttempt, isAssistantStreamBlock } from "@joko/contracts";
+import { assistantStreamAttempt, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, executeExtensionSettingsCall, ExtensionSettingsRejected } from "@joko/connection-transport";
 import { isModelVisible, modelPreferenceOwnerId, readModelPickerOwnerPreferences } from "./model-picker-preferences.js";
 import { providerModelInheritedField, protoProviderModelInheritedField } from "./provider-model-inheritance.js";
@@ -12299,17 +12299,24 @@ export function projectSnapshotEvent(
       break;
     }
     case "retryChanged": {
-      const run = raw.runs.find((candidate) => candidate.runId === kind.value.runId);
+      const retry = kind.value;
+      const run = raw.runs.find((candidate) => candidate.runId === retry.runId);
       if (run !== undefined) {
-        const state = kind.value.state === RetryState.EXHAUSTED
+        const nativeReconnect = retry.error?.code === "CODEX_NATIVE_RECONNECT";
+        if (nativeReconnect && (!retry.attemptId || retry.attemptId !== run.activeAttemptId
+          || event.identity?.runId !== run.runId || event.identity.sessionId !== run.sessionId || event.identity.attemptId !== retry.attemptId
+          || event.identity.generation !== run.version?.generation
+          || ![RunState.RUNNING, RunState.WAITING, RunState.RETRYING].includes(run.state))) break;
+        const state = retry.state === RetryState.EXHAUSTED && !nativeReconnect
           ? RunState.FAILED
-          : kind.value.state === RetryState.SUCCEEDED
+          : retry.state === RetryState.SUCCEEDED
             ? RunState.RUNNING
-            : kind.value.state === RetryState.WAITING || kind.value.state === RetryState.STARTED
+            : retry.state === RetryState.WAITING || retry.state === RetryState.STARTED
               ? RunState.RETRYING
               : run.state;
         const { error: _previousRetryError, ...runWithoutRetryError } = run;
-        const updated = { ...runWithoutRetryError, state, ...(kind.value.error === undefined ? {} : { error: kind.value.error }) };
+        const updated = nativeReconnect ? { ...run, state }
+          : { ...runWithoutRetryError, state, ...(retry.error === undefined ? {} : { error: retry.error }) };
         raw = { ...raw, runs: upsertBy(raw.runs, updated, (value) => value.runId) };
         projected = remapSessionProjection(raw, projected, run.sessionId);
         diagnosticsChanged = true;
@@ -12918,17 +12925,23 @@ function projectTimelineEvent(
         messageTextBlocks: textBlocks,
         ...(streamAttempt === undefined ? {} : { assistantStreamAttempt: streamAttempt }),
         ...(ownerAttempt === undefined ? {} : { streamAttempt: ownerAttempt }),
-        streaming: true
+        ...(existing?.samplingInterrupted && existing.streamAttempt === ownerAttempt ? { samplingInterrupted: true } : {}),
+        streaming: !(existing?.samplingInterrupted && existing.streamAttempt === ownerAttempt)
       }, (item) => item.id === kind.value.messageId
         && (streamAttempt === undefined || item.assistantStreamAttempt === streamAttempt));
       break;
     }
     case "thinkingDelta": {
       const id = `${kind.value.messageId}:thinking:${kind.value.contentIndex}`;
+      const streamOwner = thinkingStreamOwner(event);
       const existing = items.find((item) => item.kind === "thinking"
-        && item.id === id
-        && item.messageId === kind.value.messageId
-        && item.contentIndex === kind.value.contentIndex);
+        && (item.id === id && item.messageId === kind.value.messageId && item.contentIndex === kind.value.contentIndex
+          || streamOwner !== undefined && item.thinkingStreamOwner === streamOwner && item.thinkingStreamBlockId === kind.value.messageId));
+      if (existing?.thinkingCompleted && existing.thinkingStreamOwner === streamOwner) { changed = false; break; }
+      if (!kind.value.final && (kind.value.finalText !== undefined || kind.value.durationMs !== undefined)
+        || kind.value.final && !kind.value.hidden && kind.value.finalText === undefined) throw new GatewayError("The thinking completion is invalid.");
+      const redacted = kind.value.hidden || existing?.thinkingRedacted === true;
+      const durationMs = thinkingDurationMilliseconds(kind.value.durationMs);
       const occurredAt = event.occurredAt;
       const observedMilliseconds = occurredAt !== undefined
         && Number.isInteger(occurredAt.nanos)
@@ -12954,8 +12967,12 @@ function projectTimelineEvent(
         kind: "thinking",
         createdAt: existing?.createdAt ?? createdAt,
         ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
-        text: `${existing?.text ?? ""}${kind.value.delta}`,
-        streaming: true
+        text: redacted ? "" : kind.value.final ? kind.value.finalText ?? "" : `${existing?.text ?? ""}${kind.value.delta}`,
+        streaming: !kind.value.final && !redacted,
+        ...(kind.value.final ? { thinkingCompleted: true } : {}),
+        ...(redacted ? { thinkingRedacted: true } : {}),
+        ...(streamOwner === undefined ? {} : { thinkingStreamOwner: streamOwner }),
+        ...(redacted || durationMs === undefined ? {} : { thinkingDurationMs: durationMs })
       });
       break;
     }
@@ -13053,6 +13070,15 @@ function projectTimelineEvent(
       break;
     }
     case "statusStream": {
+      const interruptedId = codexSamplingInterruptedMessageId(kind.value);
+      if (interruptedId !== undefined) {
+        const attempt = assistantStreamAttempt(event);
+        const index = items.findIndex(item => item.kind === "assistant" && item.id === interruptedId
+          && attempt !== undefined && item.streamAttempt === attempt && item.completionCursor === undefined && item.nativeEntryId === undefined);
+        if (index < 0) changed = false;
+        else items[index] = { ...items[index]!, streaming: false, samplingInterrupted: true };
+        break;
+      }
       const id = kind.value.statusId || event.eventId;
       const existing = items.find((item) => item.id === id);
       const runId = event.identity?.runId || existing?.runId;
@@ -13195,8 +13221,11 @@ function projectTimelineEvent(
     case "retryChanged": {
       const maxAttempts = kind.value.maxAttempts;
       const code = kind.value.error?.code;
+      const nativeReconnect = code === "CODEX_NATIVE_RECONNECT";
+      if (nativeReconnect && (!kind.value.runId || !kind.value.attemptId || event.identity?.runId !== kind.value.runId
+        || event.identity.attemptId !== kind.value.attemptId)) break;
       const source = code === "PI_SUMMARIZATION_RETRY" ? "summarization"
-        : kind.value.state === RetryState.WAITING && code !== "CLAUDE_CODE_API_RETRY" ? "auto" : "unknown";
+        : kind.value.state === RetryState.WAITING && code !== "CLAUDE_CODE_API_RETRY" && !nativeReconnect ? "auto" : "unknown";
       replaceOrAppend({
         id: event.eventId,
         ...(kind.value.runId || event.identity?.runId ? { runId: kind.value.runId || event.identity?.runId } : {}),
@@ -13208,6 +13237,7 @@ function projectTimelineEvent(
         retry: {
           state: retryTimelineState(kind.value.state),
           source,
+          ...(nativeReconnect && event.identity !== undefined ? { attemptId: kind.value.attemptId, generation: event.identity.generation } : {}),
           attemptNumber: kind.value.attemptNumber,
           ...(maxAttempts === undefined || maxAttempts <= 0 ? {} : { maxAttempts }),
           ...(kind.value.retryAt === undefined ? {} : { retryAt: timestampMs(kind.value.retryAt) }),
@@ -13397,6 +13427,12 @@ function projectTimelineEvent(
   return new Map(timeline).set(sessionId, items);
 }
 
+function thinkingDurationMilliseconds(value: bigint | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (value < 0n || value > BigInt(Number.MAX_SAFE_INTEGER)) throw new GatewayError("The thinking duration is invalid.");
+  return Number(value);
+}
+
 function isProjectedMessageItem(item: TimelineItemView, messageId: string): boolean {
   return item.messageId === messageId
     || item.id === messageId
@@ -13426,7 +13462,18 @@ function reconcileCompletedAssistantMessage(
   const learning = projectPartnerLearningFeedback(completed.learning);
   const streamAttempt = completed.nativeIdentity === undefined && completed.blocks.some(block => block.content.case === "text")
     ? assistantStreamAttempt(event) : undefined;
+  const streamOwner = thinkingStreamOwner(event);
+  const sourceThinking = new Map<number, TimelineItemView>();
+  for (const [index, block] of completed.blocks.entries()) {
+    if (block.content.case !== "thinking" || !block.content.value.streamBlockId || streamOwner === undefined) continue;
+    const id = block.content.value.streamBlockId;
+    const source = items.find(item => item.kind === "thinking" && item.thinkingStreamOwner === streamOwner
+      && (item.messageId === id || item.thinkingStreamBlockId === id));
+    if (source !== undefined) sourceThinking.set(index, source);
+  }
+  const adoptedThinking = new Set(sourceThinking.values());
   const belongsToMessage = (item: TimelineItemView): boolean => isProjectedMessageItem(item, messageId)
+    || adoptedThinking.has(item)
     || (streamAttempt !== undefined && item.assistantStreamAttempt === streamAttempt && item.streaming === true);
   const existingContent = items.filter((item) =>
     (item.kind === "assistant" || item.kind === "thinking")
@@ -13484,23 +13531,31 @@ function reconcileCompletedAssistantMessage(
     }
     if (block.content.case === "thinking") {
       const id = `${messageId}:thinking:${contentIndex}`;
-      const existing = existingContent.find((item) =>
+      const existing = sourceThinking.get(contentIndex) ?? existingContent.find((item) =>
         item.kind === "thinking" && (item.contentIndex === contentIndex || item.id === id)
       );
+      const redacted = block.content.value.redacted || existing?.thinkingRedacted === true;
+      const durationMs = block.content.value.durationMs === undefined ? existing?.thinkingDurationMs : thinkingDurationMilliseconds(block.content.value.durationMs);
       finalItems.push({
         contentIndex,
         item: {
-          id,
+          id: existing?.id ?? id,
           messageId,
           contentIndex,
           ...(existing?.runId || event.identity?.runId ? { runId: existing?.runId || event.identity?.runId } : {}),
           sequence: existing?.sequence ?? sequence,
           kind: "thinking",
           createdAt: existing?.createdAt ?? createdAt,
-          ...(existing?.messageId === messageId && existing.contentIndex === contentIndex
+          ...((existing?.messageId === messageId && existing.contentIndex === contentIndex || sourceThinking.get(contentIndex) === existing)
+            && existing !== undefined
             && existing.lastActivityAt !== undefined ? { lastActivityAt: existing.lastActivityAt } : {}),
-          text: block.content.value.text,
-          streaming: false
+          text: redacted ? "" : block.content.value.text,
+          streaming: false,
+          thinkingCompleted: true,
+          ...(redacted ? { thinkingRedacted: true } : {}),
+          ...(streamOwner === undefined ? {} : { thinkingStreamOwner: streamOwner }),
+          ...(block.content.value.streamBlockId === undefined ? {} : { thinkingStreamBlockId: block.content.value.streamBlockId }),
+          ...(redacted || durationMs === undefined ? {} : { thinkingDurationMs: durationMs })
         }
       });
       continue;
