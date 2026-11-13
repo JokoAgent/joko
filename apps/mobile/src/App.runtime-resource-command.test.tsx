@@ -2,8 +2,8 @@
 import { act, createElement, forwardRef, useImperativeHandle, useRef, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { AuthenticationState, CapabilitySupport, EventSchema, McpAppNativeOperation, McpAppNativeServiceOperateResponseSchema, McpAppOperation, McpAppServiceOperateResponseSchema,
-  MessageRole, ModelKeySchema, ModelSourceKind, PartnerSessionTaskStatus, ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, QueueItemSchema, QueueItemState,
+import { AuthenticationState, CapabilitySupport, EventCursorSchema, EventSchema, McpAppNativeOperation, McpAppNativeServiceOperateResponseSchema, McpAppOperation, McpAppServiceOperateResponseSchema,
+  MessageRole, ModelKeySchema, ModelSelectionSchema, ModelSourceKind, PartnerSessionTaskStatus, PiMessageLifecycleKind, ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, QueueItemSchema, QueueItemState,
   RuntimeCommandInputMode, RuntimeCommandSource, ResourceKind, SessionSchema, SessionState, SnapshotSchema, capabilityNames } from "@joko/contracts";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileComposerDraftStore } from "./composer-draft-store";
@@ -19,13 +19,18 @@ import { PermissionMode } from "@joko/contracts";
 import type { MobileObjectiveSheetProps } from "./MobileObjectiveSheet";
 import type { MobileTaskHeader } from "./MobileTaskHeader";
 import type { MobileContextSheet } from "./MobileContextSheet";
+import type { MobileConversationSearchSheet } from "./MobileConversationSearchSheet";
 import type { MobileMcpAppApi } from "./mobile-mcp-app-api";
+import type { MobileNativeIntentMessageFocus } from "./mobile-native-intent";
+import type { MobileSheetActionItem } from "./MobileActionSheet";
+import type { MobileMessageActionId } from "./task-actions";
 import type { MobileProviderUsageTransport } from "./mobile-account-usage";
 
 type TimelineVisibility = (event: { viewableItems: { item: unknown; isViewable: boolean }[] }) => void;
 type TimelineScrollFailure = (event: { index: number; averageItemLength: number }) => void;
 type TimelineScrollSample = { nativeEvent: { contentOffset: { y: number }; contentSize: { height: number }; layoutMeasurement: { height: number } } };
 type TimelineScrollHandlers = {
+  maintainVisibleContentPosition?: { minIndexForVisible: number };
   onScroll?: (event: TimelineScrollSample) => void;
   onScrollBeginDrag?: (event?: TimelineScrollSample) => void;
   onScrollEndDrag?: (event: TimelineScrollSample) => void;
@@ -54,11 +59,14 @@ let receiveAppMessage: ((event: { nativeEvent: { data: string } }) => void) | un
 let appBridgeKey = "";
 let MobileMcpAppViewsProvider: typeof import("./MobileMcpAppViews").MobileMcpAppViewsProvider;
 const openSystemLink = vi.fn(async (_url: string) => {});
+const writeClipboard = vi.fn(async (_text: string) => true);
 
 let input: ComponentProps<typeof MobileComposerRichInput>;
 let palette: ComponentProps<typeof MobileRuntimeCommandPalette>;
 let header: ComponentProps<typeof MobileTaskHeader>;
 let contextSheet: ComponentProps<typeof MobileContextSheet>;
+let conversationSearch: ComponentProps<typeof MobileConversationSearchSheet>;
+let taskMessageActions: { items: readonly MobileSheetActionItem<MobileMessageActionId>[]; onAction: (action: MobileMessageActionId) => void } | undefined;
 let objectiveSheet: MobileObjectiveSheetProps;
 let activeObjectiveApi: MobileObjectiveApi | undefined;
 let activeCollaborationApi: MobileCollaborationApi | undefined;
@@ -86,6 +94,11 @@ const appControls = { ...runtime, surfaceOwnerKey: "app-owner", session: create(
   policy: { help: true as const, jumpSession: true as const, userShell: false, sessionReset: false, review: false }, jumpSessionIds: ["session"] };
 const resolveResource = vi.fn(async () => resource);
 const send = vi.fn(async (_draft: MobileComposerDraft, _observer?: MobileTaskSendObserver) => true);
+const loadEarlier = vi.fn(async () => undefined);
+const loadNewer = vi.fn(async (_signal: AbortSignal) => {});
+const returnToLatest = vi.fn(() => {
+  renderedState = { ...renderedState, window: undefined, windowHasNewer: false, before: undefined, historyEnd: false };
+});
 const empty = Object.freeze([]);
 let activePartner: MobilePartnerDirectoryProfile | undefined;
 const peer: MobilePartnerDirectoryProfile = {
@@ -110,7 +123,7 @@ const client = new Proxy({
   resolveTaskRuntimeCommandResource: resolveResource,
   taskQueueItems: () => empty, taskQueueCapabilities: () => ({}), taskInteractions: () => empty, subscribe: () => () => {},
   taskPendingImagePasteCount: () => 0, taskForeground: () => true,
-  taskNativeTreeControls: () => undefined, send, taskContextControls: () => undefined,
+  taskNativeTreeControls: () => undefined, send, latest: returnToLatest, older: loadEarlier, newer: loadNewer, taskContextControls: () => undefined,
   taskProviderUsageTransport: () => providerUsage,
   taskObjectiveApi: () => current ? activeObjectiveApi : undefined,
   taskCollaborationApi: () => current ? activeCollaborationApi : undefined,
@@ -137,12 +150,13 @@ beforeAll(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.doMock("react-native", () => ({
     View: surface, Text: surface, ScrollView: surface, SectionList: surface, Image: surface, ActivityIndicator: surface,
-    FlatList: forwardRef(({ data, renderItem, onViewableItemsChanged, ...scrollHandlers }: { data?: readonly unknown[];
+    FlatList: forwardRef(({ data, renderItem, ListFooterComponent, onViewableItemsChanged, ...scrollHandlers }: { data?: readonly unknown[];
+      ListFooterComponent?: ReactNode;
       renderItem?: (value: { item: unknown; index: number }) => ReactNode; onViewableItemsChanged?: TimelineVisibility } & TimelineScrollHandlers, ref) => {
       const instance = useRef({}).current;
       useImperativeHandle(ref, () => ({ scrollToIndex: scrollTimelineToIndex, scrollToOffset: scrollTimelineToOffset, scrollToEnd: scrollTimelineToEnd }), []);
       if (onViewableItemsChanged) timelineList = { data: data ?? [], instance, onViewableItemsChanged, ...scrollHandlers };
-      return createElement("div", null, data?.map((item, index) => createElement("div", { key: index }, renderItem?.({ item, index }))));
+      return createElement("div", null, data?.map((item, index) => createElement("div", { key: index }, renderItem?.({ item, index }))), ListFooterComponent);
     }), TextInput: forwardRef(() => null),
     Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => visible ? createElement("div", null, children) : null,
     Pressable: ({ children, onPress, disabled, accessibilityLabel }: { children?: ReactNode | ((value: { pressed: boolean }) => ReactNode); onPress?: () => void; disabled?: boolean; accessibilityLabel?: string }) => createElement("button", { onClick: onPress, disabled, "aria-label": accessibilityLabel }, typeof children === "function" ? children({ pressed: false }) : children),
@@ -160,7 +174,7 @@ beforeAll(async () => {
     let nextByte = 0;
     return { randomUUID: () => "selected-occurrence", getRandomBytes: (count: number) => new Uint8Array(count).fill(++nextByte) };
   });
-  vi.doMock("expo-clipboard", () => ({}));
+  vi.doMock("expo-clipboard", () => ({ setStringAsync: writeClipboard }));
   vi.doMock("expo-camera", () => ({ CameraView: () => null, useCameraPermissions: () => [undefined, vi.fn()] }));
   for (const name of ["expo-image-picker", "expo-image-manipulator", "expo-image", "expo-sharing", "expo-file-system", "expo-media-library", "expo-audio", "expo-network", "expo-secure-store", "expo-notifications", "expo-application"]) vi.doMock(name, () => new Proxy({}, { get: (_object, key) => key === "then" ? undefined : () => undefined }));
   vi.doMock("expo-modules-core", () => ({ requireNativeModule: () => ({}), requireOptionalNativeModule: () => ({}),
@@ -194,12 +208,20 @@ beforeAll(async () => {
   }));
   vi.doMock("./MobileRuntimeCommandPalette", () => ({ MobileRuntimeCommandPalette: (_props: ComponentProps<typeof MobileRuntimeCommandPalette>) => { palette = _props; return null; } }));
   vi.doMock("./MobileInputHandoffPanel", () => ({ MobileInputHandoffPanel: (props: { api: import("./mobile-input-handoff").MobileInputHandoffApi }) => createElement("div", { "data-input-handoff-owner": props.api.ownerKey }, "Owner input handoff") }));
-  const screens = ["MobileSharedConnectionScreen", "MobileFileTextPreview", "MobileFilesPreviewPager", "MobileTimelineImage", "MobileNativeIntentNotice", "MobilePhotoLibrarySheet", "MobileThinkingCard", "MobileWorkGroupCard", "MobilePlanCard", "MobileAudioMetadataCard", "MobileToolCallCard", "MobileDelegatedTaskCard", "MobileDrawer", "MobileActionSheet", "MobileTaskDerivationSheet", "MobileMessageRewindSheet", "MobileSessionDerivationMarker", "MobileComposerAtomSheet", "MobileCommandHelpSheet", "MobileQuoteSelectionSheet", "MobileInteractionSheet", "MobileRuntimeControlsSheet", "MobileNativeTreeSheet", "MobileSessionMentionSheet", "MobileWorkspaceMentionSheet", "MobileCatalogMentionSheet", "MobileMarkdownMessage", "MobileConversationShareBar", "MobileConversationShareRenderer", "MobileImageLightbox", "MobileMediaPlayer", "MobilePdfViewer", "MobileModelViewer", "MobileOfflineNotice", "MobileAutomationsScreen", "MobilePartnersScreen", "MobilePartnerDirectoryScreen", "MobilePartnerWorkingStatus", "MobilePartnerProfileSheet", "MobileConversationSearchSheet", "MobilePartnerResourcesScreen", "MobileExtensionsScreen", "MobileFilesToolbar", "MobileFilesBrowser", "MobileSettingsScreen", "MobileRemoteDesktopScreen", "MobileUpdateSurface"];
+  const screens = ["MobileSharedConnectionScreen", "MobileFileTextPreview", "MobileFilesPreviewPager", "MobileTimelineImage", "MobileNativeIntentNotice", "MobilePhotoLibrarySheet", "MobileThinkingCard", "MobileWorkGroupCard", "MobilePlanCard", "MobileAudioMetadataCard", "MobileToolCallCard", "MobileDelegatedTaskCard", "MobileDrawer", "MobileTaskDerivationSheet", "MobileMessageRewindSheet", "MobileSessionDerivationMarker", "MobileComposerAtomSheet", "MobileCommandHelpSheet", "MobileQuoteSelectionSheet", "MobileInteractionSheet", "MobileRuntimeControlsSheet", "MobileNativeTreeSheet", "MobileSessionMentionSheet", "MobileWorkspaceMentionSheet", "MobileCatalogMentionSheet", "MobileMarkdownMessage", "MobileConversationShareBar", "MobileConversationShareRenderer", "MobileImageLightbox", "MobileMediaPlayer", "MobilePdfViewer", "MobileModelViewer", "MobileOfflineNotice", "MobileAutomationsScreen", "MobilePartnersScreen", "MobilePartnerDirectoryScreen", "MobilePartnerWorkingStatus", "MobilePartnerProfileSheet", "MobilePartnerResourcesScreen", "MobileExtensionsScreen", "MobileFilesToolbar", "MobileFilesBrowser", "MobileSettingsScreen", "MobileRemoteDesktopScreen", "MobileUpdateSurface"];
   for (const name of screens) vi.doMock(`./${name}`, () => new Proxy({}, {
     get: (_object, key) => key === "then" ? undefined : () => null,
     has: () => true,
     getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: () => null })
   }));
+  vi.doMock("./MobileConversationSearchSheet", () => ({ MobileConversationSearchSheet: (props: ComponentProps<typeof MobileConversationSearchSheet>) => {
+    conversationSearch = props;
+    return null;
+  } }));
+  vi.doMock("./MobileActionSheet", () => ({ MobileActionSheet: (props: NonNullable<typeof taskMessageActions> & { visible: boolean }) => {
+    if (props.visible && props.items.some(item => item.id === "copy-text")) taskMessageActions = props;
+    return null;
+  } }));
   vi.doMock("./MobileTaskTags", () => ({ MobileTaskTagDots: () => null, MobileTaskTagsSheet: () => null, mobileTaskTagName: () => "" }));
   vi.doMock("./use-mobile-task-header-role", () => ({ useMobileTaskHeaderRole: () => ({ role: taskRole, failed: false, retry() {} }) }));
   vi.doMock("./MobileTaskHeader", () => ({ MobileTaskHeader: (props: ComponentProps<typeof MobileTaskHeader>) => {
@@ -224,6 +246,11 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   current = true; resolveResource.mockReset().mockResolvedValue(resource); send.mockReset().mockResolvedValue(true);
+  returnToLatest.mockClear();
+  loadEarlier.mockReset().mockResolvedValue(undefined);
+  loadNewer.mockReset().mockResolvedValue(undefined);
+  taskMessageActions = undefined;
+  writeClipboard.mockClear();
   nativeAppState.currentState = "active";
   timelineList = undefined; scrollTimelineToIndex.mockReset(); scrollTimelineToOffset.mockClear(); scrollTimelineToEnd.mockClear();
   sendFollowSourceKey = undefined; sendFollowPresentationKey = undefined; ordinaryTimelineTransportKey = undefined;
@@ -234,10 +261,11 @@ beforeEach(async () => {
   host = document.body.appendChild(document.createElement("div")); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root?.unmount()); host?.remove(); vi.useRealTimers(); });
-function taskScreen(messageFocus?: ComponentProps<typeof TaskScreen>["messageFocus"]) {
+function taskScreen(messageFocus?: ComponentProps<typeof TaskScreen>["messageFocus"],
+  onMessageFocusConsumed?: ComponentProps<typeof TaskScreen>["onMessageFocusConsumed"]) {
   return createElement(TaskScreen, { colors, state: renderedState, locale: "en", onBack() {}, onHome() {}, onNew() {}, onFiles() {},
     onOpenPartnerThread: openPrivateThread, onRemoteDesktop() {}, focusComposer: false, onComposerFocused() {}, onOpenDerivationOrigin: async () => false,
-    messageFocus });
+    messageFocus, onMessageFocusConsumed });
 }
 async function render(assertPalette = true): Promise<void> {
   await act(async () => root.render(taskScreen()));
@@ -250,7 +278,7 @@ async function render(assertPalette = true): Promise<void> {
 
 it("reads the actual task menu's Claude family quota using the owning model route", async () => {
   const model = create(ModelKeySchema, { providerId: "provider", modelId: "claude-opus-4[1m]" });
-  const selected = create(SessionSchema, { ...session, model: { model } });
+  const selected = create(SessionSchema, { ...session, model: create(ModelSelectionSchema, { model }) });
   const owner = create(SnapshotSchema, { sessions: [selected], models: [
     { backendId: "other-backend", key: model, source: { kind: ModelSourceKind.LOCAL, nativeAdapterKind: "pi" } },
     { backendId: selected.backendId, key: model, source: { kind: ModelSourceKind.LOCAL, nativeAdapterKind: "claude-agent-sdk-stdio" } }
@@ -344,6 +372,26 @@ it.each(["ordinary open", "manual drag", "explicit message focus"] as const)("us
     timelineList?.onContentSizeChange?.(400, 1_800);
   });
   expect(scrollTimelineToEnd.mock.calls).toEqual(opening === "ordinary open" ? [[{ animated: false }], [{ animated: false }]] : []);
+});
+
+it("retires the pending native scroll retry when the open conversation search clears its hit", async () => {
+  vi.useFakeTimers();
+  renderedState = { ...state, live: [taskUserInput("first", "first-operation", 1n, "First match"),
+    taskUserInput("second", "second-operation", 2n, "Second match")] };
+  await act(async () => root.render(taskScreen()));
+  const action = header.actions.find(item => item.id === "search")!;
+  expect(action.disabled).toBe(false);
+  await act(async () => action.onPress());
+  expect(conversationSearch.visible).toBe(true);
+  await act(async () => conversationSearch.onFocus({ itemKey: "second", sourceKey: "second" }));
+  await act(async () => vi.advanceTimersByTimeAsync(30));
+  expect(scrollTimelineToIndex).toHaveBeenCalledExactlyOnceWith({ index: 1, animated: false, viewPosition: 0.2 });
+  await act(async () => timelineList?.onScrollToIndexFailed?.({ index: 1, averageItemLength: 100 }));
+  expect(scrollTimelineToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 100, animated: false });
+  await act(async () => conversationSearch.onFocus(undefined));
+  await act(async () => vi.advanceTimersByTimeAsync(100));
+  expect(conversationSearch.visible).toBe(true);
+  expect(scrollTimelineToIndex).toHaveBeenCalledTimes(1);
 });
 
 it("follows the measured ordinary tail through streaming growth until the reader scrolls up", async () => {
@@ -615,9 +663,203 @@ it.each(["own refresh", "reader drag", "other refresh", "replaced list"] as cons
     } else expect(scrollTimelineToIndex).not.toHaveBeenCalled();
   });
 
+it.each(["accepted", "reader drag", "new window", "new focus", "unknown"] as const)(
+  "adopts the current accepted send from a historic window only while its presentation owns it (%s)", async outcome => {
+    sendFollowSourceKey = "anchored-task";
+    sendFollowPresentationKey = "same-task";
+    ordinaryTimelineTransportKey = "same-task-transport";
+    const anchor = taskUserInput("old-anchor", "old-operation", 4n, "Original linked message");
+    const anchorWindow = [anchor];
+    renderedState = { ...state, window: anchorWindow };
+    const originalFocus = { requestId: 1, sessionId: session.sessionId, messageId: anchor.eventId, messageEventId: anchor.eventId };
+    let focus: MobileNativeIntentMessageFocus | undefined = originalFocus;
+    const consumeFocus = vi.fn((consumed: MobileNativeIntentMessageFocus) => { if (focus === consumed) focus = undefined; });
+    let finish!: (accepted: boolean) => void;
+    send.mockImplementationOnce(async (draft, observer) => {
+      observer?.onProgress?.({ phase: "sending", input: draft, sentAt: 2 });
+      return new Promise<boolean>(resolve => { finish = resolve; });
+    });
+    await act(async () => root.render(taskScreen(focus, consumeFocus)));
+    const text = "Show the sent message";
+    await act(async () => input.onEdit(replaceMobileComposerRange(input.draft, { start: 0, end: input.draft.text.length }, text), input.draft));
+    const sendButton = Array.from(host.querySelectorAll("button")).find(button => button.textContent === mobileMessage("en", "composer.send"));
+    expect(sendButton?.disabled).toBe(false);
+    await act(async () => sendButton!.click());
+    const observer = send.mock.calls[0]![1]!;
+    expect(observer.operationId).toBe("selected-occurrence");
+    expect(timelineList!.data).toEqual([expect.objectContaining({ id: anchor.eventId })]);
+    expect(returnToLatest).not.toHaveBeenCalled();
+
+    if (outcome === "reader drag") await act(async () => timelineList!.onScrollBeginDrag!());
+    if (outcome === "new window") renderedState = { ...renderedState, window: [...anchorWindow] };
+    if (outcome === "new focus") focus = { ...originalFocus, requestId: 2 };
+    await act(async () => root.render(taskScreen(focus, consumeFocus)));
+    const latestWindow = renderedState.window;
+    const echo = taskUserInput("accepted-input", observer.operationId!, 11n, text);
+    const originalList = timelineList!.instance;
+    let refreshOwned = false;
+    await act(async () => {
+      if (outcome !== "unknown") observer.onAcceptedRefresh!(() => refreshOwned);
+      if (outcome === "accepted") {
+        refreshOwned = true;
+        sendFollowSourceKey = undefined;
+        taskRole = undefined;
+        renderedState = { ...renderedState, status: "connecting" };
+        root.render(taskScreen(focus, consumeFocus));
+      }
+    });
+    expect(timelineList!.instance).toBe(originalList);
+    await act(async () => {
+      sendFollowSourceKey = "refreshed-task";
+      taskRole = "ordinary";
+      renderedState = { ...renderedState, status: "connected", detail: create(SnapshotSchema, { ...state.detail!,
+        timeline: [taskUserInput("recent-input", "recent-operation", 10n, "Recent message"), echo,
+          taskUserInput("independent-input", "independent-operation", 12n, "A message from another client")] }) };
+      root.render(taskScreen(focus, consumeFocus));
+    });
+    await act(async () => {
+      finish(outcome !== "unknown");
+    });
+
+    const acceptedSeeks = scrollTimelineToIndex.mock.calls.filter(([args]) => args.viewPosition === 0.2);
+    if (outcome === "accepted") {
+      expect(returnToLatest).toHaveBeenCalledOnce();
+      expect(consumeFocus).toHaveBeenCalledExactlyOnceWith(originalFocus);
+      expect(renderedState.window).toBeUndefined();
+      expect(timelineList!.data).toContainEqual(expect.objectContaining({ id: echo.eventId, text, operationId: observer.operationId }));
+      expect(acceptedSeeks).toEqual([[{ index: 1, animated: false, viewPosition: 0.2 }]]);
+    } else {
+      expect(returnToLatest).not.toHaveBeenCalled();
+      expect(consumeFocus).not.toHaveBeenCalled();
+      expect(renderedState.window).toBe(latestWindow);
+      expect(timelineList!.data).toEqual([expect.objectContaining({ id: anchor.eventId })]);
+      expect(acceptedSeeks).toEqual([]);
+    }
+  });
+
 function timelineScrollSample(y: number, height: number): TimelineScrollSample {
   return { nativeEvent: { contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: 400 } } };
 }
+
+it("loads earlier history on an upward drag near the top and keeps native prepend anchoring on the ordinary list", async () => {
+  vi.useFakeTimers();
+  sendFollowSourceKey = "task-source";
+  const prompt = taskUserInput("prompt", "prompt-operation", 10n, "Current window");
+  const firstPage = taskUserInput("first-page", "first-page-operation", 2n, "Older history");
+  renderedState = { ...state, live: [prompt], historyEnd: false };
+  let completePage!: () => void;
+  loadEarlier.mockImplementationOnce(async () => {
+    renderedState = { ...renderedState, historyBusy: true };
+    await new Promise<void>(resolve => { completePage = resolve; });
+    renderedState = { ...renderedState, historyBusy: false, older: [firstPage],
+      before: create(EventCursorSchema, { opaqueToken: "older-cursor", generation: 1n, sequence: 2n }) };
+  });
+  await mountMeasuredTimelineTail();
+  expect(timelineList!.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 1 });
+  const nearTop = timelineScrollSample(130, 1_600);
+  await act(async () => timelineList!.onScroll!(nearTop));
+  expect(loadEarlier).not.toHaveBeenCalled();
+  await act(async () => {
+    timelineList!.onScrollBeginDrag!(timelineScrollSample(700, 1_600));
+    timelineList!.onScroll!(nearTop);
+    timelineList!.onScroll!(timelineScrollSample(75, 1_600));
+    timelineList!.onScrollEndDrag!(nearTop);
+  });
+  expect(loadEarlier).toHaveBeenCalledOnce();
+  await act(async () => { completePage(); });
+  await act(async () => root.render(taskScreen()));
+  await act(async () => timelineList!.onContentSizeChange!(400, 1_900));
+  expect(timelineList!.data).toContainEqual(expect.objectContaining({ id: "first-page" }));
+  expect(scrollTimelineToEnd).not.toHaveBeenCalled();
+
+  await act(async () => {
+    timelineList!.onScrollBeginDrag!(timelineScrollSample(0, 1_900));
+    timelineList!.onScrollEndDrag!(timelineScrollSample(0, 1_900));
+  });
+  expect(loadEarlier).toHaveBeenCalledTimes(2);
+
+  renderedState = { ...renderedState, window: [firstPage] };
+  await act(async () => root.render(taskScreen()));
+  expect(timelineList!.maintainVisibleContentPosition).toBeUndefined();
+  await act(async () => timelineList!.onScrollBeginDrag!(timelineScrollSample(0, 1_900)));
+  expect(loadEarlier).toHaveBeenCalledTimes(2);
+});
+
+it("reads newer history at the end of a linked window without returning to latest", async () => {
+  const anchor = taskUserInput("linked", "linked-operation", 4n, "Linked old message");
+  const middle = taskUserInput("middle", "middle-operation", 10n, "Middle reply");
+  const latest = taskUserInput("latest", "latest-operation", 30n, "Latest message");
+  const detail = create(SnapshotSchema, { ...state.detail!, timeline: [latest] });
+  renderedState = { ...state, detail, window: [anchor], windowHasNewer: true, historyEnd: false };
+  loadNewer.mockImplementationOnce(async () => {
+    renderedState = { ...renderedState, window: [anchor, middle], windowHasNewer: true };
+  }).mockImplementationOnce(async () => {
+    renderedState = { ...renderedState, window: [anchor, middle, latest], windowHasNewer: false };
+  });
+  const newerButton = () => Array.from(host.querySelectorAll("button"))
+    .find(button => button.getAttribute("aria-label") === mobileMessage("en", "task.loadNewer"));
+  const focus = { requestId: 1, sessionId: session.sessionId, messageId: anchor.eventId, messageEventId: anchor.eventId };
+  vi.useFakeTimers();
+  await act(async () => root.render(taskScreen(focus)));
+  await act(async () => vi.advanceTimersByTimeAsync(30));
+  const list = timelineList!.instance;
+  expect(timelineList!.data).toEqual([expect.objectContaining({ id: anchor.eventId, text: "Linked old message" })]);
+  expect(scrollTimelineToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, animated: false, viewPosition: 0.5 });
+  expect(newerButton()?.disabled).toBe(false);
+
+  await act(async () => { newerButton()!.click(); newerButton()!.click(); });
+  await act(async () => root.render(taskScreen(focus)));
+  expect(loadNewer).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
+  expect(timelineList!.data).toEqual([
+    expect.objectContaining({ id: anchor.eventId, text: "Linked old message" }),
+    expect.objectContaining({ id: middle.eventId, text: "Middle reply" })
+  ]);
+  expect(timelineList!.instance).toBe(list);
+
+  await act(async () => newerButton()!.click());
+  await act(async () => root.render(taskScreen(focus)));
+  expect(loadNewer).toHaveBeenCalledTimes(2);
+  expect(timelineList!.data).toEqual([anchor, middle, latest].map(item => expect.objectContaining({ id: item.eventId })));
+  expect(timelineList!.instance).toBe(list);
+  expect(newerButton()).toBeUndefined();
+  expect(returnToLatest).not.toHaveBeenCalled();
+  expect(scrollTimelineToIndex).toHaveBeenCalledOnce();
+  expect(scrollTimelineToEnd).not.toHaveBeenCalled();
+});
+
+it("copies the adopted Pi entry from the message menu after withholding the temporary link", async () => {
+  sendFollowSourceKey = "task-source";
+  const identity = { sessionId: session.sessionId, backendId: "pi", targetId: session.targetId, runId: "run", generation: 1n };
+  const running = create(SnapshotSchema, { sessions: [create(SessionSchema, { ...session, backendId: "pi", state: SessionState.RUNNING })] });
+  const answer = create(EventSchema, {
+    eventId: "temporary-completion", identity, cursor: { generation: 1n, sequence: 3n },
+    payload: { kind: { case: "messageCompleted", value: { messageId: "temporary-completion", role: MessageRole.ASSISTANT,
+      blocks: [{ content: { case: "text", value: "A Pi reply" } }] } } },
+    pi: { rpcEventType: "message_end", payload: { case: "messageLifecycle", value: { kind: PiMessageLifecycleKind.MESSAGE_END } } }
+  });
+  renderedState = { ...state, owner: running, detail: running, live: [answer] };
+  const more = () => Array.from(host.querySelectorAll("button")).find(button => button.getAttribute("aria-label")
+    === mobileMessage("en", "task.moreFor", { name: "Assistant" }));
+  await act(async () => root.render(taskScreen()));
+  await act(async () => more()!.click());
+  expect(taskMessageActions?.items.map(item => item.id)).toContain("copy-text");
+  expect(taskMessageActions?.items.map(item => item.id)).not.toContain("copy-link");
+  await act(async () => taskMessageActions!.onAction("copy-link"));
+  expect(writeClipboard).not.toHaveBeenCalled();
+
+  const completed = answer.payload!.kind;
+  if (completed.case !== "messageCompleted") throw new Error("Expected an assistant completion.");
+  const adopted = create(EventSchema, { ...answer, eventId: "adopted-completion", cursor: { generation: 1n, sequence: 8n },
+    payload: { kind: { case: "messageCompleted", value: { ...completed.value, messageId: "native-entry", nativeIdentity: { entryId: "native-entry" } } } } });
+  const settled = create(SnapshotSchema, { ...running,
+    sessions: [create(SessionSchema, { ...running.sessions[0]!, state: SessionState.IDLE })], timeline: [adopted] });
+  renderedState = { ...state, owner: settled, detail: settled };
+  await act(async () => root.render(taskScreen()));
+  await act(async () => more()!.click());
+  expect(taskMessageActions?.items.map(item => item.id)).toContain("copy-link");
+  await act(async () => taskMessageActions!.onAction("copy-link"));
+  expect(writeClipboard).toHaveBeenCalledExactlyOnceWith("joko://task/session?message=native-entry&event=adopted-completion");
+});
 
 async function mountMeasuredTimelineTail(): Promise<void> {
   await act(async () => root.render(taskScreen()));
