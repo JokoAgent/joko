@@ -259,6 +259,7 @@ import {
   mobileComposerDraftsEqual,
   mobileComposerInput,
   normalizeMobileComposerDraft,
+  plainTextMobileComposerDraft,
   recoverMobileComposerDraft,
   type MobileComposerDraft
 } from "./mobile-composer-document";
@@ -433,7 +434,7 @@ import {
 import type { MobileImageOutputSource } from "./mobile-image-output";
 import { timelineRows } from "./timeline";
 import {
-  mobileMessageShareable, projectMobileConversationShareMessage,
+  MAXIMUM_MOBILE_CONVERSATION_SHARE_MESSAGES, mobileMessageShareable, projectMobileConversationShareMessage,
   type MobileConversationShareSnapshot, type MobileConversationShareImage
 } from "./mobile-conversation-share";
 import {
@@ -749,6 +750,15 @@ type TrackedMutationResult =
   | { readonly accepted: true; readonly definitive: boolean; readonly operation?: Operation }
   | { readonly accepted: false; readonly definitive: boolean; readonly operation?: Operation };
 
+interface TrackedMutationAuthority {
+  readonly signal: AbortSignal;
+  readonly isCurrent: () => boolean;
+  readonly beforeDispatch?: () => boolean;
+  readonly retireUndispatched?: boolean;
+  readonly beforeTerminalReceipt?: (operation: Operation) => Promise<void>;
+  readonly beforeRefresh?: (operation: Operation) => void;
+}
+
 interface MobileDialogueRewindDispatch {
   readonly session: Session;
   readonly serviceGeneration: bigint;
@@ -767,6 +777,7 @@ const newTaskAwaitingSession = "The task was created. Its first message is retai
 export type MobileAppCommandOutcome =
   | { readonly kind: "help"; readonly status: "succeeded" }
   | { readonly kind: "jumpSession"; readonly status: "succeeded"; readonly sessionId: string }
+  | { readonly kind: "sideChat"; readonly status: "succeeded" | "rejected" | "unknown" | "retired" }
   | { readonly kind: "userShell" | "sessionReset"; readonly status: "succeeded" | "rejected" | "unknown" }
   | { readonly kind: "review"; readonly status: "succeeded" | "rejected" | "unknown"; readonly reviewRunId?: string };
 
@@ -1040,6 +1051,7 @@ export class MobileClient {
   #mutationOwner?: symbol;
   #userShellFlight?: { readonly owner: symbol; readonly sessionId: string };
   #pendingWrite: Promise<void> = Promise.resolve();
+  #preparingInteractionReceipts = new Set<PendingOperation>();
   #catalogEpoch = 0;
   #catalogAbort?: AbortController;
   #connectionAttemptEpoch = 0;
@@ -3892,8 +3904,8 @@ export class MobileClient {
     let next = { ...this.#state, ...patch };
     if (retainHistory && patch.detail && next.activeProfileId === this.#state.activeProfileId && next.selectedId === this.#state.selectedId
       && next.taskSource?.kind === this.#state.taskSource?.kind) {
-      const detail = patch.detail;
-      if (!this.#joinedTask && next.status === "connected" && next.selectedId && mobilePiHistoryRetired(detail, this.#state.detail)) {
+      const detail = patch.detail, sessionId = next.selectedId;
+      if (!this.#joinedTask && next.status === "connected" && sessionId && mobilePiHistoryRetired(detail, this.#state.detail)) {
         this.#timelineRetirement += 1;
         this.#historyOwner = undefined;
         const sequence = detail.resumeCursor?.sequence;
@@ -3901,7 +3913,7 @@ export class MobileClient {
           live: sequence === undefined ? [] : next.live.filter(event => event.cursor?.generation === detail.generation
             && event.cursor.sequence > sequence) };
         const credential = this.#credential;
-        if (credential) void this.#retireSavedTaskTimeline(credential, next.selectedId, cached =>
+        if (credential) void this.#retireSavedTaskTimeline(credential, sessionId, cached =>
           mobilePiHistoryRetired(detail, cached) ? create(SnapshotSchema, { ...cached, timeline: [] }) : cached);
       } else next = { ...next, detail: retainMobileHistoryPrefix(detail, this.#state.detail) };
     }
@@ -9041,7 +9053,7 @@ export class MobileClient {
     if (chosen.length === 0 || chosen.length !== selectedIds.length || selected.size !== selectedIds.length) {
       throw new Error("The selected messages are no longer in the current Timeline window.");
     }
-    if (chosen.length > 200 || chosen.reduce((size, row) => size + row.text.length, 0) > 200_000) {
+    if (chosen.length > MAXIMUM_MOBILE_CONVERSATION_SHARE_MESSAGES || chosen.reduce((size, row) => size + row.text.length, 0) > 200_000) {
       throw new Error("The selected messages are too large. Select fewer messages.");
     }
     const sources = new Map<string, string>();
@@ -12287,7 +12299,8 @@ export class MobileClient {
       this.#taskAuthorityKey(),
       this.#state.owner,
       this.#state.detail,
-      this.#state.selectedId
+      this.#state.selectedId,
+      this.taskSideChatControls()?.canOpen === true
     );
   }
 
@@ -13137,6 +13150,25 @@ export class MobileClient {
       return { kind: "jumpSession", status: "succeeded", sessionId: command.sessionId };
     }
 
+    if (command.kind === "sideChat") {
+      const sideChat = this.taskSideChatControls(), epoch = this.#epoch;
+      if (!sideChat?.canOpen || sideChat.sourceSessionId !== identity.sessionId) throw new Error("The side chat source changed.");
+      const isCurrent = () => this.#current(epoch) && this.#foreground && this.#credential === current.credential
+        && this.taskSideChatControls()?.surfaceOwnerKey === sideChat.surfaceOwnerKey;
+      const result = await this.openSideChat(sideChat.authorityKey, plainTextMobileComposerDraft(command.text));
+      if (result.kind !== "opened") return { kind: "sideChat", status: result.kind };
+      let clearError: string | undefined;
+      if (isCurrent()) {
+        try { await this.composerDrafts.clearIfRevision(identity, snapshot.revision); }
+        catch (error) { clearError = message(error); }
+      }
+      if (isCurrent()) {
+        await this.select(result.sessionId);
+        if (clearError && this.#credential === current.credential && this.#state.selectedId === result.sessionId) this.#set({ error: clearError });
+      }
+      return { kind: "sideChat", status: "succeeded" };
+    }
+
     if (!isMobileRemoteAppCommandInvocation(command)) {
       throw new Error("The app command cannot be dispatched to the Joko node.");
     }
@@ -13858,7 +13890,8 @@ export class MobileClient {
       const mutation = create(OperationMutationSchema, {
         preconditions: [this.#sessionRuntimePrecondition(session)],
         payload: mode === "dialogue" ? { case: "navigateSessionBranch", value: create(NavigateSessionBranchMutationSchema, {
-          sessionId: session.sessionId, target: original.source.target!, summarize: false, customInstructions: ""
+          sessionId: session.sessionId, target: original.source.target!, summarize: false, customInstructions: "",
+          sourceMessageId: original.source.messageId, sourceEventId: original.source.eventId
         }) } : { case: "executeWorkspaceRewind", value: create(ExecuteWorkspaceRewindMutationSchema, {
           workspaceId: controls.workspace!.workspaceId, previewId: files!.previewId, changeSetId: files!.changeSetId,
           confirmFileRestore: true, allowDialogueOnly: false
@@ -14121,10 +14154,25 @@ export class MobileClient {
   taskSideChatControls() {
     if (this.#joinedTask) return undefined;
     const context = this.#taskDerivationContext(capabilityNames.sessionSideChat);
-    if (!context || context.runtime.session.sideChatSourceAllowed !== true || context.runtime.session.derivationOrigin?.sideChat) return undefined;
-    return { ...context.controls, canOpen: context.canDerive && !context.runtime.session.archived,
-      children: (this.#state.owner?.sessions ?? []).filter((child) => child.derivationOrigin?.sideChat
-        && child.derivationOrigin.sourceSessionId === context.runtime.session.sessionId) };
+    if (!context) return undefined;
+    const session = context.runtime.session;
+    const sessions = this.#state.owner!.sessions;
+    const origin = session.derivationOrigin;
+    const parent = origin?.sideChat ? sessions.find(candidate => candidate.sessionId === origin.sourceSessionId) : session;
+    if (!parent || parent.derivationOrigin?.sideChat || parent.backendId !== session.backendId || parent.targetId !== session.targetId) return undefined;
+    let surfaceOwnerKey = context.controls.surfaceOwnerKey;
+    if (origin?.sideChat) {
+      const ownerOrigin = sessions.find(candidate => candidate.sessionId === session.sessionId)?.derivationOrigin;
+      const routeOwner = this.taskPresentationOwnerKey();
+      if (!routeOwner || !origin.sourceSessionAvailable || ownerOrigin?.sideChat !== true || !ownerOrigin.sourceSessionAvailable
+        || ownerOrigin.sourceSessionId !== parent.sessionId) return undefined;
+      surfaceOwnerKey = JSON.stringify([surfaceOwnerKey, routeOwner, mobileSessionOriginSessionKey(parent)]);
+    } else if (session.sideChatSourceAllowed !== true) return undefined;
+    return { ...context.controls, sourceSessionId: parent.sessionId, sourceName: parent.displayName,
+      surfaceOwnerKey,
+      canOpen: parent === session && context.canDerive && !session.archived,
+      children: sessions.filter(child => child.sessionId !== session.sessionId && child.backendId === parent.backendId && child.targetId === parent.targetId
+        && child.derivationOrigin?.sideChat && child.derivationOrigin.sourceSessionId === parent.sessionId) };
   }
 
   async openSideChat(authorityKey: string, draft?: MobileComposerDraft): Promise<
@@ -14148,22 +14196,23 @@ export class MobileClient {
         preconditions: [create(OperationPreconditionSchema, { entity: { kind: EntityKind.SESSION, id: session.sessionId },
           expectedGeneration: session.nativeBinding!.runtimeGeneration })],
         payload: { case: "openSideChat", value: create(OpenSideChatMutationSchema, { sourceSessionId: session.sessionId }) }
-      }), receipt, operationId, true, false, { signal: this.#abort!.signal, isCurrent: current,
+      }), receipt, operationId, true, false, { signal: this.#abort!.signal, isCurrent: current, retireUndispatched: true,
         beforeTerminalReceipt: async (operation) => {
-          if (operation.state === OperationState.SUCCEEDED) await this.#recoverSideChatReceipt({ ...receipt, operationId,
+          if (operation.state !== OperationState.SUCCEEDED) return;
+          const child = await this.#recoverSideChatReceipt({ ...receipt, operationId,
             connectionId: credential.connectionId, state: "unknown" }, operation, epoch);
+          if (child && current()) this.#adoptDerivedTask(child);
         } });
+      if (result.definitive) await this.#clearDerivedInput(identity, operationId, epoch);
       if (!current()) return { kind: "retired" };
       if (!result.definitive) return { kind: "unknown" };
-      await this.composerDrafts.clearOperationInput(identity, operationId);
       if (!result.accepted) return { kind: "rejected" };
       const child = this.#derivedTaskResult(result.operation, session, SessionDerivationKind.FORK);
-      if (!child.derivationOrigin?.sideChat) throw new Error("The result is not the original side chat.");
-      return await this.#refreshDerivedTaskList(child, current) ? { kind: "opened", sessionId: child.sessionId } : { kind: "retired" };
+      return { kind: "opened", sessionId: child.sessionId };
     } finally { this.#releaseMutation(action); }
   }
 
-  async #recoverSideChatReceipt(pending: PendingOperation, operation: Operation, epoch: number): Promise<void> {
+  async #recoverSideChatReceipt(pending: PendingOperation, operation: Operation, epoch: number): Promise<Session | undefined> {
     const credential = this.#ready(), profileId = credential.profileId;
     const source = this.#state.owner?.sessions.find((candidate) => candidate.sessionId === pending.sessionId);
     const payload = operation.mutation?.payload;
@@ -14173,13 +14222,14 @@ export class MobileClient {
       throw new Error("The retained side chat source is unavailable. Its operation was not resent.");
     }
     const child = this.#derivedTaskResult(operation, source, SessionDerivationKind.FORK);
-    if (!child.derivationOrigin?.sideChat) throw new Error("The original side chat receipt is invalid.");
+    if (!child.derivationOrigin?.sideChat || child.targetId !== source.targetId) throw new Error("The original side chat receipt is invalid.");
     const current = () => this.#current(epoch) && this.#credential === credential;
     const draft = await this.composerDrafts.readOperationInput({ profileId, sessionId: source.sessionId }, pending.operationId);
     if (!current()) return;
     if (!draft || !await this.#restoreForkDraft(draft, profileId, child.sessionId, current)) {
       throw new Error("The side chat was created, but its retained draft could not be restored. The newer draft was kept.");
     }
+    return current() ? child : undefined;
   }
 
   async cloneTask(authorityKey: string, name: string, signal?: AbortSignal): Promise<MobileTaskCloneResult> {
@@ -14242,37 +14292,47 @@ export class MobileClient {
     const displayName = name.trim();
     if (!displayName || displayName.length > 120 || /[\u0000-\u001f\u007f]/u.test(displayName)) throw new Error("Use a task name between 1 and 120 characters.");
     this.#assertNoPendingRuntimeControl(session.sessionId);
-    const action = this.#claimMutation(); const epoch = this.#epoch;
-    const profileId = this.#activeProfileId!;
+    const credential = this.#ready(), epoch = this.#epoch, operationId = this.newId();
+    const identity = { profileId: credential.profileId, sessionId: session.sessionId };
+    const precondition = this.#sessionRuntimePrecondition(session);
+    const { source } = controls;
+    const action = this.#claimMutation();
     const current = (): boolean => this.#current(epoch) && this.#foreground && !signal?.aborted
+      && this.#credential === credential
       && this.taskMessageForkControls(eventId)?.surfaceOwnerKey === controls.surfaceOwnerKey;
-    let draftRestored = controls.source.draft === undefined;
+    let draftRestored = source.draft === undefined;
     try {
+      if (!this.composerDrafts) throw new Error("Retained task drafts are unavailable.");
+      await this.composerDrafts.retainOperationInput(identity, operationId, source.draft ?? emptyMobileComposerDraft());
+      if (!current()) { await this.#clearDerivedInput(identity, operationId, epoch); return { kind: "retired" }; }
       const result = await this.#submitTerminal(create(OperationMutationSchema, {
-        preconditions: [this.#sessionRuntimePrecondition(session)],
+        preconditions: [precondition],
         payload: { case: "forkSession", value: create(ForkSessionMutationSchema, {
-          sourceSessionId: session.sessionId, nativeEntryId: controls.source.nativeEntryId,
-          sourceMessageId: controls.source.messageId, sourceEventId: controls.source.eventId, newDisplayName: displayName
+          sourceSessionId: session.sessionId, nativeEntryId: source.nativeEntryId,
+          sourceMessageId: source.messageId, sourceEventId: source.eventId, newDisplayName: displayName
         }) }
-      }), { kind: "session-fork", sessionId: session.sessionId, eventId }, undefined, true, false,
-      { signal: signal ?? new AbortController().signal, isCurrent: current,
+      }), { kind: "session-fork", sessionId: session.sessionId, eventId: source.eventId, sourceMessageId: source.messageId,
+        nativeEntryId: source.nativeEntryId, backendId: session.backendId, targetId: session.targetId,
+        sourceGeneration: precondition.expectedGeneration.toString() }, operationId, true, false,
+      { signal: signal ?? new AbortController().signal, isCurrent: current, retireUndispatched: true,
         beforeTerminalReceipt: async (operation) => {
           if (operation.state !== OperationState.SUCCEEDED) return;
-          const child = this.#derivedTaskResult(operation, session, SessionDerivationKind.FORK, controls.source);
-          draftRestored = await this.#restoreForkDraft(controls.source.draft, profileId, child.sessionId, current);
+          const child = this.#derivedTaskResult(operation, session, SessionDerivationKind.FORK, source);
+          draftRestored = await this.#restoreForkDraft(source.draft, credential.profileId, child.sessionId, current);
+          if (current()) this.#adoptDerivedTask(child);
         } });
+      if (result.definitive) await this.#clearDerivedInput(identity, operationId, epoch);
       if (!current()) return { kind: "retired" };
       if (!result.definitive) return { kind: "unknown" };
       if (!result.accepted) return { kind: "rejected" };
-      const child = this.#derivedTaskResult(result.operation, session, SessionDerivationKind.FORK, controls.source);
-      if (!current() || !await this.#refreshDerivedTaskList(child, current, signal)) return { kind: "retired" };
+      const child = this.#derivedTaskResult(result.operation, session, SessionDerivationKind.FORK, source);
       return { kind: "forked", sessionId: child.sessionId, draftRestored };
     } finally { this.#releaseMutation(action); }
   }
 
   async #restoreForkDraft(draft: MobileComposerDraft | undefined, profileId: string, sessionId: string,
     current: () => boolean): Promise<boolean> {
-    if (!draft) return true;
+    if (!draft || mobileComposerDraftsEqual(draft, emptyMobileComposerDraft())) return true;
     if (!this.composerDrafts) return false;
     const identity = { profileId, sessionId };
     try {
@@ -14285,23 +14345,40 @@ export class MobileClient {
     } catch { return false; }
   }
 
-  async #recoverForkReceipt(pending: PendingOperation, operation: Operation, epoch: number): Promise<void> {
-    const credential = this.#ready(); const profileId = this.#activeProfileId!;
-    const sources = this.#state.owner?.sessions.filter((candidate) => candidate.sessionId === pending.sessionId) ?? [];
-    if (sources.length !== 1 || !pending.eventId) throw new Error("The saved fork source is unavailable. Its operation was not resent.");
-    const current = (): boolean => this.#current(epoch) && this.#foreground && this.#activeProfileId === profileId
-      && this.#credential?.connectionId === pending.connectionId;
-    const around = await this.network.readAround(credential, sources[0]!.sessionId, pending.eventId, this.#abort?.signal);
-    if (!current()) return;
-    const source = resolveMobileMessageForkSource(around, sources[0]!.sessionId, pending.eventId, this.#state.owner!.generation, false);
-    if (!source) throw new Error("The saved fork input or native source is unavailable. Its operation was not resent.");
-    const child = this.#derivedTaskResult(operation, sources[0]!, SessionDerivationKind.FORK, source);
-    const restored = await this.#restoreForkDraft(source.draft, profileId, child.sessionId, current);
-    if (current() && !restored) this.#set({ error: "The branch was created, but its draft could not be restored. Open it to review before sending." });
+  async #recoverForkReceipt(pending: PendingOperation, operation: Operation, credential: PairedCredential,
+    current: () => boolean): Promise<{ child: Session; draftRestored: boolean }> {
+    const owner = this.#state.owner;
+    const session = owner?.sessions.find(candidate => candidate.sessionId === pending.sessionId);
+    const mutation = operation.mutation?.payload;
+    if (!owner || !session || mutation?.case !== "forkSession" || !mutation.value.sourceMessageId || !pending.eventId
+      || pending.sourceGeneration !== undefined && (session.backendId !== pending.backendId || session.targetId !== pending.targetId)) {
+      throw new Error("The original fork task identity could not be confirmed.");
+    }
+    const message = { eventId: pending.eventId, messageId: mutation.value.sourceMessageId };
+    const child = this.#derivedTaskResult(operation, session, SessionDerivationKind.FORK, message);
+    let draft: MobileComposerDraft | undefined;
+    if (pending.sourceGeneration !== undefined) {
+      draft = await this.composerDrafts?.readOperationInput({ profileId: credential.profileId, sessionId: session.sessionId },
+        pending.operationId).catch(() => null) ?? undefined;
+      if (!draft) return { child, draftRestored: false };
+    } else {
+      // Older receipts did not retain the canonical input. A retired row can
+      // no longer supply it, even though the original child is confirmed.
+      const around = await this.network.readAround(credential, session.sessionId, message.eventId, this.#abort?.signal).catch(error => {
+        if (error instanceof ConnectError && error.code === Code.NotFound) return [];
+        throw error;
+      });
+      const source = resolveMobileMessageForkSource(around, session.sessionId, message.eventId, owner.generation, false);
+      if (source?.messageId !== message.messageId || source.nativeEntryId !== mutation.value.nativeEntryId) {
+        return { child, draftRestored: false };
+      }
+      draft = source.draft;
+    }
+    return { child, draftRestored: current() && await this.#restoreForkDraft(draft, credential.profileId, child.sessionId, current) };
   }
 
   #derivedTaskResult(operation: Operation | undefined, source: Session, kind: SessionDerivationKind,
-    message?: MobileMessageForkSource): Session {
+    message?: Pick<MobileMessageForkSource, "eventId" | "messageId">): Session {
     const child = operation?.result?.payload.case === "session" ? operation.result.payload.value : undefined;
     if (operation?.state !== OperationState.SUCCEEDED || !child?.sessionId || child.sessionId === source.sessionId
       || child.sessionId.length > 512 || /[\u0000-\u001f\u007f]/u.test(child.sessionId)
@@ -14309,10 +14386,59 @@ export class MobileClient {
       || !child.nativeBinding.opaqueReference || child.nativeBinding.opaqueReference === source.nativeBinding?.opaqueReference
       || child.nativeBinding.runtimeGeneration < 1n || child.derivationOrigin?.kind !== kind
       || child.derivationOrigin.sourceSessionId !== source.sessionId
-      || (message && (child.derivationOrigin.sourceMessageId !== message.messageId || child.derivationOrigin.sourceEventId !== message.eventId))) {
+      || (message && (child.targetId !== source.targetId || child.derivationOrigin.sideChat
+        || child.derivationOrigin.sourceMessageId !== message.messageId || child.derivationOrigin.sourceEventId !== message.eventId))) {
       throw new Error("The Joko node completed task derivation without the exact derived Session identity.");
     }
     return child;
+  }
+
+  #adoptDerivedTask(child: Session): void {
+    const owner = this.#state.owner!;
+    const [existing, duplicate] = owner.sessions.filter(candidate => candidate.sessionId === child.sessionId);
+    if (existing) {
+      if (duplicate || existing.backendId !== child.backendId || existing.targetId !== child.targetId
+        || existing.nativeBinding?.opaqueReference !== child.nativeBinding?.opaqueReference
+        || existing.nativeBinding?.runtimeGeneration !== child.nativeBinding?.runtimeGeneration) {
+        throw new Error("The derived task does not match the current authenticated task list.");
+      }
+      return;
+    }
+    this.#set({ owner: { ...owner, sessions: [...owner.sessions, child] } });
+  }
+
+  async #clearDerivedInput(identity: MobileComposerDraftIdentity, operationId: string, epoch: number): Promise<void> {
+    if (this.#allPending.some(item => item.operationId === operationId)) return;
+    try { await this.composerDrafts?.clearOperationInput(identity, operationId); }
+    catch (error) { if (this.#current(epoch)) this.#set({ error: message(error) }); }
+  }
+
+  async #reconcileDerivedTaskReceipt(pending: PendingOperation, operation: Operation, credential: PairedCredential, epoch: number): Promise<void> {
+    if (!this.#operationReceiptMatches(operation, pending)) {
+      await this.#receipt(operation, pending, epoch, true);
+      return;
+    }
+    const current = () => this.#current(epoch) && this.#foreground && this.#credential === credential && !this.#joinedTask;
+    if (!current() || !this.#state.pending.some(item => item.operationId === pending.operationId)) return;
+    let draftRestored = true;
+    if (operation.state === OperationState.SUCCEEDED) {
+      let child: Session | undefined;
+      if (pending.kind === "session-fork") {
+        ({ child, draftRestored } = await this.#recoverForkReceipt(pending, operation, credential, current));
+      } else child = await this.#recoverSideChatReceipt(pending, operation, epoch);
+      if (!current() || !child) return;
+      this.#adoptDerivedTask(child);
+    }
+    await this.#receipt(operation, pending, epoch, true);
+    if (!current() || !isTerminal(operation.state) || this.#state.pending.some(item => item.operationId === pending.operationId)) return;
+    const error = this.#state.error;
+    if (operation.state === OperationState.SUCCEEDED) {
+      if (!draftRestored) this.#set({ error: "The branch was created, but its draft could not be restored. Open it to review before sending." });
+      else if (error?.startsWith(`Operation ${pending.operationId}:`)
+        || error?.startsWith(`Could not confirm operation ${pending.operationId}:`)
+        || error?.startsWith(`Operation ${pending.operationId} is not yet confirmed.`)) this.#set({ error: undefined });
+    }
+    await this.#clearDerivedInput({ profileId: credential.profileId, sessionId: pending.sessionId! }, pending.operationId, epoch);
   }
 
   async #refreshDerivedTaskList(child: Session, current: () => boolean, signal?: AbortSignal): Promise<boolean> {
@@ -14517,7 +14643,7 @@ export class MobileClient {
       && item.connectionId === credential.connectionId && item.taskJoinId === undefined
       && item.sessionId === displayed.sessionId && item.interactionId === displayed.interactionId
       && (item.kind === "interaction-resolve" || item.kind === "interaction-dismiss"));
-    if (!pending || this.#state.selectedId !== displayed.sessionId) return false;
+    if (!pending || this.#preparingInteractionReceipts.has(pending) || this.#state.selectedId !== displayed.sessionId) return false;
     const concurrentUserShell = this.#userShellFlight?.sessionId === displayed.sessionId;
     const action = this.#claimMutation(concurrentUserShell);
     try {
@@ -14546,6 +14672,12 @@ export class MobileClient {
     const credential = this.#ready();
     const resolution = createMobileInteractionResolution(interaction, submission, credential.connectionId);
     const concurrentUserShell = this.#userShellFlight?.sessionId === interaction.sessionId;
+    const session = this.#selectedSession();
+    const epoch = this.#epoch;
+    const retireUndispatched = refreshAfter && !concurrentUserShell && !this.#joinedTask
+      && interaction.request.case === "permission" && session !== undefined && session.sessionId === interaction.sessionId
+      && !session.archived && session.backendId === "claude-code" && session.location?.kind.case === "serviceNode"
+      && !session.automationOrigin && !session.derivationOrigin?.sideChat;
     const action = this.#claimMutation(concurrentUserShell);
     try {
       const result = await this.#submitTerminal(create(OperationMutationSchema, {
@@ -14556,7 +14688,12 @@ export class MobileClient {
           resolution
         }) }
       }), { kind: "interaction-resolve", sessionId: interaction.sessionId, interactionId: interaction.interactionId,
-        ...this.#interactionReceiptIdentity(interaction) }, undefined, true, refreshAfter && !concurrentUserShell);
+        ...this.#interactionReceiptIdentity(interaction) }, undefined, true, refreshAfter && !concurrentUserShell, retireUndispatched ? {
+        signal: this.#abort!.signal,
+        isCurrent: () => this.#current(epoch) && this.#credential === credential,
+        beforeDispatch: () => this.taskInteractions().some(current => equals(InteractionSchema, current, interaction)),
+        retireUndispatched: true
+      } : undefined);
       return result.accepted && result.definitive;
     } finally { this.#releaseMutation(action); }
   }
@@ -17317,9 +17454,7 @@ export class MobileClient {
     operationId?: string,
     markBusy = true,
     refreshAfter = true,
-    authority?: { readonly signal: AbortSignal; readonly isCurrent: () => boolean;
-      readonly beforeDispatch?: () => boolean;
-      readonly beforeTerminalReceipt?: (operation: Operation) => Promise<void> }
+    authority?: TrackedMutationAuthority
   ): Promise<TrackedMutationResult> {
     return this.#submitTracked(mutation, identity, true, operationId, markBusy, refreshAfter, authority);
   }
@@ -17331,10 +17466,7 @@ export class MobileClient {
     operationId = this.newId(),
     markBusy = true,
     refreshAfter = true,
-    authority?: { readonly signal: AbortSignal; readonly isCurrent: () => boolean;
-      readonly beforeDispatch?: () => boolean;
-      readonly beforeTerminalReceipt?: (operation: Operation) => Promise<void>;
-      readonly beforeRefresh?: (operation: Operation) => void }
+    authority?: TrackedMutationAuthority
   ): Promise<TrackedMutationResult> {
     const requestCurrent = (): boolean => authority === undefined || !authority.signal.aborted && authority.isCurrent();
     if (!requestCurrent()) return { accepted: false, definitive: false };
@@ -17344,11 +17476,15 @@ export class MobileClient {
       ...(this.#joinedTask ? { taskJoinId: this.#joinedTask.source.joined.joinId } : {}) };
     const before = this.#state.pending;
     const next = [...before, pending];
+    // Keep the request locked while its receipt is written, including during
+    // a foreground reconnect. Server reconciliation starts at dispatch.
+    if (authority?.retireUndispatched) this.#preparingInteractionReceipts.add(pending);
     this.#set({ pending: next, ...(markBusy ? { busy: true } : {}), error: undefined });
     let persisted: boolean;
     try {
       persisted = await this.#persistPending(next, epoch);
     } catch (error) {
+      this.#preparingInteractionReceipts.delete(pending);
       if (this.#current(epoch)) this.#set({ pending: before, ...(markBusy ? { busy: false } : {}) });
       throw error;
     }
@@ -17356,13 +17492,15 @@ export class MobileClient {
     if (!persisted || !requestCurrent() || authority?.beforeDispatch?.() === false) {
       if (pending.kind === "extension-settings-routing" || pending.kind === "extension-settings-credential-clear"
         || pending.kind === "extension-settings-directory" || pending.kind === "workspace-rewind" || pending.kind === "session-stop"
-        || pending.kind === "queue-resume") {
-        await this.#retireUndispatchedReceipt(pending);
+        || pending.kind === "queue-resume" || authority?.retireUndispatched) {
+        try { await this.#retireUndispatchedReceipt(pending); }
+        finally { this.#preparingInteractionReceipts.delete(pending); }
         if (pending.kind === "workspace-rewind" && markBusy && this.#current(epoch)) this.#set({ busy: false });
         return { accepted: false, definitive: true };
       }
       return { accepted: false, definitive: false };
     }
+    this.#preparingInteractionReceipts.delete(pending);
     const operationSignal = authority === undefined ? this.#abort?.signal
       : this.#abort === undefined ? authority.signal : AbortSignal.any([this.#abort.signal, authority.signal]);
     try {
@@ -17530,6 +17668,17 @@ export class MobileClient {
       return mutation?.case === "abortRun" && mutation.value.runId === pending.runId
         && (operation.state !== OperationState.SUCCEEDED || result?.case === "acknowledgement" && result.value.accepted);
     }
+    if (pending.kind === "session-fork") {
+      const mutation = operation.mutation;
+      if (mutation?.payload.case !== "forkSession") return false;
+      const source = mutation.payload.value;
+      if (source.sourceSessionId !== pending.sessionId || source.sourceEventId !== pending.eventId
+        || !source.sourceMessageId || !source.nativeEntryId) return false;
+      return pending.sourceGeneration === undefined || source.sourceMessageId === pending.sourceMessageId
+        && source.nativeEntryId === pending.nativeEntryId && mutation.preconditions.some(condition =>
+          condition.entity?.kind === EntityKind.SESSION && condition.entity.id === pending.sessionId
+          && condition.expectedGeneration.toString() === pending.sourceGeneration);
+    }
     return pending.kind !== "message-delete" || operation.state !== OperationState.SUCCEEDED
       || mobileMessageDeletionGeneration(operation, pending) !== undefined;
   }
@@ -17538,7 +17687,7 @@ export class MobileClient {
     const credential = this.#credential;
     if (!credential || !this.#current(epoch)) return;
     for (const pending of this.#state.pending) {
-      if (pending.connectionId !== credential.connectionId) continue;
+      if (pending.connectionId !== credential.connectionId || this.#preparingInteractionReceipts.has(pending)) continue;
       try {
         const operation = pending.kind.startsWith("objective-") || pending.kind.startsWith("collaboration-")
           ? await this.network.getServiceOperation?.(credential, pending.operationId, this.#abort?.signal)
@@ -17565,15 +17714,10 @@ export class MobileClient {
         }
         if (!this.#current(epoch)) return;
         if (operation) {
-          if (pending.kind === "session-side-chat" && operation.state === OperationState.SUCCEEDED
-            && operation.operationId === pending.operationId && operation.connectionId === pending.connectionId) {
-            await this.#recoverSideChatReceipt(pending, operation, epoch);
+          if (pending.kind === "session-fork" || pending.kind === "session-side-chat") {
+            await this.#reconcileDerivedTaskReceipt(pending, operation, credential, epoch);
             if (!this.#current(epoch)) return;
-          }
-          if (pending.kind === "session-fork" && operation.state === OperationState.SUCCEEDED
-            && operation.operationId === pending.operationId && operation.connectionId === pending.connectionId) {
-            await this.#recoverForkReceipt(pending, operation, epoch);
-            if (!this.#current(epoch)) return;
+            continue;
           }
           const messageRewind = pending.kind === "session-rewind" || pending.kind === "workspace-rewind";
           const exactOperation = operation.operationId === pending.operationId && operation.connectionId === pending.connectionId;
@@ -17588,7 +17732,7 @@ export class MobileClient {
             if (!this.#current(epoch)) return;
           }
           await this.#receipt(operation, pending, epoch, true);
-          if ((pending.kind === "session-rewind" || pending.kind === "session-side-chat") && exactOperation && isTerminal(operation.state) && this.#current(epoch)
+          if (pending.kind === "session-rewind" && exactOperation && isTerminal(operation.state) && this.#current(epoch)
             && !this.#state.pending.some((value) => value.operationId === pending.operationId)) {
             await this.composerDrafts?.clearOperationInput({ profileId: pending.taskJoinId
               ? mobileSharedTaskDraftProfileId(credential.profileId, credential.serverId, credential.origin, pending.taskJoinId)
@@ -17612,7 +17756,7 @@ export class MobileClient {
             && ["device-rename", "rename", "pin", "archive", "delete", "message-delete", "queue-cancel", "queue-edit-lock",
               "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-resume", "interaction-resolve", "interaction-dismiss",
               "session-model", "session-permission", "session-plan", "session-compact", "session-branch", "session-stop",
-              "session-shell", "session-reset", "session-review", "session-clone", "session-fork", "session-side-chat", "session-rewind", "workspace-rewind", "task-tag", "model-favorite"].includes(pending.kind)
+              "session-shell", "session-reset", "session-review", "session-clone", "session-rewind", "workspace-rewind", "task-tag", "model-favorite"].includes(pending.kind)
             && this.#current(epoch) && (pending.kind !== "message-delete" && pending.kind !== "session-stop" || this.#operationReceiptMatches(operation, pending))) {
             await this.refresh();
             if ((pending.kind === "message-delete" || pending.kind === "session-rewind") && this.#foreground && this.#credential === credential
@@ -17776,6 +17920,7 @@ export class MobileClient {
     const credential = this.#ready();
     const pending = this.#state.pending.find((item) => item.operationId === operationId && item.connectionId === credential.connectionId);
     if (!pending || pending.state !== "unknown") throw new Error("Only an unconfirmed operation can be cleared.");
+    if (this.#preparingInteractionReceipts.has(pending)) throw new Error("The permission response is still being prepared.");
     if (pending.kind.startsWith("objective-") || pending.kind.startsWith("collaboration-")) {
       await this.reconcile();
       if (this.#state.pending.some(value => value.operationId === operationId)) throw new Error("The service operation is still unconfirmed. Refresh its original receipt before retrying.");
@@ -17784,13 +17929,19 @@ export class MobileClient {
     const epoch = this.#epoch;
     const operation = await this.network.getOperation(credential, operationId, this.#abort?.signal);
     if (!this.#current(epoch)) return;
+    const derivedTask = pending.kind === "session-fork" || pending.kind === "session-side-chat";
     if (operation) {
-      await this.#receipt(operation, pending, epoch);
+      if (derivedTask) {
+        await this.#reconcileDerivedTaskReceipt(pending, operation, credential, epoch);
+        if (!this.#current(epoch) || operation.state === OperationState.SUCCEEDED
+          && !this.#state.pending.some(item => item.operationId === operationId)) return;
+      } else await this.#receipt(operation, pending, epoch);
       throw new Error("The Joko node has this operation; its durable result was refreshed instead of discarding it.");
     }
     const next = this.#state.pending.filter((item) => item.operationId !== operationId);
     if (await this.#persistPending(next, epoch)) {
       this.#set({ pending: next, error: undefined });
+      if (derivedTask) await this.#clearDerivedInput({ profileId: credential.profileId, sessionId: pending.sessionId! }, operationId, epoch);
       if (this.newTaskDrafts && this.#activeProfileId) {
         const identity = { profileId: this.#activeProfileId };
         const draft = await this.newTaskDrafts.read(identity);

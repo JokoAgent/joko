@@ -2741,10 +2741,14 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return { sessions: result.values, page: result.page };
     },
     getSession: async (request, context) => {
-      authenticate(context);
+      const connection = authenticate(context);
       sessionCodeHostContext.refreshSessionInBackground(request.sessionId);
       const stored = dependencies.store.getSession(request.sessionId);
-      return { session: mapSession(dependencies, stored) };
+      const generation = request.messageRewindOperationId === undefined ? undefined : dependencies.store.findMessageRewindContinuation(
+        stored, connection.id, strictDerivationIdentity(request.messageRewindOperationId, "message_rewind_operation_id")
+      );
+      return { session: mapSession(dependencies, stored),
+        ...(generation === undefined ? {} : { messageRewindContinuationGeneration: BigInt(generation) }) };
     },
     listTaskTags: (_request, context) => {
       authenticate(context);
@@ -6337,6 +6341,9 @@ async function advanceSessionLifecycleCleanup(
     });
   };
   try {
+    for (const child of dependencies.store.prepareDependentSideChatCleanups(cleanup, (dependencies.now ?? Date.now)())) {
+      await advanceSessionLifecycleCleanup(dependencies, child);
+    }
     if (!cleanup.closeCompleted) {
       await dependencies.sessionHost.prepareSessionLifecycleClose(
         cleanup.sessionId,
@@ -6575,6 +6582,7 @@ async function resumePendingSessionLifecycleCleanup(
 ): Promise<SessionLifecycleCleanupRecord | undefined> {
   let cleanup = dependencies.store.findSessionLifecycleCleanup(operationId);
   if (cleanup?.state !== "pending") return cleanup;
+  if (dependencies.store.isDependentSideChatCleanup(cleanup)) return cleanup;
   // Service-owned Partner retirement has its own durable recovery coordinator.
   if (dependencies.sessionHost.isPartnerSessionRetiring(cleanup.sessionId)) return cleanup;
   if (dependencies.sessionHost.isPersonalDevelopmentSessionEnding?.(cleanup.sessionId)
@@ -17468,8 +17476,33 @@ async function dispatchMutation(
       return presented(execution);
       });
     }
-    case "resumeSession":
-      return ackOperation(dependencies, operationId, connection, mutation, payload.case, () => host.resume(payload.value.sessionId).then(() => undefined));
+    case "resumeSession": {
+      const sessionId = payload.value.sessionId;
+      const advancesOwnGeneration = mutation.preconditions.some(condition => condition.entity?.kind === contract.EntityKind.SESSION
+        && condition.entity.id === sessionId && condition.expectedGeneration !== 0n);
+      if (!advancesOwnGeneration) return ackOperation(dependencies, operationId, connection, mutation, payload.case,
+        () => host.resume(sessionId).then(() => undefined));
+      let resumedBinding: import("@joko/core").NativeSessionBinding | undefined;
+      return presented(await host.mutate({
+        operationId, connection, kind: payload.case, body: mutation, preconditionScope: "claim",
+        effect: async () => {
+          dependencies.connections.fence(connection);
+          validatePreconditions(dependencies.store, mutation);
+          resumedBinding = (await dependencies.sessionHost.resume(sessionId)).binding;
+        },
+        commit: store => {
+          validatePreconditions(store, { ...mutation, preconditions: mutation.preconditions.map(condition =>
+            condition.entity?.kind === contract.EntityKind.SESSION && condition.entity.id === sessionId
+              ? { ...condition, expectedGeneration: 0n } : condition) });
+          const current = store.getSession(sessionId).descriptor.binding;
+          if (resumedBinding === undefined || current.generation !== resumedBinding.generation
+            || current.opaqueRef !== resumedBinding.opaqueRef || current.nativeSessionId !== resumedBinding.nativeSessionId) {
+            throw new ConnectError("The resumed Session binding changed before completion.", Code.Aborted);
+          }
+          return { accepted: true, resultCase: "acknowledgement" } satisfies OperationOutcome;
+        }
+      }));
+    }
     case "prewarmSession": {
       const expected = mutation.preconditions.find(value => value.entity?.kind === contract.EntityKind.SESSION && value.entity.id === payload.value.sessionId)?.expectedGeneration;
       if (expected === undefined || expected < 1n || expected > BigInt(Number.MAX_SAFE_INTEGER)) throw invalidArgument("Agent prewarm requires the original Session generation.");
@@ -17924,6 +17957,8 @@ async function dispatchMutation(
     }
     case "navigateSessionBranch": {
       if (payload.value.sessionId.trim() === "") throw invalidArgument("navigate_session_branch.session_id is required");
+      const sourceMessage = derivationSourceMessageInput(payload.value.sourceMessageId, payload.value.sourceEventId, "navigate_session_branch");
+      if (payload.value.requireLatestUser && sourceMessage === undefined) throw invalidArgument("navigate_session_branch.require_latest_user requires the original source message");
       let navigationTarget: import("@joko/core").NativeNavigationTarget;
       try { navigationTarget = fromProtoNativeNavigationTarget(payload.value.target); }
       catch { throw invalidArgument("navigate_session_branch.target is invalid"); }
@@ -17941,7 +17976,9 @@ async function dispatchMutation(
           payload.value.summarize,
           payload.value.summarize && customInstructions !== "" ? customInstructions : undefined,
           Number(generation),
-          { connection, operationId, protocol: { kind: "connect", body: mutation, precondition: (store) => validatePreconditions(store, mutation) } }
+          { connection, operationId,
+            ...(sourceMessage === undefined ? {} : { sourceMessage: { ...sourceMessage, requireLatestUser: payload.value.requireLatestUser } }),
+            protocol: { kind: "connect", body: mutation, precondition: (store) => validatePreconditions(store, mutation) } }
         ));
     }
     case "compactSession": {
@@ -18200,6 +18237,31 @@ async function dispatchMutation(
       const disposition = deliveryMode(payload.value.deliveryMode);
       const prompt = fromProtoInputContent(payload.value.input, disposition);
       const overrides = coreTurnOverrides(payload.value.overrides);
+      const finish = (execution: OperationExecution<OperationOutcome>) => {
+        if (!execution.replayed && execution.value.accepted) {
+          host.drainQueuedInput(payload.value.sessionId);
+          dependencies.sessionNavigation?.observeAcceptedPrompt(payload.value.sessionId, prompt);
+        }
+        return presented(execution);
+      };
+      const edit = payload.value.messageEdit;
+      if (edit !== undefined) {
+        if (disposition !== "prompt" || payload.value.providerGroupRebalance !== undefined
+          || payload.value.overrides?.model !== undefined || overrides?.permissionMode !== undefined || overrides?.planMode !== undefined) {
+          throw invalidArgument("Editing a sent message requires an ordinary prompt on the original task route.");
+        }
+        const messageId = strictDerivationIdentity(edit.sourceMessageId, "send_input.message_edit.source_message_id");
+        const eventId = strictDerivationIdentity(edit.sourceEventId, "send_input.message_edit.source_event_id");
+        let target: import("@joko/core").NativeNavigationTarget;
+        try { target = fromProtoNativeNavigationTarget(edit.rewindBefore); }
+        catch { throw invalidArgument("send_input.message_edit.rewind_before is invalid"); }
+        return finish(await host.navigateTree(payload.value.sessionId, target, false, undefined, Number(generation), {
+          connection, operationId,
+          sourceMessage: { messageId, eventId, requireLatestUser: true },
+          editedInput: { prompt, ...(overrides === undefined ? {} : { overrides }) },
+          protocol: { kind: "connect", body: mutation, precondition: store => validatePreconditions(store, mutation) }
+        }));
+      }
       const needsWorkspaceRestore = dependencies.store.getSession(payload.value.sessionId).descriptor.archived
         && dependencies.store.getSession(payload.value.sessionId).descriptor.worktree?.state === "preserved";
       const execution = await host.mutate({
@@ -18234,14 +18296,21 @@ async function dispatchMutation(
         if (record.status !== "failed" || record.connectionId !== connection.id) throw error;
         return { replayed: false, operation: record, value: { accepted: false } };
       });
-      if (!execution.replayed && execution.value.accepted) {
-        host.drainQueuedInput(payload.value.sessionId);
-        dependencies.sessionNavigation?.observeAcceptedPrompt(payload.value.sessionId, prompt);
-      }
-      return presented(execution);
+      return finish(execution);
     }
     case "abortRun": {
       const run = dependencies.store.getRun(payload.value.runId);
+      const edit = payload.value.messageEdit;
+      const editSource = edit === undefined ? undefined : {
+        messageId: strictDerivationIdentity(edit.sourceMessageId, "abort_run.message_edit.source_message_id"),
+        eventId: strictDerivationIdentity(edit.sourceEventId, "abort_run.message_edit.source_event_id"),
+        attemptId: strictDerivationIdentity(edit.attemptId, "abort_run.message_edit.attempt_id")
+      };
+      if (editSource !== undefined && !mutation.preconditions.some(condition =>
+        condition.entity?.kind === contract.EntityKind.SESSION && condition.entity.id === run.descriptor.sessionId
+        && condition.expectedGeneration > 0n)) {
+        throw invalidArgument("abort_run.message_edit requires the original Session generation");
+      }
       const otherPreconditions = mutation.preconditions.filter(condition =>
         condition.entity?.kind !== contract.EntityKind.RUN || condition.entity.id !== run.descriptor.id
         || condition.expectedRevision === undefined);
@@ -18254,9 +18323,10 @@ async function dispatchMutation(
           let stoppedBeforeDispatch: OperationExecution<OperationOutcome> | undefined;
           await host.abort(run.descriptor.sessionId, run.descriptor.id, () => {
             dependencies.connections.fence(connection);
-            if (fencedRunRevision) validatePreconditions(dependencies.store, mutation);
+            if (fencedRunRevision || editSource !== undefined) validatePreconditions(dependencies.store, mutation);
           }, {
             ownerStop: true,
+            ...(editSource === undefined ? {} : { messageEdit: editSource }),
             completeBeforeDispatch: (finalize) => { stoppedBeforeDispatch = commit(finalize); }
           });
           return stoppedBeforeDispatch ?? commit();

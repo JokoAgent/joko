@@ -903,6 +903,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     if (state.connectionState === "connecting") return undefined;
     if (state.route.kind === "session" && state.route.profileId !== undefined
       && state.route.profileId !== state.activeProfile?.id) return undefined;
+    if (state.route.kind === "session" && state.route.serverId !== undefined
+      && state.route.serverId !== state.activeProfile?.serverId) return undefined;
     const sessionId = state.route.sessionId;
     if (sessionId !== undefined) return sessionForTaskRoute(state, sessionId);
     return [...state.snapshot.sessions].filter((session) => !session.archived && !session.hidden).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)[0];
@@ -915,9 +917,10 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const explicitSessionOwnerPending = state.route.kind === "session"
     && !backgroundTaskRoute
     && state.route.sessionId !== undefined
-    && state.route.profileId !== undefined
+    && (state.route.profileId !== undefined || state.route.serverId !== undefined)
     && state.error === undefined
-    && (state.route.profileId !== state.activeProfile?.id
+    && (state.route.profileId !== undefined && state.route.profileId !== state.activeProfile?.id
+      || state.route.serverId !== undefined && state.route.serverId !== state.activeProfile?.serverId
       || state.connectionState !== "connected");
   useEffect(() => {
     setObjectiveDialogHandoff((request) => {
@@ -2430,11 +2433,11 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         "--sidebar-expanded-width": `${state.preferences.navigationWidth}px`
       } as CSSProperties}
     >
-      <NativeTaskStatusBridge
+      {window.jokoDesktop?.capabilities.includes("native.taskStatus") === true && <NativeTaskStatusBridge
         controller={controller}
         ownsProjection={!auxiliaryApplicationWindow}
         visibleSessionIds={nativeTaskStatusVisibleSessionIds}
-      />
+      />}
       <DesktopRemoteDesktopStatus t={t} />
       <a className="skip-link" href="#main-content">{t("app.skipToContent")}</a>
       <DesktopPageSearchBar overrides={shortcutOverrides} t={t} onOpenChange={setDesktopPageSearchOpen} />
@@ -2672,7 +2675,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
                   navigationOpen={navigationOpen}
                   linkedSessionRecoveryBody={state.route.sessionId === undefined
                     ? undefined
-                    : state.route.profileId === undefined
+                    : state.route.profileId === undefined && state.route.serverId === undefined
                       ? t("nav.linkedTaskRecovery")
                       : state.error ?? t("nav.linkedTaskUnavailable")}
                   t={t}
@@ -2841,8 +2844,11 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         worktreeSupportedTargetIds={portableWorktreeTargetIds}
         onCloseExport={() => setPortableExportSession(undefined)}
         onCloseImport={(requestId) => setPortableImportRequest(current => current?.id === requestId ? undefined : current)}
-        onExported={(fidelity) => setLayoutNotice(t(fidelity === "full" ? "portable.exported"
-          : fidelity === "partial" ? "portable.exportedPartial" : "portable.exportedProductOnly"))}
+        onExported={(fidelity, status) => setLayoutNotice(t(status === "dispatched"
+          ? fidelity === "full" ? "portable.downloadRequested"
+            : fidelity === "partial" ? "portable.downloadRequestedPartial" : "portable.downloadRequestedProductOnly"
+          : fidelity === "full" ? "portable.exported"
+            : fidelity === "partial" ? "portable.exportedPartial" : "portable.exportedProductOnly"))}
         onOpenTask={(sessionId) => {
           setPortableImportRequest(undefined);
           controller.navigate({ kind: "session", sessionId });

@@ -1,6 +1,6 @@
 import { clone, create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
-import { ModelSourceKind, ModelSourceDescriptorSchema, TaskShareRuntimeControlSchema, QuestionRequestSchema } from "@joko/contracts";
+import { ModelSourceKind, ModelSourceDescriptorSchema, TaskShareRuntimeControlSchema, QuestionRequestSchema, MessageBlockSchema } from "@joko/contracts";
 import { RemoteHostSchema } from "@joko/contracts";
 import { CollaborationGoalTreeSchema, CollaborationGoalStatus, CollaborationSessionRole, CollaborationWorkerStatus } from "@joko/contracts";
 import { SuggestSessionTitleResponseSchema, SessionTitleSuggestionStatus } from "@joko/contracts";
@@ -37,7 +37,7 @@ import {
   ListPartnerSessionsResponseSchema, PartnerSessionRole,
   InputCapabilityOptionsSchema, InteractionKind, InteractionSchema, InteractionState, PermissionDecisionKind, PermissionRisk,
   CustomToolPermissionSubjectSchema, PermissionRequestSchema, PermissionSubjectSchema, PlanReviewDecisionKind, ImageThumbnailSchema,
-  EventCursorSchema, EventIdentitySchema, EventSchema, ImageRefSchema, MessageDeletedEventSchema, MessageInputDelivery, MessageRole, MessageStartedEventSchema,
+  EventCursorSchema, EventIdentitySchema, EventSchema, ImageRefSchema, MessageCompletedEventSchema, MessageDeletedEventSchema, MessageInputDelivery, MessageRole, MessageStartedEventSchema,
   ModelDescriptorSchema, ModelInputModality, ModelKeySchema, ModelOutputModality, ModelSelectionSchema,
   OperationMutationSchema, OperationState, OwnerSnapshotScopeSchema, PermissionMode, PiSessionEntrySchema, PiSessionSnapshotSchema, PiSnapshotSchema,
   ProviderDescriptorSchema, ProviderKind, RevisionSchema, SessionMessageSearchMatchSchema, SessionSnapshotScopeSchema,
@@ -104,7 +104,8 @@ import type { MobilePlainStorageDriver } from "./connection-storage";
 import type { MobileExtensionLibrarySession } from "./mobile-extension-library-runtime";
 import type { MobileVoiceCapability, MobileVoiceSession } from "./mobile-voice-input";
 import { timelineRows } from "./timeline";
-import { buildMobileMessageDeepLink, executeMobileNativeIntent, MobileNativeIntentDelivery, projectMobileNativeIntentSnapshot } from "./mobile-native-intent";
+import { buildMobileMessageDeepLink, buildMobileTaskDeepLink, executeMobileNativeIntent, MobileNativeIntentDelivery, projectMobileNativeIntentSnapshot } from "./mobile-native-intent";
+import { MobileCopyLinkWriter, claimMobileCopyLinkAuthority } from "./mobile-copy-link";
 import { findMobileConversationSearchHits } from "./mobile-conversation-search";
 import {
   insertMobileArtifactMention,
@@ -8504,12 +8505,62 @@ describe("native mobile connection and operation ownership", () => {
     expect(app.state.window).toBeUndefined();
   });
 
+  it.each([false, true])("copies from authenticated A, switches to B, and reopens only A through the real Mobile client (message=%s)", async message => {
+    const network = fakeNetwork();
+    const b: PairedCredential = { ...otherCredential, serverId: "node-B", origin: "http://192.168.1.21:4318" };
+    const reply = create(EventSchema, { ...event("source-answer", 9n), payload: create(EventPayloadSchema, {
+      kind: { case: "messageCompleted", value: create(MessageCompletedEventSchema, { messageId: "source-message", role: MessageRole.ASSISTANT,
+        blocks: [create(MessageBlockSchema, { content: { case: "text", value: "The reply on A" } })] }) }
+    }) });
+    const aSnapshot = create(SnapshotSchema, { ...snapshot, timeline: [reply] });
+    const bSnapshot = create(SnapshotSchema, { ...snapshot, server: { ...snapshot.server!, serverId: b.serverId },
+      connections: [otherConnection], devices: [otherDevice], sessions: [], timeline: [] });
+    vi.mocked(network.inspect).mockImplementation(async origin => origin === b.origin ? { ...node, serverId: b.serverId } : node);
+    vi.mocked(network.readOwner).mockImplementation(async key => key.profileId === b.profileId
+      ? { connection: otherConnection, device: otherDevice, snapshot: bSnapshot } : { connection, device, snapshot: aSnapshot });
+    vi.mocked(network.readSession).mockImplementation(async key => {
+      if (key.profileId !== credential.profileId) throw new Error("The original task is absent on B.");
+      return aSnapshot;
+    });
+    const app = client(network, memoryStorage([credential, b]).storage);
+    await app.start();
+    const authority = claimMobileCopyLinkAuthority(projectMobileNativeIntentSnapshot(app.state), { sessionId: "session",
+      requiresSelectedSession: message, ...(message ? { messageId: "source-message", messageEventId: reply.eventId } : {}) });
+    expect(authority?.serverId).toBe(credential.serverId);
+    const url = message ? buildMobileMessageDeepLink("session", "source-message", reply.eventId, authority!.serverId)
+      : buildMobileTaskDeepLink("session", authority!.serverId);
+    const writeText = vi.fn(async () => undefined);
+    await expect(new MobileCopyLinkWriter({ writeText }).copy(url)).resolves.toBe("copied");
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(url);
+    expect(url).not.toContain(credential.origin); expect(url).not.toContain(credential.authKey); expect(url).not.toContain("profile=");
+    await app.connectSaved(b.profileId);
+    expect(app.state.activeProfileId).toBe(b.profileId);
+    expect(app.state.owner?.sessions).toEqual([]);
+    vi.mocked(network.readSession).mockClear();
+    const delivery = new MobileNativeIntentDelivery();
+    expect(delivery.offer(url)).toBe(true);
+    const claim = delivery.take()!, focus = vi.fn(), recovery = vi.fn();
+    await expect(executeMobileNativeIntent(claim, delivery, {
+      snapshot: () => projectMobileNativeIntentSnapshot(app.state), connectProfile: profileId => app.connectSaved(profileId),
+      selectSession: sessionId => app.select(sessionId), loadAround: eventId => app.around(eventId), loadOlder: () => app.older(),
+      returnLatest: () => app.latest(), showPage: vi.fn(), showSavedConnections: vi.fn(), showRecovery: recovery,
+      clearRecovery: vi.fn(), focusMessage: focus, clearMessageFocus: vi.fn(), focusApplication: vi.fn()
+    })).resolves.toBe(message ? "message" : "session");
+    expect(app.state.activeProfileId).toBe(credential.profileId);
+    expect(app.state.selectedId).toBe("session");
+    expect(network.readSession).toHaveBeenCalled();
+    expect(vi.mocked(network.readSession).mock.calls.every(call => call[0].profileId === credential.profileId)).toBe(true);
+    expect(recovery).not.toHaveBeenCalled();
+    if (message) expect(focus).toHaveBeenCalledWith({ requestId: claim.sequence, sessionId: "session", messageId: "source-message", messageEventId: reply.eventId });
+    else expect(focus).not.toHaveBeenCalled();
+  });
+
   it("opens a copied old message link and reads every newer page through the latest message", async () => {
     const network = fakeNetwork();
     const assistant = (eventId: string, sequence: bigint, messageId: string, body: string) => create(EventSchema, {
-      ...event(eventId, sequence), payload: { kind: { case: "messageCompleted", value: {
+      ...event(eventId, sequence), payload: create(EventPayloadSchema, { kind: { case: "messageCompleted", value: create(MessageCompletedEventSchema, {
         messageId, role: MessageRole.ASSISTANT, blocks: [{ content: { case: "text", value: body } }]
-      } } }
+      }) } })
     });
     const first = event("first", 2n);
     const anchor = assistant("anchor", 8n, "old-message", "Old linked reply");
@@ -11550,6 +11601,108 @@ describe("native current-task Interaction ownership", () => {
     return () => `interaction-operation-${++value}`;
   };
 
+  function claudeBashPermissionFixture() {
+    if (permissionInteraction.request.case !== "permission") throw new Error("Expected a permission request fixture.");
+    const subject = create(PermissionSubjectSchema, {
+      kind: { case: "customTool", value: create(CustomToolPermissionSubjectSchema, { toolId: "Bash", displayName: "Bash" }) }
+    });
+    const interaction = create(InteractionSchema, {
+      ...permissionInteraction, backendId: "claude-code",
+      request: { case: "permission", value: { ...permissionInteraction.request.value, subject } }
+    });
+    const detail = create(SnapshotSchema, {
+      ...snapshot,
+      backends: [{ ...snapshot.backends[0]!, backendId: interaction.backendId }],
+      targets: [{ ...snapshot.targets[0]!, backendId: interaction.backendId }],
+      sessions: [{ ...snapshot.sessions[0]!, backendId: interaction.backendId, state: SessionState.RUNNING,
+        location: create(WorkspaceLocationSchema, { kind: { case: "serviceNode", value: {} } }) }],
+      interactions: [interaction]
+    });
+    const network = projectedNetwork(detail);
+    const saved = memoryStorage(credential);
+    const app = client(network, saved.storage, undefined, undefined, ids());
+    return { app, detail, interaction, network, saved };
+  }
+
+  it.each(["before reopening", "after reopening"] as const)(
+    "releases the original Claude permission card when its unsent receipt write completes %s", async (timing) => {
+      const { app, detail, interaction, network, saved } = claudeBashPermissionFixture();
+      await app.start();
+      const persist = vi.mocked(saved.storage.savePending).getMockImplementation()!;
+      let release!: () => void;
+      vi.mocked(saved.storage.savePending).mockImplementationOnce(async items => {
+        await new Promise<void>(resolve => { release = resolve; });
+        await persist(items);
+      });
+      const displayed = app.taskInteractions()[0]!;
+      expect(displayed).toEqual(interaction);
+      const resolveDisplayed = app.captureTaskInteractionResolver();
+      const denial = { kind: "permission", decision: PermissionDecisionKind.DENY_ONCE } as const;
+      const first = resolveDisplayed(displayed, denial);
+      await vi.waitFor(() => expect(release).toBeDefined());
+      app.setForeground(false);
+      const reopen = async () => {
+        app.setForeground(true);
+        await vi.waitFor(() => expect(app.state.status).toBe("connected"));
+      };
+      if (timing === "after reopening") {
+        await reopen();
+        await expect(app.captureTaskInteractionResolver()(displayed, denial)).rejects.toThrow("previous response");
+        await expect(app.checkTaskInteractionOperation(displayed, "interaction-operation-1")).resolves.toBe(false);
+        await app.reconcile();
+        expect(network.getOperation).not.toHaveBeenCalled();
+      }
+      release();
+      await expect(first).resolves.toBe(false);
+      if (timing === "before reopening") await reopen();
+      expect(saved.pending()).toEqual([]);
+      expect(app.state.pending).toEqual([]);
+      expect(app.state.busy).toBe(false);
+      expect(network.submit).not.toHaveBeenCalled();
+      expect(network.getOperation).not.toHaveBeenCalled();
+      expect(app.taskInteractions()).toEqual([displayed]);
+      await expect(resolveDisplayed(displayed, denial)).resolves.toBe(false);
+
+      vi.mocked(network.submit).mockImplementationOnce(async (active, operationId, mutation) => {
+        detail.interactions = [];
+        return create(OperationSchema, { operationId, connectionId: active.connectionId, state: OperationState.SUCCEEDED, mutation });
+      });
+      await expect(app.captureTaskInteractionResolver()(displayed, denial)).resolves.toBe(true);
+      expect(network.submit).toHaveBeenCalledExactlyOnceWith(credential, "interaction-operation-2", expect.objectContaining({
+        preconditions: [expect.objectContaining({ expectedRevision: displayed.version!.revision, expectedGeneration: displayed.generation })],
+        payload: expect.objectContaining({ case: "resolveInteraction", value: expect.objectContaining({ interactionId: displayed.interactionId }) })
+      }), expect.any(AbortSignal));
+      expect(app.taskInteractions()).toEqual([]);
+      expect(saved.pending()).toEqual([]);
+    });
+
+  it("recovers a Claude permission already submitted before backgrounding using its original operation", async () => {
+    const { app, detail, interaction, network, saved } = claudeBashPermissionFixture();
+    await app.start();
+    let deliver!: () => void;
+    vi.mocked(network.submit).mockImplementationOnce((active, operationId, mutation) => {
+      const receipt = create(OperationSchema, { operationId, connectionId: active.connectionId, state: OperationState.SUCCEEDED, mutation });
+      return new Promise<Operation>(resolve => { deliver = () => resolve(receipt); });
+    });
+    const first = app.captureTaskInteractionResolver()(interaction, { kind: "permission", decision: PermissionDecisionKind.DENY_ONCE });
+    await vi.waitFor(() => expect(deliver).toBeDefined());
+    app.setForeground(false);
+    deliver();
+    await expect(first).resolves.toBe(false);
+    expect(saved.pending()).toEqual([expect.objectContaining({ operationId: "interaction-operation-1", kind: "interaction-resolve", state: "unknown" })]);
+
+    detail.interactions = [];
+    vi.mocked(network.getOperation).mockResolvedValueOnce(create(OperationSchema, {
+      operationId: "interaction-operation-1", connectionId: credential.connectionId, state: OperationState.SUCCEEDED
+    }));
+    app.setForeground(true);
+    await vi.waitFor(() => expect(app.state).toMatchObject({ status: "connected", pending: [] }));
+    expect(saved.pending()).toEqual([]);
+    expect(network.getOperation).toHaveBeenCalledExactlyOnceWith(credential, "interaction-operation-1", expect.any(AbortSignal));
+    expect(network.submit).toHaveBeenCalledOnce();
+    expect(app.taskInteractions()).toEqual([]);
+  });
+
   it("discards a displayed permission decision after adopting a new connection for the same saved node", async () => {
     const network = projectedNetwork(interactionSnapshot);
     const saved = memoryStorage(credential);
@@ -12477,21 +12630,24 @@ describe("native current-task cloning", () => {
     return { state, network, child, operation };
   }
 
-  it("retains a side chat draft through the exact original operation and uses only a generation fence", async () => {
+  it("opens the exact side chat with its draft even when a separate directory read would fail", async () => {
     const f = fixture(true), saved = memoryStorage(credential), drafts = memoryDraftStores();
     vi.mocked(f.network.submit).mockImplementation(async (_credential, operationId, mutation) => {
       expect(saved.pending()).toMatchObject([{ operationId, kind: "session-side-chat", sourceGeneration: "8" }]);
       expect(mutation.payload.case).toBe("openSideChat");
       expect(mutation.preconditions[0]).toMatchObject({ expectedGeneration: 8n });
       expect(mutation.preconditions[0]?.expectedRevision).toBeUndefined();
-      f.state.derived = f.child(); return f.operation(operationId);
+      return f.operation(operationId);
     });
     const app = client(f.network, saved.storage, undefined, undefined, () => "side-chat-once", undefined, drafts);
     await app.start();
+    vi.mocked(f.network.readOwner).mockClear().mockRejectedValue(new ConnectError("directory temporarily unavailable", Code.Unavailable));
     await expect(app.openSideChat(app.taskSideChatControls()!.authorityKey, plainTextMobileComposerDraft("Follow up")))
       .resolves.toEqual({ kind: "opened", sessionId: "cloned-task" });
     expect(saved.pending()).toEqual([]);
     expect(f.network.submit).toHaveBeenCalledOnce();
+    expect(f.network.readOwner).not.toHaveBeenCalled();
+    expect(app.taskSideChatControls()?.children.map(child => child.sessionId)).toEqual(["cloned-task"]);
     expect((await drafts.composer.read({ profileId: credential.profileId, sessionId: "cloned-task" }))?.text).toBe("Follow up");
   });
 
@@ -12512,6 +12668,35 @@ describe("native current-task cloning", () => {
     expect(app.state.owner?.sessions.find(child => child.sessionId === "aside-60")?.hidden).toBe(false);
   });
 
+  it("offers the other Side Chats of the current child's exact available parent", async () => {
+    const f = fixture(true);
+    const sibling = (id: string) => create(SessionSchema, { ...f.child(), sessionId: id, displayName: id,
+      nativeBinding: { ...f.child().nativeBinding!, opaqueReference: `native-${id}` },
+      derivationOrigin: { ...f.child().derivationOrigin!, sourceSessionAvailable: true, sourceMessageAvailable: false } });
+    const first = sibling("side-one"), second = sibling("side-two");
+    const elsewhere = sibling("other-parent-side");
+    elsewhere.derivationOrigin!.sourceSessionId = "another-parent";
+    let sessions = [f.state.session, first, second, elsewhere];
+    f.network.readOwner = vi.fn(async () => ({ connection, device, snapshot: create(SnapshotSchema, {
+      ...runtimeControlProjection(f.state.session, false), sessions, backends: [f.state.backend]
+    }) }));
+    f.network.readSession = vi.fn(async (_credential, id) => create(SnapshotSchema, {
+      ...runtimeControlProjection(sessions.find(item => item.sessionId === id), true), backends: [f.state.backend],
+      scope: { kind: { case: "session", value: { sessionId: id } } }
+    }));
+    const app = client(f.network, memoryStorage(credential).storage);
+    await app.start();
+    await app.select(first.sessionId);
+    expect(app.taskSideChatControls()).toMatchObject({ canOpen: false, sourceSessionId: "session",
+      children: [{ sessionId: second.sessionId }] });
+    await app.select(second.sessionId);
+    expect(app.taskSideChatControls()?.children.map(item => item.sessionId)).toEqual([first.sessionId]);
+    expect(f.network.submit).not.toHaveBeenCalled();
+    sessions = [first, second, elsewhere];
+    await app.refresh();
+    expect(app.taskSideChatControls()).toBeUndefined();
+  });
+
   it("reconciles a lost side chat response without creating another child or dropping its retained draft", async () => {
     const f = fixture(true), saved = memoryStorage(credential), drafts = memoryDraftStores();
     vi.mocked(f.network.submit).mockRejectedValueOnce(new Error("response lost"));
@@ -12525,6 +12710,40 @@ describe("native current-task cloning", () => {
     await app.reconcile();
     expect(saved.pending()).toEqual([]); expect(f.network.submit).toHaveBeenCalledOnce();
     expect((await drafts.composer.read({ profileId: credential.profileId, sessionId: "cloned-task" }))?.text).toBe("Retain me");
+  });
+
+  it.each(["unchanged", "edited", "unknown"] as const)("sends /side only as a child draft while the original composer is %s", async source => {
+    const f = fixture(true), saved = memoryStorage(credential), drafts = memoryDraftStores();
+    const parent = { profileId: credential.profileId, sessionId: "session" };
+    const original = plainTextMobileComposerDraft("/side Keep this in the child");
+    vi.mocked(f.network.submit).mockImplementation(async (_credential, operationId, mutation) => {
+      expect(operationId).toBe("side-command");
+      expect(mutation.payload).toMatchObject({ case: "openSideChat", value: { sourceSessionId: "session" } });
+      expect((await drafts.composer.readOperationInput(parent, operationId))?.text).toBe("Keep this in the child");
+      if (source === "unknown") throw new Error("Side Chat receipt was lost");
+      if (source === "edited") drafts.composer.save(parent, plainTextMobileComposerDraft("Newer source draft"));
+      f.state.derived = f.child();
+      return f.operation(operationId);
+    });
+    const app = client(f.network, saved.storage, undefined, undefined, () => "side-command", undefined, drafts);
+    await app.start();
+    const controls = app.taskAppCommandControls()!;
+    expect(controls.policy.sideChat).toBe(true);
+    await expect(app.executeTaskAppCommand(controls.surfaceOwnerKey, { kind: "sideChat", text: "Keep this in the child" }, original))
+      .resolves.toEqual({ kind: "sideChat", status: source === "unknown" ? "unknown" : "succeeded" });
+    expect(f.network.submit).toHaveBeenCalledOnce();
+    const child = { ...parent, sessionId: "cloned-task" };
+    if (source === "unknown") {
+      expect(app.state.selectedId).toBe("session");
+      expect(drafts.composer.readSync(parent)).toEqual(original);
+      expect(drafts.composer.readSync(child)).toBeNull();
+      expect(saved.pending()).toMatchObject([{ operationId: "side-command", kind: "session-side-chat", state: "unknown" }]);
+    } else {
+      expect(app.state.selectedId).toBe(child.sessionId);
+      expect((await drafts.composer.readDurable(child))?.text).toBe("Keep this in the child");
+      expect(drafts.composer.readSync(parent)?.text ?? null).toBe(source === "edited" ? "Newer source draft" : null);
+      expect(saved.pending()).toEqual([]);
+    }
   });
 
   it("clones an active task through a preconditioned typed operation after saving a body-free receipt", async () => {
@@ -12821,7 +13040,8 @@ describe("native message rewinds", () => {
         sessionId: "session", eventId: "rewind-complete", backendId: "backend", targetId: "target", sourceGeneration: "8", state: "unknown" }]);
       expect(await drafts.composer.readOperationInput(identity, operationId)).toMatchObject({ mentions: [{ sessionId: "related" }] });
       expect(mutation).toMatchObject({ preconditions: [{ expectedGeneration: 8n, expectedRevision: { value: 9n } }],
-        payload: { case: "navigateSessionBranch", value: { sessionId: "session", target: { kind: { case: "nativeEntryId", value: "public-boundary" } }, summarize: false, customInstructions: "" } } });
+        payload: { case: "navigateSessionBranch", value: { sessionId: "session", target: { kind: { case: "nativeEntryId", value: "public-boundary" } },
+          sourceMessageId: "rewind-message", sourceEventId: "rewind-complete", requireLatestUser: false, summarize: false, customInstructions: "" } } });
       f.advance(); return f.operation(operationId);
     });
     const save = saved.storage.savePending;
@@ -13102,12 +13322,16 @@ describe("native message forks", () => {
       nativeBinding: create(NativeSessionBindingSchema, { ...runtimeSession.nativeBinding!, backendId: "backend", opaqueReference: "forked-native" }),
       derivationOrigin: create(SessionDerivationOriginSchema, { kind: SessionDerivationKind.FORK, sourceSessionId: "session",
         sourceMessageId: "fork-user", sourceEventId: "fork-complete" }) });
-    const operation = (operationId: string, value = child()) => create(OperationSchema, { operationId,
+    const operation = (operationId: string, value = child(), mutation = create(OperationMutationSchema, {
+      preconditions: [{ entity: { kind: EntityKind.SESSION, id: "session" }, expectedGeneration: 8n, expectedRevision: { value: 9n } }],
+      payload: { case: "forkSession", value: { sourceSessionId: "session", nativeEntryId: "parent-native",
+        sourceMessageId: "fork-user", sourceEventId: "fork-complete", newDisplayName: "Branch" } }
+    })) => create(OperationSchema, { operationId, mutation,
       connectionId: credential.connectionId, state: OperationState.SUCCEEDED, result: { payload: { case: "session", value } } });
     return { state, network, backend, child, operation, inputDraft };
   }
 
-  it("forks stable active input at its exact parent, persists the receipt first and the new draft before terminal receipt clearance", async () => {
+  it("forks stable active input at its exact parent and adopts the child without a separate directory read", async () => {
     const f = fixture(); f.state.source = create(SessionSchema, { ...runtimeSession, state: SessionState.RUNNING });
     const saved = memoryStorage(credential); const drafts = memoryDraftStores();
     const sourceIdentity = { profileId: credential.profileId, sessionId: "session" };
@@ -13115,11 +13339,14 @@ describe("native message forks", () => {
     await drafts.composer.flush(sourceIdentity);
     vi.mocked(f.network.submit).mockImplementation(async (_credential, operationId, mutation) => {
       expect(saved.pending()).toEqual([{ operationId, connectionId: credential.connectionId,
-        kind: "session-fork", sessionId: "session", eventId: "fork-complete", state: "unknown" }]);
+        kind: "session-fork", sessionId: "session", eventId: "fork-complete", sourceMessageId: "fork-user",
+        nativeEntryId: "parent-native", backendId: "backend", targetId: runtimeSession.targetId, sourceGeneration: "8", state: "unknown" }]);
+      const retained = await drafts.composer.readOperationInput(sourceIdentity, operationId);
+      expect(mobileComposerInput(retained!)).toEqual(mobileComposerInput(f.inputDraft));
       expect(mutation).toMatchObject({ preconditions: [{ expectedGeneration: 8n, expectedRevision: { value: 9n } }],
         payload: { case: "forkSession", value: { sourceSessionId: "session", nativeEntryId: "parent-native",
           sourceMessageId: "fork-user", sourceEventId: "fork-complete", newDisplayName: "Branch" } } });
-      f.state.child = f.child(); return f.operation(operationId);
+      return f.operation(operationId, f.child(), mutation);
     });
     const savePending = saved.storage.savePending;
     saved.storage.savePending = vi.fn(async (items) => {
@@ -13129,15 +13356,19 @@ describe("native message forks", () => {
     });
     const app = client(f.network, saved.storage, undefined, undefined, () => "fork-operation", undefined, drafts);
     await app.start();
+    vi.mocked(f.network.readOwner).mockClear().mockRejectedValue(new ConnectError("directory temporarily unavailable", Code.Unavailable));
     const controls = app.taskMessageForkControls("fork-complete")!;
     expect(controls.canFork).toBe(true);
     await expect(app.forkTaskMessage(controls.authorityKey, "fork-complete", "Branch"))
       .resolves.toEqual({ kind: "forked", sessionId: "forked-task", draftRestored: true });
     expect(saved.pending()).toEqual([]); expect(app.state.selectedId).toBe("session");
+    expect(f.network.readOwner).not.toHaveBeenCalled();
+    expect(app.state.owner?.sessions.map(session => session.sessionId)).toContain("forked-task");
+    await expect(drafts.composer.readOperationInput(sourceIdentity, "fork-operation")).resolves.toBeNull();
     await expect(drafts.composer.readDurable(sourceIdentity)).resolves.toMatchObject({ text: "Keep source draft" });
   });
 
-  it("reconciles an unknown fork after restart from its exact canonical source without dispatching again", async () => {
+  it.each(["restart", "check and clear"] as const)("recovers the original fork after %s even when its source event has retired", async mode => {
     const f = fixture(); const saved = memoryStorage(credential); const drafts = memoryDraftStores();
     vi.mocked(f.network.submit).mockRejectedValueOnce(new Error("response lost"));
     const app = client(f.network, saved.storage, undefined, undefined, () => "unknown-fork", undefined, drafts);
@@ -13145,21 +13376,49 @@ describe("native message forks", () => {
     await expect(app.forkTaskMessage(app.taskMessageForkControls("fork-complete")!.authorityKey, "fork-complete", "Branch"))
       .resolves.toEqual({ kind: "unknown" });
     expect(app.taskMessageForkControls("fork-complete")?.canFork).toBe(false);
-    app.dispose();
-    f.state.child = f.child(); vi.mocked(f.network.getOperation).mockResolvedValue(f.operation("unknown-fork"));
-    const restarted = client(f.network, saved.storage, undefined, undefined, () => "should-not-dispatch", undefined, drafts);
-    await restarted.start();
+    f.state.events = [];
+    vi.mocked(f.network.readAround).mockRejectedValue(new ConnectError("Event fork-complete was not found", Code.NotFound));
+    vi.mocked(f.network.getOperation).mockResolvedValue(f.operation("unknown-fork"));
+    let recovered = app, recoveredDrafts = drafts;
+    if (mode === "restart") {
+      app.dispose();
+      const driver: MobilePlainStorageDriver = { async getItem(key) { return drafts.values.get(key) ?? null; },
+        async setItem(key, value) { drafts.values.set(key, value); }, async removeItem(key) { drafts.values.delete(key); } };
+      recoveredDrafts = { values: drafts.values, composer: new MobileComposerDraftStore(driver), newTask: new MobileNewTaskDraftStore(driver) };
+      recovered = client(f.network, saved.storage, undefined, undefined, () => "should-not-dispatch", undefined, recoveredDrafts);
+      await recovered.start();
+    } else await recovered.dismissUnconfirmed("unknown-fork");
     expect(saved.pending()).toEqual([]); expect(f.network.submit).toHaveBeenCalledOnce();
-    expect(f.network.readAround).toHaveBeenCalledWith(credential, "session", "fork-complete", expect.any(AbortSignal));
-    const restored = await drafts.composer.readDurable({ profileId: credential.profileId, sessionId: "forked-task" });
+    expect(f.network.getOperation).toHaveBeenCalledWith(credential, "unknown-fork", expect.any(AbortSignal));
+    expect(f.network.readAround).not.toHaveBeenCalled();
+    const restored = await recoveredDrafts.composer.readDurable({ profileId: credential.profileId, sessionId: "forked-task" });
     expect(restored?.attachments).toEqual([]);
     expect(mobileComposerInput(restored!)).toEqual(mobileComposerInput(f.inputDraft));
-    expect(restarted.state.selectedId).toBe("session");
+    expect(recovered.state.selectedId).toBe("session");
+    expect(recovered.state.owner?.sessions.map(session => session.sessionId)).toContain("forked-task");
+    expect(recovered.state.error).toBeUndefined();
+  });
+
+  it("settles a legacy fork whose source is no longer readable and reports the missing draft", async () => {
+    const f = fixture(), saved = memoryStorage(credential), drafts = memoryDraftStores();
+    await saved.storage.savePending([{ operationId: "legacy-fork", connectionId: credential.connectionId, state: "unknown",
+      sessionId: "session", kind: "session-fork", eventId: "fork-complete" }]);
+    f.state.events = [];
+    vi.mocked(f.network.readAround).mockRejectedValue(new ConnectError("Event fork-complete was not found", Code.NotFound));
+    vi.mocked(f.network.getOperation).mockResolvedValue(f.operation("legacy-fork"));
+    const app = client(f.network, saved.storage, undefined, undefined, () => "should-not-dispatch", undefined, drafts);
+    await app.start();
+    expect(saved.pending()).toEqual([]);
+    expect(f.network.readAround).toHaveBeenCalledWith(credential, "session", "fork-complete", expect.any(AbortSignal));
+    expect(f.network.submit).not.toHaveBeenCalled();
+    expect(app.state.owner?.sessions.map(session => session.sessionId)).toContain("forked-task");
+    expect(app.state.error).toMatch(/created.*draft could not be restored/u);
+    await expect(drafts.composer.readDurable({ profileId: credential.profileId, sessionId: "forked-task" })).resolves.toBeNull();
   });
 
   it("rejects a stale source confirmation and leaves a foreign derived Session receipt unresolved", async () => {
     const f = fixture(); const saved = memoryStorage(credential);
-    const app = client(f.network, saved.storage);
+    const app = client(f.network, saved.storage, undefined, undefined, undefined, undefined, memoryDraftStores());
     await app.start(); const old = app.taskMessageForkControls("fork-complete")!;
     const original = clone(EventSchema, f.state.events[1]!);
     const changed = clone(EventSchema, original);
