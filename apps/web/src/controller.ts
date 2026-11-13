@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { activateConnectionEntry, activeConnectionEntry, connectionEntryViews, initialConnectionEntries, mergeConnectionEntryDirectory,
   prepareEntryAndSave, prepareSelectedConnectionEntry, readConnectionEntryDirectory, resolvePreparedConnection, verifyConnectionEntry, entryReadiness, acceptInvitedConnectionEntry, entriesNeedingRenewal,
   type ConnectionEntryOwner, type ConnectionEntryView, type SavedConnectionEntries } from '@joko/connection-transport/entries';
-import { DeviceKind } from '@joko/contracts';
+import { DeviceKind, taskLinkSourceProfileId } from '@joko/contracts';
+import { translate } from "./i18n.js";
 import { createConnectTransport } from '@joko/connection-transport';
 import { DeviceAuthorizationReceiver, parseDeviceInvitation, bindDeviceInvitationTransport, type DeviceAuthorizationPort, type DeviceAuthorizationOwner } from '@joko/connection-transport/device-authorization';
 import { createIrohClientIdentity, createTailcatClientIdentity, isEndpointTrustError, rememberEndpointTrust, replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransportKind, trustedEndpointTransport } from "@joko/connection-transport";
@@ -36,7 +37,7 @@ import {
   type ExtensionBackgroundTaskView,
   type ExtensionNotificationKind,
   type ExtensionUiEffect,
-  type GatewayError,
+  GatewayError,
   type GatewayConnectionState,
   type OrchestratorGateway
 } from "./gateway.js";
@@ -82,6 +83,8 @@ import type {
   NewSessionModelRequest,
   PendingExtensionSuggestionView,
   PendingExtensionUseView,
+  PendingMessageEdit,
+  PendingMessageFork,
   SessionMessageSearchCollectionOptions,
   SystemLocale,
   Theme
@@ -150,7 +153,7 @@ const TOOLS_TABS: readonly ToolsTab[] = ["browser", "extensions", "skills", "res
 
 export type AppRoute =
   | { readonly kind: "sharedTask"; readonly joinId: string; readonly profileId: string }
-  | { readonly kind: "session"; readonly profileId?: string; readonly sessionId?: string; readonly partnerId?: string; readonly messageId?: string; readonly messageEventId?: string; readonly backgroundExtensionId?: string }
+  | { readonly kind: "session"; readonly profileId?: string; readonly serverId?: string; readonly sessionId?: string; readonly partnerId?: string; readonly messageId?: string; readonly messageEventId?: string; readonly backgroundExtensionId?: string }
   | { readonly kind: "files"; readonly sessionId: string; readonly file?: string; readonly search?: string; readonly line?: number }
   | { readonly kind: "newSession"; readonly targetId?: string; readonly dialogueBackendId?: string; readonly recommendationNonce?: string; readonly initialModel?: NewSessionModelRequest; readonly contactsDraft?: ContactsDraftOwner }
   | { readonly kind: "projects"; readonly projectId?: string }
@@ -161,6 +164,7 @@ export type AppRoute =
   | { readonly kind: "settings" };
 
 interface MachineSessionMessageTarget {
+  readonly serverId?: string;
   readonly expectedGeneration?: bigint;
   readonly isCurrent?: () => boolean;
   readonly partnerId?: string;
@@ -345,9 +349,17 @@ export interface AppController extends OperationApi {
   saveDraft(sessionId: string, draft: ComposerDraft): Promise<void>;
   readDraftSnapshot(sessionId: string): Promise<import("./local-state.js").ComposerDraftSnapshot>;
   saveDraftIfRevision(sessionId: string, draft: ComposerDraft, expectedRevision: number): Promise<number | undefined>;
+  readPendingMessageFork(sessionId: string, eventId: string): Promise<PendingMessageFork | undefined>;
+  forkMessage(record: PendingMessageFork, canDispatch: () => boolean, checkOnly?: boolean): Promise<string>;
+  readonly messageEditDrafts: {
+    read(sessionId: string): Promise<PendingMessageEdit | undefined>;
+    stage(sessionId: string, edit: PendingMessageEdit, expectedDraftRevision: number): Promise<boolean>;
+    finish(sessionId: string, operationId: string, recover: boolean): Promise<void>;
+  };
   readPendingSideChat?(sessionId: string): Promise<import("./model.js").PendingSideChatDraft | undefined>;
   savePendingSideChat?(sourceSessionId: string, expected: import("./model.js").PendingSideChatDraft | undefined, next: import("./model.js").PendingSideChatDraft | undefined): Promise<boolean>;
-  adoptPendingSideChat?(record: import("./model.js").PendingSideChatDraft, childSessionId: string, appendToExisting: boolean, isCurrent: () => boolean): Promise<"adopted" | "existing" | "stale">;
+  adoptPendingSideChat?(record: import("./model.js").PendingSideChatDraft, child: { readonly sessionId: string; readonly generation: bigint },
+    appendToExisting: boolean, isCurrent: () => boolean): Promise<"adopted" | "existing" | "stale">;
   restoreFirstInputDraft(sessionId: string, input: ComposerDraft): Promise<void>;
   readNewSessionDraft(): Promise<NewSessionLocalDraft | undefined>;
   saveNewSessionDraft(draft: NewSessionLocalDraft): Promise<void>;
@@ -709,15 +721,19 @@ export function useAppController(): AppController {
           effectiveManagedStatus = managedRecoveryStatus("identityConflict");
         }
       }
-      const routedProfileId = routeRef.current.kind === "session" || routeRef.current.kind === "partners" || routeRef.current.kind === "tools" || routeRef.current.kind === "extensionMainView" ? routeRef.current.profileId : undefined;
+      const startupRoute = routeRef.current;
+      const expectedServerId = !desktopSessionWindow && (startupRoute.kind === "session" || startupRoute.kind === "extensionMainView")
+        ? startupRoute.serverId : undefined;
+      const routedProfileId = startupRoute.kind === "session" && expectedServerId !== undefined
+        ? taskLinkSourceProfileId(profiles.map(profile => ({ profileId: profile.id, serverId: profile.serverId })), undefined, startupRoute.profileId, expectedServerId)
+        : startupRoute.kind === "session" || startupRoute.kind === "partners" || startupRoute.kind === "tools" || startupRoute.kind === "extensionMainView" ? startupRoute.profileId : undefined;
       const bootProfileId = bootOwner !== undefined && bootOwner.sessionId === bootSessionId
         && window.location.search === startupSearch && window.jokoDesktop === desktop ? bootOwner.profileId : undefined;
       const startupProfileId = desktopSessionWindow ? bootProfileId : routedProfileId;
       const startupProfile = profiles.find(profile => profile.id === startupProfileId);
-      const expectedServerId = !desktopSessionWindow && routeRef.current.kind === "extensionMainView" ? routeRef.current.serverId : undefined;
       const automaticProfile = startupProfileId !== undefined
         ? expectedServerId === undefined || expectedServerId === startupProfile?.serverId ? startupProfile : undefined
-        : (!desktopSessionWindow && automaticConnectionAvailable
+        : (!desktopSessionWindow && expectedServerId === undefined && automaticConnectionAvailable
         ? automaticConnectionProfile(effectivePreferences.automaticConnectionTarget, profiles, effectiveManagedStatus)
         : undefined);
       startupAutoConnectRef.current = automaticProfile;
@@ -1944,9 +1960,11 @@ export function useAppController(): AppController {
       finish();
       return;
     }
-    const effectiveRoute: AppRoute = route.kind === "session" && route.profileId === undefined && activeProfileRef.current !== undefined
-      ? { ...route, profileId: activeProfileRef.current.id }
-      : route;
+    const resolvedProfileId = route.kind === "session" ? route.serverId === undefined ? activeProfileRef.current?.id : taskLinkSourceProfileId(
+      profilesRef.current.map(profile => ({ profileId: profile.id, serverId: profile.serverId })),
+      activeProfileRef.current?.id, route.profileId, route.serverId) : undefined;
+    const effectiveRoute: AppRoute = route.kind === "session" && route.profileId === undefined && resolvedProfileId !== undefined
+      ? { ...route, profileId: resolvedProfileId } : route;
     const hash = options?.exactHash ?? appRouteHash(effectiveRoute);
     const commit = (): void => {
       if (!ownerIsCurrent()) {
@@ -2382,6 +2400,9 @@ export function useAppController(): AppController {
       && navigationRevisionRef.current === routeOwner.navigationRevision;
     const profile = profilesRef.current.find((candidate) => candidate.id === profileId);
     if (profile === undefined) throw new Error("The selected machine is no longer saved on this client.");
+    if (messageTarget?.serverId !== undefined && profile.serverId !== messageTarget.serverId) {
+      throw new Error(translate(resolveLocalePreference(preferencesRef.current.locale, systemLocale), "nav.linkedTaskSourceUnavailable"));
+    }
     const snapshot = await loadMachineSnapshot(profile);
     if (!isCurrentOwner()) return;
     if (!snapshot.sessions.some((session) => session.id === sessionId
@@ -2413,6 +2434,7 @@ export function useAppController(): AppController {
       kind: "session",
       profileId,
       sessionId,
+      ...(messageTarget?.serverId === undefined ? {} : { serverId: messageTarget.serverId }),
       ...(messageTarget?.partnerId === undefined ? {} : { partnerId: messageTarget.partnerId }),
       ...(messageTarget?.messageId === undefined ? {} : { messageId: messageTarget.messageId }),
       ...(messageTarget?.messageEventId === undefined ? {} : { messageEventId: messageTarget.messageEventId })
@@ -2425,7 +2447,7 @@ export function useAppController(): AppController {
       && remoteMachineProfileKey(activeProfileRef.current) === remoteMachineProfileKey(profile)
       && connectionStateRef.current === "connected" && snapshotRef.current.sessions.some(session => session.id === sessionId
         && (messageTarget?.expectedGeneration === undefined || session.generation === messageTarget.expectedGeneration)) });
-  }, [connectProfile, loadMachineSnapshot, navigate]);
+  }, [connectProfile, loadMachineSnapshot, navigate, systemLocale]);
 
   const searchRemoteSessionMessages = useCallback(async (
     query: string,
@@ -2710,23 +2732,32 @@ export function useAppController(): AppController {
     }
   }, [currentMachineCacheOwner, machineCacheRevoked, revokeMachineCache, state.activeProfile?.id, state.preferences.machineSelection, state.profiles, state.ready]);
 
+  const taskLinkProfiles = state.route.kind === "session" && state.route.serverId !== undefined ? state.profiles : undefined;
   useEffect(() => {
     const route = state.route;
-    if (!state.ready || route.kind !== "session" || route.profileId === undefined || route.sessionId === undefined) return;
+    if (!state.ready || route.kind !== "session" || route.sessionId === undefined) return;
     if (route.backgroundExtensionId !== undefined) return;
     if (explicitDisconnectRef.current) return;
-    if (activeProfileRef.current?.id === route.profileId && connectionStateRef.current === "connecting") return;
-    if (activeProfileRef.current?.id === route.profileId
+    const profileId = route.serverId === undefined ? route.profileId : taskLinkSourceProfileId(
+      profilesRef.current.map(profile => ({ profileId: profile.id, serverId: profile.serverId })),
+      activeProfileRef.current?.id, route.profileId, route.serverId);
+    if (profileId === undefined) {
+      if (route.serverId !== undefined) setState(current => ({ ...current, error: translate(current.effectiveLocale, "nav.linkedTaskSourceUnavailable") }));
+      return;
+    }
+    if (activeProfileRef.current?.id === profileId && connectionStateRef.current === "connecting") return;
+    if (activeProfileRef.current?.id === profileId
+      && (route.serverId === undefined || activeProfileRef.current.serverId === route.serverId)
       && connectionStateRef.current === "connected"
       && snapshotRef.current.sessions.some((session) => session.id === route.sessionId)) return;
     const requestedHash = appRouteHash(route);
     const requestedNavigationRevision = state.navigationRevision ?? 0;
-    void openMachineSession(route.profileId, route.sessionId, route).catch((error: unknown) => {
+    void openMachineSession(profileId, route.sessionId, route).catch((error: unknown) => {
       if (appRouteHash(routeRef.current) !== requestedHash
         || navigationRevisionRef.current !== requestedNavigationRevision) return;
       setState((current) => ({ ...current, error: messageOf(error) }));
     });
-  }, [openMachineSession, state.connectionState, state.navigationRevision, state.ready, state.route]);
+  }, [openMachineSession, state.connectionState, state.navigationRevision, taskLinkProfiles, state.ready, state.route]);
 
   useEffect(() => {
     const { route, navigationRevision, connectionGeneration } = state;
@@ -3131,15 +3162,16 @@ export function useAppController(): AppController {
     if (!draftServerId || !draftProfileId) throw new Error("Connect to the original node before saving a Side Chat draft.");
     return withDraftSurface(sourceSessionId, surface => requireLocal(draftStore).compareAndSetPendingSideChat(draftServerId, draftProfileId, sourceSessionId, expected, next, surface));
   }, [draftStore, draftServerId, draftProfileId, withDraftSurface]);
-  const adoptPendingSideChat = useCallback(async (record: import("./model.js").PendingSideChatDraft, childSessionId: string, appendToExisting: boolean, isCurrent: () => boolean) => {
+  const adoptPendingSideChat = useCallback<NonNullable<AppController["adoptPendingSideChat"]>>(async (record, receipt, appendToExisting, isCurrent) => {
     if (!draftServerId || !draftProfileId) throw new Error("Connect to the original node before restoring a Side Chat draft.");
+    const childSessionId = receipt.sessionId, originalGeneration = BigInt(record.sourceGeneration);
     const sourceCurrent = () => {
       const source = snapshotRef.current.sessions.find(session => session.id === record.sourceSessionId);
       const child = snapshotRef.current.sessions.find(session => session.id === childSessionId);
       return isCurrent() && gatewayRef.current === artifactGateway && gatewayGenerationRef.current === linkGatewayGeneration
         && activeProfileRef.current?.serverId === draftServerId && activeProfileRef.current.id === draftProfileId
-        && source?.generation.toString() === record.sourceGeneration && source.backendId === record.backendId && source.targetId === record.targetId
-        && child?.generation === 1n && child.backendId === record.backendId && child.targetId === record.targetId
+        && source?.backendId === record.backendId && source.targetId === record.targetId && source.generation >= originalGeneration
+        && receipt.generation > 0n && child?.generation === receipt.generation && child.backendId === record.backendId && child.targetId === record.targetId
         && child.derivationOrigin?.kind === "fork" && child.derivationOrigin.sideChat === true && child.derivationOrigin.sourceSessionId === record.sourceSessionId;
     };
     if (!sourceCurrent()) return "stale" as const;
@@ -3147,17 +3179,87 @@ export function useAppController(): AppController {
       requireLocal(draftStore).adoptPendingSideChat(draftServerId, draftProfileId, record, childSessionId, sourceSurface, childSurface, appendToExisting, sourceCurrent)));
   }, [draftStore, draftServerId, draftProfileId, withDraftSurface, artifactGateway, linkGatewayGeneration]);
   const rejectedFirstInputRecoverySequenceRef = useRef(0);
-  const restoreFirstInputDraft = useCallback<AppController["restoreFirstInputDraft"]>(async (sessionId, input) => {
-    if (draftServerId === undefined || draftProfileId === undefined) throw new Error("Connect to Joko before restoring a task draft.");
-    const recovered = await restoreRejectedComposerDraft({ readDraftSnapshot, saveDraftIfRevision }, sessionId, input);
+  const publishRecoveredDraft = useCallback((sessionId: string, recovered: Omit<NonNullable<ControllerState["rejectedFirstInputRecovery"]>, "sessionId" | "eventId">) => {
     const eventId = ++rejectedFirstInputRecoverySequenceRef.current;
     setState((current) => current.activeProfile?.serverId === draftServerId
       && current.activeProfile.id === draftProfileId
       && (current.route.kind === "session" || current.route.kind === "files")
       && current.route.sessionId === sessionId
-      ? { ...current, rejectedFirstInputRecovery: { eventId, sessionId, input, ...recovered } }
+      ? { ...current, rejectedFirstInputRecovery: { eventId, sessionId, ...recovered } }
       : current);
-  }, [draftServerId, draftProfileId, readDraftSnapshot, saveDraftIfRevision]);
+  }, [draftServerId, draftProfileId]);
+  const restoreFirstInputDraft = useCallback<AppController["restoreFirstInputDraft"]>(async (sessionId, input) => {
+    if (draftServerId === undefined || draftProfileId === undefined) throw new Error("Connect to Joko before restoring a task draft.");
+    const recovered = await restoreRejectedComposerDraft({ readDraftSnapshot, saveDraftIfRevision }, sessionId, input);
+    publishRecoveredDraft(sessionId, { input, ...recovered });
+  }, [draftServerId, draftProfileId, readDraftSnapshot, saveDraftIfRevision, publishRecoveredDraft]);
+  const messageEditDrafts = useMemo<AppController["messageEditDrafts"]>(() => {
+    const inDraft = async <T,>(sessionId: string, run: (local: LocalState, serverId: string, profileId: string,
+      surface: import("./local-state.js").SessionDraftSurface) => Promise<T>): Promise<T> => {
+      if (draftServerId === undefined || draftProfileId === undefined) throw new Error("Connect to the original node to restore an edited message.");
+      return withDraftSurface(sessionId, surface => run(requireLocal(draftStore), draftServerId, draftProfileId, surface));
+    };
+    return {
+      read: sessionId => inDraft(sessionId, (local, serverId, profileId, surface) => local.readPendingMessageEdit(serverId, profileId, sessionId, surface)),
+      stage: (sessionId, edit, revision) => inDraft(sessionId, (local, serverId, profileId, surface) =>
+        local.stagePendingMessageEdit(serverId, profileId, sessionId, surface, edit, revision)),
+      finish: async (sessionId, operationId, recover) => {
+        const restored = await inDraft(sessionId, (local, serverId, profileId, surface) =>
+          local.finishPendingMessageEdit(serverId, profileId, sessionId, surface, operationId, recover));
+        if (restored !== undefined) publishRecoveredDraft(sessionId, restored);
+      }
+    };
+  }, [draftStore, draftServerId, draftProfileId, withDraftSurface, publishRecoveredDraft]);
+  const readPendingMessageFork = useCallback<AppController["readPendingMessageFork"]>(async (sessionId, eventId) => {
+    if (!draftServerId || !draftProfileId) throw new Error("Connect to the original node before checking a message fork.");
+    return withDraftSurface(sessionId, surface => requireLocal(draftStore).readPendingMessageFork(draftServerId, draftProfileId, sessionId, eventId, surface));
+  }, [draftStore, draftServerId, draftProfileId, withDraftSurface]);
+  const forkMessage = useCallback<AppController["forkMessage"]>(async (record, canDispatch, checkOnly = false) => {
+    if (!draftServerId || !draftProfileId || !artifactGateway) throw new Error("Connect to the original node before forking a message.");
+    const origin = activeProfileRef.current?.origin;
+    let retired = false;
+    const retire = () => { retired = true; };
+    const current = () => !retired && gatewayRef.current === artifactGateway && gatewayGenerationRef.current === linkGatewayGeneration
+      && activeProfileRef.current?.id === draftProfileId && activeProfileRef.current.serverId === draftServerId
+      && activeProfileRef.current.origin === origin;
+    const assertDispatch = () => { if (!current() || !canDispatch()) throw new Error("The original message fork window is no longer current."); };
+    const unknown = (cause?: unknown) => new GatewayError("Check the original message fork before trying again.", { code: "MESSAGE_FORK_RESULT_UNKNOWN", cause });
+    window.addEventListener("pagehide", retire, { once: true });
+    try {
+      return await withDraftSurface(record.sourceSessionId, async (sourceSurface) => {
+        assertDispatch();
+        const local = requireLocal(draftStore);
+        const pending = checkOnly
+          ? await local.readPendingMessageFork(draftServerId, draftProfileId, record.sourceSessionId, record.eventId, sourceSurface)
+          : await local.stageMessageFork(draftServerId, draftProfileId, record, sourceSurface);
+        if (pending === undefined || checkOnly && pending.operationId !== record.operationId) throw unknown();
+        const created = !checkOnly && pending.operationId === record.operationId;
+        const finish = (child?: { readonly sessionId: string; readonly surface: import("./local-state.js").SessionDraftSurface }) =>
+          local.finishMessageFork(draftServerId, draftProfileId, pending, sourceSurface, current, child);
+        let dispatched = false;
+        let outcome: Awaited<ReturnType<OrchestratorGateway["readMessageFork"]>>;
+        try {
+          outcome = created ? await artifactGateway.submitMessageFork(pending, () => { assertDispatch(); dispatched = true; })
+            : await artifactGateway.readMessageFork(pending);
+        } catch (error) {
+          if (created && !dispatched && current()) { await finish(); throw error; }
+          throw unknown(error);
+        }
+        if (!current() || outcome.state === "pending") throw unknown();
+        if (outcome.state === "failed") {
+          if (!outcome.stateMayHaveChanged) await finish();
+          throw new Error(outcome.error);
+        }
+        const childId = outcome.sessionId;
+        try {
+          const adopted = pending.draft === undefined ? await finish() : await withDraftSurface(childId,
+            surface => finish({ sessionId: childId, surface }));
+          if (!adopted) throw unknown();
+        } catch (error) { throw unknown(error); }
+        return childId;
+      });
+    } finally { window.removeEventListener("pagehide", retire); }
+  }, [draftStore, draftServerId, draftProfileId, artifactGateway, linkGatewayGeneration, withDraftSurface]);
   const listWorkspaceChangeSets = useCallback<AppController["listWorkspaceChangeSets"]>((workspaceId, sessionId) => {
     if (artifactGateway === undefined) return Promise.reject(new Error("Connect to Joko before reading workspace changes."));
     return artifactGateway.listWorkspaceChangeSets(workspaceId, sessionId);
@@ -3292,6 +3394,7 @@ export function useAppController(): AppController {
       listArtifactReferenceCatalog: async (...args: Parameters<OperationApi["listArtifactReferenceCatalog"]>) => original().listArtifactReferenceCatalog(...args),
       readSessionArtifact: async (...args: Parameters<OperationApi["readSessionArtifact"]>) => original().readSessionArtifact(...args),
       send: async (...args: Parameters<OperationApi["send"]>) => original().send(...args),
+      confirmMessageEdit: async (...args: Parameters<OperationApi["confirmMessageEdit"]>) => original().confirmMessageEdit(...args),
       sendRichAnswer: async (...args: Parameters<OperationApi["sendRichAnswer"]>) => original().sendRichAnswer(...args),
       createTarget: async (...args: Parameters<OperationApi["createTarget"]>) => original().createTarget(...args),
       prepareContactsDialogue: async (...args: Parameters<OrchestratorGateway["prepareContactsDialogue"]>) => original().prepareContactsDialogue(...args),
@@ -3803,6 +3906,9 @@ export function useAppController(): AppController {
     saveDraft,
     readDraftSnapshot,
     saveDraftIfRevision,
+    readPendingMessageFork,
+    forkMessage,
+    messageEditDrafts,
     readPendingSideChat,
     savePendingSideChat,
     adoptPendingSideChat,
@@ -3831,7 +3937,7 @@ export function useAppController(): AppController {
     testVoiceInputConnection: (signal) => gateway().testVoiceInputConnection(signal),
     startReview: (sourceSessionId, focus, attachments) => gateway().startReview(sourceSessionId, focus, attachments),
     reobserveReview: (reviewRunId) => gateway().reobserveReview(reviewRunId),
-    abort: (runId) => gateway().abort(runId),
+    abort: (...args) => gateway().abort(...args),
     abortRetry: (runId) => gateway().abortRetry(runId),
     retry: (runId) => gateway().retry(runId),
     resetSession: (sessionId) => gateway().resetSession(sessionId),
@@ -4512,7 +4618,7 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [portableImportApi, catalogGateway, taskMessageGateway, modelPriceApi, openMachineCatalog, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [portableImportApi, catalogGateway, taskMessageGateway, modelPriceApi, openMachineCatalog, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function upsertMachineCache(caches: readonly MachineCacheView[], cache: MachineCacheView): readonly MachineCacheView[] {
@@ -5215,11 +5321,16 @@ export function routeFromHash(hash: string): AppRoute {
   const messageId = query.get("message")?.trim();
   const messageEventId = query.get("event")?.trim();
   const profileId = query.get("profile")?.trim();
+  const servers = query.getAll("server");
+  if (servers.length > 1 || servers.some(value => value.length < 1 || value.length > 256 || value.trim() !== value
+    || /[\u0000-\u001f\u007f]/u.test(value))) return { kind: "session" };
+  const serverId = servers[0];
   const partnerId = query.get("partner")?.trim();
   if (parts[1] === undefined) {
     return {
       kind: "session",
-      ...(profileId === undefined || profileId === "" ? {} : { profileId })
+      ...(profileId === undefined || profileId === "" ? {} : { profileId }),
+      ...(serverId === undefined ? {} : { serverId })
     };
   }
   const backgroundExtensions = query.getAll("backgroundExtension");
@@ -5230,6 +5341,7 @@ export function routeFromHash(hash: string): AppRoute {
     sessionId: parts[1],
     ...(partnerId === undefined || partnerId === "" ? {} : { partnerId }),
     ...(profileId === undefined || profileId === "" ? {} : { profileId }),
+    ...(serverId === undefined ? {} : { serverId }),
     ...(messageId === undefined || messageId === "" ? {} : { messageId }),
     ...(messageEventId === undefined || messageEventId === "" ? {} : { messageEventId }),
     ...(backgroundExtensionId === undefined ? {} : { backgroundExtensionId })
@@ -5241,6 +5353,7 @@ export function sessionRouteHash(route: Extract<AppRoute, { readonly kind: "sess
   if (route.messageEventId !== undefined) query.set("event", route.messageEventId);
   if (route.messageId !== undefined) query.set("message", route.messageId);
   if (route.profileId !== undefined) query.set("profile", route.profileId);
+  if (route.serverId !== undefined) query.set("server", route.serverId);
   if (route.partnerId !== undefined) query.set("partner", route.partnerId);
   if (route.backgroundExtensionId !== undefined) query.set("backgroundExtension", route.backgroundExtensionId);
   const suffix = query.size === 0 ? "" : `?${query.toString()}`;

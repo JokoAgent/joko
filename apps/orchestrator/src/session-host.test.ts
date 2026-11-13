@@ -14477,6 +14477,214 @@ describe("SessionHost", () => {
     expect(fixture.store.findEvent(original.id)).toEqual(original);
   });
 
+  async function messageNavigationFixture() {
+    const adapter = new (class extends ManagedAttachFakeAdapter {
+      override async resumeSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState> {
+        const state = await super.resumeSession(binding, context);
+        return { ...state, binding: { ...binding, generation: context.generation } };
+      }
+
+      override async inspectSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState> {
+        const state = await super.inspectSession(binding, context);
+        return { ...state, binding };
+      }
+    })();
+    const before = fakeHistoryEvent("before-original", "message_assistant", {
+      type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Retained answer" }]
+    });
+    const user = { ...fakeHistoryEvent("original-user", "message_user", {
+      type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Original input" }]
+    }), nativeParentEntryId: "before-original", nativeRewindBefore: { kind: "native_entry" as const, entryId: "before-original" } };
+    adapter.history = { events: [before, user], activeEntryId: "original-user" };
+    const fixture = await createFixture(adapter);
+    const sessionId = (await fixture.host.createSession({ operationId: "message-navigation-source", connection: fixture.connection,
+      targetId: "target-one", title: "Original message", fastMode: false, permissionMode: "ask", planMode: false,
+      nativeStart: { kind: "attach", nativeReference: "managed://message-navigation" } })).value.sessionId;
+    const sourceMessage = fixture.store.findVisibleSessionMessageOrigin({ sessionId, role: "user", includeRetainedContext: false })!;
+    expect(sourceMessage).toBeDefined();
+    const binding = fixture.store.getSession(sessionId).descriptor.binding;
+    const target = { kind: "native_entry" as const, entryId: "before-original" };
+    const authority = { connection: fixture.connection, operationId: "message-navigation", sourceMessage: { ...sourceMessage, requireLatestUser: true },
+      protocol: { kind: "internal" as const } };
+    return { ...fixture, adapter, before, sessionId, binding, target, authority };
+  }
+
+  it.each(["message", "event", "boundary", "newer user"] as const)("rejects changed message navigation authority before native dispatch: %s", async (changed) => {
+    const f = await messageNavigationFixture();
+    const navigate = vi.spyOn(f.adapter, "navigateTree");
+    const revision = f.store.getSession(f.sessionId).revision;
+    if (changed === "newer user") appendSessionEvent(f.store, f.sessionId, "new-user", 2_000,
+      { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "New input from another connection" }] });
+    const authority = { ...f.authority, sourceMessage: { ...f.authority.sourceMessage,
+      ...(changed === "message" ? { messageId: "unrelated-user" } : {}),
+      ...(changed === "event" ? { eventId: f.store.listEvents({ sessionId: f.sessionId })
+        .find(event => event.payload.type === "message_complete" && event.payload.role === "assistant")!.id } : {}) } };
+    expect(f.store.getSession(f.sessionId).revision).toBe(revision);
+    await expect(f.host.navigateTree(f.sessionId, changed === "boundary" ? { kind: "native_entry", entryId: "unrelated-entry" } : f.target,
+      false, undefined, f.binding.generation, authority)).rejects.toThrow(changed === "newer user"
+      ? "A newer user message prevents editing this message." : "The original message or its native rewind boundary changed.");
+    expect(navigate).not.toHaveBeenCalled();
+    expect(f.store.getSession(f.sessionId).descriptor.binding).toEqual(f.binding);
+    expect(f.store.findVisibleSessionMessageOrigin({ sessionId: f.sessionId, eventId: f.authority.sourceMessage.eventId }))
+      .toEqual({ messageId: f.authority.sourceMessage.messageId, eventId: f.authority.sourceMessage.eventId });
+  });
+
+  it("rechecks the latest user after asynchronous native preparation without requiring a Session revision change", async () => {
+    const f = await messageNavigationFixture();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const preparing = vi.fn(async () => { await gate; return false; });
+    Object.assign(f.adapter, { ownsNativeSessionDerivationLifecycle: preparing });
+    const navigate = vi.spyOn(f.adapter, "navigateTree");
+    const pending = f.host.navigateTree(f.sessionId, f.target, false, undefined, f.binding.generation, f.authority);
+    const rejection = expect(pending).rejects.toBeInstanceOf(OperationPreviouslyFailedError);
+    try {
+      await vi.waitFor(() => expect(preparing).toHaveBeenCalledOnce());
+      const revision = f.store.getSession(f.sessionId).revision;
+      appendSessionEvent(f.store, f.sessionId, "new-user-during-preparation", 2_000,
+        { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Arrived during preparation" }] });
+      expect(f.store.getSession(f.sessionId).revision).toBe(revision);
+    } finally { release(); }
+    await rejection;
+    expect(navigate).not.toHaveBeenCalled();
+    expect(f.store.getSession(f.sessionId).descriptor.binding).toEqual(f.binding);
+  });
+
+  it.each(["in_place", "replacement"] as const)("admits one edited input only after the %s rewind, with the original Operation receipt", async outcome => {
+    const f = await messageNavigationFixture();
+    const operationId = "send-edited-original";
+    const prompt: PromptInput = { text: "Edited original input", disposition: "prompt", images: [], files: [], mentions: [] };
+    const replacement = { opaqueRef: "managed://edited-branch", nativeSessionId: "edited-branch", generation: f.binding.generation + 1 };
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const navigate = vi.spyOn(f.adapter, "navigateTree").mockImplementation(async (_target, _summary, _context, _instructions, authority) => {
+      await gate;
+      f.adapter.history = { events: [f.before], activeEntryId: "before-original" };
+      if (outcome === "in_place") return { kind: "in_place" };
+      authority.recordBinding(replacement);
+      return { kind: "replacement", binding: replacement, nativeHistory: f.adapter.history };
+    });
+    const edit = (text = prompt.text) => f.host.navigateTree(f.sessionId, f.target, false, undefined, f.binding.generation, {
+      ...f.authority, operationId, editedInput: { prompt: { ...prompt, text } }, protocol: { kind: "connect",
+        body: { payload: { case: "sendInput", value: { sessionId: f.sessionId, messageEdit: {
+          sourceMessageId: f.authority.sourceMessage.messageId, sourceEventId: f.authority.sourceMessage.eventId
+        }, input: { text } } } }, precondition: () => undefined }
+    });
+    const pending = edit();
+    try {
+      await vi.waitFor(() => expect(navigate).toHaveBeenCalledOnce());
+      expect(f.store.getOperation(operationId).status).toBe("started");
+      expect(f.store.listQueueItems({ sessionId: f.sessionId })).toEqual([]);
+      expect(() => f.host.enqueueInput({ sessionId: f.sessionId, operationId: "concurrent-user-input",
+        connection: f.connection, prompt })).toThrow("Wait for the current message edit to finish");
+    } finally { release(); }
+    const accepted = await pending;
+    expect(accepted.value).toMatchObject({ accepted: true, resultCase: "queueItem" });
+    const [item] = f.store.listQueueItems({ sessionId: f.sessionId });
+    const binding = outcome === "replacement" ? replacement : f.binding;
+    expect(item).toMatchObject({ operationId, body: { text: prompt.text }, state: "accepted" });
+    expect(item?.attemptId).toBeDefined();
+    expect(f.store.getAttempt(item!.attemptId!).descriptor.generation).toBe(binding.generation);
+    expect(f.store.getSession(f.sessionId).descriptor.binding).toEqual(binding);
+    await expect(edit()).resolves.toMatchObject({ replayed: true, value: accepted.value });
+    await expect(edit("Different edited input")).rejects.toThrow();
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(f.store.listQueueItems({ sessionId: f.sessionId })).toEqual([item]);
+  });
+
+  it.each(["input", "binding ABA"] as const)("confirms only the same rewind replacement through activation and retires it after %s", async retirement => {
+    const f = await messageNavigationFixture();
+    const operationId = "original-dialogue-rewind";
+    const replacement = { opaqueRef: "managed://rewound-branch", nativeSessionId: "rewound-branch", generation: f.binding.generation + 1 };
+    vi.spyOn(f.adapter, "navigateTree").mockImplementation(async (_target, _summary, _context, _instructions, authority) => {
+      authority.recordBinding(replacement);
+      f.adapter.history = { events: [f.before], activeEntryId: "before-original" };
+      return { kind: "replacement", binding: replacement, nativeHistory: f.adapter.history };
+    });
+    await f.host.navigateTree(f.sessionId, f.target, false, undefined, f.binding.generation, {
+      ...f.authority, operationId, sourceMessage: { ...f.authority.sourceMessage, requireLatestUser: false },
+      protocol: { kind: "connect", body: { payload: { case: "navigateSessionBranch", value: { sessionId: f.sessionId } } },
+        precondition: () => undefined }
+    });
+    const continued = (connectionId = f.connection.id) =>
+      f.store.findMessageRewindContinuation(f.store.getSession(f.sessionId), connectionId, operationId);
+    expect(continued()).toBe(replacement.generation);
+    expect(continued("other-connection")).toBeUndefined();
+    await f.host.inspect(f.sessionId);
+    expect(continued()).toBe(replacement.generation + 1);
+    if (retirement === "input") {
+      appendSessionEvent(f.store, f.sessionId, "new-user-after-rewind", 2_000,
+        { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "A different current input" }] });
+    } else {
+      const current = f.store.getSession(f.sessionId);
+      const other = f.store.updateSession(f.sessionId, { binding: { ...replacement, opaqueRef: "managed://different", generation: current.descriptor.binding.generation + 1 } }, current.revision);
+      f.store.updateSession(f.sessionId, { binding: { ...replacement, generation: other.descriptor.binding.generation + 1 } }, other.revision);
+      expect(f.store.findLatestNativeSessionChange(f.sessionId)?.operationId).toBe(operationId);
+    }
+    expect(continued()).toBeUndefined();
+  });
+
+  it("allows explicit dialogue rewind across later rounds and replays its receipt after the source row has left the branch", async () => {
+    const f = await messageNavigationFixture();
+    appendSessionEvent(f.store, f.sessionId, "later-round", 2_000,
+      { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Intentionally removed by rewind" }] });
+    const navigate = vi.spyOn(f.adapter, "navigateTree").mockImplementation(async () => {
+      f.adapter.history = { events: [f.before], activeEntryId: "before-original" };
+      return { kind: "in_place" };
+    });
+    const authority = { ...f.authority, sourceMessage: { ...f.authority.sourceMessage, requireLatestUser: false } };
+    const first = await f.host.navigateTree(f.sessionId, f.target, false, undefined, f.binding.generation, authority);
+    expect(first.value.accepted).toBe(true);
+    expect(f.store.findVisibleSessionMessageOrigin({ sessionId: f.sessionId, eventId: authority.sourceMessage.eventId })).toBeUndefined();
+    const replay = await f.host.navigateTree(f.sessionId, f.target, false, undefined, f.binding.generation, authority);
+    expect(replay.value).toEqual(first.value); expect(navigate).toHaveBeenCalledOnce();
+    await expect(f.host.navigateTree(f.sessionId, f.target, false, undefined, f.binding.generation,
+      { ...authority, sourceMessage: { ...authority.sourceMessage, messageId: "different-body" } })).rejects.toThrow();
+    expect(navigate).toHaveBeenCalledOnce();
+  });
+
+  it("retains an unknown result when new user input appears after SDK dispatch, even after branch visibility changes", async () => {
+    const f = await messageNavigationFixture();
+    const navigate = vi.spyOn(f.adapter, "navigateTree").mockImplementation(async () => {
+      const session = f.store.getSession(f.sessionId).descriptor;
+      f.store.appendEvent({ id: "new-user-during-sdk", backendId: session.backendId, targetId: session.targetId,
+        sessionId: f.sessionId, generation: session.binding.generation, emittedAt: 2_000, traceId: "new-user-during-sdk",
+        payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Arrived after native dispatch" }],
+          nativeHistory: { identity: { entryId: "new-native-user", parentEntryId: "original-user" } } },
+        metadata: { namespace: "fake.live", fields: { nativeHistoryReplacesTransient: true,
+          [NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD]: nativeBindingFingerprint(session.binding.opaqueRef) } } });
+      expect(f.store.findVisibleSessionMessageOrigin({ sessionId: f.sessionId, eventId: "new-user-during-sdk" })).toBeDefined();
+      f.adapter.history = { events: [f.before], activeEntryId: "before-original" };
+      return { kind: "in_place" };
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(f.host.navigateTree(f.sessionId, f.target, false, undefined, f.binding.generation, f.authority))
+        .rejects.toMatchObject({ storedError: { code: "NATIVE_NAVIGATION_SYNC_UNKNOWN", stateMayHaveChanged: true, retryable: false } });
+    }
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(f.store.findVisibleSessionMessageOrigin({ sessionId: f.sessionId, eventId: "new-user-during-sdk" })).toBeUndefined();
+    expect(f.store.findEvent("new-user-during-sdk")?.payload).toMatchObject({ type: "message_complete", role: "user" });
+    expect(f.store.getSession(f.sessionId).descriptor.binding).toEqual(f.binding);
+  });
+
+  it("does not mistake newly hydrated native history for input admitted during the message rewind", async () => {
+    const f = await messageNavigationFixture();
+    const navigate = vi.spyOn(f.adapter, "navigateTree").mockImplementation(async () => {
+      const oldUser = fakeHistoryEvent("previously-unloaded-user", "message_user", {
+        type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Old native history" }]
+      });
+      f.adapter.history = { events: [{
+        ...oldUser, metadata: { namespace: "fake.native_history", fields: { nativeEntryId: oldUser.nativeEntryId, nativeHydration: true } }
+      }, f.before], activeEntryId: "before-original" };
+      return { kind: "in_place" };
+    });
+    await expect(f.host.navigateTree(f.sessionId, f.target, false, undefined, f.binding.generation, f.authority))
+      .resolves.toMatchObject({ value: { accepted: true } });
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(f.store.listEvents({ sessionId: f.sessionId }).find(event => event.metadata?.fields["nativeEntryId"] === "previously-unloaded-user"))
+      .toMatchObject({ metadata: { fields: { nativeHydration: true } } });
+  });
+
   it.each(["in_place", "replacement"] as const)("persists an explicit start rewind and fences stale generations with a %s native outcome", async (outcome) => {
     const adapter = new ManagedAttachFakeAdapter({ ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "session.rewind_to_start", supported: true }] });
     adapter.history = { events: [{ ...fakeHistoryEvent("first-user", "message_user", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "First" }] }), nativeRewindBefore: { kind: "session_start" } }], activeEntryId: "first-user", activeLineage: [{ entryId: "first-user" }] };
