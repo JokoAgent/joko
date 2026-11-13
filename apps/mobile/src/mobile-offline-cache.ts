@@ -10,7 +10,9 @@ import type { MobileConnectionProfile } from "./connection-storage";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import type { NodeIdentity } from "./network";
-import { retainMobileHistoryPrefix } from "./mobile-history-continuity";
+import { mobilePiHistoryRetired, retainMobileHistoryPrefix } from "./mobile-history-continuity";
+import type { MobileHomeStatusFilter } from "./home-navigation";
+import { timelineRows } from "./timeline";
 
 export interface MobileOfflineCacheStorage {
   getItem(key: string): Promise<string | null>;
@@ -174,12 +176,62 @@ export class MobileOfflineCache {
     return waitForCacheRead(load, signal);
   }
 
+  searchPreviews(profile: MobileConnectionProfile, owner: Snapshot, query: string, filter: MobileHomeStatusFilter,
+    signal: AbortSignal): Promise<string[]> {
+    assertIdentity(profile);
+    const profileId = profile.profileId;
+    const epoch = this.#epoch(profileId);
+    const normalize = (text: string) => text.trim().replace(/\s+/gu, " ").toLocaleLowerCase();
+    const needle = normalize(query);
+    if (!needle) return Promise.resolve([]);
+    const visible = new Map(owner.sessions.filter(session => !session.hidden && !session.derivationOrigin?.sideChat && !session.automationOrigin
+      && (filter === "all" || session.archived === (filter === "archived"))).map(session => [session.sessionId, session] as const));
+    const taskEpochs = new Map([...visible.keys()].map(id => [id, this.#timelineEpoch(profileId, id)] as const));
+    const current = (id: string) => !signal.aborted && this.#epoch(profileId) === epoch
+      && taskEpochs.get(id) === this.#timelineEpoch(profileId, id) && !this.#unavailableTimelines.get(profileId)?.has(id);
+    const read = (key: string) => {
+      signal.throwIfAborted();
+      return waitForCacheRead(this.storage.getItem(key), signal);
+    };
+    const search = this.#serialized(profileId, async () => {
+      if (await read(tombstoneKey(profileId)) !== null) return [];
+      const raw = await read(manifestKey(profileId));
+      if (raw === null) return [];
+      const manifest = readManifest(raw, profile);
+      const cachedOwner = readSnapshot(manifest.owner, "owner snapshot");
+      assertOwnerSnapshot(profile, manifest.node, cachedOwner);
+      assertOwnerSnapshot(profile, manifest.node, owner);
+      const matches: string[] = [];
+      for (const entry of manifest.details) {
+        const session = visible.get(entry.sessionId);
+        if (!session || !current(entry.sessionId)) continue;
+        try {
+          const stored = await read(entry.key);
+          if (stored === null || utf8Size(stored, maximumDetailBytes, "offline task record") !== entry.size) continue;
+          const record = readDetail(stored, profile, entry);
+          const detail = readSnapshot(record.snapshot, "task snapshot");
+          assertDetailSnapshot(cachedOwner, entry.sessionId, detail);
+          assertDetailSnapshot(owner, entry.sessionId, detail);
+          const source = detail.sessions[0]!;
+          if (detail.generation !== owner.generation || source.nativeBinding!.runtimeGeneration.toString(10) !== record.sessionGeneration
+            || source.nativeBinding!.opaqueReference !== session.nativeBinding?.opaqueReference
+            || source.activeNativeEntryId !== session.activeNativeEntryId) continue;
+          const preview = timelineRows(detail.timeline).findLast(row => row.completed && !row.internalInput && !row.partnerPrivateOrigin
+            && (row.kind === "user" || row.kind === "assistant") && !!row.text.trim())?.text;
+          if (preview && normalize(preview).includes(needle)) matches.push(entry.sessionId);
+        } catch { signal.throwIfAborted(); }
+      }
+      return matches.filter(current);
+    });
+    return waitForCacheRead(search, signal);
+  }
+
   save(
     profile: MobileConnectionProfile,
     node: NodeIdentity,
     owner: Snapshot,
     detail?: Snapshot
-  ): Promise<void> {
+  ): Promise<Snapshot | void> {
     assertIdentity(profile);
     assertOwnerSnapshot(profile, node, owner);
     const detailSessionId = detail?.scope?.kind.case === "session" ? detail.scope.kind.value.sessionId : undefined;
@@ -215,6 +267,7 @@ export class MobileOfflineCache {
       let details = (prior?.details ?? []).filter((entry) =>
         regularGenerations.get(entry.sessionId) === entry.sessionGeneration && !unavailable?.has(entry.sessionId));
       const createdKeys: string[] = [];
+      let writtenDetail: { readonly key: string; readonly snapshot: Snapshot } | undefined;
       if (detailSessionId !== undefined) {
         let retainedDetail = detail!;
         let detailCachedAt = cachedAt;
@@ -227,7 +280,7 @@ export class MobileOfflineCache {
               const record = readDetail(previousRaw, profile, previous);
               const snapshot = readSnapshot(record.snapshot, "task snapshot");
               assertDetailSnapshot(owner, detailSessionId, snapshot);
-              const merged = retainMobileHistoryPrefix(detail!, snapshot);
+              const merged = mobilePiHistoryRetired(detail!, snapshot) ? detail! : retainMobileHistoryPrefix(detail!, snapshot);
               // A background read outside the existing budget keeps the last valid offline view.
               if (merged !== detail! && new TextEncoder().encode(JSON.stringify(cacheableSnapshotJson(merged))).byteLength > maximumDetailBytes - 2048) {
                 retainedDetail = snapshot; detailCachedAt = record.cachedAt;
@@ -263,6 +316,7 @@ export class MobileOfflineCache {
             key,
             size
           });
+          writtenDetail = { key, snapshot: retainedDetail };
         }
       }
       details = boundedDetails(details);
@@ -284,6 +338,8 @@ export class MobileOfflineCache {
       for (const key of createdKeys) {
         if (!retained.has(key)) await this.storage.removeItem(key).catch(() => undefined);
       }
+      // The caller can retire a local input only when this exact history reached the manifest.
+      return current() && writtenDetail && retained.has(writtenDetail.key) ? writtenDetail.snapshot : undefined;
     });
   }
 

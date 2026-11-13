@@ -1,4 +1,5 @@
 import { clone, create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { TimestampSchema } from "@bufbuild/protobuf/wkt";
 import { ModelSourceKind, ModelSourceDescriptorSchema, TaskShareRuntimeControlSchema, QuestionRequestSchema } from "@joko/contracts";
 import { RemoteHostSchema } from "@joko/contracts";
 import { CollaborationGoalTreeSchema, CollaborationGoalStatus, CollaborationSessionRole, CollaborationWorkerStatus } from "@joko/contracts";
@@ -36,8 +37,9 @@ import {
   ListPartnerSessionsResponseSchema, PartnerSessionRole,
   InputCapabilityOptionsSchema, InteractionKind, InteractionSchema, InteractionState, PermissionDecisionKind, PermissionRisk,
   CustomToolPermissionSubjectSchema, PermissionRequestSchema, PermissionSubjectSchema, PlanReviewDecisionKind, ImageThumbnailSchema,
-  EventCursorSchema, EventIdentitySchema, EventSchema, ImageRefSchema, MessageInputDelivery, MessageRole, ModelDescriptorSchema, ModelInputModality, ModelKeySchema, ModelOutputModality, ModelSelectionSchema,
-  OperationMutationSchema, OperationState, OwnerSnapshotScopeSchema, PermissionMode,
+  EventCursorSchema, EventIdentitySchema, EventSchema, ImageRefSchema, MessageDeletedEventSchema, MessageInputDelivery, MessageRole, MessageStartedEventSchema,
+  ModelDescriptorSchema, ModelInputModality, ModelKeySchema, ModelOutputModality, ModelSelectionSchema,
+  OperationMutationSchema, OperationState, OwnerSnapshotScopeSchema, PermissionMode, PiSessionEntrySchema, PiSessionSnapshotSchema, PiSnapshotSchema,
   ProviderDescriptorSchema, ProviderKind, RevisionSchema, SessionMessageSearchMatchSchema, SessionSnapshotScopeSchema,
   SettingsSnapshotSchema, SnapshotScopeSchema, UsageSchema, ManagedResourceSchema,
   VoiceInputServiceSettingsSchema, VoiceInputServiceSettingsPatchSchema, VoiceInputTranscriptionProtocol,
@@ -102,6 +104,7 @@ import type { MobilePlainStorageDriver } from "./connection-storage";
 import type { MobileExtensionLibrarySession } from "./mobile-extension-library-runtime";
 import type { MobileVoiceCapability, MobileVoiceSession } from "./mobile-voice-input";
 import { timelineRows } from "./timeline";
+import { buildMobileMessageDeepLink, executeMobileNativeIntent, MobileNativeIntentDelivery, projectMobileNativeIntentSnapshot } from "./mobile-native-intent";
 import { findMobileConversationSearchHits } from "./mobile-conversation-search";
 import {
   insertMobileArtifactMention,
@@ -1362,8 +1365,9 @@ function eventFeed(network: MobileNetwork) {
   return (item: Event) => { queued.push(item); wake?.(); wake = undefined; };
 }
 
-function historyRetirementFixture() {
-  const session = messageActionSnapshot.sessions[0]!;
+function historyRetirementFixture(pi = false) {
+  const session = pi ? create(SessionSchema, { ...messageActionSnapshot.sessions[0]!, backendId: "pi", activeNativeEntryId: "old-leaf" })
+    : messageActionSnapshot.sessions[0]!;
   const identity = create(EventIdentitySchema, { sessionId: session.sessionId, backendId: session.backendId, targetId: session.targetId,
     generation: session.nativeBinding!.runtimeGeneration });
   const input = (id: string, sequence: bigint, text: string) => create(EventSchema, { ...event(id, sequence), identity,
@@ -1373,6 +1377,8 @@ function historyRetirementFixture() {
   const deleted = input("retired-input", 7n, deletedText);
   const neighbor = input("neighbor-input", 8n, "surviving neighbor");
   const owner = create(SnapshotSchema, { ...messageActionSnapshot, snapshotId: "history-owner", timeline: [],
+    ...(pi ? { sessions: [session], backends: [create(BackendDescriptorSchema, { ...messageActionSnapshot.backends[0]!, backendId: session.backendId })],
+      targets: [create(TargetSchema, { ...messageActionSnapshot.targets[0]!, backendId: session.backendId })] } : {}),
     scope: create(SnapshotScopeSchema, { kind: { case: "owner", value: {} } }) });
   const detail = create(SnapshotSchema, { ...owner, snapshotId: "history-detail", timeline: [deleted, neighbor],
     scope: create(SnapshotScopeSchema, { kind: { case: "session", value: { sessionId: session.sessionId, recentTimelineItems: 120 } } }) });
@@ -2085,7 +2091,7 @@ function client(
   pdfPreviewFiles?: MobilePdfPreviewFiles,
   modelPreviewFiles?: MobileModelPreviewFiles,
   fileShare?: Pick<MobileFileShare, "perform">,
-  offlineCache?: Pick<MobileOfflineCache, "load" | "save" | "clear" | "retireTaskTimeline">,
+  offlineCache?: Pick<MobileOfflineCache, "load" | "save" | "clear" | "retireTaskTimeline" | "searchPreviews">,
   readOnlyDictionaryCache?: { clear(profileId: string): Promise<void> },
   deviceNameSource: MobileDeviceNameSourceProvider = () => mobileDeviceNameSource(undefined, "android"),
   creationReceipts?: MobilePartnerCreationReceipts,
@@ -2102,7 +2108,7 @@ function client(
 function clientWithOfflineCache(
   network: MobileNetwork,
   storage: MobileStorage,
-  offlineCache: Pick<MobileOfflineCache, "load" | "save" | "clear" | "retireTaskTimeline">,
+  offlineCache: Pick<MobileOfflineCache, "load" | "save" | "clear" | "retireTaskTimeline" | "searchPreviews">,
   now: () => number = () => 2_000,
   newId?: () => string
 ) {
@@ -4492,7 +4498,7 @@ describe("mobile Partner private authority", () => {
     const partner = { ...profilePartner, canonicalSessionId: "imported-task" };
     const importedSession = { ...snapshot.sessions[0]!, sessionId: "imported-task", displayName: "Imported Partner task" };
     const importedEvent = create(EventSchema, { ...messageEvent,
-      identity: create(EventIdentitySchema, { ...messageEvent.identity, sessionId: importedSession.sessionId }) });
+      identity: create(EventIdentitySchema, { ...messageEvent.identity!, sessionId: importedSession.sessionId }) });
     const fresh = create(SnapshotSchema, { ...snapshot, sessions: [...snapshot.sessions, importedSession] });
     const importedDetail = create(SnapshotSchema, { ...snapshot, sessions: [importedSession], timeline: [importedEvent] });
     vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: fresh });
@@ -6113,7 +6119,7 @@ describe("native mobile connection and operation ownership", () => {
       save: vi.fn()
         .mockResolvedValueOnce(undefined)
         .mockRejectedValueOnce(new Error("offline storage full")),
-      clear: vi.fn(async () => undefined), retireTaskTimeline: vi.fn(async () => undefined)
+      clear: vi.fn(async () => undefined), retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => [])
     };
     const network = fakeNetwork();
     network.readOwner = vi.fn(async (current) => current.profileId === otherCredential.profileId
@@ -6140,7 +6146,8 @@ describe("native mobile connection and operation ownership", () => {
     const offlineCache = {
       load: vi.fn(async () => undefined),
       save: vi.fn(async () => undefined),
-      clear: vi.fn(() => new Promise<void>((resolve) => { releaseClear = resolve; })), retireTaskTimeline: vi.fn(async () => undefined)
+      clear: vi.fn(() => new Promise<void>((resolve) => { releaseClear = resolve; })), retireTaskTimeline: vi.fn(async () => undefined),
+      searchPreviews: vi.fn(async () => [])
     };
     const network = fakeNetwork();
     const saved = memoryStorage(credential);
@@ -6169,7 +6176,7 @@ describe("native mobile connection and operation ownership", () => {
       load: vi.fn(async () => undefined),
       save: vi.fn(async () => undefined),
       clear: vi.fn(async () => undefined),
-      retireTaskTimeline: vi.fn(async () => undefined)
+      retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => [])
     };
     const firstNetwork = fakeNetwork();
     const firstSaved = memoryStorage(credential);
@@ -6609,7 +6616,7 @@ describe("native mobile connection and operation ownership", () => {
     const saved = memoryStorage(credential);
     const offlineCache = {
       load: vi.fn(async () => undefined), save: vi.fn(async () => undefined), clear: vi.fn(async () => undefined),
-      retireTaskTimeline: vi.fn(async () => undefined)
+      retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => [])
     };
     const app = clientWithOfflineCache(network, saved.storage, offlineCache);
     await app.start();
@@ -6632,7 +6639,7 @@ describe("native mobile connection and operation ownership", () => {
     const saved = memoryStorage(credential);
     const offlineCache = {
       load: vi.fn(async () => undefined), save: vi.fn(async () => undefined), clear: vi.fn(async () => undefined),
-      retireTaskTimeline: vi.fn(async () => undefined)
+      retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => [])
     };
     const app = clientWithOfflineCache(network, saved.storage, offlineCache);
     await app.start();
@@ -6662,7 +6669,7 @@ describe("native mobile connection and operation ownership", () => {
     const saved = memoryStorage([credential, otherCredential], credential.profileId);
     const offlineCache = {
       load: vi.fn(async () => undefined), save: vi.fn(async () => undefined), clear: vi.fn(async () => undefined),
-      retireTaskTimeline: vi.fn(async () => undefined)
+      retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => [])
     };
     const app = clientWithOfflineCache(network, saved.storage, offlineCache);
     await app.start();
@@ -6907,21 +6914,37 @@ describe("native mobile connection and operation ownership", () => {
     expect(network.submit).toHaveBeenCalledOnce();
   });
 
-  it.each(["exact queue", "other queue", "observer throws"] as const)(
-    "exposes the exact send identity before durable submit and preserves its refresh with %s", async (receipt) => {
-    const source = create(SessionSchema, { ...snapshot.sessions[0]!, nativeBinding: {
+  it.each([
+    { receipt: "exact queue", anchored: false },
+    { receipt: "other queue", anchored: false },
+    { receipt: "observer throws", anchored: false },
+    { receipt: "exact queue", anchored: true },
+    { receipt: "other queue", anchored: true }
+  ])("exposes the exact send identity before refresh with $receipt (historic window: $anchored)", async ({ receipt, anchored }) => {
+    const source = create(SessionSchema, { ...snapshot.sessions[0]!, nativeBinding: create(NativeSessionBindingSchema, {
       backendId: "backend", opaqueReference: "original-binding", runtimeGeneration: 8n
-    } });
+    }) });
     const projection = create(SnapshotSchema, { ...snapshot, sessions: [source] });
     const network = projectedNetwork(projection);
     const saved = memoryStorage(credential);
     const drafts = memoryDraftStores();
     const app = client(network, saved.storage, undefined, undefined, undefined, undefined, drafts);
     await app.start();
+    const anchor = event("linked-event", 4n);
     const draft = plainTextMobileComposerDraft("one visible message");
+    const acceptedMessage = create(EventSchema, { ...event("visible-message", 11n),
+      identity: create(EventIdentitySchema, { sessionId: source.sessionId, operationId: "visible-operation" }),
+      payload: create(EventPayloadSchema, { kind: { case: "messageStarted", value: create(MessageStartedEventSchema, {
+        messageId: "visible-message", role: MessageRole.USER, userInputAccepted: true, userInput: mobileComposerInput(draft)
+      }) } }) });
+    if (anchored) {
+      vi.mocked(network.readAround).mockResolvedValueOnce([anchor]);
+      await app.around(anchor.eventId);
+    }
     const ownerKey = app.taskPresentationOwnerKey();
     const headerKey = app.taskHeaderSourceKey();
     expect(ownerKey).toBeTruthy();
+    let observedWindow: MobileClient["state"]["window"];
     const order: string[] = [];
     const refreshObservation: { isCurrent?: () => boolean; connecting?: { status: MobileClient["state"]["status"]; sameOwner?: boolean } } = {};
     vi.mocked(network.inspect).mockImplementationOnce(async () => {
@@ -6936,7 +6959,8 @@ describe("native mobile connection and operation ownership", () => {
       const queueItem = create(QueueItemSchema, { queueItemId: "accepted-input", sessionId: source.sessionId,
         backendId: source.backendId, targetId: source.targetId, sourceId: receipt === "other queue" ? "another-operation" : operationId,
         state: QueueItemState.ACCEPTED });
-      vi.mocked(network.readSession).mockResolvedValueOnce(create(SnapshotSchema, { ...projection, queueItems: [queueItem] }));
+      vi.mocked(network.readSession).mockResolvedValueOnce(create(SnapshotSchema, { ...projection,
+        resumeCursor: acceptedMessage.cursor, queueItems: [queueItem], timeline: [acceptedMessage] }));
       return create(OperationSchema, {
         operationId,
         connectionId: credential.connectionId,
@@ -6958,6 +6982,10 @@ describe("native mobile connection and operation ownership", () => {
       onAcceptedRefresh: (isCurrent) => {
         order.push("accepted presentation");
         refreshObservation.isCurrent = isCurrent;
+        if (anchored) {
+          observedWindow = app.state.window;
+          app.latest();
+        }
         if (receipt === "observer throws") throw new Error("presentation closed");
       }
     })).resolves.toBe(true);
@@ -6965,9 +6993,12 @@ describe("native mobile connection and operation ownership", () => {
     expect(order).toEqual(["presentation", "submit", ...(receipt === "other queue" ? [] : ["accepted presentation"]), "refresh"]);
     expect(refreshObservation.connecting).toEqual({ status: "connecting", sameOwner: receipt === "other queue" ? undefined : true });
     expect(refreshObservation.isCurrent?.()).toBe(receipt === "other queue" ? undefined : true);
+    if (anchored && receipt === "exact queue") expect(observedWindow).toEqual([anchor]);
     expect(app.taskPresentationOwnerKey()).toBe(ownerKey);
     expect(app.taskHeaderSourceKey()).not.toBe(headerKey);
     expect(app.state.detail?.queueItems.map(item => item.queueItemId)).toEqual(["accepted-input"]);
+    expect((app.state.window ?? app.state.detail?.timeline)?.map(item => item.eventId))
+      .toEqual(anchored && receipt === "other queue" ? [anchor.eventId] : [acceptedMessage.eventId]);
     expect(saved.pending()).toEqual([]);
     expect(await drafts.composer.readDurable({ profileId: credential.profileId, sessionId: source.sessionId })).toBeNull();
     await app.refresh();
@@ -8300,6 +8331,7 @@ describe("native mobile connection and operation ownership", () => {
     await app.around("e7");
     expect(network.readAround).toHaveBeenCalledWith(credential, "session", "e7", expect.any(AbortSignal));
     expect(app.state.window?.map((item) => item.eventId)).toEqual(["e6", "e7", "e8"]);
+    expect(app.state.windowHasNewer).toBe(false);
     vi.mocked(network.readHistory).mockResolvedValueOnce({ events: [event("e4", 4n), event("e5", 5n)],
       before: event("e4", 4n).cursor });
     await app.older();
@@ -8310,6 +8342,108 @@ describe("native mobile connection and operation ownership", () => {
     app.latest();
     expect(app.state.window).toBeUndefined();
   });
+
+  it("opens a copied old message link and reads every newer page through the latest message", async () => {
+    const network = fakeNetwork();
+    const assistant = (eventId: string, sequence: bigint, messageId: string, body: string) => create(EventSchema, {
+      ...event(eventId, sequence), payload: { kind: { case: "messageCompleted", value: {
+        messageId, role: MessageRole.ASSISTANT, blocks: [{ content: { case: "text", value: body } }]
+      } } }
+    });
+    const first = event("first", 2n);
+    const anchor = assistant("anchor", 8n, "old-message", "Old linked reply");
+    const edge = event("edge", 19n);
+    const middle = assistant("middle", 41n, "middle-message", "Read this middle reply");
+    const recent = assistant("recent", 84n, "recent-message", "Start of the recent window");
+    const latest = assistant("latest", 120n, "latest-message", "Latest reply");
+    const detail = create(SnapshotSchema, { ...snapshot, resumeCursor: latest.cursor, timeline: [recent, latest] });
+    vi.mocked(network.readSession).mockResolvedValue(detail);
+    vi.mocked(network.readAround).mockImplementation(async (_credential, _sessionId, eventId) => {
+      if (eventId === anchor.eventId) return [first, anchor, edge];
+      if (eventId === edge.eventId) return [anchor, create(EventSchema, { ...edge, cursor: { ...edge.cursor!, opaqueToken: "reissued" } }), middle];
+      if (eventId === middle.eventId) return [edge, middle, recent, latest];
+      throw new Error(`Unexpected history edge ${eventId}`);
+    });
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+
+    const delivery = new MobileNativeIntentDelivery();
+    const focus = vi.fn();
+    expect(delivery.offer(buildMobileMessageDeepLink("session", "old-message", "anchor"), 1)).toBe(true);
+    const claim = delivery.take()!;
+    await expect(executeMobileNativeIntent(claim, delivery, {
+      snapshot: () => projectMobileNativeIntentSnapshot(app.state),
+      connectProfile: profileId => app.connectSaved(profileId), selectSession: sessionId => app.select(sessionId),
+      loadAround: eventId => app.around(eventId, undefined, { allowNewer: true }), loadOlder: () => app.older(),
+      returnLatest: () => app.latest(), showPage: vi.fn(), showSavedConnections: vi.fn(), showRecovery: vi.fn(),
+      clearRecovery: vi.fn(), focusMessage: focus, clearMessageFocus: vi.fn(), focusApplication: vi.fn()
+    })).resolves.toBe("message");
+    expect(focus).toHaveBeenCalledExactlyOnceWith({
+      requestId: claim.sequence, sessionId: "session", messageId: "old-message", messageEventId: "anchor"
+    });
+    expect(app.state.window).toEqual([first, anchor, edge]);
+    expect(app.state.windowHasNewer).toBe(true);
+
+    await app.newer();
+    expect(app.state.window).toEqual([first, anchor, edge, middle]);
+    expect(app.state.windowHasNewer).toBe(true);
+    await app.newer();
+    expect(timelineRows(app.state.window!).filter(row => row.kind === "assistant").map(row => row.text))
+      .toEqual(["Old linked reply", "Read this middle reply", "Start of the recent window", "Latest reply"]);
+    expect(app.state.windowHasNewer).toBe(false);
+    expect(app.state.before).toEqual(first.cursor);
+    await app.newer();
+    expect(vi.mocked(network.readAround).mock.calls.map(call => call.slice(0, 3))).toEqual(
+      [anchor, edge, middle].map(item => [credential, "session", item.eventId]));
+    expect(network.readHistory).not.toHaveBeenCalled();
+
+    vi.mocked(network.readHistory).mockResolvedValueOnce({ events: [event("earlier", 1n)] });
+    await app.older();
+    expect(network.readHistory).toHaveBeenCalledExactlyOnceWith(credential, "session", first.cursor, expect.any(AbortSignal));
+    expect(app.state.window?.[0]?.eventId).toBe("earlier");
+    app.latest();
+    expect(app.state.window).toBeUndefined();
+    expect(app.state.windowHasNewer).toBe(false);
+    expect(app.state.detail?.timeline).toEqual([recent, latest]);
+  });
+
+  it.each(["transport", "shifted edge", "foreign event", "no progress", "return latest", "abort"] as const)(
+    "adopts a newer page only for its current window and exact edge (%s)", async outcome => {
+      const network = fakeNetwork();
+      const anchor = event("anchor", 7n), following = event("following", 20n);
+      vi.mocked(network.readSession).mockResolvedValue(create(SnapshotSchema, {
+        ...snapshot, resumeCursor: following.cursor, timeline: [following]
+      }));
+      const app = client(network, memoryStorage(credential).storage);
+      await app.start();
+      vi.mocked(network.readAround).mockResolvedValueOnce([anchor]);
+      await app.around(anchor.eventId, undefined, { allowNewer: true });
+      const window = app.state.window;
+      const controller = new AbortController();
+      let finish!: (events: Event[]) => void;
+      let fail!: (error: Error) => void;
+      vi.mocked(network.readAround).mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = resolve; fail = reject;
+      }));
+      const page = app.newer(controller.signal);
+      if (outcome === "return latest") app.latest();
+      if (outcome === "abort") controller.abort();
+      if (outcome === "transport" || outcome === "return latest") fail(new Error("History request failed."));
+      else if (outcome === "no progress") finish([anchor]);
+      else finish([outcome === "shifted edge" ? event(anchor.eventId, 8n) : anchor,
+        outcome === "foreign event" ? event(following.eventId, 20n, "other-session") : following]);
+
+      if (outcome === "transport" || outcome === "shifted edge" || outcome === "foreign event" || outcome === "no progress") {
+        await expect(page).rejects.toThrow(/history/i);
+      } else await expect(page).resolves.toBeUndefined();
+      expect(app.state.window).toBe(outcome === "return latest" ? undefined : window);
+      expect(app.state.windowHasNewer).toBe(outcome !== "return latest");
+      if (outcome === "transport") {
+        vi.mocked(network.readAround).mockResolvedValueOnce([anchor, following]);
+        await app.newer();
+        expect(app.state.window).toEqual([anchor, following]);
+      }
+    });
 
   it.each([120, 4])("uses the first event cursor for the first older request with %i recent events", async (count) => {
     const network = fakeNetwork();
@@ -8333,6 +8467,38 @@ describe("native mobile connection and operation ownership", () => {
     expect(app.state.historyEnd).toBe(true);
   });
 
+  it.each(["same event", "new sequence", "new event generation", "changed body", "history deletion"] as const)(
+    "adopts a freshly issued latest window through the exact existing boundary (%s)", async (change) => {
+      const { app, network, owner, detail, deleted, neighbor, identity, input, hits } = historyRetirementFixture();
+      const first = create(SnapshotSchema, { ...detail, scope: create(SnapshotScopeSchema, { kind: { case: "session",
+        value: create(SessionSnapshotScopeSchema, { sessionId: "session", recentTimelineItems: 2 }) } }) });
+      vi.mocked(network.readSession).mockResolvedValue(first);
+      await app.start();
+      expect(hits()).toHaveLength(1);
+      const boundary = clone(EventSchema, neighbor);
+      boundary.cursor = create(EventCursorSchema, { ...boundary.cursor!, opaqueToken: "reissued",
+        issuedAt: create(TimestampSchema, { seconds: 20n }), sequence: change === "new sequence" ? 9n : 8n,
+        generation: change === "new event generation" ? 2n : 1n });
+      if (change === "changed body" && boundary.payload?.kind.case === "messageStarted") {
+        boundary.payload.kind.value.userInputAccepted = false;
+      }
+      const tail = change === "history deletion" ? create(EventSchema, {
+        ...event("deletion", 11n), identity, payload: create(EventPayloadSchema, { kind: { case: "messageDeleted", value: create(MessageDeletedEventSchema, {
+          productSessionId: "session", requestedEventId: deleted.eventId, deletedEventIds: [deleted.eventId]
+        }) } })
+      }) : input("new-message", 11n, "latest reply");
+      const observed = create(SnapshotSchema, { ...owner, resumeCursor: tail.cursor });
+      vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: observed });
+      vi.mocked(network.readSession).mockResolvedValue(create(SnapshotSchema, { ...first, resumeCursor: tail.cursor, timeline: [boundary, tail] }));
+
+      await app.refresh();
+
+      expect(app.state.detail?.timeline.map(item => item.eventId)).toEqual(change === "same event"
+        ? [deleted.eventId, boundary.eventId, tail.eventId] : [boundary.eventId, tail.eventId]);
+      expect(app.state.detail?.timeline.find(item => item.eventId === boundary.eventId)?.cursor?.opaqueToken).toBe("reissued");
+      expect(hits()).toHaveLength(change === "same event" ? 1 : 0);
+    });
+
   it("retires an in-flight historic page when returning to the latest window", async () => {
     const network = fakeNetwork();
     const app = client(network, memoryStorage(credential).storage);
@@ -8347,6 +8513,71 @@ describe("native mobile connection and operation ownership", () => {
     await oldPage;
     expect(app.state.window).toBeUndefined();
     expect(app.state.older).toHaveLength(0);
+  });
+
+  it.each(["query failure", "stale cursor", "revoked connection"] as const)(
+    "keeps the latest view after an earlier window's late %s", async kind => {
+      const network = fakeNetwork();
+      const app = client(network, memoryStorage(credential).storage);
+      await app.start();
+      vi.mocked(network.readAround).mockResolvedValueOnce([event("anchor", 8n)]);
+      await app.around("anchor");
+      const before = app.state.before;
+      let failPage!: (error: unknown) => void;
+      vi.mocked(network.readHistory).mockImplementationOnce(() => new Promise((_resolve, reject) => { failPage = reject; }));
+      const oldPage = app.older();
+      expect(network.readHistory).toHaveBeenCalledWith(credential, "session", before, expect.any(AbortSignal));
+      app.latest();
+      const error = kind === "revoked connection" ? { code: Code.Unauthenticated } : kind === "stale cursor"
+        ? { code: Code.FailedPrecondition } : new Error("Earlier page failed.");
+      failPage(error);
+      await oldPage;
+
+      expect(app.state.window).toBeUndefined();
+      expect(app.state.older).toEqual([]);
+      expect(app.state.historyBusy).toBe(false);
+      expect(network.inspect).toHaveBeenCalledOnce();
+      expect(app.state.status).toBe(kind === "revoked connection" ? "revoked" : "connected");
+
+      if (kind === "query failure") {
+        vi.mocked(network.readAround).mockResolvedValueOnce([event("new-anchor", 9n)]);
+        await app.around("new-anchor");
+        vi.mocked(network.readHistory).mockRejectedValueOnce(error);
+        await expect(app.older()).rejects.toBe(error);
+        expect(app.state.window?.map(item => item.eventId)).toEqual(["new-anchor"]);
+      }
+    });
+
+  it.each(["anchor", "older page"] as const)("retires a pending message-link %s when its screen leaves", async (kind) => {
+    const network = fakeNetwork();
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    const screen = new AbortController();
+    let finish!: () => void;
+    const retired = event("retired-link-event", 7n);
+    if (kind === "anchor") {
+      vi.mocked(network.readAround).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([retired]); }));
+    } else {
+      vi.mocked(network.readHistory).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ events: [retired] }); }));
+    }
+    const oldRead = kind === "anchor" ? app.around(retired.eventId, screen.signal) : app.older(screen.signal);
+    const requestSignal = kind === "anchor"
+      ? vi.mocked(network.readAround).mock.calls[0]?.[3]
+      : vi.mocked(network.readHistory).mock.calls[0]?.[3];
+    expect(requestSignal?.aborted).toBe(false);
+    expect(app.state.historyBusy).toBe(true);
+    screen.abort();
+    expect(requestSignal?.aborted).toBe(true);
+    expect(app.state.historyBusy).toBe(false);
+
+    const current = event("current-link-event", 8n);
+    vi.mocked(network.readAround).mockResolvedValueOnce([current]);
+    await app.around(current.eventId);
+    finish();
+    await oldRead;
+
+    expect(app.state.window?.map(item => item.eventId)).toEqual([current.eventId]);
+    expect(app.state.historyBusy).toBe(false);
   });
 
   it("rejects another task in an anchor and retires an old page after a background transition", async () => {
@@ -8456,6 +8687,84 @@ describe("native mobile connection and operation ownership", () => {
     await vi.waitFor(() => expect(app.state.window).toBeUndefined());
     expect(app.state.older).toHaveLength(0);
   });
+
+  it.each(["refresh", "poll", "stream", "clear", "append"] as const)(
+    "adopts ordinary Pi history through %s without keeping a departed branch", async (path) => {
+      vi.useFakeTimers();
+      const { app, network, saved, offline, owner, detail, deleted, deletedText, neighbor, input, identity } = historyRetirementFixture(true);
+      const emit = path === "stream" ? eventFeed(network) : undefined;
+      if (!emit) network.streamOwner = vi.fn(async function* () { throw new Error("stream transport unavailable"); });
+      const profile = profileFromCredential(credential);
+      const readRows = () => timelineRows(app.state.window
+        ?? [...app.state.older, ...(app.state.detail?.timeline ?? []), ...app.state.live]);
+      const hits = () => findMobileConversationSearchHits(readRows(), deletedText);
+      const latest = create(SnapshotSchema, { ...detail, timeline: [neighbor] });
+      vi.mocked(network.readSession).mockResolvedValue(latest);
+      vi.mocked(network.readHistory).mockResolvedValueOnce({ events: [deleted], before: deleted.cursor });
+      await app.start();
+      await vi.advanceTimersByTimeAsync(0);
+      if (!emit) expect(app.state.liveStatus).toBe("polling");
+      await app.older();
+      expect(app.state.older).toContain(deleted);
+      expect(hits()).toHaveLength(1);
+
+      let finishPage!: (page: Awaited<ReturnType<MobileNetwork["readHistory"]>>) => void;
+      vi.mocked(network.readHistory).mockReturnValueOnce(new Promise(resolve => { finishPage = resolve; }));
+      const paging = app.older();
+      expect(app.state.historyBusy).toBe(true);
+
+      const appended = path === "append";
+      const binding = latest.sessions[0]!.nativeBinding!;
+      const nextSession = create(SessionSchema, { ...latest.sessions[0]!,
+        activeNativeEntryId: appended ? "appended-leaf" : path === "clear" ? "" : "surviving-leaf",
+        nativeBinding: path === "clear" ? create(NativeSessionBindingSchema, { ...binding,
+          runtimeGeneration: binding.runtimeGeneration + 1n, opaqueReference: "fresh-context" }) : binding });
+      const edge = event("update", 11n);
+      const nextOwner = create(SnapshotSchema, { ...owner, snapshotId: "updated-owner", sessions: [nextSession], resumeCursor: edge.cursor });
+      const nextDetail = create(SnapshotSchema, { ...latest, snapshotId: "updated-detail", sessions: [nextSession], resumeCursor: edge.cursor,
+        timeline: path === "clear" ? [] : appended ? [neighbor, input("appended-input", 11n, "Newest input")] : [neighbor],
+        pi: create(PiSnapshotSchema, { sessions: [create(PiSessionSnapshotSchema, {
+          productSessionId: nextSession.sessionId, backendId: nextSession.backendId, targetId: nextSession.targetId,
+          entriesComplete: true, activeLeafId: nextSession.activeNativeEntryId,
+          entries: [create(PiSessionEntrySchema, { entryId: "surviving-leaf" }),
+            create(PiSessionEntrySchema, { entryId: "old-leaf", parentId: "surviving-leaf" }),
+            ...(appended ? [create(PiSessionEntrySchema, { entryId: "appended-leaf", parentId: "old-leaf" })] : [])]
+        })] }) });
+      vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: nextOwner });
+      vi.mocked(network.readSession).mockResolvedValue(nextDetail);
+      if (emit) {
+        emit(create(EventSchema, { ...edge, identity, payload: create(EventPayloadSchema, { kind: { case: "nativeSessionChanged", value: {
+          productSessionId: identity.sessionId, opaqueNativeReference: binding.opaqueReference
+        } } }) }));
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(180);
+      } else if (path === "poll" || appended) {
+        // The polling read adopts the append in the existing connection epoch.
+        // An explicit refresh retires all of that epoch's in-flight reads.
+        await vi.advanceTimersByTimeAsync(4_000);
+      }
+      else await app.refresh();
+      expect(app.state.detail?.snapshotId).toBe(nextDetail.snapshotId);
+      expect(hits()).toHaveLength(appended ? 1 : 0);
+      expect(app.state.before?.sequence).toBe(appended ? deleted.cursor?.sequence : undefined);
+      if (!appended) expect(app.state.historyBusy).toBe(false);
+
+      finishPage({ events: [input("late-old-page", 6n, "A previously unread page")] });
+      await paging;
+      expect(hits()).toHaveLength(appended ? 1 : 0);
+      expect(readRows().some(row => row.eventId === "late-old-page")).toBe(appended);
+      const stored = await offline.cache.load(profile, identity.sessionId);
+      expect(stored?.detail?.timeline.some(item => item.eventId === deleted.eventId)).toBe(appended);
+      if (!appended) {
+        expect(readRows().map(row => row.eventId)).toEqual(path === "clear" ? [] : [neighbor.eventId]);
+        vi.mocked(network.inspect).mockRejectedValue(new Error("node unavailable"));
+        const reopened = clientWithOfflineCache(network, saved.storage, offline.cache);
+        await reopened.start();
+        expect(reopened.state.status).toBe("offline");
+        expect(findMobileConversationSearchHits(timelineRows(reopened.state.detail?.timeline ?? []), deletedText)).toEqual([]);
+        expect([...offline.values.values()].join("\n")).not.toContain(deletedText);
+      }
+    });
 
   it.each(["reset", "delete"] as const)("retires a confirmed stream %s before a failed read and offline reopen", async (change) => {
     const { app, network, offline, owner, detail, deleted, deletedText, neighbor, input, identity, rows, hits } = historyRetirementFixture();
@@ -8583,6 +8892,51 @@ describe("mobile Home search and task mutations", () => {
     await search;
     expect(app.state.homeSearchMatches).toEqual(sameRevision ? [{ sessionId: "session", eventId: "matching-message" }] : []);
   });
+
+  it.each(["offline", "search unavailable", "permission denied", "branch changed"] as const)(
+    "finds only current, authorized saved Home previews (%s)", async (condition) => {
+      const { owner, detail, identity, input } = historyRetirementFixture(true);
+      const profile = profileFromCredential(credential);
+      const originalSession = owner.sessions[0]!;
+      const hidden = create(SessionSchema, { ...originalSession, sessionId: "hidden", hidden: true });
+      const archived = create(SessionSchema, { ...originalSession, sessionId: "archived", archived: true });
+      const catalog = create(SnapshotSchema, { ...owner, sessions: [originalSession, hidden, archived] });
+      const network = projectedNetwork(catalog);
+      const saved = memoryStorage(credential), offline = memoryOfflineCache();
+      const preview = "A short durable preview for this task";
+      for (const session of catalog.sessions) {
+        const row = input(`${session.sessionId}-preview`, 8n, preview);
+        row.identity = create(EventIdentitySchema, { ...identity, sessionId: session.sessionId });
+        const scoped = create(SnapshotSchema, { ...detail, sessions: [session], timeline: [row],
+          scope: create(SnapshotScopeSchema, { kind: { case: "session",
+            value: create(SessionSnapshotScopeSchema, { sessionId: session.sessionId, recentTimelineItems: 120 }) } }) });
+        await offline.cache.save(profile, node, catalog, scoped);
+        if (session === originalSession) vi.mocked(network.readSession).mockResolvedValue(scoped);
+      }
+      if (condition === "offline") vi.mocked(network.inspect).mockRejectedValue(new Error("radio unavailable"));
+      const app = clientWithOfflineCache(network, saved.storage, offline.cache);
+      await app.start();
+      expect(app.state.status).toBe(condition === "offline" ? "offline" : "connected");
+      if (condition === "branch changed") {
+        // A new Owner leaf alone already prevents the old saved preview from
+        // authorizing a match, even before this task's detail is refreshed.
+        const current = create(SnapshotSchema, { ...catalog, sessions: [
+          create(SessionSchema, { ...originalSession, activeNativeEntryId: "different-leaf" }), hidden, archived
+        ] });
+        vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: current });
+        await app.select(undefined);
+      }
+      vi.mocked(network.searchSessionMessages).mockRejectedValue(condition === "permission denied"
+        ? new ConnectError("Permission denied", Code.PermissionDenied) : new Error("search unavailable"));
+      await app.searchHome("durable preview", "active");
+      expect(app.state.homeSearchMatches).toEqual(condition === "offline" || condition === "search unavailable"
+        ? [{ sessionId: originalSession.sessionId }] : []);
+      if (condition === "offline") {
+        expect(network.searchSessionMessages).not.toHaveBeenCalled();
+        await app.searchHome("durable preview", "archived");
+        expect(app.state.homeSearchMatches).toEqual([{ sessionId: archived.sessionId }]);
+      }
+    });
 
   it.each(["search", "page", "anchor"] as const)("retires the original profile and its offline history when %s observes revocation", async (read) => {
     const owner = create(SnapshotSchema, { ...runtimeControlProjection(),
@@ -11100,6 +11454,42 @@ describe("native current-task Interaction ownership", () => {
     expect(app.taskInteractions().map((interaction) => interaction.interactionId))
       .toEqual(["interaction-plan", "interaction-question"]);
   });
+
+  it.each(["durable conflict", "lost response", "still running"] as const)(
+    "settles a stale permission response only from its original durable receipt (%s)", async (outcome) => {
+      const network = projectedNetwork(interactionSnapshot);
+      const saved = memoryStorage(credential);
+      const app = client(network, saved.storage, undefined, undefined, ids());
+      const failure = `Revision precondition failed for ${permissionInteraction.interactionId}.`;
+      const receipt = (state: OperationState) => create(OperationSchema, {
+        operationId: "interaction-operation-1", connectionId: credential.connectionId, state,
+        ...(state === OperationState.FAILED ? { error: { message: failure } } : {})
+      });
+      vi.mocked(network.submit).mockRejectedValueOnce(outcome === "lost response" ? new Error("link interrupted")
+        : new ConnectError(failure, Code.Aborted));
+      vi.mocked(network.getOperation).mockResolvedValue(outcome === "durable conflict" ? receipt(OperationState.FAILED)
+        : outcome === "still running" ? receipt(OperationState.RUNNING) : undefined);
+      await app.start();
+      const submit = app.resolveInteraction(permissionInteraction.interactionId, {
+        kind: "permission", decision: PermissionDecisionKind.DENY_ONCE
+      });
+      if (outcome === "durable conflict") {
+        await expect(submit).rejects.toThrow(failure);
+        expect(saved.pending()).toEqual([]);
+        expect(app.state.pending).toEqual([]);
+        expect(app.state.busy).toBe(false);
+      } else {
+        await expect(submit).resolves.toBe(false);
+        expect(saved.pending()).toMatchObject([{ operationId: "interaction-operation-1", state: "unknown" }]);
+        const displayed = app.taskInteractions().find(item => item.interactionId === permissionInteraction.interactionId)!;
+        await expect(app.checkTaskInteractionOperation(displayed, "another-operation")).resolves.toBe(false);
+        vi.mocked(network.getOperation).mockResolvedValueOnce(receipt(OperationState.FAILED));
+        await expect(app.checkTaskInteractionOperation(displayed, "interaction-operation-1")).rejects.toThrow(failure);
+        expect(saved.pending()).toEqual([]);
+      }
+      expect(network.getOperation).toHaveBeenLastCalledWith(credential, "interaction-operation-1", expect.any(AbortSignal));
+      expect(network.submit).toHaveBeenCalledOnce();
+    });
 
   it("dismisses only the exact current request and refreshes its authoritative projection", async () => {
     const network = projectedNetwork(interactionSnapshot);
