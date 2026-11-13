@@ -22,6 +22,7 @@ import { ExtensionAuthorizationPhase, ExtensionMainViewSurfaceSchema, ExtensionO
 import { rebalanceSuggestionFixture } from "./test/provider-group-rebalance";
 import { createPartnerConnectionsApi, GetPartnerConnectionsResponseSchema, UpdatePartnerConnectionsResponseSchema, PartnerConnectionMode } from "@joko/contracts";
 import { createPartnerSkillsApi, ListPartnerSkillsResponseSchema, ReadPartnerSkillResponseSchema, UpdatePartnerSkillResponseSchema, DeletePartnerSkillResponseSchema } from "@joko/contracts";
+import { PartnerImportResultSchema, PartnerImportStatus } from "@joko/contracts";
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import {
@@ -4481,6 +4482,60 @@ describe("mobile Partner private authority", () => {
     await app.refresh(); expect(app.partnerDirectoryObservation()).toBeUndefined();
   });
 
+  it.each(["session", undefined])("selects and reads the imported canonical Partner task from selection %s", async previous => {
+    const network = fakeNetwork();
+    const { storage } = memoryStorage(credential);
+    await storage.saveSelection(credential.profileId, previous);
+    const app = client(network, storage);
+    await app.start();
+    expect(app.state.selectedId).toBe(previous);
+    const partner = { ...profilePartner, canonicalSessionId: "imported-task" };
+    const importedSession = { ...snapshot.sessions[0]!, sessionId: "imported-task", displayName: "Imported Partner task" };
+    const importedEvent = create(EventSchema, { ...messageEvent,
+      identity: create(EventIdentitySchema, { ...messageEvent.identity, sessionId: importedSession.sessionId }) });
+    const fresh = create(SnapshotSchema, { ...snapshot, sessions: [...snapshot.sessions, importedSession] });
+    const importedDetail = create(SnapshotSchema, { ...snapshot, sessions: [importedSession], timeline: [importedEvent] });
+    vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: fresh });
+    vi.mocked(network.readSession).mockClear();
+    vi.mocked(network.readSession).mockResolvedValue(importedDetail);
+    const catalog = {
+      directory: { revision: 4n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 2_000 }, partners: [partner]
+    };
+    const readCatalog = vi.fn(async () => catalog);
+    network.listPartnerCatalog = readCatalog;
+    vi.mocked(network.listPartnerSessions).mockResolvedValue(create(ListPartnerSessionsResponseSchema, { sessions: [{
+      partnerId: partner.partnerId, sessionId: importedSession.sessionId, role: PartnerSessionRole.CANONICAL, available: true,
+      profileVersion: partner.profileVersion
+    }] }));
+    const directory = app.partnerDirectoryTransport()!;
+    const receipt = create(PartnerImportResultSchema, { requestId: "import-request", saved: true, partnerId: partner.partnerId,
+      canonicalSessionId: importedSession.sessionId, status: PartnerImportStatus.COMPLETE });
+
+    await expect(directory.openImported({ ...receipt, canonicalSessionId: "session" }, new AbortController().signal))
+      .rejects.toThrow(/saved Partner task changed/u);
+    expect(app.state.selectedId).toBe(previous);
+    expect(network.readSession).not.toHaveBeenCalled();
+
+    let finish!: (result: typeof catalog) => void;
+    readCatalog.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const controller = new AbortController();
+    const cancelled = directory.openImported(receipt, controller.signal);
+    controller.abort();
+    finish(catalog);
+    await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+    expect(app.state.selectedId).toBe(previous);
+    expect(network.readSession).not.toHaveBeenCalled();
+
+    expect(app.state.owner?.sessions.map(session => session.sessionId)).toEqual(["session"]);
+    await expect(directory.openImported(receipt, new AbortController().signal)).resolves.toEqual({ sessionId: importedSession.sessionId });
+    expect(storage.saveSelection).toHaveBeenLastCalledWith(credential.profileId, importedSession.sessionId);
+    expect(app.state.selectedId).toBe(importedSession.sessionId);
+    expect(app.state.detail?.timeline).toEqual([importedEvent]);
+    expect(network.readSession).toHaveBeenCalledExactlyOnceWith(credential, importedSession.sessionId, expect.any(AbortSignal));
+    expect(network.listPartnerSessions).toHaveBeenCalledTimes(2);
+    await expect(app.partnerConversationTransport()!.resolve(new AbortController().signal)).resolves.toEqual(partner);
+  });
+
   it("opens a roster Partner only after exact profile and canonical Session revalidation", async () => {
     const network = fakeNetwork();
     const partner = {
@@ -8673,6 +8728,34 @@ describe("mobile Home search and task mutations", () => {
     expect(saved.pending()).toEqual([]);
   });
 
+  it.each([true, false])("reports only an exact committed archive to the task page before refreshing (%s)", async committed => {
+    const network = fakeNetwork();
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    const onConfirmed = vi.fn();
+    vi.mocked(network.submit).mockImplementationOnce(async (_credential, operationId, mutation) => create(OperationSchema, {
+      operationId, connectionId: credential.connectionId, mutation, state: OperationState.RUNNING
+    }));
+    vi.mocked(network.waitOperation).mockImplementationOnce(async (_credential, operationId) => {
+      expect(onConfirmed).not.toHaveBeenCalled();
+      const mutation = vi.mocked(network.submit).mock.calls[0]![2];
+      return create(OperationSchema, { operationId, connectionId: credential.connectionId, mutation,
+        state: committed ? OperationState.SUCCEEDED : OperationState.FAILED,
+        ...(committed ? { result: { payload: { case: "session", value: create(SessionSchema, { sessionId: "session", archived: true }) } } } : {}) });
+    });
+    vi.mocked(network.readOwner).mockImplementationOnce(async () => {
+      expect(onConfirmed).toHaveBeenCalledTimes(committed ? 1 : 0);
+      const next = clone(SnapshotSchema, snapshot);
+      next.sessions[0]!.archived = committed;
+      return { connection, device, snapshot: next };
+    });
+    const request = await app.prepareSessionArchive("session");
+    await expect(request.archive(onConfirmed)).resolves.toBe(committed);
+    expect(onConfirmed).toHaveBeenCalledTimes(committed ? 1 : 0);
+    expect(network.waitOperation).toHaveBeenCalledOnce();
+    expect(app.state.owner?.sessions[0]?.archived).toBe(committed);
+  });
+
   it("submits the current host task-tag operations and preserves exact deletion fences", async () => {
     const network = fakeNetwork();
     const saved = memoryStorage(credential);
@@ -12773,6 +12856,20 @@ describe("native current-task Files ownership", () => {
     expect(f.drafts.values.size).toBe(1); expect(f.network.submit).not.toHaveBeenCalled();
     f.app.closeFilesPreview(); expect(() => copy.assertCurrent()).toThrow(/source changed/u);
     await expect(f.app.prepareFileTextSourceCopy(f.preview, new AbortController().signal)).rejects.toThrow(/canonical source/u);
+  });
+
+  it("adopts a long native file selection as one bounded draft excerpt without sending it", async () => {
+    const selected = "x".repeat(4_001), f = await textActionFixture(selected);
+    f.drafts.composer.save(f.identity, plainTextMobileComposerDraft("Question"));
+    await f.app.addFileTextQuoteToComposer(f.preview, selected, new AbortController().signal);
+    const saved = await f.drafts.composer.read(f.identity);
+    expect(saved?.atoms).toMatchObject([{ kind: "file-quote", sourceSessionId: "session", sourcePath: "docs/README.md",
+      text: `${"x".repeat(4_000)}…` }]);
+    expect(saved?.text).toBe("Question\n\n⟦Quote from File⟧");
+    expect(f.drafts.values.size).toBe(1);
+    expect(f.network.submit).not.toHaveBeenCalled();
+    f.app.closeFilesPreview();
+    await expect(f.app.addFileTextQuoteToComposer(f.preview, selected, new AbortController().signal)).rejects.toThrow(/canonical source/u);
   });
 
   it("rejects changed bytes and source windows, preserves concurrent drafts and rolls back a failed quote flush", async () => {
