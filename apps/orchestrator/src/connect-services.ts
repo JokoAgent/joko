@@ -70,6 +70,7 @@ import {
   AsyncTransactionError,
   AuthorizationError,
   InvalidStateTransitionError,
+  MessageSearchRevisionConflictError,
   NotFoundError,
   OperationConflictError,
   OperationInProgressError,
@@ -945,7 +946,10 @@ function toConnectError(error: unknown): ConnectError {
   if (error instanceof AsyncTransactionError) return new ConnectError(error.message, Code.FailedPrecondition);
   if (error instanceof ProviderAuthUnsupportedError) return new ConnectError(error.message, Code.Unimplemented);
   if (error instanceof PortableSessionExportTooLargeError) {
-    return new ConnectError(error.message, Code.ResourceExhausted);
+    return new ConnectError(error.message, Code.ResourceExhausted, {
+      [contract.PORTABLE_SESSION_MEDIA_BYTES_HEADER]: String(error.mediaBytes),
+      [contract.PORTABLE_SESSION_LIMIT_BYTES_HEADER]: String(error.limitBytes)
+    });
   }
   if (error instanceof PortableSessionPackageError) {
     const code = error.code === "PASSWORD_REQUIRED" ? Code.FailedPrecondition
@@ -3031,6 +3035,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
           poolCapped: result.poolCapped
         };
       } catch (error) {
+        if (error instanceof MessageSearchRevisionConflictError) throw new ConnectError(error.message, Code.Aborted);
         if (error instanceof NotFoundError) throw error;
         if (error instanceof StoreClosedError) throw error;
         if (error instanceof ProtoMappingError) throw invalidArgument(error.message);
