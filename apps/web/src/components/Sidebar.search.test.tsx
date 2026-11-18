@@ -5,7 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
-import { emptySnapshot, type FederatedSessionMessageSearchOutcome, type FederatedSessionMessageSearchPage, type SessionMessageSearchMatchView } from "../model.js";
+import { remoteMachineProfileKey } from "../machine-federation.js";
+import { emptySnapshot, type AppSnapshot, type FederatedSessionMessageSearchOutcome, type FederatedSessionMessageSearchPage, type SessionMessageSearchMatchView } from "../model.js";
 import { Sidebar, type SidebarProps } from "./Sidebar.js";
 import type { Translator } from "./types.js";
 
@@ -176,6 +177,109 @@ describe("Sidebar progressive conversation search", () => {
     expect(container.textContent).not.toContain("nav.messageSearchFailed");
   });
 
+  it.each([false, true])("keeps the late local keyword page when hybrid fails (failure arrives first: %s)", async (failureFirst) => {
+    vi.useFakeTimers();
+    const keyword = deferred<readonly SessionMessageSearchMatchView[]>();
+    const hybrid = deferred<void>();
+    const { container } = await renderSidebar((_query, mode) => mode === "keyword" ? keyword.promise : hybrid.promise.then(() => {
+      throw new Error("The result page expired");
+    }));
+    await enterQuery(container, "needle");
+    await act(async () => vi.advanceTimersByTimeAsync(900));
+    if (failureFirst) {
+      await act(async () => hybrid.resolve(undefined));
+      expect(container.textContent).toContain("nav.searchingMessages");
+    }
+    await act(async () => keyword.resolve([hit("local late keyword needle", "late-keyword")]));
+    expect(container.textContent).toContain("local late keyword needle");
+    if (!failureFirst) await act(async () => hybrid.resolve(undefined));
+    expect(container.textContent).toContain("local late keyword needle");
+    expect(container.textContent).not.toContain("nav.messageSearchFailed");
+  });
+
+  it("keeps a completed hybrid page when an older local keyword request returns", async () => {
+    vi.useFakeTimers();
+    const keyword = deferred<readonly SessionMessageSearchMatchView[]>();
+    const { container } = await renderSidebar((_query, mode) => mode === "keyword"
+      ? keyword.promise : Promise.resolve([hit("local completed hybrid needle", "hybrid")]));
+    await enterQuery(container, "needle");
+    await act(async () => vi.advanceTimersByTimeAsync(900));
+    await act(async () => keyword.resolve([hit("local late keyword needle", "late-keyword")]));
+    expect(container.textContent).toContain("local completed hybrid needle");
+    expect(container.textContent).not.toContain("local late keyword needle");
+  });
+
+  it("reports a local search failure after both search stages fail", async () => {
+    vi.useFakeTimers();
+    const { container } = await renderSidebar(async () => { throw new Error("Search stage unavailable"); });
+    await enterQuery(container, "needle");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(container.textContent).toContain("nav.searchingMessages");
+    expect(container.textContent).not.toContain("nav.messageSearchFailed");
+    await act(async () => vi.advanceTimersByTimeAsync(650));
+    expect(container.textContent).toContain("nav.messageSearchFailed");
+    expect(container.textContent).not.toContain("nav.searchingMessages");
+  });
+
+  it.each([
+    { sort: "activityDesc", order: ["Needle newer remote", "Needle local", "Needle older remote"] },
+    { sort: "activityAsc", order: ["Needle older remote", "Needle local", "Needle newer remote"] }
+  ] as const)("renders and activates the same federated order in $sort", async ({ sort, order }) => {
+    vi.useFakeTimers();
+    const machineControl = remoteMachineControl();
+    const cache = machineControl.caches[0]!;
+    const task = cache.sessions[0]!;
+    const remote = { ...machineControl, caches: [{ ...cache, sessions: [
+      { ...task, id: "newer", name: "Needle newer remote", lastActivityAt: 30 },
+      { ...task, id: "older", name: "Needle older remote", lastActivityAt: 10 }
+    ] }] };
+    const rendered = await renderSidebar(async () => [], { machineControl: remote, messageSearchSort: sort });
+    await rendered.rerender({
+      snapshot: { ...rendered.snapshot, sessions: [{ ...rendered.snapshot.sessions[0]!, name: "Needle local", updatedAt: 20 }] }
+    });
+    await enterQuery(rendered.container, "needle");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect([...rendered.container.querySelectorAll("#conversation-search-results [role='option'] .conversation-search-result__title")]
+      .map((node) => node.textContent)).toEqual(order);
+    await pressSearchKey(rendered.container, "Enter");
+    expect(remote.onOpenCachedSession).toHaveBeenCalledExactlyOnceWith(cache.profileId, sort === "activityDesc" ? "newer" : "older");
+  });
+
+  it("keeps the keyboard selection on the same remote option when local results arrive and disarms a removed option", async () => {
+    vi.useFakeTimers();
+    const keyword = deferred<readonly SessionMessageSearchMatchView[]>();
+    const machineControl = remoteMachineControl();
+    const cache = machineControl.caches[0]!;
+    const task = cache.sessions[0]!;
+    const first = { ...task, id: "first-remote", name: "Needle first remote", lastActivityAt: 30 };
+    const selected = { ...task, id: "second-remote", name: "Needle second remote", lastActivityAt: 20 };
+    const remote = { ...machineControl, caches: [{ ...cache, sessions: [first, selected] }] };
+    const onNavigate = vi.fn();
+    const rendered = await renderSidebar(() => keyword.promise, { machineControl: remote, messageSearchSort: "activityDesc", onNavigate });
+    const local = { ...rendered.snapshot.sessions[0]!, name: "Needle local", updatedAt: 40 };
+    await rendered.rerender({ snapshot: { ...rendered.snapshot, sessions: [local] } });
+    await enterQuery(rendered.container, "needle");
+    await pressSearchKey(rendered.container, "ArrowDown");
+    const input = rendered.container.querySelector<HTMLInputElement>("#conversation-search-input")!;
+    const activeLabel = () => document.getElementById(input.getAttribute("aria-activedescendant") ?? "")?.textContent;
+    expect(activeLabel()).toContain(selected.name);
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    await act(async () => keyword.resolve([]));
+    expect(rendered.container.querySelector("#conversation-search-results [role='option']")?.textContent).toContain(local.name);
+    expect(activeLabel()).toContain(selected.name);
+    await pressSearchKey(rendered.container, "Enter");
+    expect(remote.onOpenCachedSession).toHaveBeenCalledExactlyOnceWith(cache.profileId, selected.id);
+
+    await rendered.rerender({ machineControl: { ...remote, caches: [{ ...cache, sessions: [first] }] } });
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+    await pressSearchKey(rendered.container, "Enter");
+    expect(remote.onOpenCachedSession).toHaveBeenCalledTimes(1);
+    expect(onNavigate).not.toHaveBeenCalled();
+    await pressSearchKey(rendered.container, "ArrowDown");
+    await pressSearchKey(rendered.container, "Enter");
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: local.id });
+  });
+
   it("sends one stable typed filter snapshot to both stages and restarts when a filter changes", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-24T12:00:00.000Z"));
@@ -229,6 +333,63 @@ describe("Sidebar progressive conversation search", () => {
     expect(result?.textContent).toContain("machine.searchLive");
     await act(async () => result?.click());
     expect(openRemoteMessage).toHaveBeenCalledWith("remote-east", remoteMatch);
+  });
+
+  it("searches the chosen remote navigation project while keeping the current node and rejects stale membership", async () => {
+    vi.useFakeTimers();
+    const machine = remoteMachineControl("west");
+    const east = machine.profiles[1]!;
+    const west = machine.profiles[2]!;
+    const eastMatch = hit("east selected needle", "east-selected");
+    const eastOther = { ...hit("east other needle", "east-other"), sessionId: "session-b" };
+    const westMatch = hit("west selected needle", "west-selected");
+    const remote = vi.fn<NonNullable<SidebarProps["onSearchRemoteMessages"]>>(async () => [
+      remoteSearchPage("east", [eastMatch, eastOther]), remoteSearchPage("west", [westMatch])
+    ]);
+    const local = vi.fn<SidebarProps["onSearchMessages"]>(async () => []);
+    const rendered = await renderSidebar(local, { onSearchRemoteMessages: remote, machineControl: machine });
+    const template = rendered.snapshot;
+    const base = template.sessions[0]!;
+    const workspace = (id: string) => ({ id: `workspace-${id}`, targetId: id, name: id, kind: "userProject" as const,
+      serverPath: `/${id}`, trusted: true, dirty: false, entries: [] });
+    const eastSnapshot: AppSnapshot = { ...template,
+      targets: [template.targets[0]!, { ...template.targets[0]!, id: "target-b", name: "Project B" }],
+      workspaces: [workspace("target-a"), workspace("target-b")],
+      sessions: [{ ...base, targetId: "target-b" }, { ...base, id: "session-b", projectId: "target-b", name: "Other task" }] };
+    const westSnapshot: AppSnapshot = { ...template, workspaces: [workspace("target-a")] };
+    const westSource = { profile: west, epoch: remoteSearchEpochs.west, snapshot: westSnapshot };
+    await rendered.rerender({ machineControl: { ...machine, liveProjectSources: [
+      { profile: east, epoch: remoteSearchEpochs.east, snapshot: eastSnapshot }, westSource
+    ] } });
+    const project = (label: string) => Array.from(rendered.container.querySelectorAll<HTMLLabelElement>(".conversation-search-filter__projects label"))
+      .find(choice => choice.querySelector("span")?.textContent === label)?.querySelector<HTMLInputElement>("input")!;
+    expect(project("Project A · east")).toBeDefined();
+    expect(project("Project A · west")).toBeDefined();
+    await act(async () => project("Project A · east").click());
+    await enterQuery(rendered.container, "needle");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(remote.mock.calls[0]?.[4]).toEqual([{ profileKey: remoteMachineProfileKey(east), projectId: "target-a" }]);
+    expect(local).not.toHaveBeenCalled();
+    expect(rendered.container.querySelector("#conversation-search-results")?.textContent).toContain("east selected needle");
+    expect(rendered.container.textContent).not.toContain("east other needle");
+    expect(rendered.container.textContent).not.toContain("west selected needle");
+
+    const moved = { ...eastSnapshot, sessions: eastSnapshot.sessions.map(task => ({ ...task, projectId: "target-b" })) };
+    await rendered.rerender({ machineControl: { ...machine, liveProjectSources: [
+      { profile: east, epoch: remoteSearchEpochs.east, snapshot: moved }, westSource
+    ] } });
+    expect(remote.mock.calls[0]?.[3].aborted).toBe(true);
+    expect(rendered.container.textContent).not.toContain("east selected needle");
+    expect(project("Project A · east").checked).toBe(true);
+    await act(async () => project("Project A · west").click());
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(remote.mock.calls[1]?.[4]).toEqual([{ profileKey: remoteMachineProfileKey(west), projectId: "target-a" }]);
+    const result = [...rendered.container.querySelectorAll<HTMLButtonElement>(".conversation-search-result--remote button")]
+      .find(button => button.textContent?.includes("west selected needle"));
+    expect(result).toBeDefined();
+    await act(async () => result?.click());
+    expect(machine.onOpenMessageMatch).toHaveBeenCalledWith(west.id, westMatch);
+    expect(machine.onSwitch).not.toHaveBeenCalled();
   });
 
   it.each(["keyword", "hybrid"] as const)("keeps keyword hits only for failed peers when %s settles first", async (first) => {
@@ -500,6 +661,14 @@ async function enterQuery(container: HTMLElement, value: string): Promise<void> 
   await act(async () => {
     setter.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function pressSearchKey(container: HTMLElement, key: string): Promise<void> {
+  const input = container.querySelector<HTMLInputElement>("#conversation-search-input")!;
+  await act(async () => {
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
   });
 }
 

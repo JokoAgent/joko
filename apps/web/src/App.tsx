@@ -44,7 +44,7 @@ import { DesktopGlobalVoiceBridge } from "./components/DesktopGlobalVoiceBridge.
 import { RuntimeProcessMonitorBroker } from "./components/RuntimeProcessMonitorBroker.js";
 import { RuntimeProcessMonitorWindow } from "./components/RuntimeProcessMonitorWindow.js";
 import { VisionBridgeToasts } from "./components/VisionBridgeToasts.js";
-import { Sidebar } from "./components/Sidebar.js";
+import { Sidebar, sidebarSessionElementsInVisualOrder } from "./components/Sidebar.js";
 import { TaskSharingInvitationDialog, TaskSharingNavigation } from "./components/TaskSharingSettings.js";
 import { TaskSharingSession } from "./components/TaskSharingSession.js";
 import { offerTaskSharingInvitation, clearTaskSharingInvitation } from "./task-sharing-invitation.js";
@@ -321,7 +321,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const [renameSession, setRenameSession] = useState<SessionView>();
   const [taskTagSessionId, setTaskTagSessionId] = useState<string>();
   const [archiveRemoval, setArchiveRemoval] = useState<SessionRemovalDialogRequest>();
-  const removeArchivedProjectSessions = useRef<((sessions: readonly SessionView[]) => void) | undefined>(undefined);
+  const removeArchivedProjectSessions = useRef<((sessions: readonly SessionView[], fallbackSessionIds: readonly string[]) => void) | undefined>(undefined);
   const [deleteRemoval, setDeleteRemoval] = useState<SessionRemovalDialogRequest>();
   const [actionError, setActionError] = useState<string>();
   const [retryableMessageDeepLinkKey, setRetryableMessageDeepLinkKey] = useState<string>();
@@ -853,29 +853,6 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       unsubscribe();
     };
   }, [auxiliaryApplicationWindow]);
-  useEffect(() => {
-    const pending = pendingDesktopDeepLinkDelivery;
-    if (pending === undefined) return;
-    if (desktopDeepLinkRendererOccurrenceRef.current !== pending.rendererOccurrence) return;
-    if (pending.kind === "portable") {
-      if (portableImportRequest?.id !== pending.requestId) return;
-    } else {
-      if ((state.navigationRevision ?? 0) <= pending.sourceNavigationRevision
-        || window.location.hash !== pending.expectedHash
-        || !desktopDeepLinkNavigationMatchesRoute(pending.navigation, state.route)) return;
-    }
-    const api = window.jokoDesktop?.deepLinks;
-    if (api === undefined) return;
-    setPendingDesktopDeepLinkDelivery((current) => current?.delivery.documentOccurrence === pending.delivery.documentOccurrence
-      && current.delivery.deliveryOccurrence === pending.delivery.deliveryOccurrence
-      ? undefined
-      : current);
-    void api.acknowledge({
-      documentOccurrence: pending.delivery.documentOccurrence,
-      deliveryOccurrence: pending.delivery.deliveryOccurrence
-    }).catch(() => false);
-  }, [pendingDesktopDeepLinkDelivery, portableImportRequest?.id, state.navigationRevision, state.route]);
-
   const describeSubmissionError = useCallback((error: unknown) => messageOf(error, t("error.unexpected")), [t]);
   const observeFirstInputAcceptance = useCallback((acceptance: FirstInputAcceptance, owner: NewSessionAcceptanceOwner): void => {
     if (acceptance.kind !== "objectiveDialog") return;
@@ -910,6 +887,18 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     if (sessionId !== undefined) return sessionForTaskRoute(state, sessionId);
     return [...state.snapshot.sessions].filter((session) => !session.archived && !session.hidden).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)[0];
   }, [state]);
+  const filesChatScope = state.route.kind === "files" && activeSession !== undefined && state.activeProfile !== undefined
+    ? JSON.stringify([state.activeProfile.serverId, state.activeProfile.id, state.connectionGeneration,
+      state.snapshot.generation.toString(), activeSession.id, activeSession.generation.toString()]) : undefined;
+  const visibleFilesChatRef = useRef<string | undefined>(undefined);
+  const [visibleFilesChat, setVisibleFilesChat] = useState<string>();
+  const onFilesChatVisibilityChange = useCallback((visible: boolean): void => {
+    if (filesChatScope === undefined) return;
+    if (visible) visibleFilesChatRef.current = filesChatScope;
+    else if (visibleFilesChatRef.current === filesChatScope) visibleFilesChatRef.current = undefined;
+    setVisibleFilesChat(visibleFilesChatRef.current);
+  }, [filesChatScope]);
+  const activeChatExposed = state.route.kind !== "files" || (filesChatScope !== undefined && visibleFilesChat === filesChatScope);
   const backgroundTaskRoute = state.route.kind === "session" && state.route.backgroundExtensionId !== undefined;
   const directedBackgroundTask = backgroundTaskRoute && activeSession?.hidden === true;
   const backgroundTaskPending = backgroundTaskRoute && state.route.kind === "session"
@@ -965,8 +954,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     if (state.route.kind === "session" && sessionSplitLayout.root !== undefined && activeSession?.archived !== true && !directedBackgroundTask) {
       return Object.freeze(sessionSplitPanes(sessionSplitLayout.root).map((pane) => pane.sessionId));
     }
-    return Object.freeze(activeSession === undefined ? [] : [activeSession.id]);
-  }, [activeSession, directedBackgroundTask, sessionSplitLayout.root, state.route.kind]);
+    return Object.freeze(activeSession === undefined || !activeChatExposed ? [] : [activeSession.id]);
+  }, [activeChatExposed, activeSession, directedBackgroundTask, sessionSplitLayout.root, state.route.kind]);
   const sidebarSnapshot = useMemo(() => {
     const sessions = applySessionProjectOverrides(state.snapshot.sessions, sessionProjectOverrides);
     return sessions === state.snapshot.sessions ? state.snapshot : { ...state.snapshot, sessions };
@@ -1067,7 +1056,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     if (settled.size > 0) setSplitMessageForks((current) => current.filter((fork) => !settled.has(fork)));
   }, [commitSessionSplitLayout, controller, sessionSplitLayout, splitMessageForks, state.snapshot.sessions]);
   useEffect(() => {
-    if (splitOwnerId === undefined || state.connectionState !== "connected" || state.snapshot.revision === 0n) return;
+    if (splitOwnerId === undefined || state.connectionState !== "connected" || state.snapshot.revision === 0n
+      || controller.isMachineRouteHandoffPending?.()) return;
     const activeIds = new Set(state.snapshot.sessions.filter((session) => !session.archived).map((session) => session.id));
     const knownIds = new Set(state.snapshot.sessions.map((session) => session.id));
     const next = reconcileSessionSplit(sessionSplitLayout, activeIds);
@@ -1167,6 +1157,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const documentForeground = useDocumentForeground();
   const attentionThroughCursor = activeSession !== undefined
     && state.connectionState === "connected"
+    && activeChatExposed
     && activeBackend?.capabilities.get("session.attention")?.supported === true
     ? viewerAttentionCursorWhenHistoryReady(activeSession, state.snapshot.generation, timelineHistory, documentForeground)
     : undefined;
@@ -1189,7 +1180,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       window.clearTimeout(pendingRetry.timer);
       attentionAckRetryTimerRef.current = undefined;
     }
-    if (activeSession === undefined || attentionThroughCursor === undefined || key === undefined) return;
+    if (activeSession === undefined || attentionThroughCursor === undefined || key === undefined
+      || (filesChatScope !== undefined && visibleFilesChatRef.current !== filesChatScope)) return;
     if (acknowledgedAttentionRef.current.has(key)) return;
     if (!attentionAckRetryTrackerRef.current.begin(key)) return;
     acknowledgedAttentionRef.current.add(key);
@@ -1220,7 +1212,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     activeAttentionAckKey,
     activeSession,
     attentionAckRetryRevision,
-    attentionThroughCursor
+    attentionThroughCursor,
+    filesChatScope
   ]);
   useEffect(() => () => {
     const retry = attentionAckRetryTimerRef.current;
@@ -1353,6 +1346,30 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     && timelineHistory.historyRevision === activeTimelineHistoryRevision
     ? timelineHistory
     : undefined;
+  useEffect(() => {
+    const pending = pendingDesktopDeepLinkDelivery;
+    if (pending === undefined || desktopDeepLinkRendererOccurrenceRef.current !== pending.rendererOccurrence) return;
+    if (pending.kind === "portable") {
+      if (portableImportRequest?.id !== pending.requestId) return;
+    } else {
+      const { navigation } = pending;
+      if ((state.navigationRevision ?? 0) <= pending.sourceNavigationRevision
+        || window.location.hash !== pending.expectedHash || !desktopDeepLinkNavigationMatchesRoute(navigation, state.route)) return;
+      if (navigation.kind === "session" && (state.connectionState !== "connected" || activeHistory?.initialized !== true
+        || activeHistory.loading || activeHistory.error !== undefined || activeHistory.sessionId !== navigation.sessionId
+        || visibleSplitTasks === undefined || visibleSplitTasks.scope !== activeTaskPaneScope
+        || !visibleSplitTasks.sessionIds.includes(navigation.sessionId))) return;
+    }
+    const api = window.jokoDesktop?.deepLinks;
+    if (api === undefined) return;
+    setPendingDesktopDeepLinkDelivery((current) => current?.delivery.documentOccurrence === pending.delivery.documentOccurrence
+      && current.delivery.deliveryOccurrence === pending.delivery.deliveryOccurrence ? undefined : current);
+    void api.acknowledge({
+      documentOccurrence: pending.delivery.documentOccurrence,
+      deliveryOccurrence: pending.delivery.deliveryOccurrence
+    }).catch(() => false);
+  }, [activeHistory, activeTaskPaneScope, pendingDesktopDeepLinkDelivery, portableImportRequest?.id,
+    state.connectionState, state.navigationRevision, state.route, visibleSplitTasks]);
   const activeHistoryItems = activeHistory?.items;
   const recentAndHistoricalTimeline = useMemo(
     () => activeHistoryItems === undefined
@@ -2129,23 +2146,27 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   };
   const removeSessionsFromNavigation = (
     sessions: readonly SessionView[],
-    navigateAfterRemoval = true
+    navigateAfterRemoval = true,
+    fallbackSessionIds: readonly string[] = []
   ): void => {
     const removed = new Set(sessions.map((session) => session.id));
     let nextLayout = sessionSplitLayout;
     for (const sessionId of removed) nextLayout = removeSessionSplit(nextLayout, sessionId);
     if (nextLayout !== sessionSplitLayout) commitSessionSplitLayout(nextLayout);
     if (!navigateAfterRemoval || activeSession === undefined || !removed.has(activeSession.id)) return;
-    const replacement = sessionSplitPanes(nextLayout.root)[0]?.sessionId;
+    const replacement = sessionSplitPanes(nextLayout.root)[0]?.sessionId ?? fallbackSessionIds.find(sessionId =>
+      !removed.has(sessionId) && controllerRef.current.state.snapshot.sessions.some(session => session.id === sessionId && !session.archived));
     controller.navigate(replacement === undefined ? { kind: "session" } : { kind: "session", sessionId: replacement });
   };
-  removeArchivedProjectSessions.current = removeSessionsFromNavigation;
+  removeArchivedProjectSessions.current = (sessions, fallbackSessionIds) => removeSessionsFromNavigation(sessions, true, fallbackSessionIds);
   const setProjectSessionsArchived = async (
     project: ProjectSessionArchiveRequest,
     sessions: readonly SessionView[],
     archived: boolean,
     preflight?: WorktreeRemovalPreflightSummary
   ): Promise<void> => {
+    const navigationRevision = controllerRef.current.state.navigationRevision;
+    const originalPaneIds = sessionSplitPanes(sessionSplitLayout.root).map(pane => pane.sessionId);
     const current = () => {
       const live = controllerRef.current.state;
       return live.ready && live.connectionState === "connected" && live.activeProfile !== undefined
@@ -2162,7 +2183,10 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       } catch (error) { firstFailure ??= { error }; }
     }
     if (!current()) return;
-    if (archived && completed.length > 0) removeArchivedProjectSessions.current?.(completed);
+    if (archived && completed.length > 0) {
+      const unchangedRoute = controllerRef.current.state.navigationRevision === navigationRevision;
+      removeArchivedProjectSessions.current?.(completed, unchangedRoute ? originalPaneIds : []);
+    }
     if (firstFailure !== undefined) throw firstFailure.error;
   };
   const prepareWorktreeRemoval = async (
@@ -2478,6 +2502,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
           activeProfile: state.activeProfile,
           presenceByProfile: state.machinePresenceByProfile,
           caches: state.machineCaches,
+          liveProjectSources: state.nativeTaskStatusLiveSources,
           selection: state.preferences.machineSelection,
           onSelectionChange: (selection) => { void controller.setMachineSelection(selection); },
           onRefresh: () => runAction("refresh-machines", () => controller.refreshMachines()),
@@ -2551,7 +2576,9 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         movingSessionProjectIds={movingSessionProjectIds}
         onMoveSessionProject={moveTaskToProject}
         onSearchMessages={async (query, semanticMode, filters, signal) => (await controller.searchAllSessionMessages(query, { scope: { kind: "owner" }, filters, pageSize: 100, semanticMode, signal })).matches}
-        onSearchRemoteMessages={(query, semanticMode, filters, signal) => controller.searchRemoteSessionMessages(query, { scope: { kind: "owner" }, filters, pageSize: 100, semanticMode, signal })}
+        onSearchRemoteMessages={(query, semanticMode, filters, signal, projects) => controller.searchRemoteSessionMessages(query, {
+          scope: { kind: "owner" }, filters, pageSize: 100, semanticMode, signal, ...(projects === undefined ? {} : { projects })
+        })}
         onMessageSearchSortChange={(sort) => { void controller.setMessageSearchSort(sort); }}
         onSidebarDisplayPreferencesChange={(patch) => { void controller.setSidebarDisplayPreferences(patch); }}
         onSidebarOwnerLayoutChange={(patch) => { void controller.setSidebarOwnerLayout(patch); }}
@@ -2618,6 +2645,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
             sessions={state.snapshot.sessions}
             banners={shellOverlays}
             chatPane={renderActiveSessionPane(true)}
+            onChatPaneVisibilityChange={onFilesChatVisibilityChange}
             t={t}
             onError={setActionError}
             onArchiveSession={requestArchiveSession}
@@ -3105,8 +3133,13 @@ function useSessionSwitchShortcut(
     const visibleSessionButtons = [...document.querySelectorAll<HTMLElement>(".sidebar [data-session-id], .workspace-session-tabs-bar [data-session-id]")]
       .filter((element) => element.getClientRects().length > 0
         && element.closest("[aria-hidden='true'], [inert]") === null);
-    const sessionId = visibleSessionButtons[slot]?.dataset.sessionId;
-    if (sessionId === undefined) return false;
+    const target = sidebarSessionElementsInVisualOrder(visibleSessionButtons)[slot];
+    if (target?.dataset.sessionId === undefined) return false;
+    const sessionId = target.dataset.sessionId;
+    if (target.dataset.machineProfile !== undefined) {
+      target.click();
+      return true;
+    }
     controller.navigate(route.kind === "files"
       ? {
           kind: "files",

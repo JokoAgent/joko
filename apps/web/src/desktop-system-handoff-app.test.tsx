@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppWithController, reserveMessageDeepLinkHistoryPage } from "./App.js";
+import { currentAppShortcutPlatform } from "./app-shortcuts.js";
 import { CONVERSATION_KEYWORD_DEBOUNCE_MS } from "./components/Sidebar.js";
 import { useAppController, type AppController, type ControllerState } from "./controller.js";
 import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
@@ -143,6 +144,82 @@ describe("Desktop system handoff App boundary", () => {
     expect(fixture.container.textContent).not.toContain("The link did not identify another machine");
     expect(loadSessionTimelinePage).not.toHaveBeenCalled();
     await fixture.dispose();
+  });
+
+  it.each(["remote-only", "shared-task"])("activates the remote sidebar row from the first task shortcut (%s)", async (id) => {
+    const local = session("shared-task");
+    const initial = connectedState({ route: { kind: "session" }, sessions: [local] });
+    const remote = { id: "profile-b", deviceId: "device-b", serverId: "server-b", name: "Remote", origin: "https://remote.example" };
+    const navigate = vi.fn<AppController["navigate"]>();
+    const openMachineSession = vi.fn<AppController["openMachineSession"]>(async () => undefined);
+    const fixture = renderApp({
+      ...initial,
+      preferences: { ...initial.preferences, machineSelection: [remote.id] },
+      profiles: [...initial.profiles, remote],
+      machinePresenceByProfile: { [remote.id]: "online" },
+      machineCaches: [{
+        profileId: remote.id, serverId: remote.serverId, name: remote.name, origin: remote.origin, updatedAt: 1,
+        sessions: [{ id, name: "Remote task", state: "idle", pinned: false, archived: false, taskTags: [], lastActivityAt: 1 }]
+      }]
+    }, { navigate, openMachineSession });
+    await fixture.render();
+    const row = fixture.container.querySelector<HTMLButtonElement>(`.remote-machine-session-sections button[data-session-id='${id}']`);
+    expect(row?.dataset.machineProfile).toBe(remote.id);
+    vi.spyOn(row!, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+    await pressTaskShortcut(1);
+    expect(openMachineSession).toHaveBeenCalledExactlyOnceWith(remote.id, id);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { width: 185, columns: 1, domOrder: ["a", "b", "c"] },
+    { width: 270, columns: 2, domOrder: ["a", "c", "b"] },
+    { width: 380, columns: 3, domOrder: ["a", "b", "c"] }
+  ])("opens the second visible pinned card with $columns columns", async ({ width, columns, domOrder }) => {
+    const navigate = vi.fn<AppController["navigate"]>();
+    const sessions = ["a", "b", "c"].map((id, index) => ({ ...session(id), pinned: true, updatedAt: 10 - index }));
+    const initial = connectedState({ route: { kind: "session" }, sessions });
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function(this: Element) {
+      return this.matches(".pinned-card-masonry") ? width : 0;
+    });
+    const fixture = renderApp({
+      ...initial,
+      preferences: {
+        ...initial.preferences,
+        sidebarDisplayPreferences: { ...initial.preferences.sidebarDisplayPreferences, pinnedViewMode: "card" }
+      }
+    }, { navigate });
+    await fixture.render();
+    expect(fixture.container.querySelector("[data-pinned-card-column-count]")?.getAttribute("data-pinned-card-column-count")).toBe(String(columns));
+    const rows = [...fixture.container.querySelectorAll<HTMLButtonElement>(".pinned-card-masonry button[data-session-id]")];
+    expect(rows.map(row => row.dataset.sessionId)).toEqual(domOrder);
+    for (const row of rows) vi.spyOn(row, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+    await pressTaskShortcut(2);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: "b" });
+  });
+
+  it("keeps split reconciliation from substituting a task while the original node handoff is pending", async () => {
+    const a = connectedState({ route: { kind: "session", profileId: "profile-a", sessionId: "original" }, sessions: [session("original")] });
+    const profile = { id: "profile-b", deviceId: "device-b", serverId: "handoff-server-b", name: "Remote", origin: "https://remote.example" };
+    const target = session("selected-remote"), fallback = session("first-remote-pane");
+    const b = { ...connectedState({ route: a.route, sessions: [fallback, target] }),
+      profiles: [...a.profiles, profile], activeProfile: profile, connectionGeneration: 2 };
+    const navigate = vi.fn<AppController["navigate"]>();
+    let pending = true;
+    const fixture = renderApp(a, { navigate, isMachineRouteHandoffPending: () => pending });
+    writeSessionSplitLayout(profile.serverId, addSessionSplit({}, target.id, fallback.id, "right"));
+    try {
+      await fixture.render();
+      await fixture.render(b);
+      expect(navigate).not.toHaveBeenCalled();
+      pending = false;
+      await fixture.render({ ...b, route: { kind: "session", profileId: profile.id, sessionId: target.id } });
+      expect(navigate).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(fixture.container.querySelector(`.session-pane[data-input-session-id="${target.id}"]`)).not.toBeNull());
+    } finally {
+      writeSessionSplitLayout(profile.serverId, {});
+      await fixture.dispose();
+    }
   });
 
   it("renders exact-owner recovery when the linked task is missing after handoff", async () => {
@@ -1037,6 +1114,49 @@ describe("Desktop system handoff App boundary", () => {
     await fixture.dispose();
   });
 
+  it("keeps a task notification pending across renderer recovery until its original timeline is mounted and ready", async () => {
+    const route = { kind: "session", sessionId: "task-b", profileId: "profile-a", serverId: "server-a" } as const;
+    const task = session(route.sessionId);
+    const starting = connectedState({ route: { kind: "settings" } });
+    const disconnected: ControllerState = { ...starting, connectionState: "disconnected", activeProfile: undefined };
+    const firstDelivery = delivery(15, route);
+    const reopenedDelivery = { ...firstDelivery, documentOccurrence: "reopened-document", deliveryOccurrence: 16 };
+    const acknowledge = vi.fn(async () => true);
+    const navigate = vi.fn<AppController["navigate"]>((_route, options) => {
+      if (options?.exactHash !== undefined) window.history.replaceState(null, "", options.exactHash);
+    });
+    let onNavigate: ((value: JokoDesktopDeepLinkDelivery) => void) | undefined;
+    const api = desktopDeepLinkApi(listener => { onNavigate = listener; }, acknowledge);
+    Object.defineProperty(window, "jokoDesktop", { configurable: true, value: api });
+    const first = renderApp(disconnected, { navigate });
+    await first.render();
+    await act(async () => onNavigate?.(firstDelivery));
+    expect(navigate).toHaveBeenCalledWith(route, expect.objectContaining({ exactHash: "#/tasks/task-b?profile=profile-a&server=server-a" }));
+    await first.render({ ...disconnected, route, navigationRevision: 1 });
+    expect(acknowledge).not.toHaveBeenCalled();
+    expect(first.container.querySelector('.timeline[data-timeline-session-id="task-b"]')).toBeNull();
+    await first.dispose();
+
+    window.history.replaceState(null, "", "/");
+    Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+      ...api, deepLinks: { ...api.deepLinks, takePending: vi.fn(async () => reopenedDelivery) }
+    } });
+    const history = deferred<Awaited<ReturnType<AppController["loadSessionTimelinePage"]>>>();
+    const loadSessionTimelinePage = vi.fn<AppController["loadSessionTimelinePage"]>(() => history.promise);
+    const reopened = renderApp(disconnected, { navigate, loadSessionTimelinePage });
+    await reopened.render();
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledTimes(2));
+    const connected = connectedState({ route, sessions: [task] });
+    await reopened.render({ ...connected, navigationRevision: 1 });
+    expect(loadSessionTimelinePage).toHaveBeenCalledWith(task.id, undefined, 240);
+    expect(acknowledge).not.toHaveBeenCalled();
+    const text = "Recovered notification task body";
+    await act(async () => history.resolve({ items: [timelineItem(text)] }));
+    expect(reopened.container.querySelector('.timeline[data-timeline-session-id="task-b"]')?.textContent).toContain(text);
+    expect(acknowledge).toHaveBeenCalledExactlyOnceWith({ documentOccurrence: "reopened-document", deliveryOccurrence: 16 });
+    await reopened.dispose();
+  });
+
   it("keeps the newest delivery and sends notifications with an exact machine route", async () => {
     let navigateListener: ((delivery: JokoDesktopDeepLinkDelivery) => void) | undefined;
     const pending = deferred<JokoDesktopDeepLinkDelivery | undefined>();
@@ -1261,6 +1381,14 @@ describe("Desktop system handoff App boundary", () => {
     }
   });
 });
+
+async function pressTaskShortcut(slot: number): Promise<void> {
+  const isMac = currentAppShortcutPlatform() === "darwin";
+  const event = new KeyboardEvent("keydown", { key: String(slot), code: `Digit${slot}`, bubbles: true,
+    cancelable: true, metaKey: isMac, ctrlKey: !isMac });
+  await act(async () => document.body.dispatchEvent(event));
+  expect(event.defaultPrevented).toBe(true);
+}
 
 function renderApp(
   initialState: ControllerState,
