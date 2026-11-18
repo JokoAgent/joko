@@ -6271,6 +6271,7 @@ const en = {
   ,"queue.resume": "Resume queue"
   ,"queue.edit": "Edit queued input"
   ,"queue.editText": "Queued input text"
+  ,"queue.removeAttachment": "Remove {name} from queued input"
   ,"queue.steerNow": "Move first and steer now"
   ,"queue.moveUp": "Move queued input up"
   ,"queue.moveDown": "Move queued input down"
@@ -10371,6 +10372,7 @@ const zhBase: Record<MessageKey, string> = {
   "settings.accountExtraUsageDisabled": "额外用量已停用",
   "settings.accountExtraUsageUsed": "已使用 {credits} 额度",
   "settings.accountExtraUsageLimit": "每月限额 {credits}",
+  "queue.removeAttachment": "从排队输入移除 {name}",
   "workspace.showIgnoredDirectories": "显示被忽略的目录",
   "composer.accountUsageUnavailable": "暂时无法读取账号额度。",
   "providerAuth.notRequired": "无需登录", "providerAuth.signedOut": "已登出", "providerAuth.pending": "等待登录", "providerAuth.authenticated": "已认证", "providerAuth.expired": "凭证已过期", "providerAuth.refreshing": "正在刷新", "providerAuth.error": "认证错误", "providerAuth.unknown": "认证状态未知", "queue.cancel": "取消排队输入", "queue.paused": "已暂停", "queue.pause": "暂停队列", "queue.resume": "恢复队列", "queue.edit": "编辑排队输入", "queue.editText": "排队输入文本", "queue.steerNow": "移到首位并立即调整", "queue.moveUp": "向上移动排队输入", "queue.moveDown": "向下移动排队输入", "queue.showMore": "再显示 {count} 项", "queue.showLess": "收起", "queue.deliveryUnavailable": "当前任务状态下没有可用的队列投递方式。", "queue.editLocked": "正在其他端编辑", "queue.editLockedReason": "这条排队输入正在其他客户端编辑。", "queue.interactionLocked": "队列操作中", "queue.interactionLockedReason": "其他客户端正在重排或修改队列。", "queue.sourceUser": "用户", "queue.sourceAutomation": "自动化", "queue.sourceSystem": "系统", "queue.sourceRetry": "重试", "queue.previewReference.workspaceFile": "工作区文件引用", "queue.previewReference.workspaceDirectory": "工作区文件夹引用", "queue.previewReference.session": "任务引用", "queue.previewReference.resource": "资源引用", "queue.previewReference.artifact": "Artifact 引用", "queue.previewAttachment.image": "图片附件", "queue.previewAttachment.file": "文件附件", "queue.previewAccessibleLabel": "{type}：{name}", "queue.previewUnnamedReference": "未命名引用", "queue.previewUnnamedAttachment": "未命名附件", "timeline.attachments": "附件", "timeline.binaryDiff": "二进制文件", "timeline.diffTruncated": "差异已截断", "timeline.previewRewind": "预览回退", "scheduler.loadHistory": "加载运行历史", "scheduler.loadMore": "加载更多", "scheduler.historyCount": "已显示 {shown}/{total} 次运行", "settings.credentialExpires": "凭证将于 {time} 到期", "settings.providerUsage": "{tokens} tokens · {cost} {currency}",

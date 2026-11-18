@@ -7018,6 +7018,48 @@ describe("SessionHost", () => {
     expect(adapter.sendCalls).toBe(1);
   });
 
+  it("wakes the original queued item when its persisted edit lock expires after a cold reopen", async () => {
+    const fixture = await createFixture(new SendCountingFakeAdapter());
+    const sessionId = (await fixture.host.createSession({ operationId: "cold-lock-create", connection: fixture.connection,
+      targetId: "target-one", title: "Recover edit lock", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    fixture.store.setQueuePaused({ sessionId, paused: true, traceId: "hold original input for setup" });
+    const queued = fixture.host.enqueueInput({ operationId: "cold-lock-input", connection: fixture.connection, sessionId,
+      prompt: { text: "send the original input", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    await fixture.host.dispose();
+    const startedAt = Date.now();
+    const ttlMs = 90_000;
+    fixture.store.setQueueItemEditLock({ queueItemId: queued.queueItemId, connectionId: fixture.connection.id,
+      lockToken: "retained-edit-lock", locked: true, at: startedAt, ttlMs });
+    fixture.store.setQueuePaused({ sessionId, paused: false, traceId: "queue was unpaused at shutdown" });
+    fixture.store.close();
+
+    vi.useFakeTimers({ now: startedAt, toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const store = new OperationalStore(join(fixture.directory, "store.db"), { now: Date.now });
+      cleanups.push(() => store.close());
+      const artifacts = new ArtifactStore({ rootDirectory: join(fixture.directory, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [fixture.directory] });
+      await artifacts.initialize();
+      const adapter = new SendCountingFakeAdapter();
+      const host = new SessionHost(store, artifacts, [adapter]);
+      cleanups.push(() => host.dispose());
+      const claim = vi.spyOn(store, "claimNextQueueItem");
+      await host.initialize();
+      await vi.waitFor(() => expect(claim).toHaveBeenCalledTimes(1), { interval: 1 });
+      expect(claim.mock.results[0]?.value).toBeUndefined();
+      expect(store.getQueueItem(queued.queueItemId)).toMatchObject({ state: "accepted", editLocked: true });
+
+      await vi.advanceTimersByTimeAsync(startedAt + ttlMs - Date.now() - 1);
+      expect(adapter.sendCalls).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(store.getRun(queued.runId).descriptor.state).toBe("completed"));
+      expect(store.getQueueItem(queued.queueItemId)).toMatchObject({ state: "completed", editLocked: false });
+      expect(store.listQueueItems({ sessionId })).toHaveLength(1);
+      expect(adapter.sendCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("holds accepted input before claim while a Backend generation change is pending", async () => {
     const adapter = new SendCountingFakeAdapter();
     let blocked = true;
@@ -16253,8 +16295,10 @@ describe("SessionHost", () => {
       && fixture.store.getRun(continuation.descriptor.id).descriptor.state === "completed");
   });
 
-  const planReviewDecisions = ["execute", "refine", "stay", "dismiss"] as const;
-  it.each(planReviewDecisions)("holds the mounted Codex Queue until plan review settles with %s", async (decision) => {
+  const planReviewDecisions = ["execute", "execute-edited", "refine", "stay", "dismiss"] as const;
+  it.each(planReviewDecisions)("holds the mounted Codex Queue until plan review settles with %s", async (scenario) => {
+    const decision = scenario === "execute-edited" ? "execute" : scenario;
+    const editedPlan = scenario === "execute-edited" ? "1. Inspect\n2. Add the missing test.\n" : undefined;
     const directory = mkdtempSync(join(tmpdir(), "joko-codex-plan-host-"));
     const store = new OperationalStore(join(directory, "store.db"));
     const repository = new OperationalArtifactRepository(store);
@@ -16341,7 +16385,8 @@ describe("SessionHost", () => {
       payload: {
         kind: "plan_review",
         markdown: "1. Inspect\n2. Implement",
-        choices: ["execute", "stay", "refine"]
+        choices: ["execute", "stay", "refine"],
+        editable: true
       }
     });
 
@@ -16356,8 +16401,17 @@ describe("SessionHost", () => {
     if (decision === "dismiss") {
       host.dismissInteraction(interaction.id, interaction.generation, "Owner dismissed review", "test:mounted-plan-dismiss");
     } else {
-      host.resolveInteraction(interaction.id, interaction.generation,
-        { kind: "plan_review", decision, feedback }, `test:mounted-plan-${decision}`);
+      const submission = { kind: "plan_review", decision, feedback, ...(editedPlan === undefined ? {} : { editedPlan }) } as const;
+      if (editedPlan !== undefined) {
+        expect(() => host.resolveInteraction(interaction.id, interaction.generation, submission, "test:edited-plan-no-owner"))
+          .toThrow(/original local plan/u);
+        expect(() => host.resolveInteraction(interaction.id, interaction.generation,
+          { ...submission, decision: "stay" }, "test:edited-plan-wrong-decision", undefined, connection.id))
+          .toThrow(/original editable approval/u);
+        expect(store.getInteraction(interaction.id).status).toBe("open");
+        expect(store.findRunByParentId(source.value.runId)).toBeUndefined();
+      }
+      host.resolveInteraction(interaction.id, interaction.generation, submission, `test:mounted-plan-${decision}`, undefined, connection.id);
     }
     expect(store.getInteraction(interaction.id).status).toBe(decision === "dismiss" ? "dismissed" : "resolved");
     expect(store.getSession(sessionId).descriptor.planMode).toBe(decision !== "execute");
@@ -16379,9 +16433,10 @@ describe("SessionHost", () => {
     await eventually(() => store.getRun(queued.value.runId).descriptor.state === "completed");
     if (child !== undefined) {
       await eventually(() => turnStarts().length === 3);
+      const implementation = editedPlan === undefined ? "Implement the plan." : `Implement the approved plan below.\n\n${editedPlan}`;
       expect(turnStarts().at(-1)?.params).toMatchObject({
         clientUserMessageId: store.findQueueItemByRunId(sessionId, child.descriptor.id)?.operationId,
-        input: [{ type: "text", text: decision === "execute" ? "Implement the plan." : feedback, text_elements: [] }],
+        input: [{ type: "text", text: decision === "execute" ? implementation : feedback, text_elements: [] }],
         collaborationMode: { mode: decision === "execute" ? "default" : "plan" }
       });
       await fake.completeTurn(binding.nativeSessionId!, "Plan continuation handled");
