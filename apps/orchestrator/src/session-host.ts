@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { taskMessageReferenceHref, validInputMessageReferences } from "@joko/contracts";
-import { modelPricesWithOverride, NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD, NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD,
+import { MAXIMUM_EDITABLE_PLAN_LENGTH, modelPricesWithOverride, NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD, NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD,
   parseNativeModelUsage, parseNativeUsageRequests, type ModelPriceOverride } from "@joko/core";
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
 import { DOCUMENT_TOOL_PROVIDER_ID } from "./document-tool-provider.js";
@@ -1001,6 +1001,7 @@ export class SessionHost {
   }>();
   readonly #draining = new Set<string>();
   readonly #drainSettlements = new Map<string, Promise<void>>();
+  readonly #queueLockWakeups = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #pendingInteractions = new Map<string, PendingInteraction>();
   readonly #applicationQueueGuards = new Map<string, McpAppMessageGuard>();
   readonly #protectedMessagingPrompts = new Map<string, { readonly prompt: PromptInput; readonly expiry: ReturnType<typeof setTimeout> }>();
@@ -3942,6 +3943,25 @@ export class SessionHost {
     this.#restoreProviderGroupRecoveries(sessionId);
     if (this.#store.findPendingScheduleDeletionCleanupForSession(sessionId) !== undefined) return;
     void this.drain(sessionId);
+  }
+
+  /** An accepted queue head can survive the service that originally armed its lock timer. */
+  private scheduleQueueLockWakeup(sessionId: string): void {
+    if (this.#queueLockWakeups.has(sessionId)) return;
+    const delay = this.#store.queueDispatchLockDelay(sessionId);
+    if (delay === undefined) return;
+    const timer = setTimeout(() => {
+      this.#queueLockWakeups.delete(sessionId);
+      if (this.#disposed) return;
+      try {
+        this.#store.expireQueueLocks({ sessionId });
+        this.requestQueueDrain(sessionId);
+      } catch (error) {
+        this.recordFailure("queue_lock_expiry", error);
+      }
+    }, Math.min(delay, 2_147_483_647));
+    timer.unref();
+    this.#queueLockWakeups.set(sessionId, timer);
   }
 
   /** The scheduler owns global slots; the Session dispatcher owns the final claim. */
@@ -7764,7 +7784,8 @@ export class SessionHost {
   canonicalQueueItemEdit(
     current: QueueItemRecord,
     proposed: PromptInput,
-    textSplices: readonly { readonly start: number; readonly end: number; readonly replacementText: string }[]
+    textSplices: readonly { readonly start: number; readonly end: number; readonly replacementText: string }[],
+    attachmentEditGeneration?: bigint
   ): PromptInput {
     assertPromptInlineTextRanges(current.body);
     assertPromptInlineTextRanges(proposed);
@@ -7801,8 +7822,11 @@ export class SessionHost {
           return [];
         })();
 
-    if (textSplices.length === 0 && sameQueuePublicInput(current.body, proposed)) {
-      return { ...current.body, disposition: proposed.disposition };
+    const attachments = sameQueuePublicAttachments(current.body, proposed)
+      ? { images: current.body.images, files: current.body.files }
+      : this.canonicalQueueAttachmentEdit(current, proposed, attachmentEditGeneration);
+    if (textSplices.length === 0 && sameQueuePublicText(current.body, proposed)) {
+      return { ...current.body, ...attachments, disposition: proposed.disposition };
     }
     if (proposed.quotesEncoded === true) {
       throw inputCapabilityError(
@@ -7810,13 +7834,6 @@ export class SessionHost {
         "Edited queued input cannot introduce product-authored quote encoding."
       );
     }
-    if (!sameQueuePublicAttachments(current.body, proposed)) {
-      throw inputCapabilityError(
-        "INPUT_QUEUE_EDIT_ATTACHMENT_INVALID",
-        "Queued input editing cannot add, remove, reorder, or replace attachments."
-      );
-    }
-
     const replayed = replayQueueTextEdits(current.body, textSplices);
     const originallyInlineMentionIndexes = new Set(
       (current.body.mentionRanges ?? []).map((range) => range.mentionIndex)
@@ -7902,8 +7919,7 @@ export class SessionHost {
     return this.canonicalQueuedPrompt(current.sessionId, {
       ...publicProposal,
       text: replayed.text,
-      images: current.body.images,
-      files: current.body.files,
+      ...attachments,
       ...(current.body.replyQuote ? { replyQuote: current.body.replyQuote } : {}),
       ...(current.body.todoQuote ? { todoQuote: current.body.todoQuote } : {}),
       ...(current.body.messagingOrigin ? { messagingOrigin: current.body.messagingOrigin } : {}),
@@ -7923,6 +7939,40 @@ export class SessionHost {
         : { objectiveContinuation: current.body.objectiveContinuation }),
       ...(current.body.inputHandoffContinuation === undefined ? {} : { inputHandoffContinuation: current.body.inputHandoffContinuation })
     }, { preserveSessionReferenceSnapshots: true, preserveArtifactReferenceSnapshots: true });
+  }
+
+  private canonicalQueueAttachmentEdit(
+    current: QueueItemRecord,
+    proposed: PromptInput,
+    generation: bigint | undefined
+  ): Pick<PromptInput, "images" | "files"> {
+    const session = this.#store.getSession(current.sessionId).descriptor;
+    if (generation === undefined || generation === 0n || generation !== BigInt(session.binding.generation)
+      || session.archived || session.deletedAt !== undefined) {
+      throw inputCapabilityError(
+        "INPUT_QUEUE_EDIT_ATTACHMENT_INVALID",
+        "Changing queued attachments requires the owner's current task and input version."
+      );
+    }
+    const uploadedBlob = (blob: BlobRef, image: boolean): BlobRef => {
+      const record = this.#store.findArtifact(blob.id);
+      if (record === undefined || record.sessionId !== undefined || record.runId !== undefined
+        || (isRecord(record.metadata) && record.metadata["expiresAt"] !== undefined)
+        || !sameQueueBlob(record.blob, blob) || (image && !blob.mimeType.startsWith("image/"))) {
+        throw inputCapabilityError(
+          "INPUT_QUEUE_EDIT_ATTACHMENT_INVALID",
+          "A new queued attachment must match a completed attachment upload."
+        );
+      }
+      return record.blob;
+    };
+    return {
+      images: proposed.images.map(image => current.body.images.find(retained =>
+        sameQueueBlob(retained.blob, image.blob) && (retained.alt ?? "") === (image.alt ?? ""))
+        ?? { ...image, blob: uploadedBlob(image.blob, true) }),
+      files: proposed.files.map(file => current.body.files.find(retained => sameQueueBlob(retained.blob, file.blob))
+        ?? { blob: uploadedBlob(file.blob, false) })
+    };
   }
 
   assertInputCapabilities(sessionId: string, prompt: PromptInput): void {
@@ -10995,6 +11045,12 @@ export class SessionHost {
       pending.approval.assertCurrent();
     }
     const decision = validatedInteractionDecision(interaction.payload, submission);
+    if (decision.kind === "plan_review" && decision.editedPlan !== undefined) {
+      const owner = this.editablePlanBackend(interaction.sessionId, interaction.runId);
+      if (connectionId === undefined || owner === undefined || (owner === "claude-code" && pending?.generation !== generation)) {
+        throw new AuthorizationError("The original local plan is no longer available to edit and approve.");
+      }
+    }
     if (pending?.generation === generation && !this.backendInstanceGenerationOwnsContext(
       interaction.sessionId,
       pending.backendInstanceGeneration,
@@ -11061,9 +11117,9 @@ export class SessionHost {
     const sourceRun = store.getRun(interaction.runId).descriptor;
     if (sourceRun.sessionId !== interaction.sessionId || sourceRun.state !== "completed") return undefined;
     const feedback = decision.feedback.trim();
-    const text = decision.decision === "execute"
-      ? "Implement the plan."
-      : feedback;
+    const text = decision.decision !== "execute" ? feedback
+      : decision.editedPlan === undefined || decision.editedPlan === interaction.payload.markdown ? "Implement the plan."
+      : `Implement the approved plan below.\n\n${decision.editedPlan}`;
     if (text.length === 0) return undefined;
     const prompt: PromptInput = {
       text,
@@ -11174,15 +11230,33 @@ export class SessionHost {
   }
 
   private isOrdinaryLocalCodexSession(stored: StoredSession): boolean {
+    return this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === "codex"
+      && this.isOrdinaryLocalPlanSession(stored);
+  }
+
+  private isOrdinaryLocalPlanSession(stored: StoredSession): boolean {
     const session = stored.descriptor;
-    return this.#store.getBackend(session.backendId).descriptor.adapterKind === "codex"
-      && session.remoteWorkspace === undefined
+    return session.remoteWorkspace === undefined
       && this.#store.getTarget(session.targetId).descriptor.remoteWorkspace === undefined
       && session.automationOrigin === undefined && session.derivationOrigin?.sideChat !== true
       && !session.hidden && !session.archived && session.deletedAt === undefined
       && this.#store.sessionCreationServiceKind(session.id) === undefined
       && this.#partnerSessionPolicy(session.id) === undefined
       && this.#store.findSessionRuntimePolicy(session.id) === undefined;
+  }
+
+  private editablePlanBackend(sessionId: string, runId: string | undefined): "codex" | "claude-code" | undefined {
+    if (runId === undefined) return undefined;
+    const stored = this.#store.getSession(sessionId);
+    const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind;
+    if (backend === "codex") return this.isLocalCodexPlanRun(stored, runId) ? backend : undefined;
+    if (backend !== "claude-agent-sdk-stdio" || !this.isOrdinaryLocalPlanSession(stored)) return undefined;
+    const run = this.#store.findRun(runId)?.descriptor;
+    const queue = this.#store.findQueueItemByRunId(sessionId, runId, { includeCleared: true });
+    return run?.source === "user" && run.parentRunId === undefined && queue?.disposition === "prompt"
+      && queue.body.messagingOrigin === undefined && queue.body.automaticContinuation === undefined
+      && queue.body.objectiveContinuation === undefined
+      ? "claude-code" : undefined;
   }
 
   private isLocalCodexPlanRun(stored: StoredSession, runId: string): boolean {
@@ -11751,6 +11825,8 @@ export class SessionHost {
   async dispose(): Promise<void> {
     if (this.#disposed) return;
     this.#disposed = true;
+    for (const timer of this.#queueLockWakeups.values()) clearTimeout(timer);
+    this.#queueLockWakeups.clear();
     this.#prewarmer.dispose();
     for (const wait of this.#providerGroupWaits.values()) clearTimeout(wait.timer);
     this.#providerGroupWaits.clear();
@@ -15098,9 +15174,11 @@ export class SessionHost {
             traceId: `dispatch:${pending.id}`
           });
         } catch (error) { scheduleGate?.release(pending.runId); throw error; }
-        // A concurrent pause may land between the control read and durable
-        // claim. The resume path owns the next wake-up, so never busy-poll.
-        if (claimedItem === undefined) { scheduleGate?.release(pending.runId); return; }
+        if (claimedItem === undefined) {
+          scheduleGate?.release(pending.runId);
+          this.scheduleQueueLockWakeup(sessionId);
+          return;
+        }
         const dispatchPreparation = this.beginDispatchPreparation(sessionId, claimedItem.id);
         let item = claimedItem;
         const run = this.#store.getRun(item.runId);
@@ -16991,6 +17069,8 @@ export class SessionHost {
       return Promise.resolve({ kind: "cancelled" });
     }
     validateInteractionRequestDeclaration(interaction);
+    const payload = interaction.kind === "plan_review" && interaction.editable === true
+      && this.editablePlanBackend(sessionId, runId) === undefined ? { ...interaction, editable: false } : interaction;
     this.touchActiveSession(sessionId);
     const input = {
       sessionId,
@@ -16998,7 +17078,7 @@ export class SessionHost {
       ...(attemptId === undefined ? {} : { attemptId }),
       ...(operationId === undefined ? {} : { operationId }),
       generation,
-      payload: interaction,
+      payload,
       traceId: `interaction:${interaction.id}`
     };
     if (interaction.kind === "plan_review" && runId !== undefined
@@ -20182,7 +20262,7 @@ export type InteractionDecisionSubmission =
         readonly value: InteractionQuestionAnswerSubmission;
       }[];
     }
-  | { readonly kind: "plan_review"; readonly decision: string; readonly feedback?: string }
+  | { readonly kind: "plan_review"; readonly decision: string; readonly feedback?: string; readonly editedPlan?: string }
   | {
       readonly kind: "extension";
       readonly result:
@@ -20207,9 +20287,8 @@ export class InteractionDecisionValidationError extends JokoError {
   }
 }
 
-function sameQueuePublicInput(current: PromptInput, proposed: PromptInput): boolean {
+function sameQueuePublicText(current: PromptInput, proposed: PromptInput): boolean {
   return current.text === proposed.text
-    && sameQueuePublicAttachments(current, proposed)
     && sameQueueArray(current.mentions, proposed.mentions, sameQueueMention)
     && (current.quotesEncoded === true) === (proposed.quotesEncoded === true)
     && sameQueueArray(
@@ -21375,7 +21454,7 @@ function validatedPlanReviewDecision(
   payload: Extract<InteractionPayload, { readonly kind: "plan_review" }>,
   submission: Readonly<Record<string, unknown>>
 ): InteractionDecision {
-  if (!hasExactKeys(submission, ["kind", "decision"], ["feedback"])
+  if (!hasExactKeys(submission, ["kind", "decision"], ["feedback", "editedPlan"])
     || submission["kind"] !== "plan_review") {
     throw invalidInteractionDecision("Plan review response does not match the open plan review.");
   }
@@ -21388,10 +21467,17 @@ function validatedPlanReviewDecision(
   if (feedback !== undefined && typeof feedback !== "string") {
     throw invalidInteractionDecision("Plan review feedback must be text when supplied.");
   }
+  const editedPlan = submission["editedPlan"];
+  if (editedPlan !== undefined && (decision !== "execute" || payload.editable !== true
+    || typeof editedPlan !== "string" || editedPlan.trim() === "" || editedPlan.length > MAXIMUM_EDITABLE_PLAN_LENGTH
+    || editedPlan.includes("\0") || containsRecognizedCredential(editedPlan))) {
+    throw invalidInteractionDecision("An edited plan must be bounded text for the original editable approval.");
+  }
   return {
     kind: "plan_review",
     decision: decision as "execute" | "stay" | "refine",
-    feedback: feedback ?? ""
+    feedback: feedback ?? "",
+    ...(editedPlan === undefined ? {} : { editedPlan })
   };
 }
 
