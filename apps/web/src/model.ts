@@ -37,6 +37,9 @@ export interface MachineSessionCacheView {
   readonly name: string;
   readonly state: SessionView["state"];
   readonly targetName?: string;
+  readonly backendId?: string;
+  /** Null identifies a Dialogue. Older caches did not carry navigation membership. */
+  readonly project?: { readonly id: string; readonly name: string } | null;
   readonly pinned: boolean;
   readonly archived: boolean;
   readonly lastActivityAt: number;
@@ -1651,6 +1654,7 @@ export interface TimelineItemView {
   readonly nativeRewindBefore?: NativeNavigationTargetView;
   /** Durable run ownership used by turn-scoped UI projections such as plans. */
   readonly runId?: string;
+  readonly failedInput?: FailedInputIdentity;
   readonly artifactOperationId?: string;
   readonly documentFile?: TimelineDocumentFileView;
   readonly documentFiles?: readonly TimelineDocumentFileView[];
@@ -1700,6 +1704,7 @@ export interface TimelineItemView {
   readonly quotesEncoded?: boolean;
   /** Ordered UTF-16 spans used to render compact sent-paste atoms. */
   readonly pastedTextRanges?: readonly TimelineInlineTextRangeView[];
+  readonly messageReferences?: readonly import("@joko/contracts").TaskMessageReferenceRange[];
   /** Service-authored receipt of the exact accepted user input. */
   readonly userInputAccepted?: true;
   readonly sharedTaskAuthor?: import("@joko/contracts").SharedTaskAuthor;
@@ -2040,6 +2045,14 @@ export interface ErrorView {
   readonly severity: "waiting" | "retryable" | "blocked" | "fatal";
   readonly retryable: boolean;
   readonly recovery: readonly ErrorRecoveryActionView[];
+}
+
+export interface FailedInputIdentity {
+  readonly backendId: string;
+  readonly targetId: string;
+  readonly runId: string;
+  readonly queueItemId: string;
+  readonly operationId: string;
 }
 
 export type ErrorRecoveryActionKindView =
@@ -2963,6 +2976,7 @@ export interface ScheduleDraft {
   readonly enabled: boolean;
   readonly kind: ScheduleView["kind"];
   readonly expression: string;
+  readonly onceTriggerAt?: number;
   readonly timezone: string;
   readonly inputText: string;
   readonly executionMode: ScheduleView["executionMode"];
@@ -6302,6 +6316,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   readProviderAccountBalance?(backendId: string, providerId: string, forceRefresh: boolean, signal?: AbortSignal): Promise<import("@joko/contracts").ProviderAccountBalanceResult>;
   providerAccountResets?(): import("@joko/contracts").ProviderAccountResetApi | undefined;
   readTaskProviderGroupUsage?(sessionId: string, generation: bigint, signal?: AbortSignal): Promise<import("./provider-group-task-usage.js").TaskProviderGroupUsageView | undefined>;
+  readFailedInputModel?(sessionId: string, generation: bigint, input: FailedInputIdentity): Promise<import("./usage-limit-recovery.js").FailedInputModel | undefined>;
   readTaskProviderGroupRebalance?(sessionId: string, generation: bigint, signal?: AbortSignal): Promise<import("@joko/contracts").ProviderGroupRebalanceView | undefined>;
   getArtifactStorageStats(protectedSha256?: readonly string[]): Promise<ArtifactStorageMaintenanceView>;
   listSessionArtifacts(sessionId: string, signal?: AbortSignal): Promise<readonly ArtifactView[]>;
