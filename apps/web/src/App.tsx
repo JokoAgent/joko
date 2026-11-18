@@ -125,6 +125,7 @@ import {
   reconcileSessionProjectOverrides,
   rollbackSessionProjectOverride,
   sameSessionProjectPlacement,
+  sessionProjectDestinationCollapsePatch,
   sessionProjectMoveBlock,
   type SessionProjectNavigationPlacement
 } from "./session-project-navigation.js";
@@ -1140,6 +1141,9 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     fileSelectionQuoteInsertionIdRef.current = nextId;
     setFileSelectionQuoteInsertion(insertion);
   }, []);
+  const consumeFileSelectionQuote = useCallback((insertion: FileSelectionQuoteInsertion): void => {
+    setFileSelectionQuoteInsertion((current) => current === insertion ? undefined : current);
+  }, []);
   useEffect(() => {
     setFileSelectionQuoteInsertion((current) => current?.sessionId === activeSession?.id ? current : undefined);
     setFileAttachmentInsertion((current) => current?.sessionId === activeSession?.id ? current : undefined);
@@ -2105,6 +2109,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       inspectorOpen={embeddedInFiles ? false : inspectorAttached}
       inspectorAvailable={!embeddedInFiles}
       selectionQuoteInsertion={fileSelectionQuoteInsertion?.sessionId === activeSession.id ? fileSelectionQuoteInsertion : undefined}
+      onSelectionQuoteInsertionApplied={consumeFileSelectionQuote}
       attachmentInsertion={fileAttachmentInsertion?.sessionId === activeSession.id ? fileAttachmentInsertion : undefined}
       objectiveDialogHandoff={activeObjectiveDialogHandoff}
       onObjectiveDialogHandoffHandled={(requestId) => setObjectiveDialogHandoff((current) => current?.id === requestId ? undefined : current)}
@@ -2395,12 +2400,11 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       return;
     }
     const ownerLayout = sidebarOwnerLayoutFor(state.preferences.sidebarOwnerLayouts, placementOwnerId);
-    const previousLayout = placement.kind === "project"
-      ? { collapsedProjectIds: ownerLayout.collapsedProjectIds }
-      : { collapsedDialogue: ownerLayout.collapsedDialogue };
-    const revealPatch = placement.kind === "project"
-      ? { collapsedProjectIds: ownerLayout.collapsedProjectIds.filter((id) => id !== placement.projectId) }
-      : { collapsedDialogue: false };
+    const destinationWasCollapsed = placement.kind === "project"
+      ? ownerLayout.collapsedProjectIds.includes(placement.projectId) : ownerLayout.collapsedDialogue;
+    const setDestinationCollapsed = (collapsed: boolean) => controller.setSidebarOwnerLayout(
+      layout => sessionProjectDestinationCollapsePatch(layout, placement, collapsed)
+    );
     setActionError(undefined);
     setLayoutNotice(undefined);
     setSessionProjectOverrides((current) => new Map(current).set(session.id, placement));
@@ -2408,7 +2412,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     nextMoving.add(session.id);
     movingSessionProjectIdsRef.current = nextMoving;
     setMovingSessionProjectIds(nextMoving);
-    void controller.setSidebarOwnerLayout(revealPatch).catch(() => undefined);
+    if (destinationWasCollapsed) void setDestinationCollapsed(false).catch(() => undefined);
     void controller.moveSessionProject(
       session.id,
       placement.kind === "project" ? placement.projectId : undefined
@@ -2420,7 +2424,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       setSessionProjectOverrides((current) => {
         return rollbackSessionProjectOverride(current, session.id, placement);
       });
-      void controller.setSidebarOwnerLayout(previousLayout).catch(() => undefined);
+      if (destinationWasCollapsed) void setDestinationCollapsed(true).catch(() => undefined);
       setLayoutNotice(t("session.moveProjectFailed"));
       setActionError(messageOf(error, t("error.unexpected")));
     }).finally(() => {
