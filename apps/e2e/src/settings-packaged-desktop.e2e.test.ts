@@ -11,8 +11,8 @@ import { WorkspaceTextFileWriteError } from "@joko/orchestrator";
 import { _electron, type ElectronApplication, type Locator, type Page } from "playwright-core";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
+import { OrchestratorE2eFixture, PromptRecordingFakeAdapter, waitFor } from "./fixture.js";
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess, type OwnedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
 
 const packagedIt = process.platform === "win32" && process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE?.trim()
@@ -87,7 +87,7 @@ packagedIt("converges conversation settings across real application windows and 
     ...PI_LIKE_PROFILE.capabilities,
     { key: capabilityNames.workspaceFiles, supported: true as const }
   ] };
-  fixture = await OrchestratorE2eFixture.start({ profiles: [profile] });
+  fixture = await OrchestratorE2eFixture.start({ profiles: [profile], createAdapter: input => new PromptRecordingFakeAdapter(input) });
   const activeFixture = fixture;
   const projectDirectory = join(activeFixture.rootDirectory, "settings-project");
   await mkdir(projectDirectory);
