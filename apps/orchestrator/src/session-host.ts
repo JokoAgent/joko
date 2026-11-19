@@ -125,8 +125,10 @@ import {
 import {
   adoptObservedNativeAssistant,
   bindNativeHistoryEventMetadata,
+  deterministicNativeEventId,
   NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD,
   nativeHistoryReplayMetadata,
+  observedClaudeAssistantInputEntry,
   projectNativeHistory
 } from "./native-history.js";
 import {
@@ -213,6 +215,7 @@ const MAXIMUM_QUEUE_TEXT_EDIT_BYTES = 4 * 1024 * 1024;
 const MAXIMUM_QUEUE_TEXT_EDIT_REPLAY_WORK_BYTES = 64 * 1024 * 1024;
 const SESSION_COMPACTION_QUEUE_SETTING_KEY = "runtime.compaction.dispatch.queue";
 const SESSION_NATIVE_DISPATCH_RECOVERY_SETTING_KEY = "native.dispatch.recovery";
+const CONTINUE_INTERRUPTED_RUN = "Continue from the interrupted response. Do not repeat completed work or side effects.";
 const PROTECTED_NATIVE_INPUT_PREFIX = "messaging.protected-native-input:";
 const PROTECTED_MESSAGE_QUEUE_TTL_MS = 15 * 60_000;
 const MAXIMUM_PROTECTED_MESSAGE_QUEUE = 256;
@@ -3304,6 +3307,41 @@ export class SessionHost {
     );
     if (!execution.replayed) this.drainQueuedInput(input.sessionId, input.source);
     return execution;
+  }
+
+  manualRetryPrompt(run: RunDescriptor, source: QueueItemRecord): PromptInput {
+    const stored = this.#store.getSession(run.sessionId);
+    if (run.source !== "user" || source.disposition !== "prompt" || source.body.messagingOrigin !== undefined
+      || source.body.automaticContinuation !== undefined || source.body.objectiveContinuation !== undefined
+      || source.body.inputHandoffContinuation !== undefined || !this.isOrdinaryLocalCodexSession(stored)
+      || this.#store.findObjective(run.sessionId) !== undefined || this.#providerGroupApplies(source)
+      || new TaskShareStore(this.#store).getAuthorForOperation(source.operationId) !== undefined) return source.body;
+
+    if (source.state !== "failed" || source.backendAcceptedAt === undefined && run.error?.stateMayHaveChanged !== false) {
+      throw new StoreError("The original Codex input's dispatch outcome is unavailable. Inspect the task before retrying.");
+    }
+    if (source.backendAcceptedAt === undefined) return source.body;
+
+    const session = stored.descriptor;
+    if (this.#store.findLatestRunForSessionGeneration(session.id, session.binding.generation)?.descriptor.id !== run.id
+      || this.#store.listQueueItems({ sessionId: session.id, states: ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"], limit: 1 }).length > 0) {
+      throw new StoreError("The original Codex input is no longer the current turn. Inspect the task before retrying.");
+    }
+    const progressed = listAllVisibleSessionEvents(this.#store, session.id).some(event => {
+      if (event.runId !== run.id) return false;
+      const payload = event.payload;
+      if (payload.type === "workspace_diff" && payload.changeSet.completeBaseline && payload.changeSet.changes.length === 0) return false;
+      return isContextRecoverySideEffect(event);
+    });
+    if (!progressed) return source.body;
+
+    const origin = this.#store.findVisibleSessionMessageOrigin({ sessionId: session.id, role: "user", includeRetainedContext: false });
+    const user = origin === undefined ? undefined : this.#store.findEvent(origin.eventId);
+    if (user?.runId !== run.id || user.operationId !== source.operationId || user.backendId !== session.backendId
+      || user.targetId !== session.targetId || user.generation !== session.binding.generation) {
+      throw new StoreError("The original Codex input no longer has a visible message boundary. Inspect the task before retrying.");
+    }
+    return { text: CONTINUE_INTERRUPTED_RUN, images: [], files: [], mentions: [], disposition: "prompt" };
   }
 
   canReplaceBackendInstance(backendId: string): boolean {
@@ -7071,7 +7109,7 @@ export class SessionHost {
     if (!recovery || recovery.lease !== lease || !lease.isCurrent() || !options.isCurrent()) throw new StoreError("The Provider group continuation lost its original task lease.");
     const source = this.#store.findQueueItemByRunId(sessionId, recovery.runId, { includeCleared: true }); if (!source) throw new StoreError("The interrupted input is unavailable.");
     const evidence = contextRecoveryEvidence(this.#store, sessionId, recovery.runId);
-    const prompt: PromptInput = evidence.hasAssistantOrToolEffects ? { text: "Continue from the interrupted response. Do not repeat completed work or side effects.",
+    const prompt: PromptInput = evidence.hasAssistantOrToolEffects ? { text: CONTINUE_INTERRUPTED_RUN,
       images: [], files: [], mentions: [], disposition: "prompt", ...(source.body.messagingOrigin ? { messagingOrigin: source.body.messagingOrigin } : {}) } : { ...source.body, disposition: "prompt" };
     if (!lease.isCurrent() || !options.isCurrent()) throw new StoreError("The Provider group continuation was superseded.");
     this.enqueueServiceInput({ operationId: stableId("provider-group-continue", `${sessionId}:${recovery.runId}`), sessionId, source: "system", parentRunId: recovery.runId,
@@ -7201,7 +7239,7 @@ export class SessionHost {
     };
     const prompt: PromptInput = evidence.hasAssistantOrToolEffects
       ? {
-          text: "Continue from the interrupted response. Do not repeat completed work or side effects.",
+          text: CONTINUE_INTERRUPTED_RUN,
           images: [],
           files: [],
           mentions: [],
@@ -13742,19 +13780,26 @@ export class SessionHost {
     };
     const active = this.#active.get(sessionId);
     if (active !== undefined) {
-      if (active.appendSystemPromptDigest === this.serviceRuntimeDigest(this.#store.getSession(sessionId).descriptor)
+      const stored = this.#store.getSession(sessionId).descriptor;
+      const idleExit = active.adapter.hasConfirmedIdleSessionExit?.(sessionId, stored.binding) === true;
+      if ((!idleExit && active.appendSystemPromptDigest === this.serviceRuntimeDigest(stored))
         || !this.canRefreshPrivatePromptAtBoundary(sessionId)) {
         active.lastActivityAt = this.#monotonicNow();
         return active;
       }
-      const task = this.refreshPrivatePromptRuntime(sessionId, active)
-        .then(() => this.activateOnce(sessionId, allowance, providerAuthenticationRouteId))
-        .finally(() => {
-          this.#activating.delete(sessionId);
-          this.tryApplyProviderAuthenticationRuntimeInvalidation(sessionId);
-        });
-      this.#activating.set(sessionId, task);
-      return task;
+      if (idleExit) {
+        this.deleteActiveSession(sessionId, active);
+        this.#releaseSessionTools(sessionId);
+      } else {
+        const task = this.refreshPrivatePromptRuntime(sessionId, active)
+          .then(() => this.activateOnce(sessionId, allowance, providerAuthenticationRouteId))
+          .finally(() => {
+            this.#activating.delete(sessionId);
+            this.tryApplyProviderAuthenticationRuntimeInvalidation(sessionId);
+          });
+        this.#activating.set(sessionId, task);
+        return task;
+      }
     }
     const task = this.activateOnce(sessionId, allowance, providerAuthenticationRouteId).finally(() => {
       this.#activating.delete(sessionId);
@@ -15080,12 +15125,20 @@ export class SessionHost {
           const tracksNativeTurnDispatch = !reviewReadOnly && target.remoteWorkspace === undefined && item.disposition === "prompt"
             && run.descriptor.source === "user" && run.descriptor.parentRunId === undefined
             && this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === "codex";
+          const allowsNativeSkillInvocation = tracksNativeTurnDispatch && target.trusted && partnerPolicy === undefined
+            && item.body.text.trimStart().startsWith("/") && item.body.images.length === 0 && item.body.files.length === 0
+            && item.body.mentions.length === 0 && item.body.automaticContinuation === undefined && item.body.objectiveContinuation === undefined
+            && new TaskShareStore(this.#store).getAuthorForOperation(item.operationId)?.sessionId !== sessionId;
           let baseContext: AdapterContext = {
             ...turnContext,
             ...(tracksNativeTurnDispatch ? {
               signal: AbortSignal.any([turnContext.signal, dispatchPreparation.cancellation.signal]),
               onNativeTurnDispatch: () => { dispatchPreparation.nativeTurnDispatched = true; }
             } : {}),
+            ...(allowsNativeSkillInvocation ? { assertNativeSkillInvocationCurrent: () => {
+              this.assertDispatchAdmissionOwner(item, attemptId, active, stored.descriptor.binding.generation, partnerPolicy);
+              this.assertQueueProviderAuthentication(this.#store.getQueueItem(item.id), this.#store.getSession(sessionId));
+            } } : {}),
             inputQueueItemId: item.id,
             ...(attemptId === undefined ? {} : { inputAttemptId: attemptId })
           };
@@ -15676,6 +15729,21 @@ export class SessionHost {
     const extraDirectories = runtimePolicy === "review_read_only" || !extraDirectoriesSupported
       ? [] : selectedExtraDirectories ?? this.extraDirectories.listForTarget(target.id);
     const originalArtifactAuthority = artifactWorkspaceAuthority(this.#store.getTarget(target.id).descriptor, target, worktree);
+    const assertArtifactAuthority = (store: OperationalStore, targetRevision: bigint): StoredSession => {
+      this.#assertOpen();
+      if (!this.backendInstanceGenerationOwnsContext(sessionId, backendInstanceGeneration, runId, attemptId)) throw staleBackendInstanceContextError();
+      const current = store.getSession(sessionId);
+      if (current.descriptor.binding.generation !== generation || current.descriptor.deletedAt !== undefined || current.descriptor.archived
+        || binding !== undefined && (current.descriptor.binding.opaqueRef !== binding.opaqueRef
+          || current.descriptor.binding.nativeSessionId !== binding.nativeSessionId)) throw staleBackendInstanceContextError();
+      const registered = store.getTarget(target.id);
+      if (current.descriptor.targetId !== target.id || current.descriptor.backendId !== target.backendId
+        || registered.revision !== targetRevision || current.descriptor.worktree !== undefined && current.descriptor.worktree.state !== "active"
+        || artifactWorkspaceAuthority(registered.descriptor, this.targetForSession(current), current.descriptor.worktree) !== originalArtifactAuthority) {
+        throw new StoreError("The Backend Artifact workspace authority changed.");
+      }
+      return current;
+    };
     const turnBudget = this.#workingContextTurns.get(sessionId);
     const workingBudgets = turnBudget !== undefined && turnBudget.generation === generation
       && turnBudget.backendInstanceGeneration === backendInstanceGeneration
@@ -16110,27 +16178,33 @@ export class SessionHost {
             options?.signal
           ),
       artifactCapacityBytes: this.#artifactStore.maximumBlobBytes,
+      ...(backend.adapterKind !== "pi" || target.remoteWorkspace !== undefined || runtimePolicy !== undefined ? {} : {
+        readNativeHistoryProjection: (identity: { readonly nativeEntryId: string; readonly projectionKind: string; readonly contentIndex: number }): EventPayload | undefined => {
+          assertArtifactAuthority(this.#store, this.#store.getTarget(target.id).revision);
+          if (binding === undefined) return undefined;
+          if (!identity.nativeEntryId || identity.nativeEntryId.length > 4_096 || identity.nativeEntryId.includes("\0")
+            || !identity.projectionKind || identity.projectionKind.length > 256 || identity.projectionKind.includes("\0")
+            || !Number.isSafeInteger(identity.contentIndex) || identity.contentIndex < 0) {
+            throw new StoreError("The native history projection identity is invalid.");
+          }
+          const fingerprint = nativeBindingFingerprint(binding.opaqueRef);
+          const event = this.#store.findEvent(deterministicNativeEventId(sessionId, fingerprint,
+            identity.nativeEntryId, identity.projectionKind, identity.contentIndex));
+          if (event === undefined) return undefined;
+          if (event.sessionId !== sessionId || event.backendId !== target.backendId || event.targetId !== target.id
+            || event.metadata?.fields[NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD] !== fingerprint
+            || nativeHistoryEventContext(event.payload)?.identity?.entryId !== identity.nativeEntryId) {
+            throw new StoreError("The native history projection does not belong to this binding.");
+          }
+          return structuredClone(event.payload);
+        }
+      }),
       storeArtifact: async (sourcePath, options) => {
         if (runtimePolicy === "review_read_only") {
           throw new StoreError("Reviewer runtime artifacts are disabled.");
         }
         const targetRevision = this.#store.getTarget(target.id).revision;
-        const assertArtifactAuthority = (store: OperationalStore): StoredSession => {
-          this.#assertOpen();
-          if (!this.backendInstanceGenerationOwnsContext(sessionId, backendInstanceGeneration, runId, attemptId)) throw staleBackendInstanceContextError();
-          const current = store.getSession(sessionId);
-          if (current.descriptor.binding.generation !== generation || current.descriptor.deletedAt !== undefined || current.descriptor.archived
-            || binding !== undefined && (current.descriptor.binding.opaqueRef !== binding.opaqueRef
-              || current.descriptor.binding.nativeSessionId !== binding.nativeSessionId)) throw staleBackendInstanceContextError();
-          const registered = store.getTarget(target.id);
-          if (current.descriptor.targetId !== target.id || current.descriptor.backendId !== target.backendId
-            || registered.revision !== targetRevision || current.descriptor.worktree !== undefined && current.descriptor.worktree.state !== "active"
-            || artifactWorkspaceAuthority(registered.descriptor, this.targetForSession(current), current.descriptor.worktree) !== originalArtifactAuthority) {
-            throw new StoreError("The Backend Artifact workspace authority changed.");
-          }
-          return current;
-        };
-        assertArtifactAuthority(this.#store);
+        assertArtifactAuthority(this.#store, targetRevision);
         const { openFile, ...metadata } = options ?? {};
         const staging = { ...metadata, expiresAt: Date.now() + 10 * 60_000 };
         const artifact = openFile === undefined
@@ -16139,7 +16213,7 @@ export class SessionHost {
             ...staging, expectedSize: openFile.expectedSize, signal,
             beforeFinalize: async () => {
               await openFile.assertCurrent();
-              assertArtifactAuthority(this.#store);
+              assertArtifactAuthority(this.#store, targetRevision);
             }
           });
         let localSource: Awaited<ReturnType<typeof validateLocalArtifactSource>> | undefined;
@@ -16159,7 +16233,7 @@ export class SessionHost {
         }
         try {
           const blob = this.#store.transaction((store) => {
-            const current = assertArtifactAuthority(store);
+            const current = assertArtifactAuthority(store, targetRevision);
             const existing = store.findSessionArtifactByStorage(sessionId, artifact.storagePath, artifact.mimeType, artifact.fileName);
             const adopted = existing ?? store.adoptSessionArtifact({
               blob: store.getArtifact(artifact.id).blob, sessionId, ...(runId === undefined ? {} : { runId })
@@ -17897,6 +17971,7 @@ export class SessionHost {
     });
     const inheritedSideChatEntries = ensureSideChatHistoryBoundary(store, session, history);
     const projections = projectNativeHistory(session.id, session.binding.opaqueRef, history);
+    const claudeEntries = new Map<string, EventPayload>();
     for (const incomingProjection of projections) {
       if (inheritedSideChatEntries?.has(nativeHistoryEventContext(incomingProjection.payload)?.identity?.entryId ?? "")) continue;
       const projection = incomingProjection.payload.type !== "message_complete" ? incomingProjection : (() => {
@@ -17904,6 +17979,10 @@ export class SessionHost {
         return { ...incomingProjection, payload };
       })();
       const projectionEntryId = nativeHistoryEventContext(projection.payload)?.identity?.entryId;
+      if (projectionEntryId !== undefined && projection.metadata?.namespace === "claude-code.native_history"
+        && (projection.payload.type === "tool_result" || (projection.payload.type === "message_complete" && projection.payload.role === "assistant"))) {
+        claudeEntries.set(projectionEntryId, projection.payload);
+      }
       // A live automatic lifecycle has a more precise reason and stable
       // compaction ID than the persisted native summary. Only an exact entry
       // identity permits omitting its otherwise duplicate hydration card.
@@ -17975,10 +18054,10 @@ export class SessionHost {
         const sourceId = existing?.metadata?.fields[NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD];
         const source = typeof sourceId === "string" ? store.findEvent(sourceId, { includeTombstoned: true })
           : existing === undefined ? observedAssistant : undefined;
-        const parentId = projection.payload.nativeHistory?.identity?.parentEntryId;
+        const inputEntryId = source ? observedClaudeAssistantInputEntry(projection, source, claudeEntries) : undefined;
         const adoption = source && source.backendId === session.backendId && source.targetId === session.targetId
           && source.runId !== undefined && store.findRun(source.runId)?.descriptor.source === "user"
-          ? adoptObservedNativeAssistant(projection, source, parentId === undefined ? undefined : acceptedQueueInputs.get(parentId), bindingFingerprint)
+          ? adoptObservedNativeAssistant(projection, source, inputEntryId === undefined ? undefined : acceptedQueueInputs.get(inputEntryId), bindingFingerprint)
           : undefined;
         if (adoption !== undefined) {
           store.appendEventIfAbsent({ id: projection.id, backendId: session.backendId, targetId: session.targetId,

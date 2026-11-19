@@ -15,6 +15,7 @@ import {
   evaluateOrderedPolicyRules,
   NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD,
   NATIVE_PROMPT_IMAGE_MEDIA_TYPES,
+  isProductSlashCommand,
   redactSecrets,
   snapshotNativeSkills,
   nativeTextInferenceImages,
@@ -1458,16 +1459,8 @@ export class PiBackendAdapter implements
       ? unbridgedMessage
       : appendVisionBridgeDescriptions(unbridgedMessage, transient === undefined
         ? bridged.descriptions : bridged.descriptions.slice(0, durableInput.images.length));
-    const commandCatalog = composedMessage.trimStart().startsWith("/")
-      ? await this.#readCommandCatalog(runtime, context).catch(() => EMPTY_PI_COMMAND_CATALOG)
-      : EMPTY_PI_COMMAND_CATALOG;
     const composerCommand = composedMessage.trimStart().startsWith("/")
-      ? resolvePiComposerSlashCommand(
-          composedMessage,
-          input.disposition,
-          commandCatalog.commands,
-          commandCatalog.managedInternalNames
-        )
+      ? await this.#resolveComposerSlashInput(runtime, context, composedMessage, input.disposition)
       : { message: composedMessage };
     const message = composerCommand.message;
     const images = bridged === undefined ? await this.#resolveImages(durableInput, options) : [];
@@ -4669,7 +4662,7 @@ export class PiBackendAdapter implements
     const history = await this.#getEntriesRaw(undefined, runtime, context.signal);
     return projectPiNativeHistory(binding.nativeSessionId, {
       entries: await Promise.all(history.entries.map(async (entry) =>
-        runtime.translator.materializeNativeHistoryEntry(toNativeHistoryEntry(entry)))),
+        runtime.translator.materializeNativeHistoryEntry(toNativeHistoryEntry(entry), context.readNativeHistoryProjection))),
       leafId: history.leafId === null ? null : boundedNativeIdentifier(history.leafId, "leaf")
     });
   }
@@ -5939,7 +5932,7 @@ export class PiBackendAdapter implements
             if (await handlePolicyDecisionExtensionRequest(
               event as unknown as Record<string, unknown>,
               {
-                decide: (request) => this.#decideOrderedPolicy(runtime, request),
+                decide: (request) => this.#decideOrderedPolicy(runtime, capturedEventContext, request, isCurrent),
                 transport: runtime.transport,
                 isCurrent
               }
@@ -6083,13 +6076,14 @@ export class PiBackendAdapter implements
 
   async #decideOrderedPolicy(
     runtime: PiRuntime,
-    request: PolicyDecisionRequest
+    context: AdapterContext,
+    request: PolicyDecisionRequest,
+    isCurrent: () => boolean
   ): Promise<PolicyDecisionResult | PolicyDecisionReply> {
-    const context = runtime.context;
     const reply = (decision: PolicyDecisionResult): PolicyDecisionResult | PolicyDecisionReply => decision !== "default" ? decision : ({ decision,
       ownerUserInstructions: (context.nativeToolAuthorization?.readOwnerUserInstructions?.() ?? []).map(text => redactManagedSecrets(text, runtime.redactValues)) });
       const control = await readControl(runtime.controlPath, runtime.transport.generation);
-      if (control.policyGeneration !== request.policyGeneration) return reply("stale");
+      if (!isCurrent() || control.policyGeneration !== request.policyGeneration) return reply("stale");
       const snapshot = context.policySnapshot;
       const policy = snapshot === undefined ? "default" : evaluateOrderedPolicyRules(snapshot, request.observation)?.action ?? "default";
       if (policy === "deny") return reply(policy);
@@ -6098,7 +6092,7 @@ export class PiBackendAdapter implements
         const decision = await authorization.review({ ...request.toolCall, signal: context.signal });
         authorization.assertCurrent(decision.authorizationRevision);
         const current = await readControl(runtime.controlPath, runtime.transport.generation);
-        if (current.policyGeneration !== request.policyGeneration || runtime.context !== context) return reply("stale");
+        if (!isCurrent() || current.policyGeneration !== request.policyGeneration) return reply("stale");
         authorization.assertCurrent(decision.authorizationRevision);
         if (decision.verdict === "block") return reply("deny");
         if (decision.verdict === "ask") return reply("ask");
@@ -7177,6 +7171,29 @@ export class PiBackendAdapter implements
     return cache;
   }
 
+  async #resolveComposerSlashInput(
+    runtime: PiRuntime,
+    context: AdapterContext,
+    text: string,
+    disposition: PromptInput["disposition"]
+  ): Promise<ResolvedPiComposerSlashCommand> {
+    const explicitSkill = /^\/skill:[^\s]+/u.test(text.trimStart());
+    const catalog = await this.#readCommandCatalog(runtime, context).catch((error: unknown) => {
+      if (!explicitSkill) return EMPTY_PI_COMMAND_CATALOG;
+      if (error instanceof PiAdapterError && error.publicError.code === "PI_RPC_TIMEOUT") {
+        return this.#readCommandCatalog(runtime, context);
+      }
+      throw error;
+    });
+    if (explicitSkill && catalog === EMPTY_PI_COMMAND_CATALOG) {
+      throw piError("PI_SKILL_COMMAND_CATALOG_UNAVAILABLE", "Pi did not return a valid Skill command catalog", "dispatch", {
+        retryable: true,
+        recovery: "Refresh the task's loaded commands and retry the Skill invocation."
+      });
+    }
+    return resolvePiComposerSlashCommand(text, disposition, catalog.commands, catalog.managedInternalNames);
+  }
+
   async #readCommandCatalog(runtime: PiRuntime, context: AdapterContext): Promise<PiCommandCatalog> {
     const response = await runtime.transport.request({ type: "get_commands" }, { signal: context.signal });
     const data = responseData(response);
@@ -7344,6 +7361,16 @@ export function resolvePiComposerSlashCommand(
     candidate.loaded &&
     candidate.name.replace(/^\//u, "") === requested
   );
+  if (matchingCommands.length === 0 && text.startsWith(`/${requested}`)
+    && !requested.includes(":") && !isProductSlashCommand(requested)) {
+    const invocation = `skill:${requested}`;
+    const aliases = commands.filter((candidate) => candidate.loaded && candidate.name === invocation);
+    const skill = aliases[0];
+    if (aliases.length === 1 && skill?.source === "skill" && skill.inputMode === "text"
+      && skill.builtinSkill === undefined && validResourceUsageIdentity(skill.resourceId, 4_096)) {
+      return { message: `/${invocation}${text.slice(requested.length + 1)}`, skillResourceId: skill.resourceId };
+    }
+  }
   const command = matchingCommands[0];
   if (command?.source === "extension") {
     return { message: text, extensionCommand: requested };
