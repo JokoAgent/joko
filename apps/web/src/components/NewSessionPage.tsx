@@ -1,5 +1,6 @@
 import type { JSONContent } from "@tiptap/core";
 import { resolveModelSpeed } from "../model-speed.js";
+import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
 import { WorktreeBranchSync } from "./WorktreeBranchSync.js";
 import { ProvisionalDraftTask } from "../provisional-draft-task.js";
 import { previewProvisionalTask } from "../provisional-draft-preview.js";
@@ -761,7 +762,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     [backend, selectedModel?.supportsImages]
   );
   const mentionCapability = backend?.capabilities.get("input.mention");
-  const mentionPolicy = useMemo(() => resolveComposerMentionPolicy(mentionCapability), [mentionCapability]);
+  const trustedLocalWorkspace = usableWorkspace?.trusted === true && usableWorkspace.remoteWorkspace === undefined;
+  const mentionPolicy = useMemo(() => resolveComposerMentionPolicy(mentionCapability, trustedLocalWorkspace), [mentionCapability, trustedLocalWorkspace]);
   const mentionPolicyRef = useRef(mentionPolicy); mentionPolicyRef.current = mentionPolicy;
   // A new task has no live runtime resource or Artifact inventory, but it can quote an existing task.
   const canMention = mentionPolicy.files || mentionPolicy.directories || mentionPolicy.sessions;
@@ -821,6 +823,12 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         ...workspaceEntryPaths(usableWorkspace.entries),
         ...(matchingWorkspaceMentionIndex?.paths ?? [])
       ])], [matchingWorkspaceMentionIndex?.paths, usableWorkspace]);
+  const directoryPasteWorkspaceId = trustedLocalWorkspace && mentionPolicy.directories
+    && mentionCapability?.options.includes("workspace_directory_local") ? usableWorkspace?.id : undefined;
+  const directoryPaste = useMemo(() => directoryPasteWorkspaceId === undefined ? undefined : {
+    workspaceId: directoryPasteWorkspaceId,
+    listEntries: (parent: string) => controllerRef.current.listWorkspaceEntries(directoryPasteWorkspaceId, parent, { includeHidden: true })
+  }, [directoryPasteWorkspaceId, preparationOwner, selectionKey, snapshot.generation, usableWorkspace?.serverPath]);
   const globalCommands = snapshot.commands.filter((command) => command.sessionId === undefined);
   const availableGlobalCommands = backend?.capabilities.get("runtime.commands")?.supported === true
     ? globalCommands
@@ -840,8 +848,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const commandOptions = { learnSupported: learnCommandSupported, goalSupported: goalCommandSupported, personalDevelopmentSupported } as const;
   const commandItems = composerCommandItems(availableGlobalCommands, commandOptions);
   const commandCatalogKey = commandItems.map((item) => `${item.id}\u0000${item.value}\u0000${item.meta}`).join("\u0001");
-  const selectableExtraDirectories = snapshot.extraDirectories.filter((directory) => directory.workspaceId === usableWorkspace?.id && directory.trusted);
-  const canSelectExtraDirectories = usableWorkspace !== undefined && backend?.capabilities.get("workspace.extra_dirs")?.supported === true;
+  const directoryAccess = extraDirectoryAccessChoices(backend);
+  const selectableExtraDirectories = snapshot.extraDirectories.filter(directory => directory.workspaceId === usableWorkspace?.id
+    && directory.trusted && directoryAccess.includes(directory.access));
+  const canSelectExtraDirectories = usableWorkspace !== undefined && directoryAccess.length > 0;
   const canUseAddMenu = goalCommandSupported || attachmentPolicy.images || attachmentPolicy.files || canMention || commandItems.length > 0
     || canSelectExtraDirectories && selectableExtraDirectories.length > 0;
   const worktreeApplicable = selected !== undefined && startKind === "fresh"
@@ -1259,8 +1269,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       setWorktreeSourceRef(restored.worktree?.sourceRef);
       setRefreshWorktreeRemote(restored.worktree?.refreshRemote ?? false);
       const restoredExtraDirectories = selection.kind === "target"
-        && backend.capabilities.get("workspace.extra_dirs")?.supported === true
-        ? snapshot.extraDirectories.filter((directory) => directory.workspaceId === selected?.workspaceId && directory.trusted)
+        ? snapshot.extraDirectories.filter(directory => directory.workspaceId === selected?.workspaceId
+          && directory.trusted && directoryAccess.includes(directory.access))
         : [];
       setExtraDirectoryIds((restored.extraDirectoryIds ?? []).filter((id) =>
         restoredExtraDirectories.some((directory) => directory.id === id)
@@ -2876,6 +2886,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
               onPastedTextOpen={setPastedTextTarget}
               workingDirectory={usableWorkspace?.serverPath}
               knownWorkspacePaths={knownWorkspacePaths}
+              directoryPaste={directoryPaste}
               resolveRouteReference={(target) => resolveComposerRouteReferenceFromRuntime(controller, target, t("session.unnamed"))}
             />
             {voice.draftError !== undefined && <p className="composer__error" role="alert">{voice.draftError}</p>}
