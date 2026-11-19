@@ -81,6 +81,8 @@ export interface AdapterContext {
   readonly transientPromptAttachments?: Pick<PromptInput, "images" | "files">;
   /** Private authority of the requested Run and Attempt for an interrupt. */
   readonly assertRunControlCurrent?: () => void;
+  /** Authorizes adopting a managed child result within this original user Run. */
+  readonly canContinueManagedSubagentResult?: () => boolean;
   /** Reads a disconnected, already admitted native turn through its original durable receipt. */
   readonly observeAcceptedNativeTurn?: (nativeTurnId: string) => Promise<AcceptedNativeTurnOutcome | "retired" | undefined>;
   /** Private authority for one user-owned dispatch. A Backend may recover a
@@ -131,6 +133,14 @@ export interface AdapterContext {
   readonly readNativeHistoryProjection?: (
     identity: Pick<NativeHistoryProjectedEvent, "nativeEntryId" | "projectionKind" | "contentIndex">
   ) => EventPayload | undefined;
+  /** Adopt original inline image bytes from an authorized native history import. */
+  readonly materializeNativeHistoryImage?: (input: {
+    readonly nativeEntryId: string;
+    readonly blockIndex: number;
+    readonly inputFingerprint: string;
+    readonly png: Uint8Array;
+    readonly assertCurrent: () => void;
+  }) => Promise<BlobRef | undefined>;
   readonly storeArtifact: (sourcePath: string, options?: {
     fileName?: string;
     mimeType?: string;
@@ -412,7 +422,7 @@ export type RuntimeCommandInputMode = "text" | "resource_mention";
 export interface RuntimeCommand {
   readonly name: string;
   readonly description: string;
-  readonly source: "extension" | "skill" | "prompt";
+  readonly source: "extension" | "skill" | "prompt" | "backend";
   readonly inputMode: RuntimeCommandInputMode;
   readonly path?: string;
   /** Exact managed Resource owner resolved inside the live runtime. */
@@ -673,6 +683,12 @@ export interface BackendAdapter {
   scanNativeSessionPreviewCatalog?(projectDirectories: readonly string[]): Promise<NativeSessionCatalogResult>;
   /** Only accepts the exact entry obtained from this Adapter's own scan. Never starts a runtime. */
   readNativeSessionPreview?(entry: NativeSessionCatalogEntry): Promise<NativeSessionPreview>;
+  /** Short textual display history for a confirmed local catalog binding. No runtime or navigation is acquired. */
+  readBoundNativeCatalogHistory?(input: {
+    readonly binding: NativeSessionBinding;
+    readonly target: TargetDescriptor;
+    readonly signal: AbortSignal;
+  }): Promise<NativeSessionPreview["messages"] | undefined>;
   /** Convert an entry returned by the Adapter's catalog into a dormant binding without starting a runtime. */
   bindCatalogSession?(
     entry: NativeSessionCatalogEntry,

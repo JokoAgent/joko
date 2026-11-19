@@ -4,7 +4,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { CapabilitySupport, PermissionMode, ProviderApiCompatibility, ProviderConfigurationField, WorkspaceLocationSchema, capabilityNames } from "@joko/contracts";
 import { AuthenticationState, BackgroundTaskState, CompactionState, ContextRebuildReason, EventSchema, InlineTextRangeSchema, InputContentSchema, InputMentionRangeSchema, InstallationState, InteractionState, MessageInputDelivery, ModelPriceSource, QueueSourceKind, ResourceUsageActivity, ReviewFreshnessState, RetryState, RunState, ScheduleExecutionMode, ScheduleFireSource, ScheduleRunPhase, ScheduleSessionMode, ToolCallOutputMode } from "@joko/contracts";
 import type { EventPayload, PiEventMetadata, PromptInput, ProviderModel, RunUsageSummary, SubagentRunDetail, SubagentTranscriptEntry } from "@joko/core";
-import { OperationConflictError, type ArtifactRecord, type InteractionRecord, type PersistedEvent, type QueueItemRecord, type ScheduleRecord, type ScheduleRunRecord, type StoredAttempt, type StoredBackend, type StoredRun, type StoredSession } from "@joko/store";
+import { OperationConflictError, type ArtifactRecord, type InteractionRecord, type PersistedEvent, type PersistedSessionEvent, type QueueItemRecord, type ScheduleRecord, type ScheduleRunRecord, type StoredAttempt, type StoredBackend, type StoredRun, type StoredSession } from "@joko/store";
 
 import {
   ProtoMappingError,
@@ -381,6 +381,17 @@ describe("proto mapper", () => {
       expect(capability.options).toBeUndefined();
       expect(capability.reason).toMatch(/invalid Target scope/u);
     }
+  });
+
+  it("keeps service-node compaction scope in current v1 and preserves unscoped Backends", () => {
+    const scoped = { key: "context.compact", supported: true, options: ["service_node_only"] };
+    const publicCapability = toProtoCapability(scoped);
+    expect(publicCapability.options?.kind).toMatchObject({ case: "session", value: { serviceNodeOnly: true } });
+    expect(fromProtoCapability(publicCapability)).toEqual(scoped);
+    const unscoped = { key: "context.compact", supported: true };
+    const publicUnscoped = toProtoCapability(unscoped);
+    expect(publicUnscoped.options?.kind).toMatchObject({ case: "context", value: { manual: true } });
+    expect(fromProtoCapability(publicUnscoped)).toEqual(unscoped);
   });
 
   it("preserves exact runtime resource kinds in the public Backend capability manifest", () => {
@@ -1674,7 +1685,7 @@ describe("proto mapper", () => {
     const audioMetadata = { kind: "music" as const, title: "A title", description: "Piano", durationSeconds: 12,
       artwork: { blob: { id: "cover", sha256: "b".repeat(64), byteLength: 99, mimeType: "image/png" }, width: 2, height: 2, alt: "Independent cover" } };
     const artifact = { kind: "artifact" as const, blob, label: "Track", audioMetadata };
-    const payloads: Exclude<EventPayload, { type: "device_changed" }>[] = [
+    const payloads: PersistedSessionEvent["payload"][] = [
       { type: "artifact", artifact: blob, purpose: "audio", audioMetadata },
       { type: "message_complete", role: "assistant", blocks: [artifact] },
       { type: "tool_result", callId: "tracks", name: "tracks", output: "Published", parts: [{ kind: "text", text: "Published" }, artifact], isError: false }
