@@ -108,6 +108,8 @@ export interface AdapterContext {
   readonly assertResourceMentionCurrent?: (
     mention: Extract<PromptInput["mentions"][number], { readonly kind: "resource" }>
   ) => void;
+  /** Private Queue authority to resolve a typed native Skill invocation for an ordinary owner input. */
+  readonly assertNativeSkillInvocationCurrent?: () => void;
   readonly signal: AbortSignal;
   readonly capturePartnerLearningTurn?: (input: {
     readonly nativeOccurrence: string;
@@ -124,6 +126,11 @@ export interface AdapterContext {
   /** Exact host ArtifactStore ceiling for this invocation. Adapters must
    * reject larger materializations before reading or decoding their bytes. */
   readonly artifactCapacityBytes: number;
+  /** Read one immutable projection from this exact native binding. Historical
+   * Blob references retain their identity even after the Artifact is deleted. */
+  readonly readNativeHistoryProjection?: (
+    identity: Pick<NativeHistoryProjectedEvent, "nativeEntryId" | "projectionKind" | "contentIndex">
+  ) => EventPayload | undefined;
   readonly storeArtifact: (sourcePath: string, options?: {
     fileName?: string;
     mimeType?: string;
@@ -662,6 +669,8 @@ export interface BackendAdapter {
   ): Promise<"present" | "absent" | "unknown">;
   createSession(input: CreateNativeSessionInput, context: AdapterContext): Promise<NativeSessionBinding>;
   resumeSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState>;
+  /** An idle local runtime actually exited, so the same durable binding can be resumed before dispatch. */
+  hasConfirmedIdleSessionExit?(sessionId: SessionId, binding: NativeSessionBinding): boolean;
   inspectSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState>;
   /**
    * Side-effect-free check of one exact old native binding before reconciling an
