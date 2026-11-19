@@ -22,6 +22,7 @@ import { taskSourceKey } from "../task-sharing.js";
 import { capabilityNames, partnerResumeMessages, providerGroupRebalanceMessages, type ProviderGroupRebalanceView } from "@joko/contracts";
 import type { ComposerSendShortcutPreference } from "../local-state.js";
 import { modelSourceAccess } from "../model-source-access.js";
+import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
 import { remapComposerInlineMentionReplacement } from "../composer-mention-ranges.js";
 import { ModelSourceNotice } from "./ModelSourceNotice.js";
 import { PersonalDevelopmentSettings, rememberPersonalDevelopmentDoctor, type PersonalDevelopmentLaunch } from "./PersonalDevelopmentSettings.js";
@@ -283,7 +284,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   const rejectedFirstInputRecovery = controller.state.rejectedFirstInputRecovery;
   const selectionQuotes = useMemo(() => composerDocumentQuotes(editorDocument), [editorDocument]);
   const mentionCapability = backend?.capabilities.get("input.mention");
-  const mentionPolicy = useMemo(() => resolveComposerMentionPolicy(mentionCapability), [mentionCapability]);
+  const trustedLocalWorkspace = workspace?.trusted === true && workspace.remoteWorkspace === undefined && session.remoteWorkspace === undefined;
+  const mentionPolicy = useMemo(() => resolveComposerMentionPolicy(mentionCapability, trustedLocalWorkspace), [mentionCapability, trustedLocalWorkspace]);
   const directoryReferencesAllowed = composerDirectoryReferencesAllowed(editorDocument, mentionPolicy.directories, workspace?.id);
   const workspaceMentionsAvailable = mentionPolicy.files || mentionPolicy.directories;
   const canMention = workspaceMentionsAvailable || mentionPolicy.resources || mentionPolicy.artifacts || mentionPolicy.sessions;
@@ -384,8 +386,10 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     reviewSupported
   } as const;
   const availableCommandItems = composerCommandItems(commands, commandOptions);
-  const extraDirectoriesSupported = backend?.capabilities.get("workspace.extra_dirs")?.supported === true && workspace !== undefined;
-  const selectableExtraDirectories = extraDirectories.filter((directory) => directory.workspaceId === workspace?.id && directory.trusted);
+  const directoryAccess = extraDirectoryAccessChoices(backend);
+  const extraDirectoriesSupported = directoryAccess.length > 0 && workspace !== undefined;
+  const selectableExtraDirectories = extraDirectories.filter(directory => directory.workspaceId === workspace?.id
+    && directory.trusted && directoryAccess.includes(directory.access));
   const shellDraft = resolveUserShellDraft(text, bashMode, bashExcluded);
   const effectiveBashMode = shellDraft !== null && browserComments.length === 0;
   const bashPermitted = bashCapable;
@@ -2628,6 +2632,12 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         ...workspaceEntryPaths(workspace.entries),
         ...(matchingWorkspaceMentionIndex?.paths ?? [])
       ])], [matchingWorkspaceMentionIndex?.paths, workspace]);
+  const directoryPasteWorkspaceId = trustedLocalWorkspace && mentionPolicy.directories
+    && mentionCapability?.options.includes("workspace_directory_local") ? workspace?.id : undefined;
+  const directoryPaste = useMemo(() => directoryPasteWorkspaceId === undefined ? undefined : {
+    workspaceId: directoryPasteWorkspaceId,
+    listEntries: (parent: string) => controllerRef.current.listWorkspaceEntries(directoryPasteWorkspaceId, parent, { includeHidden: true })
+  }, [directoryPasteWorkspaceId, sendOwner, workspace?.serverPath]);
   const mentionProviderState = useMemo<ComposerMentionProviderState>(
     () => matchingWorkspaceMentionIndex?.status === "loading"
       ? {
@@ -3030,6 +3040,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             onPastedTextOpen={setPastedTextTarget}
             workingDirectory={workspace?.serverPath}
             knownWorkspacePaths={knownWorkspacePaths}
+            directoryPaste={directoryPaste}
             resolveRouteReference={(target) => resolveComposerRouteReferenceFromRuntime(controllerRef.current, target, t("session.unnamed"))}
           />
         </PromptRecommendationEditorFrame>
