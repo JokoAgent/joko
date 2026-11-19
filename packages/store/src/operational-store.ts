@@ -39,6 +39,7 @@ import type {
   RunState,
   RunUsageSummary,
   NativeSessionBinding,
+  NativeSessionPreview,
   SessionAttentionKind,
   SessionDescriptor,
   SessionReferenceSnapshot,
@@ -62,6 +63,7 @@ import {
   NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD,
   NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD,
   NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD,
+  NATIVE_HISTORY_UNPROJECTED_PARENTS_FIELD,
   nativeHistoryEventContext,
   redactSecrets
 } from "@joko/core";
@@ -459,6 +461,7 @@ const MESSAGE_SEARCH_RRF_K = 60;
 const STORE_SCAN_PAGE_SIZE = 100_000;
 const NATIVE_BLANK_RECOVERY_SETTING_KEY = "runtime.native_blank_recovery";
 const MESSAGE_REWIND_CONTINUATION_SETTING_KEY = "runtime.message_rewind_continuation";
+const CATALOG_ROLLOUT_HISTORY_NAMESPACE = "codex.catalog_rollout_history";
 const RETAINED_CONTEXT_EVENTS_KEY = "runtime.retained_context_events";
 export const EXTENSION_USAGE_SETTINGS_PREFIX = "extension-usage.v1:";
 const EXTENSION_USAGE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -7751,6 +7754,15 @@ export class OperationalStore {
       : row["kind"] === "create_collaboration_worker_session" ? "collaboration" : row["kind"] === "create_messaging_session" ? "messaging" : "learning";
   }
 
+  findNativeCatalogCreation(sessionId: string): OperationRecord | undefined {
+    this.assertOpen();
+    const row = this.database.prepare(`SELECT * FROM operations
+      WHERE kind = 'create_session' AND status = 'completed'
+        AND json_type(body_json, '$.catalogImport') = 'object' AND json_extract(response_json, '$.sessionId') = ?
+      ORDER BY created_at, id LIMIT 1`).get(nonBlank(sessionId, "Session ID")) as Row | undefined;
+    return row === undefined ? undefined : operationFromRow(row);
+  }
+
   listSessions(options: { readonly targetId?: string; readonly includeArchived?: boolean; readonly includeDeleted?: boolean; readonly excludeHidden?: boolean } = {}): StoredSession[] {
     this.assertOpen();
     const clauses: string[] = [];
@@ -11604,18 +11616,8 @@ export class OperationalStore {
         ) VALUES (?, ?, ?, ?, ?)
       `);
       for (const candidate of rows) {
-        const cursor = toBigInt(candidate.row!["global_cursor"]);
         insertTombstone.run(candidate.eventId, sessionId, operationId, at, revision);
-        this.database.prepare("DELETE FROM message_search_fts WHERE rowid = ?")
-          .run(asSqlInteger(cursor));
-        if (this.messageVectorAvailable) {
-          this.database.prepare(`UPDATE ${MESSAGE_SEARCH_VECTOR_TABLE} SET live = 0 WHERE rowid = ?`)
-            .run(asSqlInteger(cursor));
-        }
-        this.database.prepare("DELETE FROM message_embedding_records WHERE event_cursor = ?")
-          .run(asSqlInteger(cursor));
-        this.database.prepare("DELETE FROM message_embedding_jobs WHERE event_cursor = ?")
-          .run(asSqlInteger(cursor));
+        this.removeMessageSearchEntry(toBigInt(candidate.row!["global_cursor"]));
       }
       this.refreshNativeHistoryCanonicalIdentities(sessionId);
       this.refreshNativeHistoryActiveEntries(sessionId);
@@ -12304,6 +12306,70 @@ export class OperationalStore {
         payload: { type: "history_pruned", activeContextReset: input.activeContextReset }
       });
     });
+  }
+
+  hasNativeCatalogRolloutHistory(sessionId: string, options?: { readonly activeOnly: boolean }): boolean {
+    this.assertOpen();
+    return this.database.prepare(`
+      SELECT 1 FROM events AS event
+      WHERE event.session_id = ? AND event.namespace = ? AND (? = 0 OR NOT EXISTS (
+        SELECT 1 FROM message_event_tombstones WHERE event_id = event.id
+      )) LIMIT 1
+    `).get(sessionId, CATALOG_ROLLOUT_HISTORY_NAMESPACE, options?.activeOnly === true ? 1 : 0) !== undefined;
+  }
+
+  appendNativeCatalogRolloutHistory(session: SessionDescriptor, operationId: string, messages: NativeSessionPreview["messages"]): void {
+    this.write(() => {
+      if (this.hasNativeCatalogRolloutHistory(session.id)) return;
+      const fingerprint = nativeBindingFingerprint(session.binding.opaqueRef);
+      for (const [index, message] of messages.entries()) {
+        this.appendEvent({
+          sessionId: session.id,
+          targetId: session.targetId,
+          backendId: session.backendId,
+          operationId,
+          generation: session.binding.generation,
+          emittedAt: message.at,
+          traceId: `catalog-rollout:${operationId}:${index}`,
+          payload: { type: "message_complete", role: message.role, blocks: [{ kind: "text", text: message.text }] },
+          metadata: { namespace: CATALOG_ROLLOUT_HISTORY_NAMESPACE, fields: { [NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD]: fingerprint } }
+        });
+      }
+    });
+  }
+
+  /** Replace the display-only rollout projection in the same transaction as canonical history. */
+  retireNativeCatalogRolloutHistory(sessionId: string, operationId: string): void {
+    this.assertOpen();
+    const rows = this.database.prepare(`
+      SELECT event.id, event.global_cursor FROM events AS event
+      LEFT JOIN message_event_tombstones AS tombstone ON tombstone.event_id = event.id
+      WHERE event.session_id = ? AND event.namespace = ? AND tombstone.event_id IS NULL
+    `).all(sessionId, CATALOG_ROLLOUT_HISTORY_NAMESPACE) as Row[];
+    if (rows.length === 0) return;
+    this.runOperation({ id: operationId, kind: "retire_native_catalog_rollout_history", body: { sessionId } }, () => {
+      const at = this.now();
+      const revision = asSqlInteger(this.requireActiveRevision());
+      const insert = this.database.prepare(`INSERT INTO message_event_tombstones(
+        event_id, session_id, deletion_operation_id, deleted_at, revision
+      ) VALUES (?, ?, ?, ?, ?)`);
+      for (const row of rows) {
+        insert.run(String(row["id"]), sessionId, operationId, at, revision);
+        this.removeMessageSearchEntry(toBigInt(row["global_cursor"]));
+      }
+      this.publishHistoryPruned({ sessionId, activeContextReset: false, operationId, prunedAt: at });
+      return { sessionId };
+    });
+  }
+
+  private removeMessageSearchEntry(cursor: bigint): void {
+    const id = asSqlInteger(cursor);
+    this.database.prepare("DELETE FROM message_search_fts WHERE rowid = ?").run(id);
+    if (this.messageVectorAvailable) {
+      this.database.prepare(`UPDATE ${MESSAGE_SEARCH_VECTOR_TABLE} SET live = 0 WHERE rowid = ?`).run(id);
+    }
+    this.database.prepare("DELETE FROM message_embedding_records WHERE event_cursor = ?").run(id);
+    this.database.prepare("DELETE FROM message_embedding_jobs WHERE event_cursor = ?").run(id);
   }
 
   listEvents(query: EventQuery = {}): PersistedEvent[] {
@@ -14039,41 +14105,19 @@ export class OperationalStore {
   private refreshNativeHistoryActiveEntries(sessionId: string, database = this.database): void {
     database.prepare("DELETE FROM native_history_active_entries WHERE session_id = ?")
       .run(sessionId);
-    const marker = database.prepare(`
-      SELECT event_cursor, binding_fingerprint, leaf_id
-      FROM native_history_current_markers
-      WHERE session_id = ?
-    `).get(sessionId) as Row | undefined;
-    if (marker === undefined || marker["leaf_id"] === null) return;
-    const markerCursor = toBigInt(marker["event_cursor"]);
-    const bindingFingerprint = String(marker["binding_fingerprint"]);
-    const leafId = String(marker["leaf_id"]);
     database.prepare(`
       WITH RECURSIVE
-      ancestors(entry_id) AS (
-        VALUES (?)
-        UNION
-        SELECT canonical.parent_entry_id
-        FROM ancestors AS active
-        JOIN native_history_canonical_identities AS canonical
-          ON canonical.session_id = ?
-          AND canonical.binding_fingerprint = ?
-          AND canonical.entry_id = active.entry_id
-        WHERE canonical.parent_entry_id IS NOT NULL
-      )
+      native_history_position AS (
+        SELECT session_id, binding_fingerprint, event_cursor AS marker_cursor, native_opaque_ref, leaf_id
+        FROM native_history_current_markers WHERE session_id = ?
+      ),
+      ${nativeHistoryAncestorCtes()}
       INSERT INTO native_history_active_entries(
         session_id, marker_cursor, binding_fingerprint, entry_id
       )
-      SELECT ?, ?, ?, entry_id
-      FROM ancestors
-    `).run(
-      leafId,
-      sessionId,
-      bindingFingerprint,
-      sessionId,
-      asSqlInteger(markerCursor),
-      bindingFingerprint
-    );
+      SELECT position.session_id, position.marker_cursor, position.binding_fingerprint, active.entry_id
+      FROM active_native_ancestors AS active CROSS JOIN native_history_position AS position
+    `).run(sessionId);
   }
 
   private refreshNativeHistoryCanonicalIdentities(sessionId: string): void {
@@ -15004,17 +15048,10 @@ export class OperationalStore {
     const bindingPath = `$.${NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD}`;
     const replacesPath = `$.${NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD}`;
     const rows = this.database.prepare(`
-      WITH RECURSIVE snapshot_active_entries(entry_id) AS (
-        SELECT ? WHERE ? IS NOT NULL
-        UNION
-        SELECT canonical.parent_entry_id
-        FROM snapshot_active_entries AS active
-        JOIN native_history_canonical_identities AS canonical
-          ON canonical.session_id = ?
-          AND canonical.binding_fingerprint = ?
-          AND canonical.entry_id = active.entry_id
-        WHERE canonical.parent_entry_id IS NOT NULL
-      )
+      WITH RECURSIVE native_history_position(session_id, binding_fingerprint, marker_cursor, native_opaque_ref, leaf_id) AS (
+        VALUES (?, ?, ?, ?, ?)
+      ),
+      ${nativeHistoryAncestorCtes()}
       SELECT event.*
       FROM events AS event
       LEFT JOIN message_event_tombstones AS tombstone ON tombstone.event_id = event.id
@@ -15034,7 +15071,7 @@ export class OperationalStore {
             identity.entry_id IS NOT NULL
             AND identity.binding_fingerprint = ?
             AND (? IS NULL OR EXISTS (
-              SELECT 1 FROM snapshot_active_entries AS active
+              SELECT 1 FROM active_native_ancestors AS active
               WHERE active.entry_id = identity.entry_id
             ))
           )
@@ -15057,10 +15094,11 @@ export class OperationalStore {
       ORDER BY event.global_cursor DESC
       LIMIT ?
     `).all(
-      leafId ?? null,
-      leafId ?? null,
       sessionId,
       snapshot.historyBindingFingerprint,
+      markerCursor === undefined ? null : asSqlInteger(markerCursor),
+      source.descriptor.binding.opaqueRef,
+      leafId ?? null,
       sessionId,
       asSqlInteger(throughCursor),
       asSqlInteger(throughCursor),
@@ -20483,6 +20521,31 @@ function nativeBindingFingerprint(opaqueReference: string): string {
 
 function nativeBindingFingerprintIsValid(value: string): boolean {
   return /^sha256:[a-f0-9]{64}$/u.test(value);
+}
+
+function nativeHistoryAncestorCtes(): string {
+  const links = `json_extract(marker.metadata_json, '$.${NATIVE_HISTORY_UNPROJECTED_PARENTS_FIELD}')`;
+  return `
+    unprojected_native_parents AS MATERIALIZED (
+      SELECT json_extract(link.value, '$[0]') AS entry_id, json_extract(link.value, '$[1]') AS parent_entry_id
+      FROM native_history_position AS position
+      JOIN events AS marker ON marker.global_cursor = position.marker_cursor AND marker.session_id = position.session_id
+        AND marker.namespace = 'pi.native_history'
+        AND json_extract(marker.payload_json, '$.payload.type') = 'native_session_changed'
+        AND json_extract(marker.payload_json, '$.payload.opaqueRef') = position.native_opaque_ref
+        AND json_extract(marker.payload_json, '$.payload.leafId') = position.leaf_id
+      JOIN json_each(CASE WHEN json_valid(${links}) THEN ${links} END) AS link ON link.type = 'array'
+    ),
+    active_native_ancestors(entry_id) AS (
+      SELECT leaf_id FROM native_history_position WHERE leaf_id IS NOT NULL
+      UNION
+      SELECT COALESCE(canonical.parent_entry_id, unprojected.parent_entry_id)
+      FROM active_native_ancestors AS active CROSS JOIN native_history_position AS position
+      LEFT JOIN native_history_canonical_identities AS canonical ON canonical.session_id = position.session_id
+        AND canonical.binding_fingerprint = position.binding_fingerprint AND canonical.entry_id = active.entry_id
+      LEFT JOIN unprojected_native_parents AS unprojected ON unprojected.entry_id = active.entry_id
+      WHERE COALESCE(canonical.parent_entry_id, unprojected.parent_entry_id) IS NOT NULL
+    )`;
 }
 
 function nativeBindingReference(value: string): string {

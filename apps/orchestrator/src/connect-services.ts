@@ -150,6 +150,7 @@ import {
 } from "./artifact-maintenance.js";
 import { NATIVE_PI_SETTINGS_DEFAULTS, type OrchestratorApplication, type SessionContextDefaultsResolver } from "./application.js";
 import { projectBackgroundTaskHistory } from "./background-task-history.js";
+import { withObservedNativeUserPresentation } from "./native-history.js";
 import {
   modelRoutingEnabled,
   readBackendModelAccess,
@@ -1932,6 +1933,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const scope = request.scope ?? create(contract.SnapshotScopeSchema, {
         kind: { case: "owner", value: create(contract.OwnerSnapshotScopeSchema, {}) }
       });
+      if (scope.kind.case === "session" && scope.kind.value.recentTimelineItems > 0 && scope.kind.value.sessionId.trim() !== "") {
+        await dependencies.sessionHost.hydrateBoundNativeCatalogHistory(scope.kind.value.sessionId, authenticated, signal);
+      }
       const projected = projectStoreSnapshot(dependencies.store, scope, {
         server: serverInfo(dependencies, now()),
         now,
@@ -2982,14 +2986,16 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const result = paginate(values, request.page);
       return { backgroundTasks: result.values, page: result.page };
     },
-    listSessionTimeline: (request, context) => {
-      authenticate(context);
+    listSessionTimeline: (request, context) => readAuthorized(context, async (authenticated, signal) => {
       const aroundEventId = request.aroundEventId.trim();
       if (aroundEventId !== "" && request.beforeCursor !== undefined) {
         throw invalidArgument("around_event_id and before_cursor are mutually exclusive");
       }
       if (request.aroundEventId !== "" && aroundEventId === "") {
         throw invalidArgument("around_event_id must not be blank");
+      }
+      if (aroundEventId === "" && request.beforeCursor === undefined && request.sessionId.trim() !== "") {
+        await dependencies.sessionHost.hydrateBoundNativeCatalogHistory(request.sessionId, authenticated, signal);
       }
       const before = request.beforeCursor === undefined
         ? undefined
@@ -3017,7 +3023,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
           ? toProtoEventCursor(selected[0].globalCursor, generation, now())
           : undefined
       };
-    },
+    }),
     searchSessionMessages: async (request, context) => {
       authenticate(context);
       const scope = request.scope.case === "sessionId"
@@ -7930,7 +7936,8 @@ function validateStreamCursor(cursor: contract.EventCursor, generation: bigint, 
 export function eventWithServiceCursor(item: PersistedEvent, dependencies: ConnectServiceDependencies, generation: bigint,
   ownerCatalog = false): contract.Event {
   const context = eventContext(item, dependencies);
-  const mapped = toProtoEvent(item, context);
+  const mapped = toProtoEvent(withObservedNativeUserPresentation(item, context.session?.descriptor.binding,
+    () => dependencies.store.findLatestNativeSessionChange(item.sessionId)), context);
   const deleted = ownerCatalog && item.payload.type === "session_changed" && context.session?.descriptor.deletedAt !== undefined
     ? context.session : undefined;
   return create(contract.EventSchema, {
@@ -9913,10 +9920,12 @@ function peekBackendProviderAccountUsageSnapshot(
   dependencies: ConnectServiceDependencies,
   descriptor: BackendDescriptor,
   providerId: string,
-  adapter: BackendAdapter & BackendProviderAccountOperations
+  adapter: BackendAdapter & BackendProviderAccountOperations,
+  refreshIfMissing: boolean
 ): contract.ProviderAccountUsageSnapshot | undefined {
   const snapshot = adapter.peekAccountUsage?.(providerId);
   if (snapshot?.providerId === providerId) return mapProviderAccountUsageSnapshot(snapshot);
+  if (!refreshIfMissing) return undefined;
 
   const now = Date.now();
   let reads = backgroundNativeAccountUsage.get(adapter);
@@ -9940,7 +9949,7 @@ async function backendProviderDescriptorWithAccountUsage(
   revision: bigint,
   provider: contract.ProviderDescriptor,
   signal?: AbortSignal,
-  fromSnapshot = false
+  snapshotUsage?: "refresh-in-background" | "cached-only"
 ): Promise<contract.ProviderDescriptor> {
   provider = configureProviderCredentialSurfaces(dependencies, descriptor, provider);
   if (dependencies.providerAccountResets && descriptor.capabilities.get("provider.account_resets")?.supported === true
@@ -9954,11 +9963,13 @@ async function backendProviderDescriptorWithAccountUsage(
   // Paired Device quota is read explicitly for the selected Provider. Catalog
   // projection should not fan out to remote devices or cache their quotas.
   if (descriptor.adapterKind !== "hosted") {
-    const adapter = fromSnapshot ? dependencies.adapters().find(candidate => candidate.id === descriptor.id) as
-      (BackendAdapter & BackendProviderAccountOperations) | undefined : undefined;
-    accountUsage = adapter?.peekAccountUsage !== undefined
-      ? peekBackendProviderAccountUsageSnapshot(dependencies, descriptor, providerId, adapter)
-      : await backendProviderAccountUsageSnapshot(dependencies, descriptor, providerId, signal);
+    const adapter = snapshotUsage === undefined ? undefined : dependencies.adapters().find(candidate => candidate.id === descriptor.id) as
+      (BackendAdapter & BackendProviderAccountOperations) | undefined;
+    if (adapter?.peekAccountUsage !== undefined) {
+      accountUsage = peekBackendProviderAccountUsageSnapshot(dependencies, descriptor, providerId, adapter, snapshotUsage === "refresh-in-background");
+    } else if (snapshotUsage !== "cached-only") {
+      accountUsage = await backendProviderAccountUsageSnapshot(dependencies, descriptor, providerId, signal);
+    }
   }
   const capabilities = [
     ...(provider.capabilities?.capabilities ?? []).filter((capability) =>
@@ -12957,7 +12968,7 @@ async function extensionLibraryEffect<T>(action: () => T | Promise<T>): Promise<
                 ? Code.FailedPrecondition
                 : Code.Internal;
     const details = error instanceof ExtensionLibraryFileNotFoundError
-      ? [{ desc: contract.ErrorInfoSchema, value: create(contract.ErrorInfoSchema, { code: contract.EXTENSION_LIBRARY_FILE_NOT_FOUND }) }]
+      ? [{ desc: contract.ErrorInfoSchema, value: createProtoMessage(contract.ErrorInfoSchema, { code: contract.EXTENSION_LIBRARY_FILE_NOT_FOUND }) }]
       : undefined;
     throw new ConnectError(redactSecrets(error.message), code, undefined, details);
   }
@@ -14861,6 +14872,10 @@ async function enrichSnapshot(
     providerDescriptorKey(provider.backendId, provider.providerId),
     provider
   ] as const));
+  // Opening imported Codex history from disk can succeed while its executable is unavailable.
+  const readingCatalogHistory = scope.kind.case === "session" && projected.backends.some(backend =>
+    backendRecords.get(backend.backendId)?.descriptor.adapterKind === "codex")
+    && dependencies.store.hasNativeCatalogRolloutHistory(scope.kind.value.sessionId, { activeOnly: true });
   await Promise.all([...authoritativeProviderMap].map(async ([key, provider]) => {
     const record = backendRecords.get(provider.backendId);
     if (record === undefined || managedProviderCatalogApplies(dependencies, provider.backendId, provider.providerId)) return;
@@ -14871,7 +14886,7 @@ async function enrichSnapshot(
       record.revision,
       provider,
       signal,
-      true
+      readingCatalogHistory && record.descriptor.adapterKind === "codex" ? "cached-only" : "refresh-in-background"
     ));
   }));
   if (providerRecords !== undefined) {
@@ -18131,7 +18146,8 @@ async function dispatchMutation(
         effect: async () => {
           compactSessionOutcome = await host.compact(
             payload.value.sessionId,
-            payload.value.customInstructions || undefined
+            payload.value.customInstructions || undefined,
+            operationId
           );
         },
         commit: () => {
@@ -23098,6 +23114,27 @@ async function dispatchMutation(
           }
         }
       );
+    }
+    case "cancelBrowserDownload": {
+      const { browserProvider: provider, browserTransfers: transfers } = dependencies;
+      if (provider === undefined || transfers === undefined) {
+        return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "Browser file transfer is not configured.");
+      }
+      const value = payload.value;
+      requireOpaqueTakeoverId(value.browserTransferId, "Browser transfer ID");
+      const current = requireOwnedBrowserPageFence(provider, connection.id, { ...value, currentPageId: value.pageId });
+      const owner = requireActiveBrowserPageAuthority(dependencies.browserState, provider.id, current.pageId, current.generation);
+      const assertCurrent = () => {
+        dependencies.connections.fence(connection);
+        provider.assertHumanTakeover(current);
+        requireActiveBrowserPageAuthority(dependencies.browserState, provider.id, current.pageId, current.generation, owner);
+      };
+      return ackOperation(dependencies, operationId, connection, mutation, payload.case, async () => {
+        await provider.runHumanTakeoverOperation(current, async () => {
+          const cancelled = await transfers.cancelDownload(value.browserTransferId, current.pageId, current.generation, assertCurrent);
+          if (!cancelled) throw new ConnectError("The Browser download can no longer be cancelled.", Code.FailedPrecondition);
+        }, assertCurrent);
+      }, assertCurrent);
     }
     case "beginBrowserTakeover": {
       if (dependencies.browserProvider === undefined) return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "Browser Provider is not configured.");
