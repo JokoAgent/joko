@@ -103,7 +103,8 @@ import {
   mobileVoicePreferences,
   mobileUpdates
 } from "./storage";
-import nativeNotifications from "./native-notifications";
+import nativeNotifications, { prepareAndroidTaskNotificationChannel } from "./native-notifications";
+import { mobilePushMessages } from "./mobile-push-messages";
 import { useMobileHomeViewPreference } from "./mobile-home-view-preference";
 import { MobilePushController } from "./mobile-push-controller";
 import {
@@ -438,7 +439,10 @@ const partnerGroupRoster = new MobilePartnerGroupRoster(mobilePlainStorage,
   (profileId, signal, sourceKey) => client.partnerGroupRosterSourceTransport(profileId, signal, sourceKey));
 const mobilePush = new MobilePushController({
   platform: Platform.OS,
-  environment: __DEV__ ? "sandbox" : "production",
+  environment: Platform.OS === "android" ? "fcm" : __DEV__ ? "sandbox" : "production",
+  ...(Platform.OS === "android" && Constants.expoConfig?.extra?.["jokoAndroidPushConfigured"] === true
+    ? { prepareAndroidChannel: (locale) => prepareAndroidTaskNotificationChannel(mobilePushMessages[locale]["settings.notifications.title"]) }
+    : {}),
   locale: mobileLocalePreferences.snapshot.effectiveLocale,
   client,
   deviceStore: mobilePushDeviceStore,
@@ -1227,6 +1231,7 @@ export function App() {
                   onThemeChange={(preference) => mobileThemePreferences.setPreference(preference)}
                   onLocaleChange={(preference) => mobileLocalePreferences.setPreference(preference)}
                   onPushEnabledChange={(enabled) => mobilePush.setEnabled(enabled)}
+                  onPushPreviewEnabledChange={(enabled) => mobilePush.setPreviewEnabled(enabled)}
                   onDiagnosticsEnabledChange={(enabled) => mobileDiagnostics.setEnabled(enabled)}
                   onDiagnosticsClear={() => mobileDiagnostics.clear()}
                   onDiagnosticsExport={() => mobileDiagnostics.export({
@@ -1840,7 +1845,8 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
           disabled={state.status !== "connected"}>
           <View style={[styles.row, { backgroundColor: colors.surface,
             borderColor: item.session.sessionId === currentSessionId ? colors.accent : colors.border }]}>
-            <Pressable disabled={state.busy} accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.openTask", {
+            <Pressable disabled={state.busy && client.canOpenCachedTaskWhileConnecting?.(item.session.sessionId) !== true}
+              accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.openTask", {
               name: item.session.displayName || mobileMessage(locale, "home.untitled")
             })}
               accessibilityHint={attention === undefined ? undefined : mobileMessage(locale, "home.taskUnread")}
@@ -7304,7 +7310,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           resourceOwnerKey={item.completed && !item.optimistic ? client.markdownResourceOwnerKey() : undefined}
           onOpenImage={openMarkdownImage} onOpenPath={openMarkdownPath} onRetryPath={retryMarkdownPath} onAnnotateDiagram={annotateDiagram} />
           : item.kind === "user" ? <MobileUserMessageContent ownerKey={`${blockOwnerKey}/${item.id}`} text={item.text}
-            quoteAction={quoteAction}
+            quoteAction={quoteAction} formatExpandedCode={!item.optimistic}
             automation={item.automationOrigin !== undefined} selectable={!item.optimistic} colors={colors} locale={locale} />
           : item.planReview ? <View style={styles.field}>
             <Text style={[styles.label, { color: colors.ink }]}>{mobilePlanDecisionLabel(item.planReview.decision, locale)}</Text>
@@ -8831,8 +8837,7 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
     instanceId={preview.leaseId} kind={preview.mediaKind} locale={locale} mediaType={preview.mediaType}
     onStatusChange={setMediaStatus} style={styles.mediaPreview} surface={colors.surface}
     title={preview.title} uri={preview.uri} /> : undefined;
-  return <Modal visible={preview !== undefined} animationType="slide" onRequestClose={requestClose}>
-    <SafeAreaView accessibilityViewIsModal style={[styles.fill, { backgroundColor: colors.background }]}
+  const contents = <SafeAreaView accessibilityViewIsModal style={[styles.fill, { backgroundColor: colors.background }]}
       edges={["top", "bottom", "left", "right"]}>
       {preview && <>
         <View style={[styles.header, { borderBottomColor: colors.border }]}>
@@ -8974,7 +8979,10 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
           </View>}
         </MobileFilesPreviewPager>
       </>}
-    </SafeAreaView>
+    </SafeAreaView>;
+  return <Modal visible={preview !== undefined} animationType="slide" onRequestClose={requestClose}>
+    {/* The iOS modal has its own native view hierarchy and safe area. */}
+    {Platform.OS === "ios" ? <SafeAreaProvider>{contents}</SafeAreaProvider> : contents}
   </Modal>;
 }
 
