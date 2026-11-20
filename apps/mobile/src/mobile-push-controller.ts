@@ -34,6 +34,7 @@ export type MobilePushControllerError = "storage" | "token" | "sync" | "retireme
 
 export interface MobilePushControllerState {
   readonly enabled: boolean;
+  readonly previewEnabled?: boolean;
   readonly saving: boolean;
   readonly status: MobilePushControllerStatus;
   readonly error?: MobilePushControllerError;
@@ -54,6 +55,7 @@ export interface MobilePushClientPort {
     readonly locale: MobilePushStoredLocale;
     readonly deviceToken: string;
     readonly ticket: MobilePushRevocationTicket;
+    readonly previewEnabled?: boolean;
   }, signal?: AbortSignal): Promise<{ readonly expiresAt: number }>;
   unregisterMobilePush(record: MobilePushStoredRegistration, signal?: AbortSignal): Promise<void>;
 }
@@ -65,6 +67,7 @@ export interface MobilePushControllerOptions {
   readonly client: MobilePushClientPort;
   readonly deviceStore: MobilePushDeviceStore;
   readonly notifications: NativeNotificationsApi;
+  readonly prepareAndroidChannel?: (locale: MobilePushStoredLocale) => Promise<void>;
   readonly digest: (value: string) => Promise<string>;
   readonly registrationId: () => string | Promise<string>;
   readonly revocationSecret: () => string | Promise<string>;
@@ -86,10 +89,13 @@ export class MobilePushController {
   readonly #notifications: NativeNotificationsApi;
   readonly #now: () => number;
   readonly #platform: string;
+  readonly #prepareAndroidChannel: MobilePushControllerOptions["prepareAndroidChannel"];
+  readonly #supported: boolean;
   readonly #registrationId: () => string | Promise<string>;
   readonly #revocationSecret: () => string | Promise<string>;
   #activeController: AbortController | undefined;
   #enabled = false;
+  #previewEnabled = false;
   #foreground = true;
   #interactive = true;
   #generation = 0;
@@ -110,6 +116,9 @@ export class MobilePushController {
   constructor(options: MobilePushControllerOptions) {
     this.#platform = options.platform;
     this.#environment = options.environment;
+    this.#prepareAndroidChannel = options.prepareAndroidChannel;
+    this.#supported = (options.platform === "ios" && options.environment !== "fcm")
+      || (options.platform === "android" && options.environment === "fcm" && options.prepareAndroidChannel !== undefined);
     this.#locale = options.locale;
     this.#client = options.client;
     this.#deviceStore = options.deviceStore;
@@ -121,7 +130,7 @@ export class MobilePushController {
     this.#state = Object.freeze({
       enabled: false,
       saving: false,
-      status: this.#platform === "ios" ? "loading" : "unsupported-platform"
+      status: this.#supported ? "loading" : "unsupported-platform"
     });
   }
 
@@ -141,7 +150,7 @@ export class MobilePushController {
     this.#foreground = foreground;
     this.#interactive = foreground;
     this.#generation += 1;
-    if (this.#platform !== "ios") {
+    if (!this.#supported) {
       this.#publish({ enabled: false, saving: false, status: "unsupported-platform" });
       return;
     }
@@ -166,6 +175,7 @@ export class MobilePushController {
       if (!this.#started) return;
       this.#hydrated = true;
       this.#enabled = snapshot.enabled;
+      this.#previewEnabled = this.#platform === "ios" && snapshot.previewEnabled;
       this.#publish({
         enabled: this.#enabled,
         saving: false,
@@ -230,8 +240,8 @@ export class MobilePushController {
 
   setEnabled(enabled: boolean): Promise<void> {
     return this.#enqueue(async () => {
-      if (this.#platform !== "ios" || !this.#hydrated) {
-        if (this.#platform !== "ios") {
+      if (!this.#supported || !this.#hydrated) {
+        if (!this.#supported) {
           this.#publish({ enabled: false, saving: false, status: "unsupported-platform" });
           return;
         }
@@ -243,6 +253,7 @@ export class MobilePushController {
       }
       this.#publish({ ...this.#state, saving: true, error: undefined });
       if (enabled) {
+        await this.#prepareAndroidChannel?.(this.#locale);
         let permission = await this.#notifications.getPermissionsAsync();
         if (!permission.granted) permission = await this.#notifications.requestPermissionsAsync();
         if (!permission.granted) {
@@ -272,6 +283,27 @@ export class MobilePushController {
     return this.#enqueue(() => this.#reconcileNow());
   }
 
+  setPreviewEnabled(enabled: boolean): Promise<void> {
+    return this.#enqueue(async () => {
+      if (this.#platform !== "ios" || !this.#hydrated || !this.#enabled) {
+        throw new Error("Notification previews require enabled iOS task notifications.");
+      }
+      this.#publish({ ...this.#state, saving: true, error: undefined });
+      try {
+        if (this.#previewEnabled !== enabled) {
+          await this.#deviceStore.setPreviewEnabled(enabled);
+          this.#previewEnabled = enabled;
+        }
+        await this.#reconcileNow();
+      } catch (error) {
+        this.#publish({ ...this.#state, status: "error", error: "storage" });
+        throw error;
+      } finally {
+        this.#publish({ ...this.#state, saving: false });
+      }
+    });
+  }
+
   #handleClientChange(): void {
     const scope = this.#client.mobilePushLifecycleScope();
     const authority = this.#client.mobilePushAuthority();
@@ -286,7 +318,7 @@ export class MobilePushController {
   }
 
   async #reconcileNow(): Promise<void> {
-    if (!this.#started || !this.#foreground || !this.#hydrated || this.#platform !== "ios") return;
+    if (!this.#started || !this.#foreground || !this.#hydrated || !this.#supported) return;
     const scope = this.#client.mobilePushLifecycleScope();
     if (!scope.ready) {
       this.#publish({ enabled: this.#enabled, saving: this.#state.saving, status: this.#enabled ? "waiting" : "disabled" });
@@ -337,6 +369,8 @@ export class MobilePushController {
         this.#publish({ enabled: true, saving: this.#state.saving, status: "unsupported-node" });
         return;
       }
+      await this.#prepareAndroidChannel?.(this.#locale);
+      if (!current()) return;
       const permission = await this.#notifications.getPermissionsAsync();
       if (!current()) return;
       if (!permission.granted) {
@@ -345,7 +379,7 @@ export class MobilePushController {
       }
       const nativeToken = await this.#notifications.getDevicePushTokenAsync();
       if (!current()) return;
-      const token = normalizedToken(nativeToken.data);
+      const token = nativeToken.type === this.#platform ? normalizedToken(nativeToken.data) : undefined;
       if (!token) {
         this.#publish({ enabled: true, saving: this.#state.saving, status: "error", error: "token" });
         return;
@@ -354,9 +388,10 @@ export class MobilePushController {
       if (!current()) return;
       if (!/^[0-9a-f]{64}$/u.test(tokenDigest)) throw new Error("The notification token digest is invalid.");
       let record = this.#deviceStore.snapshot.registrations.find((item) => recordMatchesAuthority(item, authority));
-      // A live node can remove a confirmed registration after a terminal APNs response.
+      // A live node can remove a confirmed registration after a terminal provider response.
       if (!this.#serverConfirmationRequired && record?.confirmed && record.retirementRoute
         && record.environment === this.#environment && record.locale === this.#locale
+        && (record.previewEnabled === true) === this.#previewEnabled
         && record.tokenDigest === tokenDigest && record.expiresAt > this.#now() + RENEWAL_WINDOW_MS) {
         this.#publish({ enabled: true, saving: this.#state.saving, status: "registered" });
         return;
@@ -386,13 +421,14 @@ export class MobilePushController {
         };
       }
       if (!current()) return;
-      record = { ...record, retirementRoute: this.#client.captureMobilePushRetirementRoute(authority) };
+      record = { ...record, previewEnabled: this.#previewEnabled, retirementRoute: this.#client.captureMobilePushRetirementRoute(authority) };
       await this.#deviceStore.putRegistration(record);
       if (!current()) return;
       const result = await this.#client.registerMobilePush(authority, {
         environment: this.#environment,
         locale: this.#locale,
         deviceToken: token,
+        previewEnabled: this.#previewEnabled,
         ticket: ticketOf(record)
       }, controller.signal);
       if (!current()) return;
@@ -440,7 +476,7 @@ export class MobilePushController {
   }
 
   async #readLastResponse(): Promise<void> {
-    if (!this.#started || !this.#interactive || this.#platform !== "ios") return;
+    if (!this.#started || !this.#interactive || !this.#supported) return;
     try {
       const response = await this.#notifications.getLastNotificationResponseAsync();
       if (response) this.#consumeResponse(response);
@@ -454,7 +490,7 @@ export class MobilePushController {
   }
 
   #publish(next: MobilePushControllerState): void {
-    this.#state = Object.freeze(next);
+    this.#state = this.#platform === "ios" ? Object.freeze({ ...next, previewEnabled: this.#previewEnabled }) : Object.freeze(next);
     for (const listener of this.#listeners) listener();
   }
 }
