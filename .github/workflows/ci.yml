@@ -58,6 +58,17 @@ jobs:
       - name: Use the canonical temporary directory for service fixtures
         run: |
           node -e "const fs=require('node:fs'); const os=require('node:os'); const canonical=fs.realpathSync.native(os.tmpdir()); fs.appendFileSync(process.env.GITHUB_ENV,['TMPDIR='+canonical,'TMP='+canonical,'TEMP='+canonical,''].join('\n'));"
+      - name: Install ripgrep for actual remote workspace searches
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          if ! command -v rg; then
+            sudo apt-get "${apt_sources[@]}" update --error-on=any
+            sudo apt-get "${apt_sources[@]}" install --no-install-recommends --yes ripgrep
+          fi
+          rg --version
       - name: Prepare Linkspan from remote main
         run: node scripts/prepare-linkspan.mjs
       - name: Build the actual service dependency closure
@@ -70,10 +81,12 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm codegen:check
           pnpm --filter @joko/orchestrator... -r --if-present build
-      - name: Check the formal Partner surface and exact retained todo receipts
+      - name: Check the Partner contract and access to existing tasks after a Home move
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/contracts exec node --test test/contract-surface.test.mjs test/partner-glance-todos.test.mjs 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/contracts.log"
+        run: |
+          pnpm --filter @joko/contracts exec node --test test/contract-surface.test.mjs 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/contracts.log"
+          pnpm --filter @joko/orchestrator exec vitest run src/partner-home-runtime.test.ts -t 'keeps the original affair readable' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/partner-home.log"
       - name: Check service and dependency types
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -114,6 +127,11 @@ jobs:
           export JOKO_PI_STANDALONE_TEST_EXECUTABLE="$pi_release_dir/pi/pi"
           test "$("$JOKO_PI_STANDALONE_TEST_EXECUTABLE" --version)" = '1.5.2'
           pnpm --filter @joko/orchestrator exec vitest run src/remote-pi-process.test.ts -t 'starts the published standalone archive SSH Pi RPC' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-standalone-rpc.log"
+      - name: Check actual remote Review and workspace search
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        working-directory: apps/orchestrator
+        shell: bash
+        run: pnpm exec vitest run src/remote-workspace-regressions.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-workspace.log"
       - name: Check the reproduced service boundaries and recovery failures
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         working-directory: apps/orchestrator
@@ -129,7 +147,7 @@ jobs:
           src/model-favorite-settings.test.ts src/credential-manager.test.ts src/pi-provider-auth-supervisor.test.ts src/provider-account-usage.test.ts
           src/partner-autonomy.test.ts src/partner-messaging.test.ts src/partner-network-plan-runtime.test.ts
           src/hosted-agent-guest-peer-workflow.test.ts src/provider-group-hosted-lifecycle.test.ts src/provider-group-session-host.test.ts src/provider-group-source-native.test.ts src/provider-sharing-service.test.ts
-          src/remote-pi-broker-source.test.ts src/remote-pi-process.test.ts src/remote-workspace-service.test.ts src/remote-workspace-regressions.test.ts src/workspace-service.git-review.test.ts src/scheduler.test.ts
+          src/remote-pi-broker-source.test.ts src/remote-pi-process.test.ts src/remote-workspace-service.test.ts src/workspace-service.git-review.test.ts src/scheduler.test.ts
           src/remote-skill-input-system.test.ts
           src/session-lifecycle.test.ts src/session-worktree-coordinator.test.ts
           src/voice-conversation/dashscope-voices.test.ts src/voice-conversation/manager.test.ts
@@ -569,7 +587,7 @@ jobs:
         run: pnpm --filter @joko/e2e test --shard=${{ matrix.workload == 'e2e-1' && '1/4' || matrix.workload == 'e2e-2' && '2/4' || matrix.workload == 'e2e-3' && '3/4' || '4/4' }} 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/tests-e2e.log"
 
       - name: Upload completed Connect end-to-end test logs
-        if: ${{ startsWith(matrix.workload, 'e2e-') && !cancelled() && steps.dependencies.outcome == 'success' && inputs.scope != 'windows-native' && inputs.scope != 'desktop-product' }}
+        if: ${{ !cancelled() && (steps.workspace_e2e_linux.outcome == 'success' || steps.workspace_e2e_linux.outcome == 'failure' || steps.workspace_e2e_desktop.outcome == 'success' || steps.workspace_e2e_desktop.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: ci-workspace-e2e-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}-${{ matrix.workload }}
@@ -739,7 +757,7 @@ jobs:
         run: |
           pnpm --filter @joko/connection-transport test 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/connection-transports.log"
           pnpm --filter @joko/orchestrator exec vitest run linkspan src/config.test.ts src/connection-manager.test.ts device-peer src/remote-desktop-coordinator.test.ts src/hosted-agent-desktop-service.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/connection-media-lifecycles.log"
-          pnpm --filter @joko/desktop exec vitest run linkspan src/connection-transport.test.ts test/remote-desktop-media.test.ts test/remote-desktop-native.test.ts test/secure-files.test.ts test/native-workspace-directory-download.test.ts test/distribution.test.ts test/mcp-app-host.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/desktop-sdk-connections.log"
+          pnpm --filter @joko/desktop exec vitest run linkspan src/connection-transport.test.ts test/remote-desktop-media- test/remote-desktop-native- test/secure-files.test.ts test/native-workspace-directory-download.test.ts test/distribution.test.ts test/mcp-app-host.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/desktop-sdk-connections.log"
           pnpm --filter @joko/web exec vitest run linkspan src/gateway.auth-context.test.ts src/local-state-credentials.test.ts DevicePairingInvitation ConnectionScreen 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/web-sdk-connections.log"
           pnpm --filter @joko/mobile exec vitest run linkspan network mobile-client mobile-iroh-native mobile-http-connect-native connection-storage mobile-connection-protocol mobile-workspace-inputs MobileDevicePairingInvitation MobileSharedConnectionScreen MobileSettingsScreen mobile-file-share.secure-transfer mobile-release-artifact 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/mobile-sdk-connections.log"
 
