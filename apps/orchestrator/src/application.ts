@@ -17,6 +17,7 @@ import {
 import {
   CodexBackendAdapter,
   createCodexAdapter,
+  CODEX_APP_SERVER_VERSION,
   CODEX_MANAGED_PROVIDER_SUPPORT,
   prepareCodexSmartRouting
 } from "@joko/adapter-codex";
@@ -1564,7 +1565,7 @@ export async function createOrchestratorApplication(
         // authoritative. Its exact current publication must not be rolled back.
         const current = backendInstances.get(codexBackendId);
         if (current.generation === expectedGeneration || current.state !== "available"
-          || current.descriptor.version !== "0.159.2") throw error;
+          || current.descriptor.version !== CODEX_APP_SERVER_VERSION) throw error;
       }
     }
   });
@@ -1607,7 +1608,7 @@ export async function createOrchestratorApplication(
         || (route.backendId === codexBackendId && route.api === "openai-completions" && route.baseUrl === OLLAMA_OPENAI_BASE_URL)
       )) return fetch;
       if ((route.backendId === codexBackendId && route.api === "openai-completions")
-        || (route.backendId === claudeCodeBackendId && route.api === "openai-responses")) return streamManagedProvider;
+        || (route.backendId === claudeCodeBackendId && (route.api === "openai-responses" || route.api === "openai-completions"))) return streamManagedProvider;
       return undefined;
     },
     assertOwner: (owner) => {
@@ -1679,6 +1680,7 @@ export async function createOrchestratorApplication(
             id: instanceId,
             instanceGeneration: generation,
             localMcpBridge: (input) => mcpBridge!.openLocal(input),
+            prepareLocalMcpBridge: (input) => mcpBridge!.openLocal(input),
             remoteRuntimes: new RemoteCodexRuntimeResolver({
               store,
               remoteExecution,
