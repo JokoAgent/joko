@@ -28,7 +28,7 @@ export function createTaskSharingRuntime(
         && host.canShareSession(sessionId)
         && dependencies.partnerGroupRuntime?.isGroupSession(sessionId) !== true;
     },
-    prepareOperation: (lease, request) => {
+    prepareOperation: (lease, request, inputTraceparent) => {
       const mutation = request.mutation;
       if (!mutation?.payload.case || !request.operationId || request.connectionId) throw denied();
       // A collision with an ordinary/service operation is never adopted as a guest receipt.
@@ -82,7 +82,8 @@ export function createTaskSharingRuntime(
           return transactional(transaction => {
             const queued = host.commitQueuedInput(transaction, { operationId: request.operationId, sessionId,
               prompt, ...(overrides === undefined ? {} : { overrides }) });
-            return { accepted: true, resultCase: "queueItem", entityId: queued.queueItemId };
+            return { accepted: true, resultCase: "queueItem", entityId: queued.queueItemId,
+              ...(inputTraceparent === undefined ? {} : { inputTraceparent }) };
           }, () => host.drainQueuedInput(sessionId));
         }
         case "resumeQueue":
@@ -187,6 +188,7 @@ export function createTaskSharingRuntime(
         }
         case "setSessionRuntime": {
           const value = payload.value, expectedGeneration = Number(value.expectedRuntimeGeneration);
+          if (value.taskModelGroup !== undefined || value.taskModelGroupSessionGeneration !== 0n || value.taskModelGroupSwitch !== undefined) throw denied();
           if (!Number.isSafeInteger(expectedGeneration) || expectedGeneration < 0) throw new ConnectError("The runtime generation is invalid.", Code.InvalidArgument);
           const patch = { ...(value.backendId === undefined ? {} : { backendId: value.backendId }),
             ...(value.providerId === undefined ? {} : { providerId: value.providerId }),

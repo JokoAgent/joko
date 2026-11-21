@@ -592,6 +592,7 @@ export interface CreateSessionInput {
 }
 
 export interface CreateScheduledSessionInput {
+  readonly savedModelGroupId?: string;
   /** Revalidate the private caller before effects and product adoption. */
   readonly assertServiceScope?: () => void;
   /** Called only after native creation returned its exact binding. A cancelled
@@ -631,6 +632,7 @@ export interface CreateScheduledSessionInput {
  * scheduled Session this has no ephemeral-worktree owner and survives after
  * its first queued message settles. */
 export interface CreateServiceSessionInput {
+  readonly savedModelGroupId?: string;
   readonly operationId: string;
   readonly serviceKind: "session_handoff" | "partner" | "collaboration" | "messaging" | "learning" | "personal_development" | "extension";
   /** Approved plugin ownership is adopted atomically with its normal Session. */
@@ -1071,6 +1073,7 @@ export class SessionHost {
   readonly #prewarmReleaseOperations = new Map<string, { readonly operationId: string; readonly bodyHash: string; readonly binding: NativeSessionBinding; closed: boolean }>();
   readonly #assertPrewarmResources: ((target: TargetDescriptor) => string) | undefined;
   readonly #sessionRuntimeControlEffects = new Set<string>();
+  readonly #taskModelGroupSelections = new Set<string>();
   readonly #sessionRuntimeRecoveries = new Map<string, SessionRuntimeRecoveryState>();
   #providerGroups?: ProviderGroupRuntime;
   readonly #providerGroupRecoveries = new Map<string, { readonly runId: string; readonly controller: AbortController; readonly lease: ProviderGroupRecoveryLease }>();
@@ -1223,8 +1226,8 @@ export class SessionHost {
             return injection?.generation === options.recoverGeneration && injection.binding.opaqueRef === session.binding.opaqueRef
               && injection.binding.nativeSessionId === session.binding.nativeSessionId && sameProfile(current.effective) ? "committed" : "unknown";
           }
-        } else if (options.fresh) this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: current.generation, patch: profile, source: "fallback", fresh: true }, this.#store.getSession(sessionId), current);
-        else await this.setSessionRuntimeControl({ sessionId, expectedGeneration: current.generation, patch: profile, source: "fallback", assertAuthority: assertCurrent });
+        } else if (options.fresh) this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: current.generation, patch: profile, source: "fallback", fresh: true, ...(options.localAccounts ? { nativeProvider: true } : {}) }, this.#store.getSession(sessionId), current);
+        else await this.setSessionRuntimeControl({ sessionId, expectedGeneration: current.generation, patch: profile, source: "fallback", assertAuthority: assertCurrent, ...(options.localAccounts ? { allowNativeProviderHandoff: true } : {}) });
         assertCurrent(); const pending = this.#runtimeHandoffs.read(sessionId)?.pending;
         if (pending) options.onPrepared?.(pending.generation);
         const applied = pending ? await this.#performSessionRuntimeHandoff(sessionId, assertCurrent) : await this.#applyPendingSessionRuntimeControl(sessionId, true, assertCurrent);
@@ -2894,6 +2897,128 @@ export class SessionHost {
       && !new TaskShareStore(this.#store).list().some(share => share.sessionId === id && share.status === "active");
   }
 
+  taskModelGroupSelectionState(sessionId: string, control = this.getSessionRuntimeControl(sessionId)):
+    { readonly taskModelGroupSelectionAvailable: boolean; readonly taskModelGroupId?: string } {
+    const groups = this.#providerGroups?.taskModels;
+    const stored = this.#store.getSession(sessionId);
+    const available = groups !== undefined && control.effective !== undefined && this.#manualTaskModelGroupAllowed(stored)
+      && control.handoffState !== "unknown" && control.handoffState !== "effect";
+    const profile = control.pending?.profile ?? control.effective;
+    const binding = groups?.binding(sessionId);
+    return { taskModelGroupSelectionAvailable: available, ...(available && profile && binding && groups!.ownsRoute(sessionId, profile)
+      ? { taskModelGroupId: binding.groupId } : {}) };
+  }
+
+  #manualTaskModelGroupAllowed(stored: StoredSession): boolean {
+    const adapter = this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind;
+    return ["pi", "codex", "claude-agent-sdk-stdio"].includes(adapter) && this.#taskModelGroupSwitchAllowed(stored)
+      && this.#store.listCollaborationGoals({ leadSessionId: stored.descriptor.id }).length === 0;
+  }
+
+  async preparePartnerModelGroup(sessionId: string, groupId: string, accept: (profile: SessionRuntimeProfile) => boolean):
+    Promise<{ profile: SessionRuntimeProfile; adopt?: () => void } | undefined> {
+    const models = this.#providerGroups?.taskModels, selection = models?.savedSelection(groupId);
+    const target = this.#store.getTarget(this.#store.getSession(sessionId).descriptor.targetId).descriptor;
+    if (!models || !selection || !target.trusted || target.remoteWorkspace) return undefined;
+    const effective = this.getSessionRuntimeControl(sessionId).effective, binding = models.binding(sessionId);
+    if (binding?.groupId === groupId && binding.revision === selection.expectedRevision.toString() && effective
+      && models.ownsRoute(sessionId, effective) && accept(effective)) return { profile: effective };
+    const choice = await models.resolve(selection, { signal: new AbortController().signal, accepts: (source, model) =>
+      source.kind === "local" && accept({ backendId: source.backendId, providerId: source.providerId, modelId: model.modelId, fastMode: false }) });
+    if (!choice) return undefined;
+    choice.assertCurrent();
+    return { profile: choice.profile, adopt: () => this.#store.transaction(() => { choice.bind(sessionId); models.commitBoundRotation(sessionId); }) };
+  }
+
+  async selectTaskModelGroup(input: {
+    readonly sessionId: string;
+    readonly sessionGeneration: bigint;
+    readonly expectedGeneration: number;
+    readonly selection: import("@joko/contracts").TaskModelGroupSelection;
+    readonly assertOwner: () => void;
+  }): Promise<void> {
+    this.#assertOpen();
+    const { sessionId, selection } = input;
+    await this.#withSessionRuntimeControlLock(sessionId, async () => {
+      const groups = this.#providerGroups?.taskModels;
+      const assertTask = () => {
+        input.assertOwner();
+        const current = this.#store.getSession(sessionId);
+        if (!groups || BigInt(current.descriptor.binding.generation) !== input.sessionGeneration || !this.#manualTaskModelGroupAllowed(current)
+          || this.getSessionRuntimeControl(sessionId).generation !== input.expectedGeneration) {
+          throw new StoreError("The task model group selection changed. Reopen the model picker.");
+        }
+        return current;
+      };
+      const stored = assertTask();
+      const snapshot = this.getSessionRuntimeControl(sessionId);
+      const current = snapshot.pending?.profile ?? snapshot.effective;
+      if (!current || snapshot.handoffState === "unknown" || snapshot.handoffState === "effect") throw new StoreError("The task runtime must be ready to change models.");
+      if (this.#sessionRuntimeMutationMustDefer(sessionId) || this.nextQueueItemForDispatch(sessionId) !== undefined) {
+        throw new StoreError("Wait for the current input to settle before choosing a model group.");
+      }
+      this.#taskModelGroupSelections.add(sessionId);
+      this.#sessionRuntimeControlEffects.add(sessionId);
+      try {
+        const models = groups!;
+        const choice = await models.resolve(selection, { signal: new AbortController().signal, requireReady: true,
+          accepts: (source, model) => source.kind === "local" && this.#canSelectTaskGroupRoute(stored, current, source.backendId, source.providerId, model.modelId) });
+        if (!choice) throw new StoreError("There is no available model in this group on the task's current node.");
+        const assertChoice = () => { assertTask(); choice.assertCurrent(); };
+        const bind = () => { choice.bind(sessionId); models.commitBoundRotation(sessionId); };
+        assertChoice();
+        const patch = choice.profile;
+        if (patch.backendId !== stored.descriptor.backendId || snapshot.handoffState === "closed") {
+          this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: input.expectedGeneration, patch, onStaged: bind }, stored, snapshot);
+          return;
+        }
+        const baseline = sessionRuntimeBaseline(stored.descriptor)!;
+        const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
+        const profile = resolveSessionRuntimeProfile({ baseline, current: snapshot.effective ?? baseline, patch, models: backend.models,
+          fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true });
+        if (!profile) throw new StoreError("The selected model no longer supports the requested settings.");
+        const active = await this.activate(sessionId);
+        assertChoice();
+        await this.#applySessionRuntimeProfile(sessionId, active, profile, assertChoice);
+        try {
+          this.#store.transaction(store => {
+            assertChoice();
+            bind();
+            store.updateSession(sessionId, { providerId: profile.providerId, modelId: profile.modelId,
+              effort: profile.effort ?? null, fastMode: profile.fastMode });
+          });
+          this.recordUserSessionRuntimeSelection(sessionId);
+        } catch (error) {
+          await active.adapter.closeSession(stored.descriptor.binding, this.contextFor(stored)).catch(() => undefined);
+          this.deleteActiveSession(sessionId, active);
+          throw error;
+        }
+      } finally {
+        this.#sessionRuntimeControlEffects.delete(sessionId);
+        this.#taskModelGroupSelections.delete(sessionId);
+        void this.drain(sessionId);
+      }
+    });
+  }
+
+  #canSelectTaskGroupRoute(stored: StoredSession, current: SessionRuntimeProfile, backendId: string, providerId: string, modelId: string): boolean {
+    try {
+      const route = { backendId, providerId, modelId, fastMode: false };
+      if (backendId !== stored.descriptor.backendId) {
+        this.#assertRuntimeHandoffSession(stored);
+        this.#resolveRuntimeHandoffProfile(stored, route, current);
+      } else {
+        this.assertBackendCreationReady(backendId, route);
+        this.assertProviderAuthenticationAvailable(backendId, providerId);
+        if (this.#store.getBackend(backendId).descriptor.capabilities.get("model.switch")?.supported !== true) return false;
+      }
+      return true;
+    } catch (error) {
+      if (error instanceof JokoError || error instanceof SessionRuntimeControlError) return false;
+      throw error;
+    }
+  }
+
   async #resolveTaskModelGroupSwitch(
     input: { readonly sessionId: string; readonly sessionGeneration: bigint; readonly failedRunId: string },
     signal: AbortSignal
@@ -2929,21 +3054,7 @@ export class SessionHost {
       if (source.kind !== "local" || source.nodeId !== original.nodeId || source.key === original.key
         && (model.modelId === binding.source.modelId || decision.cause === "usage-limit" && signals.modelScoped !== true)) return false;
       if (decision.cause === "usage-limit" && signals.modelScoped !== true && source.providerId === original.providerId) return false;
-      const backend = this.#store.getBackend(source.backendId).descriptor;
-      try {
-        const route = { backendId: source.backendId, providerId: source.providerId, modelId: model.modelId, fastMode: false };
-        if (route.backendId !== effective.backendId) {
-          this.#assertRuntimeHandoffSession(stored);
-          this.#resolveRuntimeHandoffProfile(stored, route, effective);
-        } else {
-          this.assertBackendCreationReady(source.backendId, route);
-          if (backend.capabilities.get("model.switch")?.supported !== true) return false;
-        }
-        return true;
-      } catch (error) {
-        if (error instanceof JokoError || error instanceof SessionRuntimeControlError) return false;
-        throw error;
-      }
+      return this.#canSelectTaskGroupRoute(stored, effective, source.backendId, source.providerId, model.modelId);
     } });
     if (!choice || this.#store.findSession(input.sessionId)?.revision !== stored.revision
       || this.getSessionRuntimeControl(input.sessionId).generation !== control.generation || !this.#taskModelGroupSwitchAllowed(stored)
@@ -3920,7 +4031,7 @@ export class SessionHost {
       && new TaskShareStore(store).getAuthorForOperation(input.operationId)?.sessionId !== input.sessionId
       && store.findObjective(input.sessionId) === undefined
       && group.ownsRoute(input.sessionId, this.getSessionRuntimeControl(input.sessionId).effective)) {
-      group.acceptFirstPrompt(input.sessionId);
+      group.commitBoundRotation(input.sessionId);
     }
     if (consumedQueueRetryId !== undefined) store.recordQueueRetryAdmission(consumedQueueRetryId, runId, `operation:${input.operationId}:source-retry`);
     const result = { sessionId: input.sessionId, runId, attemptId, queueItemId };
@@ -4143,8 +4254,11 @@ export class SessionHost {
     this.assertMessageDeletionAdmission(sessionId);
     const savedOverrides = scheduleTurnOverrides(input.schedule.executionSnapshot);
     let overrides = savedOverrides;
-    if (input.boundBackendId !== undefined) {
-      if (session.backendId !== input.boundBackendId || !this.#store.scheduleMatchesSession(input.schedule, session)
+    const snapshot = input.schedule.executionSnapshot;
+    const useCurrentGroupModel = isRecord(snapshot) && typeof snapshot["taskModelGroupId"] === "string"
+      && this.#providerGroups?.taskModels.savedSelection(snapshot["taskModelGroupId"]) !== undefined;
+    if (input.boundBackendId !== undefined || useCurrentGroupModel) {
+      if (input.boundBackendId !== undefined && session.backendId !== input.boundBackendId || !this.#store.scheduleMatchesSession(input.schedule, session)
         || session.providerId === undefined || session.modelId === undefined) {
         throw new StoreError("The Schedule lost its adopted task Backend before admission.");
       }
@@ -6808,12 +6922,16 @@ export class SessionHost {
     readonly sessionId: string; readonly expectedGeneration: number; readonly patch: SessionRuntimePatch;
     readonly source?: SessionRuntimeMutationSource;
     readonly fresh?: boolean;
+    readonly onStaged?: () => void;
   }, stored: StoredSession, snapshot: SessionRuntimeControlSnapshot): SessionRuntimeMutationResult {
     this.#assertRuntimeHandoffSession(stored);
     const current = snapshot.pending?.profile ?? snapshot.effective!;
     const profile = this.#resolveRuntimeHandoffProfile(stored, input.patch, current);
     const source = input.source ?? "agent";
-    this.#runtimeHandoffs.stage(input.sessionId, snapshot.generation + 1, profile, source, input.fresh);
+    this.#store.transaction(() => {
+      input.onStaged?.();
+      this.#runtimeHandoffs.stage(input.sessionId, snapshot.generation + 1, profile, source, input.fresh);
+    });
     this.#preparedRuntimeHandoffPrompts.delete(input.sessionId);
     const accepted = this.#sessionRuntimeControl.acceptDeferred(input.sessionId, source, profile, snapshot.effective);
     this.#publishSessionRuntimeControlChanged(stored);
@@ -7456,7 +7574,7 @@ export class SessionHost {
     if (groups.taskModels.ownsRoute(item.sessionId, session.profile)) return false;
     const binding = groups.store.binding(item.sessionId);
     return binding !== undefined || groups.remote.owns({ backendId: session.profile.backendId, providerId: session.profile.providerId })
-      || groups.store.snapshot({ backendId: session.profile.backendId, providerId: session.profile.providerId }).config !== undefined;
+      || groups.store.snapshot(session.profile).config !== undefined || groups.service.configuredLocalAccountPool(session.profile) !== undefined;
   }
   #taskModelGroupApplies(item: QueueItemRecord): boolean {
     const models = this.#providerGroups?.taskModels;
@@ -10011,7 +10129,7 @@ export class SessionHost {
       readonly connection: ConnectionRecord;
       readonly operationId: string;
       readonly sourceMessage?: { readonly messageId: string; readonly eventId: string; readonly requireLatestUser?: boolean };
-      readonly editedInput?: Pick<QueuedInput, "prompt" | "overrides">;
+      readonly editedInput?: Pick<QueuedInput, "prompt" | "overrides"> & { readonly inputTraceparent?: string };
       readonly protocol: { readonly kind: "internal" }
         | { readonly kind: "connect"; readonly body: unknown; readonly precondition: (store: OperationalStore) => void };
     }
@@ -10224,7 +10342,8 @@ export class SessionHost {
           }
           if (editedInput !== undefined) {
             const queued = this.commitQueuedInput(store, { operationId: authority.operationId, sessionId, ...editedInput });
-            return { accepted: true, resultCase: "queueItem", entityId: queued.queueItemId } as const;
+            return { accepted: true, resultCase: "queueItem", entityId: queued.queueItemId,
+              ...(editedInput.inputTraceparent === undefined ? {} : { inputTraceparent: editedInput.inputTraceparent }) } as const;
           }
           return { accepted: true, resultCase: "acknowledgement" } as const;
         },
@@ -13148,7 +13267,10 @@ export class SessionHost {
       }
       let target = runtimeBackendId === undefined ? registeredTarget : { ...registeredTarget,
         descriptor: { ...registeredTarget.descriptor, backendId: runtimeBackendId } };
-      const taskModelGroup = authorized ? input.taskModelGroup : undefined;
+      const savedGroupId = !authorized && ("automationOrigin" in input && !input.frozenOccurrenceRouting && input.assertServiceScope
+        || "serviceKind" in input && input.serviceKind === "partner") ? input.savedModelGroupId : undefined;
+      const taskModelGroup = authorized ? input.taskModelGroup : savedGroupId && registeredTarget.descriptor.trusted
+        && !registeredTarget.descriptor.remoteWorkspace ? this.#providerGroups?.taskModels.savedSelection(savedGroupId) : undefined;
       if (taskModelGroup !== undefined) {
         if (!registeredTarget.descriptor.trusted || registeredTarget.descriptor.remoteWorkspace !== undefined || !this.#providerGroups) {
           throw new StoreError("Model groups require a trusted local task workspace.");
@@ -13156,6 +13278,7 @@ export class SessionHost {
         taskModelAssignment = await this.#providerGroups.taskModels.resolve(taskModelGroup, {
           signal: new AbortController().signal,
           accepts: (source, model) => {
+            if (!authorized && source.kind !== "local") return false;
             const backend = this.#store.getBackend(source.backendId).descriptor;
             if (input.permissionMode !== "ask" && !supportsPermissionMode(backend, input.permissionMode)) return false;
             if (input.planMode && backend.capabilities.get("plan_mode")?.supported !== true) return false;
@@ -13386,10 +13509,11 @@ export class SessionHost {
         this.#store.setSetting("service", sessionId, PRIVATE_CREATION_RECEIPT_KEY, { version: 1, operationId: claim.operation.id, phase: "prepared" } satisfies PrivateCreationReceipt);
         input.assertServiceScope(); await input.beforeNativeCreation(sessionId, runtimeTarget); input.assertServiceScope();
       }
-      const creationAuthority = authorized && (runtimeTarget.remoteWorkspace?.kind === "ssh" || taskModelAssignment !== undefined) ? {
+      const creationAuthority = (authorized && runtimeTarget.remoteWorkspace?.kind === "ssh") || taskModelAssignment !== undefined ? {
         assertNativeCreationCurrent: () => {
           this.#assertOpen();
-          this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+          if (authorized) this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+          else if ("assertServiceScope" in input) input.assertServiceScope?.();
           taskModelAssignment?.assertCurrent();
         }
       } : {};
@@ -13672,12 +13796,14 @@ export class SessionHost {
                 automationOccurrenceRouting: input.frozenOccurrenceRouting
               } : {}),
               localRuntimeBackendSelection: runtimeBackendId !== undefined || groupAssignment !== undefined || taskModelAssignment !== undefined,
+              ...(automationOrigin && taskModelAssignment && savedGroupId ? { scheduledModelGroupId: savedGroupId } : {}),
               nativeSessionBlank: nativeStart.kind === "new"
                 && nativeStart.parentNativeReference === undefined
             });
             if (workerWorkspace) store.setSetting("service", sessionId, WORKER_WORKSPACE_BINDING_KEY, workerWorkspace);
             groupAssignment?.commit();
             taskModelAssignment?.bind(sessionId);
+            if (savedGroupId && taskModelAssignment && !creationCancelled) this.#providerGroups!.taskModels.commitBoundRotation(sessionId);
             this.#runtimeHandoffs.finishCreation(claim.operation.id);
             if ("onAdmitted" in input && input.onAdmitted !== undefined) input.onAdmitted(store, created);
             if ("onMessagingAdmitted" in input) input.onMessagingAdmitted?.(store, created);
@@ -15543,6 +15669,7 @@ export class SessionHost {
   }
 
   private async drain(sessionId: string): Promise<void> {
+    if (this.#taskModelGroupSelections.has(sessionId)) return;
     // This synchronous prelude also runs when an older dispatcher still owns
     // the per-Session settlement. Newly committed work must become a durable
     // auth failure immediately instead of waiting behind that native turn.
@@ -21408,6 +21535,7 @@ function createSessionOperationBody(input: SessionCreationInput): unknown {
   return {
     targetId: input.targetId,
     ...("runtimeBackendId" in input && input.runtimeBackendId !== undefined ? { runtimeBackendId: input.runtimeBackendId } : {}),
+    ...("savedModelGroupId" in input && input.savedModelGroupId ? { savedModelGroupId: input.savedModelGroupId } : {}),
     title: input.title,
     ...("provisionalDraftId" in input && input.provisionalDraftId !== undefined ? { provisionalDraftId: input.provisionalDraftId } : {}),
     ...("reuseProvisionalSessionId" in input && input.reuseProvisionalSessionId !== undefined ? { reuseProvisionalSessionId: input.reuseProvisionalSessionId } : {}),
