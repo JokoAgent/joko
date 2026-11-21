@@ -307,6 +307,7 @@ import {
   microphoneMainFrameFromPermissionDetails,
   microphoneMediaTypesFromPermissionDetails
 } from "./microphone-permission.js";
+import { planProjectConfigurationConversion } from "./project-configuration-conversion.js";
 import { createProviderModelRefreshHostLifecycle } from "./provider-model-refresh-lifecycle.js";
 import {
   DesktopGlobalShortcutRegistration,
@@ -8827,6 +8828,14 @@ function configureRegionCaptureShortcut(): boolean {
 }
 
 function registerIpc(): void {
+  ipcMain.handle("joko:project-configuration-preview", (event, profileId: unknown, backend: unknown, files: unknown, scripts: unknown) => {
+    assertTrustedIpcSender(event);
+    const node = managedOrchestratorStatus;
+    if (quitting || node.state !== "ready" || node.connection.profileId !== profileId || !nativeFileActionScope(event).isCurrent()) {
+      throw new Error("Project configuration conversion requires the current desktop-managed node.");
+    }
+    return planProjectConfigurationConversion(backend, files, scripts);
+  });
   ipcMain.handle("joko:region-capture:configure", (event, occurrence: unknown, owner: unknown, accelerator: unknown) => {
     if (desktopRegionCapture === undefined || quitting
       || !(owner === null || typeof owner === "string" && owner.length >= 1 && owner.length <= 4096)
