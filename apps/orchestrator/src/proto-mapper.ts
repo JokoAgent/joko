@@ -344,6 +344,7 @@ export class ProtoMappingError extends Error {
 }
 
 export interface EventMappingContext {
+  readonly inputTrace?: { readonly traceId: string; readonly parentSpanId: string };
   /** An inherited native record still advances stream cursors without becoming child-visible history. */
   readonly hideSideChatHistoryPrefix?: true;
   readonly sharedTaskAuthor?: import("@joko/store").SharedTaskAuthor;
@@ -3012,9 +3013,9 @@ export function toProtoEvent(event: PersistedEvent, context: EventMappingContext
     generation: unsignedBigInt(event.generation, "event.identity.generation"),
     sequence: event.sequence,
     trace: message<TraceContext>("joko.v1.TraceContext", {
-      traceId: event.traceId,
+      traceId: context.inputTrace?.traceId ?? event.traceId,
       spanId: "",
-      parentSpanId: ""
+      parentSpanId: context.inputTrace?.parentSpanId ?? ""
     })
   });
   return message<ProtoEvent>("joko.v1.Event", {
@@ -5554,6 +5555,7 @@ function toProtoScheduleExecution(value: unknown): ScheduleExecutionSnapshot {
     ? record.extraDirectoryIds.filter((entry): entry is string => typeof entry === "string")
     : [];
   return message<ScheduleExecutionSnapshot>("joko.v1.ScheduleExecutionSnapshot", {
+    taskModelGroupId: stringField(record, "taskModelGroupId"),
     model: providerId === undefined || modelId === undefined
       ? undefined
       : toProtoModelSelection(providerId, modelId, stringField(record, "effort"), record["fastMode"] === "ultrafast" ? "ultrafast" : booleanField(record, "fastMode") ?? false),
@@ -5601,6 +5603,7 @@ function toProtoScheduleExecution(value: unknown): ScheduleExecutionSnapshot {
 function fromProtoScheduleExecution(value: ScheduleExecutionSnapshot | undefined): unknown {
   if (value === undefined) return {};
   const base = {
+    ...(value.taskModelGroupId === undefined ? {} : { taskModelGroupId: requiredProtoText(value.taskModelGroupId, "schedule.execution.task_model_group_id", 96) }),
     ...(value.model?.model?.providerId === undefined ? {} : { providerId: value.model.model.providerId }),
     ...(value.model?.model?.modelId === undefined ? {} : { modelId: value.model.model.modelId }),
     ...(value.model?.effortId === undefined || value.model.effortId === "" ? {} : { effort: value.model.effortId }),

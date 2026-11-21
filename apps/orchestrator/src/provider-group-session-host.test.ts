@@ -13,18 +13,21 @@ import { BackendInstanceRegistry } from "./backend-instance-registry.js";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import { ProviderGroupRuntime, providerGroupDefaultMember } from "./provider-group-runtime.js";
 import { SessionHost } from "./session-host.js";
+import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { ProviderGroupService } from "./provider-group-service.js";
 import { providerGroupQuota } from "./provider-group-quota.js";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { createProviderGroupConnectService } from "./provider-group-connect-service.js";
+import { isOfficialOpenAiKeyModel, localOpenAiPoolKey, type LocalOpenAiAccountIdentity } from "./local-openai-pool.js";
+import type { ProviderDescriptor } from "./credential-manager.js";
 import { ProviderGroupRemoteRouter } from "./provider-group-remote.js";
 import { toProtoQueueItem } from "./proto-mapper.js";
 import { mkdtemp } from "./test-paths.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); });
-async function fixture(taskModels = false) {
+async function fixture(taskModels = false, openAiAccount?: (backend: string, provider: string, model: string) => LocalOpenAiAccountIdentity | undefined) {
   const root = await mkdtemp(join(tmpdir(), "joko-group-host-")), store = new OperationalStore(join(root, "store.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] }); await artifacts.initialize();
   const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes" ? { ...capability, options: ["ask", "auto", "bypassPermissions"] } : capability) };
@@ -35,25 +38,65 @@ async function fixture(taskModels = false) {
   const host = new SessionHost(store, artifacts, registry.availableAdapters(), { backendDescriptors: registry.descriptors(), backendDescriptorsAlreadyPublished: true }); await host.initialize();
   const sources = { groupCatalog: () => [], installGroupSwitch: () => {}, installGroupStore: () => {}, sourceKind: () => undefined } as unknown as HostedAgentSources;
   const groups = new ProviderGroupRuntime({ store, registry, sources, nodeId: "group-node", nodeName: () => "This node", ownerGeneration: () => "owner-1",
-    now: () => Date.now(),
+    now: () => Date.now(), ...(openAiAccount ? { openAiAccount } : {}),
     sessions: host.providerGroupSessionPort(), readAccountUsage: async () => undefined, activeTurns: (backend, provider) => host.activeProviderTurns(backend, provider), assertRemoteAllowed: () => {} }); host.installProviderGroupRuntime(groups);
   await host.registerTarget({ id: "target", backendId: first.id, displayName: "Workspace", workspaceRoot: root, managed: false, trusted: true });
   const connection = store.createConnection({ id: "controller", name: "Owner", authKeyDigest: "digest" });
   cleanups.push(async () => { await host.dispose(); await groups.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const key = { backendId: first.id, providerId: "test" }, members = groups.sources().filter(row => row.providerId === "test").map(providerGroupDefaultMember);
   const create = (id: string) => host.createSession({ operationId: id, connection, targetId: "target", title: "Grouped task", providerId: "test", modelId: "text", effort: "medium", permissionMode: "ask", planMode: false, fastMode: false });
-  const send = (sessionId: string, id: string) => host.enqueueInput({ operationId: id, connection, sessionId, prompt: prompt(id) }).value;
+  const send = (sessionId: string, id: string, text = id) => host.enqueueInput({ operationId: id, connection, sessionId, prompt: prompt(text) }).value;
   return { root, store, host, groups, registry, first, second, key, members, create, send, connection };
 }
 const prompt = (text: string): PromptInput => ({ text, images: [], files: [], mentions: [], disposition: "prompt" });
+
+it("admits only authenticated official Responses API keys for the requested wire model", () => {
+  const key = { enabled: true, authenticationState: "authenticated", kind: "custom_endpoint", credentialOrigin: "https://api.openai.com",
+    provider: { id: "custom", baseUrl: "https://api.openai.com/v1/", api: "openai-responses", apiKeyEnv: "TEST_KEY", models: [{ id: "exact" }] } } as ProviderDescriptor;
+  expect(isOfficialOpenAiKeyModel(key, "exact")).toBe(true);
+  expect(isOfficialOpenAiKeyModel(key, "alias")).toBe(false);
+  for (const baseUrl of ["https://other.test/v1", "https://api.openai.com/v1?override=1", "https://api.openai.com/v2"]) {
+    expect(isOfficialOpenAiKeyModel({ ...key, provider: { ...key.provider, baseUrl } }, "exact")).toBe(false);
+  }
+  expect(isOfficialOpenAiKeyModel({ ...key, provider: { ...key.provider, models: [{ id: "exact", baseUrl: "https://other.test/v1" }] } }, "exact")).toBe(false);
+  expect(isOfficialOpenAiKeyModel({ ...key, requestPath: "/chat/completions" }, "exact")).toBe(false);
+});
+
+it("opts a local subscription into an exact account pool, switches its owned send and keeps the pool private", async () => {
+  let subscriptionReady = true;
+  const f = await fixture(false, (backend, provider, model) => provider !== "test" || model !== "text" ? undefined
+    : backend === "group-first" ? subscriptionReady ? { kind: "subscription", generation: "original" } : undefined : { kind: "key", generation: "key-1" });
+  const client = (management: boolean) => createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(contract.ProviderGroupService,
+    createProviderGroupConnectService(f.groups.connectOptions(() => ({ id: "owner", management, trust: "owner", assertCurrent() {} }))))));
+  const owner = client(true), peer = client(false), source = { backendId: f.second.id, providerId: "test" };
+  expect((await owner.getLocalOpenAiPool({ target: f.key })).accounts.filter(account => account.included)).toHaveLength(1);
+  await expect(peer.setLocalOpenAiPoolMember({ target: f.key, source, included: true })).rejects.toThrow(/permission_denied/i);
+  await expect(owner.setLocalOpenAiPoolMember({ target: f.key, source: { ...source, providerId: "vision" }, included: true })).rejects.toThrow();
+  const saved = await owner.setLocalOpenAiPoolMember({ target: f.key, source, included: true });
+  expect(saved.pool?.accounts.filter(row => row.included)).toHaveLength(2);
+  await expect(owner.setLocalOpenAiPoolMember({ target: source, source: f.key, included: true })).rejects.toThrow();
+  expect((await owner.listProviderGroups({})).groups).toEqual([]);
+  await expect(peer.getProviderGroup({ key: localOpenAiPoolKey(f.key) })).rejects.toThrow(/permission_denied/i);
+  const sessionId = (await f.create("mixed-account-task")).value.sessionId;
+  expect(f.groups.store.binding(sessionId)).toMatchObject({ group: localOpenAiPoolKey(f.key), backendId: f.first.id });
+  const original = f.store.getSession(sessionId).descriptor.binding;
+  subscriptionReady = false;
+  const send = vi.spyOn(f.second, "send"), queued = f.send(sessionId, "send-via-key");
+  await until(() => f.store.getQueueItem(queued.queueItemId).state === "completed");
+  expect(send).toHaveBeenCalledOnce();
+  expect(f.store.getSession(sessionId).descriptor).toMatchObject({ id: sessionId, targetId: "target", backendId: f.second.id, modelId: "text" });
+  expect(f.store.getSession(sessionId).descriptor.binding.opaqueRef).not.toBe(original.opaqueRef);
+  await owner.setLocalOpenAiPoolMember({ target: f.key, source, included: false, expectedRevision: saved.pool!.revision });
+  expect(f.groups.store.bindingRecord(sessionId)?.released).toBe(true);
+});
 async function until(predicate: () => boolean): Promise<void> { await vi.waitFor(() => expect(predicate()).toBe(true), { timeout: 8000, interval: 10 }); }
 
-function taskModelGroup(f: Awaited<ReturnType<typeof fixture>>, strategy: contract.TaskModelGroupStrategy) {
+function taskModelGroup(f: Awaited<ReturnType<typeof fixture>>, strategy: contract.TaskModelGroupStrategy, firstWeight?: number) {
   const sources = f.groups.taskModels.list().sources;
   const text = sources.find(row => row.source?.backendId === f.first.id && row.source.modelId === "text")!.source!;
   const image = sources.find(row => row.source?.backendId === f.second.id && row.source.modelId === "multimodal")!.source!;
   const group = message(contract.TaskModelGroupSchema, { groupId: "work", name: "Work", strategy,
-    preferVisionWithImages: true, effortId: "high", candidates: [{ source: text }, { source: image }] });
+    preferVisionWithImages: true, effortId: "high", candidates: [{ source: text, weight: firstWeight }, { source: image }] });
   const config = f.groups.taskModels.save(0n, [group]);
   const selection = (hasImages = false) => message(contract.TaskModelGroupSelectionSchema, { groupId: "work", expectedRevision: config.revision, hasImages });
   const preview = (hasImages = false) => f.groups.taskModels.preview(selection(hasImages), new AbortController().signal);
@@ -94,6 +137,127 @@ it("rotates across exact accounts and Backends after first input, and binds the 
   const exact = (await f.create("exact-outside-group")).value.sessionId;
   expect(f.groups.taskModels.binding(exact)).toBeUndefined();
   expect(f.store.getSession(exact).descriptor).toMatchObject({ backendId: f.first.id, providerId: "test", modelId: "text" });
+});
+
+it("resolves a saved Partner route and a persistent Schedule on their owner, retaining the adopted occurrence route", async () => {
+  const f = await fixture(true);
+  const group = taskModelGroup(f, contract.TaskModelGroupStrategy.ROUND_ROBIN);
+  const partner = { operationId: "partner-group-first", serviceKind: "partner" as const, targetId: "target", title: "Partner",
+    savedModelGroupId: "work", providerId: "test", modelId: "text", fastMode: false, planMode: false, permissionMode: "ask" as const };
+  const first = await f.host.createServiceSession(partner);
+  expect(f.groups.taskModels.binding(first.value.sessionId)?.source.backendId).toBe(f.first.id);
+  expect((await f.host.createServiceSession(partner)).replayed).toBe(true);
+  expect((await group.preview()).selected?.source).toEqual(group.image);
+  f.store.upsertSchedule({ id: "grouped-schedule", backendId: f.first.id, targetId: "target", sessionMode: "persistent",
+    name: "Grouped job", kind: "manual", timezone: "UTC", enabled: true, prompt: prompt("Run once"),
+    executionSnapshot: { taskModelGroupId: "work", providerId: "test", modelId: "text", permissionMode: "ask" },
+    overlapPolicy: "queue", misfirePolicy: "run_once" });
+  const scheduler = new ScheduleCoordinator(f.store, f.host);
+  try {
+    const result = await scheduler.runNowWithResult("grouped-schedule", "group-fire");
+    expect(result.status).toBe("queued");
+    const session = f.store.getSession(result.sessionId!).descriptor;
+    expect(session).toMatchObject({ targetId: "target", backendId: f.second.id, modelId: "multimodal", automationOrigin: { scheduleId: "grouped-schedule" } });
+    expect(f.store.getSchedule("grouped-schedule").sessionId).toBe(session.id);
+    expect((await group.preview()).selected?.source).toEqual(group.text);
+    await until(() => f.store.findQueueItemByRunId(session.id, result.runId, { includeCleared: true })?.state === "completed");
+    const next = await scheduler.runNowWithResult("grouped-schedule", "group-fire-next");
+    expect(next).toMatchObject({ status: "queued", sessionId: session.id });
+    expect(f.store.findQueueItemByRunId(session.id, next.runId, { includeCleared: true })?.executionOverrides).toMatchObject({ modelId: "multimodal" });
+    expect((await group.preview()).selected?.source).toEqual(group.text);
+    await until(() => f.store.findQueueItemByRunId(session.id, next.runId, { includeCleared: true })?.state === "completed");
+    f.groups.taskModels.save(group.config.revision, []);
+    const plain = await f.host.createServiceSession({ ...partner, operationId: "deleted-group-partner" });
+    expect(f.store.getSession(plain.value.sessionId).descriptor).toMatchObject({ backendId: f.first.id, modelId: "text" });
+    expect(f.groups.taskModels.binding(plain.value.sessionId)).toBeUndefined();
+  } finally { scheduler.stop(); }
+});
+
+it("applies smooth task-model weights once per adopted input and never advances them on previews", async () => {
+  const f = await fixture(true), group = taskModelGroup(f, contract.TaskModelGroupStrategy.WEIGHTED, 3);
+  for (const [index, source] of [group.text, group.text, group.image, group.text].entries()) {
+    expect((await group.preview()).selected?.source).toEqual(source);
+    const id = (await group.create(`weighted-create-${index}`)).value.sessionId;
+    expect((await group.preview()).selected?.source).toEqual(source);
+    const queued = f.send(id, `weighted-input-${index}`);
+    await until(() => f.store.getQueueItem(queued.queueItemId).state === "completed");
+    f.groups.taskModels.commitBoundRotation(id);
+  }
+});
+
+it("retains the last usable drain member after an earlier account recovers", async () => {
+  const f = await fixture(true), group = taskModelGroup(f, contract.TaskModelGroupStrategy.DRAIN);
+  const read = f.groups.directory.read.bind(f.groups.directory);
+  let firstLimited = true;
+  vi.spyOn(f.groups.directory, "read").mockImplementation(async (...args) => {
+    const status = await read(...args);
+    return firstLimited && args[0].backendId === f.first.id ? { ...status, available: false, quota: { limited: true } } : status;
+  });
+  const id = (await group.create("drain-create")).value.sessionId, queued = f.send(id, "drain-input");
+  await until(() => f.store.getQueueItem(queued.queueItemId).state === "completed");
+  firstLimited = false;
+  expect((await group.preview()).selected?.source).toEqual(group.image);
+});
+
+it("uses the tightest live long window for headroom, keeping group order on ties", async () => {
+  const f = await fixture(true), group = taskModelGroup(f, contract.TaskModelGroupStrategy.HEADROOM);
+  let firstUsed: number | undefined;
+  vi.spyOn(f.groups.directory.options.quotas.options, "readLocal").mockImplementation(async member => {
+    const used = member.backendId === f.first.id ? firstUsed : 30;
+    return used === undefined ? undefined : { providerId: member.providerId, observedAt: Date.now(),
+      primaryWindow: { windowMinutes: 300, usedPercent: 96 }, secondaryWindow: { windowMinutes: 10_080, usedPercent: used } };
+  });
+  expect((await group.preview()).selected?.source).toEqual(group.image);
+  firstUsed = 30;
+  expect((await group.preview()).selected?.source).toEqual(group.text);
+  firstUsed = 31;
+  expect((await group.preview()).selected?.source).toEqual(group.image);
+});
+
+it("selects a model group on an existing task and holds a new input until the chosen Backend owns it", async () => {
+  const f = await fixture(true);
+  const group = taskModelGroup(f, contract.TaskModelGroupStrategy.ROUND_ROBIN);
+  const sessionId = (await f.create("existing-ordinary-task")).value.sessionId;
+  const generation = BigInt(f.store.getSession(sessionId).descriptor.binding.generation);
+  const initial = f.host.getSessionRuntimeControl(sessionId).generation;
+  const pick = (expectedGeneration: number) => f.host.selectTaskModelGroup({
+    sessionId, sessionGeneration: generation, expectedGeneration, selection: group.selection(), assertOwner: () => undefined
+  });
+  expect(f.host.taskModelGroupSelectionState(sessionId)).toEqual({ taskModelGroupSelectionAvailable: true });
+  await pick(initial);
+  expect(f.host.taskModelGroupSelectionState(sessionId)).toMatchObject({ taskModelGroupId: "work" });
+  expect(f.store.getSession(sessionId).descriptor.binding.generation).toBe(Number(generation));
+  await expect(pick(initial)).rejects.toThrow(/changed/u);
+  expect((await group.preview()).selected?.source).toEqual(group.image);
+
+  let release!: () => void;
+  let reading = false;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const read = f.groups.directory.read.bind(f.groups.directory);
+  const waitForSelection = vi.spyOn(f.groups.directory, "read").mockImplementation(async (...args) => {
+    reading = true;
+    await gate;
+    return read(...args);
+  });
+  const oldBackend = vi.spyOn(f.first, "send"), chosenBackend = vi.spyOn(f.second, "send");
+  const choosing = pick(f.host.getSessionRuntimeControl(sessionId).generation);
+  let queued: ReturnType<typeof f.send>;
+  try {
+    await until(() => reading);
+    queued = f.send(sessionId, "input-while-choosing-group", "input while choosing the next group source");
+    expect(f.store.getQueueItem(queued.queueItemId).state).toBe("accepted");
+    expect(oldBackend).not.toHaveBeenCalled();
+  } finally {
+    release();
+    try { await choosing; }
+    finally { waitForSelection.mockRestore(); }
+  }
+  await until(() => f.store.getQueueItem(queued.queueItemId).state === "completed");
+  expect(oldBackend).not.toHaveBeenCalled();
+  expect(chosenBackend).toHaveBeenCalledOnce();
+  expect(f.store.getSession(sessionId).descriptor).toMatchObject({ backendId: f.second.id, modelId: "multimodal", targetId: "target" });
+  expect(f.groups.taskModels.binding(sessionId)?.source).toEqual({ sourceKey: group.image.sourceKey,
+    backendId: f.second.id, providerId: "vision", modelId: "multimodal" });
 });
 
 it("retains the earliest eligible quota-limited route and its original input through queue admission", async () => {
@@ -439,6 +603,73 @@ it("keeps an admitted ask-only permission override while switching an unavailabl
   await until(() => f.store.getQueueItem(queued.queueItemId).state === "completed");
   expect(f.store.getSession(sessionId).descriptor.backendId).toBe(f.second.id);
   expect(f.store.getQueueItem(queued.queueItemId).executionOverrides?.permissionMode).toBe("ask");
+});
+
+it("reserves only open computer slots and reports saturation through the owner route until release", async () => {
+  const f = await fixture(), members = f.members.map(member => ({ ...member, capacity: 1 }));
+  f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members }, 0n);
+  const [a, b] = members.map(member => member.key) as [string, string];
+  const signal = new AbortController().signal;
+  const pick = (sessionId: string, exclude?: ReadonlySet<string>) => f.groups.router.pick({
+    sessionId, group: f.key, agentKind: "fake", modelId: "text", ownTask: true,
+    profile: { ...f.key, modelId: "text", fastMode: false }, ...(exclude ? { exclude } : {})
+  }, signal);
+  const [first, second] = await Promise.all([pick("first"), pick("second")]);
+  expect(new Set([first.member.key, second.member.key])).toEqual(new Set([a, b]));
+  const counts = () => members.map(member => f.groups.leases.count(member.key));
+  expect(counts()).toEqual([1, 1]);
+  await expect(pick("full")).rejects.toMatchObject({ full: true, code: "PROVIDER_GROUP_FULL", retryAt: undefined });
+  await expect(pick("excluded", new Set([a, b]))).rejects.toMatchObject({ full: false });
+  const transport = createRouterTransport(router => router.service(contract.ProviderGroupService, createProviderGroupConnectService({
+    service: f.groups.service, usage: f.groups.usage, schedulingState: async () => ({ activeTurns: 0 }),
+    authenticate: () => ({ id: "peer-owner", trust: "owner", management: false, assertCurrent: () => {} }), assertRemoteAllowed: () => {}
+  })));
+  const peer = { captureGroupPeer: () => ({ transport, nativeBackendId: f.first.id, ownerNodeId: "group-node", assertCurrent: () => {} }) } as unknown as HostedAgentSources;
+  const remote = new ProviderGroupRemoteRouter({ store: f.groups.store, sources: peer, directory: f.groups.directory,
+    leases: f.groups.leases, localNodeId: "receiver", ownerGeneration: () => "receiver-owner" });
+  await expect(remote.pick({ sessionId: "remote-full", group: f.key, agentKind: "fake", modelId: "text", ownTask: false,
+    profile: { ...f.key, modelId: "text", fastMode: false } }, signal)).rejects.toMatchObject({ code: "PROVIDER_GROUP_FULL", retryAt: undefined });
+  expect(counts()).toEqual([1, 1]);
+  second.release();
+  const reopened = await pick("after-release");
+  expect(reopened.member.key).toBe(second.member.key);
+  first.release(); reopened.release();
+  expect(counts()).toEqual([0, 0]);
+
+  // An independently running turn and a provisional group pick consume separate slots.
+  f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members: [{ ...members[0]!, capacity: 2 }, members[1]!] }, 1n);
+  vi.spyOn(f.groups.directory.options, "running").mockImplementation(source => source.key === a ? 1 : 0);
+  const remaining = await pick("remaining", new Set([b]));
+  await expect(pick("no-spare", new Set([b]))).rejects.toMatchObject({ full: true });
+  remaining.release();
+});
+
+it("keeps unknown computer quotas in order and filters measured pace, tight windows and exclusions before reserving", async () => {
+  const f = await fixture(), [a, b] = f.members.map(member => member.key) as [string, string];
+  f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members: f.members }, 0n);
+  const now = Date.now(), signal = new AbortController().signal;
+  let firstUsed: number | undefined, fiveHourUsed = 0;
+  vi.spyOn(f.groups.directory.options.quotas.options, "readLocal").mockImplementation(async member => {
+    const usedPercent = member.key === a ? firstUsed : 0;
+    return usedPercent === undefined ? undefined : { providerId: member.providerId, observedAt: now,
+      primaryWindow: { usedPercent: member.key === a ? fiveHourUsed : 0, windowMinutes: 300, resetAt: now + 2 * 3_600_000 },
+      secondaryWindow: { usedPercent, windowMinutes: 10_080, resetAt: now + 8 * 86_400_000 } };
+  });
+  const pick = async (exclude?: ReadonlySet<string>) => {
+    const assignment = await f.groups.router.pick({ sessionId: "ordered", group: f.key, agentKind: "fake", modelId: "text", ownTask: true,
+      profile: { ...f.key, modelId: "text", fastMode: false }, ...(exclude ? { exclude } : {}) }, signal);
+    assignment.release(); return assignment.member.key;
+  };
+  expect(await pick()).toBe(a);
+  expect(await pick(new Set([a]))).toBe(b);
+  firstUsed = 10;
+  expect(await pick()).toBe(a);
+  firstUsed = 10.01;
+  expect(await pick()).toBe(b);
+  firstUsed = 0; fiveHourUsed = 85;
+  expect(await pick()).toBe(b);
+  f.groups.router.markTried("ordered", b);
+  expect(await pick()).toBe(a);
 });
 
 it("selects members by the exact requested speed without substituting ordinary Fast for Ultrafast", async () => {
