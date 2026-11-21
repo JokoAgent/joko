@@ -691,6 +691,8 @@ interface JokoDesktopApi {
       hint: "system-resume" | "screen-unlock" | "meaningful-foreground"
     ) => void): () => void;
   };
+  readonly previewProjectConfiguration?: (profileId: string, ...args: Parameters<import("./project-configuration-conversion.js").ProjectConversionPlanner>) =>
+    ReturnType<import("./project-configuration-conversion.js").ProjectConversionPlanner>;
   readonly microphone: {
     getPermission(): Promise<{ readonly status: "granted" | "denied" | "prompt" | "unknown" }>;
     openSettings(): Promise<boolean>;
