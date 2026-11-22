@@ -692,6 +692,10 @@ interface JokoDesktopApi {
     ) => void): () => void;
   };
   readonly voiceSpeaker?: import("@joko/contracts").DesktopSpeakerApi;
+  readonly performanceRecording?: {
+    run(command: "state" | "start" | "stop" | "reveal" | "retire", profileId: string): Promise<"idle" | "recording" | "busy" | "ready">;
+    onOpen(listener: () => void): () => void;
+  };
   readonly previewProjectConfiguration?: (profileId: string, ...args: Parameters<import("./project-configuration-conversion.js").ProjectConversionPlanner>) =>
     ReturnType<import("./project-configuration-conversion.js").ProjectConversionPlanner>;
   readonly microphone: {
