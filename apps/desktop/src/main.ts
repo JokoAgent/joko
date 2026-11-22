@@ -307,6 +307,7 @@ import {
   microphoneMainFrameFromPermissionDetails,
   microphoneMediaTypesFromPermissionDetails
 } from "./microphone-permission.js";
+import { registerDesktopSpeakerIpc } from "./voice-speaker.js";
 import { planProjectConfigurationConversion } from "./project-configuration-conversion.js";
 import { createProviderModelRefreshHostLifecycle } from "./provider-model-refresh-lifecycle.js";
 import {
@@ -8835,6 +8836,17 @@ function registerIpc(): void {
       throw new Error("Project configuration conversion requires the current desktop-managed node.");
     }
     return planProjectConfigurationConversion(backend, files, scripts);
+  });
+  registerDesktopSpeakerIpc(ipcMain, {
+    directory: () => app.getPath("userData"),
+    assertSource: event => {
+      if (quitting) throw new Error("The voice filter is shutting down.");
+      assertTrustedIpcSender(event);
+    },
+    hasProfile: async profileId => await readCredential(profileId) !== undefined,
+    storageAvailable: secureStorageAvailable,
+    encrypt: text => safeStorage.encryptString(text),
+    decrypt: ciphertext => safeStorage.decryptString(ciphertext)
   });
   ipcMain.handle("joko:region-capture:configure", (event, occurrence: unknown, owner: unknown, accelerator: unknown) => {
     if (desktopRegionCapture === undefined || quitting
