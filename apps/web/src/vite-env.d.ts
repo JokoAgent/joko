@@ -691,6 +691,7 @@ interface JokoDesktopApi {
       hint: "system-resume" | "screen-unlock" | "meaningful-foreground"
     ) => void): () => void;
   };
+  readonly voiceSpeaker?: import("@joko/contracts").DesktopSpeakerApi;
   readonly previewProjectConfiguration?: (profileId: string, ...args: Parameters<import("./project-configuration-conversion.js").ProjectConversionPlanner>) =>
     ReturnType<import("./project-configuration-conversion.js").ProjectConversionPlanner>;
   readonly microphone: {
