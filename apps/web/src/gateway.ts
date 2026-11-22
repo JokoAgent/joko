@@ -3558,6 +3558,22 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return this.sessionRuntimeGateway().getSessionRuntimeControl(sessionId);
   }
 
+  async getSessionCodeHostReferences(sessionId: string, signal?: AbortSignal) {
+    const scope = this.captureActionScope(signal);
+    const result = await createClient(SessionService, scope.transport).getSessionCodeHostReferences({ sessionId }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    if (result.references === undefined) throw new GatewayError("The task pull request associations are unavailable.");
+    return result.references;
+  }
+
+  async setSessionCodeHostReferences(input: Parameters<NonNullable<OperationApi["setSessionCodeHostReferences"]>>[0], signal?: AbortSignal) {
+    const scope = this.captureActionScope(signal);
+    const result = await createClient(SessionService, scope.transport).setSessionCodeHostReferences(input, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    if (result.references === undefined) throw new GatewayError("The task pull request associations are unavailable.");
+    return result.references;
+  }
+
   setRuntimeModel(sessionId: string, selection: SessionRuntimeModelSelection): Promise<void> {
     if (this.#taskSharing !== undefined) return this.setSharedTaskRuntime(sessionId, selection);
     return this.sessionRuntimeGateway().setRuntimeModel(sessionId, selection);
@@ -4512,7 +4528,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (scriptMode && draft.sessionMode === "persistent") throw new GatewayError("Script schedules require fresh or bound task mode.");
     if (draft.sessionMode === "bound" && !draft.sessionId) throw new GatewayError("Choose a task for the bound schedule.");
     const followPullRequest = draft.followPullRequest == null ? draft.followPullRequest : normalizeSchedulePullRequestRule(draft.followPullRequest);
-    if (draft.followPullRequest != null && followPullRequest === undefined) throw new GatewayError("Select a valid GitHub pull request and condition.");
+    if (draft.followPullRequest != null && followPullRequest === undefined) throw new GatewayError("Select a valid GitHub pull request or GitLab merge request and condition.");
     if (draft.scriptTimeoutMs !== undefined && (!Number.isSafeInteger(draft.scriptTimeoutMs) || draft.scriptTimeoutMs <= 0)) {
       throw new GatewayError("Script timeout must be a positive whole number of milliseconds.");
     }
@@ -4534,7 +4550,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           : ScheduleSessionMode.BOUND,
       recurrence: scheduleRecurrence(draft),
       timeZone: draft.timezone,
-      input: { parts: draft.inputText.trim().length === 0 ? [] : [{ content: { case: "text", value: draft.inputText } }] },
+      input: draft.original?.input && draft.inputText === draft.original.inputText
+        ? draft.original.input
+        : { parts: draft.inputText.trim().length === 0 ? [] : [{ content: { case: "text", value: draft.inputText } }] },
       execution: {
         ...(!scriptMode && draft.providerId.length > 0 && draft.modelId.length > 0 ? { model: { model: { providerId: draft.providerId, modelId: draft.modelId }, effortId: draft.effort ?? "", ...encodeModelSpeed(draft.fastMode) } } : {}),
         taskModelGroupId: scriptMode ? undefined : draft.taskModelGroupId,
@@ -4570,9 +4588,16 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       misfirePolicy: draft.misfirePolicy === "skip" ? ScheduleMisfirePolicy.SKIP : ScheduleMisfirePolicy.RUN_ONCE,
       enabled: draft.enabled
     });
-    await this.submit(scheduleId === undefined
-      ? { case: "createSchedule", value: { schedule } }
-      : { case: "updateSchedule", value: { scheduleId, schedule } }, true);
+    if (scheduleId === undefined) {
+      await this.submit({ case: "createSchedule", value: { schedule } }, true);
+      return;
+    }
+    if (draft.original?.id !== scheduleId || draft.original.revision === undefined) {
+      throw new GatewayError("Reopen the schedule to edit its current revision.");
+    }
+    await this.submit({ case: "updateSchedule", value: { scheduleId, schedule } }, true, [{
+      entity: { kind: EntityKind.SCHEDULE, id: scheduleId }, expectedRevision: { value: draft.original.revision }
+    }]);
   }
 
   async listScheduleRunHistory(scheduleId: string, pageToken = "", pageSize = 20): Promise<ScheduleHistoryPageView> {
@@ -15950,6 +15975,7 @@ function validatedCodeHostPullRequestProjection(
 ): NonNullable<NonNullable<SessionView["codeHostPullRequests"]>[number]["projection"]> {
   const title = boundedCodeHostDisplayText(value.title, 512);
   const headBranch = boundedCodeHostBranch(value.headBranch);
+  const checks = value.checks;
   if (
     title === undefined
     || headBranch === undefined
@@ -15973,6 +15999,9 @@ function validatedCodeHostPullRequestProjection(
         ...(value.unresolvedReviewThreadCount === undefined
           ? {}
           : { unresolvedReviewThreadCount: value.unresolvedReviewThreadCount }),
+        ...(value.hasConflicts === undefined ? {} : { hasConflicts: value.hasConflicts }),
+        ...(checks === undefined || checks.total > 100 || checks.total !== checks.passed + checks.failed + checks.pending + checks.skipped
+          ? {} : { checks: { total: checks.total, passed: checks.passed, failed: checks.failed, pending: checks.pending, skipped: checks.skipped } }),
         observedAt: timestampMs(value.observedAt)
   };
 }
@@ -15987,7 +16016,7 @@ function assertCodeHostPullRequestReference(
     || reference.host.length > 255
     || reference.host !== reference.host.toLocaleLowerCase("en-US")
     || /[\u0000-\u0020\u007f]/u.test(reference.host)
-    || !repositoryPart.test(reference.repositoryOwner)
+    || !reference.repositoryOwner.split("/").every(part => repositoryPart.test(part))
     || !repositoryPart.test(reference.repositoryName)
     || !Number.isSafeInteger(number)
     || number <= 0
@@ -16020,10 +16049,11 @@ function isCanonicalCodeHostPullRequestWebUrl(
     || url.search !== ""
     || url.hash !== ""
   ) return false;
-  const owner = encodeURIComponent(repositoryOwner);
+  const owner = repositoryOwner.split("/").map(encodeURIComponent).join("/");
   const repository = encodeURIComponent(repositoryName);
-  return url.pathname === `/${owner}/${repository}/pull/${number}`
-    || url.pathname === `/${owner}/${repository}/-/merge_requests/${number}`;
+  return !repositoryOwner.includes("/") && url.pathname === `/${owner}/${repository}/pull/${number}`
+    || host !== "github.com" && /^[a-z\d](?:[a-z\d.-]*[a-z\d])?$/iu.test(host)
+      && url.pathname === `/${owner}/${repository}/-/merge_requests/${number}`;
 }
 
 function boundedCodeHostDisplayText(value: unknown, maximumLength: number): string | undefined {
@@ -17334,6 +17364,7 @@ function mapSchedule(schedule: Schedule): ScheduleView {
   return {
     id: schedule.scheduleId,
     name: schedule.displayName,
+    revision: schedule.version?.revision?.value,
     source: schedule.source === ScheduleSource.PROJECT ? "project" : "user",
     ...(schedule.projectConfigId.length === 0 ? {} : { projectConfigId: schedule.projectConfigId }),
     ...(schedule.projectConfigPath.length === 0 ? {} : { projectConfigPath: schedule.projectConfigPath }),
@@ -17352,6 +17383,7 @@ function mapSchedule(schedule: Schedule): ScheduleView {
     expression,
     timezone: schedule.timeZone,
     inputText: inputText(schedule.input),
+    input: schedule.input,
     executionMode: schedule.execution?.executionMode === ScheduleExecutionMode.SCRIPT ? "script" : "agent",
     ...(schedule.execution?.script === undefined ? {} : {
       script: {

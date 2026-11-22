@@ -36,6 +36,7 @@ import {
 } from "@joko/adapter-pi";
 import {
   createAuthenticatedCodeHostProvider,
+  createGitLabCodeHostProvider,
   createGhCliTokenSource,
   createPublicCodeHostProvider,
   type CodeHostProvider,
@@ -453,6 +454,7 @@ export function composeCodeHostProviders(
     ? Object.freeze([publicProvider])
     : Object.freeze([
       createAuthenticatedCodeHostProvider({ authorization, ...(credentialSource === undefined ? {} : { credentialSource }) }),
+      createGitLabCodeHostProvider({ authorization }),
       publicProvider
     ]);
 }
@@ -625,6 +627,7 @@ export interface OrchestratorApplication {
   readonly sessionNavigation?: SessionNavigationCoordinator;
   /** Capability-owned code-host adapters; each resolves its own credential reference. */
   readonly codeHostProviders?: readonly CodeHostProvider[];
+  readonly codeHostAssociationProviders?: (scope: CodeHostSessionAuthorizationPort) => readonly CodeHostProvider[];
   readonly codeHostCredentials?: GhCliTokenSource;
   /** Publishes a fresh immutable generation for new runtimes without interrupting active ones. */
   readonly refreshPiGeneration?: () => Promise<void>;
@@ -825,6 +828,7 @@ export async function createOrchestratorApplication(
       { store, hostedAgentSources, providerGroups }, backendId, providerId, modelId)
   });
   const codeHostCredentials = dependencies.codeHostCredentials ?? (dependencies.codeHostProviders === undefined ? createGhCliTokenSource() : undefined);
+  const projectCodeHost = new CodeHostProjectProvider(codeHostCredentials && { credentials: codeHostCredentials });
   const codeHostProviders = composeCodeHostProviders(
     dependencies.codeHostProviders,
     new OperationalCodeHostSessionAuthorization(store),
@@ -981,7 +985,7 @@ export async function createOrchestratorApplication(
     iceConfiguration: serverAccessMedia.ice
   });
   const remoteExecution = new RemoteExecutionRouter({ hosts: remoteHosts, peers: devicePeers });
-  const partnerHomeProjects = new PartnerHomeProjects({ execution: remoteExecution, home: targetId => partnerHomeRuntime?.executionHome(targetId), codeHost: new CodeHostProjectProvider() });
+  const partnerHomeProjects = new PartnerHomeProjects({ execution: remoteExecution, home: targetId => partnerHomeRuntime?.executionHome(targetId), codeHost: projectCodeHost });
   const partnerWorkbenchStore = new PartnerWorkbenchStore(join(config.dataDirectory, "partner-homes"));
   const partnerHomeWorkbench = new PartnerHomeWorkbench(store, partnerWorkbenchStore);
   const remotePiProcesses = new RemotePiProcessFactory({
@@ -2541,8 +2545,8 @@ export async function createOrchestratorApplication(
     workbenches: partnerWorkbenchStore, managedDataDirectory: config.dataDirectory,
     remoteProjects: partnerHomeProjects, homeTransit: partnerHomeWorkbench, homeChanging: partnerId => partnerHomeStorage.changing(partnerId),
     homeLocation: partnerId => partnerHomeRuntime ? partnerHomeStorage.current(partnerId, partnerHomeRuntime.local).location : undefined,
-    briefs: new PartnerWorkbenchBriefReader(new CodeHostProjectProvider()), sessionTasks: () => partnerSessionTasks, routines: () => partnerRoutines,
-    pullRequestProviders: (authorization) => composeCodeHostProviders(dependencies.codeHostProviders, authorization) });
+    briefs: new PartnerWorkbenchBriefReader(projectCodeHost), sessionTasks: () => partnerSessionTasks, routines: () => partnerRoutines,
+    pullRequestProviders: (authorization) => composeCodeHostProviders(dependencies.codeHostProviders, authorization, codeHostCredentials) });
   const partnerTaskGroupPublisher = new PartnerSessionTaskGroupPublisher(store, {
     capture: sessionId => partnerNetwork?.ownerTaskScope(sessionId), homeServerId: () => serverId, locale: () => persistedLocale(store),
     publish: async (origin, request, signal) => {
@@ -3991,6 +3995,8 @@ export async function createOrchestratorApplication(
     modelFavorites,
     sessionNavigation,
     codeHostProviders,
+    codeHostAssociationProviders: (scope: CodeHostSessionAuthorizationPort) =>
+      composeCodeHostProviders(dependencies.codeHostProviders, scope, codeHostCredentials),
     ...(codeHostCredentials === undefined ? {} : { codeHostCredentials }),
     refreshPiGeneration,
     resolveSessionContextDefaults,

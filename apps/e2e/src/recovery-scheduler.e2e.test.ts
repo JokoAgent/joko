@@ -4,7 +4,7 @@ import { create, clone } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import {
-  OperationMutationSchema, OperationState, QueueDispatchState, QueueItemState, RunState, ScheduleInputSchema,
+  EntityKind, InputContentSchema, OperationMutationSchema, OperationState, QueueDispatchState, QueueItemState, RunState, ScheduleInputSchema, ScheduleRecurrenceSchema,
   ScheduleRunOutcome, ScheduleSessionMode, ScheduleState, schedulePullRequestRuleToProto, type QueueControl
 } from "@joko/contracts";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
@@ -35,9 +35,158 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     fixture = undefined;
   });
 
-  it("wakes only the authorized bound task for a changed pull request, coalesces busy events, and cancels a pending wake", { timeout: 45_000 }, async () => {
+  it("rejects a stale Web schedule rename after a catalog refresh and preserves the other device's pause and prompt", async () => {
+    const host = fixture = await OrchestratorE2eFixture.start();
+    const first = await host.pair("Schedule editor");
+    const second = await host.pair("Other schedule editor");
+    const request = createManualScheduleMutation({ backendId: host.adapter().id, targetId: host.targetId(), text: "Old instructions" });
+    if (request.payload.case !== "createSchedule" || !request.payload.value.schedule) throw new Error("Missing schedule input.");
+    const input = request.payload.value.schedule;
+    input.recurrence = create(ScheduleRecurrenceSchema, { kind: { case: "cron", value: { expression: "0 3 * * *" } } });
+    const scheduleId = scheduleIdFrom(await submit(first.clients.operation, first.connectionId, request));
+    const editor = await openWebScheduleEditor(host, first);
+    try {
+      const draft = editor.draft(scheduleId);
+      const { schedule: opened } = await second.clients.scheduler.getSchedule({ scheduleId });
+      expect(opened?.nextTriggerAt).toBeDefined();
+      const updated = clone(ScheduleInputSchema, input);
+      updated.enabled = false;
+      updated.input = create(InputContentSchema, { parts: [{ content: { case: "text", value: "New instructions" } }] });
+      const result = await submit(second.clients.operation, second.connectionId, create(OperationMutationSchema, {
+        preconditions: [{ entity: { kind: EntityKind.SCHEDULE, id: scheduleId }, expectedRevision: opened!.version!.revision }],
+        payload: { case: "updateSchedule", value: { scheduleId, schedule: updated } }
+      }));
+      expect(result.state).toBe(OperationState.SUCCEEDED);
+      const paused = host.application.store.getSchedule(scheduleId);
+      await editor.gateway.refresh();
+      expect(editor.draft(scheduleId)).toMatchObject({ enabled: false, inputText: "New instructions" });
+      await expect(editor.gateway.saveSchedule(scheduleId, { ...draft, name: "Stale rename" })).rejects.toThrow(/revision|conflict/i);
+      expect(host.application.store.getSchedule(scheduleId)).toEqual(paused);
+      const { schedule } = await first.clients.scheduler.getSchedule({ scheduleId });
+      expect(schedule).toMatchObject({ displayName: input.displayName, state: ScheduleState.DISABLED,
+        input: { parts: [{ content: { case: "text", value: "New instructions" } }] } });
+      expect(host.application.store.listDueSchedules(paused.nextRunAt!)).toEqual([]);
+    } finally { editor.gateway.disconnect(); }
+  });
+
+  it("round trips the complete v1 scheduled input through a Web rename", async () => {
+    const host = fixture = await OrchestratorE2eFixture.start();
+    const owner = await host.pair("Schedule editor");
+    const request = createManualScheduleMutation({ backendId: host.adapter().id, targetId: host.targetId(), text: "Summarize" });
+    if (request.payload.case !== "createSchedule" || !request.payload.value.schedule) throw new Error("Missing schedule input.");
+    const schedule = request.payload.value.schedule;
+    schedule.input = create(InputContentSchema, {
+      parts: [{ content: { case: "text", value: "Summarize" } }, { content: { case: "workspaceMention", value: {
+        workspaceId: "workspace-main", relativePath: "notes/today.md", displayText: "today.md", lineRange: { startLine: 2, endLine: 4 }
+      } } }]
+    });
+    const scheduleId = scheduleIdFrom(await submit(owner.clients.operation, owner.connectionId, request));
+    const editor = await openWebScheduleEditor(host, owner);
+    try {
+      const draft = editor.draft(scheduleId);
+      expect(draft.inputText).toBe("Summarize\n@today.md");
+      await editor.gateway.saveSchedule(scheduleId, { ...draft, name: "Renamed schedule" });
+      const saved = (await owner.clients.scheduler.getSchedule({ scheduleId })).schedule;
+      expect(saved?.displayName).toBe("Renamed schedule");
+      expect(saved?.input).toEqual(schedule.input);
+      expect(host.application.store.getSchedule(scheduleId).prompt.mentions).toMatchObject([{
+        kind: "workspace_file", workspaceId: "workspace-main", reference: "notes/today.md", label: "today.md",
+        lineRange: { startLine: 2, endLine: 4 }
+      }]);
+    } finally { editor.gateway.disconnect(); }
+  });
+
+  it.each([
+    ["merged", "any", "creation", -1, 0], ["merged", "any", "creation", 0, 0], ["merged", "any", "creation", 1, 1],
+    ["merged", "any", "last run", -1, 0], ["merged", "any", "last run", 0, 0], ["merged", "any", "last run", 1, 1],
+    ["merged", "merged", "last run", 1, 1],
+    ["closed", "any", "creation", -1, 0], ["closed", "any", "creation", 0, 0], ["closed", "any", "creation", 1, 1],
+    ["closed", "any", "last run", -1, 0], ["closed", "any", "last run", 0, 0], ["closed", "any", "last run", 1, 1],
+    ["closed", "merged", "last run", 1, 0]
+  ] as const)(
+    "reconciles the first authorized GitLab %s observation for %s at %s offset %i exactly %i time(s)", async (state, change, boundary, offset, count) => {
+    let clock = Date.now(), reads = 0, terminalAt: number | undefined;
+    const url = "https://git.team.example/group/Sub/project/-/merge_requests/7";
+    const host = fixture = await OrchestratorE2eFixture.start({ scheduler: { now: () => clock, heartbeatLeaseMs: 20 * 60_000,
+      pullRequestProviders: authority => [{ capability: "code-host.pull-request", minimumTimeToLiveMs: 5_000,
+        supports: reference => reference.webUrl === url,
+        getPullRequest: async (reference, options) => {
+          const grant = authority.authorize(options.sessionOwnerId, reference);
+          if (!grant || !authority.isCurrent(grant, reference) || options.purpose !== "follow") throw new Error("Missing follow grant");
+          if (terminalAt === undefined) throw new Error("MR metadata is not yet readable");
+          reads++;
+          return { state, draft: false, title: "Watched MR", headBranch: "feature", observedAt: clock,
+            activity: state === "merged" ? { mergedAt: terminalAt } : { closedAt: terminalAt } };
+        } }] } });
+    const { clients, connectionId } = await host.pair("Merge request follower");
+    const backendId = host.adapter().id, targetId = host.targetId();
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({ backendId, targetId })));
+    const scheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, createManualScheduleMutation({ backendId, targetId, sessionId,
+      sessionMode: ScheduleSessionMode.BOUND, text: "Follow this merge.", execution: { followPullRequest: schedulePullRequestRuleToProto({ url, change }) } })));
+    const createdAt = host.application.store.getSchedule(scheduleId).createdAt;
+    const history = async () => (await clients.scheduler.listScheduleRunHistory({ scheduleId })).history;
+    if (boundary === "last run") {
+      clock = createdAt + 10_000;
+      expect((await submit(clients.operation, connectionId, triggerScheduleMutation(scheduleId))).state).toBe(OperationState.SUCCEEDED);
+      await expect.poll(async () => (await history())[0]?.state).toBe(RunState.SUCCEEDED);
+      expect(host.application.store.getSchedule(scheduleId).lastRunAt).toBe(clock);
+    }
+    const originalRuns = new Set((await history()).map(run => run.runId));
+    const followedRuns = async () => (await history()).filter(run => !originalRuns.has(run.runId));
+    terminalAt = (boundary === "last run" ? clock : createdAt) + offset;
+    clock = Math.max(clock, createdAt) + 60_001;
+    await expect.poll(() => reads).toBe(1);
+    await expect.poll(async () => (await followedRuns()).length).toBe(count);
+    clock += 60_001;
+    await expect.poll(() => reads).toBe(2);
+    expect((await followedRuns()).map(run => run.sessionId)).toEqual(count ? [sessionId] : []);
+  });
+
+  it("follows the current GitLab pipeline across identical job counts, partial fields and repeated polls", async () => {
+    let clock = Date.now(), reads = 0;
+    const url = "https://git.team.example/group/project/-/merge_requests/7";
+    let pipeline: { pipelineId?: string; pipelineStatus?: string; pipelineFinishedAt?: number } = {
+      pipelineId: "gid://gitlab/Ci::Pipeline/10", pipelineStatus: "SUCCESS", pipelineFinishedAt: clock
+    };
+    const host = fixture = await OrchestratorE2eFixture.start({ scheduler: { now: () => clock, heartbeatLeaseMs: 20 * 60_000,
+      pullRequestProviders: authority => [{ capability: "code-host.pull-request", supports: reference => reference.webUrl === url,
+        getPullRequest: async (reference, options) => {
+          const grant = authority.authorize(options.sessionOwnerId, reference);
+          if (!grant || !authority.isCurrent(grant, reference) || options.purpose !== "follow") throw new Error("Missing follow grant");
+          reads++;
+          return { state: "open", draft: false, title: "Pipeline rerun", headBranch: "feature",
+            activity: { headSha: "a".repeat(40), checks: ["passed:1", "failed:0", "total:1", "pending:0", "skipped:0"], ...pipeline } };
+        } }] } });
+    const { clients, connectionId } = await host.pair("Pipeline follower");
+    const backendId = host.adapter().id, targetId = host.targetId();
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({ backendId, targetId })));
+    const scheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, createManualScheduleMutation({ backendId, targetId, sessionId,
+      sessionMode: ScheduleSessionMode.BOUND, text: "Check this pipeline.", execution: { followPullRequest: schedulePullRequestRuleToProto({ url, change: "checks" }) } })));
+    const poll = async (expectedReads: number, expectedRuns: number) => {
+      clock += 60_001;
+      await expect.poll(() => reads).toBe(expectedReads);
+      await expect.poll(async () => (await clients.scheduler.listScheduleRunHistory({ scheduleId })).history.map(run => run.state))
+        .toEqual(Array(expectedRuns).fill(RunState.SUCCEEDED));
+    };
+    await poll(1, 0);
+    pipeline.pipelineId = "gid://gitlab/Ci::Pipeline/11";
+    await poll(2, 1);
+    const rerun = pipeline;
+    pipeline = {};
+    await poll(3, 1);
+    pipeline = rerun;
+    await poll(4, 1);
+    pipeline.pipelineFinishedAt = clock;
+    await poll(5, 2);
+    pipeline.pipelineStatus = "FAILED";
+    await poll(6, 3);
+    await poll(7, 3);
+  });
+
+  it.each([["checks", "github.com"], ["review", "github.com"], ["checks", "git.team.example"]] as const)(
+    "wakes only the authorized bound task for newly readable PR %s on %s and coalesces busy changes", { timeout: 45_000 }, async (change, host) => {
     let clock = Date.now() - 10 * 60_000;
-    let checks: string[] | undefined;
+    let signal: "failure" | "queued" | "success" | undefined;
     const reads: { owner: string; url: string; authorized: boolean }[] = [];
     fixture = await OrchestratorE2eFixture.start({ scheduler: {
       now: () => clock,
@@ -45,13 +194,16 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
       pullRequestProviders: authority => [{
         capability: "code-host.pull-request",
         minimumTimeToLiveMs: 5_000,
-        supports: reference => reference.host === "github.com",
+        supports: reference => reference.host === host,
         getPullRequest: async (reference, options) => {
           const authorized = authority.authorize(options.sessionOwnerId, reference);
           reads.push({ owner: options.sessionOwnerId, url: reference.webUrl,
             authorized: authorized !== undefined && options.purpose === "follow" && authority.isCurrent(authorized, reference) });
           return { state: "open", draft: false, title: "Follow checks", headBranch: "feature",
-            observedAt: clock, activity: { headSha: "a".repeat(40), checks } };
+            observedAt: clock, activity: { headSha: "a".repeat(40),
+              checks: change === "checks" && signal !== undefined ? [signal === "queued" ? "check:queued:" : `check:completed:${signal}`] : undefined,
+              reviewDecision: change === "review" && signal !== undefined
+                ? { failure: "CHANGES_REQUESTED", queued: "REVIEW_REQUIRED", success: "APPROVED" }[signal] : undefined } };
         }
       }]
     } });
@@ -63,11 +215,12 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
       createSessionMutation({ backendId, targetId, displayName: "Bound follow task" })));
     const unrelatedId = sessionIdFrom(await submit(clients.operation, connectionId,
       createSessionMutation({ backendId, targetId, displayName: "Unrelated task" })));
-    const rawUrl = "https://github.com/JokoAgent/Joko/pull/17/";
-    const url = "https://github.com/jokoagent/joko/pull/17";
+    const mr = "https://git.team.example/group/Sub/project/-/merge_requests/7";
+    const rawUrl = host === "github.com" ? "https://github.com/JokoAgent/Joko/pull/17/" : mr + "/";
+    const url = host === "github.com" ? "https://github.com/jokoagent/joko/pull/17" : mr;
     const request = createManualScheduleMutation({ backendId, targetId, sessionId,
       sessionMode: ScheduleSessionMode.BOUND, text: "Inspect the changed checks.", execution: {
-        followPullRequest: schedulePullRequestRuleToProto({ url: rawUrl, change: "checks" })
+        followPullRequest: schedulePullRequestRuleToProto({ url: rawUrl, change })
       } });
     if (request.payload.case !== "createSchedule" || request.payload.value.schedule === undefined) throw new Error("Missing Automation input.");
     const original = request.payload.value.schedule;
@@ -95,14 +248,14 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     await clockTick(5_001, 2);
     expect(await history()).toHaveLength(0);
 
-    checks = ["check:completed:failure"];
+    signal = "failure";
     await clockTick(5_001, 3);
     await expect.poll(async () => (await history()).map(run => run.outcome)).toEqual([ScheduleRunOutcome.SUCCEEDED]);
     const first = (await history())[0]!;
     expect(first).toMatchObject({ sessionId, pullRequestUrl: url });
-    checks = undefined;
+    signal = undefined;
     await clockTick(5_001, 4);
-    checks = ["check:completed:failure"];
+    signal = "failure";
     await clockTick(5_001, 5);
     expect(await history()).toHaveLength(1);
     expect(watchState()?.value.pending).toBeUndefined();
@@ -110,9 +263,9 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     await submit(clients.operation, connectionId, pauseQueueMutation(await queueControl()));
     await submit(clients.operation, connectionId, sendInputMutation(sessionId,
       BigInt(store.getSession(sessionId).descriptor.binding.generation), "Keep this task busy"));
-    checks = ["check:queued:"];
+    signal = "queued";
     await clockTick(5_001, 6);
-    checks = ["check:completed:success"];
+    signal = "success";
     await clockTick(5_001, 7);
     expect(await history()).toHaveLength(1);
     expect(fixture.adapter().sendCalls.map(input => input.text)).toEqual(["Inspect the changed checks."]);
@@ -133,7 +286,7 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     }));
     expect((await update(legacy)).state).toBe(OperationState.SUCCEEDED);
     expect((await clients.scheduler.getSchedule({ scheduleId })).schedule?.execution?.followPullRequest?.url).toBe(url);
-    checks = ["check:completed:failure"];
+    signal = "failure";
     await clockTick(5_001, 10);
     expect(await history()).toHaveLength(2);
     await expect.poll(() => watchState()?.value.pending?.url).toBe(url);
@@ -418,6 +571,23 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     }
   });
 });
+
+async function openWebScheduleEditor(host: OrchestratorE2eFixture, owner: Awaited<ReturnType<OrchestratorE2eFixture["pair"]>>) {
+  const { createOrchestratorGateway, mapSnapshot } = await import(new URL("../../web/src/gateway.ts", import.meta.url).href);
+  const { scheduleDraft } = await import(new URL("../../web/src/components/SchedulesPage.tsx", import.meta.url).href);
+  let snapshot: ReturnType<typeof mapSnapshot>;
+  const gateway = createOrchestratorGateway({ id: owner.connectionId, deviceId: owner.deviceId, serverId: "orchestrator-e2e",
+    name: "Schedule Web editor", origin: host.baseUrl }, owner.authKey, {
+    onSnapshot: (current: typeof snapshot) => { snapshot = current; }
+  }, () => createConnectTransport({ baseUrl: host.baseUrl, httpVersion: "1.1", useBinaryFormat: true,
+    interceptors: [next => async request => { request.header.set("authorization", `Bearer ${owner.authKey}`); return next(request); }] }));
+  await gateway.connect({ snapshotOnly: true });
+  return { gateway, draft(scheduleId: string) {
+    const schedule = snapshot.schedules.find((item: { id: string }) => item.id === scheduleId);
+    if (!schedule) throw new Error("Schedule missing from the editor's catalog.");
+    return scheduleDraft(schedule, snapshot.targets, snapshot.sessions, snapshot.models, snapshot.backends);
+  } };
+}
 
 function requiredQueueControl(response: { readonly queueControl?: QueueControl }): QueueControl {
   if (response.queueControl === undefined) throw new Error("Orchestrator returned no queue control.");

@@ -2,7 +2,7 @@ import type { JSONContent } from "@tiptap/core";
 import type { PartnerAvatarView, PartnerAvatarInputView } from "./partner-avatar.js";
 import type { SessionWorkingStatus, VoiceDictionaryPeerApi, VoiceInputSaucSettingsView, VoiceInputRecognitionContextView, PartnerWorkbenchRoutine, BackgroundTaskOutput } from "@joko/contracts";
 import type { PartnerLearningFeedbackView, PersonalDevelopmentDoctorRun, PersonalDevelopmentTask, ProviderModelWithdrawalReview } from "@joko/contracts";
-import type { SchedulePullRequestRule } from "@joko/contracts";
+import type { InputContent, SchedulePullRequestRule } from "@joko/contracts";
 import type { PersonalDevelopmentApi } from "./personal-development-api.js";
 import type { HostedAgentSettingsApi } from "./hosted-agent-settings.js";
 
@@ -1616,6 +1616,8 @@ export interface CodeHostPullRequestView {
     readonly title: string;
     readonly headBranch: string;
     readonly unresolvedReviewThreadCount?: number;
+    readonly hasConflicts?: boolean;
+    readonly checks?: { readonly total: number; readonly passed: number; readonly failed: number; readonly pending: number; readonly skipped: number };
     readonly observedAt: number;
   };
 }
@@ -2811,6 +2813,7 @@ export interface WorkspaceRewindPreviewView {
 export interface ScheduleView {
   readonly taskModelGroupId?: string;
   readonly id: string;
+  readonly revision?: bigint;
   readonly name: string;
   readonly source: "user" | "project";
   readonly projectConfigId?: string;
@@ -2824,6 +2827,7 @@ export interface ScheduleView {
   readonly expression: string;
   readonly timezone: string;
   readonly inputText: string;
+  readonly input?: InputContent;
   readonly executionMode: "agent" | "script";
   readonly script?: {
     readonly command: string;
@@ -2994,6 +2998,7 @@ export interface SchedulerRuntimeView {
 }
 
 export interface ScheduleDraft {
+  readonly original?: Pick<ScheduleView, "id" | "revision" | "input" | "inputText">;
   readonly taskModelGroupId?: string;
   readonly name: string;
   readonly backendId: string;
@@ -6495,6 +6500,9 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   removeExtraDirectory(extraDirectoryId: string): Promise<void>;
   setModel(sessionId: string, providerId: string, modelId: string, effort: string | undefined, fastMode: boolean | "ultrafast"): Promise<void>;
   getSessionRuntimeControl?(sessionId: string): Promise<import("@joko/contracts").TaskShareRuntimeControl>;
+  getSessionCodeHostReferences?(sessionId: string, signal?: AbortSignal): Promise<import("@joko/contracts").SessionCodeHostReferenceSet>;
+  setSessionCodeHostReferences?(input: import("@bufbuild/protobuf").MessageInitShape<typeof import("@joko/contracts").SetSessionCodeHostReferencesRequestSchema>,
+    signal?: AbortSignal): Promise<import("@joko/contracts").SessionCodeHostReferenceSet>;
   setRuntimeModel?(sessionId: string, selection: import("./session-runtime-gateway.js").SessionRuntimeModelSelection): Promise<void>;
   setPermission(sessionId: string, mode: PermissionMode): Promise<void>;
   setPlanMode(sessionId: string, enabled: boolean): Promise<void>;
