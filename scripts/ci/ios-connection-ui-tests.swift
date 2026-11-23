@@ -53,19 +53,24 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("\(prefix)-screen", reportProgress: false)
         let hierarchy = Data(app.debugDescription.utf8)
         let boundedHierarchy = Data(hierarchy.prefix(128 * 1024))
+        let labels = ["Nearby", "Saved nodes", "Add Joko node"]
+        var controls: [String: [String: Int]] = [:]
+        for label in labels {
+            let switches = tabQuery(label)
+            controls[label] = ["buttons": app.buttons.matching(identifier: label).count,
+                               "switches": switches.count,
+                               "enabledSwitches": switches.matching(NSPredicate(format: "enabled == true")).count,
+                               "selectedSwitches": switches.matching(NSPredicate(format: "value == %@", "1")).count]
+        }
+        controls["Nearby"]?["staticTexts"] = app.staticTexts.matching(identifier: "Nearby").count
+        controls["Nearby"]?["allRoles"] = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Nearby")).count
         let state: [String: Any] = [
             "stage": stage, "connectionInputNotStarted": true,
             "configuredBundleIdentifier": "app.joko.mobile",
             "configuredLaunchArgumentsMatchOwnedServers": app.launchArguments == launchArguments,
             "ownedMetroPortReceived": true, "ownedProbePortReceived": true,
             "applicationState": app.state.rawValue, "webViewCount": app.webViews.count,
-            "expectedControls": [
-                "Nearby": ["buttons": app.buttons.matching(identifier: "Nearby").count,
-                           "staticTexts": app.staticTexts.matching(identifier: "Nearby").count,
-                           "allRoles": app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Nearby")).count],
-                "Saved nodes": ["buttons": app.buttons.matching(identifier: "Saved nodes").count],
-                "Add Joko node": ["buttons": app.buttons.matching(identifier: "Add Joko node").count]
-            ],
+            "expectedControls": controls,
             "hierarchyBytes": boundedHierarchy.count, "hierarchyTruncated": hierarchy.count > boundedHierarchy.count
         ]
         let controlState = XCTAttachment(data: try JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]), uniformTypeIdentifier: "public.json")
@@ -195,14 +200,17 @@ final class JokoConnectionUITests: XCTestCase {
         let source: String
         if guide.exists {
             let proceed = app.buttons.matching(NSPredicate(format: "label == %@", "Continue")).firstMatch
-            XCTAssertTrue(proceed.waitForExistence(timeout: max(0, deadline.timeIntervalSinceNow)))
-            guard proceed.exists && proceed.isHittable else {
-                XCTFail("The exact QuickPath guide must expose its native Continue button.")
-                return false
+            let window = app.windows.firstMatch
+            let windowFrame = window.frame
+            // XCTest can retire the system button during interruption handling.
+            // Use its measured hit point from the app window while the guide is present.
+            if proceed.waitForExistence(timeout: max(0, deadline.timeIntervalSinceNow)),
+               let frame = try? proceed.snapshot().frame, !frame.isEmpty, windowFrame.contains(frame), guide.exists {
+                window.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: frame.midX - windowFrame.minX, dy: frame.midY - windowFrame.minY)).tap()
             }
-            proceed.tap()
             let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: guide)
-            dismissed = XCTWaiter.wait(for: [gone], timeout: max(0, deadline.timeIntervalSinceNow)) == .completed
+            dismissed = !guide.exists || XCTWaiter.wait(for: [gone], timeout: max(0, deadline.timeIntervalSinceNow)) == .completed
             source = "application-accessibility"
         } else {
             // The fresh Simulator can show QuickPath outside the application's
@@ -224,8 +232,8 @@ final class JokoConnectionUITests: XCTestCase {
             }
             dismissed = guideDisappeared
             source = "system-screen"
-            if dismissed { reportCheckpoint("04-address-quickpath-dismissed") }
         }
+        if dismissed { reportCheckpoint("04-address-quickpath-dismissed") }
         let receipt: [String: Any] = ["scope": "owned-native-quickpath-guide-only",
             "guideText": guideText, "button": "Continue", "dismissed": dismissed, "source": source]
         if let data = try? JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys]) {
@@ -304,13 +312,14 @@ final class JokoConnectionUITests: XCTestCase {
         if traceFirstAddressEntry { reportCheckpoint("04-address-tapped") }
         let keyboard = app.keyboards.firstMatch
         let focusDeadline = Date().addingTimeInterval(10)
-        dismissQuickPathIfPresent(until: focusDeadline)
+        var dismissedGuide = dismissQuickPathIfPresent(until: focusDeadline)
         if !field.hasFocus && !keyboard.waitForExistence(timeout: min(2, max(0, focusDeadline.timeIntervalSinceNow)))
             && focusDeadline.timeIntervalSinceNow > 0 {
             tap(field, atCenter: true)
         }
         let keyboardReady = field.hasFocus || keyboard.waitForExistence(timeout: max(0, focusDeadline.timeIntervalSinceNow))
-        dismissQuickPathIfPresent(until: focusDeadline, checkSystemScreen: traceFirstAddressEntry && keyboardReady)
+        dismissedGuide = dismissQuickPathIfPresent(until: focusDeadline, checkSystemScreen: traceFirstAddressEntry && keyboardReady)
+            || dismissedGuide
         let readyToType = field.hasFocus || (keyboardReady && keyboard.exists)
         if !readyToType { recordPublicInputMismatch(field, expected: text, knownPublicInvitation: knownPublicInvitation, stage: "focus") }
         XCTAssertTrue(readyToType, "Tapping the native field must make text input available.")
@@ -319,14 +328,19 @@ final class JokoConnectionUITests: XCTestCase {
         // at the start without selecting text. Move to the trailing side of
         // this short, single-line address, then delete its observed characters
         // through the real keyboard and verify the empty value before typing.
-        let placeholder = field.placeholderValue ?? ""
-        if let value = field.value as? String, !value.isEmpty && value != placeholder {
+        // WKWebView can report its placeholder as the value of an empty field
+        // without exposing placeholderValue separately.
+        let formPlaceholder = ["Joko node address": "http://192.168.1.20:4318",
+                               "Trusted node invitation or public key": "ed25519:…",
+                               "Pairing code": "XXXX-XXXX"][field.label] ?? ""
+        let emptyValues = ["", field.placeholderValue ?? "", formPlaceholder]
+        if let value = field.value as? String, !emptyValues.contains(value) {
             if field.elementType == .textView {
                 // The preceding CONNECT invitation can wrap and scroll. Clear
                 // its remaining visible suffix through the real caret before
                 // replacing the public pin; never type over a partial draft.
                 for _ in 0..<8 {
-                    guard let remaining = field.value as? String, !remaining.isEmpty, remaining != placeholder else { break }
+                    guard let remaining = field.value as? String, !emptyValues.contains(remaining) else { break }
                     field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
                     field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: remaining.count))
                 }
@@ -335,7 +349,7 @@ final class JokoConnectionUITests: XCTestCase {
                 field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count))
             }
             let cleared = XCTNSPredicateExpectation(predicate: NSPredicate(
-                format: "value == '' OR value == %@", placeholder), object: field)
+                format: "exists == true AND (value == nil OR value IN %@)", argumentArray: [emptyValues]), object: field)
             let clearedResult = XCTWaiter.wait(for: [cleared], timeout: 10)
             XCTAssertEqual(clearedResult, .completed,
                            "The native address field must be empty before replacement.")
@@ -343,27 +357,32 @@ final class JokoConnectionUITests: XCTestCase {
         if traceFirstAddressEntry { reportCheckpoint("04-address-typing") }
         field.typeText(text)
         if traceFirstAddressEntry { reportCheckpoint("04-address-typed") }
-        let valueDeadline = Date().addingTimeInterval(10)
+        var valueDeadline = Date().addingTimeInterval(10)
         var restoredFirstEntry = false
         var valueMatches: Bool
         repeat {
-            let dismissedGuide = dismissQuickPathIfPresent(until: valueDeadline,
+            dismissedGuide = dismissQuickPathIfPresent(until: valueDeadline,
                 checkSystemScreen: traceFirstAddressEntry && (field.value as? String) != text)
+                || dismissedGuide
             let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", text), object: field)
             let remaining = valueDeadline.timeIntervalSinceNow
             if remaining > 0 && (field.value as? String) != text {
                 _ = XCTWaiter.wait(for: [changed], timeout: min(1, remaining))
             }
-            // The one-time system guide can consume the first public fixture
-            // address. Type it once more only if the guide was observed and
-            // dismissed and the exact field still contains no typed text.
-            if traceFirstAddressEntry && dismissedGuide && !restoredFirstEntry && valueDeadline.timeIntervalSinceNow > 0,
-               let observed = field.value as? String, observed.isEmpty || observed == placeholder {
-                if !field.hasFocus { tap(field, atCenter: true) }
-                if valueDeadline.timeIntervalSinceNow > 0 && (field.hasFocus || keyboard.exists) {
+            // QuickPath can interrupt the first public address after a prefix.
+            // Restore only the missing suffix once the system guide is gone.
+            if traceFirstAddressEntry && dismissedGuide && !restoredFirstEntry,
+               let observed = field.value as? String, observed != text {
+                let prefix = emptyValues.contains(observed) ? "" : observed
+                if text.hasPrefix(prefix) {
                     restoredFirstEntry = true
-                    field.typeText(text)
-                    reportCheckpoint("04-address-retyped")
+                    field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+                    let current = field.value as? String
+                    if (current == prefix || (prefix.isEmpty && emptyValues.contains(current ?? ""))) && (field.hasFocus || keyboard.exists) {
+                        field.typeText(String(text.dropFirst(prefix.count)))
+                        reportCheckpoint("04-address-input-restored")
+                    }
+                    valueDeadline = Date().addingTimeInterval(10)
                 }
             }
             valueMatches = (field.value as? String) == text
@@ -461,7 +480,9 @@ final class JokoConnectionUITests: XCTestCase {
         tap(inspect, atCenter: true)
         reportCheckpoint("11-pdf-identity-check-tapped")
         let identity = connectionPage.staticTexts["Identity: ios-workspace-pdf"].firstMatch
-        XCTAssertTrue(identity.waitForExistence(timeout: 25), "The owned PDF node identity was not shown after the native check.")
+        // The first pinned check loads the HTTP and Noise chunks serially from
+        // Debug Metro. Their cold build exceeded 25 seconds on the Intel runner.
+        XCTAssertTrue(identity.waitForExistence(timeout: 60), "The owned PDF node identity was not shown after the native check.")
         reportCheckpoint("11-pdf-identity-confirmed")
         let request = button("Request pairing")
         wait(request, "enabled == true")
@@ -505,6 +526,7 @@ final class JokoConnectionUITests: XCTestCase {
         let copyAction = try XCTUnwrap(copy, "The system text menu must offer Copy.")
         screenshot("12-native-pdf-selection")
         tap(copyAction, atCenter: true)
+        reportCheckpoint("12-native-pdf-copy-tapped")
 
         tap(backToFiles, atCenter: true)
         tap(app.buttons["Back to Task"].firstMatch, atCenter: true)
@@ -524,7 +546,34 @@ final class JokoConnectionUITests: XCTestCase {
 
     func testConnectionPageInteractions() throws {
         screenshot("01-connection-page")
-        tap(tab("Saved nodes"), atCenter: true, beforeConnectionInput: true)
+        let saved = tab("Saved nodes")
+        let selected = tabQuery("Saved nodes").matching(NSPredicate(format: "value == %@", "1")).firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.app.state == .runningForeground && saved.exists && saved.isEnabled && saved.isHittable
+        }, object: nil)
+        guard XCTWaiter.wait(for: [ready], timeout: 10) == .completed else {
+            try recordPreInputSetupFailure(launchArguments: ownedLaunchArguments)
+            XCTFail("The reopened connection page must enable the Saved nodes switch.")
+            return
+        }
+        tap(saved, beforeConnectionInput: true)
+        // A foreground WKWebView can still expose Nearby as selected after the
+        // first synthetic tap. Retry only this selection, at its measured window point.
+        if !selected.waitForExistence(timeout: 5), tab("Nearby").value as? String == "1",
+           saved.isEnabled, saved.isHittable {
+            let frame = saved.frame
+            let window = app.windows.firstMatch
+            let bounds = window.frame
+            XCTAssertTrue(bounds.contains(frame) && !frame.isEmpty)
+            reportCheckpoint("01-saved-nodes-retapped")
+            window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY)).tap()
+        }
+        guard selected.waitForExistence(timeout: 10) else {
+            try recordPreInputSetupFailure(launchArguments: ownedLaunchArguments)
+            XCTFail("The real Saved nodes switch must become selected.")
+            return
+        }
         let savedNodesVisible = connectionPage.staticTexts["Connect a Joko node to begin."].firstMatch.waitForExistence(timeout: 10)
         if !savedNodesVisible { try? recordPreInputSetupFailure(launchArguments: ownedLaunchArguments) }
         XCTAssertTrue(savedNodesVisible, "The real Saved nodes tab did not activate.")
