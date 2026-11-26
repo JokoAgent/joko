@@ -41,7 +41,7 @@ jobs:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Orchestrator reproduced regressions
     runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.platform == 'windows' && 45 || 30 }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -95,6 +95,105 @@ jobs:
           pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/branch-sync.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/worktree-branch-sync-service.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/WorktreeBranchSync.test.tsx
+      - name: Check ACP foreground deadlines and idle tool receipts
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-acp-adapter.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/acp-clock.log"
+      - name: Check the packaged ACP engine and its task history
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/extension-acp.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/acp.log"
+      - name: Check server access receipts after a settings remount
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/server-access.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/server-access-receipts.log"
+      - name: Recover a failed save from the service journal
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/server-access-manager.test.ts -t 'recovers a failed save' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/server-access-service.log"
+      - name: Check original server access receipts in Web settings
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ServerAccessSettings.test.tsx 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/server-access-web.log"
+      - name: Check original server access receipts in Mobile settings
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileSettingsScreen.test.tsx -t 'server access' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/server-access-mobile.log"
+      - name: Publish the ACP and connection receipt assertions
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-receipts-${{ runner.os }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/orchestrator-regressions/acp.log
+            ${{ runner.temp }}/orchestrator-regressions/acp-clock.log
+            ${{ runner.temp }}/orchestrator-regressions/server-access-*.log
+          retention-days: 3
+      - name: Check project briefs after the host GitHub sign-in
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/application.test.ts -t 'refreshes a granted workbench project' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/workbench-login.log"
+      - name: Check conversation receipts, pending Desktop calls, room changes and mobile schedule edits
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/web --filter @joko/mobile -r --no-bail exec vitest run --reporter=verbose partner-network-outbox.test.ts partner-network-entry-journal.test.ts PartnerNetwork.test.tsx MobilePartnerNetworkScreen.test.tsx mobile-automation-authoring.test.ts DesktopVoiceConversation.lifecycle.test.tsx 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/conversation-and-schedule.log"
+      - name: Check Partner import files while a source editor is saving
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/agent-import exec vitest run --reporter=verbose src/files.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/import-files.log"
+      - name: Check model catalog pagination and withdrawal reviews
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-model-discovery.test.ts src/credential-manager.test.ts -t 'Anthropic|reviews only models observed' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/catalog-pages.log"
+      - name: Check group image saves, routine edits, Telegram offsets and Claude output tails
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-partner-group-media.test.ts src/mobile-image-output.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/group-images.log"
+          pnpm --filter @joko/contracts exec node --test test/partner-routine-editor.test.mjs 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/routine-editor.log"
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnerRoutineDialog.test.tsx 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/routine-dialog.log"
+          pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/telegram/transport.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/telegram-offsets.log"
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/messaging.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/telegram-restart.log"
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/background-task-output.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/claude-output.log"
+      - name: Check Discord session expiry, buffered messages and interaction receipts
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/discord/gateway.test.ts src/discord/transport.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/discord-gateway.log"
+      - name: Check the Discord worker across connection tests and service restarts
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/discord-messaging.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/discord-restart.log"
+      - name: Check history retention, native receipts and Partner transcripts
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/history-maintenance.test.ts src/partner-workbench-manager.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/history.log"
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/maintenance.e2e.test.ts -t 'prunes archived and explicitly included active task history' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/history-http.log"
+      - name: Check listener shutdown, busy SessionHost cleanup and Pi snapshot model identity
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/server-security.test.ts src/service-lifecycle.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/listener-shutdown.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts src/connect-services.audit.test.ts -t 'keeps the accepted run and its host resources|pages durable Pi history' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/session-lifecycle.log"
+      - name: Check Provider reservations, reports and bound merge request schedules
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-reporter.test.ts src/provider-group-scheduler.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/provider-reports.log"
+          pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/gitlab-provider.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/gitlab.log"
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/recovery-scheduler.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/scheduler.log"
+      - name: Check Mobile update rollback and Worker model selection
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-update-runtime.test.ts src/mobile-update-controller.test.ts src/mobile-collaboration.test.ts src/MobileCollaborationSheet.test.tsx src/mobile-history-disk-storage.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile.log"
+      - name: Check edited file bytes, sheet column windows and refreshed usage periods
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/workspace-file-editor.test.ts src/components/WorkspaceFileBody.draft.test.tsx src/components/Inspector.workspace-discovery.test.tsx src/gateway.workspace-write.test.ts src/components/UsageHistorySection.test.tsx 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/web.log"
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/workspace-artifact-capability.e2e.test.ts -t 'saves a mixed-line-ending edit' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/file-save.log"
+          pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/readSheet.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/sheets.log"
       - name: Check the Partner contract and access to existing tasks after a Home move
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -114,7 +213,10 @@ jobs:
       - name: Check persisted native binding ownership and replay
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/store exec vitest run src/hosted-agent-store.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/hosted-store.log"
+        run: |
+          pnpm --filter @joko/store exec vitest run src/hosted-agent-store.test.ts src/provider-group-store.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/hosted-store.log"
+          pnpm --filter @joko/runtime-governance exec vitest run src/native-transcript-window.test.ts
+          pnpm --filter @joko/adapter-pi exec vitest run src/native-session-preview.test.ts
       - name: Check immutable Side Chat activation and reconnection
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -127,6 +229,14 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         run: pnpm --filter @joko/adapter-pi exec vitest run src/adapter.test.ts -t 'keeps the configured npm symlink for the local probe and stages its published bundle for SSH|stages only selected Skills and their assets for an explicit paired Partner Home' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-launcher.log"
+      - name: Check account-bound reference prices in the catalog and native model bindings
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/core exec vitest run src/model-pricing.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/route-prices.log"
+          pnpm --filter @joko/adapter-pi exec vitest run src/config.test.ts src/adapter.test.ts -t 'reference price|projects each model' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-catalog-prices.log"
+          pnpm --filter @joko/orchestrator exec vitest run src/managed-provider-proxy.test.ts -t 'qualifies the account tariff' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/proxy-prices.log"
+          pnpm --filter @joko/orchestrator exec vitest run src/session-host.test.ts -t 'tariffs using request time and observed usage' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/usage-tariffs.log"
       - name: Check the published Linux Pi executable staged for SSH
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         timeout-minutes: 5
@@ -154,12 +264,13 @@ jobs:
           pnpm exec vitest run
           src/artifact-store.test.ts src/browser-automation-node.test.ts src/collaboration-worker-workspace.test.ts
           src/mobile-push.test.ts src/apns-mobile-push-provider.test.ts
-          src/connect-services.audit.test.ts src/connect-services.extension-catalog.test.ts
+          src/connect-services.audit.test.ts src/connect-services.extension-catalog.test.ts src/connect-services.workspace-write.test.ts
           src/connect-services.features.test.ts src/connect-services.git-review.test.ts src/connect-services.test.ts
           src/extension-catalog.test.ts src/extension-device-sync.test.ts
           src/hosted-agent-executor.test.ts src/hosted-agent-host.test.ts src/hosted-agent-peer-port.test.ts src/hosted-agent-sources.test.ts
           src/model-favorite-settings.test.ts src/credential-manager.test.ts src/pi-provider-auth-supervisor.test.ts src/provider-account-usage.test.ts
           src/partner-autonomy.test.ts src/partner-messaging.test.ts src/partner-network-plan-runtime.test.ts
+          src/partner-manager.test.ts src/partner-group-runtime.test.ts src/partner-routine-manager.test.ts src/partner-session-tasks.test.ts
           src/hosted-agent-guest-peer-workflow.test.ts src/provider-group-hosted-lifecycle.test.ts src/provider-group-session-host.test.ts src/provider-group-source-native.test.ts src/provider-sharing-service.test.ts
           src/remote-pi-broker-source.test.ts src/remote-pi-process.test.ts src/remote-workspace-service.test.ts src/workspace-service.git-review.test.ts src/scheduler.test.ts
           src/remote-skill-input-system.test.ts
@@ -206,12 +317,17 @@ jobs:
           pnpm --filter @joko/connection-transport build
           pnpm --filter @joko/device-peer build
           pnpm --filter @joko/remote-desktop-sync build
+          pnpm --filter @joko/voice-speaker build
       - name: Check authorization storage and client recovery
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
         run: |
           pnpm --filter @joko/store exec vitest run src/device-authorization-store.test.ts 2>&1 | tee "$RUNNER_TEMP/device-authorization/store.log"
           pnpm --filter @joko/connection-transport exec vitest run device-authorization trust entries 2>&1 | tee "$RUNNER_TEMP/device-authorization/client.log"
+      - name: Check remote clipboard receipts and permission recovery on both clients
+        if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/remote-desktop-sync --filter @joko/desktop --filter @joko/mobile -r --no-bail exec vitest run --reporter=verbose clipboard-sync.test.ts remote-desktop-controller.test.ts 2>&1 | tee "$RUNNER_TEMP/device-authorization/clipboard.log"
       - name: Check affected client types
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
@@ -223,11 +339,11 @@ jobs:
       - name: Check Web approval and protected storage
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/web exec vitest run DeviceAuthorization DevicePairingInvitation ConnectionScreen local-state-credentials desktop-deep-link 2>&1 | tee "$RUNNER_TEMP/device-authorization/web.log"
+        run: pnpm --filter @joko/web exec vitest run DeviceAuthorization DevicePairingInvitation ConnectionScreen local-state-credentials desktop-deep-link controller.event-connection provider-presets ProviderSettings.model-visibility DesktopVoiceConversation SchedulesPage.worktree gateway.schedule 2>&1 | tee "$RUNNER_TEMP/device-authorization/web.log"
       - name: Check Mobile authority and connection lifecycle
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/mobile exec vitest run device-authorization network mobile-client connection-storage mobile-connection-protocol MobileSharedConnectionScreen MobileSettingsScreen mobile-native-intent 2>&1 | tee "$RUNNER_TEMP/device-authorization/mobile.log"
+        run: pnpm --filter @joko/mobile exec vitest run device-authorization network mobile-client connection-storage mobile-connection-protocol MobileSharedConnectionScreen MobileSettingsScreen mobile-theme-preference mobile-native-intent App.home-navigation App.runtime-resource-command MobileMarkdownMessage MobileAutomationsScreen mobile-automation-authoring 2>&1 | tee "$RUNNER_TEMP/device-authorization/mobile.log"
       - name: Check Desktop invitation delivery
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
@@ -487,6 +603,11 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
+            # Playwright also runs apt-get update under sudo. Use the same
+            # Ubuntu sources as the earlier Linux dependency installation.
+            apt_config=/etc/apt/apt.conf.d/99joko-playwright-sources
+            printf '%s\n' 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' 'Dir::Etc::sourceparts "-";' | sudo tee "$apt_config" >/dev/null
+            trap 'sudo rm -f -- "$apt_config"' EXIT
             pnpm --filter @joko/e2e exec playwright-core install --with-deps chromium 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/chromium.log"
           else
             pnpm --filter @joko/e2e exec playwright-core install chromium 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/chromium.log"
@@ -609,11 +730,21 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - name: Check history navigation, artifact ownership and Browser transfers
+      - name: Check history navigation, new task preparation, workspace files, artifact ownership and Browser transfers
+        id: browser_owners
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
         timeout-minutes: 3
         shell: bash
-        run: pnpm --filter @joko/web exec vitest run src/components/Timeline.viewport.test.tsx src/components/Timeline.test.ts src/components/timeline-follow-intent.test.ts src/dev/VisualHarness.artifact-storage.test.tsx src/components/ToolsPage.browser-new-session.test.tsx src/gateway.browser-ledger.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-owners.log"
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SchedulesPage.empty-state.test.tsx src/components/Timeline.viewport.test.tsx src/components/Timeline.test.ts src/components/timeline-follow-intent.test.ts src/dev/VisualHarness.artifact-storage.test.tsx src/dev/VisualHarness.interaction.test.tsx src/components/InteractionDialog.portal.test.tsx src/components/ExtensionLibrarySection.test.tsx src/components/ToolsPage.browser-new-session.test.tsx src/components/NewSessionPage.prewarm.test.tsx src/components/WorkspaceFileBody.draft.test.tsx src/components/WorkspaceFilesRoute.leave-gate.test.tsx src/components/Inspector.workspace-discovery.test.tsx src/gateway.browser-ledger.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-owners.log"
+
+      - name: Upload mounted workbench component results
+        if: ${{ !cancelled() && (steps.browser_owners.outcome == 'success' || steps.browser_owners.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-workbench-components-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/joko-ci-logs/browser-owners.log
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Check Terminal screen recovery and live Web controls
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
@@ -632,11 +763,17 @@ jobs:
           XDG_SESSION_TYPE: x11
           WAYLAND_DISPLAY: ""
 
+      - name: Send a prepared real Pi draft through a model group in production Chromium
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' }}
+        timeout-minutes: 4
+        shell: bash
+        run: pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/real-pi-provisional-model-group-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/provisional-model-group.log"
+
       - name: Run the affected production Web chains (Linux)
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && runner.os == 'Linux' }}
-        timeout-minutes: 15
+        timeout-minutes: 25
         shell: bash
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/session-events.e2e.test.ts src/timeline-history.e2e.test.ts src/timeline-markdown.e2e.test.ts src/timeline-media-mounted-browser.e2e.test.ts src/browser-external-tab-lifecycle.e2e.test.ts src/codex-session.e2e.test.ts src/claude-extra-directories.e2e.test.ts src/extension-library-mounted-browser.e2e.test.ts src/extension-message-hooks.e2e.test.ts src/workspace-file-tree-mounted-browser.e2e.test.ts src/remote-host-directories.e2e.test.ts src/usage-limit-recovery-mounted-browser.e2e.test.ts src/paired-backends.e2e.test.ts src/discord-messaging.e2e.test.ts src/provider-configuration-mounted-browser.e2e.test.ts src/worktree-branch-sync-mounted-browser.e2e.test.ts src/partner-mounted-browser.e2e.test.ts src/region-capture-mounted.e2e.test.ts src/task-copy.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-regressions.log"
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/session-events.e2e.test.ts src/timeline-history.e2e.test.ts src/timeline-markdown.e2e.test.ts src/timeline-media-mounted-browser.e2e.test.ts src/browser-external-tab-lifecycle.e2e.test.ts src/codex-session.e2e.test.ts src/claude-extra-directories.e2e.test.ts src/extension-library-mounted-browser.e2e.test.ts src/extension-message-hooks.e2e.test.ts src/workspace-file-tree-mounted-browser.e2e.test.ts src/remote-host-directories.e2e.test.ts src/usage-limit-recovery-mounted-browser.e2e.test.ts src/paired-backends.e2e.test.ts src/discord-messaging.e2e.test.ts src/provider-configuration-mounted-browser.e2e.test.ts src/worktree-branch-sync-mounted-browser.e2e.test.ts src/question-answer-mounted-browser.e2e.test.ts src/task-tags-mounted-browser.e2e.test.ts src/real-pi-message-navigation-mounted-browser.e2e.test.ts src/partner-mounted-browser.e2e.test.ts src/region-capture-mounted.e2e.test.ts src/task-copy.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-regressions.log"
         env:
           XDG_SESSION_TYPE: x11
           WAYLAND_DISPLAY: ""
@@ -652,9 +789,18 @@ jobs:
           else
             files=(src/session-events.e2e.test.ts src/timeline-history.e2e.test.ts)
           fi
-          files+=(src/discord-messaging.e2e.test.ts src/provider-configuration-mounted-browser.e2e.test.ts src/worktree-branch-sync-mounted-browser.e2e.test.ts src/partner-mounted-browser.e2e.test.ts src/region-capture-mounted.e2e.test.ts src/task-copy.e2e.test.ts)
+          files+=(src/discord-messaging.e2e.test.ts src/provider-configuration-mounted-browser.e2e.test.ts src/worktree-branch-sync-mounted-browser.e2e.test.ts src/question-answer-mounted-browser.e2e.test.ts src/task-tags-mounted-browser.e2e.test.ts src/real-pi-message-navigation-mounted-browser.e2e.test.ts src/partner-mounted-browser.e2e.test.ts src/region-capture-mounted.e2e.test.ts src/task-copy.e2e.test.ts)
           echo "selected_files=${files[*]}" >> "$GITHUB_OUTPUT"
           pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose "${files[@]}" 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-regressions.log"
+
+      - name: Exercise the offline Mobile PDF reader with the installed browser
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.browser.outcome == 'success' }}
+        shell: bash
+        env:
+          JOKO_BROWSER_EXECUTABLE: ${{ steps.browser.outputs.executable }}
+        run: |
+          test -n "$JOKO_BROWSER_EXECUTABLE"
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/pdfjs-runtime-browser.test.ts src/mobile-pdf-viewer-runtime.test.ts src/MobilePdfViewer.test.tsx src/mobile-pdf-viewer.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/mobile-pdf-reader.log"
 
       - name: Upload the affected Web chain logs
         if: ${{ matrix.workload == 'browser-regressions' && always() }}
@@ -664,9 +810,11 @@ jobs:
           path: |
             ${{ runner.temp }}/joko-ci-logs/browser-regressions.log
             ${{ runner.temp }}/joko-ci-logs/browser-owners.log
+            ${{ runner.temp }}/joko-ci-logs/provisional-model-group.log
             ${{ runner.temp }}/joko-ci-logs/browser-transfers.log
             ${{ runner.temp }}/joko-ci-logs/terminal-provider.log
             ${{ runner.temp }}/joko-ci-logs/terminal-web.log
+            ${{ runner.temp }}/joko-ci-logs/mobile-pdf-reader.log
           if-no-files-found: warn
           retention-days: 3
 

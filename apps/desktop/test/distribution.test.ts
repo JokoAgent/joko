@@ -96,7 +96,7 @@ describe("Desktop distribution", () => {
       sharp: "0.35.3",
       "sherpa-onnx-node": "1.13.8",
       "smol-toml": "1.6.1",
-      tar: "7.5.22",
+      tar: "7.5.24",
       yaml: "2.9.0"
     });
     expect(manifest.devDependencies).toMatchObject({

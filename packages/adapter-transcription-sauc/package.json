@@ -9,6 +9,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
-  "dependencies": { "@joko/voice-input": "workspace:*", "ws": "8.21.3" },
+  "dependencies": { "@joko/voice-input": "workspace:*", "ws": "8.23.1" },
   "devDependencies": { "@types/node": "24.12.4", "@types/ws": "8.18.1", "typescript": "5.9.3", "vitest": "4.1.9" }
 }

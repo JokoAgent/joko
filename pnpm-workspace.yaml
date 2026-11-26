@@ -10,6 +10,9 @@ virtualStoreDirMaxLength: 32
 
 # Development packages are built from the remote branch in linkspan.json.
 overrides:
+  # The WSS ingress and other ws 8 consumers need bounded automatic pong replies.
+  'ws@7': 7.5.14
+  'ws@8': 8.23.1
   # Fix custom logger redaction for nested sensitive data (aws/aws-sdk-js-v3#8393).
   '@smithy/core': 3.38.1
   # Use the SDK 57 fix for Swift 6.2 constructor ownership and actor isolation (expo/expo#51040).
@@ -47,6 +50,8 @@ overrides:
 minimumReleaseAge: 10080
 
 minimumReleaseAgeExclude:
+  - 'ws@8.23.1' # GHSA-37g9-w4hg-h9qr, validated with the production WSS listener.
+  - 'tar@7.5.24' # PAX size validation, verified against the pinned helper archive.
   - '@earendil-works/*'
   - '@joko/*'
   # Apply the upstream redaction fix without waiting seven days.

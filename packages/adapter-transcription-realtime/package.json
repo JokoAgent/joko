@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@joko/voice-input": "workspace:*",
-    "ws": "8.21.3"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@types/node": "24.12.4",

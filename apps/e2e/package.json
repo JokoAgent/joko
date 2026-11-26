@@ -24,7 +24,7 @@
     "@joko/testkit": "workspace:*",
     "@joko/tool-terminal": "workspace:*",
     "@modelcontextprotocol/sdk": "1.29.0",
-    "ws": "8.21.3"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@joko/device-peer": "workspace:*",

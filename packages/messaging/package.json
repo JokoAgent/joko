@@ -23,7 +23,7 @@
     "@larksuiteoapi/node-sdk": "1.71.1",
     "@wecom/aibot-node-sdk": "1.0.7",
     "silk-wasm": "3.7.1",
-    "ws": "8.21.3"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@types/node": "24.12.4",

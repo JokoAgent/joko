@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -22,6 +22,14 @@ describe("source policy boundaries", () => {
       'void iconUrl;'
     ].join("\n"));
 
+    expect(checkSourcePolicy({ workspaceRoot: root })).toEqual([]);
+  });
+
+  it("skips an uninstalled dependency link before inspecting its target", () => {
+    const root = fixture();
+    const dependencies = join(root, "apps", "web", "node_modules");
+    mkdirSync(dependencies, { recursive: true });
+    symlinkSync(join(root, "absent-package"), join(dependencies, "package"), "junction");
     expect(checkSourcePolicy({ workspaceRoot: root })).toEqual([]);
   });
 
