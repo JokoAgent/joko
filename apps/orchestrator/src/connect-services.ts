@@ -18486,27 +18486,50 @@ async function dispatchMutation(
         ));
     }
     case "compactSession": {
-      let compactSessionOutcome: "compacted" | "noop" | undefined;
+      const sessionId = payload.value.sessionId;
+      // The source version is checked at admission. A cold resume can advance
+      // it inside this operation; the final receipt belongs to that exact binding.
+      type Receipt = Awaited<ReturnType<SessionHost["compactWithBinding"]>>;
+      let admittedGeneration: number | undefined;
+      let receipt: Receipt | undefined;
+      const validateOwner = (store: OperationalStore, { binding, resumption }: Pick<Receipt, "binding" | "resumption">): void => {
+        if (binding.generation === admittedGeneration) return validatePreconditions(store, mutation);
+        if (!resumption || resumption.sourceGeneration !== admittedGeneration) {
+          throw new ConnectError("The original Session generation changed before compaction.", Code.Aborted);
+        }
+        validatePreconditions(store, { ...mutation, preconditions: mutation.preconditions.map(condition => {
+          if (condition.entity?.kind !== contract.EntityKind.SESSION || condition.entity.id !== sessionId) return condition;
+          if (condition.expectedRevision && condition.expectedRevision.value !== resumption.sourceRevision) {
+            throw new ConnectError("The original Session revision changed before compaction.", Code.Aborted);
+          }
+          return { ...condition, expectedGeneration: BigInt(binding.generation),
+            ...(condition.expectedRevision && { expectedRevision: toProtoRevision(resumption.boundRevision) }) };
+        }) });
+      };
       return presented(await host.mutate({
         operationId,
         connection,
         kind: payload.case,
         body: mutation,
+        preconditionScope: "claim",
+        precondition: store => { admittedGeneration = store.getSession(sessionId).descriptor.binding.generation; },
         effect: async () => {
-          compactSessionOutcome = await host.compact(
-            payload.value.sessionId,
-            payload.value.customInstructions || undefined,
-            operationId
-          );
+          receipt = await host.compactWithBinding(sessionId, payload.value.customInstructions || undefined, operationId, owner => {
+            dependencies.connections.fence(connection);
+            validateOwner(dependencies.store, owner);
+          });
         },
-        commit: () => {
-          if (compactSessionOutcome === undefined) {
-            throw new Error("The Backend returned no compact Session outcome.");
+        commit: store => {
+          const current = store.getSession(sessionId).descriptor.binding;
+          if (!receipt || current.generation !== receipt.binding.generation || current.opaqueRef !== receipt.binding.opaqueRef
+            || current.nativeSessionId !== receipt.binding.nativeSessionId) {
+            throw new ConnectError("The compacted Session binding changed before completion.", Code.Aborted);
           }
+          validateOwner(store, receipt);
           return {
             accepted: true,
             resultCase: "compactSession",
-            compactSessionOutcome
+            compactSessionOutcome: receipt.outcome
           } satisfies OperationOutcome;
         }
       }));
@@ -18574,7 +18597,7 @@ async function dispatchMutation(
             ...(value.modelId === undefined ? {} : { modelId: value.modelId }),
             ...(value.effort === undefined ? {} : { effort: value.effort }),
             ...(value.fastMode === undefined && value.ultrafastMode === undefined ? {} : { fastMode: contract.decodeModelSpeed(value) }) },
-          assertAuthority: () => dependencies.connections.fence(connection) });
+          assertAuthority: () => dependencies.connections.fence(connection), allowNativeProviderHandoff: true });
       });
     }
     case "setSessionModel": {
@@ -18604,12 +18627,22 @@ async function dispatchMutation(
         readonly effort: string | null;
         readonly fastMode: boolean | "ultrafast";
       } | undefined;
+      let providerHandoff = false;
       const execution = await host.mutate({
         operationId,
         connection,
         kind: payload.case,
         body: mutation,
         effect: async () => {
+          if (!axisOnly) {
+            providerHandoff = await host.stageUserModelProviderHandoff({
+              sessionId: payload.value.sessionId,
+              patch: { providerId: modelKey.providerId, modelId: modelKey.modelId,
+                effort: model.effortId || undefined, fastMode: contract.decodeModelSpeed(model) },
+              assertOwner: () => dependencies.connections.fence(connection)
+            });
+            if (providerHandoff) return;
+          }
           const state = axisOnly
             ? await host.applyUserSessionRuntimeAxes(payload.value.sessionId, {
                 effort: selectedModel?.thinkingLevels.length === 0
@@ -18646,12 +18679,13 @@ async function dispatchMutation(
           };
         },
         commit: (store) => {
+          if (providerHandoff) return { accepted: true, resultCase: "session", entityId: payload.value.sessionId } satisfies OperationOutcome;
           if (resolved === undefined) throw new Error("The resolved Backend model selection is missing.");
           store.updateSession(payload.value.sessionId, resolved);
           return { accepted: true, resultCase: "session", entityId: payload.value.sessionId } satisfies OperationOutcome;
         }
       });
-      if (!execution.replayed && !axisOnly) host.recordUserSessionRuntimeSelection(payload.value.sessionId);
+      if (!execution.replayed && !axisOnly && !providerHandoff) host.recordUserSessionRuntimeSelection(payload.value.sessionId);
       return presented(execution);
     }
     case "setSessionPermission": {

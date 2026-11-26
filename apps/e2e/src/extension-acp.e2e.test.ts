@@ -114,7 +114,7 @@ it("starts only an approved packaged ACP engine and keeps task, permission, sche
       connectionId, interactionId: interaction.interactionId, generation: interaction.generation
     }));
     expect(decided.state, decided.error?.message).toBe(OperationState.SUCCEEDED);
-    await waitFor(() => clients.run.getRun({ runId: blocked }), result => result.run?.state === RunState.COMPLETED, "completed ACP permission");
+    await waitFor(() => clients.run.getRun({ runId: blocked }), result => result.run?.state === RunState.SUCCEEDED, "completed ACP permission");
     const timeline = async () => (await clients.session.listSessionTimeline({ sessionId, limit: 200 })).events;
     const completedTools = async () => {
       return (await timeline()).flatMap(event => {
