@@ -14,23 +14,24 @@ export function PartnerRoutineDialog({ controller, partnerId, ownerKey, onClose,
   readonly controller: AppController; readonly partnerId: string; readonly ownerKey: string; readonly onClose: () => void;
   readonly ownerDocument?: Document;
 }): JSX.Element {
-  const [editor, setEditor] = useState<PartnerRoutineEditor>();
+  const profile = controller.state.activeProfile;
+  const owner = JSON.stringify([ownerKey, partnerId, profile?.id, profile?.serverId, profile?.origin, profile?.deviceId, controller.state.connectionGeneration]);
+  const [binding, setBinding] = useState<{ readonly editor: PartnerRoutineEditor; readonly owner: string; readonly document: Document }>();
   const [nightly, setNightly] = useState<PartnerNightlyLearningEditor>();
   const [failed, setFailed] = useState(false);
   const m = routineMessages(controller.state.effectiveLocale);
   useEffect(() => {
     let current: PartnerRoutineEditor | undefined;
     try {
-      const profile = controller.state.activeProfile;
       if (!profile?.serverId || !profile.deviceId || !profile.id) throw new Error("Routine owner unavailable.");
       const ownerWindow = ownerDocument.defaultView;
       if (ownerWindow === null || ownerWindow.closed) throw new Error("Routine document unavailable.");
       current = new PartnerRoutineEditor(controller.partnerRoutineApi(partnerId, ownerKey),
         new RoutineCreationReceipts(ownerWindow.localStorage, JSON.stringify([profile.serverId, profile.id, profile.deviceId, new URL(profile.origin).href])), partnerId);
-      setEditor(current); setFailed(false);
-    } catch { setFailed(true); }
+      setBinding({ editor: current, owner, document: ownerDocument }); setFailed(false);
+    } catch { setBinding(undefined); setFailed(true); }
     return () => current?.dispose();
-  }, [controller, partnerId, ownerKey, ownerDocument]);
+  }, [owner, ownerDocument]);
   useEffect(() => {
     try {
       const api = controller.partnerAutonomyApi?.(ownerKey).nightlyLearning?.(partnerId);
@@ -38,7 +39,8 @@ export function PartnerRoutineDialog({ controller, partnerId, ownerKey, onClose,
       const next = new PartnerNightlyLearningEditor(api); setNightly(next);
       return () => next.dispose();
     } catch { setNightly(undefined); }
-  }, [controller, ownerKey, partnerId]);
+  }, [owner, ownerDocument]);
+  const editor = binding?.owner === owner && binding.document === ownerDocument ? binding.editor : undefined;
   const currentNightly = nightly?.api.ownerKey === ownerKey && nightly.api.partnerId === partnerId ? nightly : undefined;
   return editor ? <RoutineContent editor={editor} connected={controller.state.connectionState === "connected"} m={m} onClose={onClose} ownerDocument={ownerDocument}
     nightly={currentNightly} locale={controller.state.effectiveLocale} onOpenSession={sessionId => { onClose(); controller.navigate({ kind: "session", sessionId }); }} />
@@ -73,7 +75,7 @@ function RoutineContent({ editor, connected, m, onClose, ownerDocument, locale, 
         <label className="check-row"><CheckboxControl checked={!!routine.definition?.enabled} disabled={locked || editor.dirty} onChange={() => void editor.toggle(routine)} /><span>{m.enabled}</span></label>
         {routine.activity !== undefined && <small>{m.states[routine.activity] ?? m.states[0]}</small>}
       </li>)}</ul>
-      {draft && !state.selected?.builtin && <fieldset disabled={locked || !!state.pendingId} style={{ border: 0, padding: 0, minWidth: 0 }}>
+      {draft && <fieldset disabled={locked || !!state.pendingId} style={{ border: 0, padding: 0, minWidth: 0 }}>
         <label className="field"><span>{m.name}</span><input value={draft.name} maxLength={200} required onChange={e => editor.edit({ name: e.target.value })} /></label>
         <label className="field"><span>{m.prompt}</span><textarea rows={7} value={draft.prompt} maxLength={100000} required onChange={e => editor.edit({ prompt: e.target.value })} /></label>
         <label className="check-row"><CheckboxControl checked={!!draft.enabled} onChange={e => editor.edit({ enabled: e.target.checked })} /><span>{m.enabled}</span></label>
@@ -87,15 +89,12 @@ function RoutineContent({ editor, connected, m, onClose, ownerDocument, locale, 
         <Button disabled={!editor.dirty || !validRoutineDraft(draft)} onClick={() => void editor.save()}>{m.save}</Button>
         {editor.dirty && <Button onClick={() => setConfirm({ body: m.discardBody, action: () => editor.discard() })}>{m.discard}</Button>}
       </fieldset>}
-      {draft && state.selected?.builtin !== "todo-check" && <fieldset disabled={locked || !!state.pendingId} className="partner-capabilities">
+      {draft && <fieldset disabled={locked || !!state.pendingId} className="partner-capabilities">
         <legend>{locale === "zh-CN" ? "执行方式" : "Execution"}</legend>
         <RoutineExecutionFields draft={draft} models={state.catalog?.models ?? []} locale={locale} onChange={patch => editor.edit(patch)} />
-        {state.selected?.builtin && <><Button disabled={!editor.dirty || !validRoutineDraft(draft)} onClick={() => void editor.save()}>{m.save}</Button>
-          {editor.dirty && <Button onClick={() => setConfirm({ body: m.discardBody, action: () => editor.discard() })}>{m.discard}</Button>}</>}
       </fieldset>}
-      {state.selected?.builtin && <p>{state.selected.definition?.prompt}</p>}
-      {state.selected && <><div className="toolbar-actions">{!state.selected.builtin && <><Button disabled={locked || editor.dirty} onClick={() => void editor.run()}>{m.run}</Button>
-        <Button disabled={locked || editor.dirty} onClick={() => setConfirm({ body: m.deleteBody, action: () => void editor.remove() })}>{m.remove}</Button></>}
+      {state.selected && <><div className="toolbar-actions"><Button disabled={locked || editor.dirty} onClick={() => void editor.run()}>{m.run}</Button>
+        <Button disabled={locked || editor.dirty} onClick={() => setConfirm({ body: m.deleteBody, action: () => void editor.remove() })}>{m.remove}</Button>
         <Button disabled={state.busy || state.requiresRefresh || !foreground || !connected} onClick={() => void editor.history()}>{m.history}</Button></div>
         <ul aria-label={m.history}>{state.runs.map(run => <li key={run.id}><strong>{m.states[run.status] ?? m.states[0]}</strong> · {new Date(routineTime(run.createdAt)).toLocaleString()}<p>{run.error ?? run.resultText}</p>
           {run.sessionId && <Button disabled={!foreground || !connected || state.requiresRefresh} onClick={() => onOpenSession(run.sessionId!)}>{locale === "zh-CN" ? "查看任务" : "View task"}</Button>}</li>)}</ul>
