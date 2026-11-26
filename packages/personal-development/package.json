@@ -11,6 +11,6 @@
     "build:command-host": "node scripts/build-command-host.mjs",
     "test:command-host": "node scripts/test-command-host.mjs"
   },
-  "dependencies": { "jszip": "3.10.2", "tar": "7.5.22" },
+  "dependencies": { "jszip": "3.10.2", "tar": "7.5.24" },
   "devDependencies": { "@types/node": "24.12.4", "typescript": "5.9.3", "vitest": "4.1.9" }
 }

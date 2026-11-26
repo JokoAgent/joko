@@ -45,7 +45,7 @@ function discoverCheckedFiles(workspaceRoot: string): readonly string[] {
     if (!existsSync(root)) continue;
     for (const match of globSync(`${scope}/**/*`, { cwd: workspaceRoot })) {
       const path = resolve(workspaceRoot, match);
-      if (!statSync(path).isFile() || skippedGeneratedPath(workspaceRoot, path)) continue;
+      if (skippedGeneratedPath(workspaceRoot, path) || !statSync(path).isFile()) continue;
       if (CHECKED_EXTENSIONS.has(extname(path).toLocaleLowerCase("en-US"))) selected.add(path);
     }
   }

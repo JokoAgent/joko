@@ -1,5 +1,6 @@
 const { createHash } = require("node:crypto");
 const { lstat, readFile, readdir, realpath } = require("node:fs/promises");
+const { createRequire } = require("node:module");
 const { basename, extname, isAbsolute, join, relative, resolve, sep } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { SIMPLE_NATIVE_ARTIFACTS, REMOTE_NATIVE_DIGEST_ARTIFACTS } = require("./native-helper-artifacts.cjs");
@@ -200,12 +201,21 @@ module.exports = async function auditPackaged(context) {
   ]) {
     await assertCanonicalRegularFile(resolve(runtimeRoot, required), `The packaged Orchestrator runtime is missing ${required}.`);
   }
+  const ingress = createRequire(join(runtimeRoot, "dist", "linkspan-server.js"));
+  const wsPath = ingress.resolve("ws/package.json");
+  if (!samePath(wsPath, join(runtimeRoot, "node_modules", "ws", "package.json"))) {
+    throw new Error("The packaged WSS listener resolved ws outside its declared dependency.");
+  }
+  const wsVersion = JSON.parse(await readFile(wsPath, "utf8")).version;
+  if (wsVersion !== require("../../orchestrator/package.json").dependencies.ws) {
+    throw new Error("The packaged WSS listener requires the pinned Orchestrator ws version.");
+  }
   const npmRuntime = await auditBundledNpmRuntime(runtimeRoot, ORCHESTRATOR_BUNDLED_NPM_RUNTIME);
   const sqliteVec = await auditSqliteVecRuntime(runtimeRoot, sqliteVecTarget);
   const terminal = await auditTerminalRuntimeAssets(runtimeRoot, context.electronPlatformName, targetArch);
   const claudeSession = await auditClaudeSessionRuntimeAssets(runtimeRoot);
   process.stdout.write(
-    `JOKO_DESKTOP_ARTIFACT_AUDIT_OK appFiles=${applicationAudit.files} runtimeFiles=${runtimeAudit.files} runtimeBytes=${runtimeAudit.bytes} npm=${npmRuntime.version} sqliteVec=${sqliteVec.version} terminal=${terminal.version} sessionSdk=${claudeSession.version} voiceShortcut=${nativeVoiceShortcut} dedicatedHardwareSdk=${dedicatedHardwareSdk.status} target=${context.electronPlatformName}-${targetArch}\n`
+    `JOKO_DESKTOP_ARTIFACT_AUDIT_OK appFiles=${applicationAudit.files} runtimeFiles=${runtimeAudit.files} runtimeBytes=${runtimeAudit.bytes} ws=${wsVersion} npm=${npmRuntime.version} sqliteVec=${sqliteVec.version} terminal=${terminal.version} sessionSdk=${claudeSession.version} voiceShortcut=${nativeVoiceShortcut} dedicatedHardwareSdk=${dedicatedHardwareSdk.status} target=${context.electronPlatformName}-${targetArch}\n`
   );
 };
 
