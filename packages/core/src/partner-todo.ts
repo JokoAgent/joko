@@ -1,4 +1,4 @@
-/** Host-owned affairs, independent of Session lifecycle and project visibility. */
+/** Read-only historical Partner Todo ledger types and query helpers. */
 export interface TodoSource {
   kind: 'conversation' | 'mail' | 'feishu' | 'github' | 'community' | 'task';
   id: string;
@@ -55,27 +55,6 @@ export interface PartnerTodoRecord {
     state: 'received' | 'accepted' | 'failed' | 'unknown';
     error?: string;
   } | null;
-}
-export interface TodoPatch {
-  id?: string;
-  expectedRevision?: number;
-  key?: string;
-  origin?: PartnerTodoRecord['origin'];
-  title?: string;
-  progress?: string;
-  outcome?: string;
-  value?: string;
-  next?: TodoNext | null;
-  sources?: TodoSource[];
-  associations?: PartnerTodoRecord['associations'];
-  sourceDeadline?: TodoDeadline | null;
-  deadlineOverride?: { value: TodoDeadline | null };
-  deadlineCandidate?: PartnerTodoRecord['deadlineCandidate'];
-  suggestedDate?: string | null;
-  operation?: 'complete' | 'reopen' | 'delete' | 'mute' | 'later' | 'restore' | 'confirm-deadline';
-  until?: string;
-  completion?: { summary: string; ref?: string };
-  resolvedActionRequestId?: string;
 }
 export interface TodoState {
   version: 1;
@@ -157,11 +136,6 @@ export function todoLocalDate(now: Date, zone: string): string {
 export function effectiveTodoDeadline(t: PartnerTodoRecord): TodoDeadline | null {
   return t.deadlineOverride ? t.deadlineOverride.value : t.sourceDeadline;
 }
-/** One due occurrence of a todo: moving its deadline makes it a new one, so the "due" dot lights again. */
-export function todoDueKey(t: PartnerTodoRecord): string {
-  const deadline = effectiveTodoDeadline(t);
-  return `${t.id}@${deadline?.kind === 'instant' ? deadline.at : deadline?.date ?? ''}`;
-}
 /** Date-only items sort at the end of their source-local day, without inventing a stored time. */
 export function createTodoDueComparator() {
   const values = new Map<string, number>();
@@ -201,49 +175,6 @@ export function createTodoDueComparator() {
     return left === right ? 0 : left - right;
   };
 }
-export function todoOverdue(t: PartnerTodoRecord, now = new Date()): boolean {
-  const d = effectiveTodoDeadline(t);
-  return (
-    !!d &&
-    (d.kind === 'instant'
-      ? Date.parse(d.at!) < now.getTime()
-      : d.date < todoLocalDate(now, d.timeZone))
-  );
-}
-/** An open, visible item whose own deadline is today or already passed (the 近况 red dot). */
-export function todoDue(t: PartnerTodoRecord, now = new Date()): boolean {
-  if (t.status !== 'open' || !todoVisible(t, now)) return false;
-  const d = effectiveTodoDeadline(t);
-  if (!d) return false;
-  if (todoOverdue(t, now)) return true;
-  return d.kind === 'instant'
-    ? todoLocalDate(new Date(d.at!), d.timeZone) === todoLocalDate(now, d.timeZone)
-    : d.date === todoLocalDate(now, d.timeZone);
-}
-export function todoDateLabel(t: PartnerTodoRecord, locale: string, now = new Date()): string {
-  const d = effectiveTodoDeadline(t);
-  const dateString = d?.date ?? t.deadlineCandidate?.value.date ?? t.suggestedDate;
-  if (!dateString) return '';
-  const date = new Intl.DateTimeFormat(locale, {
-    timeZone: 'UTC',
-    month: 'numeric',
-    day: 'numeric',
-  }).format(new Date(dateString + 'T12:00:00Z'));
-  // Hermes (Mobile) has no Intl.RelativeTimeFormat; there "today" falls back to the date itself.
-  const day =
-    d && d.date === todoLocalDate(now, d.timeZone) && typeof Intl.RelativeTimeFormat === 'function'
-      ? new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(0, 'day')
-      : date;
-  return d?.kind === 'instant'
-    ? day +
-        ' ' +
-        new Intl.DateTimeFormat(locale, {
-          timeZone: d.timeZone,
-          hour: '2-digit',
-          minute: '2-digit',
-        }).format(new Date(d.at!))
-    : day;
-}
 export function todoVisible(t: PartnerTodoRecord, now = new Date()): boolean {
   return (
     !t.decision ||
@@ -252,258 +183,6 @@ export function todoVisible(t: PartnerTodoRecord, now = new Date()): boolean {
       Date.parse(t.decision.until) <= now.getTime())
   );
 }
-/** Deterministic host preflight: repeat events and decisions never wake a model. */
-export function preflightTodoEvents(
-  state: TodoState,
-  events: Array<{
-    source: string;
-    sequence: number;
-    key: string;
-    project?: string;
-  }>,
-  projects: string[],
-) {
-  if (!Array.isArray(events) || events.length > 100) throw new TodoError('INVALID_EVENT');
-  for (const e of events)
-    if (
-      !e ||
-      !Number.isSafeInteger(e.sequence) ||
-      e.sequence < 0 ||
-      typeof e.key !== 'string' ||
-      !e.key ||
-      e.key.length > 512 ||
-      typeof e.source !== 'string' ||
-      !e.source ||
-      e.source.length > 512
-    )
-      throw new TodoError('INVALID_EVENT');
-  return events.map((e) => ({
-    ...e,
-    decision:
-      e.project && !projects.includes(e.project)
-        ? 'outside-scope'
-        : e.sequence <= (Object.hasOwn(state.cursors, e.source) ? state.cursors[e.source] ?? -1 : -1) ||
-            Object.hasOwn(state.receipts, e.source + ':' + e.sequence)
-          ? 'duplicate'
-          : state.items.some((t) => t.key === normalizeTodoKey(e.key) && !todoVisible(t))
-            ? 'suppressed'
-            : state.items.some((t) => t.key === normalizeTodoKey(e.key) && t.status === 'done')
-              ? 'resolved'
-              : ('review' as const),
-  }));
-}
-export function normalizeTodoKey(key: unknown): string {
-  return text(key, 512, true);
-}
-export function applyTodoPatch(
-  state: TodoState,
-  patch: TodoPatch,
-  id: string,
-  now = new Date(),
-): PartnerTodoRecord {
-  if (!patch || typeof patch !== 'object' || Array.isArray(patch))
-    throw new TodoError('INVALID_INPUT');
-  const key = patch.key === undefined ? undefined : normalizeTodoKey(patch.key);
-  const old = patch.id
-    ? state.items.find((t) => t.id === patch.id)
-    : state.items.find((t) => t.key === key);
-  if (patch.id && !old) throw new TodoError('NOT_FOUND');
-  if (old && key !== undefined && key !== old.key) throw new TodoError('KEY_MISMATCH');
-  if (old && patch.expectedRevision !== old.revision) throw new TodoError('CONFLICT');
-  if (!old && patch.expectedRevision !== undefined) throw new TodoError('CONFLICT');
-  if (!old && state.items.length >= 10000) throw new TodoError('CAPACITY_REACHED'); // reject, never evict history
-  const t: PartnerTodoRecord = old
-    ? structuredClone(old)
-    : {
-        id,
-        revision: 0,
-        key: normalizeTodoKey(patch.key),
-        origin: 'assigned',
-        title: '',
-        progress: '',
-        outcome: '',
-        value: '',
-        next: null,
-        sources: [],
-        associations: [],
-        status: 'open',
-        createdAt: now.toISOString(),
-        updatedAt: '',
-        sourceDeadline: null,
-        deadlineCandidate: null,
-        suggestedDate: null,
-        decision: null,
-        history: [],
-        action: null,
-      };
-  for (const field of ['title', 'progress', 'outcome', 'value'] as const)
-    if (patch[field] !== undefined)
-      t[field] = text(
-        patch[field],
-        field === 'title' ? 300 : 4000,
-        field === 'title' || field === 'outcome',
-      );
-  if (!t.title || !t.outcome) throw new TodoError('INVALID_INPUT');
-  if (patch.origin !== undefined) {
-    if (!['assigned', 'discovered'].includes(patch.origin)) throw new TodoError('INVALID_INPUT');
-    t.origin = patch.origin;
-  }
-  if (patch.next !== undefined) {
-    if (patch.next !== null) {
-      text(patch.next.label, 100, true);
-      text(patch.next.instruction, 4000, true);
-      if (!['advance', 'view', 'decide'].includes(patch.next.kind))
-        throw new TodoError('INVALID_INPUT');
-    }
-    if (JSON.stringify(t.next) !== JSON.stringify(patch.next)) t.action = null;
-    t.next = patch.next
-      ? {
-          label: text(patch.next.label, 100, true),
-          instruction: text(patch.next.instruction, 4000, true),
-          kind: patch.next.kind,
-        }
-      : null;
-  }
-  if (patch.sources !== undefined) {
-    if (!Array.isArray(patch.sources) || patch.sources.length > 100)
-      throw new TodoError('INVALID_INPUT');
-    const merged = new Map(t.sources.map((s) => [s.kind + ':' + s.id, s]));
-    for (const s of patch.sources) {
-      if (!s || !['conversation', 'mail', 'feishu', 'github', 'community', 'task'].includes(s.kind))
-        throw new TodoError('INVALID_INPUT');
-      text(s.id, 512, true);
-      text(s.label, 300, true);
-      if (s.ref !== undefined) text(s.ref, 2000);
-      if (s.ref && !/^https:\/\/[^\s]+$/.test(s.ref)) throw new TodoError('INVALID_REFERENCE');
-      if (s.version !== undefined && (!Number.isSafeInteger(s.version) || s.version < 0))
-        throw new TodoError('INVALID_INPUT');
-      if (s.project !== undefined) text(s.project, 4096, true);
-      if (s.observedAt !== undefined) iso(s.observedAt);
-      const previous = merged.get(s.kind + ':' + s.id);
-      if (!previous || (s.version ?? 0) >= (previous.version ?? 0))
-        merged.set(s.kind + ':' + s.id, {
-          ...previous,
-          kind: s.kind,
-          id: s.id,
-          label: s.label,
-          ...(s.ref ? { ref: s.ref } : {}),
-          ...(s.project ? { project: s.project } : {}),
-          ...(s.version !== undefined ? { version: s.version } : {}),
-          ...(s.observedAt ? { observedAt: s.observedAt } : {}),
-        });
-    }
-    t.sources = [...merged.values()];
-  }
-  if (patch.associations !== undefined) {
-    if (!Array.isArray(patch.associations) || patch.associations.length > 100)
-      throw new TodoError('INVALID_INPUT');
-    const merged = new Map(t.associations.map((a) => [a.kind + ':' + a.id, a]));
-    for (const a of patch.associations) {
-      if (!['task', 'pr'].includes(a.kind)) throw new TodoError('INVALID_INPUT');
-      text(a.id, 512, true);
-      text(a.label, 300, true);
-      merged.set(a.kind + ':' + a.id, {
-        kind: a.kind,
-        id: a.id,
-        label: a.label,
-      });
-    }
-    t.associations = [...merged.values()];
-  }
-  if (patch.sourceDeadline !== undefined) {
-    validateTodoDeadline(patch.sourceDeadline);
-    if (
-      t.sourceDeadline &&
-      patch.sourceDeadline &&
-      // Versions are ordered only within one source. Missing IDs belong to the same unnamed source.
-      t.sourceDeadline.sourceId === patch.sourceDeadline.sourceId &&
-      (patch.sourceDeadline.sourceVersion ?? 0) < (t.sourceDeadline.sourceVersion ?? 0)
-    )
-      throw new TodoError('STALE_SOURCE');
-    t.sourceDeadline = patch.sourceDeadline;
-  }
-  if (patch.deadlineOverride !== undefined) {
-    if (!patch.deadlineOverride || typeof patch.deadlineOverride !== 'object')
-      throw new TodoError('INVALID_INPUT');
-    validateTodoDeadline(patch.deadlineOverride.value);
-    t.deadlineOverride = { value: patch.deadlineOverride.value };
-  }
-  if (patch.deadlineCandidate !== undefined) {
-    if (patch.deadlineCandidate !== null) {
-      if (
-        !patch.deadlineCandidate ||
-        typeof patch.deadlineCandidate !== 'object' ||
-        Array.isArray(patch.deadlineCandidate)
-      )
-        throw new TodoError('INVALID_INPUT');
-      validateTodoDeadline(patch.deadlineCandidate.value);
-      text(patch.deadlineCandidate.reason, 2000, true);
-    }
-    t.deadlineCandidate = patch.deadlineCandidate;
-  }
-  if (patch.suggestedDate !== undefined) {
-    if (patch.suggestedDate !== null && typeof patch.suggestedDate !== 'string')
-      throw new TodoError('INVALID_DATE');
-    if (patch.suggestedDate)
-      validateTodoDeadline({
-        kind: 'date',
-        date: patch.suggestedDate,
-        timeZone: 'UTC',
-      });
-    t.suggestedDate = patch.suggestedDate;
-  }
-  if (patch.resolvedActionRequestId !== undefined) {
-    if (!old?.action || old.action.requestId !== patch.resolvedActionRequestId)
-      throw new TodoError('STALE_RECEIPT');
-    if (!patch.progress?.trim()) throw new TodoError('RECEIPT_EVIDENCE_REQUIRED');
-    t.action = null;
-  }
-  switch (patch.operation) {
-    case 'complete': {
-      if (!patch.completion) throw new TodoError('COMPLETION_EVIDENCE_REQUIRED');
-      text(patch.completion.summary, 4000, true);
-      if (patch.completion.ref !== undefined) text(patch.completion.ref, 2000);
-      t.history.push({ ...patch.completion, at: now.toISOString() });
-      t.status = 'done';
-      t.decision = null;
-      t.action = null;
-      break;
-    }
-    case 'reopen':
-      t.status = 'open';
-      t.decision = null;
-      t.action = null;
-      break;
-    case 'delete':
-    case 'mute':
-      t.decision = { kind: patch.operation === 'delete' ? 'deleted' : 'muted' };
-      break;
-    case 'later':
-      if (!patch.until || Date.parse(iso(patch.until)) <= now.getTime())
-        throw new TodoError('INVALID_DATE');
-      t.decision = { kind: 'later', until: patch.until };
-      break;
-    case 'restore':
-      t.decision = null;
-      break;
-    case 'confirm-deadline':
-      if (!t.deadlineCandidate) throw new TodoError('INVALID_DATE');
-      t.deadlineOverride = { value: t.deadlineCandidate.value };
-      t.deadlineCandidate = null;
-      break;
-    case undefined:
-      break;
-    default:
-      throw new TodoError('INVALID_INPUT');
-  }
-  t.revision++;
-  t.updatedAt = now.toISOString();
-  const at = state.items.findIndex((x) => x.id === t.id);
-  if (at < 0) state.items.push(t);
-  else state.items[at] = t;
-  return t;
-}
-
 /** Earliest visibility boundary; independent of pagination, with no reminder or execution side effect. */
 export function nextTodoDeferralAt(items: PartnerTodoRecord[], now = new Date()): string | null {
   let next: string | null = null;
@@ -518,23 +197,6 @@ export function nextTodoDeferralAt(items: PartnerTodoRecord[], now = new Date())
   }
   return next;
 }
-
-/** One mounted-view refresh; long waits are chunked locally without reading or running work. */
-export function scheduleTodoDeferralRefresh(until: string, refresh: () => void): () => void {
-  const at = Date.parse(until);
-  if (!Number.isFinite(at)) return () => {};
-  let timer: ReturnType<typeof setTimeout>;
-  const arm = () => {
-    const remaining = at - Date.now();
-    timer =
-      remaining > 2_147_483_647
-        ? setTimeout(arm, 2_147_483_647)
-        : setTimeout(refresh, Math.max(0, remaining));
-  };
-  arm();
-  return () => clearTimeout(timer);
-}
-
 export interface TodoListQuery {
   query?: string;
   view?: 'open' | 'done' | 'hidden';
@@ -593,19 +255,3 @@ export function queryTodoItems(items: PartnerTodoRecord[], q: TodoListQuery = {}
     completedTotal: items.filter((t) => t.status === 'done' && todoVisible(t, now)).length,
   };
 }
-
-/** Public transcript copy; the model-only delivery carries the stable affair id separately. */
-export function todoActionText(title: string, step: string, locale = 'en'): string {
-  const prefix = locale.startsWith('zh-TW')
-    ? '繼續'
-    : locale.startsWith('zh')
-      ? '继续'
-      : locale.startsWith('ja')
-        ? '続ける'
-        : locale.startsWith('ko')
-          ? '계속'
-          : 'Continue';
-  return `${prefix} “${title}”: ${step}`;
-}
-
-
