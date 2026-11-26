@@ -31,7 +31,7 @@ describe("managed Pi catalog", () => {
       contextWindow: 32_000, maxTokens: 4_000, input: ["text"], description: "Declared description", defaultEffort: "medium", supportsFastMode: false,
       referenceApi: "anthropic-messages", displayThinkingLevels: ["high"], declaredOutputModalities: ["text"] }, { id: "unknown-model" }] }]);
     expect(result.models[0]).toMatchObject({ description: "Declared description", defaultEffort: "medium", displayThinkingLevels: ["high"], declaredInputModalities: ["text"], declaredSupportsImages: false,
-      declaredSupportsFastMode: false, protocolMode: "compatibility", contextWindowSource: "declared", maxOutputTokensSource: "declared" });
+      declaredSupportsFastMode: false, protocolMode: "matching", contextWindowSource: "declared", maxOutputTokensSource: "declared" });
     expect(result.models[1]!.defaultEffort).toBeUndefined(); expect(result.models[1]!.declaredInputModalities).toBeUndefined();
     const native = JSON.parse(await readFile(join(home, "models.json"), "utf8")).providers.gateway.models[0];
     for (const key of ["description", "defaultEffort", "displayThinkingLevels", "referenceApi", "declaredOutputModalities", "supportsFastMode"]) expect(native[key]).toBeUndefined();
@@ -136,7 +136,8 @@ describe("managed Pi catalog", () => {
     const endpoint = "https://token-plan-cn.xiaomimimo.com/v1";
     const common = { baseUrl: endpoint, api: "openai-completions" as const, models: [model] };
     const projected = await provisionManagedCatalog(home, [
-      { ...common, id: "independent-cn", apiKeyEnv: "INDEPENDENT_CN_KEY" },
+      { ...common, id: "independent-cn", apiKeyEnv: "INDEPENDENT_CN_KEY", catalogPresetId: "xiaomi-mimo-token-plan-cn" },
+      { ...common, id: "other-product", apiKeyEnv: "OTHER_PRODUCT_KEY", catalogPresetId: "xiaomi-mimo-api-cn" },
       { ...common, id: "alternate-path", baseUrl: `${endpoint}/alternate`, apiKeyEnv: "ALTERNATE_PATH_KEY" },
       { ...common, id: "different-protocol", api: "openai-responses", apiKeyEnv: "DIFFERENT_PROTOCOL_KEY" },
       { ...common, id: "owner-price", apiKeyEnv: "OWNER_PRICE_KEY", models: [{ ...model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] }
@@ -148,12 +149,14 @@ describe("managed Pi catalog", () => {
     expect(prices).toMatchObject({ currencyCode: "CNY", cost: { input: 3, output: 6 } });
     expect(((prices?.cost.input ?? 0) * 1000 + (prices?.cost.output ?? 0) * 1000) / 1_000_000).toBe(0.009);
     expect(find("alternate-path").pricing).toBeUndefined();
+    expect(find("other-product").pricing).toBeUndefined();
     expect(find("different-protocol").pricing).toBeUndefined();
     expect(find("owner-price")).toMatchObject({ cost: { input: 0, output: 0 }, pricing: { source: "upstream", currencyCode: "USD" } });
 
     const native = JSON.parse(await readFile(join(home, "models.json"), "utf8"));
     expect(native.providers["independent-cn"]).toMatchObject({ baseUrl: endpoint, apiKey: "$INDEPENDENT_CN_KEY", models: [{ id: model.id }] });
     expect(native.providers["independent-cn"].models[0]).not.toHaveProperty("cost");
+    expect(native.providers["independent-cn"]).not.toHaveProperty("catalogPresetId");
   });
 
   it("uses Pi's null thinking-map sentinel and environment-only override headers", async () => {

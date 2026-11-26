@@ -4419,17 +4419,19 @@ export class SessionHost {
     const savedOverrides = scheduleTurnOverrides(input.schedule.executionSnapshot);
     let overrides = savedOverrides;
     const snapshot = input.schedule.executionSnapshot;
-    const useCurrentGroupModel = isRecord(snapshot) && typeof snapshot["taskModelGroupId"] === "string"
-      && this.#providerGroups?.taskModels.savedSelection(snapshot["taskModelGroupId"]) !== undefined;
+    const groupId = isRecord(snapshot) && typeof snapshot["taskModelGroupId"] === "string" ? snapshot["taskModelGroupId"] : undefined;
+    const groupTarget = groupId === undefined ? undefined : this.#store.getTarget(session.targetId).descriptor;
+    const useCurrentGroupModel = groupId !== undefined && groupTarget?.trusted && groupTarget.remoteWorkspace === undefined
+      && session.remoteWorkspace === undefined && this.#providerGroups?.taskModels.savedSelection(groupId) !== undefined;
     if (input.boundBackendId !== undefined || useCurrentGroupModel) {
-      if (input.boundBackendId !== undefined && session.backendId !== input.boundBackendId || !this.#store.scheduleMatchesSession(input.schedule, session)
-        || session.providerId === undefined || session.modelId === undefined) {
+      if (input.boundBackendId !== undefined && (session.backendId !== input.boundBackendId || !session.providerId || !session.modelId)
+        || !this.#store.scheduleMatchesSession(input.schedule, session)) {
         throw new StoreError("The Schedule lost its adopted task Backend before admission.");
       }
       overrides = {
-        ...savedOverrides,
-        providerId: session.providerId,
-        modelId: session.modelId,
+        ...(savedOverrides?.extraDirectoryIds === undefined ? {} : { extraDirectoryIds: savedOverrides.extraDirectoryIds }),
+        ...(session.providerId === undefined ? {} : { providerId: session.providerId }),
+        ...(session.modelId === undefined ? {} : { modelId: session.modelId }),
         ...(session.effort === undefined ? {} : { effort: session.effort }),
         fastMode: session.fastMode,
         permissionMode: savedOverrides?.permissionMode ?? session.permissionMode,
@@ -18733,15 +18735,23 @@ export class SessionHost {
     const priced = !canPriceReference ? undefined : modelUsageCostRates(model, priceOverride, usage,
       usage.pricingContext?.requestedAt ?? (runUsageId === undefined ? measuredAt : store.getRun(runUsageId).descriptor.startedAt ?? measuredAt));
     const currencies = new Set<string>();
+    // Pi's stats cost is cumulative across model changes. A positive total
+    // can coexist with closed requests that had no native quote.
+    const unquotedPiRequests = reportedCostMicros === undefined
+      ? piRequests?.every(request => request.usage.cost === 0) ? piRequests : undefined
+      : usageMoneyKind === "actual-cost" ? undefined : piRequests?.filter(request => request.usage.cost === 0);
     const referenceRequests: UsageReferenceRequest[] | undefined =
-      canPriceReference && reportedCostMicros === undefined && piRequests?.every(request => request.usage.cost === 0)
-        ? piRequests.map(({ usage: request, emittedAt }) => {
+      canPriceReference && unquotedPiRequests?.length
+        ? unquotedPiRequests.map(({ usage: request, emittedAt }) => {
           const price = modelUsageCostRates(model, priceOverride, request, request.pricingContext?.requestedAt ?? emittedAt);
           if (price !== undefined) currencies.add(price.currencyCode);
           return { ...request, costRates: price?.rates, cacheWrite1hTokens: request.pricingContext?.cacheWrite1hTokens };
         })
         : undefined;
-    if (referenceRequests !== undefined && priced !== undefined) currencies.add(priced.currencyCode);
+    if (referenceRequests !== undefined) {
+      if (reportedCostMicros !== undefined) currencies.add("USD");
+      else if (priced !== undefined) currencies.add(priced.currencyCode);
+    }
     const requestCurrency = currencies.size === 1 ? [...currencies][0] : undefined;
     const costRates = nativeReferenceRequest && usage.cacheWriteTokens > 0 && usage.pricingContext?.cacheWrite1hTokens === undefined
       ? priced === undefined ? undefined : {

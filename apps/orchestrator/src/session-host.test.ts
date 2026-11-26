@@ -5598,8 +5598,9 @@ describe("SessionHost", () => {
   it.each([
     { inputs: [200_000], outputs: [1_000], remainderInput: 0, costMicros: 812_000 },
     { inputs: [100_000, 100_000], outputs: [500, 500], remainderInput: 0, costMicros: 406_000 },
-    { inputs: [200_000], outputs: [1_000], remainderInput: 10_000, costMicros: 832_000 }
-  ])("prices the closed Pi requests $inputs and a residual $remainderInput behind one stats read", async ({ inputs, outputs, remainderInput, costMicros }) => {
+    { inputs: [200_000], outputs: [1_000], remainderInput: 10_000, costMicros: 832_000 },
+    { inputs: [200_000], outputs: [1_000], remainderInput: 0, costMicros: 912_000, previousCost: 0.10 }
+  ])("prices closed Pi requests $inputs, residual $remainderInput and prior cost $previousCost", async ({ inputs, outputs, remainderInput, costMicros, previousCost }) => {
     const { catalogModelReferencePricing } = await import("@joko/core");
     const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE, models: PI_LIKE_PROFILE.models.map(model => ({
       ...model, pricing: catalogModelReferencePricing("xai/grok-4.7")
@@ -5612,6 +5613,9 @@ describe("SessionHost", () => {
       ...await inspect(binding, context), usage: stats
     }));
     vi.spyOn(adapter, "send").mockImplementation(async (input, context) => {
+      if (input.text === "record prior native cost") {
+        stats = { ...stats, inputTokens: 100, totalTokens: 100, cost: previousCost! };
+      }
       if (input.text === "record requests") {
         for (const [index, inputTokens] of inputs.entries()) {
           const outputTokens = outputs[index]!;
@@ -5634,12 +5638,23 @@ describe("SessionHost", () => {
       operationId: "create-pi-request-prices", connection: fixture.connection, targetId: "target-one", title: "Pi request prices",
       providerId: "test", modelId: "text", fastMode: false, permissionMode: "ask", planMode: false
     })).value;
-    for (const text of ["record requests", "read the same counters again"]) {
-      const { runId } = fixture.host.enqueueInput({ operationId: text, connection: fixture.connection, sessionId,
+    const send = async (operationId: string, text: string) => {
+      const { runId } = fixture.host.enqueueInput({ operationId, connection: fixture.connection, sessionId,
         prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
       await eventually(() => fixture.store.getRun(runId).descriptor.state === "completed");
+    };
+    if (previousCost !== undefined) {
+      await send("pi-price-baseline", "record prior native cost");
       expect(fixture.store.listUsageLedger({ ownerId: "orchestrator" })).toEqual([expect.objectContaining({
-        inputTokens: 200_000 + remainderInput, outputTokens: 1_000, totalTokens: 201_000 + remainderInput, costMicros, costComplete: true, estimated: true
+        inputTokens: 100, totalTokens: 100, costMicros: 100_000, costComplete: true
+      })]);
+    }
+    const baseline = previousCost === undefined ? 0 : 100;
+    for (const [operationId, text] of [["pi-price-record", "record requests"], ["pi-price-reread", "read the same counters again"]] as const) {
+      await send(operationId, text);
+      expect(fixture.store.listUsageLedger({ ownerId: "orchestrator" })).toEqual([expect.objectContaining({
+        inputTokens: baseline + 200_000 + remainderInput, outputTokens: 1_000, totalTokens: baseline + 201_000 + remainderInput,
+        costMicros, costComplete: true, estimated: true
       })]);
     }
   });
@@ -5691,11 +5706,17 @@ describe("SessionHost", () => {
     { model: "google/gemini-3.8-flash", at: Date.UTC(2027, 0, 1), fastMode: false, costMicros: 339_000, complete: false },
     { model: "openai/gpt-6.2-sol", at: Date.UTC(2026, 10, 17), requestInput: 272_000, fastMode: false, costMicros: 730_000, complete: true },
     { model: "openai/gpt-6.2-sol", at: Date.UTC(2026, 10, 17), requestInput: 272_001, fastMode: false, costMicros: 1_450_008, complete: true },
-    { model: "openai/gpt-6.2-sol", at: Date.UTC(2026, 10, 17), requestInput: 272_001, fastMode: false, override: { input: 3 }, costMicros: 2_130_012, complete: true }
+    { model: "openai/gpt-6.2-sol", at: Date.UTC(2026, 10, 17), requestInput: 272_001, fastMode: false, override: { input: 3 }, costMicros: 2_130_012, complete: true },
+    { model: "google/gemini-4-neon", at: Date.UTC(2026, 10, 20) - 1, fastMode: true, costMicros: 0, complete: false },
+    { model: "google/gemini-4-neon", at: Date.UTC(2026, 10, 20), fastMode: true, costMicros: 1_166_400, complete: false },
+    { model: "glm-5.1", baseUrl: "https://tokenrhythm.studio/v1", at: Date.UTC(2026, 10, 24), fastMode: false, costMicros: 2_024_000, currencyCode: "CNY", complete: false }
   ])("records $model tariffs using request time and observed usage as $costMicros micros", async testCase => {
-    const { catalogModelReferencePricing, captureModelPriceReference } = await import("@joko/core");
+    const { catalogModelReferencePricing, captureModelPriceReference, providerRouteReferencePricing } = await import("@joko/core");
+    const pricing = testCase.baseUrl === undefined ? catalogModelReferencePricing(testCase.model) : providerRouteReferencePricing({
+      baseUrl: testCase.baseUrl, modelId: testCase.model, backend: "pi", api: "openai-completions"
+    });
     const fixture = await createFixture(new TieredUsageFakeAdapter({ requestInput: testCase.requestInput ?? 200_000, fastMode: testCase.fastMode,
-      requestedAt: testCase.at, cacheWrite1hTokens: testCase.cacheWrite1hTokens, pricing: catalogModelReferencePricing(testCase.model) }),
+      requestedAt: testCase.at, cacheWrite1hTokens: testCase.cacheWrite1hTokens, pricing }),
     { usageMoneyKind: () => "reference-value" });
     if (testCase.override !== undefined) fixture.store.upsertModelPriceOverride({
       ownerId: "orchestrator", backendId: fixture.adapter.id, providerId: "test", modelId: "text",
@@ -5709,7 +5730,7 @@ describe("SessionHost", () => {
       prompt: { text: "measure", images: [], files: [], mentions: [], disposition: "prompt" } });
     await eventually(() => fixture.store.getRun(queued.value.runId).descriptor.state === "completed");
     expect(fixture.store.listUsageLedger({ ownerId: "orchestrator" })).toEqual([
-      expect.objectContaining({ costMicros: testCase.costMicros, currencyCode: "USD", costComplete: testCase.complete, estimated: true })
+      expect.objectContaining({ costMicros: testCase.costMicros, currencyCode: testCase.currencyCode ?? "USD", costComplete: testCase.complete, estimated: true })
     ]);
   });
 
