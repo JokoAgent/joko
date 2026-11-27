@@ -115,6 +115,21 @@ describe("Orchestrator Web content security policy", () => {
     } finally { idle.destroy(); release(); await server.close(); }
   });
 
+  it("releases the request drain deadline once the public listener is closed", async () => {
+    const application = { config: { publicOrigin: "http://127.0.0.1", webDirectory: "unused-server-test-web" },
+      store: {}, connections: {}, artifacts: {}, blobTransfers: {}, artifactRepository: {}, workspaces: {},
+      workspaceChanges: {}, scheduler: {}, adapters: [], browserActivity: [], sessionHost: {}
+    } as unknown as OrchestratorApplication;
+    const server = await createPublicServer(application);
+    server.log.level = "silent";
+    await server.listen({ host: "127.0.0.1", port: 0 });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await server.close();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); await server.close(); }
+  });
+
   it("cancels an in-flight internal MCP call when its HTTP owner disconnects", async () => {
     let entered!: () => void;
     let cancelled!: () => void;

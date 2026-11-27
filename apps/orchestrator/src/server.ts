@@ -332,14 +332,20 @@ export async function createPublicServer(application: OrchestratorApplication, o
   });
   if (application.nativeInputHandoff) await registerInputHandoffNativeHost(server, application.nativeInputHandoff);
   if (options.localAgentApplications) await registerLocalAgentServices(server, options.localAgentApplications, options.secureBridge === true);
-  // Idle projections must not hold the graceful request drain open.
-  server.addHook("preClose", async () => { projectionShutdown.abort(); });
+  const requestShutdown = new AbortController();
+  let requestDrainDeadline: NodeJS.Timeout | undefined;
+  server.addHook("preClose", async () => {
+    // End idle projections immediately. Other RPCs can finish while the listener drains.
+    projectionShutdown.abort();
+    requestDrainDeadline = setTimeout(() => requestShutdown.abort(), 10_000);
+  });
+  server.addHook("onClose", async () => { clearTimeout(requestDrainDeadline); });
   await server.register(fastifyConnectPlugin, {
     routes: (router) => registerConnectServices(router, application, projectionShutdown.signal),
     grpc: tls !== undefined,
     grpcWeb: true,
     connect: true,
-    shutdownTimeoutMs: 10_000
+    shutdownSignal: requestShutdown.signal
   });
 
   if (await isDirectory(application.config.webDirectory)) {
