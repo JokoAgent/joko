@@ -1,5 +1,5 @@
 import type { PartnerGroupMention } from "@joko/core";
-import { partnerGroupBroadcastLabels } from "@joko/contracts";
+import { inspectPartnerGroupMentions } from "@joko/contracts";
 import { untrustedJsonBlock } from "./partner-group-prompt-data.js";
 
 export function clampGroupText(text: string, maximum: number): string {
@@ -7,58 +7,20 @@ export function clampGroupText(text: string, maximum: number): string {
   return chars.length <= maximum ? text : `${chars.slice(0, maximum - 1).join("")}…`;
 }
 
-/** `@` right after these characters belongs to an e-mail or identifier, not a mention. */
-const WORD_BEFORE_AT = /[A-Za-z0-9._%+-]/;
-const LATIN_WORD_CHAR = /[A-Za-z0-9_]/;
-
-/**
- * CJK names are often followed directly by text (「@小满帮我查一下」); only a name ending
- * in a Latin letter or digit needs a word boundary. Mirrors the composer's parser
- * (shared group mention parser) so typed and picked mentions agree.
- */
-function endsAtBoundary(label: string, next: string | undefined): boolean {
-  if (next === undefined) return true;
-  const last = label[label.length - 1] ?? '';
-  return !(LATIN_WORD_CHAR.test(last) && LATIN_WORD_CHAR.test(next));
-}
-
-/**
- * Structured mentions from the composer are authoritative; typed `@name`
- * tokens are also honoured so a hand-written mention behaves the same way.
- * At each `@` the longest matching label wins, so 「@小满满」 never also means 小满.
- */
+/** Read old unstructured input at the host. A structured recipient must still belong to this group. */
 export function resolveGroupMentions(
-  text: string,
-  input: PartnerGroupMention | null,
-  members: ReadonlyArray<{ partnerId: string; name: string }>,
-): PartnerGroupMention {
-  const memberIds = new Set(members.map((member) => member.partnerId));
-  // The composer's list is authoritative: it keeps the picked partner when names collide
-  // and is already in mention order, the speaking order the user asked for
-  // (group discussion contract §4.1). Text is parsed only without it.
-  const structured = [...new Set((input?.partnerIds ?? []).filter((id) => memberIds.has(id)))];
-  const ordered: string[] = [];
-  let hasBroadcastToken = false;
-  const labels = [
-    ...partnerGroupBroadcastLabels.map((label) => ({ label, partnerId: null as string | null })),
-    ...members.filter((member) => member.name).map((member) => ({ label: member.name, partnerId: member.partnerId })),
-  ].sort((a, b) => b.label.length - a.label.length);
-  const lower = text.toLocaleLowerCase();
-  for (let at = lower.indexOf('@'); at >= 0; at = lower.indexOf('@', at + 1)) {
-    if (at > 0 && WORD_BEFORE_AT.test(text[at - 1] ?? '')) continue;
-    const match = labels.find((entry) => {
-      const candidate = entry.label.toLocaleLowerCase();
-      return lower.startsWith(candidate, at + 1) && endsAtBoundary(candidate, lower[at + 1 + candidate.length]);
-    });
-    if (!match) continue;
-    if (!match.partnerId) hasBroadcastToken = true;
-    else if (!ordered.includes(match.partnerId)) ordered.push(match.partnerId);
-  }
-  // Older composers may omit the broadcast bit for a typed alias. Infer it when the
-  // ordinary names account for the supplied IDs. An unmatched ID can be a picked
-  // "@all" even after the selected member has been renamed.
-  const all = input?.all === true || (hasBroadcastToken && structured.every(id => ordered.includes(id)));
-  return { all, partnerIds: structured.length > 0 ? structured : ordered };
+  text: string, input: PartnerGroupMention | null, members: ReadonlyArray<{ partnerId: string; name: string }>
+): PartnerGroupMention | undefined {
+  const structured = [...new Set(input?.partnerIds ?? [])];
+  if (structured.some(id => !members.some(member => member.partnerId === id))) return undefined;
+  // Older clients sent case-insensitive typed names and sometimes omitted the broadcast bit.
+  const parsed = inspectPartnerGroupMentions(text.toLowerCase(), {
+    members: members.map(member => ({ ...member, name: member.name.toLowerCase() }))
+  });
+  if (!structured.length && parsed.ambiguousLabels.length) return undefined;
+  const typed = parsed.mentions;
+  const all = input?.all === true || typed.all && structured.every(id => typed.partnerIds.includes(id));
+  return { all, partnerIds: structured.length ? structured : typed.partnerIds };
 }
 
 /** Speaking order for one circle: start one position later each circle. */

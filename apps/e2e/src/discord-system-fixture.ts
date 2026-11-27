@@ -51,10 +51,11 @@ export class DiscordSystemFixture {
   readonly #server: Server;
   readonly #gateway: WebSocketServer;
   readonly #peers = new Set<WebSocket>();
-  readonly #readyPeers = new Set<WebSocket>();
+  readonly #readyPeers = new Map<WebSocket, string>();
+  readonly #sessions = new Map<string, { sequence: number; messages: { sequence: number; packet: string }[] }>();
   readonly #attachments = new Map<string, DiscordSystemAttachment>();
   readonly #messages = new Map<string, DiscordSystemMessage>();
-  #sequence = 0;
+  #sessionCount = 0;
   #nextOutboundMessageId = 900000000000000100n;
   #closed = false;
 
@@ -139,7 +140,11 @@ export class DiscordSystemFixture {
   }
 
   forceGatewayReconnect(): void {
-    for (const peer of [...this.#readyPeers]) peer.close(4000, "fixture reconnect");
+    for (const peer of this.#readyPeers.keys()) peer.close(4000, "fixture reconnect");
+  }
+
+  gatewaySequence(sessionId: string): number | undefined {
+    return this.#sessions.get(sessionId)?.sequence;
   }
 
   methodCount(method: string): number {
@@ -163,7 +168,9 @@ export class DiscordSystemFixture {
   #acceptGateway(peer: WebSocket): void {
     this.#peers.add(peer);
     peer.on("message", (raw) => this.#handleGatewayPacket(peer, raw));
-    peer.once("close", () => {
+    peer.once("close", code => {
+      const sessionId = this.#readyPeers.get(peer);
+      if (sessionId && (code === 1000 || code === 1001)) this.#sessions.delete(sessionId);
       this.#peers.delete(peer);
       this.#readyPeers.delete(peer);
     });
@@ -182,13 +189,15 @@ export class DiscordSystemFixture {
         peer.close(4004, "invalid token");
         return;
       }
-      this.#readyPeers.add(peer);
+      const sessionId = `discord-session-${++this.#sessionCount}`;
+      this.#sessions.set(sessionId, { sequence: 1, messages: [] });
+      this.#readyPeers.set(peer, sessionId);
       peer.send(JSON.stringify({
         op: 0,
-        s: this.#nextSequence(),
+        s: 1,
         t: "READY",
         d: {
-          session_id: "joko-discord-system-session",
+          session_id: sessionId,
           resume_gateway_url: this.gatewayUrl,
           user: bot()
         }
@@ -197,29 +206,28 @@ export class DiscordSystemFixture {
     }
     if (packet.op === 6) {
       const resume = record(packet.d);
-      if (resume["token"] !== DISCORD_SYSTEM_TOKEN
-        || resume["session_id"] !== "joko-discord-system-session"
-        || typeof resume["seq"] !== "number") {
+      const sessionId = resume["session_id"], sequence = resume["seq"];
+      if (resume["token"] !== DISCORD_SYSTEM_TOKEN || typeof sessionId !== "string" || typeof sequence !== "number") {
         peer.close(4007, "invalid sequence");
         return;
       }
-      this.resumeSequences.push(resume["seq"]);
-      this.#readyPeers.add(peer);
-      peer.send(JSON.stringify({ op: 0, s: this.#nextSequence(), t: "RESUMED", d: {} }));
+      const session = this.#sessions.get(sessionId);
+      if (!session) { peer.close(4009, "session expired"); return; }
+      this.resumeSequences.push(sequence);
+      this.#readyPeers.set(peer, sessionId);
+      for (const message of session.messages) if (message.sequence > sequence) peer.send(message.packet);
+      peer.send(JSON.stringify({ op: 0, s: ++session.sequence, t: "RESUMED", d: {} }));
     }
   }
 
   #dispatch(eventType: string, data: unknown): void {
-    if (this.#readyPeers.size === 0) throw new Error("Discord fixture has no ready Gateway peer.");
-    const packet = JSON.stringify({ op: 0, s: this.#nextSequence(), t: eventType, d: data });
-    for (const peer of this.#readyPeers) {
-      if (peer.readyState === WebSocket.OPEN) peer.send(packet);
+    for (const [id, session] of this.#sessions) {
+      const sequence = ++session.sequence, packet = JSON.stringify({ op: 0, s: sequence, t: eventType, d: data });
+      session.messages.push({ sequence, packet });
+      for (const [peer, sessionId] of this.#readyPeers) {
+        if (sessionId === id && peer.readyState === WebSocket.OPEN) peer.send(packet);
+      }
     }
-  }
-
-  #nextSequence(): number {
-    this.#sequence += 1;
-    return this.#sequence;
   }
 
   async #handleHttp(request: IncomingMessage, response: ServerResponse): Promise<void> {

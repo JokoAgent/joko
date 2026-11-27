@@ -16,6 +16,7 @@ import {
   WeComTransport,
   WeChatTransport,
   isMessagingStopCommand,
+  messagingServiceShutdown,
   splitDingTalkText,
   splitDiscordText,
   splitSlackText,
@@ -346,6 +347,8 @@ interface TelegramTransportPort extends MessagingTransportEffectsPort {
 
 interface DiscordTransportPort extends MessagingTransportEffectsPort {
   readonly channel: "discord";
+  probe(signal?: AbortSignal, purpose?: "test"): Promise<MessagingConnectionProbe>;
+  close?(options?: { readonly preserveSession: boolean }): Promise<void>;
   poll(input: {
     readonly cursor: string | null;
     readonly timeoutSeconds?: number;
@@ -1422,7 +1425,7 @@ export class MessagingManager {
     let transport: MessagingTransportPort | undefined;
     try {
       transport = this.#transportFor(connection);
-      const probe = await transport.probe();
+      const probe = transport.channel === "discord" ? await transport.probe(undefined, "test") : await transport.probe();
       return {
         ok: true,
         providerAccountId: probe.providerAccountId,
@@ -1744,7 +1747,7 @@ export class MessagingManager {
     this.#closed = true;
     this.#tickets.clear();
     const tasks = [...this.#workers.values()].map((worker) => {
-      worker.controller.abort();
+      worker.controller.abort(messagingServiceShutdown);
       return worker.task;
     });
     tasks.push(...this.#workerRetirements.values());
@@ -1812,6 +1815,7 @@ export class MessagingManager {
       const current = this.#store.findMessagingConnection(connectionId);
       if (current === undefined || !current.enabled || current.generation !== generation) return;
       let transport: MessagingTransportPort | undefined;
+      let retry = false;
       try {
         transport = this.#transportFor(current);
         const probe = await transport.probe(signal);
@@ -1846,7 +1850,7 @@ export class MessagingManager {
         await this.#pollConnected(transport, signal);
       } catch (error) {
         if (signal.aborted || this.#closed || isCancelled(error)) return;
-        const retry = this.#runtimeFailure(connectionId, generation, error);
+        retry = this.#runtimeFailure(connectionId, generation, error);
         const worker = this.#workers.get(connectionId);
         if (worker?.generation === generation && worker.stopOnInitialConflict
           && error instanceof MessagingTransportError && error.code === "conflict") return;
@@ -1859,7 +1863,9 @@ export class MessagingManager {
           worker.transport = undefined;
           worker.pollConfirmed = false;
         }
-        await transport?.close?.().catch(() => undefined);
+        if (transport?.channel === "discord") {
+          await transport.close?.({ preserveSession: signal.reason === messagingServiceShutdown || (retry && !signal.aborted) }).catch(() => undefined);
+        } else await transport?.close?.().catch(() => undefined);
       }
     }
   }

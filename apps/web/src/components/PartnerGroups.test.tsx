@@ -134,7 +134,7 @@ it("keeps editable image vectors on the same original and reuses the burned uplo
   expect(vi.mocked(f.api.send).mock.calls[1]![1].attachments).toEqual(original[1].attachments);
 });
 
-it.each(["Alex", "all"])("sends only the newly picked %s after erasing a namesake and reconnecting", async name => {
+it.each(["Alex", "all", "小满"])("sends only the newly picked %s after erasing a namesake and reconnecting", async name => {
   const f = fixture();
   const render = () => act(async () => {
     root.render(<PartnerGroupPage controller={f.controller} groupId={f.group.id} t={t} onOpenNavigation={() => undefined} />);
@@ -150,7 +150,7 @@ it.each(["Alex", "all"])("sends only the newly picked %s after erasing a namesak
     expect(choices).toHaveLength(name === "all" ? 2 : 1);
     await act(async () => choices[choices.length - 1]!.click());
   };
-  await input(editor, `@${name}`); await pick();
+  await input(editor, name === "小满" ? "@xm" : `@${name}`); await pick();
   await input(editor, "");
   await input(editor, "draft ");
   Object.assign(f.controller.state, { connectionState: "reconnecting" });
@@ -161,7 +161,7 @@ it.each(["Alex", "all"])("sends only the newly picked %s after erasing a namesak
   Object.assign(f.controller.state, { connectionState: "connected", connectionGeneration: 2 });
   await render();
   expect(editor.value).toBe("draft ");
-  await input(editor, `draft @${name}`); await pick();
+  await input(editor, name === "小满" ? "draft @xiaoman" : `draft @${name}`); await pick();
   await act(async () => { button(m.send).click(); await settle(); });
   expect(f.api.send).toHaveBeenCalledOnce();
   expect(vi.mocked(f.api.send).mock.calls[0]![1]).toMatchObject({

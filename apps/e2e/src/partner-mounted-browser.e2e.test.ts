@@ -14,6 +14,11 @@ import {
   GetPartnerDelegationResponseSchema,
   CancelPartnerDelegationRequestSchema,
   CancelPartnerDelegationResponseSchema,
+  CreatePartnerNetworkRequestSchema,
+  JoinPartnerNetworkResponseSchema,
+  PreviewPartnerNetworkResponseSchema,
+  SendPartnerNetworkRequestSchema,
+  SendPartnerNetworkResponseSchema,
   OperationState,
   PermissionMode,
   RunState
@@ -92,11 +97,9 @@ describe("mounted Partner collaboration product chain", () => {
       const manager = await node.pair("Routine inspector");
       const partner = await createPartner(node, manager, "Rowan", "orbit");
       const device = "Routine Web";
-      const challenge = required((await node.anonymous.connection.beginPairing({ deviceDisplayName: device })).challenge, "pairing challenge");
       browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
       const context = await browser.newContext({ locale: "en-US" });
       const first = await context.newPage(), second = await context.newPage();
-      const directoryUrl = `${node.baseUrl}/#/partners`;
       const openRoutines = async (page: Page) => {
         if (lock === "IndexedDB") await page.evaluate(() => { Object.defineProperty(navigator, "locks", { value: undefined, configurable: true }); });
         else expect(await page.evaluate(() => typeof navigator.locks?.request)).toBe("function");
@@ -107,22 +110,11 @@ describe("mounted Partner collaboration product chain", () => {
         await dialog.getByLabel("Name", { exact: true }).waitFor();
         return dialog;
       };
-      const connectSaved = async (page: Page) => {
-        await page.goto(directoryUrl, { waitUntil: "domcontentloaded" });
-        await page.getByRole("button", { name: "Saved nodes", exact: true }).click();
-        await page.locator(".profile-card", { hasText: device }).getByRole("button", { name: "Connect", exact: true }).click();
-      };
       const receipts = () => first.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("joko.partner-routine-creation.v1:"))
         .map(key => localStorage.getItem(key)));
-      await first.goto(directoryUrl, { waitUntil: "domcontentloaded" });
-      await first.locator(".connection-tabs > button").nth(2).click();
-      await first.locator("details.device-authorization__manual > summary").click();
-      await first.getByLabel("Joko node address").fill(node.baseUrl);
-      await first.getByLabel("Pairing code").fill(node.pairingCode(challenge.challengeId));
-      await first.getByLabel("Device name").fill(device);
-      await first.locator("form.pair-form button[type=submit]").click();
+      await pairPartnerBrowser(first, node, device);
       const original = await openRoutines(first);
-      await connectSaved(second);
+      await connectSavedPartnerBrowser(second, node, device);
       const other = await openRoutines(second);
       const submitRoutine = async (dialog: typeof original, name: string) => {
         await dialog.getByRole("button", { name: "New routine", exact: true }).click();
@@ -159,14 +151,222 @@ describe("mounted Partner collaboration product chain", () => {
         expect(await receipts()).toEqual(successor);
         await second.close();
         const reopened = await context.newPage();
-        await connectSaved(reopened);
+        await connectSavedPartnerBrowser(reopened, node, device);
         const recovered = await openRoutines(reopened);
         await expect.poll(() => recovered.getByLabel("Name", { exact: true }).inputValue(), { timeout: 10_000 }).toBe("Second routine");
         expect(await receipts()).toEqual([]);
         expect(await storedNames()).toEqual(["First routine", "Second routine"]);
       } finally { release(); }
     });
+
+    mountedIt(`recovers both committed group sends after two windows lose their replies using ${lock}`, { timeout: 120_000 }, async () => {
+      fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
+      const node = fixture, device = "Group Web";
+      const manager = await node.pair("Group inspector");
+      const room = required((await manager.clients.partnerNetwork.createPartnerNetwork({
+        operationId: "group-window-recovery", name: "Window recovery", displayName: "Group owner"
+      })).room, "the group");
+      browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+      const context = await browser.newContext({ locale: "en-US" });
+      if (lock === "IndexedDB") {
+        await context.addInitScript(() => { Object.defineProperty(navigator, "locks", { value: undefined, configurable: true }); });
+      }
+      const openRoom = async (page: Page) => {
+        await page.bringToFront();
+        await page.locator(".partner-network-section").getByRole("button", { name: /Window recovery/u }).click();
+        await page.locator(".partner-network-main textarea:enabled").waitFor();
+        expect(await page.evaluate(() => typeof navigator.locks?.request)).toBe(lock === "IndexedDB" ? "undefined" : "function");
+      };
+      const first = await context.newPage(), second = await context.newPage();
+      await pairPartnerBrowser(first, node, device);
+      await openRoom(first);
+      await connectSavedPartnerBrowser(second, node, device);
+      await openRoom(second);
+      const path = "**/joko.v1.PartnerNetworkService/SendPartnerNetwork";
+      const sent: { operationId: string; text: string }[] = [];
+      const observe = (page: Page, drop: boolean, hold?: () => Promise<void>) => page.route(path, async route => {
+        const { operationId, text } = fromBinary(SendPartnerNetworkRequestSchema, route.request().postDataBuffer()!);
+        sent.push({ operationId, text });
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        if (hold) await hold();
+        if (drop) await route.abort("failed");
+        else await route.fulfill({ response });
+      });
+      const retry = (page: Page, text: string) => page.locator(".partner-network-main article")
+        .filter({ hasText: text }).getByRole("button", { name: "Retry", exact: true });
+      const messages = ["First window message", "Second window message"];
+      for (const [page, text] of [[first, messages[0]!], [second, messages[1]!]] as const) {
+        await observe(page, true);
+        await page.bringToFront();
+        await page.locator(".partner-network-main textarea").fill(text);
+        await page.locator(".partner-network-main").getByRole("button", { name: "Send", exact: true }).click();
+        await retry(page, text).waitFor();
+      }
+      const originals = [...sent];
+      expect(originals.map(send => send.text)).toEqual(messages);
+      expect(new Set(originals.map(send => send.operationId)).size).toBe(2);
+      const hostedMessages = async () => (await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: room.id }))
+        .snapshot!.messages.filter(message => messages.includes(message.text)).map(({ id, text }) => ({ id, text }));
+      const committed = await hostedMessages();
+      expect(committed.map(message => message.text)).toEqual(messages);
+      await first.close();
+      await second.close();
+      const reopened = await context.newPage();
+      await observe(reopened, false);
+      await connectSavedPartnerBrowser(reopened, node, device);
+      await openRoom(reopened);
+      for (const text of messages) await retry(reopened, text).waitFor();
+      expect(sent).toEqual(originals);
+      const remainingIds = () => reopened.evaluate(() => {
+        const key = Object.keys(localStorage).find(key => key.startsWith("joko.conversation-outbox.v1:"));
+        if (!key) throw new Error("Missing group outbox after reopening the room.");
+        const { entries } = JSON.parse(localStorage.getItem(key)!) as { entries: { request: string }[] };
+        return entries.map(entry => (JSON.parse(entry.request) as { operationId: string }).operationId);
+      });
+      const ids = originals.map(send => send.operationId);
+      expect(await remainingIds()).toEqual(ids);
+      const peer = await context.newPage();
+      await connectSavedPartnerBrowser(peer, node, device);
+      await openRoom(peer);
+      let received!: () => void, release!: () => void;
+      const peerAccepted = new Promise<void>(resolve => { received = resolve; });
+      const holdReply = new Promise<void>(resolve => { release = resolve; });
+      await observe(peer, false, () => { received(); return holdReply; });
+      const endpoint = "/joko.v1.PartnerNetworkService/SendPartnerNetwork";
+      try {
+        const shared = originals[0]!;
+        await retry(peer, shared.text).click();
+        await peerAccepted;
+        await reopened.bringToFront();
+        for (const [index, original] of originals.entries()) {
+          const [response] = await Promise.all([reopened.waitForResponse(response => response.url().endsWith(endpoint)), retry(reopened, original.text).click()]);
+          expect(response.ok()).toBe(true);
+          expect(fromBinary(SendPartnerNetworkRequestSchema, response.request().postDataBuffer()!).operationId).toBe(original.operationId);
+          expect(fromBinary(SendPartnerNetworkResponseSchema, await response.body()).message?.id).toBe(committed[index]!.id);
+          await expect.poll(remainingIds, { timeout: 10_000 }).toEqual(ids.slice(index + 1));
+        }
+        await peer.bringToFront();
+        const lateReply = peer.waitForResponse(response => response.url().endsWith(endpoint));
+        release();
+        expect(fromBinary(SendPartnerNetworkResponseSchema, await (await lateReply).body()).message?.id).toBe(committed[0]!.id);
+        await expect.poll(() => peer.locator(".partner-network-main article:not([data-rendered-share-message-id])").count(), { timeout: 10_000 }).toBe(0);
+        expect(await remainingIds()).toEqual([]);
+        expect(sent).toEqual([...originals, shared, ...originals]);
+        expect(await hostedMessages()).toEqual(committed);
+      } finally { release(); }
+    });
   }
+
+  mountedIt("opens the same group in both windows when its creation confirmations arrive in reverse order", { timeout: 120_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
+    const node = fixture, device = "Group Web", name = "Overlapping group creation";
+    const manager = await node.pair("Group inspector");
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const context = await browser.newContext({ locale: "en-US" }), first = await context.newPage(), second = await context.newPage();
+    await pairPartnerBrowser(first, node, device);
+    await first.locator(".partner-network-section").waitFor();
+    await connectSavedPartnerBrowser(second, node, device);
+    const submit = async (page: Page) => {
+      await page.bringToFront();
+      await page.locator(".partner-network-section").getByRole("button", { name: "Start a group", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Start a group", exact: true });
+      await dialog.getByLabel("Group name", { exact: true }).fill(name);
+      await dialog.getByLabel("Your display name", { exact: true }).fill("Group owner");
+      await dialog.getByRole("button", { name: "Start a group", exact: true }).click();
+    };
+    const path = "**/joko.v1.PartnerNetworkService/CreatePartnerNetwork", ids: string[] = [];
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    for (const page of [first, second]) await page.route(path, async route => {
+      ids.push(fromBinary(CreatePartnerNetworkRequestSchema, route.request().postDataBuffer()!).operationId);
+      const response = await route.fetch();
+      if (page === first) await hold;
+      await route.fulfill({ response });
+    });
+    const rooms = async () => (await manager.clients.partnerNetwork.listPartnerNetwork({})).rooms.map(room => room.id);
+    try {
+      await submit(first);
+      await expect.poll(rooms).toHaveLength(1);
+      const [created] = await rooms();
+      await submit(second);
+      await second.locator(".partner-group-header h1").filter({ hasText: name }).waitFor();
+      release();
+      await first.bringToFront();
+      await first.locator(".partner-group-header h1").filter({ hasText: name }).waitFor();
+      expect(ids).toEqual([expect.any(String), ids[0]]);
+      const groupHash = `#/partners/groups/${encodeURIComponent(`network:host:${created}`)}`;
+      expect([first, second].map(page => new URL(page.url()).hash)).toEqual([groupHash, groupHash]);
+      expect(await rooms()).toEqual([created]);
+    } finally { release(); }
+  });
+
+  mountedIt("joins the previewed replacement group on the other node and opens it over a slow connection", { timeout: 120_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true, taskSharing: true });
+    const host = await RealPiSystemFixture.start({ taskSharing: true });
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const owner = (await host.pair("Group host")).clients.partnerNetwork;
+      const invite = async (name: string) => {
+        const room = required((await owner.createPartnerNetwork({ operationId: crypto.randomUUID(), name, displayName: "Host" })).room, "group");
+        const { invitation } = await owner.invitePartnerNetwork({ roomId: room.id, expectedRevision: room.revision, operationId: crypto.randomUUID() });
+        return { room, invitation };
+      };
+      const first = await invite("First host group"), second = await invite("Replacement host group");
+      browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+      const page = await browser.newPage({ locale: "en-US" });
+      await pairPartnerBrowser(page, fixture, "Group guest");
+      await page.locator(".partner-network-section").getByRole("button", { name: "Enter invitation link…" }).click();
+      const dialog = page.getByRole("dialog", { name: "Enter invitation link…" });
+      const link = dialog.getByLabel("Invitation link", { exact: true });
+      const previewPath = "/joko.v1.PartnerNetworkService/PreviewPartnerNetwork";
+      const previewReply = () => page.waitForResponse(response => response.url().endsWith(previewPath));
+      let received = false;
+      await page.route(`**${previewPath}`, async route => {
+        const response = await route.fetch();
+        received = true;
+        await hold;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      await link.fill(first.invitation);
+      await dialog.getByLabel("Your display name").fill("Visiting member");
+      await dialog.getByRole("button", { name: "Read invitation" }).click();
+      await expect.poll(() => received, { timeout: 15_000 }).toBe(true);
+      await link.fill(second.invitation);
+      const late = previewReply();
+      release();
+      expect(fromBinary(PreviewPartnerNetworkResponseSchema, await (await late).body()).room?.id).toBe(first.room.id);
+      const [replacement] = await Promise.all([previewReply(), dialog.getByRole("button", { name: "Read invitation" }).click()]);
+      expect(fromBinary(PreviewPartnerNetworkResponseSchema, await replacement.body()).room?.id).toBe(second.room.id);
+      await dialog.getByText(second.room.name, { exact: false }).waitFor();
+      const members = async (roomId: string) => (await owner.getPartnerNetwork({ roomId })).snapshot!.room!.members
+        .filter(actor => actor.kind === "human" && actor.state === "joined").map(actor => actor.name);
+      expect(await members(first.room.id)).toEqual(["Host"]);
+      expect(await members(second.room.id)).toEqual(["Host"]);
+      let reads = 0, readsBeforeFirstReply = 0;
+      await page.route("**/joko.v1.PartnerNetworkService/GetPartnerNetwork", async route => {
+        if (++reads !== 1) { await route.continue(); return; }
+        const response = await route.fetch();
+        // Keep the actual first snapshot in flight across two normal polling ticks.
+        await new Promise(resolve => setTimeout(resolve, 4_500));
+        readsBeforeFirstReply = reads;
+        await route.fulfill({ response });
+      });
+      const [accepted] = await Promise.all([page.waitForResponse(response => response.url().endsWith("/JoinPartnerNetwork")),
+        dialog.getByRole("button", { name: "Accept and join" }).click()]);
+      const joined = required(fromBinary(JoinPartnerNetworkResponseSchema, await accepted.body()).room, "joined group");
+      expect(joined.id).toBe(second.room.id);
+      await page.locator(".partner-group-header h1").filter({ hasText: second.room.name }).waitFor();
+      await expect.poll(() => readsBeforeFirstReply, { timeout: 15_000 }).toBe(1);
+      expect(new URL(page.url()).hash).toBe(`#/partners/groups/${encodeURIComponent(`network:${joined.joinId}:${joined.id}`)}`);
+      expect(await members(first.room.id)).toEqual(["Host"]);
+      expect((await members(second.room.id)).sort()).toEqual(["Host", "Visiting member"]);
+    } finally {
+      release();
+      await host.close({ removeRoot: true });
+    }
+  });
 
   mountedIt("opens read-only Partner activity before and after reconnect without creating a routine or sending a prompt", { timeout: 120_000 }, async () => {
     fixture = await RealPiSystemFixture.start({
@@ -1312,6 +1512,23 @@ function observeBrowserErrors(page: Page): string[] {
 
 async function overflow(page: Page): Promise<number> {
   return page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+}
+
+async function pairPartnerBrowser(page: Page, node: RealPiSystemFixture, device: string): Promise<void> {
+  const challenge = required((await node.anonymous.connection.beginPairing({ deviceDisplayName: device })).challenge, "pairing challenge");
+  await page.goto(`${node.baseUrl}/#/partners`, { waitUntil: "domcontentloaded" });
+  await page.locator(".connection-tabs > button").nth(2).click();
+  await page.locator("details.device-authorization__manual > summary").click();
+  await page.getByLabel("Joko node address").fill(node.baseUrl);
+  await page.getByLabel("Pairing code").fill(node.pairingCode(challenge.challengeId));
+  await page.getByLabel("Device name").fill(device);
+  await page.locator("form.pair-form button[type=submit]").click();
+}
+
+async function connectSavedPartnerBrowser(page: Page, node: RealPiSystemFixture, device: string): Promise<void> {
+  await page.goto(`${node.baseUrl}/#/partners`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Saved nodes", exact: true }).click();
+  await page.locator(".profile-card", { hasText: device }).getByRole("button", { name: "Connect", exact: true }).click();
 }
 
 function partnerCard(partnerId: string): string {

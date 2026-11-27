@@ -1,4 +1,5 @@
 const en = {
+  ambiguousMention: "Several members use @{name}. Pick the intended member from the mention list.",
   groups: "Groups", create: "Create group", name: "Group name", members: "Members", membersHint: "Choose 2–6 partners", chat: "Open group", settings: "Group settings", back: "Back",
   send: "Send", stop: "Stop", continue: "Continue discussion", placeholder: "Message the group · @mention a partner", attach: "Add attachments", divide: "Arrange work", remove: "Remove",
   empty: "Start a conversation with your partners", loading: "Loading group…", refresh: "Refresh", older: "Earlier messages", unavailable: "Group unavailable", save: "Save", cancel: "Cancel",
@@ -18,6 +19,7 @@ const en = {
   keepOneStep: "Keep one step", nextStep: "Next", more: "More actions", divisionTag: "Work plan", divisionDescription: "Ask the organizer to arrange work for the group", divisionBusy: "Finish the current plan first", removeDivision: "Remove work plan mode"
 };
 const zh: typeof en = {
+  ambiguousMention: "多名成员使用「@{name}」，请从点名列表中选择要联系的成员。",
   groups: "群聊", create: "创建群聊", name: "群聊名称", members: "成员", membersHint: "选择 2–6 位伙伴", chat: "打开群聊", settings: "群聊设置", back: "返回",
   send: "发送", stop: "停止", continue: "继续讨论", placeholder: "给群聊发消息 · @提及伙伴", attach: "添加附件", divide: "安排分工", remove: "移除",
   empty: "和伙伴们开始讨论", loading: "正在读取群聊…", refresh: "刷新", older: "更早的消息", unavailable: "群聊暂不可用", save: "保存", cancel: "取消",
