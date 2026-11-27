@@ -31,6 +31,7 @@ interface ChildObservation {
     readonly internalListener: "open" | "closed" | "unknown";
   };
   retirement?: "production-sigterm" | "windows-owned-tree" | "forced-root";
+  retirementElapsedMs?: number;
   treeRetirementSucceeded?: boolean;
 }
 
@@ -206,6 +207,7 @@ export class StandaloneWebCliFixture {
       this.#child = undefined;
       return;
     }
+    const retirementStartedAt = performance.now();
     if (child.exitCode === null && child.signalCode === null) {
       if (process.platform === "win32") {
         // Windows cannot deliver a POSIX SIGTERM to the CLI's shutdown handler.
@@ -222,14 +224,16 @@ export class StandaloneWebCliFixture {
       }
     }
     try {
+      // The service gives active RPCs ten seconds to drain before it retires the application.
       await pollOwned(async () => child.exitCode !== null || child.signalCode !== null,
-        value => value, "owned CLI process exit", 10_000);
+        value => value, "owned CLI process exit", process.platform === "win32" ? 10_000 : 20_000);
     } catch {
       observation.retirement = "forced-root";
       child.kill("SIGKILL");
       await pollOwned(async () => child.exitCode !== null || child.signalCode !== null,
         value => value, "owned CLI forced process exit", 5000);
     } finally {
+      observation.retirementElapsedMs = Math.round(performance.now() - retirementStartedAt);
       child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy();
     }
     if (process.platform === "win32" && observation.treeRetirementSucceeded !== true) {
@@ -240,13 +244,21 @@ export class StandaloneWebCliFixture {
       try { await fetch(`${this.baseUrl}/healthz`, { signal: AbortSignal.timeout(500) }); return false; }
       catch { return true; }
     }, value => value, "stopped independent CLI listener", 5000);
+    if (process.platform !== "win32" &&
+      (observation.retirement !== "production-sigterm" || observation.exitCode !== 0 || observation.signal !== null)) {
+      throw new Error(`The owned CLI did not exit cleanly after SIGTERM (method ${observation.retirement}, code ${observation.exitCode}, signal ${observation.signal}).`);
+    }
   }
 
   async close(): Promise<void> {
-    await this.stop();
-    this.#pairingCode = undefined;
-    this.#closed = true;
-    await removeOwnedRoot(this.root);
+    try { await this.stop(); }
+    finally {
+      if (this.#child === undefined) {
+        this.#pairingCode = undefined;
+        this.#closed = true;
+        await removeOwnedRoot(this.root);
+      }
+    }
   }
 }
 
