@@ -10,6 +10,28 @@ import {
 } from "./provider-model-discovery.js";
 
 describe("Provider model discovery", () => {
+  it.each([["anthropic-messages", "messages"], ["openai-responses", "responses"], ["openai-completions", "chat"]])(
+    "filters every Command Code model page by the selected %s interface without deriving withdrawals", async (api, expected) => {
+      const baseUrl = "https://api.commandcode.ai/provider/v1";
+      const request = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        expect(Object.fromEntries(new Headers(init?.headers))).toEqual({ authorization: "Bearer chosen" });
+        return Response.json({ data: [{ id: "messages", supported_endpoints: ["/messages"] }, { id: "responses", supported_endpoints: ["/responses"] },
+          { id: "chat", supported_endpoints: ["/chat/completions"] }] });
+      });
+      const spec = { baseUrl, api, apiKey: "chosen", headers: { "anthropic-beta": "chat-only" } };
+      expect(await fetchProviderModelCatalog(spec, request)).toMatchObject({ models: [{ id: expected }], listedIds: new Set([expected]), complete: false });
+      await expect(fetchProviderModels(spec, async () => Response.json({ data: [{ id: "none", supported_endpoints: [] }] }))).resolves.toEqual([]);
+      await expect(fetchProviderModels(spec, async () => Response.json({ data: [{ id: "missing-paths" }] }))).rejects.toMatchObject({ code: "invalid_response" });
+    });
+
+  it("uses the vendor's exact model-directory credential header for ElevenLabs", async () => {
+    const request = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      expect(Object.fromEntries(new Headers(init?.headers))).toEqual({ "xi-api-key": "chosen" });
+      return Response.json([{ model_id: "voice", can_do_text_to_speech: true }]);
+    });
+    expect(await fetchProviderModels({ baseUrl: "https://api.elevenlabs.io/v1", apiKey: "chosen", api: "anthropic-messages", includeNonChat: true }, request))
+      .toMatchObject([{ id: "voice", metadata: { mode: "audio_speech" } }]);
+  });
   it("accepts complete OpenRouter text token prices, including explicit zeros, from its official model catalogue", () => {
     const architecture = { input_modalities: ["text"], output_modalities: ["text"] };
     const pricing = { prompt: "0.00001", completion: "2e-5", input_cache_read: "0", input_cache_write: "0" };
@@ -202,6 +224,23 @@ describe("Provider model discovery", () => {
     });
     expect(request.mock.calls.map(([url]) => url)).toEqual([modelsEndpoint, `${modelsEndpoint}?after_id=${encodeURIComponent(cursor)}`]);
     expect(request.mock.calls[0]?.[1]?.signal).toBe(request.mock.calls[1]?.[1]?.signal);
+  });
+
+  it("keeps an Anthropic before_id listing partial and pages backwards with first_id", async () => {
+    const baseUrl = "https://api.example.test/v1";
+    const modelsEndpoint = `${baseUrl}/models?before_id=anchor&scope=team`;
+    const request = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get("x-api-key")).toBe("test-key");
+      const query = new URL(String(input)).searchParams;
+      if (query.has("after_id")) return new Response(null, { status: 400 });
+      return query.get("before_id") === "anchor"
+        ? Response.json({ data: [{ id: "b" }, { id: "c" }], has_more: true, first_id: "b", last_id: "c" })
+        : Response.json({ data: [{ id: "a" }], has_more: false, first_id: "a", last_id: "a" });
+    });
+    const catalog = await fetchProviderModelCatalog({ api: "anthropic-messages", apiKey: "test-key", baseUrl, modelsEndpoint }, request);
+    expect(request.mock.calls.map(([url]) => String(url))).toEqual([modelsEndpoint, `${baseUrl}/models?before_id=b&scope=team`]);
+    expect(catalog.listedIds).toEqual(new Set(["a", "b", "c"]));
+    expect(catalog.complete).toBe(false);
   });
 
   it.each([

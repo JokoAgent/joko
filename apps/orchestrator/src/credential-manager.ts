@@ -1815,7 +1815,7 @@ export class ProviderCatalogManager {
           return credential?.configured !== true || credential.generation !== generation;
         })) throw new Error("Provider credentials changed during model catalog refresh.");
       };
-      const { models: discovered, listedIds, complete, glmAccess, directoryFailure } = await discoverVoiceCatalog({ ...spec, includeNonChat: true }, fetchImpl,
+      const { models: discovered, listedIds, complete, protocolFiltered, glmAccess, directoryFailure } = await discoverVoiceCatalog({ ...spec, includeNonChat: true }, fetchImpl,
         captured.provider.catalogPresetId, source && captured.credentialOrigin === new URL(GLM_API_BASE).origin ? this.#realtimeDial : undefined, assertCurrent);
       const result = await this.#mutate(async () => {
         assertCurrent();
@@ -1850,7 +1850,7 @@ export class ProviderCatalogManager {
         const candidates = complete && reviewOwner !== undefined && source !== undefined
           ? tracked.filter(model => !listedIds.has(model.id))
           : [];
-        if (discovered.length === 0 && glmAccess !== "unavailable" && (listedIds.size > 0 || candidates.length === 0)) throw new ProviderModelDiscoveryError("invalid_response");
+        if (discovered.length === 0 && !protocolFiltered && glmAccess !== "unavailable" && (listedIds.size > 0 || candidates.length === 0)) throw new ProviderModelDiscoveryError("invalid_response");
         const upstreamListing = tracked.length > 0 ? { source: source!, modelIds: tracked.map(model => model.id).sort() } : undefined;
         const changed = additions.length > 0 || updatedModelIds.length > 0
           || JSON.stringify(upstreamListing) !== JSON.stringify(current.upstreamListing) || glmRealtimeSource !== current.glmRealtimeSource;
