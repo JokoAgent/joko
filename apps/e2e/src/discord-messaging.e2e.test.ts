@@ -161,7 +161,20 @@ describe("Discord Messaging production product chain", () => {
       replyToMessageId: FIRST_MESSAGE_ID
     }));
 
-    const cursorBeforeReconnect = fixture.application.store.getMessagingConnection(created.connectionId).cursor;
+    const resumesBeforeProbe = discord.resumeSequences.length;
+    const diagnostic = await paired.clients.messaging.testMessagingConnection({ connectionId: created.connectionId });
+    expect(diagnostic).toMatchObject({ ok: true, providerAccountId: DISCORD_SYSTEM_BOT_ID });
+    expect(discord.resumeSequences).toHaveLength(resumesBeforeProbe);
+    const readGatewayCursor = async () => {
+      const cursor = discordCursor(fixture!.application.store.getMessagingConnection(created.connectionId).cursor);
+      return { cursor, gatewaySequence: discord!.gatewaySequence(cursor.sessionId) };
+    };
+    const { cursor: cursorBeforeReconnect } = await waitFor(
+      readGatewayCursor,
+      ({ cursor, gatewaySequence }) => cursor.sequence === gatewaySequence,
+      "the active Discord Gateway sequence to persist before disconnect",
+      10_000
+    );
     const resumesBeforeReconnect = discord.resumeSequences.length;
     discord.forceGatewayReconnect();
     await waitFor(
@@ -170,20 +183,26 @@ describe("Discord Messaging production product chain", () => {
       "the live Discord Gateway to resume after disconnect",
       10_000
     );
-    expect(discord.resumeSequences.at(-1)).toBe(cursorSequence(cursorBeforeReconnect));
-    await waitFor(
-      async () => fixture!.application.store.getMessagingConnection(created.connectionId).cursor,
-      (cursor) => cursor !== cursorBeforeReconnect,
+    expect(discord.resumeSequences[resumesBeforeReconnect]).toBe(cursorBeforeReconnect.sequence);
+    const { cursor: persistedCursor } = await waitFor(
+      readGatewayCursor,
+      ({ cursor, gatewaySequence }) => cursor.sessionId === cursorBeforeReconnect.sessionId
+        && cursor.sequence > cursorBeforeReconnect.sequence && cursor.sequence === gatewaySequence,
       "the resumed Discord cursor to persist",
       10_000
     );
 
-    const persistedCursor = fixture.application.store.getMessagingConnection(created.connectionId).cursor;
     const resumesBeforeRestart = discord.resumeSequences.length;
+    const persistedProviderPort = fixture.providerPort;
     await fixture.close({ removeRoot: false });
     fixture = undefined;
 
-    fixture = await startSystem(discord, () => SECOND_REPLY, rootDirectory);
+    discord.enqueueMessage({
+      messageId: SECOND_MESSAGE_ID,
+      channelId: DISCORD_SYSTEM_THREAD_ID,
+      text: "Continue in the same visible thread task after restart."
+    });
+    fixture = await startSystem(discord, () => SECOND_REPLY, { rootDirectory, persistedProviderPort });
     const restartedClients = fixture.clients(authKey);
     await waitFor(
       async () => discord?.resumeSequences ?? [],
@@ -191,7 +210,7 @@ describe("Discord Messaging production product chain", () => {
       "the persisted Discord Gateway session to resume after restart",
       15_000
     );
-    expect(discord.resumeSequences.at(-1)).toBe(cursorSequence(persistedCursor));
+    expect(discord.resumeSequences[resumesBeforeRestart]).toBe(persistedCursor.sequence);
     await waitFor(
       async () => fixture!.application.store.getMessagingConnection(created.connectionId),
       (connection) => connection.runtimeStatus === "connected",
@@ -199,15 +218,12 @@ describe("Discord Messaging production product chain", () => {
       15_000
     );
 
-    discord.enqueueMessage({
-      messageId: SECOND_MESSAGE_ID,
-      channelId: DISCORD_SYSTEM_THREAD_ID,
-      text: "Continue in the same visible thread task after restart."
-    });
     await waitFor(
       async () => ({
         messages: discord?.outboundMessages ?? [],
-        requests: fixture!.application.store.listMessagingInboundRequests().map(({ id, status, runId, queueItemId, errorCode }) => ({ id, status, runId, queueItemId, errorCode })),
+        requests: fixture!.application.store.listMessagingInboundRequests().map(({ id, status, runId, queueItemId, errorCode }) => ({
+          id, status, runId, queueItemId, errorCode, runError: runId ? fixture!.application.store.getRun(runId).descriptor.error?.code : undefined
+        })),
         deliveries: fixture!.application.store.listMessagingDeliveries().map(({ id, dedupeKey, kind, status, attempts, providerMessageId, errorCode }) => ({ id, dedupeKey, kind, status, attempts, providerMessageId, errorCode })),
         connection: { status: fixture!.application.store.getMessagingConnection(created.connectionId).runtimeStatus,
           errorCode: fixture!.application.store.getMessagingConnection(created.connectionId).errorCode },
@@ -336,11 +352,11 @@ describe("Discord Messaging production product chain", () => {
 async function startSystem(
   discord: DiscordSystemFixture,
   reply: (input: { readonly requestNumber: number }) => string,
-  rootDirectory?: string
+  restart?: { readonly rootDirectory: string; readonly persistedProviderPort: number }
 ): Promise<RealPiSystemFixture> {
   return RealPiSystemFixture.start({
-    ...(rootDirectory === undefined ? {} : { rootDirectory }),
-    keepRoot: rootDirectory === undefined,
+    ...restart,
+    keepRoot: restart === undefined,
     discordApiBaseUrl: discord.apiBaseUrl,
     messagingPollTimeoutSeconds: 1,
     messagingRetryDelayMs: 250,
@@ -348,11 +364,13 @@ async function startSystem(
   });
 }
 
-function cursorSequence(value: string | null | undefined): number {
+function discordCursor(value: string | null | undefined): { sessionId: string; sequence: number } {
   if (value === null || value === undefined) throw new Error("Missing Discord cursor.");
-  const parsed = JSON.parse(value) as { readonly sequence?: unknown };
-  if (!Number.isSafeInteger(parsed.sequence)) throw new Error("Invalid Discord cursor sequence.");
-  return parsed.sequence as number;
+  const parsed = JSON.parse(value) as { readonly sequence?: unknown; readonly sessionId?: unknown };
+  if (typeof parsed.sessionId !== "string" || typeof parsed.sequence !== "number" || !Number.isSafeInteger(parsed.sequence)) {
+    throw new Error("Invalid Discord cursor.");
+  }
+  return { sessionId: parsed.sessionId, sequence: parsed.sequence };
 }
 
 function required<T>(value: T | null | undefined, label: string): T {

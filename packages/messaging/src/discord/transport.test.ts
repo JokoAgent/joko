@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
 
+import { messagingServiceShutdown } from "../types.js";
 import { DiscordTransport } from "./transport.js";
 
 const TOKEN = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcd";
@@ -18,6 +19,35 @@ afterEach(async () => {
 });
 
 describe("DiscordTransport effects", () => {
+  it.each([true, false])("closes an in-flight resume with the intended session lifetime (service shutdown=%s)", async shutdown => {
+    const gateway = await gatewayServer();
+    const controller = new AbortController();
+    const closed = new Promise<number>(resolve => gateway.once("connection", socket => {
+      socket.once("close", resolve);
+      socket.on("message", raw => {
+        const packet = parse(raw);
+        if (packet.op === 1) socket.send(JSON.stringify({ op: 11, d: null }));
+        if (packet.op === 6) controller.abort(shutdown ? messagingServiceShutdown : undefined);
+      });
+      socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 250 } }));
+    }));
+    const transport = new DiscordTransport({ connectionId: "resuming", generation: 1, token: TOKEN, ownerUserId: OWNER_ID,
+      groupActivation: {}, apiBaseUrl: "http://127.0.0.1:7777/api/v10/",
+      initialCursor: JSON.stringify({ format: 1, sessionId: "saved-session", resumeGatewayUrl: serverUrl(gateway), sequence: 42 }),
+      fetch: async input => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith("/users/@me")) return json(bot());
+        if (path.endsWith("/users/@me/channels")) return json({ id: DM_ID, type: 1 });
+        if (path.endsWith("/gateway/bot")) return json({ url: serverUrl(gateway) });
+        return json({}, 404);
+      }
+    });
+    try {
+      await expect(transport.probe(controller.signal)).rejects.toMatchObject({ code: "cancelled" });
+      expect(await closed).toBe(shutdown ? 4000 : 1000);
+    } finally { await transport.close(); }
+  });
+
   it("uses direct Discord surfaces for replies, files, cards, typing, and reaction replacement", async () => {
     const gateway = await gatewayServer();
     gateway.on("connection", (socket) => {

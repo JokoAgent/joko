@@ -51,6 +51,8 @@ export type RealPiProviderResponder = (input: {
 }) => RealPiProviderReply | Promise<RealPiProviderReply>;
 
 export interface RealPiSystemFixtureOptions {
+  /** Reopen this fixture's saved Provider endpoint before the node starts its recovery workers. */
+  readonly persistedProviderPort?: number;
   readonly agentImportSources?: OrchestratorApplicationDependencies["agentImportSources"];
   readonly codexExecutable?: string;
   readonly artifactClock?: () => number;
@@ -103,6 +105,7 @@ export class RealPiSystemFixture {
   readonly application: OrchestratorApplication;
   readonly anonymous: E2eClients;
   readonly providerRequests: CapturedProviderRequest[];
+  readonly providerPort: number;
   readonly #publicServer: Awaited<ReturnType<typeof createPublicServer>>;
   readonly #linkspan: ReturnType<typeof createLinkspanIngress>;
   readonly #internalServer: Awaited<ReturnType<typeof createInternalServer>> | undefined;
@@ -136,6 +139,7 @@ export class RealPiSystemFixture {
     this.#linkspan = input.linkspan;
     this.#internalServer = input.internalServer;
     this.#providerServer = input.providerServer;
+    this.providerPort = (input.providerServer.address() as AddressInfo).port;
     this.providerRequests = input.providerRequests;
     this.#pairingCodes = input.pairingCodes;
     this.#removePairingListener = input.removePairingListener;
@@ -191,7 +195,8 @@ export class RealPiSystemFixture {
         options.providerUsage,
         options.overflowRequestNumbers,
         options.providerResponder,
-        options.providerApi
+        options.providerApi,
+        options.persistedProviderPort
       );
       const providerAddress = providerServer.address() as AddressInfo;
       const provider: PiManagedProvider = {
@@ -275,18 +280,20 @@ export class RealPiSystemFixture {
       if (application.providers === undefined || application.refreshPiGeneration === undefined) {
         throw new Error("Production Orchestrator composition did not expose managed Pi Provider generation.");
       }
-      await application.providers.upsert({
-        backendId: "pi", credentialOrigin: "",
-        provider,
-        displayName: "Joko local E2E Provider",
-        kind: "local_keyless",
-        credentialBindings: {},
-        enabled: true,
-        supportsLogin: false,
-        supportsLogout: false,
-        supportsRefresh: false
-      });
-      await application.refreshPiGeneration();
+      if (options.persistedProviderPort === undefined) {
+        await application.providers.upsert({
+          backendId: "pi", credentialOrigin: "",
+          provider,
+          displayName: "Joko local E2E Provider",
+          kind: "local_keyless",
+          credentialBindings: {},
+          enabled: true,
+          supportsLogin: false,
+          supportsLogout: false,
+          supportsRefresh: false
+        });
+        await application.refreshPiGeneration();
+      }
 
       if (options.enableInternalServer === true) {
         internalServer = await createInternalServer(application);
@@ -407,7 +414,8 @@ export async function startLocalProvider(
   usage: RealPiSystemFixtureOptions["providerUsage"] = { promptTokens: 7, completionTokens: 3 },
   overflowRequestNumbers: readonly number[] = [],
   responder?: RealPiProviderResponder,
-  api: "openai-completions" | "anthropic-messages" = "openai-completions"
+  api: "openai-completions" | "anthropic-messages" = "openai-completions",
+  port = 0
 ): Promise<Server> {
   const overflowRequests = new Set(overflowRequestNumbers);
   const server = createServer((request, response) => {
@@ -562,7 +570,7 @@ export async function startLocalProvider(
   });
   await new Promise<void>((resolvePromise, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(port, "127.0.0.1", () => {
       server.off("error", reject);
       resolvePromise();
     });

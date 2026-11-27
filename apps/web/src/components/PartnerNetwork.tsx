@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { create } from "@bufbuild/protobuf";
+import { create, equals } from "@bufbuild/protobuf";
 import * as wire from "@joko/contracts";
+import { createPartnerMemberSearch } from "@joko/contracts";
+import * as pinyinSearch from "pinyin-pro";
 import { Plus, Users, Settings, Send, Square, ArrowLeft } from "lucide-react";
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
+import { withLocalReceiptLock } from "../local-state.js";
 import { partnerConversationDragProps } from "../partner-window-navigation.js";
 import type { PartnerNetworkApi } from "../partner-network-api.js";
 import { PartnerNetworkEntryJournal } from "../partner-network-entry-journal.js";
@@ -81,25 +84,33 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
 function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { api: PartnerNetworkApi; m: Copy; kind: "create" | "join"; partners: readonly PartnerProfileView[]; owner: string; onClose(): void; onJoined(room: wire.PartnerNetworkRoom): void }) {
   const [name, setName] = useState(""), [displayName, setDisplayName] = useState(""), [selected, setSelected] = useState<string[]>([]), [invitation, setInvitation] = useState(""), [preview, setPreview] = useState<wire.PreviewPartnerNetworkResponse>(), [error, setError] = useState<string>(), [busy, setBusy] = useState(false);
   const lifetime = useRef(new AbortController());
+  const invitationInput = useRef(invitation);
   const journal = useMemo(() => new PartnerNetworkEntryJournal(window.localStorage, owner), [owner]);
   useEffect(() => () => lifetime.current.abort(), []);
   const act = async () => {
     if (busy) return; setBusy(true); setError(undefined);
+    const current = () => !lifetime.current.signal.aborted && invitationInput.current === invitation;
     try {
       const body = JSON.stringify([kind, name, displayName, selected, invitation]), retained = await journal.read(body);
-      if (kind === "join" && !preview && !retained) { const result = await api.previewPartnerNetwork({ invitation }, { signal: lifetime.current.signal }); if (!lifetime.current.signal.aborted) setPreview(result); return; }
-      const operationId = retained ?? await journal.prepare(body); lifetime.current.signal.throwIfAborted();
+      if (!current()) return;
+      if (kind === "join" && !preview && !retained) {
+        const result = await api.previewPartnerNetwork({ invitation }, { signal: lifetime.current.signal });
+        if (!result.room) throw new Error(m.unavailable);
+        if (current()) setPreview(result);
+        return;
+      }
+      const operationId = retained ?? await journal.prepare(body); if (!current()) return;
       const result = kind === "create" ? await api.createPartnerNetwork({ operationId, name, displayName, partnerIds: selected }, { signal: lifetime.current.signal })
         : await api.joinPartnerNetwork({ operationId, invitation, displayName }, { signal: lifetime.current.signal });
       await journal.confirm(body, operationId);
-      if (!lifetime.current.signal.aborted && result.room) onJoined(result.room);
-    } catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); }
+      if (current() && result.room) onJoined(result.room);
+    } catch (reason) { if (current()) setError(errorText(reason, m)); }
     finally { if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   return <Modal open showClose closeLabel={m.close} title={kind === "create" ? m.create : m.join} onClose={() => { if (!busy) onClose(); }}><form className="partner-group-form" onSubmit={event => { event.preventDefault(); void act(); }}>
     {kind === "create" ? <><label>{m.name}<input autoFocus value={name} maxLength={120} onChange={event => setName(event.target.value)} /></label><fieldset><legend>{m.addPartner}</legend>{partners.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready").map(partner =>
       <label className="partner-group-check" key={partner.id}><input type="checkbox" checked={selected.includes(partner.id)} disabled={selected.length >= 6 && !selected.includes(partner.id)} onChange={event => setSelected(value => event.target.checked ? [...value, partner.id] : value.filter(id => id !== partner.id))} />{partner.displayName}</label>)}</fieldset></>
-      : <label>{m.invitation}<input autoFocus value={invitation} onChange={event => { setInvitation(event.target.value); setPreview(undefined); }} /></label>}
+      : <label>{m.invitation}<input autoFocus value={invitation} onChange={event => { invitationInput.current = event.target.value; setInvitation(event.target.value); setPreview(undefined); setError(undefined); }} /></label>}
     <label>{m.yourName}<input value={displayName} maxLength={128} onChange={event => setDisplayName(event.target.value)} /></label>
     {preview?.room && <p>{preview.room.name} · {preview.room.members.map(member => member.name).join(" · ")}</p>}
     {error && <p role="alert">{error}</p>}<Button type="submit" tone="primary" disabled={busy || kind === "create" && (!name.trim() || !displayName.trim()) || kind === "join" && (!invitation.trim() || !!preview && !displayName.trim())}>{busy ? <Spinner /> : kind === "create" ? m.create : preview ? m.accept : m.preview}</Button>
@@ -134,12 +145,13 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const [snapshot, setSnapshot] = useState<wire.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<wire.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [busy, setBusy] = useState(false), [settings, setSettings] = useState(false);
   const [draft, setDraft] = useState(initialDraft.text), [mentions, setMentions] = useState<string[]>([...initialDraft.mentions]), [quote, setQuote] = useState(initialDraft.quoteId), [attachments, setAttachments] = useState<wire.PartnerNetworkAttachment[]>([...initialDraft.attachments]), [pending, setPending] = useState<Pending[]>([]), [partners, setPartners] = useState<PartnerProfileView[]>([]);
   const [journalReady, setJournalReady] = useState(false);
+  const [editing, setEditing] = useState(initialDraft.editing);
   const [picked, setPicked] = useState<readonly AttachmentDraft[]>(initialDraft.localAttachments ?? []);
   const [division, setDivision] = useState(initialDraft.forcePlan), [mentionAll, setMentionAll] = useState(initialDraft.mentionAll);
   const tracked = useRef<wire.NetworkTrackedMention[]>([...initialDraft.tracked]), activeThread = useRef(thread), currentDraft = useRef<NetworkComposerDraft>(initialDraft), selection = useRef({ start: 0, end: 0 });
-  currentDraft.current = { text: draft, mentions, mentionAll, forcePlan: division, quoteId: quote, attachments, tracked: tracked.current, localAttachments: picked };
+  currentDraft.current = { text: draft, mentions, mentionAll, forcePlan: division, quoteId: quote, attachments, tracked: tracked.current, localAttachments: picked, editing };
   useEffect(() => { if (activeThread.current === thread) return; writeNetworkDraft(draftScope, activeThread.current, currentDraft.current); const restored = readNetworkDraft(draftScope, thread); activeThread.current = thread;
-    setDraft(restored.text); setMentions([...restored.mentions]); setMentionAll(restored.mentionAll); setDivision(restored.forcePlan); setQuote(restored.quoteId); setAttachments([...restored.attachments]); tracked.current = [...restored.tracked]; setPicked(restored.localAttachments ?? []); attempt.current = undefined; }, [thread]);
+    setDraft(restored.text); setMentions([...restored.mentions]); setMentionAll(restored.mentionAll); setDivision(restored.forcePlan); setQuote(restored.quoteId); setAttachments([...restored.attachments]); tracked.current = [...restored.tracked]; setPicked(restored.localAttachments ?? []); setEditing(restored.editing); attempt.current = undefined; }, [thread]);
   useEffect(() => () => writeNetworkDraft(draftScope, activeThread.current, currentDraft.current), []);
   const [sharing, setSharing] = useState<Record<string, readonly string[]>>({});
   const pickedRef = useRef(picked); pickedRef.current = picked;
@@ -148,19 +160,43 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const previews = useMemo<readonly AttachmentDraft[]>(() => picked.map(item => ({ ...item, kind: item.file.type.startsWith("image/") ? "image" : "file", ...(item.file.type.startsWith("image/") ? { previewUrl: URL.createObjectURL(item.file) } : {}) })), [picked]);
   useEffect(() => () => { for (const item of previews) if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); }, [previews]);
   const profile = controller.state.activeProfile;
-  const journal = useMemo(() => new wire.PartnerNetworkSendJournal({ getItem: key => window.localStorage.getItem(key), setItem: (key, value) => window.localStorage.setItem(key, value) },
-    JSON.stringify([profile?.serverId, profile?.id, profile?.deviceId, target.roomId, target.joinId])), []);
-  const lifetime = useRef(new AbortController()), list = useRef<HTMLDivElement>(null), requestTail = useRef(Promise.resolve()), draftRef = useRef(draft), attempt = useRef<{ fingerprint: string; id: string } | undefined>(undefined);
-  draftRef.current = draft;
+  const journal = useMemo(() => new wire.PartnerNetworkSendJournal(
+    { getItem: key => window.localStorage.getItem(key), setItem: (key, value) => window.localStorage.setItem(key, value) },
+    JSON.stringify([profile?.serverId, profile?.id, profile?.deviceId, target.roomId, target.joinId]),
+    (key, update) => withLocalReceiptLock(window, key, update)), []);
+  const lifetime = useRef(new AbortController()), list = useRef<HTMLDivElement>(null), requestTail = useRef(Promise.resolve()), attempt = useRef<wire.SendPartnerNetworkRequest | undefined>(undefined);
   const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined";
   const allowedRef = useRef(allowed); allowedRef.current = allowed;
+  const [, refreshReactions] = useState(0);
+  const reactions = useMemo(() => new wire.PartnerNetworkReactions(room?.selfId ?? "", () => crypto.randomUUID(), () => refreshReactions(n => n + 1)),
+    [draftScope, room?.selfId]);
+  const [reactionPicker, setReactionPicker] = useState("");
+  useEffect(() => reactions.reconcile(messages), [messages, reactions]);
   const failures = usePartnerNetworkFailures(api, target, messages, () => { setMessages([]); setSnapshot(undefined); setError(m.denied); });
   const mentionMembers = room?.members.filter(actor => actor.id !== room.selfId).map(actor => ({ actorId: actor.id, name: wire.partnerNetworkActorName(actor, room), displayName: actor.name, nickname: actor.nickname })) ?? [];
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const [caret, setCaret] = useState<number>();
+  const mentionQuery = caret === undefined ? null : wire.findNetworkMentionQuery(draft, caret);
+  const searchMentions = useMemo(() => createPartnerMemberSearch(pinyinSearch, room?.members.filter(actor => actor.state === "joined" && actor.id !== room.selfId) ?? [],
+    actor => wire.partnerNetworkActorName(actor, room!)), [room]);
   const mentionInput = { members: mentionMembers, allLabels: [m.everyone, "all", "everyone", "所有人"], allPartnerLabels: [m.allPartners, "All companions", "所有伙伴"], tracked: tracked.current };
-  const editDraft = (value: string) => { tracked.current = wire.retainNetworkTrackedMentions(draft, value, { ...mentionInput, editStart: selection.current.start, editEnd: selection.current.end }); const resolved = wire.resolveNetworkMentions(value, { ...mentionInput, tracked: tracked.current }); setDraft(value); setMentions(resolved.actorIds); setMentionAll(resolved.all); };
-  const pickMention = (actorId?: string, audience = m.everyone) => { const label = actorId ? mentionMembers.find(member => member.actorId === actorId)?.name : audience; if (!label) return;
-    const prefix = draft && !/\s$/u.test(draft) ? `${draft} ` : draft, value = `${prefix}@${label} `;
-    if (actorId) tracked.current.push({ actorId, label, start: prefix.length }); const resolved = wire.resolveNetworkMentions(value, { ...mentionInput, tracked: tracked.current }); setDraft(value); setMentions(resolved.actorIds); setMentionAll(resolved.all); };
+  const updateText = (value: string) => {
+    const resolved = wire.resolveNetworkMentions(value, { ...mentionInput, tracked: tracked.current });
+    setDraft(value); setMentions(resolved.actorIds); setMentionAll(resolved.all);
+    setEditing(previous => previous?.useOriginalAudience ? { ...previous, useOriginalAudience: false } : previous);
+  };
+  const editDraft = (value: string) => { tracked.current = wire.retainNetworkTrackedMentions(draft, value, { ...mentionInput, editStart: selection.current.start, editEnd: selection.current.end }); updateText(value); };
+  const pickMention = (actorId?: string, audience = m.everyone) => {
+    const label = actorId ? mentionMembers.find(member => member.actorId === actorId)?.name : audience;
+    if (!allowed || busy || !label) return;
+    const range = mentionQuery && caret !== undefined ? { start: mentionQuery.start, end: caret } : undefined;
+    const next = wire.pickNetworkMention(draft, range, label, actorId, { ...mentionInput, tracked: tracked.current });
+    if (next.text.length > 8000) return;
+    tracked.current = next.tracked; updateText(next.text); setCaret(next.caret);
+    const field = editor.current;
+    field?.focus();
+    requestAnimationFrame(() => { if (field && field === editor.current && field.value === next.text) field.setSelectionRange(next.caret, next.caret); });
+  };
   const planCopy = wire.partnerGroupMessages(controller.state.effectiveLocale), planAttempt = useRef<{ fingerprint: string; request: wire.PlanPartnerNetworkRequest } | undefined>(undefined);
   const actPlan = async (action: string, plan: wire.PartnerNetworkPlan, position = 0, actorId = "") => {
     if (busy || !allowed) return; const fingerprint = JSON.stringify([action, plan.id, plan.revision.toString(), position, actorId]);
@@ -171,35 +207,44 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       if (!lifetime.current.signal.aborted) { planAttempt.current = undefined; await read(); }
     } catch (reason) { if (!lifetime.current.signal.aborted) { if (wire.partnerMutationWasRejected(reason)) planAttempt.current = undefined; setError(errorText(reason, m)); } } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
   };
-  const readVersion = useRef(0), lastRead = useRef(0n);
+  const activeRead = useRef<{ signal: AbortSignal } | undefined>(undefined), lastRead = useRef(0n);
   const [dismissedThreads, setDismissedThreads] = useState(0n), [threadList, setThreadList] = useState(false);
   const followAttempt = useRef<{ id: string; following: boolean; through: bigint } | undefined>(undefined);
   const following = useRef(!focusId), olderAnchor = useRef<{ top: number; height: number } | undefined>(undefined), openedRead = useRef<bigint | undefined>(undefined);
   const loadedBefore = useRef<bigint[]>([]);
   const read = async (older = false, signal = lifetime.current.signal) => {
-    const requestVersion = ++readVersion.current;
+    const flight = { signal };
+    activeRead.current = flight;
     try {
       const beforeSequence = older ? (thread ? messages.find(message => message.threadRootId === thread)?.sequence : messages[0]?.sequence) : undefined;
       if (older && list.current) { following.current = false; olderAnchor.current = { top: list.current.scrollTop, height: list.current.scrollHeight }; }
       const result = await api.getPartnerNetwork({ ...target, threadRootId: thread, ...(beforeSequence ? { beforeSequence } : {}) }, { signal });
-      if (signal.aborted || requestVersion !== readVersion.current || !result.snapshot?.room) return;
+      if (signal.aborted || activeRead.current !== flight || !result.snapshot?.room) return;
       if (openedRead.current === undefined) openedRead.current = result.snapshot.threadReadSequence;
       if (beforeSequence && !loadedBefore.current.includes(beforeSequence)) loadedBefore.current.push(beforeSequence);
       const pages = older ? [] : await Promise.all(loadedBefore.current.map(before => api.getPartnerNetwork({ ...target, threadRootId: thread, beforeSequence: before }, { signal })));
-      if (signal.aborted || requestVersion !== readVersion.current) return;
+      if (signal.aborted || activeRead.current !== flight) return;
       const readMessages = [...result.snapshot.messages, ...pages.flatMap(page => page.snapshot?.messages ?? [])];
       const hasMore = pages.at(-1)?.snapshot?.hasMore ?? result.snapshot.hasMore;
-      const plans = [...new Map([...older ? snapshot?.plans ?? [] : [], ...result.snapshot.plans, ...pages.flatMap(page => page.snapshot?.plans ?? [])].map(plan => [plan.id, plan])).values()];
+      const plans = wire.mergePartnerNetworkPlans([
+        ...(older ? snapshot?.plans ?? [] : []), ...result.snapshot.plans, ...pages.flatMap(page => page.snapshot?.plans ?? [])
+      ]);
       setSnapshot(create(wire.PartnerNetworkSnapshotSchema, { ...result.snapshot, hasMore, plans }));
       setMessages(previous => [...new Map([...older ? previous : [], ...readMessages].map(message => [message.id, message])).values()].sort((a, b) => a.sequence < b.sequence ? -1 : 1)); setError(undefined);
-      const ids = new Set(readMessages.map(message => message.id)); await journal.displayed(ids); if (signal.aborted) return;
-      setPending(previous => previous.filter(item => !item.messageId || !ids.has(item.messageId)));
-    } catch (reason) { if (!signal.aborted && requestVersion === readVersion.current) { setError(errorText(reason, m)); if (reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code)) { setMessages([]); setSnapshot(undefined); } } }
+      const ids = new Set(readMessages.map(message => message.id)); await journal.displayed(ids); if (signal.aborted || activeRead.current !== flight) return;
+      setPending(previous => previous.filter(item => (!item.messageId || !ids.has(item.messageId)) &&
+        (item.status !== "failed" || journal.has(item.request.operationId))));
+    } catch (reason) { if (!signal.aborted && activeRead.current === flight) { setError(errorText(reason, m)); if (reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code)) { setMessages([]); setSnapshot(undefined); } } }
+    finally { if (activeRead.current === flight) activeRead.current = undefined; }
   };
   useEffect(() => { const signal = lifetime.current.signal; void controller.listPartners(undefined, signal).then(result => { if (!signal.aborted) setPartners([...result.partners]); }).catch(() => {});
     void journal.initialize().then(entries => { if (!signal.aborted) { setPending(entries.map(entry => ({ ...entry, status: "failed" }))); setJournalReady(true); } }).catch(() => { if (!signal.aborted) setError(m.unavailable); });
     return () => lifetime.current.abort(); }, []);
-  useEffect(() => { loadedBefore.current = []; setMessages([]); setSnapshot(undefined); const scope = new AbortController(); const update = () => { if (document.visibilityState !== "hidden") void read(false, scope.signal); }; update(); const timer = setInterval(update, 2_000); document.addEventListener("visibilitychange", update);
+  useEffect(() => { loadedBefore.current = []; setMessages([]); setSnapshot(undefined); const scope = new AbortController();
+    const update = () => {
+      if (document.visibilityState !== "hidden" && (!activeRead.current || activeRead.current.signal.aborted)) void read(false, scope.signal);
+    };
+    update(); const timer = setInterval(update, 2_000); document.addEventListener("visibilitychange", update);
     return () => { scope.abort(); clearInterval(timer); document.removeEventListener("visibilitychange", update); }; }, [thread]);
   const markVisible = () => {
     const element = list.current, through = messages.at(-1)?.sequence;
@@ -252,7 +297,15 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const send = async () => {
     if (!allowed || !journalReady || busy || preparingSend.current || !draft.trim() && !attachments.length) return;
     const source = currentDraft.current;
-    const resolved = wire.resolveNetworkMentions(source.text, mentionInput), targetIds = [...new Set([...source.mentions, ...resolved.actorIds])], all = source.mentionAll || resolved.all;
+    const original = source.editing?.request;
+    const parsed = wire.inspectNetworkMentions(source.text, mentionInput);
+    if (!(original && source.editing?.useOriginalAudience) && parsed.ambiguousLabels[0]) {
+      setError(planCopy.ambiguousMention.replace("{name}", parsed.ambiguousLabels[0])); return;
+    }
+    const resolved = original && source.editing?.useOriginalAudience
+      ? { actorIds: original.mentions, all: original.mentionAll, allPartners: original.mentionAllPartners }
+      : parsed.mentions;
+    const targetIds = resolved.actorIds, all = resolved.all;
     if (resolved.allPartners && !room?.allowMentionAllPartners) { setError(m.partnerBroadcastDisabled); return; }
     preparingSend.current = true; setBusy(true);
     try {
@@ -270,10 +323,13 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         } else sentAttachments.push(attachment);
       }
       assertMediaCurrent();
-      const fingerprint = JSON.stringify([source.text, targetIds, source.quoteId, thread, sentAttachments.map(attachment => [attachment.id, attachment.sizeBytes.toString()]), source.forcePlan, all, resolved.allPartners]);
-      if (attempt.current?.fingerprint !== fingerprint) attempt.current = { fingerprint, id: crypto.randomUUID() };
-      const item: Pending = { request: create(wire.SendPartnerNetworkRequestSchema, { ...target, operationId: attempt.current.id, text: source.text, mentions: targetIds, mentionAll: all,
-        mentionAllPartners: resolved.allPartners, forcePlan: source.forcePlan, quoteId: source.quoteId, threadRootId: thread, attachments: sentAttachments }), createdAt: Date.now(), status: "queued" };
+      const request = create(wire.SendPartnerNetworkRequestSchema, { ...target, text: source.text, mentions: targetIds, mentionAll: all,
+        mentionAllPartners: resolved.allPartners, forcePlan: source.forcePlan, quoteId: source.quoteId, threadRootId: thread, attachments: sentAttachments });
+      const matching = [original, attempt.current].find(previous => previous && equals(wire.SendPartnerNetworkRequestSchema,
+        previous, { ...request, operationId: previous.operationId }));
+      request.operationId = matching?.operationId ?? crypto.randomUUID();
+      attempt.current = request;
+      const item: Pending = { request, createdAt: Date.now(), status: "queued" };
       await journal.prepare(item.request, item.createdAt); assertMediaCurrent();
       for (const attachment of source.attachments) materializedUploads.current.delete(attachment.id);
       setPending(previous => [...previous.filter(old => old.request.operationId !== item.request.operationId), item]);
@@ -283,6 +339,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         && pickedRef.current === source.localAttachments && tracked.current === source.tracked) {
         setDraft(""); setMentions([]); setMentionAll(false); setDivision(false); setQuote(""); setAttachments([]); setPicked([]); tracked.current = [];
       }
+      setEditing(previous => previous?.request === original ? undefined : previous);
       attempt.current = undefined; submit(item);
     } catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); }
     finally { preparingSend.current = false; if (!lifetime.current.signal.aborted) setBusy(false); }
@@ -305,6 +362,17 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       }
       assertMediaCurrent(); setAttachments(previous => [...previous, ...added]); setPicked(previous => [...previous, ...local]);
     } catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
+  };
+  const react = async (message: wire.PartnerNetworkMessage, emoji: string) => {
+    const signal = lifetime.current.signal;
+    if (!allowedRef.current || signal.aborted || message.deleted) return;
+    try {
+      const completed = await reactions.toggle(message, emoji, async request => {
+        signal.throwIfAborted(); if (!allowedRef.current) throw new Error(m.denied);
+        await api.reactPartnerNetwork({ ...target, ...request }, { signal });
+      });
+      if (completed && !signal.aborted) await read();
+    } catch (reason) { if (!signal.aborted) setError(errorText(reason, m)); }
   };
   const shareMode = Object.hasOwn(sharing, thread), shareIds = new Set(sharing[thread] ?? []), timelineId = `${target.roomId}:${thread}`;
   const shareable: TimelineItemView[] = messages.filter(message => !message.deleted && message.kind !== "member-joined").map(message => ({ id: message.id, sequence: message.sequence,
@@ -353,10 +421,18 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         {message.threadPreview && !thread && <Button data-rendered-share-exclude="" tone="ghost" onClick={() => setThread(message.id)}>{message.threadPreview.replyCount.toString()} {m.replies} · {message.threadPreview.authorName}: {message.threadPreview.text}{snapshot?.readerStateSupported && snapshot.threads.find(value => value.rootId === message.id && value.unreadCount > 0n) && <span className="partner-network-thread-unread"> · {m.newReplies.replace("{count}", snapshot.threads.find(value => value.rootId === message.id)!.unreadCount.toString())}{snapshot.threads.find(value => value.rootId === message.id)?.mentioned ? ` · ${m.mentionedYou}` : ""}</span>}</Button>}
         <div className="partner-network-message-actions message-actions" data-rendered-share-exclude=""><Button tone="ghost" onClick={() => { void navigator.clipboard.writeText(message.kind === "thread-share" ? message.sharedReply?.text ?? m.sourceUnavailable : message.text); }}>{m.copy}</Button><Button tone="ghost" onClick={() => setSharing(previous => ({ ...previous, [thread]: [message.id] }))}>{m.share}</Button>{!thread && <Button tone="ghost" disabled={!allowed} onClick={() => setQuote(message.id)}>{m.quote}</Button>}<Button tone="ghost" onClick={() => setThread(message.threadRootId || message.id)}>{m.thread}</Button>
           {!!thread && message.threadRootId && <Button tone="ghost" disabled={!allowed} onClick={() => { void manage("share-thread", "", message.id); }}>{m.shareToMain}</Button>}
-          <details><summary>{m.reaction}</summary>{["👍", "❤️", "😂", "🎉", "🤔", "🙏"].map(emoji => <Button key={emoji} tone="ghost" disabled={!allowed} onClick={() => { void api.reactPartnerNetwork({ ...target, operationId: crypto.randomUUID(), messageId: message.id, emoji, add: !message.reactions.some(reaction => reaction.emoji === emoji && reaction.actorIds.includes(room!.selfId)) }, { signal: lifetime.current.signal }).then(() => read()).catch(reason => setError(errorText(reason, m))); }}>{emoji}</Button>)}</details>
-          {message.reactions.map(reaction => <span className="partner-network-reaction" key={reaction.emoji} aria-label={`${reaction.emoji} ${reaction.actorIds.length <= 3 ? reaction.actorIds.map(id => room?.members.find(member => member.id === id)?.name || "?").join(", ") : reaction.actorIds.length}`}>{reaction.emoji} {reaction.actorIds.length <= 3 ? reaction.actorIds.map(id => <span className="partner-network-initial" key={id} aria-hidden="true">{(room?.members.find(member => member.id === id)?.name || "?").slice(0, 1)}</span>) : reaction.actorIds.length}</span>)}</div>
+          <details open={reactionPicker === message.id} onToggle={event => {
+            const open = event.currentTarget.open;
+            setReactionPicker(previous => open ? message.id : previous === message.id ? "" : previous);
+          }}><summary>{m.reaction}</summary>{reactionPicker === message.id && wire.partnerNetworkReactionChoices.map(emoji => <Button key={emoji} tone="ghost" disabled={!allowed}
+            aria-pressed={reactions.view(message).some(row => row.emoji === emoji && row.actorIds.includes(room!.selfId))}
+            onClick={() => { void react(message, emoji); }}>{emoji}</Button>)}</details>
+          {reactions.view(message).map(reaction => <span className="partner-network-reaction" key={reaction.emoji} aria-label={`${reaction.emoji} ${reaction.actorIds.length <= 3 ? reaction.actorIds.map(id => room?.members.find(member => member.id === id)?.name || "?").join(", ") : reaction.actorIds.length}`}>{reaction.emoji} {reaction.actorIds.length <= 3 ? reaction.actorIds.map(id => <span className="partner-network-initial" key={id} aria-hidden="true">{(room?.members.find(member => member.id === id)?.name || "?").slice(0, 1)}</span>) : reaction.actorIds.length}</span>)}</div>
       </div></article>)}
-      {pending.filter(item => item.request.threadRootId === thread && (!item.messageId || !messages.some(message => message.id === item.messageId))).map(item => <article className="partner-group-message is-user" key={item.request.operationId}><div className="partner-group-message-body"><p>{item.request.text}</p><small>{item.status === "failed" ? m.failed : m.sending}</small>{item.status === "failed" && <div><Button onClick={() => submit(item)}>{m.retry}</Button><Button disabled={!!draft || !!attachments.length} onClick={() => { setDraft(item.request.text); setMentions(item.request.mentions); setMentionAll(item.request.mentionAll); setDivision(item.request.forcePlan); setQuote(item.request.quoteId); setAttachments(item.request.attachments); tracked.current = []; attempt.current = { fingerprint: JSON.stringify([item.request.text, item.request.mentions, item.request.quoteId, thread, item.request.attachments.map(attachment => [attachment.id, attachment.sizeBytes.toString()]), item.request.forcePlan, item.request.mentionAll, item.request.mentionAllPartners]), id: item.request.operationId }; setPending(previous => previous.filter(old => old !== item)); }}>{m.edit}</Button></div>}</div></article>)}
+      {pending.filter(item => item.request.threadRootId === thread && item.request.operationId !== editing?.request.operationId && (!item.messageId || !messages.some(message => message.id === item.messageId))).map(item => <article className="partner-group-message is-user" key={item.request.operationId}><div className="partner-group-message-body"><p>{item.request.text}</p><small>{item.status === "failed" ? m.failed : m.sending}</small>{item.status === "failed" && <div><Button onClick={() => submit(item)}>{m.retry}</Button><Button disabled={!!draft || !!attachments.length} onClick={() => {
+        setDraft(item.request.text); setMentions(item.request.mentions); setMentionAll(item.request.mentionAll); setDivision(item.request.forcePlan); setQuote(item.request.quoteId);
+        setAttachments(item.request.attachments); tracked.current = []; setEditing({ request: item.request, useOriginalAudience: true });
+      }}>{m.edit}</Button></div>}</div></article>)}
       {snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <p role="status" key={job.id}>{room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</p>)}
       {room && snapshot?.plans.filter(plan => plan.status === "waiting").map(plan => <NetworkPlanFollowUp key={plan.id} plan={plan} room={room} locale={controller.state.effectiveLocale} busy={busy || !allowed} action={(...args) => { void actPlan(...args); }} />)}
       {[...failures.bySource.values()].flat().filter(job => job.kind === "plan-decision").map(job => <Button key={job.id} disabled={!allowed || busy} onClick={() => {
@@ -376,8 +452,8 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         const next = editImageAttachment(pickedRef.current, item, strokes); if (next === pickedRef.current) return; materializedUploads.current.delete(item.id); pickedRef.current = next; setPicked(next);
       }} />
       {attachments.filter(attachment => !picked.some(item => item.id === attachment.id)).map(attachment => <span key={attachment.id}>{attachment.name} <Button type="button" onClick={() => setAttachments(previous => previous.filter(item => item.id !== attachment.id))}>×</Button></span>)}
-      <textarea aria-label={m.message} placeholder={speakingName ? m.notesForSpeaker : m.message} value={draft} maxLength={8000} disabled={!allowed} onBeforeInput={event => { selection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }; }} onSelect={event => { selection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }; }} onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); void upload(Array.from(event.clipboardData.files)); } }} onChange={event => editDraft(event.target.value)} />
-      <details><summary>{m.mentions}</summary>{room?.members.filter(member => member.state === "joined" && member.id !== room.selfId).map(member => <Button type="button" key={member.id} onClick={() => pickMention(member.id)}>{`@${wire.partnerNetworkActorName(member, room)}`}</Button>)}<Button type="button" onClick={() => pickMention()}>{m.everyone}</Button>
+      <textarea ref={editor} aria-label={m.message} placeholder={speakingName ? m.notesForSpeaker : m.message} value={draft} maxLength={8000} disabled={!allowed} onBeforeInput={event => { selection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }; }} onSelect={event => { const { selectionStart: start, selectionEnd: end } = event.currentTarget; selection.current = { start, end }; setCaret(start === end ? end : undefined); }} onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); void upload(Array.from(event.clipboardData.files)); } }} onChange={event => { editDraft(event.target.value); setCaret(event.target.selectionEnd); }} />
+      <details open={mentionQuery ? true : undefined}><summary>{m.mentions}</summary>{searchMentions(mentionQuery?.query ?? "").map(member => <Button type="button" key={member.id} onClick={() => pickMention(member.id)}>{`@${wire.partnerNetworkActorName(member, room!)}`}</Button>)}<Button type="button" onClick={() => pickMention()}>{m.everyone}</Button>
         {room?.allowMentionAllPartners && <Button type="button" onClick={() => pickMention(undefined, m.allPartners)}>{m.allPartners}</Button>}</details>
       {!thread && !room?.singleSpeaker && <Button type="button" disabled={!allowed || busy || snapshot?.plans.some(plan => ["running", "waiting"].includes(plan.status))} onClick={() => setDivision(value => !value)}>{planCopy.divide}</Button>}
       <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || !journalReady || busy || !draft.trim() && !attachments.length}><Send aria-hidden="true" />{m.send}</Button></div>
@@ -413,6 +489,10 @@ function NetworkMedia({ api, target, attachment, owner, m, t, download }: { api:
 function NetworkSettings({ api, target, room, partners, m, locale, busy, manage, onClose }: { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; partners: readonly PartnerProfileView[]; m: Copy; locale: string; busy: boolean; manage(action: string, actorId?: string, value?: string): Promise<void>; onClose(): void }) {
   const self = room.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), owner = self?.role === "owner";
   const [name, setName] = useState(room.name), [invitation, setInvitation] = useState<wire.InvitePartnerNetworkResponse>(), [reusable, setReusable] = useState(true), [expiry, setExpiry] = useState("0"), [error, setError] = useState<string>(), [inviting, setInviting] = useState(false);
+  const [memberQuery, setMemberQuery] = useState("");
+  const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch, room.members.filter(actor => actor.state === "joined"),
+    actor => wire.partnerNetworkActorName(actor, room)), [room]);
+  const visibleMembers = searchMembers(memberQuery);
   const inviteAttempt = useRef<wire.InvitePartnerNetworkRequest | undefined>(undefined), revokeAttempt = useRef<wire.ManagePartnerNetworkRequest | undefined>(undefined);
   const [nicknames, setNicknames] = useState<Record<string, string>>({});
   const lifetime = useRef(new AbortController()); useEffect(() => () => lifetime.current.abort(), []);
@@ -435,7 +515,9 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
     {admin && !room.singleSpeaker && <><label>{m.replyMode}<select value={room.replyMode} disabled={busy} onChange={event => { void manage("reply-mode", "", event.target.value); }}><option value="all">{m.all}</option><option value="mentioned">{m.mentioned}</option></select></label><label>{m.speakingMode}<select value={room.speakingMode} disabled={busy} onChange={event => { void manage("speaking-mode", "", event.target.value); }}><option value="auto">{m.auto}</option><option value="sequential">{m.sequential}</option></select></label></>}
     {admin && !room.singleSpeaker && <label>{wire.partnerGroupMessages(locale).organizer}<select value={room.organizerId} disabled={busy} onChange={event => { void manage("organizer", "", event.target.value); }}><option value="">{wire.partnerGroupMessages(locale).automatic}</option>{room.members.filter(actor => actor.kind === "partner" && actor.state === "joined").map(actor => <option key={actor.id} value={actor.id}>{wire.partnerNetworkActorName(actor, room)}</option>)}</select></label>}
     {self?.state === "joined" && !room.singleSpeaker && <NetworkProjectSetting api={api} target={target} locale={locale} room={room} />}
-    <h3>{m.members}</h3>{room.members.filter(actor => actor.state === "joined").map(actor => <div className="partner-network-member" key={actor.id}><strong>{wire.partnerNetworkActorName(actor, room)}</strong><small>{actor.role === "owner" ? m.owner : actor.role === "admin" ? m.admin : m.member}</small>
+    <h3>{m.members}</h3><input type="search" aria-label={m.searchMembers} placeholder={m.searchMembers} value={memberQuery} onChange={event => setMemberQuery(event.target.value)} />
+    {visibleMembers.length === 0 && <p role="status">{m.noMatchingMembers}</p>}
+    {visibleMembers.map(actor => <div className="partner-network-member" key={actor.id}><strong>{wire.partnerNetworkActorName(actor, room)}</strong><small>{actor.role === "owner" ? m.owner : actor.role === "admin" ? m.admin : m.member}</small>
       {(actor.id === room.selfId || actor.ownerId === room.selfId) && <><label>{m.nickname}<input aria-label={`${m.nickname}: ${actor.name}`} maxLength={128} value={nicknames[actor.id] ?? actor.nickname} onChange={event => setNicknames(previous => ({ ...previous, [actor.id]: event.target.value }))} /></label><Button disabled={busy || (nicknames[actor.id] ?? actor.nickname) === actor.nickname} onClick={() => { void manage("nickname", actor.id, nicknames[actor.id] ?? actor.nickname); }}>{m.save}</Button></>}
       {actor.kind === "partner" && <label>{m.access}<select disabled={busy || actor.ownerId !== room.selfId} value={actor.guestAccess} onChange={event => event.target.value === "tools" ? confirm("set-access", actor.id, "tools", m.accessWarning) : void manage("set-access", actor.id, event.target.value)}><option value="none">{m.accessNone}</option><option value="chat">{m.accessChat}</option><option value="tools">{m.accessTools}</option></select></label>}
       {actor.kind === "partner" && actor.ownerId === room.selfId && <Button disabled={busy} onClick={() => confirm("remove-partner", actor.id)}>{m.removePartner}</Button>}

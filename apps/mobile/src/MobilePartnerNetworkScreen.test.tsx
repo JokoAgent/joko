@@ -23,8 +23,8 @@ vi.mock("react-native", async () => {
           selection: { start: event.currentTarget.selectionStart!, end: event.currentTarget.selectionEnd! } } }),
         onInput: (event: { currentTarget: { value: string } }) => onChangeText(event.currentTarget.value) }),
     Modal: ({ visible, children }: { visible: boolean; children?: ReactNode }) => visible ? createElement("div", { role: "dialog" }, children) : null,
-    FlatList: React.forwardRef(({ data, renderItem, ListEmptyComponent, ListFooterComponent, ListHeaderComponent }: { data?: readonly unknown[]; renderItem(value: { item: unknown }): ReactNode; ListEmptyComponent?: ReactNode; ListFooterComponent?: ReactNode; ListHeaderComponent?: ReactNode }, ref) => { React.useImperativeHandle(ref, () => ({ scrollToEnd() {} }));
-      return createElement("div", {}, ListHeaderComponent, data?.length ? data.map((item, index) => createElement(React.Fragment, { key: index }, renderItem({ item }))) : ListEmptyComponent, ListFooterComponent); }) };
+    FlatList: React.forwardRef(({ data, renderItem, ListEmptyComponent, ListFooterComponent, ListHeaderComponent }: { data?: readonly unknown[]; renderItem(value: { item: unknown; index: number }): ReactNode; ListEmptyComponent?: ReactNode; ListFooterComponent?: ReactNode; ListHeaderComponent?: ReactNode }, ref) => { React.useImperativeHandle(ref, () => ({ scrollToEnd() {} }));
+      return createElement("div", {}, ListHeaderComponent, data?.length ? data.map((item, index) => createElement(React.Fragment, { key: index }, renderItem({ item, index }))) : ListEmptyComponent, ListFooterComponent); }) };
 });
 import { MobilePartnerNetworkScreen } from "./MobilePartnerNetworkScreen";
 const roots: Root[] = [];
@@ -41,10 +41,64 @@ function fixture() {
   return { room, rows, disk, storage, send, manage, media, api };
 }
 async function mount(f: ReturnType<typeof fixture>, api = f.api) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
-  await act(async () => { root.render(<MobilePartnerNetworkScreen api={api} storage={f.storage} colors={colors} locale="en" foreground onBack={() => {}} />); await pause(); }); return { root, container }; }
+  const setForeground = (foreground: boolean) => act(async () => {
+    root.render(<MobilePartnerNetworkScreen api={api} storage={f.storage} colors={colors} locale="en" foreground={foreground} onBack={() => {}} />);
+    await pause();
+  });
+  await setForeground(true); return { root, container, setForeground }; }
 async function pause() { await new Promise(resolve => setTimeout(resolve, 10)); }
 async function click(label: string, parent: ParentNode = document.body) { const target = Array.from(parent.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === label || button.textContent?.startsWith(label)); expect(target).toBeDefined(); await act(async () => { target!.click(); await pause(); }); }
 async function fill(value: string, label = "Message") { const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!; await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); await pause(); }); }
+it("opens a native topic, preserves both drafts and uses the topic read cursor, follow receipt and send target", async () => {
+  const f = fixture();
+  const root = { id: "topic", sequence: 1n, authorId: "owner", text: "Planning", kind: "message" };
+  const manage = vi.fn(async () => create(contract.ManagePartnerNetworkResponseSchema));
+  const get = vi.fn(async ({ threadRootId }: Partial<contract.GetPartnerNetworkRequest>) => create(contract.GetPartnerNetworkResponseSchema, { snapshot: {
+    room: f.room, readerStateSupported: true, threadReadSequence: 2n,
+    threads: [{ rootId: root.id, rootText: root.text, unreadCount: 1n, mentioned: true }],
+    messages: threadRootId ? [root, { id: "old", sequence: 2n, threadRootId, authorId: "partner", text: "Earlier" },
+      { id: "new", sequence: 3n, threadRootId, authorId: "partner", text: "Latest" }] : [root]
+  } }));
+  Object.assign(f.api, { getPartnerNetwork: get, managePartnerNetwork: manage });
+  await mount(f); await click("Shared room"); await fill("Group draft"); await click("Threads in this group"); await click("Planning");
+  expect(document.body.textContent).toContain("New replies");
+  await click("Follow");
+  expect(manage).toHaveBeenCalledWith(expect.objectContaining({ action: "follow-thread", threadRootId: "topic", throughSequence: 2n }), expect.anything());
+  await fill("Topic draft"); await click("Back");
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Message"]')?.value).toBe("Group draft");
+  await click("Create thread");
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Message"]')?.value).toBe("Topic draft");
+  await click("Send"); expect(f.send.mock.calls[0]![0]).toMatchObject({ threadRootId: "topic", text: "Topic draft" });
+});
+
+it("shows an optimistic reaction, orders opposite taps and retries a lost reply using its original operation", async () => {
+  const f = fixture();
+  const message = create(contract.PartnerNetworkMessageSchema, { id: "hello", kind: "message", sequence: 1n, authorId: "partner", text: "Hello" });
+  f.rows.push(message);
+  let release!: () => void;
+  let lost = false;
+  const first = new Promise<void>(resolve => { release = resolve; });
+  const react = vi.fn(async (request: contract.ReactPartnerNetworkRequest) => {
+    if (request.add) await first;
+    else if (!lost) { lost = true; throw new ConnectError("reply lost", Code.Unavailable); }
+    message.reactions = request.add ? [create(contract.PartnerNetworkReactionSchema, { emoji: request.emoji, actorIds: ["owner"] })] : [];
+    return create(contract.ReactPartnerNetworkResponseSchema, { message });
+  });
+  Object.assign(f.api, { reactPartnerNetwork: react });
+  const view = await mount(f); await click("Shared room"); await click("React"); await click("🚀");
+  expect(document.body.textContent).toContain("🚀 1");
+  await click("🚀 1"); expect(react).toHaveBeenCalledTimes(1); expect(document.body.textContent).not.toContain("🚀 1");
+  await act(async () => { release(); await pause(); });
+  expect(react.mock.calls.map(([r]) => r.add)).toEqual([true, false]);
+  // The host received the first action. Read its present state before retrying the pending removal.
+  await view.setForeground(false); await view.setForeground(true);
+  expect(document.body.textContent).toContain("🚀 1");
+  await click("🚀 1");
+  expect(react.mock.calls[2]![0]).toEqual(react.mock.calls[1]![0]);
+  expect(react.mock.calls[2]![0]).toMatchObject({ roomId: "room", messageId: "hello", emoji: "🚀", add: false });
+  expect(document.body.textContent).not.toContain("🚀 1");
+});
+
 it("uses the original native group plan controls for a long talk queue and retains an unknown continue request", async () => {
   const f = fixture(); f.room.singleSpeaker = true;
   const plan = create(contract.PartnerNetworkPlanSchema, { id: "talk", roomId: f.room.id, revision: 1n, kind: "talk", status: "waiting", currentStep: 4, requesterId: f.room.selfId,
@@ -97,10 +151,137 @@ it.each([false, true])("shows the inactive companion audience switch only when t
   expect(document.querySelector('[role="dialog"]')?.textContent?.includes("Allow mentioning all companions")).toBe(supported);
   expect(f.manage).not.toHaveBeenCalled();
 });
+it("keeps a late send in its original room when the user opens a second conversation", async () => {
+  const f = fixture();
+  const other = create(contract.PartnerNetworkRoomSchema, { ...f.room, id: "second-room", name: "Second room" });
+  let finish!: (response: contract.SendPartnerNetworkResponse) => void;
+  f.send.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await mount(f, { ...f.api, ownerKey: "two-rooms:1",
+    listPartnerNetwork: async () => create(contract.ListPartnerNetworkResponseSchema, { rooms: [f.room, other] }),
+    getPartnerNetwork: async request => create(contract.GetPartnerNetworkResponseSchema, {
+      snapshot: { room: request.roomId === other.id ? other : f.room }
+    }) });
+  await click("Shared room"); await fill("Same text"); await click("Send");
+  expect(f.send.mock.calls[0]?.[0].roomId).toBe(f.room.id);
+  await click("Back to group"); await click("Second room"); await fill("Same text");
+  await act(async () => { finish(create(contract.SendPartnerNetworkResponseSchema, { message: { id: "first-message" } })); await pause(); });
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Message"]')?.value).toBe("Same text");
+  expect(document.body.textContent).toContain("Second room");
+  expect(document.body.textContent).not.toContain("Shared room");
+  expect(f.send).toHaveBeenCalledTimes(1);
+});
+it("allocates a fresh ID for a new send of the same text after the original was confirmed", async () => {
+  const f = fixture();
+  let finish!: (response: contract.SendPartnerNetworkResponse) => void;
+  f.send.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await mount(f, { ...f.api, ownerKey: "confirmed-send:1" }); await click("Shared room"); await fill("Same message"); await click("Send");
+  const original = f.send.mock.calls[0]![0];
+  await fill("Working on the next message");
+  await act(async () => {
+    finish(create(contract.SendPartnerNetworkResponseSchema, { message: { id: "original-message" } }));
+    await pause();
+  });
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Message"]')?.value).toBe("Working on the next message");
+  await fill("Same message"); await click("Send");
+  expect(f.send).toHaveBeenCalledTimes(2);
+  expect(f.send.mock.calls[1]![0].operationId).not.toBe(original.operationId);
+});
+it("keeps a newly typed audience while an identical-looking personal mention is being confirmed", async () => {
+  const f = fixture();
+  f.room.members.push(create(contract.PartnerNetworkActorSchema, { id: "person", name: "all", kind: "human", state: "joined" }));
+  let finish!: (response: contract.SendPartnerNetworkResponse) => void;
+  f.send.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await mount(f, { ...f.api, ownerKey: "edited-audience:1" }); await click("Shared room"); await click("@all"); await click("Send");
+  const original = f.send.mock.calls[0]![0];
+  expect(original).toMatchObject({ text: "@all ", mentions: ["person"], mentionAll: false });
+  await fill(""); await fill("@all ");
+  await act(async () => {
+    finish(create(contract.SendPartnerNetworkResponseSchema, { message: { id: "personal-message" } }));
+    await pause();
+  });
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Message"]')?.value).toBe("@all ");
+  await click("Send");
+  expect(f.send.mock.calls[1]![0]).toMatchObject({ text: "@all ", mentions: [], mentionAll: true });
+  expect(f.send.mock.calls[1]![0].operationId).not.toBe(original.operationId);
+});
 it("opens files using only a current short-lived download URL and never hands a membership bearer to the system", async () => {
   const f = fixture(); f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "file-message", authorId: "partner", text: "A document", sequence: 1n, attachments: [{ id: "file", name: "report.txt", mediaType: "text/plain", sizeBytes: 12n }] }));
-  await mount(f); await click("Shared room"); await click("report.txt"); expect(f.media).toHaveBeenCalledWith(expect.objectContaining({ action: "authorize", mediaId: "file" }), expect.anything());
+  const authorize = vi.fn(f.api.mediaPartnerNetwork);
+  await mount(f, { ...f.api, mediaPartnerNetwork: authorize }); await click("Shared room"); await click("report.txt");
+  expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ action: "authorize", mediaId: "file" }), expect.anything());
   expect(native.openURL).toHaveBeenCalledExactlyOnceWith("https://authority.test/v1/blobs/download/ticket/short-secret");
+  expect(authorize.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+});
+it("retires a pending file open when the user leaves the room", async () => {
+  const f = fixture();
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "document", sequence: 1n,
+    attachments: [{ id: "file", name: "report.txt", mediaType: "text/plain", sizeBytes: 12n }] }));
+  let finish!: (response: contract.MediaPartnerNetworkResponse) => void;
+  f.media.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await mount(f); await click("Shared room"); await click("report.txt"); await click("Back to group");
+  await act(async () => {
+    finish(create(contract.MediaPartnerNetworkResponseSchema, { downloadUrl: `${f.room.hostOrigin}/v1/blobs/download/file/ticket` }));
+    await pause();
+  });
+  expect(native.openURL).not.toHaveBeenCalled();
+});
+it.each(["inactive", "resumed"])("retires a file open across a temporary interruption even if its reply arrives while %s", async when => {
+  const f = fixture();
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "document", sequence: 1n,
+    attachments: [{ id: "file", name: "report.txt", mediaType: "text/plain", sizeBytes: 12n }] }));
+  let release!: (response: contract.MediaPartnerNetworkResponse) => void;
+  f.media.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const view = await mount(f); await click("Shared room"); await click("report.txt");
+  await view.setForeground(false);
+  if (when === "resumed") await view.setForeground(true);
+  await act(async () => {
+    release(create(contract.MediaPartnerNetworkResponseSchema, { downloadUrl: `${f.room.hostOrigin}/v1/blobs/download/file/old-ticket` }));
+    await pause();
+  });
+  expect(native.openURL).not.toHaveBeenCalled();
+  if (when === "inactive") await view.setForeground(true);
+  await click("report.txt");
+  expect(f.media).toHaveBeenCalledTimes(2);
+  expect(native.openURL).toHaveBeenCalledExactlyOnceWith(`${f.room.hostOrigin}/v1/blobs/download/ticket/short-secret`);
+});
+it("keeps the finished plans for every visible history page on load and foreground refresh", async () => {
+  const f = fixture();
+  const page = (id: string, sequence: bigint, task: string, hasMore: boolean) => create(contract.GetPartnerNetworkResponseSchema, {
+    snapshot: { room: f.room, hasMore, messages: [{ id: `card-${id}`, sequence, kind: "plan", planId: id }],
+      plans: [{ id, roomId: f.room.id, revision: 1n, status: "completed", steps: [{ actorId: "partner", task, status: "completed" }] }] }
+  });
+  const earlier = page("earlier", 1n, "Inspect the old drawing", false), latest = page("latest", 101n, "Check the revised drawing", true);
+  const read = vi.fn(async (request: Partial<contract.GetPartnerNetworkRequest>) => request.beforeSequence === 101n ? earlier : latest);
+  const view = await mount(f, { ...f.api, getPartnerNetwork: read }); await click("Shared room");
+  const expectBoth = () => {
+    expect(view.container.textContent).toContain("Check the revised drawing");
+    expect(view.container.textContent).toContain("Inspect the old drawing");
+  };
+  await click("View earlier"); expectBoth();
+  read.mockClear();
+  await view.setForeground(false); await view.setForeground(true);
+  expect(read.mock.calls.map(([request]) => request.beforeSequence)).toEqual([undefined, 101n]); expectBoth();
+});
+it("displays a slow first room snapshot and resumes polling after it finishes", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const f = fixture();
+    const page = create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: f.room, messages: [
+      { id: "original-message", sequence: 1n, text: "Recovered from a slow connection" }
+    ] } });
+    let release!: (response: contract.GetPartnerNetworkResponse) => void;
+    const read = vi.fn(() => new Promise<contract.GetPartnerNetworkResponse>(resolve => { release = resolve; }));
+    const view = await mount(f, { ...f.api, getPartnerNetwork: read });
+    await click("Shared room");
+    const firstReply = release;
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+    await act(async () => { firstReply(page); });
+    expect(view.container.textContent).toContain("Recovered from a slow connection");
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockResolvedValueOnce(page);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
 });
 it("shows read-only plans, welcome events and localized task cards without exposing plan controls", async () => {
   const f = fixture(), plan = create(contract.PartnerNetworkPlanSchema, { id: "plan", roomId: "room", requesterId: "owner", status: "proposed", steps: [{ position: 0, actorId: "partner", task: "Write the result", status: "pending" }] });

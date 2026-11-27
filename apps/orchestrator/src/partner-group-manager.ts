@@ -239,6 +239,7 @@ export class PartnerGroupManager {
       return await this.#serial(input.groupId, async () => {
         owner.assertCurrent(); const group = this.options.storage.get(input.groupId), members = this.#members(group);
         const mentions = resolveGroupMentions(input.text, input.mentions, members), open = this.options.storage.openPlan(group.id);
+        if (!mentions) invalid();
         if (input.division && open && open.status !== "proposed") throw new PartnerGroupError("plan_open", "Finish or stop the open plan before requesting another.");
         const appended = this.options.storage.appendMessage(group.id, { clientId: input.clientId, requestFingerprint, kind: "message", authorKind: "user", authorPartnerId: null,
           authorName: "", content: input.text.trim(), mentions, noticeCode: null, planId: null, files: [], attachments: prepared.attachments });

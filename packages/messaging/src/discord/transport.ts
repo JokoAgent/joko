@@ -1,5 +1,6 @@
 import {
   MessagingTransportError,
+  messagingServiceShutdown,
   type MessagingAddress,
   type MessagingConnectionProbe,
   type MessagingDownloadedAttachment,
@@ -109,7 +110,7 @@ export class DiscordTransport {
     this.#api = new DiscordApi(options);
   }
 
-  async probe(signal?: AbortSignal): Promise<DiscordConnectionProbe> {
+  async probe(signal?: AbortSignal, purpose?: "test"): Promise<DiscordConnectionProbe> {
     const user = await this.#api.currentUser(signal);
     const bot = botIdentity(user);
     const ownerDm = await this.#api.createOwnerDm(this.#ownerUserId, signal);
@@ -123,7 +124,8 @@ export class DiscordTransport {
       gatewayUrl: gatewayBot.url,
       token: this.#token,
       botUserId: bot.id,
-      initialCursor: this.#initialCursor,
+      initialCursor: purpose === "test" ? null : this.#initialCursor,
+      handshakeOnly: purpose === "test",
       allowLoopback: this.#api.allowsLoopbackProvider,
       ...(this.#gatewayRandom === undefined ? {} : { random: this.#gatewayRandom }),
       ...(this.#gatewayHandshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs: this.#gatewayHandshakeTimeoutMs }),
@@ -133,7 +135,7 @@ export class DiscordTransport {
     try {
       await gateway.connect(signal);
     } catch (error) {
-      await gateway.close().catch(() => undefined);
+      await gateway.close({ preserveSession: purpose !== "test" && signal?.reason === messagingServiceShutdown }).catch(() => undefined);
       throw error;
     }
     await this.#gateway?.close().catch(() => undefined);
@@ -406,10 +408,10 @@ export class DiscordTransport {
     });
   }
 
-  async close(): Promise<void> {
+  async close(options?: { readonly preserveSession: boolean }): Promise<void> {
     const gateway = this.#gateway;
     this.#gateway = null;
-    await gateway?.close();
+    await gateway?.close(options);
   }
 
   async #channel(channelIdValue: string, fallbackGuildId: string | undefined, signal?: AbortSignal): Promise<DiscordChannel> {

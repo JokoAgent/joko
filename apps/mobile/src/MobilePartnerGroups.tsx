@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type Ref } from "react";
 import { ActivityIndicator, Alert, AppState, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewToken } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import * as wire from "@joko/contracts";
+import { createPartnerMemberSearch } from "@joko/contracts";
+import * as pinyinSearch from "pinyin-pro";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
@@ -104,6 +106,7 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
   const retainedGroup = useRef(group), retainedProfile = useRef(attachments?.profileId);
   if (group) retainedGroup.current = group; if (attachments?.profileId) retainedProfile.current = attachments.profileId;
   const composerGroup = group ?? retainedGroup.current;
+  const composer = useRef<{ mentionPartner(id: string): void }>(null);
   const [settings, setSettings] = useState(false), [decision, setDecision] = useState<string>(), [localError, setLocalError] = useState<string>();
   const keyboard = useMobileKeyboardState(), insets = useSafeAreaInsets(), list = useRef<FlatList<wire.PartnerGroupMessage>>(null), following = useRef(true);
   const viewRef = useRef(view); viewRef.current = view;
@@ -131,11 +134,11 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
         </View>}
         renderItem={({ item, index }) => { const previous = detail.messages[index - 1], continued = !timeGroups.has(item.id) && item.kind === wire.PartnerGroupMessageKind.MESSAGE && item.authorKind === wire.PartnerGroupAuthorKind.PARTNER && previous?.kind === wire.PartnerGroupMessageKind.MESSAGE && previous.authorKind === wire.PartnerGroupAuthorKind.PARTNER && previous.authorPartnerId === item.authorPartnerId;
           return <View style={styles.timelineItem}>{timeGroups.has(item.id) && <Text style={[styles.time, { color: colors.muted }]}>{wire.formatPartnerGroupMessageTime(timeGroups.get(item.id)!, locale)}</Text>}
-            {!(detail.canContinue && item.id === detail.messages.at(-1)?.id && item.kind === wire.PartnerGroupMessageKind.ROUND_END) && <MobileGroupMessage message={item} plans={detail.plans} view={view} group={group!} partners={partners} colors={colors} locale={locale} attachments={attachments} continued={continued} />}
+            {!(detail.canContinue && item.id === detail.messages.at(-1)?.id && item.kind === wire.PartnerGroupMessageKind.ROUND_END) && <MobileGroupMessage message={item} plans={detail.plans} view={view} group={group!} partners={partners} colors={colors} locale={locale} attachments={attachments} onMention={state.status === "ready" && !settings && !decision ? id => composer.current?.mentionPartner(id) : undefined} continued={continued} />}
           </View>; }} />
         {interactions.length > 0 && <MobileGroupAction label={`${m.decision} · ${interactions.length}`} colors={colors} onPress={() => setDecision(interactions[0]!.interactionId)} />}
       </>}
-    {composerGroup && <MobileGroupComposer key={composerGroup.id} view={view} group={composerGroup} colors={colors} locale={locale} transport={attachments}
+    {composerGroup && <MobileGroupComposer key={composerGroup.id} composerRef={composer} view={view} group={composerGroup} colors={colors} locale={locale} transport={attachments}
       running={detail?.roundRunning ?? false}
       onSent={() => { following.current = true; list.current?.scrollToEnd({ animated: false }); }} />}
     {settings && group && <Modal visible animationType="slide" presentationStyle="pageSheet" allowSwipeDismissal={false} onRequestClose={() => setSettings(false)}>
@@ -147,13 +150,16 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
       onDismiss={async interaction => !!await view.action(async signal => { await view.api.respond(group!.id, interaction, { case: "dismissal", value: { reason: "" } }, signal); return true; })} />
   </MobileKeyboardAvoidingView></SafeAreaView>;
 }
-function MobileGroupMessage({ message, plans, view, group, partners, colors, locale, attachments, continued = false }: {
+function MobileGroupMessage({ message, plans, view, group, partners, colors, locale, attachments, onMention, continued = false }: {
   message: wire.PartnerGroupMessage; plans: wire.PartnerGroupPlan[]; view: GroupView; group: wire.PartnerGroupSummary; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale;
   attachments?: MobileGroupAttachmentTransport;
   continued?: boolean;
+  onMention?: (id: string) => void;
 }) {
   const m = wire.partnerGroupMessages(locale), plan = plans.find(item => item.id === message.planId), isPlan = message.kind === wire.PartnerGroupMessageKind.PLAN && !!plan;
-  const author = partners.find(item => item.partnerId === (isPlan ? plan?.organizerPartnerId : message.authorPartnerId));
+  const authorId = isPlan ? plan!.organizerPartnerId : message.authorPartnerId;
+  const author = partners.find(item => item.partnerId === authorId);
+  const member = group.members.find(item => item.partnerId === authorId);
   const notices = ["", m.memberFailed, m.memberTimeout, m.memberUnavailable, m.planFailed, m.planStopped, m.workdirUnavailable];
   if (!isPlan && (message.kind === wire.PartnerGroupMessageKind.ROUND_END || message.kind === wire.PartnerGroupMessageKind.PLAN_END))
     return <View style={styles.dividerRow}><View style={[styles.dividerLine, { backgroundColor: colors.border }]} /><Text style={[styles.caption, { color: colors.muted }]}>{message.kind === wire.PartnerGroupMessageKind.ROUND_END ? m.roundEnd : m.planEnd}</Text><View style={[styles.dividerLine, { backgroundColor: colors.border }]} /></View>;
@@ -162,7 +168,11 @@ function MobileGroupMessage({ message, plans, view, group, partners, colors, loc
     {message.attachments.length > 0 && <MobileGroupAttachments key={view.api.ownerKey} group={group} message={message} transport={attachments} colors={colors} locale={locale} />}
     {!!message.content && <View style={[styles.userBubble, { borderColor: colors.border, backgroundColor: colors.surface }]}><Text selectable style={[styles.body, { color: colors.ink }]}>{wire.splitPartnerGroupMentionSegments(message.content, ["all", "所有人", ...group.members.map(member => member.name)]).map((segment, index) => segment.mention ? <Text key={index} style={{ backgroundColor: colors.brandBackground, fontWeight: "500" }}>{segment.text}</Text> : segment.text)}</Text></View>}
   </View></View>;
-  return <View style={[styles.partnerMessage, continued && styles.partnerContinued]}>{continued ? <View style={styles.avatarSpacer} /> : <MobilePartnerAvatar preset={author?.avatar ?? "orbit"} partner={author} colors={colors} size={28} />}<View style={styles.partnerBody}>
+  const avatar = <MobilePartnerAvatar preset={author?.avatar ?? "orbit"} partner={author} colors={colors} size={28} />;
+  const mention = member && onMention ? () => onMention(member.partnerId) : undefined;
+  return <View style={[styles.partnerMessage, continued && styles.partnerContinued]}>{continued ? <View style={styles.avatarSpacer} /> : mention ? <Pressable accessibilityRole="button" accessibilityLabel={`@${member!.name}`}
+      accessibilityActions={[{ name: "activate", label: `@${member!.name}` }]} onLongPress={mention}
+      onAccessibilityAction={event => { if (event.nativeEvent.actionName === "activate") mention(); }}>{avatar}</Pressable> : avatar}<View style={styles.partnerBody}>
     {!continued && <View style={styles.authorRow}><Text style={[styles.authorName, { color: colors.ink }]}>{isPlan ? plan!.organizerName : message.authorName}</Text>{isPlan && <View style={[styles.organizerBadge, { backgroundColor: colors.brandBackground }]}><Text style={[styles.organizerText, { color: colors.muted }]}>{m.organizer}</Text></View>}</View>}
     {isPlan ? <MobileGroupPlan plan={plan!} view={view} group={group} partners={partners} colors={colors} locale={locale} /> : !!message.content && <MobileMarkdownMessage text={message.content} colors={colors} locale={locale} ownerKey={`${view.api.ownerKey}:${group.id}`} messageId={message.id} />}
     {message.attachments.length > 0 && <MobileGroupAttachments key={view.api.ownerKey} group={group} message={message} transport={attachments} colors={colors} locale={locale} />}
@@ -201,7 +211,7 @@ function MobileGroupPlanFollowUp({ plan, view, group, partners, colors, locale }
     <View style={styles.planActions}><View style={styles.grow}><MobileGroupAction label={m.stop} compact colors={colors} disabled={locked} onPress={() => act(wire.PartnerGroupPlanAction.DISMISS)} /></View><View style={styles.grow}><MobileGroupAction label={failed ? m.retry : m.next} compact primary colors={colors} disabled={locked} onPress={() => act(failed ? wire.PartnerGroupPlanAction.RETRY : wire.PartnerGroupPlanAction.CONTINUE)} /></View></View>
   </View>;
 }
-function MobileGroupComposer({ view, group, colors, locale, transport, running, onSent }: { view: GroupView; group: wire.PartnerGroupSummary; colors: MobilePartnersColors; locale: MobileSupportedLocale; transport?: MobileGroupAttachmentTransport; running: boolean; onSent(): void }) {
+function MobileGroupComposer({ view, group, colors, locale, transport, running, composerRef, onSent }: { view: GroupView; group: wire.PartnerGroupSummary; colors: MobilePartnersColors; locale: MobileSupportedLocale; transport?: MobileGroupAttachmentTransport; running: boolean; composerRef: Ref<{ mentionPartner(id: string): void }>; onSent(): void }) {
   const state = useSyncExternalStore(view.subscribe, () => view.state), m = wire.partnerGroupMessages(locale);
   const [text, setText] = useState(""), [selection, setSelection] = useState<MobileComposerSelection>({ start: 0, end: 0 }), [files, setFiles] = useState<readonly MobileLocalComposerAttachment[]>([]), [division, setDivision] = useState(false);
   const [picking, setPicking] = useState(false), [pickError, setPickError] = useState<string>(), [photos, setPhotos] = useState(false), [browsable, setBrowsable] = useState(false);
@@ -214,6 +224,7 @@ function MobileGroupComposer({ view, group, colors, locale, transport, running, 
   const fileOwner = useRef(transport), nativePick = useRef<AbortController | undefined>(undefined); if (transport) fileOwner.current = transport;
   const uploads = useRef(new Map<string, wire.PartnerGroupAttachment>()), attempt = useRef<{ id: string; signature: string } | undefined>(undefined);
   const tracked = useRef<wire.PartnerGroupTrackedMention[]>([]);
+  const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch, group.members), [group.members, view.api.ownerKey]);
   const disabled = picking || state.busy || state.status !== "ready" || group.deleting, query = wire.findPartnerGroupMentionQuery(text, caret);
   const divisionBlocked = !!group.openPlan && group.openPlan.status !== wire.PartnerGroupPlanStatus.PROPOSED, showStop = running && !text.trim() && !files.length;
   useEffect(() => () => { nativePick.current?.abort(); if (fileOwner.current) for (const file of staged.current) void fileOwner.current.remove(file).catch(() => undefined); }, []);
@@ -228,7 +239,8 @@ function MobileGroupComposer({ view, group, colors, locale, transport, running, 
     finally { if (nativePick.current === abort && !abort.signal.aborted) { nativePick.current = undefined; setPicking(false); } }
   };
   const send = () => void view.action(async signal => {
-    const mentions = wire.resolvePartnerGroupMentions(text, { members: group.members, tracked: tracked.current });
+    const { mentions, ambiguousLabels } = wire.inspectPartnerGroupMentions(text, { members: group.members, tracked: tracked.current });
+    if (ambiguousLabels[0]) throw new Error(m.ambiguousMention.replace("{name}", ambiguousLabels[0]));
     const signature = JSON.stringify([text, division, files.map(file => [file.attachmentId, file.sha256Hex]), mentions]); if (attempt.current?.signature !== signature) attempt.current = { id: view.api.newRequestId(), signature };
     const attachments: wire.PartnerGroupAttachment[] = [];
     for (const file of files) { let uploaded = uploads.current.get(file.attachmentId); if (!uploaded) { if (!transport) throw new Error(m.unavailable); uploaded = await transport.upload(file, signal); uploads.current.set(file.attachmentId, uploaded); } attachments.push(uploaded); }
@@ -239,19 +251,31 @@ function MobileGroupComposer({ view, group, colors, locale, transport, running, 
     tracked.current = wire.retainPartnerGroupTrackedMentions(text, next, tracked.current, range);
     setText(next);
   };
-  const mention = (name: string, partnerId?: string) => {
-    if (!query) return;
-    const result = wire.insertPartnerGroupMention(text, { start: query.start, end: caret }, name, tracked.current, partnerId);
+  const insertMention = (base: string, range: { start: number; end: number }, name: string, partnerId?: string) => {
+    const result = wire.insertPartnerGroupMention(base, range, name, tracked.current, partnerId);
+    if (result.text.length > 8000) return;
     tracked.current = result.tracked;
     setText(result.text); setSelection({ start: result.caret, end: result.caret }); input.current?.focus();
   };
+  const mention = (name: string, partnerId?: string) => {
+    if (query && !disabled) insertMention(text, { start: query.start, end: caret }, name, partnerId);
+  };
+  useImperativeHandle(composerRef, () => ({
+    mentionPartner(id) {
+      if (disabled || AppState.currentState !== "active" || view.group()?.id !== group.id) return;
+      const member = group.members.find(item => item.partnerId === id);
+      if (!member?.name.trim()) return;
+      const base = text && !/\s$/u.test(text) ? text + " " : text;
+      insertMention(base, { start: base.length, end: base.length }, member.name.trim(), id);
+    }
+  }));
   return <View style={[styles.composer, { backgroundColor: colors.background }]}>
     {division && <View style={styles.divisionTagRow}><View style={[styles.divisionTag, { backgroundColor: colors.brandBackground }]}><Text style={[styles.caption, { color: colors.ink }]}>{m.divisionTag}</Text><GroupIconAction label={m.removeDivision} name="close" colors={colors} disabled={disabled} onPress={() => { setDivision(false); input.current?.focus(); }} /></View></View>}
     {files.length > 0 && <ScrollView horizontal keyboardShouldPersistTaps="handled"><View style={styles.choices}>{files.map(file => <View key={file.attachmentId} style={styles.choices}>
       {file.kind === "image" && transport && <MobileGroupAction label={file.fileName} colors={colors} disabled={disabled} onPress={() => void view.action(async signal => { const session = await transport.prepareImage(group, file, signal); setImage({ session, attachment: file, transport }); }, false)} />}
       <MobileGroupAction label={`${file.fileName} ×`} colors={colors} disabled={disabled} onPress={() => { setFiles(current => current.filter(item => item.attachmentId !== file.attachmentId)); uploads.current.delete(file.attachmentId); if (transport) void transport.remove(file).catch(() => undefined); }} />
     </View>)}</View></ScrollView>}
-    {query && <ScrollView style={styles.mentionPicker} keyboardShouldPersistTaps="handled"><MobileGroupAction label="@all" colors={colors} onPress={() => mention("all")} />{wire.filterPartnerGroupMentionCandidates(query.query, group.members).map(member => <MobileGroupAction key={member.partnerId} label={member.name} colors={colors} onPress={() => mention(member.name, member.partnerId)} />)}</ScrollView>}
+    {query && <ScrollView style={styles.mentionPicker} keyboardShouldPersistTaps="handled"><MobileGroupAction label="@all" colors={colors} onPress={() => mention("all")} />{searchMembers(query.query).map(member => <MobileGroupAction key={member.partnerId} label={member.name} colors={colors} onPress={() => mention(member.name, member.partnerId)} />)}</ScrollView>}
     <View style={[styles.composerRow, { backgroundColor: colors.surface, borderColor: colors.border }]}><GroupIconAction label={m.more} name="plus" colors={colors} disabled={disabled} onPress={() => setMore(true)} /><View testID="partnerGroups.composer" style={styles.grow}><MobileComposerRichInput ref={input} draft={draft} selection={selection} locale={locale} editable={!disabled} ownerKey={`${view.api.ownerKey}:${group.id}:composer`}
       accessibilityLabel={m.placeholder} placeholder={m.placeholder} height={inputHeight} maxHeight={180} onHeightChange={setInputHeight} onError={setPickError}
       theme={{ background: colors.surface, border: colors.border, chip: colors.brandBackground, focus: colors.accent, placeholder: colors.muted, text: colors.ink, textSecondary: colors.muted }}

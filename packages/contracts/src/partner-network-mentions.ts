@@ -61,37 +61,35 @@ interface LabelEntry {
   label: string;
   audience?: "people" | "partners";
   actorIds: string[];
+  aliasIds?: string[];
 }
 
-function buildLabelEntries(
-  members: readonly NetworkMentionMember[],
-  allLabels: readonly string[],
-  allPartnerLabels: readonly string[],
-  tracked: readonly NetworkTrackedMention[],
-): LabelEntry[] {
+interface NetworkMentionInput {
+  members: readonly NetworkMentionMember[];
+  allLabels: readonly string[];
+  allPartnerLabels?: readonly string[];
+  tracked?: readonly NetworkTrackedMention[];
+}
+
+function buildLabelEntries(input: NetworkMentionInput): LabelEntry[] {
   const byLabel = new Map<string, LabelEntry>();
-  for (const [labels, audience] of [[allLabels, "people"], [allPartnerLabels, "partners"]] as const) {
+  for (const [labels, audience] of [[input.allLabels, "people"], [input.allPartnerLabels ?? [], "partners"]] as const) {
     for (const raw of labels) {
       const label = raw.trim();
       if (label) byLabel.set(label, { label, audience, actorIds: [] });
     }
   }
-  for (const member of members) {
-    for (const raw of [member.name, member.nickname || member.displayName || '']) {
+  for (const member of input.members) {
+    const name = member.name.trim();
+    for (const raw of [name, member.nickname || member.displayName || ""]) {
       const label = raw.trim();
       if (!label || byLabel.get(label)?.audience) continue;
-      const entry = byLabel.get(label) ?? { label, actorIds: [] };
-      if (!entry.actorIds.includes(member.actorId)) entry.actorIds.push(member.actorId);
+      const entry: LabelEntry = byLabel.get(label) ?? { label, actorIds: [] };
+      const owners = label === name ? entry.actorIds : (entry.aliasIds ??= []);
+      if (!owners.includes(member.actorId)) owners.push(member.actorId);
       byLabel.set(label, entry);
     }
   }
-  // Keep an explicit pick even after it disappears from the live roster. This
-  // records intent, not membership: the host must reject unavailable targets.
-  for (const mention of tracked) {
-    const label = mention.label.trim();
-    if (label && !byLabel.has(label)) byLabel.set(label, { label, actorIds: [] });
-  }
-  // 最长优先：`@小满满` 不能先被 `@小满` 截走。
   return [...byLabel.values()].sort((a, b) => b.label.length - a.label.length);
 }
 
@@ -101,60 +99,56 @@ interface MentionToken {
   entry: LabelEntry;
 }
 
-function scanMentionTokens(text: string, entries: readonly LabelEntry[]): MentionToken[] {
+function validPick(text: string, pick: NetworkTrackedMention): boolean {
+  const label = pick.label.trim();
+  return !!label && pick.start >= 0 && text.startsWith(`@${label}`, pick.start) && isMentionStart(text, pick.start)
+    && endsAtBoundary(label, text[pick.start + label.length + 1]);
+}
+
+/** A longer typed name, including a name containing @, cannot consume a picked identity. */
+function scanMentionTokens(text: string, entries: readonly LabelEntry[], tracked: readonly NetworkTrackedMention[] = [], foldBroadcasts = false): MentionToken[] {
   const tokens: MentionToken[] = [];
+  const picked = tracked.filter(pick => validPick(text, pick)).sort((a, b) => a.start - b.start || b.label.length - a.label.length);
+  let cursor = 0;
   let index = text.indexOf('@');
   while (index >= 0) {
-    let next = index + 1;
-    if (isMentionStart(text, index)) {
-      const entry = entries.find(
-        (candidate) =>
-          text.startsWith(candidate.label, index + 1) &&
-          endsAtBoundary(candidate.label, text[index + 1 + candidate.label.length]),
-      );
-      if (entry) {
-        const end = index + 1 + entry.label.length;
-        tokens.push({ start: index, end, entry });
-        next = end;
-      }
+    while (cursor < picked.length && picked[cursor]!.start < index) cursor++;
+    const pick = picked[cursor];
+    let entry: LabelEntry | undefined;
+    if (pick?.start === index) {
+      entry = { label: pick.label.trim(), actorIds: [pick.actorId] };
+    } else if (isMentionStart(text, index)) {
+      entry = entries.find(candidate => {
+        const end = index + 1 + candidate.label.length;
+        return (!pick || end <= pick.start) && endsAtBoundary(candidate.label, text[end]) &&
+          (text.startsWith(candidate.label, index + 1) || foldBroadcasts && candidate.audience !== undefined &&
+            text.slice(index + 1, end).toLowerCase() === candidate.label.toLowerCase());
+      });
     }
+    const next = index + 1 + (entry?.label.length ?? 0);
+    if (entry) tokens.push({ start: index, end: next, entry });
     index = text.indexOf('@', next);
   }
   return tokens;
 }
 
-/**
- * Resolve who a group message addresses. Mentions are re-derived from the text
- * at send time; a tracked pick also preserves a stale target for host validation.
- */
-export function resolveNetworkMentions(
-  text: string,
-  input: {
-    members: readonly NetworkMentionMember[];
-    allLabels: readonly string[];
-    allPartnerLabels?: readonly string[];
-    tracked?: readonly NetworkTrackedMention[];
-  },
-): NetworkMention {
-  const entries = buildLabelEntries(input.members, input.allLabels, input.allPartnerLabels ?? [], input.tracked ?? []);
+export function inspectNetworkMentions(text: string, input: NetworkMentionInput, foldBroadcasts = false) {
+  const entries = buildLabelEntries(input);
   const actorIds: string[] = [];
-  let all = false;
-  let allPartners = false;
-  for (const token of scanMentionTokens(text, entries)) {
-    // A pick names that companion even when its name is also a 「所有人」 label; only the
-    // 「所有人」 option or a typed reserved word addresses everyone.
-    const picked = (input.tracked ?? []).filter(mention =>
-      mention.start === token.start && mention.label.trim() === token.entry.label);
-    if (picked.length === 0) {
-      if (token.entry.audience === "people") all = true;
-      if (token.entry.audience === "partners") allPartners = true;
-    }
-    for (const actorId of picked.length ? picked.map(mention => mention.actorId) : token.entry.actorIds) {
-      if (!actorIds.includes(actorId)) actorIds.push(actorId);
-    }
+  const ambiguous = new Set<string>();
+  let all = false, allPartners = false;
+  for (const { entry } of scanMentionTokens(text, entries, input.tracked, foldBroadcasts)) {
+    if (entry.audience === "people") all = true;
+    if (entry.audience === "partners") allPartners = true;
+    const owners = entry.actorIds.length ? entry.actorIds : entry.aliasIds ?? [];
+    if (owners.length > 1) ambiguous.add(entry.label);
+    else if (owners[0] && !actorIds.includes(owners[0])) actorIds.push(owners[0]);
   }
-  // 按正文里点名的先后输出：宿主直接按这个顺序轮流发言（group mention contract §4.1）。
-  return { all, allPartners, actorIds };
+  return { mentions: { all, allPartners, actorIds }, ambiguousLabels: [...ambiguous] };
+}
+
+export function resolveNetworkMentions(text: string, input: NetworkMentionInput): NetworkMention {
+  return inspectNetworkMentions(text, input).mentions;
 }
 
 /** Move intact picked tokens with a text edit; forget tokens the edit replaces. */
@@ -186,10 +180,7 @@ export function retainNetworkTrackedMentions(
     if (mention.start >= previousEnd) return [{ ...mention, start: mention.start + delta }];
     return []; // This particular token was edited or deleted, even if a namesake remains.
   });
-  const entries = buildLabelEntries(input.members, input.allLabels, input.allPartnerLabels ?? [], tracked);
-  const tokens = scanMentionTokens(text, entries);
-  return tracked.filter(mention => tokens.some(token =>
-    token.start === mention.start && token.entry.label === mention.label.trim()));
+  return tracked.filter(mention => validPick(text, mention));
 }
 
 /** The `@query` being typed right before the caret, if any. */
@@ -229,6 +220,19 @@ export function insertNetworkMention(
   const inserted = after.startsWith(' ') ? `@${label}` : `@${label} `;
   const caret = range.start + inserted.length + (after.startsWith(' ') ? 1 : 0);
   return { text: text.slice(0, range.start) + inserted + after, caret };
+}
+
+/** A picker replaces the active query. A timeline or menu pick otherwise appends to the draft. */
+export function pickNetworkMention(
+  draft: string, queryRange: { start: number; end: number } | undefined, label: string, actorId: string | undefined,
+  input: Parameters<typeof retainNetworkTrackedMentions>[2]
+) {
+  const text = queryRange || !draft || /\s$/u.test(draft) ? draft : draft + " ";
+  const range = queryRange ?? { start: text.length, end: text.length };
+  const result = insertNetworkMention(text, range, label);
+  const tracked = retainNetworkTrackedMentions(text, result.text, { ...input, editStart: range.start, editEnd: range.end });
+  if (actorId) tracked.push({ actorId, label, start: range.start });
+  return { ...result, tracked };
 }
 
 export interface NetworkTextSegment {

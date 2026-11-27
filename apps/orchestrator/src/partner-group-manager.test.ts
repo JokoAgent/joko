@@ -92,6 +92,16 @@ describe("Partner group execution owner", () => {
     expect(f.calls).toEqual([]);
   });
 
+  it("rejects a departed picked recipient before publishing or starting work for the remaining namesake", async () => {
+    const f = await fixture();
+    await expect(f.manager.send({ groupId: f.group.id, expectedRevision: f.storage.get(f.group.id).revision,
+      clientId: "removed-recipient", text: "@Writer ", mentions: { all: false, partnerIds: ["retired-partner"] },
+      division: false, attachments: [], deviceId: "viewer", assertRequest: () => undefined })).rejects.toMatchObject({ code: "invalid" });
+    expect(f.storage.messages(f.group.id).messages).toHaveLength(0);
+    expect(f.calls).toEqual([]);
+    expect(f.decidePlan).not.toHaveBeenCalled();
+  });
+
   it("keeps a separately typed broadcast from an older composer that only supplies the named ID", async () => {
     const f = await fixture(), reviewer = f.members[1]!;
     const result = await f.manager.send({ groupId: f.group.id, expectedRevision: f.storage.get(f.group.id).revision,

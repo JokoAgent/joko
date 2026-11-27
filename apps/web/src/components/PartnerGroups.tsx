@@ -1,7 +1,9 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type JSX } from "react";
 import { ArrowLeft, Check, CircleAlert, CircleCheck, CircleDashed, FileText, FolderOpen, Paperclip, Plus, Send, Settings, Sparkles, Square, Users, X } from "lucide-react";
 import * as groupWire from "@joko/contracts";
-import { findPartnerGroupMentionQuery, filterPartnerGroupMentionCandidates, insertPartnerGroupMention } from "@joko/contracts";
+import { findPartnerGroupMentionQuery, insertPartnerGroupMention } from "@joko/contracts";
+import { createPartnerMemberSearch } from "@joko/contracts";
+import * as pinyinSearch from "pinyin-pro";
 import type { AppController } from "../controller.js";
 import { partnerConversationDragProps } from "../partner-window-navigation.js";
 import type { ArtifactView, AttachmentDraft, PartnerProfileView } from "../model.js";
@@ -277,11 +279,13 @@ function GroupComposer({ view, group, partners, controller, m, t, running, dropF
   const filesRef = useRef(files); filesRef.current = files;
   const tracked = useRef<groupWire.PartnerGroupTrackedMention[]>([]), [fileError, setFileError] = useState<string>();
   const selection = useRef({ start: 0, end: 0 });
+  const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch, group.members), [group.members, view.api.ownerKey]);
   const previews = useMemo(() => files.map(item => ({ ...item, kind: item.file.type.startsWith("image/") ? "image" as const : "file" as const, previewUrl: item.file.type.startsWith("image/") ? URL.createObjectURL(item.file) : undefined })), [files]);
   useEffect(() => () => { for (const item of previews) if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); }, [previews]);
   useLayoutEffect(() => { const element = editor.current; if (element) { element.style.height = "auto"; element.style.height = `${Math.min(240, element.scrollHeight)}px`; } }, [text]);
   const send = () => { void view.action(async signal => {
-    const mentions = groupWire.resolvePartnerGroupMentions(text, { members: group.members, tracked: tracked.current });
+    const { mentions, ambiguousLabels } = groupWire.inspectPartnerGroupMentions(text, { members: group.members, tracked: tracked.current });
+    if (ambiguousLabels[0]) throw new Error(m.ambiguousMention.replace("{name}", ambiguousLabels[0]));
     const signature = JSON.stringify([text, division, files.map(item => [item.id, item.annotationStrokes]), mentions]);
     if (pending.current?.signature !== signature) pending.current = { id: view.api.newRequestId(), signature };
     const id = pending.current.id, attachments = [];
@@ -301,7 +305,7 @@ function GroupComposer({ view, group, partners, controller, m, t, running, dropF
   const divisionBlocked = !!group.openPlan && group.openPlan.status !== groupWire.PartnerGroupPlanStatus.PROPOSED, showStop = running && !text.trim() && !files.length;
   const candidates = query ? [
     ...("all".startsWith(query.query.toLowerCase()) || "所有人".startsWith(query.query) ? [{ name: "all", partnerId: undefined }] : []),
-    ...filterPartnerGroupMentionCandidates(query.query, group.members).map(member => ({ name: member.name, partnerId: member.partnerId }))
+    ...searchMembers(query.query).map(member => ({ name: member.name, partnerId: member.partnerId }))
   ] : [];
   const activeIndex = candidates.length ? highlight % candidates.length : 0, pickerId = `partner-group-mentions-${group.id}`;
   const syncQuery = (value: string, caret: number) => { const found = findPartnerGroupMentionQuery(value, caret); setQuery(found ? { ...found, end: caret } : null); setHighlight(0); };

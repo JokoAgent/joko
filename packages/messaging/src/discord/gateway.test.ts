@@ -18,7 +18,7 @@ afterEach(async () => {
 });
 
 describe("DiscordGatewayClient", () => {
-  it("identifies, heartbeats, defers interactions, and emits a resumable cursor without the token", async () => {
+  it.each([false, true])("defers an interaction before the next poll and retains its acknowledgement (failure=%s)", async (failAck) => {
     const server = await gatewayServer();
     const messages: unknown[] = [];
     let peer: WebSocket | undefined;
@@ -43,7 +43,9 @@ describe("DiscordGatewayClient", () => {
       });
       socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 30 } }));
     });
-    const acknowledgeInteraction = vi.fn(async (_interaction: DiscordInteraction) => undefined);
+    const acknowledgeInteraction = vi.fn(async (_interaction: DiscordInteraction) => {
+      if (failAck) throw new Error("REST acknowledgement interrupted");
+    });
     const client = new DiscordGatewayClient({
       api: { acknowledgeInteraction },
       gatewayUrl: serverUrl(server),
@@ -75,6 +77,8 @@ describe("DiscordGatewayClient", () => {
         }
       }
     }));
+    // The worker may still be admitting a previous batch when this HTTP call settles.
+    await vi.waitFor(() => expect(acknowledgeInteraction).toHaveBeenCalledOnce());
     const polled = await client.poll({ timeoutSeconds: 1 });
 
     expect(acknowledgeInteraction).toHaveBeenCalledTimes(1);
@@ -84,9 +88,86 @@ describe("DiscordGatewayClient", () => {
       sequence: 2,
       sessionId: "session-one"
     });
+    const ackFailure = client.interactionAckFailure(snowflake(NOW, 2));
+    if (failAck) expect(ackFailure).toMatchObject({ code: "network", options: { effect: "unknown" } });
+    else expect(ackFailure).toBeUndefined();
     await vi.waitFor(() => expect(messages.some((value) => isPacket(value, 1))).toBe(true));
     expect(messages.some((value) => isPacket(value, 2))).toBe(true);
     await client.close();
+  });
+
+  it.each([4007, 4009, "invalid-session"] as const)("re-identifies on the discovery URL after a saved resume is rejected with %s", async reason => {
+    const resume = await gatewayServer(), discovery = await gatewayServer();
+    const attempts: number[] = [];
+    resume.on("connection", socket => {
+      socket.on("message", raw => {
+        const packet = parse(raw);
+        if (isPacket(packet, 6)) {
+          attempts.push(6);
+          if (reason === "invalid-session") socket.send(JSON.stringify({ op: 9, d: false }));
+          else socket.close(reason);
+        } else if (isPacket(packet, 2)) socket.close(4004, "wrong socket for new session");
+      });
+      socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 60_000 } }));
+    });
+    discovery.on("connection", socket => {
+      socket.on("message", raw => {
+        if (!isPacket(parse(raw), 2)) return;
+        attempts.push(2);
+        sendReady(socket, discovery, "fresh-session", 1);
+      });
+      socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 60_000 } }));
+    });
+    const client = new DiscordGatewayClient({
+      api: { acknowledgeInteraction: async () => undefined }, token: TOKEN, botUserId: BOT_ID, allowLoopback: true,
+      gatewayUrl: serverUrl(discovery), random: () => 0.9, invalidSessionDelayMs: 0,
+      initialCursor: JSON.stringify({ format: 1, sequence: 57, sessionId: "expired-session", resumeGatewayUrl: serverUrl(resume) })
+    });
+    try {
+      await client.connect();
+      expect(attempts).toEqual([6, 2]);
+      expect(decodeDiscordGatewayCursor((await client.poll({ timeoutSeconds: 0 })).nextCursor, true))
+        .toMatchObject({ sessionId: "fresh-session", sequence: 1 });
+    } finally { await client.close(); }
+  });
+
+  it("returns buffered messages with their own session cursors after the next READY resets the sequence", async () => {
+    const server = await gatewayServer();
+    let connections = 0;
+    server.on("connection", socket => {
+      const first = ++connections === 1;
+      socket.on("message", raw => {
+        if (!isPacket(parse(raw), 2)) return;
+        sendReady(socket, server, first ? "old-session" : "new-session", first ? 40 : 1);
+        socket.send(JSON.stringify({ op: 0, t: "MESSAGE_CREATE", s: first ? 41 : 2, d: {
+          id: snowflake(NOW, first ? 1 : 2), channel_id: CHANNEL_ID, content: first ? "before" : "after",
+          timestamp: new Date(NOW).toISOString(), author: { id: OWNER_ID, username: "owner" }
+        } }));
+        if (first) socket.close(4009, "session timed out");
+      });
+      socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 60_000 } }));
+    });
+    let notifyClosed!: () => void;
+    const closed = new Promise<void>(resolve => { notifyClosed = resolve; });
+    const client = new DiscordGatewayClient({
+      api: { acknowledgeInteraction: async () => undefined }, token: TOKEN, botUserId: BOT_ID, allowLoopback: true,
+      gatewayUrl: serverUrl(server), random: () => 0.9, createSocket: url => {
+        const socket = new WebSocket(url);
+        socket.once("close", notifyClosed);
+        return socket;
+      }
+    });
+    try {
+      await client.connect();
+      await closed;
+      await client.connect();
+      const first = await client.poll({ timeoutSeconds: 1 }), second = await client.poll({ timeoutSeconds: 1 });
+      expect(first.dispatches.map(entry => entry.message?.content)).toEqual(["before"]);
+      expect(decodeDiscordGatewayCursor(first.nextCursor, true)).toMatchObject({ sessionId: "old-session", sequence: 41 });
+      expect(second.dispatches.map(entry => entry.message?.content)).toEqual(["after"]);
+      expect(decodeDiscordGatewayCursor(second.nextCursor, true)).toMatchObject({ sessionId: "new-session", sequence: 2 });
+      expect((await client.poll({ timeoutSeconds: 0 })).dispatches).toEqual([]);
+    } finally { await client.close(); }
   });
 
   it("resumes from a durable cursor and maps authentication close codes", async () => {
@@ -149,6 +230,12 @@ async function gatewayServer(): Promise<WebSocketServer> {
   servers.push(server);
   await once(server, "listening");
   return server;
+}
+
+function sendReady(socket: WebSocket, server: WebSocketServer, sessionId: string, sequence: number): void {
+  socket.send(JSON.stringify({ op: 0, t: "READY", s: sequence, d: {
+    session_id: sessionId, resume_gateway_url: serverUrl(server), user: { id: BOT_ID, username: "joko", bot: true }
+  } }));
 }
 
 function serverUrl(server: WebSocketServer): string {

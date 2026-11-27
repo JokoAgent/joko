@@ -12,6 +12,7 @@ export const MESSAGING_CHANNELS = [
 
 export type MessagingChannel = (typeof MESSAGING_CHANNELS)[number];
 export type MessagingConversationKind = "direct" | "group" | "channel";
+export const messagingServiceShutdown = new DOMException("The messaging service stopped.", "AbortError");
 
 export interface MessagingAddress {
   readonly channel: MessagingChannel;

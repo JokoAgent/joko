@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { webcrypto } from "node:crypto";
+import { locks } from "node:worker_threads";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
@@ -14,7 +15,8 @@ import * as imageAttachments from "../image-attachment.js";
 
 vi.mock("./Timeline.js", () => ({ StreamingMarkdown: ({ text }: { text: string }) => <p>{text}</p> }));
 const roots: Root[] = [];
-beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("crypto", webcrypto); localStorage.clear(); });
+beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("crypto", webcrypto); localStorage.clear();
+  Object.defineProperty(navigator, "locks", { configurable: true, value: locks }); });
 afterEach(async () => { await act(async () => { for (const root of roots.splice(0)) root.unmount(); }); document.body.replaceChildren(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const room = create(wire.PartnerNetworkRoomSchema, { id: "room", name: "Shared room", hostServerId: "authority", hostOrigin: "https://authority.test", revision: 1n, state: "active", selfId: "human", availability: "available", replyMode: "all", speakingMode: "auto",
   members: [{ id: "human", name: "Owner", kind: "human", role: "owner", state: "joined" }, { id: "partner", name: "Nova", kind: "partner", role: "member", state: "joined", ownerId: "human", guestAccess: "chat", accessRevision: 1n }] });
@@ -41,6 +43,51 @@ function button(text: string, parent: ParentNode = document.body) { const value 
 async function fill(input: HTMLTextAreaElement | HTMLInputElement, value: string) { await act(async () => { const type = input.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement; Object.getOwnPropertyDescriptor(type.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true })); await settle(); }); }
 
 describe("Shared conversation UI receipts", () => {
+  it("lets a slow earlier history page reach the conversation across periodic refreshes", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const f = setup();
+      let release!: (response: wire.GetPartnerNetworkResponse) => void;
+      const latest = create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room, hasMore: true,
+        messages: [{ id: "latest", text: "Latest message", sequence: 101n }] } });
+      f.api.getPartnerNetwork.mockImplementation(async input => input.beforeSequence
+        ? new Promise<wire.GetPartnerNetworkResponse>(resolve => { release = resolve; }) : latest);
+      const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+      await act(async () => { button("View earlier", view.element).click(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+      await act(async () => { release(create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room,
+        messages: [{ id: "previous", text: "Earlier message", sequence: 1n }] } })); });
+      expect(view.element.textContent).toContain("Earlier message");
+      expect(view.element.textContent).toContain("Latest message");
+      expect(f.api.getPartnerNetwork.mock.calls.map(([input]) => input.beforeSequence)).toEqual([undefined, 101n]);
+    } finally { vi.useRealTimers(); }
+  });
+  it("keeps the newest plan revision when concurrent history pages return different revisions", async () => {
+    const f = setup();
+    const page = (sequence: bigint, revision: bigint) => create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+      room, hasMore: sequence > 1n, messages: [sequence === 1n ? { id: "plan-card", sequence, kind: "plan", planId: "work" }
+        : { id: String(sequence), sequence, text: "Later message" }],
+      plans: [{ id: "work", roomId: room.id, status: "proposed", requesterId: room.selfId, revision,
+        steps: [{ actorId: "partner", status: "pending", task: revision === 1n ? "First proposal" : "Revised proposal" }] }]
+    } });
+    const oldest = page(1n, 1n);
+    f.api.getPartnerNetwork.mockImplementation(async ({ beforeSequence }) =>
+      beforeSequence === 201n ? page(101n, 1n) : beforeSequence === 101n ? oldest : page(201n, 1n));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    for (let index = 0; index < 2; index++) await act(async () => { button("View earlier", view.element).click(); await settle(); });
+    expect(view.element.textContent).toContain("First proposal");
+
+    let release!: (result: wire.GetPartnerNetworkResponse) => void;
+    f.api.getPartnerNetwork.mockClear().mockImplementation(async ({ beforeSequence }) => {
+      if (beforeSequence === 201n) return new Promise<wire.GetPartnerNetworkResponse>(resolve => { release = resolve; });
+      return beforeSequence === 101n ? oldest : page(201n, 1n);
+    });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    expect(f.api.getPartnerNetwork.mock.calls.map(([input]) => input.beforeSequence)).toEqual([undefined, 201n, 101n]);
+    await act(async () => { release(page(101n, 2n)); await settle(); });
+    expect(view.element.textContent).toContain("Revised proposal");
+    expect(view.element.textContent).not.toContain("First proposal");
+  });
   it("keeps the main chat mounted beside a resizable thread and advances only that reader at the visible bottom", async () => {
     const f = setup(), root = create(wire.PartnerNetworkMessageSchema, { id: "root", authorId: "partner", authorName: "Nova", text: "Thread source", sequence: 1n,
       threadPreview: { rootId: "root", replyCount: 2n, authorName: "Other", text: "New reply" } });
@@ -96,6 +143,30 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { button("Retry", resumed.element).click(); await settle(); }); expect(f.api.sendPartnerNetwork).toHaveBeenCalledTimes(2);
     expect(f.api.sendPartnerNetwork.mock.calls[1]![0]).toEqual(original); expect(f.rows).toHaveLength(1); expect(resumed.element.textContent).not.toContain("Not sent");
   });
+  it("settles the late retry in both views after another view has displayed the same group message", async () => {
+    const f = setup(), page = () => <PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />;
+    const message = create(wire.PartnerNetworkMessageSchema, { id: "accepted-once", text: "Retry in both views", sequence: 1n });
+    const receipt = create(wire.SendPartnerNetworkResponseSchema, { message });
+    f.api.sendPartnerNetwork.mockImplementationOnce(async () => { f.rows.push(message); throw new ConnectError("Reply lost", Code.Unavailable); });
+    const first = await mount(page()); await fill(first.element.querySelector("textarea")!, message.text);
+    await act(async () => { button("Send", first.element).click(); await settle(); });
+    const second = await mount(page());
+    let release!: (result: wire.SendPartnerNetworkResponse) => void;
+    f.api.sendPartnerNetwork.mockImplementationOnce(() => new Promise(resolve => { release = resolve; })).mockResolvedValueOnce(receipt);
+    await act(async () => { button("Retry", first.element).click(); await settle(); });
+    await act(async () => { button("Retry", second.element).click(); await settle(); });
+    const outbox = Object.keys(localStorage).find(key => key.startsWith("joko.conversation-outbox.v1:"))!;
+    expect(JSON.parse(localStorage.getItem(outbox)!).entries).toEqual([]);
+    await act(async () => { release(receipt); await settle(); });
+    for (const { element } of [first, second]) {
+      expect(element.querySelectorAll('[data-rendered-share-message-id="accepted-once"]')).toHaveLength(1);
+      expect(element.textContent).not.toContain(wire.partnerNetworkMessages("en").failed);
+      expect(element.querySelector('[role="alert"]')).toBeNull();
+    }
+    const original = f.api.sendPartnerNetwork.mock.calls[0]![0];
+    expect(f.api.sendPartnerNetwork.mock.calls.map(([request]) => request)).toEqual([original, original, original]);
+    expect(JSON.parse(localStorage.getItem(outbox)!).entries).toEqual([]);
+  });
   it("resumes an unknown join with the same ID after closing the dialog and keeps invitation secrets out of storage", async () => {
     const f = setup(); f.api.joinPartnerNetwork.mockRejectedValueOnce(new ConnectError("reply lost", Code.Unavailable));
     const invitation = "joko://conversation/join#private-invitation-secret", view = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
@@ -123,6 +194,37 @@ describe("Shared conversation UI receipts", () => {
     expect(f.api.previewPartnerNetwork).toHaveBeenCalledTimes(1); expect(f.api.joinPartnerNetwork).toHaveBeenCalledTimes(2); expect(f.api.joinPartnerNetwork.mock.calls[1]?.[0]).toEqual(original?.[0]);
     expect(f.controller.navigate).toHaveBeenCalledTimes(1);
   });
+  it("requires the replacement invitation's own preview before joining its group", async () => {
+    const f = setup(), first = "joko://conversation/join#first", second = "joko://conversation/join#second";
+    const replacement = create(wire.PartnerNetworkRoomSchema, { ...room, id: "second-room", name: "Second group", joinId: "guest" });
+    let release!: (response: wire.PreviewPartnerNetworkResponse) => void;
+    f.api.previewPartnerNetwork.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValueOnce(create(wire.PreviewPartnerNetworkResponseSchema, { room: replacement }));
+    f.api.joinPartnerNetwork.mockResolvedValueOnce(create(wire.JoinPartnerNetworkResponseSchema, { room: replacement }));
+    const view = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
+    await act(async () => { button("Enter invitation link…", view.element).click(); });
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const [invitation, name] = dialog.querySelectorAll<HTMLInputElement>("input");
+    await fill(invitation!, first); await fill(name!, "Guest");
+    await act(async () => {
+      button("Read invitation", dialog).click();
+      await vi.waitFor(() => expect(f.api.previewPartnerNetwork).toHaveBeenCalledTimes(1));
+    });
+    await fill(invitation!, second);
+    await act(async () => { release(create(wire.PreviewPartnerNetworkResponseSchema, { room })); });
+    expect(dialog.textContent).not.toContain(room.name);
+    await act(async () => {
+      button("Read invitation", dialog).click();
+      await vi.waitFor(() => expect(f.api.previewPartnerNetwork).toHaveBeenCalledTimes(2));
+    });
+    expect(dialog.textContent).toContain(replacement.name);
+    expect(f.api.joinPartnerNetwork).not.toHaveBeenCalled();
+    await act(async () => {
+      button("Accept and join", dialog).click();
+      await vi.waitFor(() => expect(f.controller.navigate).toHaveBeenCalledWith({ kind: "partners", groupId: "network:guest:second-room" }));
+    });
+    expect(f.api.joinPartnerNetwork).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ invitation: second }), expect.anything());
+  });
   it("withdraws history and the composer on an explicit membership rejection", async () => {
     const f = setup(); f.api.getPartnerNetwork.mockRejectedValue(new ConnectError("revoked", Code.PermissionDenied));
     const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
@@ -139,11 +241,72 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { first.root.unmount(); }); roots.splice(roots.indexOf(first.root), 1); first.element.remove();
     const next = await mount(page()); expect(next.element.querySelector("textarea")!.value).toBe("Main draft @Nova"); expect(f.api.sendPartnerNetwork).not.toHaveBeenCalled();
   });
+  it("recovers both pending sends after using the main room and its thread together", async () => {
+    const f = setup();
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "topic", text: "Topic", sequence: 1n }));
+    f.api.sendPartnerNetwork.mockRejectedValue(new ConnectError("Reply lost", Code.Unavailable));
+    const page = () => <PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />;
+    const view = await mount(page());
+    const openThread = async (parent: Element) => { await act(async () => { button("Create thread", parent).click(); await settle(); }); };
+    await openThread(view.element);
+    for (const [selector, text] of [[".partner-network-main", "Main pending"], [".partner-network-thread", "Reply pending"]] as const) {
+      const pane = view.element.querySelector(selector)!;
+      await fill(pane.querySelector("textarea")!, text);
+      await act(async () => { button("Send", pane).click(); await settle(); });
+    }
+    expect(f.api.sendPartnerNetwork.mock.calls.map(([request]) => request.threadRootId)).toEqual(["", "topic"]);
+    await act(async () => view.root.unmount()); roots.splice(roots.indexOf(view.root), 1); view.element.remove();
+    const reopened = await mount(page());
+    await openThread(reopened.element);
+    expect(reopened.element.querySelector(".partner-network-main")?.textContent).toContain("Main pending");
+    expect(reopened.element.querySelector(".partner-network-thread")?.textContent).toContain("Reply pending");
+    expect(f.api.sendPartnerNetwork).toHaveBeenCalledTimes(2);
+  });
   it("reuses unknown send IDs when editing the unchanged mention-all and division request", async () => {
     const f = setup(); f.api.sendPartnerNetwork.mockRejectedValueOnce(new ConnectError("lost", Code.Unavailable)); const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
     await fill(view.element.querySelector("textarea")!, "@Everyone arrange this"); await act(async () => { button(wire.partnerGroupMessages("en").divide, view.element).click(); await settle(); button("Send", view.element).click(); await settle(); });
     const original = f.api.sendPartnerNetwork.mock.calls[0]![0]; expect(original).toMatchObject({ mentionAll: true, forcePlan: true });
     await act(async () => { button("Edit", view.element).click(); await settle(); button("Send", view.element).click(); await settle(); }); expect(f.api.sendPartnerNetwork.mock.calls[1]![0]).toEqual(original);
+  });
+  it("keeps a picked recipient when resubmitting an unchanged message whose text also names an audience", async () => {
+    const f = setup();
+    const member = create(wire.PartnerNetworkActorSchema, { id: "person", name: "all", kind: "human", state: "joined" });
+    f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, {
+      snapshot: { room: { ...room, members: [...room.members, member] }, messages: f.rows }
+    }));
+    f.api.sendPartnerNetwork.mockRejectedValueOnce(new ConnectError("Reply lost", Code.Unavailable));
+    f.api.sendPartnerNetwork.mockRejectedValueOnce(new ConnectError("Retry reply lost", Code.Unavailable));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button("@all", view.element).click(); await settle(); });
+    await act(async () => { button("Send", view.element).click(); await settle(); });
+    const original = f.api.sendPartnerNetwork.mock.calls[0]![0];
+    expect(original).toMatchObject({ mentions: [member.id], mentionAll: false });
+    await act(async () => { button("Edit", view.element).click(); await settle(); });
+    await act(async () => { button("Send", view.element).click(); await settle(); });
+    expect(f.api.sendPartnerNetwork.mock.calls[1]![0]).toEqual(original);
+    await act(async () => { button("Edit", view.element).click(); await settle(); });
+    const composer = view.element.querySelector("textarea")!;
+    await fill(composer, ""); await fill(composer, original.text);
+    await act(async () => { button("Send", view.element).click(); await settle(); });
+    const changed = f.api.sendPartnerNetwork.mock.calls[2]![0];
+    expect(changed).toMatchObject({ text: original.text, mentions: [], mentionAll: true });
+    expect(changed.operationId).not.toBe(original.operationId);
+    expect(button("Retry", view.element)).toBeDefined();
+  });
+  it("retains the edited send's identity with its draft when returning to the room", async () => {
+    const f = setup(); f.api.sendPartnerNetwork.mockRejectedValueOnce(new ConnectError("Reply lost", Code.Unavailable));
+    const page = () => <PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />;
+    const view = await mount(page());
+    await fill(view.element.querySelector("textarea")!, "Keep this send");
+    await act(async () => { button("Send", view.element).click(); await settle(); });
+    const original = f.api.sendPartnerNetwork.mock.calls[0]![0];
+    await act(async () => { button("Edit", view.element).click(); await settle(); });
+    await act(async () => view.root.unmount()); roots.splice(roots.indexOf(view.root), 1); view.element.remove();
+    const resumed = await mount(page());
+    expect(resumed.element.querySelector("textarea")!.value).toBe(original.text);
+    expect(f.api.sendPartnerNetwork).toHaveBeenCalledTimes(1);
+    await act(async () => { button("Send", resumed.element).click(); await settle(); });
+    expect(f.api.sendPartnerNetwork.mock.calls[1]![0]).toEqual(original);
   });
   it.each([false, true])("shows the disabled-by-default companion audience setting only on a capable authority (%s)", async supported => {
     const f = setup();
