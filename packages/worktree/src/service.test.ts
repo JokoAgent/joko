@@ -4,6 +4,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -14,7 +15,7 @@ import {
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { EphemeralWorktreeService } from "./service.js";
 import { acquireWorktreeSourceUse, withWorktreeSourceLock } from "./source-use.js";
@@ -93,6 +94,51 @@ describe("EphemeralWorktreeService", () => {
       expect(reopened.snapshot().active).toEqual([]);
       expect(reopened.listRecycleStatus()).toEqual([]);
     } finally { reopened.dispose(); }
+  });
+
+  test.each(["fresh", "interrupted"] as const)("releases a %s checkout when the OS temporary directory is an alias", { timeout: 30_000 }, async state => {
+    const fixture = await createRepositoryFixture();
+    const physical = join(fixture.root, "physical-temp");
+    const alias = join(fixture.root, "temp-alias");
+    await mkdir(physical);
+    await symlink(physical, alias, process.platform === "win32" ? "junction" : "dir");
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    try {
+      unwrap(await service.initialize());
+      const { lease } = unwrap(await service.acquire({ sessionId: "temp-alias", cwd: fixture.repositoryRoot }));
+      for (const name of ["TMPDIR", "TMP", "TEMP"]) vi.stubEnv(name, alias);
+      expect(tmpdir()).toBe(alias);
+      if (state === "interrupted") {
+        const lockNames = await withWorktreeSourceLock(lease.path, () => readdir(physical));
+        expect(lockNames).toHaveLength(1);
+        expect(lockNames[0]).toMatch(/^joko-worktree-\d+-[0-9a-f]{64}\.lock$/u);
+        // Older versions could stop after creating this directory, before publishing owner.json.
+        await mkdir(join(physical, lockNames[0]!), { mode: 0o700 });
+      }
+      expect(unwrap(await service.release("temp-alias"))).toMatchObject({ status: "destroyed", pathRemoved: true });
+      await expect(lstat(lease.path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readdir(physical)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      service.dispose();
+    }
+  });
+
+  test("serializes concurrent resource lock publications for the same checkout", { timeout: 30_000 }, async () => {
+    const root = await createTemporaryRoot();
+    let active = 0, completed = 0;
+    for (let round = 0; round < 16; round++) {
+      await Promise.all(Array.from({ length: 8 }, () => withWorktreeSourceLock(root, async () => {
+        active += 1;
+        try {
+          expect(active).toBe(1);
+          await new Promise(resolveWait => setTimeout(resolveWait, 5));
+          expect(active).toBe(1);
+          completed++;
+        } finally { active -= 1; }
+      })));
+    }
+    expect(completed).toBe(128);
   });
 
   test("persists exact recycle controls without charging native and source writer waits", { timeout: 40_000 }, async () => {
@@ -751,6 +797,7 @@ describe("EphemeralWorktreeService", () => {
 
   test("recovers exact tracked, index, and untracked state from the post-reset crash boundary", { timeout: 30_000 }, async () => {
     const fixture = await createRepositoryFixture();
+    await writeFile(join(fixture.repositoryRoot, ".git", "info", "attributes"), "*.txt text eol=crlf\n");
     const first = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
     unwrap(await first.initialize());
     const acquired = unwrap(await first.acquire({ sessionId: "cleanup-exit-owner", cwd: fixture.repositoryRoot }));
@@ -781,16 +828,57 @@ describe("EphemeralWorktreeService", () => {
 
     const restarted = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
     unwrap(await restarted.initialize({ retainSessionIds: ["cleanup-exit-owner"] }));
-    expect((await readFile(join(acquired.lease.path, "tracked.txt"), "utf8")).replaceAll("\r\n", "\n"))
-      .toBe("unstaged at exit\n");
+    expect(await readFile(join(acquired.lease.path, "tracked.txt"))).toEqual(Buffer.from("unstaged at exit\r\n"));
     expect((await readFile(join(acquired.lease.path, "src", "index.ts"), "utf8")).replaceAll("\r\n", "\n"))
       .toBe("export const value = 2;\n");
-    expect((await readFile(join(acquired.lease.path, "exit-new.txt"), "utf8")).replaceAll("\r\n", "\n"))
-      .toBe("untracked at exit\n");
+    expect(await readFile(join(acquired.lease.path, "exit-new.txt"))).toEqual(Buffer.from("untracked at exit\r\n"));
     expect(await git(acquired.lease.path, ["diff", "--name-only"])).toBe("tracked.txt\n");
     expect(await git(acquired.lease.path, ["diff", "--cached", "--name-only"])).toBe("src/index.ts\n");
     expect(await git(fixture.repositoryRoot, ["stash", "list", "--format=%H%x09%gs"])).toBe(stashAfterExit);
   });
+
+  test.each([
+    { edit: "tracked", file: "tracked.txt", bytes: "written while stopped\n" },
+    { edit: "staged", file: "tracked.txt", bytes: "archived tracked edit\n", staged: "staged while stopped\n" },
+    { edit: "new", file: "new.txt", bytes: "written while stopped\n" },
+    { edit: "rewritten", file: "notes.txt", bytes: "written while stopped\n" },
+    { edit: "reset tracked line-ending", file: "tracked.txt", bytes: "initial\r\n" },
+    { edit: "captured tracked line-ending", file: "tracked.txt", bytes: "archived tracked edit\r\n" },
+    { edit: "untracked line-ending", file: "notes.txt", bytes: "archived notes\r\n" }
+  ])(
+    "preserves a $edit edit made while checkout cleanup was interrupted",
+    { timeout: 30_000 }, async ({ file, bytes, staged }) => {
+      const fixture = await createRepositoryFixture();
+      await writeFile(join(fixture.repositoryRoot, ".git", "info", "attributes"), "*.txt text eol=lf\n");
+      const sessionId = "interrupted-cleanup";
+      const first = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+      unwrap(await first.initialize());
+      const { lease } = unwrap(await first.acquire({ sessionId, cwd: fixture.repositoryRoot }));
+      await writeFile(join(lease.path, "tracked.txt"), "archived tracked edit\n");
+      await writeFile(join(lease.path, "notes.txt"), "archived notes\n");
+      unwrap(await first.release(sessionId, { retainForRestore: true }));
+      const sha = await snapshotRefSha(fixture.repositoryRoot, sessionId);
+      await git(fixture.repositoryRoot, ["worktree", "add", lease.path, lease.branch]);
+      await git(lease.path, ["stash", "apply", "--index", sha]);
+      await rewriteOnlyEntry(fixture.storageRoot, entry => ({ ...entry, checkoutCleanup: { sha } }));
+      first.dispose();
+
+      await git(lease.path, ["reset", "--hard", "HEAD"]);
+      if (staged !== undefined) {
+        await writeFile(join(lease.path, file), staged);
+        await git(lease.path, ["add", file]);
+      }
+      await writeFile(join(lease.path, file), bytes);
+      const restarted = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+      try {
+        const sweep = unwrap(await restarted.initialize({ retainSessionIds: [sessionId] }));
+        expect(await readFile(join(lease.path, file))).toEqual(Buffer.from(bytes));
+        if (staged !== undefined) expect(await git(lease.path, ["show", `:${file}`])).toBe(staged);
+        expect(sweep.records).toMatchObject([{ status: "preserved", reason: "SESSION_CONFLICT" }]);
+        expect(await snapshotRefSha(fixture.repositoryRoot, sessionId)).toBe(sha);
+      } finally { restarted.dispose(); }
+    }
+  );
 
   test("finishes an exact deletion transfer from the post-owner-ref-retirement crash boundary", { timeout: 30_000 }, async () => {
     const fixture = await createRepositoryFixture();
@@ -1627,8 +1715,7 @@ async function createRepositoryFixture(): Promise<RepositoryFixture> {
 }
 
 async function createTemporaryRoot(): Promise<string> {
-  const requestedRoot = await mkdtemp(join(tmpdir(), "joko-worktree-test-"));
-  const root = process.env.GITHUB_ACTIONS === "true" ? await realpath(requestedRoot) : requestedRoot;
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-worktree-test-")));
   temporaryRoots.push(root);
   return root;
 }

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { OperationApi, WorktreeBranchStatusView, WorktreeBranchSyncOperationView } from "../model.js";
 import type { Translator } from "./types.js";
 import { randomUuid } from "../web-crypto.js";
-import { Button, Spinner } from "./ui.js";
+import { Button, Modal, Spinner } from "./ui.js";
 
 type Api = Pick<OperationApi, "getTargetWorktreeBranchStatus" | "syncTargetWorktreeBranch" | "getWorktreeBranchSyncOperation">;
 interface Journal { readonly format: 1; readonly operationId: string; readonly expectedRevision: string }
@@ -16,6 +16,7 @@ export function WorktreeBranchSync({ api, ownerKey, targetId, sourceRef, disable
 }) {
   const apiRef = useRef(api), updatedRef = useRef(onUpdated); apiRef.current = api; updatedRef.current = onUpdated;
   const [status, setStatus] = useState<WorktreeBranchStatusView>(), [loading, setLoading] = useState(true);
+  const [confirmation, setConfirmation] = useState<{ owner: string; revision: string }>();
   const [journal, setJournal] = useState<Journal>(), [receipt, setReceipt] = useState<WorktreeBranchSyncOperationView>();
   const [error, setError] = useState(false), [storageError, setStorageError] = useState(false);
   const lifetime = useRef<AbortController | undefined>(undefined), flight = useRef(false);
@@ -82,9 +83,12 @@ export function WorktreeBranchSync({ api, ownerKey, targetId, sourceRef, disable
   const missingRemote = receipt?.status?.blocked === "missing-remote" ? receipt.status : undefined;
   const blocked = status?.blocked ?? (status && missingRemote && status.remote === missingRemote.remote
     && status.remoteBranch === missingRemote.remoteBranch ? "missing-remote" : undefined);
-  const sync = async () => {
+  const canRebase = blocked === "diverged" && status?.canRebase === true && !status.dirtyFiles;
+  const confirmed = canRebase && confirmation?.owner === storageKey && confirmation.revision === status?.revision;
+  const sync = async (rebase = false) => {
     const signal = lifetime.current?.signal;
-    if (!signal || signal.aborted || !status || blocked || journal || flight.current || disabled) return;
+    if (!signal || signal.aborted || !status || (rebase ? !confirmed : blocked) || journal || flight.current || disabled) return;
+    setConfirmation(undefined);
     const original: Journal = { format: 1, operationId: randomUuid(), expectedRevision: status.revision };
     try { window.localStorage.setItem(storageKey, JSON.stringify(original));
       if (window.localStorage.getItem(storageKey) !== JSON.stringify(original)) throw new Error("Receipt was not retained");
@@ -92,7 +96,8 @@ export function WorktreeBranchSync({ api, ownerKey, targetId, sourceRef, disable
     flight.current = true; setJournal(original); setReceipt(undefined); setError(false);
     let acknowledged = false;
     try {
-      const value = await apiRef.current.syncTargetWorktreeBranch({ targetId, sourceRef, operationId: original.operationId, expectedRevision: original.expectedRevision }, signal);
+      const value = await apiRef.current.syncTargetWorktreeBranch({ targetId, sourceRef, operationId: original.operationId,
+        expectedRevision: original.expectedRevision, ...(rebase ? { rebase: true } : {}) }, signal);
       acknowledged = true;
       await adopt(value, original, signal);
       if (value.pending && !signal.aborted) await observe(original, signal);
@@ -108,8 +113,9 @@ export function WorktreeBranchSync({ api, ownerKey, targetId, sourceRef, disable
   const pending = journal !== undefined && receipt?.unknown !== true;
   return <div className="worktree-branch-sync" aria-busy={loading || pending}>
     <div className="worktree-branch-sync__actions">
-      <Button disabled={disabled || loading || !status || !!blocked || !!journal || storageError} onClick={() => void sync()}>
-        {pending && <Spinner />}{t(pending ? "worktree.branch.syncing" : "worktree.branch.sync")}
+      <Button disabled={disabled || loading || !status || !!blocked && !canRebase || !!journal || storageError}
+        onClick={() => canRebase && status ? setConfirmation({ owner: storageKey, revision: status.revision }) : void sync()}>
+        {pending && <Spinner />}{t(pending ? "worktree.branch.syncing" : canRebase ? "worktree.branch.rebase" : "worktree.branch.sync")}
       </Button>
       <Button disabled={disabled || loading || pending} onClick={() => {
         const signal = lifetime.current?.signal; if (!signal || signal.aborted) return;
@@ -123,7 +129,16 @@ export function WorktreeBranchSync({ api, ownerKey, targetId, sourceRef, disable
       }}>{t("worktree.branch.refresh")}</Button>
     </div>
     {status && <p className="muted" role="status">{t("worktree.branch.counts", { ahead: status.ahead, behind: status.behind, dirty: status.dirtyFiles })}</p>}
-    {blocked && <p className="inline-error" role="alert">{t(`worktree.branch.${blocked}`)}</p>}
+    {blocked && !canRebase && <p className="inline-error" role="alert">{t(`worktree.branch.${blocked}`)}</p>}
+    {!!status?.conflictFiles?.length && <ul aria-label={t("worktree.branch.conflictFiles")}>
+      {status.conflictFiles.map(path => <li key={path}><code>{path}</code></li>)}</ul>}
+    {receipt?.errorCode === "rebase-conflict" && <p role="alert">{t("worktree.branch.rebaseRestored")}</p>}
+    {confirmed && status && <Modal open title={t("worktree.branch.rebase")} closeLabel={t("common.close")}
+      description={t("worktree.branch.rebaseDescription", { count: status.ahead, branch: status.branch,
+        upstream: `${status.remote}/${status.remoteBranch}` })} onClose={() => setConfirmation(undefined)}>
+      <Button onClick={() => setConfirmation(undefined)}>{t("common.cancel")}</Button>
+      <Button disabled={disabled || loading || !!journal || storageError} onClick={() => void sync(true)}>{t("worktree.branch.rebase")}</Button>
+    </Modal>}
     {receipt && !receipt.pending && !receipt.unknown && !receipt.status?.blocked && !receipt.errorCode && <p role="status">{t("worktree.branch.updated", { count: receipt.updated })}</p>}
     {receipt?.errorCode === "busy" && <p className="inline-error" role="alert">{t("worktree.branch.busy")}</p>}
     {(receipt?.unknown || journal && error) && <p role="alert">{t("worktree.branch.unknown")}</p>}

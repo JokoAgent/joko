@@ -243,6 +243,40 @@ describe("WorkspaceFilesRoute leave gate", () => {
       host.remove();
     }
   });
+
+  it("closes the deleted file's tab without navigating back after leaving Files", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const view = { ...workspace(), id: "delete-workspace" };
+    const file = { path: "original.txt", name: "original.txt", kind: "file" as const, revision: "original-revision" };
+    const listWorkspaceEntries = vi.fn(async () => [file]);
+    let finishDelete!: () => void;
+    const deleteWorkspaceEntry = vi.fn<AppController["deleteWorkspaceEntry"]>(() => new Promise(resolve => { finishDelete = resolve; }));
+    const connected = Object.assign(controller(), { listWorkspaceEntries, deleteWorkspaceEntry,
+      readWorkspaceFile: async () => ({ ...file, kind: "text", text: "Original contents", truncated: false }) });
+    const base = backend();
+    const capabilities = new Map(base.capabilities);
+    capabilities.set("workspace.files.write", { name: "workspace.files.write", supported: true, options: [] });
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(routeView(connected, { ...base, capabilities }, view, file.path)));
+      await act(async () => host.querySelector(`[data-relative-path="${file.path}"]`)!
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+      const remove = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.textContent === "common.delete")!;
+      await act(async () => remove.click());
+      await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-confirm]')!.click());
+      expect(deleteWorkspaceEntry).toHaveBeenCalledExactlyOnceWith({ workspaceId: view.id, path: file.path, expectedRevision: file.revision, confirmRecursive: false });
+      expect(workspaceOpenTabsStore.getTabs(view.id)).toEqual([file.path]);
+      await act(async () => root.render(null));
+      listWorkspaceEntries.mockResolvedValue([]);
+      await act(async () => finishDelete());
+      expect(workspaceOpenTabsStore.getTabs(view.id)).toEqual([]);
+      expect(connected.navigate).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
 });
 
 function routeView(controller: AppController, backendView = backend(), selectedWorkspace = workspace(), file?: string) {

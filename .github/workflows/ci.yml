@@ -81,6 +81,20 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm codegen:check
           pnpm --filter @joko/orchestrator... -r --if-present build
+      - name: Verify published model choices, GLM audio and group identities
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/partner-member-search.test.ts src/partner-network-mentions.test.ts src/partner-network-reactions.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-model-discovery.test.ts src/voice-conversation/glm-discovery.test.ts src/voice-conversation/manager.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/provider-presets.test.ts
+      - name: Verify diverged worktree observations and confirmed branch operations
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/branch-sync.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/worktree-branch-sync-service.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/WorktreeBranchSync.test.tsx
       - name: Check the Partner contract and access to existing tasks after a Home move
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

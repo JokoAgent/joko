@@ -98,7 +98,7 @@ import { formatCompactUsageTokens, resolveSessionUsageDisplay } from "./session-
 import { StreamingMarkdown, WindowedText } from "./Timeline.js";
 import { SelectionQuoteButton } from "./SelectionQuoteButton.js";
 import { WorkspaceFileEditorPane, type WorkspaceFileEditorPaneHandle } from "./WorkspaceFileEditorPane.js";
-import { isEditableWorkspaceConflict, isWorkspaceFileStaleError } from "./workspace-file-editor.js";
+import { applyWorkspaceFileWriteReceipt, isWorkspaceFileStaleError, workspaceFileEditorPreview, type WorkspaceFileReconnectDraft } from "./workspace-file-editor.js";
 import { BackgroundTasksPanel } from "./BackgroundTasksPanel.js";
 import { SubagentsPanel } from "./SubagentsPanel.js";
 import { InspectorTabErrorBoundary } from "./InspectorTabErrorBoundary.js";
@@ -1609,6 +1609,11 @@ export function FilesPanel({ controller, workspace, sessionId, canWrite, t, onSe
     controller.state.connectionGeneration, workspace?.id, workspace?.targetId, workspace?.serverPath, workspace?.remoteWorkspace]);
   const selectedPreview = previewSource === filePreviewOwner && preview?.path === selectedPath ? preview
     : workspace && selectedPath ? controller.peekWorkspaceFile?.(workspace.id, selectedPath) : undefined;
+  const draftBuffer = useMemo<WorkspaceFileReconnectDraft>(() => ({ current: undefined }), [filePreviewOwner, sessionId, selectedPath]);
+  const [editorDirty, setEditorDirty] = useState(false);
+  const editorPreview = canWrite && !previewCached && previewSource === filePreviewOwner
+    ? workspaceFileEditorPreview(selectedPreview, editorDirty ? draftBuffer.current?.baseline : undefined)
+    : undefined;
   const commitSelectionQuote = useCallback((quote: ComposerFileSelectionQuoteDraft): void => {
     onSelectionQuote(sessionId, quote);
   }, [onSelectionQuote, sessionId]);
@@ -1793,11 +1798,14 @@ export function FilesPanel({ controller, workspace, sessionId, canWrite, t, onSe
           {previewLoading && selectedPreview === undefined && <Spinner label={t("workspace.loadingPreview")} />}
           {previewUnavailable && <p className="muted" role="status">{t("workspace.cachedPreviewUnavailable")}</p>}
           {previewError !== undefined && <p className="inline-error" role="alert">{previewError}</p>}
-          {selectedPreview?.kind === "text" && selectedPreview.text !== undefined && (canWrite && !previewCached && previewSource === filePreviewOwner && !selectedPreview.truncated && selectedPreview.revision !== undefined
+          {editorPreview !== undefined
             ? <WorkspaceFileEditorPane
                 ref={editorRef}
-                key={selectedPreview.path}
-                file={{ path: selectedPreview.path, text: selectedPreview.text, revision: selectedPreview.revision, languageId: selectedPreview.language }}
+                key={editorPreview.path}
+                file={{ path: editorPreview.path, text: editorPreview.text, revision: editorPreview.revision, languageId: editorPreview.language }}
+                reconnectDraft={draftBuffer}
+                onDirtyChange={setEditorDirty}
+                saveDisabled={editorPreview !== selectedPreview}
                 labels={{
                   editor: t("workspace.editor"),
                   unsaved: t("workspace.unsaved"),
@@ -1831,15 +1839,15 @@ export function FilesPanel({ controller, workspace, sessionId, canWrite, t, onSe
                   try {
                     const result = await controllerRef.current.writeWorkspaceTextFile(workspace.id, draft);
                     if (result.path !== draft.path) throw new Error("Joko service returned a different saved workspace file.");
-                    setPreview((current) => current?.path !== draft.path
-                      ? current
-                      : { ...current, text: draft.text, revision: result.revision, truncated: false });
+                    if (previewSourceRef.current === filePreviewOwner) {
+                      setPreview(current => applyWorkspaceFileWriteReceipt(current, draft, result.revision));
+                    }
                     return { revision: result.revision };
                   } catch (error) {
                     if (isWorkspaceFileStaleError(error) && previewRequestEpochRef.current === writeEpoch) {
                       try {
                         const latest = await controllerRef.current.readWorkspaceFile(workspace.id, draft.path);
-                        if (previewRequestEpochRef.current === writeEpoch && isEditableWorkspaceConflict(latest, draft.path)) {
+                        if (previewRequestEpochRef.current === writeEpoch && latest.path === draft.path) {
                           setPreview((current) => current?.path === draft.path ? latest : current);
                         }
                       } catch {
@@ -1853,7 +1861,7 @@ export function FilesPanel({ controller, workspace, sessionId, canWrite, t, onSe
                   }
                 }}
               />
-            : <ReadOnlyWorkspaceFilePreview
+            : selectedPreview?.kind === "text" && selectedPreview.text !== undefined && <ReadOnlyWorkspaceFilePreview
                 key={`${sessionId}:${selectedPreview.path}`}
                 sessionId={sessionId}
                 path={selectedPreview.path}
@@ -1862,7 +1870,8 @@ export function FilesPanel({ controller, workspace, sessionId, canWrite, t, onSe
                 editorLabel={t("workspace.editor")}
                 quoteLabel={t("timeline.addToChat")}
                 onSelectionQuote={commitSelectionQuote}
-              />)}
+              />}
+          {editorPreview !== undefined && selectedPreview?.kind !== "text" && <p role="status">{t("workspace.changedToBinary")}</p>}
           {selectedPreview?.kind === "image" && selectedPreview.blobId !== undefined && <AuthenticatedImage blobId={selectedPreview.blobId} getUrl={controller.getArtifactUrl} alt={selectedPreview.name} unavailableLabel={t("browser.screenshotUnavailable")} loadingLabel={t("workspace.loadingPreview")} />}
           {(selectedPreview?.kind === "binary" || selectedPreview?.kind === "blob") && <p className="muted">{selectedPreview.summary || selectedPreview.mediaType || t("workspace.binary")}</p>}
           {selectedPreview?.truncated === true && <Pill tone="warning">{t("workspace.previewTruncated")}</Pill>}

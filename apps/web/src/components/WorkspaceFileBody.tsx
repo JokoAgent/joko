@@ -29,7 +29,7 @@ import type {
 } from "../model.js";
 import { workspaceDocumentController } from "../workspace-document-controller.js";
 import { useAppShortcut } from "../use-app-shortcut.js";
-import { isEditableWorkspaceConflict, isWorkspaceFileStaleError, type WorkspaceFileReconnectDraft, type WorkspaceFileSaveDraft } from "./workspace-file-editor.js";
+import { applyWorkspaceFileWriteReceipt, isWorkspaceFileStaleError, workspaceFileEditorPreview, type WorkspaceFileReconnectDraft, type WorkspaceFileSaveDraft } from "./workspace-file-editor.js";
 import {
   WorkspaceFileEditorPane,
   type WorkspaceFileEditorPaneHandle
@@ -79,6 +79,7 @@ export interface WorkspaceFileBodyLabels {
   readonly save: string;
   readonly saveFailed: string;
   readonly externalChange: string;
+  readonly changedToBinary: string;
   readonly reloadDisk: string;
   readonly keepEditing: string;
   readonly overwriteDisk: string;
@@ -237,7 +238,8 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
   const markdownImageOwnerRef = useRef(markdownImageOwner);
   markdownImageOwnerRef.current = markdownImageOwner;
   const [localPreview, setLocalPreview] = useState<WorkspaceFilePreviewView | undefined>(preview);
-  const lastEditablePreview = useRef<WorkspaceFilePreviewView | undefined>(undefined);
+  const localDraft = useMemo<WorkspaceFileReconnectDraft>(() => ({ current: undefined }), [sessionId, workspaceId, path]);
+  const draftBuffer = reconnectDraft ?? localDraft;
   const [documentSearchOpen, setDocumentSearchOpen] = useState(false);
   const [documentSearchState, setDocumentSearchState] = useState<WorkspaceEditorSearchState>(EMPTY_DOCUMENT_SEARCH_STATE);
   const [dirty, setDirty] = useState(false);
@@ -279,22 +281,13 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
 
   const activePreview = localPreview?.path === path ? localPreview : undefined;
   const model = path !== null && path !== undefined && isModelPath(path);
-  const textPreview = activePreview?.kind === "text" && !model ? activePreview : undefined;
+  const diskText = activePreview?.kind === "text" && !model ? activePreview : undefined;
+  const drawio = diskText !== undefined && isDrawioPath(diskText.path);
+  const editorPreview = canWrite && !drawio && !model
+    ? workspaceFileEditorPreview(activePreview, dirty || reconnectDraft?.current ? draftBuffer.current?.baseline : undefined)
+    : undefined;
+  const textPreview = diskText ?? editorPreview;
   const markdown = textPreview !== undefined && isWorkspaceMarkdownPath(textPreview.path);
-  const drawio = textPreview !== undefined && isDrawioPath(textPreview.path);
-  const writable = textPreview !== undefined
-    && !drawio
-    && canWrite
-    && !textPreview.truncated
-    && textPreview.revision !== undefined
-    && textPreview.revision.trim() !== ""
-    && textPreview.text !== undefined;
-  useLayoutEffect(() => {
-    if (writable) lastEditablePreview.current = textPreview;
-  }, [textPreview, writable]);
-  // A truncated preview has no complete baseline to reconcile with a draft.
-  const retainedDraft = canWrite && dirty && textPreview?.truncated === true && lastEditablePreview.current?.path === path;
-  const editorPreview = writable ? textPreview : retainedDraft ? lastEditablePreview.current : undefined;
   const editorMounted = editorPreview !== undefined;
 
   const setEditorDirty = useCallback((next: boolean): void => {
@@ -435,16 +428,16 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     try {
       const result = await controllerRef.current.writeWorkspaceTextFile(workspaceId, draft);
       if (result.path !== draft.path) throw new Error("Joko service returned a different saved workspace file.");
-      setLocalPreview((current) => current?.path !== draft.path
-        ? current
-        : { ...current, text: draft.text, revision: result.revision, truncated: false });
+      if (selectedWorkspaceIdRef.current === workspaceId && selectedPathRef.current === draft.path) {
+        setLocalPreview(current => applyWorkspaceFileWriteReceipt(current, draft, result.revision));
+      }
       return { revision: result.revision };
     } catch (cause) {
       if (isWorkspaceFileStaleError(cause) && selectedPathRef.current === draft.path) {
         try {
           const latest = await controllerRef.current.readWorkspaceFile(workspaceId, draft.path);
           if (selectedWorkspaceIdRef.current === workspaceId && selectedPathRef.current === draft.path
-            && isEditableWorkspaceConflict(latest, draft.path)) setLocalPreview(latest);
+            && latest.path === draft.path) setLocalPreview(latest);
         } catch {
           // Preserve the revision-fence error. A watcher refresh may still
           // provide the authoritative conflict snapshot later.
@@ -602,7 +595,8 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
       />
     </section>;
     return <section ref={markdownImageRootRef} className={cx("workspace-file-body", className)} data-file-kind={markdown ? "markdown" : "text"} data-file-path={path} data-local-page-search-owner="true">
-      {textPreview.truncated && <div className="workspace-file-body__truncated" role="status">{labels.truncated}</div>}
+      {diskText === undefined && <div className="workspace-file-body__truncated" role="status">{labels.changedToBinary}</div>}
+      {diskText?.truncated && <div className="workspace-file-body__truncated" role="status">{labels.truncated}</div>}
       <div className="workspace-file-body__text-stage">
         <div className="workspace-file-body__source">
           {editorPreview !== undefined
@@ -611,8 +605,8 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
                 key={textPreview.path}
                 file={{
                   path: textPreview.path,
-                  text: editorPreview.text ?? "",
-                  revision: editorPreview.revision!,
+                  text: editorPreview.text,
+                  revision: editorPreview.revision,
                   ...(editorPreview.language === undefined ? {} : { languageId: editorPreview.language })
                 }}
                 scrollKey={`${workspaceId}\u0000${textPreview.path}`}
@@ -645,13 +639,13 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
                   mermaidRenderFailed: labels.mermaidRenderFailed
                 }}
                 onDirtyChange={setEditorDirty}
-                reconnectDraft={reconnectDraft}
+                reconnectDraft={draftBuffer}
                 onSearchStateChange={setDocumentSearchState}
                 selectionQuoteSessionId={onSelectionQuote === undefined ? undefined : sessionId}
                 selectionQuoteLabel={onSelectionQuote === undefined ? undefined : labels.addToChat}
                 onSelectionQuote={onSelectionQuote}
                 documentGuard={documentGuard}
-                saveDisabled={!writable}
+                saveDisabled={editorPreview !== activePreview}
                 onSave={saveWorkspaceText}
               />
             : <ReadOnlyWorkspaceEditor
@@ -1289,6 +1283,7 @@ function useWorkspaceFileBodyLabels(locale: AppController["state"]["effectiveLoc
     documentSearchTruncated: translate(locale, "workspace.documentSearchTruncated"),
     saveFailed: translate(locale, "workspace.saveFailed"),
     externalChange: translate(locale, "workspace.externalChange"),
+    changedToBinary: translate(locale, "workspace.changedToBinary"),
     reloadDisk: translate(locale, "workspace.reloadDisk"),
     keepEditing: translate(locale, "workspace.keepEditing"),
     overwriteDisk: translate(locale, "workspace.overwriteDisk"),

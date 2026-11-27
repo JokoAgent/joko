@@ -17,6 +17,7 @@ export interface GitResult {
 
 export interface GitRunOptions {
   readonly timeoutCapMs?: number;
+  readonly expectedExitCodes?: readonly number[];
   /** Optional inactivity budget within the existing whole-operation deadline. */
   readonly idleTimeoutMs?: number;
   readonly environment?: Readonly<Record<string, string>>;
@@ -204,7 +205,7 @@ export async function runGit(
         finish(() => reject(error));
         return;
       }
-      if (code !== 0) {
+      if (code === null || (code !== 0 && !options.expectedExitCodes?.includes(code))) {
         finish(() => reject(new GitCommandError("Git command failed.", stderrText, code)));
         return;
       }

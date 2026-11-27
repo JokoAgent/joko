@@ -270,9 +270,9 @@ export class SessionWorktreeCoordinator {
     return readWorktreeBranchStatus(target.workspaceRoot, sourceRef, options);
   }
 
-  async syncBranch(target: TargetDescriptor, sourceRef: string, expectedRevision: string, assertCurrent: () => void): Promise<WorktreeBranchSyncResult> {
+  async syncBranch(target: TargetDescriptor, sourceRef: string, expectedRevision: string, assertCurrent: () => void, rebase = false): Promise<WorktreeBranchSyncResult> {
     if (target.remoteWorkspace || !target.trusted) throw new SessionWorktreeCoordinatorError("REPOSITORY_UNSAFE");
-    return syncWorktreeBranch({ cwd: target.workspaceRoot, sourceRef, expectedRevision, assertCurrent });
+    return syncWorktreeBranch({ cwd: target.workspaceRoot, sourceRef, expectedRevision, assertCurrent, rebase });
   }
 
   async acquire(input: AcquireSessionWorktreeInput): Promise<SessionWorktreeBinding> {

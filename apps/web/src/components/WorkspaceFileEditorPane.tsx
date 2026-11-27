@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { AlertTriangle, RotateCcw, Save, Table2 } from "lucide-react";
 
 import type { ComposerFileSelectionQuoteDraft, ComposerSelectionQuoteDraft } from "../model.js";
@@ -146,12 +147,15 @@ export const WorkspaceFileEditorPane = forwardRef<WorkspaceFileEditorPaneHandle,
   const baselineRef = useRef(baseline);
   const editorTextRef = useRef(editorText);
   const savingRef = useRef(false);
+  const pendingSave = useRef(recovered?.pendingSave);
+  const diskFileRef = useRef(file);
+  diskFileRef.current = file;
   baselineRef.current = baseline;
   editorTextRef.current = editorText;
 
   const dirty = workspaceFileEditorDirty(baseline, editorText);
   useLayoutEffect(() => {
-    if (reconnectDraft) reconnectDraft.current = dirty ? { baseline, editorText } : undefined;
+    if (reconnectDraft) reconnectDraft.current = dirty ? { baseline, editorText, pendingSave: pendingSave.current } : undefined;
   }, [baseline, dirty, editorText, reconnectDraft]);
   useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
 
@@ -183,32 +187,45 @@ export const WorkspaceFileEditorPane = forwardRef<WorkspaceFileEditorPaneHandle,
     if (saveDisabled || savingRef.current) return false;
     const currentBaseline = baselineRef.current;
     const currentText = editorTextRef.current;
-    const draft = prepareWorkspaceFileSave(currentBaseline, currentText);
+    const draft = prepareWorkspaceFileSave(currentBaseline, currentText, pendingSave.current);
     if (draft === undefined) {
       setSaveError(undefined);
       return true;
     }
+    pendingSave.current = draft;
+    if (reconnectDraft) reconnectDraft.current = { baseline: currentBaseline, editorText: currentText, pendingSave: draft };
     savingRef.current = true;
     setSaving(true);
     setSaveError(undefined);
     try {
       const result = await onSave(draft);
-      const reconciled = reconcileWorkspaceFileSaveSuccess(
+      pendingSave.current = undefined;
+      const saved = reconcileWorkspaceFileSaveSuccess(
         currentBaseline,
         currentText,
         editorTextRef.current,
         result.revision,
         result.text
       );
-      baselineRef.current = reconciled.baseline;
-      editorTextRef.current = reconciled.editorText;
-      setBaseline(reconciled.baseline);
-      setEditorText(reconciled.editorText);
-      setIncomingConflict(undefined);
+      // A watcher can already have delivered a later disk change while the write receipt was in transit.
+      const disk = diskFileRef.current;
+      const observed = disk.path === draft.path && disk.revision !== draft.expectedRevision
+        ? reconcileWorkspaceExternalFileUpdate(saved.baseline, saved.editorText, disk) : undefined;
+      const next = observed ?? saved;
+      const nextText = observed?.kind === "reloaded" ? normalizeWorkspaceEditorText(next.editorText) : next.editorText;
+      baselineRef.current = next.baseline;
+      editorTextRef.current = nextText;
+      setBaseline(next.baseline);
+      setEditorText(nextText);
+      setIncomingConflict(observed?.kind === "conflict" ? observed.incoming : undefined);
       setConflictDismissed(false);
-      onTextChange?.(reconciled.editorText, workspaceFileEditorDirty(reconciled.baseline, reconciled.editorText));
+      onTextChange?.(nextText, workspaceFileEditorDirty(next.baseline, nextText));
       return true;
     } catch (error) {
+      if (error instanceof ConnectError && ![Code.Unavailable, Code.DeadlineExceeded, Code.Canceled, Code.Unknown, Code.NotFound].includes(error.code)) {
+        pendingSave.current = undefined;
+        if (reconnectDraft?.current) reconnectDraft.current = { baseline: baselineRef.current, editorText: editorTextRef.current };
+      }
       setSaveError(isWorkspaceFileStaleError(error)
         ? labels.externalChange
         : `${labels.saveFailed}: ${messageOf(error)}`);
@@ -217,9 +234,10 @@ export const WorkspaceFileEditorPane = forwardRef<WorkspaceFileEditorPaneHandle,
       savingRef.current = false;
       setSaving(false);
     }
-  }, [labels.externalChange, labels.saveFailed, onSave, onTextChange, saveDisabled]);
+  }, [labels.externalChange, labels.saveFailed, onSave, onTextChange, reconnectDraft, saveDisabled]);
 
   const discardLocalChanges = useCallback((): void => {
+    pendingSave.current = undefined;
     const next = incomingConflict ?? baselineRef.current;
     baselineRef.current = next;
     editorTextRef.current = normalizeWorkspaceEditorText(next.text);

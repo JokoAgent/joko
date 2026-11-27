@@ -1842,6 +1842,8 @@ message WorktreeBranchStatus {
   uint32 dirty_files = 7;
   optional string blocked = 8;
   string revision = 9;
+  bool can_rebase = 10;
+  repeated string conflict_files = 11;
 }
 message GetTargetWorktreeBranchStatusRequest {
   string target_id = 1;
@@ -1853,6 +1855,8 @@ message SyncTargetWorktreeBranchRequest {
   string source_ref = 2;
   string expected_revision = 3;
   string operation_id = 4;
+  // Explicit approval to replay this exact clean, diverged checkout onto its observed upstream.
+  bool rebase = 5;
 }
 message WorktreeBranchSyncOperation {
   string operation_id = 1;
@@ -2058,12 +2062,8 @@ message WriteWorkspaceTextFileRequest {
   string relative_path = 2;
   string utf8_text = 3;
   FileRevision expected_revision = 4;
-}
-
-message WriteWorkspaceTextFileResponse {
-  WorkspaceEntry entry = 1;
-  FileRevision previous_revision = 2;
-  FileRevision new_revision = 3;
+  // Client-owned ID for this save, retained across response loss.
+  string operation_id = 5;
 }
 
 message SearchWorkspaceRequest {

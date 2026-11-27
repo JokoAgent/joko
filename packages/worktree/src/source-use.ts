@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { WorktreeServiceError } from "./errors.js";
@@ -62,16 +62,81 @@ function processAbsent(pid: number): boolean {
 async function exists(file: string): Promise<boolean> {
   try { await lstat(file); return true; } catch (error) { if (missing(error)) return false; throw error; }
 }
+function windowsLockBusy(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return process.platform === "win32" && (code === "EPERM" || code === "EBUSY");
+}
+async function lockDirectoryPresent(directory: string): Promise<boolean> {
+  try { return await exists(directory); }
+  catch (error) {
+    // Windows can still hold a directory pending deletion. Wait for the next probe.
+    if (windowsLockBusy(error)) return true;
+    throw error;
+  }
+}
 async function pause(signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   await new Promise<void>(resolveWait => setTimeout(resolveWait, 40));
   signal?.throwIfAborted();
 }
+async function removeEmptyLockDirectory(directory: string): Promise<void> {
+  try { await rmdir(directory); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (missing(error) || code === "ENOTEMPTY" || code === "EEXIST" || windowsLockBusy(error)) return;
+    throw error;
+  }
+}
 async function releaseLock(directory: string, nonce: string): Promise<void> {
   const owner = await boundedJson(join(directory, "owner.json"));
   if (!lockRecord(owner) || owner.nonce !== nonce || owner.pid !== process.pid) throw busy();
+  // Unlinking our own marker releases the claim. A contender can already have published the next one.
   await unlink(join(directory, "owner.json"));
-  await rmdir(directory);
+  await removeEmptyLockDirectory(directory);
+}
+
+/** Publish the claim and its owner together, including for readers using the old directory protocol. */
+async function publishLock(directory: string, nonce: string): Promise<boolean> {
+  if (await lockDirectoryPresent(directory)) return false;
+  const pending = `${directory}.pending-${nonce}`;
+  await mkdir(pending, { mode: 0o700 });
+  let published = false;
+  try {
+    await validateOrdinaryDirectory(pending, "STORAGE_UNSAFE", "The worktree resource lock changed unsafely.");
+    await writeFile(join(pending, "owner.json"), JSON.stringify({ format: 1, pid: process.pid, nonce } satisfies LockRecord),
+      { flag: "wx", mode: 0o600, flush: true });
+    try { await rename(pending, directory); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EEXIST" || code === "ENOTEMPTY" || windowsLockBusy(error) || await lockDirectoryPresent(directory)) return false;
+      throw error;
+    }
+    published = true;
+    return true;
+  } finally {
+    if (!published) {
+      await unlink(join(pending, "owner.json")).catch(error => { if (!missing(error)) throw error; });
+      await rmdir(pending);
+    }
+  }
+}
+
+async function clearEmptyLegacyLock(directory: string): Promise<void> {
+  try {
+    const info = await lstat(directory);
+    // A releasing contender can retire the directory between these probes.
+    // Leave an unverified path alone and let acquisition retry within its deadline.
+    if (!info.isDirectory() || info.isSymbolicLink() || !samePath(await realpath(directory), directory)
+      || (typeof process.getuid === "function" && info.uid !== process.getuid())) return;
+    // An active or newly published claim contains owner.json. rmdir can only remove an empty directory.
+    await removeEmptyLockDirectory(directory);
+  } catch (error) {
+    // On Windows a directory retired during realpath can report a closed handle.
+    // A later probe must establish its identity before attempting removal.
+    const failure = error as NodeJS.ErrnoException;
+    if (process.platform === "win32" && failure.code === "EBADF" && failure.syscall === "realpath" && failure.path === directory) return;
+    if (!missing(error) && !windowsLockBusy(error)) throw error;
+  }
 }
 
 /** A short deletion/selection lock. Its recovery never releases a source writer. */
@@ -80,30 +145,25 @@ export async function withWorktreeSourceLock<T>(value: string, task: () => Promi
   const inherited = heldResources.getStore();
   if (inherited?.get(key)?.active) { signal?.throwIfAborted(); return task(); }
   const user = typeof process.getuid === "function" ? process.getuid() : 0;
-  const directory = join(tmpdir(), `joko-worktree-${user}-${createHash("sha256").update(key).digest("hex")}.lock`);
+  const directory = join(await realpath(tmpdir()), `joko-worktree-${user}-${createHash("sha256").update(key).digest("hex")}.lock`);
   const gate = `${directory}.reclaim`;
   const deadline = Date.now() + 10_000;
   let nonce: string | undefined;
   while (nonce === undefined) {
     signal?.throwIfAborted();
     if (Date.now() > deadline) throw busy();
-    if (await exists(gate)) { await pause(signal); continue; }
+    if (await lockDirectoryPresent(gate)) { await pause(signal); continue; }
     const candidate = randomUUID();
-    let created = false;
-    try {
-      await mkdir(directory, { mode: 0o700 });
-      created = true;
-      await validateOrdinaryDirectory(directory, "STORAGE_UNSAFE", "The worktree resource lock changed unsafely.");
-      const handle = await open(join(directory, "owner.json"), "wx", 0o600);
-      try { await handle.writeFile(JSON.stringify({ format: 1, pid: process.pid, nonce: candidate } satisfies LockRecord)); await handle.sync(); }
-      finally { await handle.close(); }
-      if (await exists(gate)) { await releaseLock(directory, candidate); await pause(signal); continue; }
+    if (await publishLock(directory, candidate)) {
+      if (await lockDirectoryPresent(gate)) { await releaseLock(directory, candidate); await pause(signal); continue; }
       nonce = candidate;
-    } catch (error) {
-      if (created) throw error;
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    } else {
       let owner: unknown;
-      try { owner = await boundedJson(join(directory, "owner.json")); } catch { await pause(signal); continue; }
+      try { owner = await boundedJson(join(directory, "owner.json")); }
+      catch (error) {
+        if (missing(error)) await clearEmptyLegacyLock(directory);
+        await pause(signal); continue;
+      }
       if (!lockRecord(owner) || !processAbsent(owner.pid)) { await pause(signal); continue; }
       let heldGate = false;
       try {

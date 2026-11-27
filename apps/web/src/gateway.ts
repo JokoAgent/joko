@@ -3765,7 +3765,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (this.#transport !== scope.transport) throw new GatewayError("The original repository connection changed.");
     return mapWorktreeBranchStatus(result.status);
   }
-  async syncTargetWorktreeBranch(input: { readonly targetId: string; readonly sourceRef: string; readonly expectedRevision: string; readonly operationId: string }, signal?: AbortSignal): Promise<WorktreeBranchSyncOperationView> {
+  async syncTargetWorktreeBranch(input: { readonly targetId: string; readonly sourceRef: string; readonly expectedRevision: string; readonly operationId: string; readonly rebase?: boolean }, signal?: AbortSignal): Promise<WorktreeBranchSyncOperationView> {
     if (this.#taskSharing) throw new GatewayError("A normal node connection is required.");
     const scope = this.captureActionScope(), active = signal ? AbortSignal.any([scope.signal, signal]) : scope.signal;
     const result = await createClient(WorktreeService, scope.transport).syncTargetWorktreeBranch(input, { signal: active });
@@ -8094,16 +8094,22 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     draft: WorkspaceTextFileWriteDraft
   ): Promise<WorkspaceTextFileWriteResultView> {
     this.#workspaceTextPreviews.invalidate(workspaceId, draft.path);
-    const client = createClient(WorkspaceService, this.requireTransport());
-    const response = await client.writeWorkspaceTextFile({
-      workspaceId,
-      relativePath: draft.path,
-      utf8Text: draft.text,
-      expectedRevision: { opaqueRevision: draft.expectedRevision }
-    }, this.#abort === undefined ? undefined : { signal: this.#abort.signal });
+    const scope = this.captureActionScope();
+    const operationId = draft.operationId ?? randomUuid();
+    const request = { operationId, workspaceId, relativePath: draft.path, utf8Text: draft.text, expectedRevision: { opaqueRevision: draft.expectedRevision } };
+    const response = await createClient(WorkspaceService, scope.transport).writeWorkspaceTextFile(request, { signal: scope.signal }).catch(async error => {
+      if (scope.signal.aborted || !isUncertainOperationSubmissionError(error)) throw error;
+      const { operation } = await createClient(OperationService, scope.transport).getOperation({ operationId }, { signal: scope.signal });
+      const result = operation?.result?.payload;
+      if (operation?.operationId !== operationId || operation.connectionId !== this.#profile?.id || operation.state !== OperationState.SUCCEEDED
+        || result?.case !== "workspaceTextFileWrite") throw error;
+      return result.value;
+    });
+    scope.signal.throwIfAborted();
     const entry = response.entry;
     const revision = response.newRevision?.opaqueRevision ?? entry?.revision?.opaqueRevision ?? "";
-    if (entry === undefined || revision === "") {
+    if (response.operationId !== operationId || entry?.workspaceId !== workspaceId || entry.relativePath !== draft.path
+      || response.previousRevision?.opaqueRevision !== draft.expectedRevision || revision === "") {
       throw new GatewayError("Orchestrator returned no saved workspace file revision.");
     }
     return {
@@ -15537,6 +15543,8 @@ function mapWorktreeBranchStatus(value: import("@joko/contracts").WorktreeBranch
   if (!value || !value.branch || value.branch.length > 1_024 || !/^[a-f0-9]{64}$/u.test(value.revision)
     || value.blocked !== undefined && !blocked.includes(value.blocked)) throw new GatewayError("The selected branch status is invalid.");
   return { branch: value.branch, remoteOnly: value.remoteOnly, ahead: value.ahead, behind: value.behind, dirtyFiles: value.dirtyFiles,
+    ...(value.canRebase && value.blocked === "diverged" && !value.dirtyFiles ? { canRebase: true } : {}),
+    ...(value.conflictFiles.length ? { conflictFiles: value.conflictFiles.slice(0, 6) } : {}),
     revision: value.revision, ...(value.remote === undefined ? {} : { remote: value.remote }),
     ...(value.remoteBranch === undefined ? {} : { remoteBranch: value.remoteBranch }),
     ...(value.blocked === undefined ? {} : { blocked: value.blocked as WorktreeBranchStatusView["blocked"] }) };

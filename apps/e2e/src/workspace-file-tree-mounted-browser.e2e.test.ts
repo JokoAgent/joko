@@ -1,10 +1,11 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { create } from "@bufbuild/protobuf";
+import { create, fromBinary, fromJsonString } from "@bufbuild/protobuf";
 import { AppServerHost, createCodexAdapter } from "@joko/adapter-codex";
 import { FakeCodexAppServer } from "@joko/adapter-codex/testing";
-import { OperationMutationSchema, OperationState, RunState, WorkspaceEntryListingPolicy } from "@joko/contracts";
+import { OperationMutationSchema, OperationState, RunState, WorkspaceEntryListingPolicy,
+  WriteWorkspaceTextFileRequestSchema, WriteWorkspaceTextFileResponseSchema, type WriteWorkspaceTextFileRequest } from "@joko/contracts";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { expect, it } from "vitest";
@@ -16,6 +17,67 @@ import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./re
 const browserPath = process.env.JOKO_BROWSER_EXECUTABLE?.trim();
 const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR?.trim();
 const mountedIt = browserPath && webDirectory ? it : it.skip;
+
+mountedIt("keeps a dirty Files editor and blocks writes when the watched file becomes binary", { timeout: 60_000 }, async () => {
+  const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
+    { key: "workspace.files", supported: true }, { key: "workspace.files.write", supported: true },
+    { key: "workspace.files.watch", supported: true }] };
+  let fixture: OrchestratorE2eFixture | undefined;
+  let browser: Browser | undefined;
+  try {
+    fixture = await OrchestratorE2eFixture.start({ profiles: [profile], webDirectory });
+    const name = "notes.txt", path = join(fixture.workspaceDirectory, name);
+    await writeFile(path, "Original file");
+    const manager = await fixture.pair("Files manager");
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+      backendId: profile.id, targetId: fixture.targetId(profile.id), displayName: "Watch an edited file"
+    })));
+    browser = await chromium.launch({ executablePath: browserPath!, headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
+    await pairFilesBrowser(page, fixture, sessionId, "Files editor");
+    const row = (file: string) => page.locator(`[data-workspace-tree-row][data-relative-path="${file}"]`);
+    await row(name).click();
+    const body = page.locator(".workspace-files-route__document");
+    const editor = body.locator(".workspace-file-editor-pane .cm-content");
+    const draft = "My unsaved draft";
+    await editor.fill(draft);
+    await body.locator('[data-dirty="true"]').waitFor();
+    const writes: WriteWorkspaceTextFileRequest[] = [];
+    page.on("request", request => {
+      if (request.url().endsWith("/joko.v1.WorkspaceService/WriteWorkspaceTextFile")) {
+        writes.push(fromBinary(WriteWorkspaceTextFileRequestSchema, request.postDataBuffer()!));
+      }
+    });
+    const bytes = Buffer.from([0x00, 0x01, 0xfe, 0xff]);
+    await writeFile(path, bytes);
+    await body.locator('.workspace-file-body--unsupported, .workspace-file-body__truncated[role="status"]').waitFor();
+    expect(await editor.allTextContents()).toEqual([draft]);
+    await row("README.md").click();
+    const leave = page.getByRole("dialog", { name: "Current file has unsaved changes" });
+    await leave.getByRole("button", { name: "Save", exact: true }).click();
+    await leave.waitFor({ state: "hidden" });
+    expect(await editor.innerText()).toBe(draft);
+    expect(writes).toHaveLength(0);
+    expect(await readFile(path)).toEqual(bytes);
+
+    await writeFile(path, "External text again");
+    await body.getByRole("button", { name: "Overwrite latest", exact: true }).click();
+    await waitFor(() => readFile(path, "utf8"), value => value === draft, "the explicitly overwritten disk text");
+    await body.locator('[data-dirty="false"]').waitFor();
+    expect(writes).toHaveLength(1);
+    const saved = writes[0]!;
+    expect(saved).toMatchObject({ relativePath: name, utf8Text: draft });
+    const operation = fixture.application.store.getOperation<{ workspaceTextFileWriteJson: string }>(saved.operationId);
+    expect(operation).toMatchObject({ kind: "writeWorkspaceTextFile", status: "completed" });
+    const receipt = fromJsonString(WriteWorkspaceTextFileResponseSchema, operation.response!.workspaceTextFileWriteJson);
+    expect(receipt).toMatchObject({ operationId: saved.operationId, entry: { relativePath: name },
+      previousRevision: { opaqueRevision: saved.expectedRevision!.opaqueRevision } });
+    expect(receipt.newRevision?.opaqueRevision).toBeTruthy();
+  } finally {
+    await browser?.close();
+    await fixture?.close();
+  }
+});
 
 mountedIt("restores the Files visibility preference and keeps a sent file quote out of the task draft", { timeout: 90_000 }, async () => {
   const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "workspace.files", supported: true }] };

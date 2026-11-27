@@ -73,6 +73,16 @@ it("completes the original busy receipt while an independent branch update still
   f.settle({ status: f.status, updated: 1 });
   await vi.waitFor(async () => expect((await read(first.operationId)).operation?.updated).toBe(1));
 });
+it("binds rebase approval to the original operation and rejects changing a fast-forward receipt", async () => {
+  const f = fixture(), api = f.api(), input = await request(f, api);
+  await api.syncTargetWorktreeBranch(input, f.context());
+  await expect(api.syncTargetWorktreeBranch(create(contract.SyncTargetWorktreeBranchRequestSchema,
+    { ...input, rebase: true }), f.context())).rejects.toMatchObject({ code: Code.AlreadyExists });
+  f.settle({ status: f.status, updated: 1 });
+  await vi.waitFor(() => expect(f.store.getOperation(`worktree-branch:${input.operationId}`).status).toBe("completed"));
+  expect(f.syncBranch).toHaveBeenCalledOnce();
+});
+
 it("binds the observed repository Target and retains unknown effects through service recreation", async () => {
   const f = fixture(), api = f.api(), input = await request(f, api);
   await expect(api.syncTargetWorktreeBranch(create(contract.SyncTargetWorktreeBranchRequestSchema, { ...input, targetId: "second" }), f.context()))

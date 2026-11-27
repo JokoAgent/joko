@@ -2545,6 +2545,7 @@ export interface WorkspaceFilePreviewView {
 }
 
 export interface WorkspaceTextFileWriteDraft {
+  readonly operationId?: string;
   readonly path: string;
   readonly text: string;
   readonly expectedRevision: string;
@@ -5745,6 +5746,8 @@ export interface WorktreeSourceView {
 
 export interface WorktreeBranchStatusView {
   readonly branch: string;
+  readonly canRebase?: boolean;
+  readonly conflictFiles?: readonly string[];
   readonly remoteOnly: boolean;
   readonly remote?: string;
   readonly remoteBranch?: string;
@@ -6465,7 +6468,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   probeTargetWorktree(targetId: string, signal?: AbortSignal): Promise<TargetWorktreeProbeView>;
   listTargetWorktreeSources(targetId: string, signal?: AbortSignal): Promise<readonly WorktreeSourceView[]>;
   getTargetWorktreeBranchStatus(targetId: string, sourceRef: string, signal?: AbortSignal): Promise<WorktreeBranchStatusView>;
-  syncTargetWorktreeBranch(input: { readonly targetId: string; readonly sourceRef: string; readonly expectedRevision: string; readonly operationId: string }, signal?: AbortSignal): Promise<WorktreeBranchSyncOperationView>;
+  syncTargetWorktreeBranch(input: { readonly targetId: string; readonly sourceRef: string; readonly expectedRevision: string; readonly operationId: string; readonly rebase?: boolean }, signal?: AbortSignal): Promise<WorktreeBranchSyncOperationView>;
   getWorktreeBranchSyncOperation(operationId: string, signal?: AbortSignal): Promise<WorktreeBranchSyncOperationView>;
   discoverNativeSessions(targetId: string, signal?: AbortSignal): Promise<readonly NativeSessionCandidateView[]>;
   scanNativeSessionCatalog(

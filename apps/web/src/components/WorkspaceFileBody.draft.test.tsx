@@ -47,6 +47,12 @@ it("restores the original draft and disk baseline after the Files editor remount
     await act(async () => root.render(<div role="status">Connecting…</div>));
     expect(host.querySelector("textarea")).toBeNull();
     expect(reconnectDraft.current).toMatchObject({ editorText: "Unsaved edits", baseline: { revision: "before" } });
+    await render({ path: identity.path, name: identity.path, kind: "binary", revision: "binary", truncated: false });
+    expect(host.querySelector("textarea")?.value).toBe("Unsaved edits");
+    expect(workspaceDocumentController.dirtyDocuments()).toContainEqual(identity);
+    await act(async () => {
+      await expect(workspaceDocumentController.requestLeave({ reason: "switch-file", prompt: async () => "save" })).resolves.toBe(false);
+    });
     await render({ ...original, revision: "after", text: "Changed on disk" });
     const after = host.querySelector("textarea")!;
     expect(after).not.toBe(before);
@@ -55,7 +61,7 @@ it("restores the original draft and disk baseline after the Files editor remount
     const overwrite = [...host.querySelectorAll("button")].find(button => button.textContent === "Overwrite confirmed disk")!;
     await act(async () => overwrite.click());
     expect(write).toHaveBeenCalledExactlyOnceWith(identity.workspaceId, {
-      path: identity.path, text: "Unsaved edits", expectedRevision: "after"
+      path: identity.path, text: "Unsaved edits", expectedRevision: "after", operationId: expect.any(String)
     });
     expect(reconnectDraft.current).toBeUndefined();
   } finally {
@@ -65,7 +71,48 @@ it("restores the original draft and disk baseline after the Files editor remount
   }
 });
 
-it("keeps the same dirty document through a truncated refresh and waits for an explicit conflict decision", async () => {
+it.each([false, true])("honors the newer disk revision that arrives before a write receipt (continued typing: %s)", async continuedTyping => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const path = "note.txt", workspaceId = "write-workspace", sessionId = "write-session";
+  const pending = Promise.withResolvers<Awaited<ReturnType<AppController["writeWorkspaceTextFile"]>>>();
+  const write = vi.fn<AppController["writeWorkspaceTextFile"]>(() => pending.promise);
+  const controller = { state: { effectiveLocale: "en", preferences: {} }, writeWorkspaceTextFile: write,
+    getArtifactUrl: vi.fn(), releaseArtifactUrl: vi.fn() } as unknown as AppController;
+  const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+  const render = (text: string, revision: string) => act(async () => root.render(<WorkspaceFileBody
+    controller={controller} sessionId={sessionId} workspaceId={workspaceId} path={path} canWrite
+    preview={{ kind: "text", path, name: path, text, revision, truncated: false }} labels={{ reloadDisk: "Reload latest disk" }} />));
+  const type = (value: string) => act(async () => {
+    const editor = host.querySelector("textarea")!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, value);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  try {
+    await render("Original", "one");
+    await type("Submitted text");
+    await act(async () => { host.querySelector("textarea")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+    await act(async () => document.querySelector<HTMLButtonElement>(".workspace-file-editor-menu button[role=menuitem]")!.click());
+    expect(write).toHaveBeenCalledExactlyOnceWith(workspaceId, { path, text: "Submitted text", expectedRevision: "one", operationId: expect.any(String) });
+    if (continuedTyping) await type("Still editing");
+    await render("Newer external text", "three");
+    await act(async () => pending.resolve({ path, name: path, revision: "two" }));
+    if (continuedTyping) {
+      expect(host.querySelector("textarea")?.value).toBe("Still editing");
+      const reload = [...host.querySelectorAll("button")].find(button => button.textContent === "Reload latest disk");
+      expect(reload).toBeDefined();
+      await act(async () => reload!.click());
+    }
+    expect(host.querySelector("textarea")?.value).toBe("Newer external text");
+    expect(workspaceDocumentController.dirtyDocuments()).not.toContainEqual({ sessionId, workspaceId, path });
+    expect(write).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["truncated", "binary"] as const)("keeps the same dirty document through a %s refresh and waits for an explicit conflict decision", async replacement => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   const identity = { sessionId: "draft-task", workspaceId: "draft-workspace", path: "note.md" };
@@ -89,10 +136,12 @@ it("keeps the same dirty document through a truncated refresh and waits for an e
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "My unsaved draft");
       editor.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await render({ ...original, text: "Truncated external prefix", revision: "partial", truncated: true });
+    await render(replacement === "truncated"
+      ? { ...original, text: "Truncated external prefix", revision: "partial", truncated: true }
+      : { path: identity.path, name: identity.path, kind: "binary", mediaType: "application/octet-stream", revision: "binary", truncated: false });
     expect(host.querySelector("textarea")).toBe(editor);
     expect(editor.value).toBe("My unsaved draft");
-    expect(host.querySelector(".workspace-file-body__truncated")).not.toBeNull();
+    if (replacement === "truncated") expect(host.querySelector(".workspace-file-body__truncated")).not.toBeNull();
     expect(workspaceDocumentController.dirtyDocuments()).toContainEqual(identity);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
@@ -107,7 +156,7 @@ it("keeps the same dirty document through a truncated refresh and waits for an e
     expect(write).not.toHaveBeenCalled();
     const overwrite = [...host.querySelectorAll("button")].find((button) => button.textContent === "Overwrite confirmed disk")!;
     await act(async () => overwrite.click());
-    expect(write).toHaveBeenCalledExactlyOnceWith(identity.workspaceId, { path: identity.path, text: "My unsaved draft", expectedRevision: "recovered" });
+    expect(write).toHaveBeenCalledExactlyOnceWith(identity.workspaceId, { path: identity.path, text: "My unsaved draft", expectedRevision: "recovered", operationId: expect.any(String) });
     expect(workspaceDocumentController.dirtyDocuments()).not.toContainEqual(identity);
   } finally {
     await act(async () => root.unmount());
