@@ -1,5 +1,16 @@
 [
   {
+    "id": "command-code",
+    "name": "Command Code",
+    "docsUrl": "https://commandcode.ai/docs/provider",
+    "runtimes": {
+      "claude-code": {"baseUrl":"https://api.commandcode.ai/provider","modelsUrl":"https://api.commandcode.ai/provider/v1/models","wireProtocol":"anthropic-messages"},
+      "codex": {"baseUrl":"https://api.commandcode.ai/provider/v1","modelsUrl":"https://api.commandcode.ai/provider/v1/models","wireProtocol":"openai-responses"},
+      "pi": {"baseUrl":"https://api.commandcode.ai/provider/v1","modelsUrl":"https://api.commandcode.ai/provider/v1/models","wireProtocol":"openai-chat"}
+    },
+    "models": []
+  },
+  {
     "id": "sub2api",
     "name": "Sub2API",
     "docsUrl": "https://github.com/Wei-Shaw/sub2api",

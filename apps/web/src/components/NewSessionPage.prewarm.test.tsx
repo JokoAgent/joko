@@ -19,9 +19,10 @@ vi.mock("./ModelPicker.js", () => ({ ModelPicker: () => null }));
 const roots: Root[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); localStorage.clear(); vi.unstubAllGlobals(); });
 
-it("prepares on real input, discards a cleared draft, and sends by adopting the next exact task", async () => {
+async function renderDraft() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("requestAnimationFrame", () => 0);
-  const snapshot: AppSnapshot = { ...emptySnapshot(), generation: 1n, backends: [{ id: "native", name: "Native", version: "1", health: "healthy", instanceGeneration: 1,
+  const base = emptySnapshot();
+  const snapshot: AppSnapshot = { ...base, settings: { ...base.settings, taskModelGroupsAvailable: true }, generation: 1n, backends: [{ id: "native", name: "Native", version: "1", health: "healthy", instanceGeneration: 1,
     capabilities: new Map([...["input.text", "model.switch", "session.prewarm"].map(name => [name, { name, supported: true, options: [] as string[] }] as const),
       ["permission.modes", { name: "permission.modes", supported: true, options: ["ask"] }]]) }],
     targets: [{ id: "project", revision: 2n, backendId: "native", name: "Project", workspaceId: "workspace", workspaceName: "Project", trusted: true, pinned: false, archived: false }],
@@ -36,6 +37,8 @@ it("prepares on real input, discards a cleared draft, and sends by adopting the 
   const api = { state: { activeProfile: { id: "connection", serverId: "node", deviceId: "device", origin: "https://node.example" }, snapshot,
     connectionGeneration: 1, navigationRevision: 1, connectionState: "connected", route: { kind: "newSession" }, preferences: { locale: "en", newSessionWorktreeEnabled: false } },
     readNewSessionDraft: vi.fn(async () => undefined), saveNewSessionDraft: vi.fn(async (draft: NewSessionLocalDraft) => { saved = draft; }),
+    providerGroups: { taskModels: { list: async () => ({ config: { revision: 7n, groups: [{ groupId: "work", name: "Work", candidates: [] }] }, sources: [] }),
+      preview: async () => ({ selected: { modelName: "Group model", providerName: "Account", computerName: "Node" } }) } },
     prepareTargetWorkspace: vi.fn(async () => undefined), probeTargetWorktree: vi.fn(async () => ({ targetId: "project", eligibility: "notGitRepository", canRefreshRemote: false })),
     refreshProviderModels: vi.fn(async () => undefined), listTargetWorktreeSources: vi.fn(async () => []),
     createSession: create, readSessionPreparation: vi.fn(async () => ({ state: "pending" as const })),
@@ -44,19 +47,52 @@ it("prepares on real input, discards a cleared draft, and sends by adopting the 
   const container = document.body.appendChild(document.createElement("div")), root = createRoot(container); roots.push(root);
   await act(async () => root.render(<NewSessionPage controller={controller} snapshot={snapshot} initialTargetId="project" navigationOpen t={key => key}
     onOpenNavigation={() => undefined} onClose={() => undefined} onSubmit={submit} />));
-  await vi.waitFor(() => expect(saved).toBeDefined()); expect(create).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(saved).toBeDefined());
+  return { container, create, discard, submit, saved: () => saved };
+}
+
+it("prepares on real input, discards a cleared draft, and sends by adopting the next exact task", async () => {
+  const { container, create, discard, submit, saved } = await renderDraft();
+  expect(create).not.toHaveBeenCalled();
   await act(async () => editor.onDocumentChange(plainTextToComposerDocument("Unsent first draft"), false, ranges => ranges));
   await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
-  await vi.waitFor(() => expect(saved?.preparation?.sessionId).toBe("prepared-1"));
+  await vi.waitFor(() => expect(saved()?.preparation?.sessionId).toBe("prepared-1"));
   expect(create.mock.calls[0]![0]).not.toHaveProperty("text");
-  const originalDraft = saved!.preparation!;
+  const originalDraft = saved()!.preparation!;
   await act(async () => editor.onDocumentChange(plainTextToComposerDocument(""), false, ranges => ranges));
   await vi.waitFor(() => expect(discard).toHaveBeenCalledWith("prepared-1", originalDraft.draftId, expect.any(String)), { timeout: 2500 });
   await act(async () => editor.onDocumentChange(plainTextToComposerDocument("Keep this exact first input"), false, ranges => ranges));
   await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(2));
-  await vi.waitFor(() => expect(saved?.preparation?.sessionId).toBe("prepared-2"));
+  await vi.waitFor(() => expect(saved()?.preparation?.sessionId).toBe("prepared-2"));
   await act(async () => container.querySelector<HTMLButtonElement>("button.send-button")!.click());
   await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
-  expect(submit.mock.calls[0]![0]).toMatchObject({ reuseProvisionalSessionId: "prepared-2", provisionalDraftId: saved!.preparation!.draftId });
+  expect(submit.mock.calls[0]![0]).toMatchObject({ reuseProvisionalSessionId: "prepared-2", provisionalDraftId: saved()!.preparation!.draftId });
   expect(create).toHaveBeenCalledTimes(2);
+});
+
+it("retires the exact prepared task before sending through a newly selected model group and reuses a lost discard receipt", async () => {
+  const { container, create, discard, submit, saved } = await renderDraft();
+  await act(async () => editor.onDocumentChange(plainTextToComposerDocument("Send this through the group"), false, ranges => ranges));
+  await vi.waitFor(() => expect(saved()?.preparation?.sessionId).toBe("prepared-1"));
+  const original = saved()!.preparation!;
+  const group = container.querySelector<HTMLSelectElement>('select[aria-label="modelGroups.title"]')!;
+  await act(async () => {
+    group.value = "group:work";
+    group.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  discard.mockRejectedValueOnce(new Error("Discard receipt unavailable"));
+  const send = () => container.querySelector<HTMLButtonElement>("button.send-button")!.click();
+  await act(async () => send());
+  expect(discard).toHaveBeenCalledWith("prepared-1", original.draftId, expect.any(String));
+  expect(submit).not.toHaveBeenCalled();
+  expect(saved()?.preparation?.discardOperationId).toBe(discard.mock.calls[0]![2]);
+  await act(async () => send());
+  expect(discard).toHaveBeenCalledTimes(2);
+  expect(discard.mock.calls[1]).toEqual(discard.mock.calls[0]);
+  expect(create).toHaveBeenCalledOnce();
+  expect(saved()?.preparation).toBeUndefined();
+  expect(submit).toHaveBeenCalledOnce();
+  const draft = submit.mock.calls[0]![0];
+  expect(draft.taskModelGroup).toEqual({ groupId: "work", expectedRevision: 7n, hasImages: false });
+  expect(draft.reuseProvisionalSessionId).toBeUndefined();
 });

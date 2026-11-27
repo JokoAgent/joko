@@ -10,6 +10,7 @@ interface PresetModelOptions {
   readonly supportsImageInput?: boolean;
   readonly reasoning?: boolean;
   readonly reasoningEfforts?: readonly string[];
+  readonly piEffortAliases?: Readonly<Record<string, string>>;
   readonly reasoningDefaultEffort?: string;
   readonly piApi?: string;
   readonly route?: { readonly baseUrl: string; readonly wireProtocol: string };
@@ -45,7 +46,7 @@ export interface ProviderPreset {
 }
 
 type CatalogModel = readonly [id: string, name: string, context: number, output: number,
-  image: boolean, reasoning: boolean, efforts: readonly string[]];
+  image: boolean, reasoning: boolean, efforts: readonly string[], piEffortAliases?: Readonly<Record<string, string>>];
 interface CatalogGroup {
   readonly source: string;
   readonly endpoint: string;
@@ -72,8 +73,9 @@ const catalogNames: Readonly<Record<string, string>> = {
   "ant-ling": "蚂蚁百灵", "azure-openai-responses": "Azure OpenAI", baseten: "Baseten", cerebras: "Cerebras",
   "cloudflare-ai-gateway": "Cloudflare AI Gateway", "cloudflare-workers-ai": "Cloudflare Workers AI",
   fireworks: "Fireworks AI", "github-copilot": "GitHub Copilot", groq: "Groq", huggingface: "Hugging Face",
-  nvidia: "NVIDIA NIM", opencode: "OpenCode Zen", together: "Together AI",
+  meta: "Meta", nvidia: "NVIDIA NIM", opencode: "OpenCode Zen", together: "Together AI",
   "qwen-token-plan": "Qwen Token Plan (Global)", "qwen-token-plan-individual": "Qwen Token Plan (Individual)",
+  "qwen-token-plan-individual-cn": "Qwen Token Plan (Individual, China)",
   "xiaomi-token-plan-ams": "MiMo Token Plan (Amsterdam)", "xiaomi-token-plan-sgp": "MiMo Token Plan (Singapore)"
 };
 const staticPresetIds = new Set(presets.map(preset => preset.id));
@@ -106,7 +108,7 @@ function withPortableClaudeRuntime(preset: ProviderPreset): ProviderPreset {
 export const providerPresets: readonly ProviderPreset[] = [...presets.map(withPortableClaudeRuntime),
   ...[...modelCatalog].flatMap(([source, [first]]) => {
     const id = connectionIds[source] ?? source;
-    return first && !staticPresetIds.has(id) ? [{ id, name: catalogNames[id] ?? id, regionHint: "global",
+    return first && !staticPresetIds.has(id) ? [{ id, name: catalogNames[id] ?? id, regionHint: source.endsWith("-cn") ? "cn" : "global",
       runtimes: everyBackend({ baseUrl: first.endpoint, wireProtocol: first.api }), models: [] }] : [];
   }),
   { id: "nous", name: "Nous Research (Hermes)", regionHint: "global", docsUrl: "https://hermes-agent.nousresearch.com/docs/integrations/nous-portal",
@@ -224,10 +226,10 @@ function catalogSuggestions(id: string, endpoint: string, compatibility: Provide
     const protocol = compatibilityForWireProtocol(group.api);
     if (protocol === undefined || !backend.providerRuntimeSupport?.protocols.includes(protocol)
       || protocol !== compatibility && !supportsProviderField(backend, "modelCompatibility")) continue;
-    for (const [modelId, name, contextWindow, maxOutput, supportsImageInput, reasoning, reasoningEfforts] of group.models) {
+    for (const [modelId, name, contextWindow, maxOutput, supportsImageInput, reasoning, reasoningEfforts, piEffortAliases] of group.models) {
       if (known.has(modelId) || publicProviderModel(id, modelId)?.status === "retired") continue;
       known.add(modelId);
-      const selection = presetModel({ id: modelId, name, contextWindow, maxOutput, supportsImageInput, reasoning, reasoningEfforts,
+      const selection = presetModel({ id: modelId, name, contextWindow, maxOutput, supportsImageInput, reasoning, reasoningEfforts, piEffortAliases,
         piApi: group.api, route: { baseUrl: group.endpoint, wireProtocol: group.api } },
       id, endpoint, compatibility, backend, kind);
       suggestions.push({ ...selection,
@@ -256,7 +258,8 @@ function presetModel(model: PresetModel, catalogId: string, endpoint: string, co
     ...declaration?.defaults, ...declaration?.perBackend?.[kind], ...preferred?.defaults };
   const thinking = supportsProviderField(backend, "modelThinkingLevels");
   const efforts = declared.efforts ?? options.reasoningEfforts ?? [];
-  const supportedEfforts = efforts.filter(effort => ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(effort));
+  const canonicalEfforts = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  const supportedEfforts = efforts.filter(effort => canonicalEfforts.includes(effort));
   const reasoning = thinking && (options.reasoning ?? supportedEfforts.some(effort => effort !== "off" && effort !== "minimal"));
   const defaultEffort = options.reasoningDefaultEffort ?? declared.defaultEffort ?? undefined;
   const imageInput = preferred?.defaults?.modalities?.input?.includes("image") ?? preferred?.defaults?.supportsImageInput
@@ -277,8 +280,12 @@ function presetModel(model: PresetModel, catalogId: string, endpoint: string, co
     contextWindowTokens: limits ? declared.contextWindow ?? model.contextWindow ?? defaults.contextWindowTokens : 0,
     maximumOutputTokens: limits ? declared.maxOutputTokens ?? model.maxOutputTokens ?? model.maxOutput ?? defaults.maximumOutputTokens : 0,
     reasoning,
-    thinkingLevels: thinking ? supportedEfforts.map(effortId => ({ effortId,
-      ...(kind === "pi" || (effortId !== "off" && effortId !== "minimal") ? { nativeLevel: effortId } : {}) })) : [],
+    thinkingLevels: !thinking ? [] : kind === "pi" && reasoning && declared.efforts !== undefined
+      // Pi enables its ordinary levels when a mapping is omitted. Explicitly disable the excluded levels.
+      ? canonicalEfforts.map(effortId => supportedEfforts.includes(effortId)
+        ? { effortId, nativeLevel: options.piEffortAliases?.[effortId] ?? effortId } : { effortId })
+      : supportedEfforts.map(effortId => ({ effortId,
+        ...(kind === "pi" || (effortId !== "off" && effortId !== "minimal") ? { nativeLevel: effortId } : {}) })),
     defaultEffort: reasoning && defaultEffort !== undefined && supportedEfforts.includes(defaultEffort)
       && (kind !== "claude-code" || (defaultEffort !== "off" && defaultEffort !== "minimal")) ? defaultEffort : undefined,
     supportsFastMode: supportsProviderField(backend, "modelFastMode") && declared.supportsFastMode === true,

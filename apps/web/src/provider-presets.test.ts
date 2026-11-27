@@ -16,6 +16,32 @@ const codex: BackendView = { ...base, id: "codex", name: "Codex", providerRuntim
   protocols: ["openaiResponses", "openaiCompletions"], fields: ["modelEndpoint", "modelInputModalities"]
 } };
 
+it("offers Command Code through the selected Backend's native protocol with its shared model directory", () => {
+  const preset = providerPresets.find(item => item.id === "command-code")!;
+  for (const [backend, expected] of [[claude, "anthropic"], [codex, "openaiResponses"], [pi, "openaiCompletions"]] as const) {
+    const runtime = providerPresetRuntime(preset, { ...backend, providerRuntimeSupport: { ...backend.providerRuntimeSupport!,
+      fields: [...backend.providerRuntimeSupport!.fields, "modelsEndpoint"] } });
+    expect(runtime).toMatchObject({ compatibility: expected, models: [], modelsEndpoint: "https://api.commandcode.ai/provider/v1/models" });
+  }
+});
+
+it("offers published API-key directories with the selected protocol, explicit exclusions and native Pi values", () => {
+  const runtime = (id: string, backend = pi) => providerPresetRuntime(providerPresets.find(item => item.id === id)!, backend);
+  expect(runtime("meta")).toMatchObject({ endpoint: "https://api.meta.ai/v1", compatibility: "openaiResponses", keyless: false });
+  expect(runtime("meta")?.models).toHaveLength(7);
+  const individual = runtime("qwen-token-plan-individual-cn")!;
+  expect(individual).toMatchObject({ endpoint: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", compatibility: "openaiCompletions" });
+  expect(individual.models).toHaveLength(10);
+  expect(individual.models.find(model => model.modelId === "deepseek-v4-pro")?.thinkingLevels).toEqual([
+    { effortId: "off" }, { effortId: "minimal" }, { effortId: "low" }, { effortId: "medium" },
+    { effortId: "high", nativeLevel: "high" }, { effortId: "xhigh" }, { effortId: "max", nativeLevel: "max" }
+  ]);
+  const models = runtime("baseten")!.models;
+  expect(models.find(model => model.modelId === "deepseek-ai/DeepSeek-V4.1-Flash")?.thinkingLevels).toContainEqual({ effortId: "off", nativeLevel: "none" });
+  expect(models.find(model => model.modelId === "openai/gpt-oss-120b")?.thinkingLevels).toContainEqual({ effortId: "low", nativeLevel: "low" });
+  expect(runtime("meta", { ...pi, providerRuntimeSupport: { protocols: ["google"], fields: [] } })).toBeUndefined();
+});
+
 it("keeps both regional routes together and identifies each MiMo plan before selection", () => {
   const ids = providerPresets.map(preset => preset.id);
   expect(ids.indexOf("zhipu-glm-cn")).toBe(ids.indexOf("zhipu-glm-global") + 1);

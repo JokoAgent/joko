@@ -54,7 +54,18 @@ const DISCOVERY_TIMEOUT_MS = 10_000;
 const MAXIMUM_RESPONSE_BYTES = 1024 * 1024;
 const MAXIMUM_DISCOVERY_PAGES = 100;
 const MAXIMUM_DISCOVERED_MODELS = 10_000;
-const CATALOG_PAGE_PARAMETERS = new Set(["after_id", "cursor", "page", "page_token", "pageToken"]);
+const COMMAND_CODE_DIRECTORY = "https://api.commandcode.ai/provider/v1/models";
+const commandCodePaths: Readonly<Record<string, string>> = {
+  "anthropic-messages": "/messages", "openai-responses": "/responses", "openai-completions": "/chat/completions"
+};
+function commandCodePage(value: unknown, api: string | undefined) {
+  const path = commandCodePaths[api ?? "openai-completions"];
+  if (!path || !isRecord(value) || value["error"] != null || !Array.isArray(value["data"])
+    || !value["data"].every(row => isRecord(row) && validIdentity(row["id"]) && Array.isArray(row["supported_endpoints"])
+      && row["supported_endpoints"].every((endpoint: unknown) => typeof endpoint === "string"))) throw new ProviderModelDiscoveryError("invalid_response");
+  return { ...value, data: value["data"].filter(row => row.supported_endpoints.includes(path)) };
+}
+const CATALOG_PAGE_PARAMETERS = new Set(["after_id", "before_id", "cursor", "page", "page_token", "pageToken"]);
 
 export function deriveProviderModelsUrl(baseUrl: string, api?: string): string {
   const url = new URL(baseUrl);
@@ -229,17 +240,21 @@ export async function fetchProviderModels(
   fetchImpl: typeof fetch = fetch
 ): Promise<readonly DiscoveredProviderModel[]> {
   const catalog = await fetchProviderModelCatalog(spec, fetchImpl);
-  if (catalog.models.length === 0) throw new ProviderModelDiscoveryError("invalid_response");
+  if (catalog.models.length === 0 && !catalog.protocolFiltered) throw new ProviderModelDiscoveryError("invalid_response");
   return catalog.models;
 }
 
 export async function fetchProviderModelCatalog(
   spec: ProviderModelDiscoverySpec,
   fetchImpl: typeof fetch = fetch
-): Promise<{ readonly models: readonly DiscoveredProviderModel[]; readonly listedIds: ReadonlySet<string>; readonly complete: boolean }> {
+): Promise<{ readonly models: readonly DiscoveredProviderModel[]; readonly listedIds: ReadonlySet<string>; readonly complete: boolean; readonly protocolFiltered?: true }> {
   const baseUrl = safeDiscoveryBaseUrl(spec.baseUrl);
   if (baseUrl === undefined) throw new ProviderModelDiscoveryError("unsafe_endpoint");
-  const headers = discoveryHeaders(spec);
+  const endpoint = resolveProviderCatalogEndpoint(baseUrl, spec.modelsEndpoint ?? deriveProviderModelsUrl(baseUrl.toString(), spec.api));
+  if (endpoint === undefined) throw new ProviderModelDiscoveryError("unavailable");
+  const sourceUrl = endpoint.toString();
+  const commandCode = sourceUrl === COMMAND_CODE_DIRECTORY;
+  const headers = discoveryHeaders(spec, endpoint);
   const authenticated = hasAuthentication(headers, spec.api);
   if (!authenticated && baseUrl.protocol !== "http:") {
     throw new ProviderModelDiscoveryError("unsafe_endpoint");
@@ -247,9 +262,6 @@ export async function fetchProviderModelCatalog(
   if (!authenticated && !isLoopback(baseUrl.hostname)) {
     throw new ProviderModelDiscoveryError("unsafe_endpoint");
   }
-  const endpoint = resolveProviderCatalogEndpoint(baseUrl, spec.modelsEndpoint ?? deriveProviderModelsUrl(baseUrl.toString(), spec.api));
-  if (endpoint === undefined) throw new ProviderModelDiscoveryError("unavailable");
-  const sourceUrl = endpoint.toString();
   const timeout = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
   const signal = spec.signal === undefined ? timeout : AbortSignal.any([spec.signal, timeout]);
   const listedIds = new Set<string>();
@@ -263,12 +275,13 @@ export async function fetchProviderModelCatalog(
     let page: Awaited<ReturnType<typeof fetchModelPage>>;
     try {
       page = await fetchModelPage(current.toString(), headers, signal, fetchImpl);
+      if (commandCode) page = { ...page, value: commandCodePage(page.value, spec.api) };
     } catch (error) {
       if (count === 1 || spec.signal?.aborted) throw error;
       break;
     }
     const list = modelList(page.value);
-    const invalidAnthropicPage = spec.api === "anthropic-messages" && current.searchParams.has("after_id")
+    const invalidAnthropicPage = spec.api === "anthropic-messages" && (current.searchParams.has("after_id") || current.searchParams.has("before_id"))
       && (!isRecord(page.value) || !Array.isArray(page.value["data"]) || typeof page.value["has_more"] !== "boolean");
     if (list === undefined || invalidAnthropicPage) {
       if (count === 1) throw new ProviderModelDiscoveryError("invalid_response");
@@ -327,7 +340,7 @@ export async function fetchProviderModelCatalog(
       complete = false;
     }
   }
-  return { models: [...models.values()], listedIds, complete };
+  return { models: [...models.values()], listedIds, complete: !commandCode && complete, ...(commandCode ? { protocolFiltered: true as const } : {}) };
 }
 
 function nextCatalogPage(value: unknown, linkHeader: string, endpoint: URL, current: URL): URL | undefined {
@@ -341,9 +354,11 @@ function nextCatalogPage(value: unknown, linkHeader: string, endpoint: URL, curr
         next.searchParams.set(param, token);
         return next;
       }
-      if (scope["has_more"] === true && validIdentity(scope["last_id"])) {
+      const reverse = current.searchParams.has("before_id");
+      const cursor = scope[reverse ? "first_id" : "last_id"];
+      if (scope["has_more"] === true && validIdentity(cursor)) {
         const next = new URL(endpoint);
-        next.searchParams.set("after_id", scope["last_id"]);
+        next.searchParams.set(reverse ? "before_id" : "after_id", cursor);
         return next;
       }
     }
@@ -452,7 +467,7 @@ async function readBoundedResponse(response: Response): Promise<string> {
   }
 }
 
-function discoveryHeaders(spec: ProviderModelDiscoverySpec): Record<string, string> {
+function discoveryHeaders(spec: ProviderModelDiscoverySpec, endpoint: URL): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [name, value] of Object.entries(spec.headers ?? {})) {
     const lower = name.toLocaleLowerCase("en-US");
@@ -460,7 +475,16 @@ function discoveryHeaders(spec: ProviderModelDiscoverySpec): Record<string, stri
       result[lower] = value;
     }
   }
-  if (spec.api === "anthropic-messages") {
+  const elevenLabs = officialModelsEndpoint(endpoint.href, "https://api.elevenlabs.io/v1/models");
+  const longCat = officialModelsEndpoint(endpoint.href, "https://api.longcat.chat/openai/v1/models");
+  if (elevenLabs || longCat || endpoint.href === COMMAND_CODE_DIRECTORY || officialModelsEndpoint(endpoint.href, "https://openrouter.ai/api/v1/models")) {
+    const bearer = spec.apiKey ?? (longCat && !result["authorization"] ? result["x-api-key"] : undefined);
+    delete result["anthropic-version"]; delete result["anthropic-beta"]; delete result["x-api-key"];
+    if (elevenLabs) {
+      delete result["authorization"];
+      if (spec.apiKey) result["xi-api-key"] = spec.apiKey;
+    } else if (bearer) result["authorization"] = "Bearer " + bearer;
+  } else if (spec.api === "anthropic-messages") {
     result["anthropic-version"] ??= "2023-06-01";
     if (spec.apiKey !== undefined) {
       result["x-api-key"] = spec.apiKey;
@@ -490,7 +514,7 @@ export function safeDiscoveryBaseUrl(raw: string): URL | undefined {
 }
 
 function hasAuthentication(headers: Readonly<Record<string, string>>, api: string | undefined): boolean {
-  return Object.keys(headers).some((name) => name === "authorization" || name === "x-api-key"
+  return Object.keys(headers).some((name) => name === "authorization" || name === "x-api-key" || name === "xi-api-key"
     || api === "google-generative-ai" && name === "x-goog-api-key");
 }
 

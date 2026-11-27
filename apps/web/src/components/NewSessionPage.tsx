@@ -2451,6 +2451,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           }
         }
       }
+      if (!capture && taskModelGroup !== undefined && !await provisionalTask.retire()) {
+        throw new Error(t("newTask.projectConversion.preparationPending"));
+      }
       const prepared = capture || contactsDialogue !== undefined || taskModelGroup !== undefined ? {} : await provisionalTask.take({ targetId: selected?.id ?? "", expectedTargetRevision: selected?.revision,
         name: t("session.newName"), nativeStart: selected !== undefined && startKind === "attach" && nativeSelectionReady
           ? { kind: "attach", reference: selectedNativeSession!.reference } : { kind: "fresh" }, providerId: selectedModel?.providerId ?? "", modelId: selectedModel?.modelId ?? "",
