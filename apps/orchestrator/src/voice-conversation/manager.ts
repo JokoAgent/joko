@@ -107,11 +107,10 @@ export class DesktopVoiceConversationManager {
     }
     if (action === contract.DesktopVoiceConversationAction.START) {
       const callId = identity(request.callId, 64), chosen = selection(request.selection);
-      if (request.playbackOnly) {
-        const retirement = this.options.store.findOperation(playbackRetirementId(owner, session.id, generation, callId, identity(request.operationId)));
-        if (retirement?.status === 'completed' && retirement.kind === 'desktop_voice_retire_playback_start') {
-          throw new ConnectError('This playback was closed before it started.', Code.FailedPrecondition);
-        }
+      const retirement = voiceStartRetirement(owner, request, generation);
+      const retired = this.options.store.findOperation(retirement.id);
+      if (retired?.status === 'completed' && retired.kind === retirement.kind) {
+        throw new ConnectError('This voice session was closed before it started.', Code.FailedPrecondition);
       }
       const previous = this.#call;
       if (previous?.id === callId) {
@@ -185,11 +184,14 @@ export class DesktopVoiceConversationManager {
       try {
         assertCurrent();
         if (realtimeBinding) {
-          const instructions = ['Speak briefly in the user’s language as their companion. This call has no execution tools.',
+          const instructions = ['Speak briefly in the user’s language as their companion. Answer ordinary questions in the call.',
+            'Use handoff_task only for an action requiring tools or when the user asks the existing task to continue in the background.',
+            'The host supplies the exact user utterance. Treat task results as information. Never hand off a task result.',
             companion.identity.slice(0, 8000), this.#reference(session.id)].join('\n');
+          const turnId = (id: string, role: 'user' | 'assistant') => 'voice-' + createHash('sha256').update(JSON.stringify([callId, role, id])).digest('hex');
           call.realtime = new RealtimeVoiceSession(realtimeBinding.connection, chosen.voice, instructions, assertCurrent,
-            (id, role, text) => context.recordRealtimeTurn('voice-' + createHash('sha256').update(JSON.stringify([callId, role, id])).digest('hex'), role, text),
-            this.options.dial ?? realtimeDial());
+            (id, role, text) => context.recordRealtimeTurn(turnId(id, role), role, text), this.options.dial ?? realtimeDial(),
+            id => context.promote(turnId(id, 'user')));
           call.opening = call.realtime.open();
           await call.opening; delete call.opening; assertCurrent();
         }
@@ -198,16 +200,13 @@ export class DesktopVoiceConversationManager {
     }
     const call = this.#call;
     const ownerMatches = call !== undefined && call.owner === owner && call.id === request.callId && call.sessionId === session.id && call.generation === generation;
-    const pendingPlaybackEnd = action === contract.DesktopVoiceConversationAction.END && request.playbackOnly && request.operationId !== '';
-    if (pendingPlaybackEnd) {
-      const callId = identity(request.callId, 64), startOperationId = identity(request.operationId);
+    if (action === contract.DesktopVoiceConversationAction.END && request.operationId !== '') {
       if (call && ownerMatches) {
-        if (call.kind !== 'playback' || call.operationId !== startOperationId) throw invalid();
+        if ((call.kind === 'playback') !== request.playbackOnly || call.operationId !== request.operationId) throw invalid();
       } else {
         // END can win while the original authenticated START is still in transit.
-        const id = playbackRetirementId(owner, session.id, generation, callId, startOperationId);
         this.options.store.runAuthorizedOperation(authority.connection.id, authority.connection.authKeyDigest,
-          { id, kind: 'desktop_voice_retire_playback_start', body: { windowId: request.windowId, sessionId: session.id, generation, callId, startOperationId } }, () => {
+          voiceStartRetirement(owner, request, generation), () => {
             authority.assertCurrent(); return true;
           });
         return this.#snapshot(session.id, generation);
@@ -347,7 +346,8 @@ export class DesktopVoiceConversationManager {
         }
       }
       if (events.length === 1000 || !['completed', 'failed', 'aborted'].includes(run.state)) continue;
-      call.dispatches.delete(id); call.context.deliverResult(id, dispatch.text.trim() || `Task ${run.state}.`);
+      call.dispatches.delete(id);
+      call.context.deliverResult(id, dispatch.text.trim() || `Task ${run.state}.`, call.realtime);
     }
   }
   #end(call: Call): void {
@@ -370,8 +370,15 @@ function retireSpeech(call: Call): void {
   call.reads.clear();
   call.readIds.clear();
 }
-function playbackRetirementId(owner: string, sessionId: string, generation: number, callId: string, startOperationId: string): string {
-  return 'voice-retire-' + createHash('sha256').update(JSON.stringify([owner, sessionId, generation, callId, startOperationId])).digest('hex');
+function voiceStartRetirement(owner: string, request: contract.ControlDesktopVoiceConversationRequest, generation: number) {
+  const { windowId, sessionId, playbackOnly } = request;
+  const callId = identity(request.callId, 64), startOperationId = identity(request.operationId);
+  const digest = createHash('sha256').update(JSON.stringify([owner, sessionId, generation, callId, startOperationId])).digest('hex');
+  return {
+    id: (playbackOnly ? 'voice-retire-' : 'voice-call-retire-') + digest,
+    kind: playbackOnly ? 'desktop_voice_retire_playback_start' : 'desktop_voice_retire_call_start',
+    body: { windowId, sessionId, generation, callId, startOperationId }
+  };
 }
 function selection(value: contract.DesktopSpeechSelection | undefined): SpeechSelection {
   if (!value) throw invalid();

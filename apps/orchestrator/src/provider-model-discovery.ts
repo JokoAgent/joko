@@ -1,5 +1,6 @@
 import type { PiManagedModel } from "@joko/adapter-pi";
 import { resolveProviderCatalogEndpoint } from "@joko/contracts";
+import { GLM_API_BASE, GLM_REALTIME_MODEL } from "./voice-conversation/realtime-protocol.js";
 
 export interface DiscoveredProviderModel {
   readonly id: string;
@@ -73,6 +74,7 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
   const result: DiscoveredProviderModel[] = [];
   const seen = new Set<string>();
   const openRouter = officialModelsEndpoint(sourceUrl, "https://openrouter.ai/api/v1/models");
+  const glmCatalog = officialModelsEndpoint(sourceUrl, GLM_API_BASE + "/models");
   for (const item of list) {
     const record = isRecord(item) ? item : undefined;
     const google = typeof record?.["name"] === "string" && record["name"].startsWith("models/")
@@ -87,7 +89,8 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
       ? record["can_do_text_to_speech"] ? "audio_speech" : "other" : undefined;
     const openRouterSpeech = openRouter
       && Array.isArray(architecture["output_modalities"]) && architecture["output_modalities"].includes("speech");
-    const mode = record?.["mode"] ?? info["mode"] ?? elevenLabsMode ?? (openRouterSpeech ? "audio_speech" : undefined);
+    const glm = glmCatalog && id === GLM_REALTIME_MODEL;
+    const mode = record?.["mode"] ?? info["mode"] ?? (glm ? "realtime" : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? "audio_speech" : undefined);
     // Importing a media/embedding model as a chat route would make it appear usable in the task picker.
     if (!includeNonChat && typeof mode === "string" && mode !== "chat"
       || vercel && record?.["type"] !== undefined && record["type"] !== "language") continue;
@@ -110,6 +113,9 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
       ].find(validPositiveInteger);
     const speechModalities = openRouterSpeech ? stringList(architecture["output_modalities"]) : undefined;
     const metadata = {
+      ...(glm && mode === "realtime" && record?.["modalities"] === undefined && !architecture["input_modalities"] && !architecture["output_modalities"]
+        && record?.["input_modalities"] === undefined && record?.["output_modalities"] === undefined
+        ? { inputModalities: ["audio", "text"], outputModalities: ["audio", "text"] } : {}),
       ...discoveredMetadata(record ?? {}, info, architecture, google, vercel, typeof rawWindow === "number" ? Math.floor(rawWindow) : undefined),
       ...(typeof mode === "string" && /^[a-z][a-z0-9_]{0,63}$/u.test(mode) ? { mode } : {}),
       // OpenRouter's speech modality is its TTS catalog contract. Generic audio
@@ -173,7 +179,7 @@ function discoveredMetadata(record: Readonly<Record<string, unknown>>, info: Rea
   const reasoning = isRecord(record["reasoning"]) ? record["reasoning"] : {};
   const modalities = isRecord(record["modalities"]) ? record["modalities"] : {};
   const input = stringList(modalities["input"] ?? architecture["input_modalities"] ?? record["input_modalities"]);
-  const output = stringList(modalities["output"] ?? architecture["output_modalities"]);
+  const output = stringList(modalities["output"] ?? architecture["output_modalities"] ?? record["output_modalities"]);
   if (input) result["inputModalities"] = input;
   if (output) result["outputModalities"] = output;
   const maximum = record["max_context_window"] ?? record["contextWindowMax"];

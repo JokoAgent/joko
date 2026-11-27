@@ -69,6 +69,55 @@ it('requires a conversational model on the original credential origin and both a
   expect(officialRealtimeProtocol(new URL('https://token-plan.cn-beijing.maas.aliyuncs.com/v1'), 'qwen-audio-3.1-realtime-plus')).toBeUndefined();
 });
 
+it.each(['openai-realtime', 'qwen-audio-realtime'])('hands the original transcribed utterance to one existing task through %s', async protocol => {
+  const f = await fixture('wire-audio');
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('Missing test port');
+  f.speechRoute('http://127.0.0.1:' + address.port + '/v1');
+  let socket: WebSocket;
+  const results: { call_id?: string; output?: string }[] = [], contextResults: string[] = [];
+  let offered: unknown;
+  server.on('connection', peer => {
+    socket = peer;
+    peer.on('message', raw => {
+      const event = JSON.parse(raw.toString());
+      if (event.type === 'session.update') { offered = event.session.tools; peer.send(JSON.stringify({ type: 'session.updated' })); }
+      if (event.item?.type === 'function_call_output') results.push(event.item);
+      if (event.item?.role === 'system') contextResults.push(event.item.content[0].text);
+    });
+  });
+  const emit = (event: object) => socket.send(JSON.stringify(event));
+  const callId = 'original-call', request = { type: 'response.function_call_arguments.done', response_id: 'answer', call_id: 'tool-one',
+    name: 'handoff_task', arguments: JSON.stringify({ supplement: 'Model-suggested replacement' }) };
+  const A = contract.DesktopVoiceConversationAction;
+  try {
+    await f.control(A.START, { callId, operationId: 'start-original-call', selection: { ...f.speech, protocol, voice: 'voice-1' } });
+    expect(offered).toMatchObject(protocol === 'qwen-audio-realtime'
+      ? [{ type: 'function', function: { name: 'handoff_task' } }] : [{ type: 'function', name: 'handoff_task' }]);
+    emit({ type: 'input_audio_buffer.committed', item_id: 'mine' });
+    emit({ type: 'response.created', response: { id: 'answer' } });
+    emit(request); emit(request);
+    emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'other', transcript: 'Wrong user input' });
+    emit({ type: 'response.done', response: { id: 'answer', status: 'completed' } });
+    emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'mine', transcript: 'Save my exact note.' });
+    await vi.waitFor(() => expect(results).toHaveLength(1));
+    expect(results[0]).toMatchObject({ call_id: 'tool-one', output: JSON.stringify({ status: 'accepted' }) });
+    const snapshot = await f.control(A.SNAPSHOT);
+    const inputId = snapshot.call?.turns.find(row => row.role === 'user')?.id;
+    expect(inputId).toBeTruthy();
+    await f.control(A.PROMOTE, { callId, inputId });
+    const rows = f.store.listQueueItems({ sessionId: f.base.sessionId });
+    expect(rows.map(row => row.body.text)).toEqual(['Save my exact note.']);
+    await vi.waitFor(() => expect(contextResults).toHaveLength(1), { timeout: 3500 });
+    expect(JSON.parse(contextResults[0]!)).toMatchObject({ taskResult: { taskId: expect.any(String), text: expect.any(String) } });
+    emit({ type: 'response.created', response: { id: 'result-reply' } });
+    emit({ ...request, response_id: 'result-reply', call_id: 'tool-two' });
+    await vi.waitFor(() => expect(results.at(-1)).toMatchObject({ call_id: 'tool-two', output: JSON.stringify({ status: 'not_accepted' }) }));
+    expect(f.store.listQueueItems({ sessionId: f.base.sessionId })).toHaveLength(1);
+  } finally { await f.close(); for (const peer of server.clients) peer.terminate(); await new Promise<void>(done => server.close(() => done())); }
+});
+
 it.each(['openai-realtime', 'qwen-audio-realtime'])('streams PCM on an owned %s call, fences another window and retires the original key', async protocol => {
   const f = await fixture('wire-audio');
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -325,12 +374,13 @@ it('rejects the first delayed speech request after its exact playback lease ends
   } finally { await f.close(); }
 });
 
-it('accepts retirement before Start only for its exact pending playback owner', async () => {
+it.each([true, false])('retires an exact pending Start across a restart (playbackOnly=%s)', async playbackOnly => {
   const f = await fixture();
   const Action = contract.DesktopVoiceConversationAction;
   try {
-    const original = { callId: 'pending-read', operationId: 'original-playback-start', playbackOnly: true };
+    const original = { callId: 'pending-call', operationId: 'original-voice-start', playbackOnly };
     await f.control(Action.END, original);
+    f.restart();
     await f.control(Action.END, original);
     await expect(f.control(Action.START, { ...original, selection: f.speech })).rejects.toMatchObject({
       code: Code.FailedPrecondition, message: expect.stringContaining('closed before it started')
@@ -339,7 +389,7 @@ it('accepts retirement before Start only for its exact pending playback owner', 
     expect((await f.control(Action.SNAPSHOT)).call).toBeUndefined();
     expect(f.fetcher).not.toHaveBeenCalled();
     const other = await f.control(Action.START, { ...original, windowId: 'desktop-window-two', selection: f.speech });
-    expect(other.call).toMatchObject({ callId: original.callId, kind: 'playback' });
+    expect(other.call).toMatchObject({ callId: original.callId, kind: playbackOnly ? 'playback' : 'conversation' });
     await f.control(Action.END, original);
     expect((await f.control(Action.SNAPSHOT, { windowId: 'desktop-window-two' })).call?.callId).toBe(original.callId);
   } finally { await f.close(); }

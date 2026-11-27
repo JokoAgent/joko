@@ -11,6 +11,11 @@ import { isRealtimeProtocol, officialRealtimeProtocol, type RealtimeProtocol } f
 export interface RealtimeConnection {
   readonly url: string; readonly headers: Readonly<Record<string, string>>; readonly protocol: RealtimeProtocol;
 }
+export function realtimeHeaders(input: Readonly<Record<string, string>>, authorization: string): Record<string, string> {
+  const headers = Object.fromEntries(Object.entries(input).filter(([name]) =>
+    !/^(authorization|proxy-authorization|cookie|host|connection|content-type|content-length|upgrade|sec-websocket-.*|x-api-key|api-key|xi-api-key|openai-beta|chatgpt-account-id|openai-account-id|originator|session_id)$/i.test(name)));
+  return { ...headers, authorization };
+}
 
 export interface SpeechSelection {
   readonly backendId: string; readonly providerId: string; readonly modelId: string;
@@ -72,14 +77,15 @@ export class SpeechModelCatalog {
     const route = this.routes.resolve(selection, { purpose: 'audio_realtime' });
     if (!route || !isRealtimeProtocol(selection.protocol) || selection.speed !== undefined || !normalizeSpeechVoiceId(selection.voice)) throw new Error('model_unavailable');
     const url = apiBase(route.baseUrl), fixed = officialRealtimeProtocol(url, selection.modelId);
-    if ((fixed && fixed !== selection.protocol) || !fixed && (url.hostname === 'api.openai.com' || url.hostname.endsWith('.aliyuncs.com'))) throw new Error('model_unavailable');
+    if ((fixed && fixed !== selection.protocol) || !fixed && (selection.protocol === 'glm-realtime' || url.hostname === 'open.bigmodel.cn'
+      || url.hostname === 'api.openai.com' || url.hostname.endsWith('.aliyuncs.com'))) throw new Error('model_unavailable');
     const authorization = route.authorization ?? (route.headers['x-api-key'] ? 'Bearer ' + route.headers['x-api-key'] : undefined);
     if (!authorization) throw new Error('model_unavailable');
-    const headers = Object.fromEntries(Object.entries(route.headers).filter(([name]) =>
-      !/^(authorization|proxy-authorization|cookie|host|connection|content-type|content-length|upgrade|sec-websocket-.*|x-api-key|api-key|xi-api-key|openai-beta|chatgpt-account-id|openai-account-id|originator|session_id)$/i.test(name)));
+    const headers = realtimeHeaders(route.headers, authorization);
     url.pathname = fixed === 'qwen-audio-realtime' ? '/api-ws/v1/realtime' : (url.pathname.replace(/\/+$/, '') || '/v1') + '/realtime';
-    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'; url.searchParams.set('model', selection.modelId);
-    return { connection: { url: url.href, headers: { ...headers, authorization }, protocol: selection.protocol }, assertCurrent: () => {
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    if (fixed !== 'glm-realtime') url.searchParams.set('model', selection.modelId);
+    return { connection: { url: url.href, headers, protocol: selection.protocol }, assertCurrent: () => {
       const generation = this.routes.realtimeGeneration ? this.routes.realtimeGeneration(selection)
         : this.routes.resolve(selection, { purpose: 'audio_realtime' })?.generationId;
       if (generation !== route.generationId) throw new Error('connection_changed');
