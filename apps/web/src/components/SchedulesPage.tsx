@@ -89,6 +89,7 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
     setEditor("new");
   }, [backends, connectionGeneration, connectionState, models, profile?.id, profile?.serverId, sessions, t, targets]);
   const [selectedId, setSelectedId] = useState<string>();
+  const syncedFocus = useRef<{ owner: string | undefined; id: string } | undefined>(undefined);
   const [statusFilter, setStatusFilter] = useState<ScheduleStatusFilter>(() => readScheduleStatusFilter());
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => readCollapsedGroups());
   const [listWidth, setListWidth] = useState(() => readScheduleListWidth());
@@ -114,16 +115,19 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
   };
 
   useEffect(() => {
-    setSelectedId((current) => selectVisibleScheduleId(visibleSchedules, current));
-  }, [visibleSchedules]);
+    const focused = visibleSchedules.find(schedule => schedule.id === focusScheduleId);
+    setSelectedId((current) => focused?.id ?? selectVisibleScheduleId(visibleSchedules, current));
+  }, [focusScheduleId, visibleSchedules]);
   useEffect(() => {
+    if (syncedFocus.current && syncedFocus.current.id === focusScheduleId && syncedFocus.current.owner === connectionOwner) return;
+    syncedFocus.current = undefined;
     if (focusScheduleId === undefined) return;
     const focused = schedules.find((schedule) => schedule.id === focusScheduleId);
     if (focused === undefined) return;
+    syncedFocus.current = { owner: connectionOwner, id: focused.id };
     const focusedFilter = scheduleDisplayStatus(focused) === "paused" ? "paused" : "active";
     if (statusFilter !== "all" && statusFilter !== focusedFilter) setStatusFilter(focusedFilter);
-    setSelectedId(focused.id);
-  }, [focusScheduleId, schedules, statusFilter]);
+  }, [connectionOwner, focusScheduleId, schedules, statusFilter]);
   useEffect(() => {
     try { window.localStorage.setItem(SCHEDULE_LIST_WIDTH_KEY, String(listWidth)); } catch { /* Client storage can be unavailable. */ }
   }, [listWidth]);
@@ -597,8 +601,14 @@ function ScheduleDetail({ controller, schedule, sessions, session, target, runti
   const [deleteHistoryRun, setDeleteHistoryRun] = useState<ScheduleView["history"][number]>();
   const [expandedHistorySessionIds, setExpandedHistorySessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const historyRequestRef = useRef(0);
+  const historyOwnerRef = useRef(0);
+  const controllerRef = useRef(controller);
   const recentHistoryRef = useRef(schedule.history);
-  recentHistoryRef.current = schedule.history;
+  const connectionOwner = authenticatedConnectionKey(controller.state);
+  useLayoutEffect(() => {
+    controllerRef.current = controller;
+    recentHistoryRef.current = schedule.history;
+  }, [controller, schedule.history]);
   const displayStatus = scheduleDisplayStatus(schedule);
   const boundTaskUnavailable = schedule.sessionMode === "bound" && session === undefined;
   const historyEntries = useMemo(
@@ -606,98 +616,84 @@ function ScheduleDetail({ controller, schedule, sessions, session, target, runti
     [history, schedule.sessionMode]
   );
   const currentGroupedSessionId = historyEntries.find((entry) => entry.kind === "session")?.sessionId;
-  useEffect(() => {
-    setHistory(schedule.history);
-    setNextPageToken(undefined);
-    setTotalSize(schedule.history.length);
+  const loadHistory = useCallback(async (pageToken = ""): Promise<void> => {
+    setHistoryLoading(true);
     setHistoryError(undefined);
+    const requestId = ++historyRequestRef.current;
+    try {
+      const page = await controllerRef.current.listScheduleRunHistory(schedule.id, pageToken, 20);
+      if (historyRequestRef.current !== requestId) return;
+      const recent = recentHistoryRef.current;
+      setHistory((current) => pageToken ? reconcileScheduleHistory(page.history, current) : reconcileScheduleHistory(page.history, recent));
+      setNextPageToken(page.nextPageToken);
+      setTotalSize(Math.max(page.totalSize, recent.length));
+    } catch (cause) {
+      if (historyRequestRef.current === requestId) setHistoryError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (historyRequestRef.current === requestId) setHistoryLoading(false);
+    }
+  }, [schedule.id]);
+  useLayoutEffect(() => {
+    setHistory(recentHistoryRef.current);
+    setNextPageToken(undefined);
+    setTotalSize(recentHistoryRef.current.length);
     setHistoryNotice(undefined);
+    setPendingHistoryRunId(undefined);
     setDeleteHistoryRun(undefined);
     setExpandedHistorySessionIds(new Set());
-    setHistoryLoading(true);
-    const requestId = historyRequestRef.current + 1;
-    historyRequestRef.current = requestId;
-    let current = true;
-    void controller.listScheduleRunHistory(schedule.id, "", 20).then((page) => {
-      if (!current || historyRequestRef.current !== requestId) return;
-      setHistory(reconcileScheduleHistory(page.history, recentHistoryRef.current));
-      setNextPageToken(page.nextPageToken);
-      setTotalSize(Math.max(page.totalSize, recentHistoryRef.current.length));
-    }).catch((cause: unknown) => {
-      if (current && historyRequestRef.current === requestId) setHistoryError(cause instanceof Error ? cause.message : String(cause));
-    }).finally(() => {
-      if (current && historyRequestRef.current === requestId) setHistoryLoading(false);
-    });
-    return () => { current = false; };
-  }, [controller, schedule.id]);
+    void loadHistory();
+    return () => { historyOwnerRef.current++; historyRequestRef.current++; };
+  }, [connectionOwner, loadHistory]);
   useEffect(() => {
     setHistory((current) => reconcileScheduleHistory(current, schedule.history));
     setTotalSize((current) => Math.max(current, schedule.history.length));
   }, [schedule.history]);
-  const loadHistory = (pageToken = ""): void => {
-    setHistoryLoading(true);
+  const applyHistoryReceipt = async <T,>(id: string, request: () => Promise<T>, apply: (value: T) => void): Promise<void> => {
+    const owner = historyOwnerRef.current;
+    setPendingHistoryRunId(id);
     setHistoryError(undefined);
-    const requestId = historyRequestRef.current + 1;
-    historyRequestRef.current = requestId;
-    void controller.listScheduleRunHistory(schedule.id, pageToken, 20).then((page) => {
-      if (historyRequestRef.current !== requestId) return;
-      setHistory((current) => pageToken.length === 0 ? page.history : dedupeHistory([...current, ...page.history]));
-      setNextPageToken(page.nextPageToken);
-      setTotalSize(Math.max(page.totalSize, recentHistoryRef.current.length));
-    }).catch((cause: unknown) => {
-      if (historyRequestRef.current === requestId) setHistoryError(cause instanceof Error ? cause.message : String(cause));
-    }).finally(() => {
-      if (historyRequestRef.current === requestId) setHistoryLoading(false);
-    });
+    try {
+      const value = await request();
+      if (historyOwnerRef.current === owner) apply(value);
+    } catch (error) {
+      if (historyOwnerRef.current === owner) setHistoryError(error instanceof Error ? error.message : t("error.unexpected"));
+    } finally {
+      if (historyOwnerRef.current === owner) setPendingHistoryRunId(undefined);
+    }
   };
   const markRunRead = (run: ScheduleView["history"][number]): void => {
     if (run.state === "running" || run.state === "skipped" || run.readAt !== undefined || pendingHistoryRunId !== undefined) return;
-    setPendingHistoryRunId(run.id);
-    setHistoryError(undefined);
-    void controller.markScheduleRunRead(schedule.id, run.id).then(() => {
+    void applyHistoryReceipt(run.id, () => controller.markScheduleRunRead(schedule.id, run.id), () => {
       const readAt = Date.now();
       setHistory((current) => current.map((candidate) => candidate.id === run.id ? { ...candidate, readAt } : candidate));
-    }).catch((error: unknown) => {
-      setHistoryError(error instanceof Error ? error.message : t("error.unexpected"));
-    }).finally(() => setPendingHistoryRunId(undefined));
+    });
   };
   const markScheduleHistoryRead = (): void => {
     if (pendingHistoryRunId !== undefined) return;
-    setPendingHistoryRunId("*");
-    setHistoryError(undefined);
-    void controller.markScheduleRunsRead(schedule.id).then((count) => {
+    const unreadIds = new Set(history.filter(run => run.state !== "running" && run.state !== "skipped" && run.readAt === undefined).map(run => run.id));
+    void applyHistoryReceipt("*", () => controller.markScheduleRunsRead(schedule.id), (count) => {
       const readAt = Date.now();
-      setHistory((current) => current.map((run) => run.state === "running" || run.state === "skipped" || run.readAt !== undefined ? run : { ...run, readAt }));
+      setHistory((current) => current.map(run => unreadIds.has(run.id) && run.readAt === undefined ? { ...run, readAt } : run));
       setHistoryNotice(t("scheduler.markedRunsRead", { count }));
       void controller.refresh();
-    }).catch((error: unknown) => {
-      setHistoryError(error instanceof Error ? error.message : t("error.unexpected"));
-    }).finally(() => setPendingHistoryRunId(undefined));
+    });
   };
   const restartHistoryRun = (run: ScheduleView["history"][number]): void => {
     if (run.sessionId.length > 0 || (run.state !== "aborted" && run.state !== "interrupted") || pendingHistoryRunId !== undefined) return;
-    setPendingHistoryRunId(run.id);
-    setHistoryError(undefined);
-    void controller.restartScheduleRun(schedule.id, run.id).then(() => {
+    void applyHistoryReceipt(run.id, () => controller.restartScheduleRun(schedule.id, run.id), () => {
       setHistoryNotice(t("scheduler.runRestarted"));
-      loadHistory();
-    }).catch((error: unknown) => {
-      setHistoryError(error instanceof Error ? error.message : t("error.unexpected"));
-    }).finally(() => setPendingHistoryRunId(undefined));
+      void loadHistory();
+    });
   };
   const confirmDeleteHistoryRun = (): void => {
     const run = deleteHistoryRun;
     if (run === undefined || run.state === "running" || pendingHistoryRunId !== undefined) return;
-    setPendingHistoryRunId(run.id);
-    setHistoryError(undefined);
-    void controller.deleteScheduleRun(schedule.id, run.id).then(() => {
+    void applyHistoryReceipt(run.id, () => controller.deleteScheduleRun(schedule.id, run.id), () => {
       setHistory((current) => current.filter((candidate) => candidate.id !== run.id));
       setTotalSize((current) => Math.max(0, current - 1));
       setDeleteHistoryRun(undefined);
       setHistoryNotice(t("scheduler.runDeleted"));
-    }).catch((error: unknown) => {
-      setHistoryError(error instanceof Error ? error.message : t("error.unexpected"));
-    }).finally(() => setPendingHistoryRunId(undefined));
+    });
   };
   const toggleHistorySession = (sessionId: string): void => {
     setExpandedHistorySessionIds((current) => {
@@ -797,10 +793,6 @@ function readCollapsedGroups(): ReadonlySet<string> {
     const value: unknown = JSON.parse(window.localStorage.getItem(SCHEDULE_COLLAPSED_GROUPS_KEY) ?? "[]");
     return new Set(Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
   } catch { return new Set(); }
-}
-
-function dedupeHistory(history: ScheduleView["history"]): ScheduleView["history"] {
-  return [...new Map(history.map((run) => [run.id, run] as const)).values()];
 }
 
 function ScheduleEditor({ controller, open, schedule, initialDraft, targets, sessions, models, backends, extraDirectories, t, onClose, onSave }: { readonly controller: AppController; readonly open: boolean; readonly schedule?: ScheduleView; readonly initialDraft?: ScheduleDraft; readonly targets: readonly TargetView[]; readonly sessions: readonly SessionView[]; readonly models: readonly ModelView[]; readonly backends: readonly BackendView[]; readonly extraDirectories: readonly ExtraDirectoryView[]; readonly t: Translator; readonly onClose: () => void; readonly onSave: (draft: ScheduleDraft) => Promise<void> }): JSX.Element {

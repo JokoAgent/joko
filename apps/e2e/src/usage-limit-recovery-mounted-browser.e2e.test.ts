@@ -230,6 +230,18 @@ mountedIt("recovers the failed Pi input's original Provider from a cold receipt 
       }
     }
 
+    const focusedRow = page.locator(".schedule-master__row-main").filter({ hasText: schedules[1]!.name });
+    await focusedRow.click();
+    const statusFilter = page.getByRole("combobox", { name: "Schedule status" });
+    await statusFilter.click();
+    await page.getByRole("option", { name: "Paused", exact: true }).click();
+    await page.locator(".schedule-master__empty").waitFor();
+    expect(await statusFilter.textContent()).toContain("Paused");
+    expect(await page.evaluate(() => localStorage.getItem("joko.scheduler.statusFilter"))).toBe("paused");
+    await statusFilter.click();
+    await page.getByRole("option", { name: "All schedules", exact: true }).click();
+    await page.locator('.schedule-master__row-main[aria-current="true"]').filter({ hasText: schedules[1]!.name }).waitFor();
+
     const restartedStore = fixture.application.store;
     await fixture.application.sessionHost.invokeBackendAdapter("pi", adapter => {
       const setModel = adapter.setModel.bind(adapter);
