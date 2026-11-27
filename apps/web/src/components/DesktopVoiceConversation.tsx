@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { create } from '@bufbuild/protobuf';
 import { DesktopVoiceConversationAction as Action, DesktopSpeechSelectionSchema, DesktopVoiceConversationPreferenceSchema,
-  desktopSpeechModelSpeedRange, reconcileDesktopSpeechSelection, speechSpeedRange, type SpeechProtocol,
+  desktopSpeechModelSpeedRange, reconcileDesktopSpeechSelection, speechSpeedRange, defaultRealtimeVoice, GLM_REALTIME_VOICES, isRealtimeProtocol, type SpeechProtocol,
   type DesktopSpeechSelection, type DesktopSpeechModel, type ControlDesktopVoiceConversationResponse, type DesktopSpeechVoiceCatalog, type DesktopVoiceCallRecord } from '@joko/contracts';
 import { Phone, Volume2 } from 'lucide-react';
 import type { AppController } from '../controller.js';
@@ -77,6 +77,7 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
   const [microphoneLost, setMicrophoneLost] = useState(false);
   const [conversation, setConversation] = useState<DesktopSpeechSelection>(), [playback, setPlayback] = useState<DesktopSpeechSelection>();
   const [realtime, setRealtime] = useState<DesktopSpeechSelection>();
+  const realtimeVoiceList = useId();
   const realtimeAudio = useRef<DesktopRealtimeAudio | undefined>(undefined);
   const [sentence, setSentence] = useState(true), [settings, setSettings] = useState(false), [message, setMessage] = useState(''), [reading, setReading] = useState('');
   const [mic, setMic] = useState(false), [micState, setMicState] = useState(''), [speaking, setSpeaking] = useState(false);
@@ -91,7 +92,7 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
     || controller.state.snapshot?.queueControls.some(row => row.sessionId === session.id && row.state === 'paused') || false;
   const current = useRef<{ live: boolean; callId?: string; kind?: string; polling: boolean; starting?: boolean; ending?: boolean; readId: number;
     retiredMicrophoneCallId?: string;
-    pendingPlayback?: { readonly callId: string; readonly operationId: string } }>({ live: true, polling: false, readId: 0 });
+    pendingStart?: { readonly callId: string; readonly operationId: string; readonly playbackOnly: boolean } }>({ live: true, polling: false, readId: 0 });
   const blockedNow = useRef(blocked), startGeneration = useRef(0);
   useLayoutEffect(() => {
     blockedNow.current = blocked;
@@ -128,15 +129,14 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
     finally { owner.polling = false; }
   }, [client, player]);
   const stop = useCallback(async () => {
-    const owner = current.current, pending = owner.pendingPlayback;
+    const owner = current.current, pending = owner.pendingStart;
     const id = owner.callId ?? pending?.callId;
     startGeneration.current++;
     owner.readId++; owner.ending = true;
     speechGeneration.current++; semanticVersion.current++; exit.current = undefined; idleSince.current = undefined; setCountdown(undefined);
     realtimeAudio.current?.close(); realtimeAudio.current = undefined; listener.current?.stop(); player.stop(); setMic(false); setSpeaking(false);
-    owner.callId = undefined; owner.kind = undefined; owner.pendingPlayback = undefined;
-    try { if (id) await client.control(Action.END, { callId: id,
-      ...(pending?.callId === id ? { playbackOnly: true, operationId: pending.operationId } : {}) }).catch(() => undefined); }
+    owner.callId = undefined; owner.kind = undefined; owner.pendingStart = undefined;
+    try { if (id) await client.control(Action.END, pending?.callId === id ? pending : { callId: id }).catch(() => undefined); }
     finally { owner.ending = false; }
   }, [client, player]);
   useEffect(() => {
@@ -174,7 +174,7 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
   }, [client, player, read, stop]);
   useEffect(() => {
     if (!blocked) return;
-    if (current.current.kind === 'realtime') { void stop(); return; }
+    if (current.current.pendingStart || current.current.kind === 'realtime') { void stop(); return; }
     const unfinished = listener.current?.draft;
     if (unfinished?.trim()) {
       if (capturedQuestion.current?.pending) { retainedQuestion.current = capturedQuestion.current.target; setQuestionDraft(unfinished); }
@@ -302,7 +302,7 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
     try { await next.start(); } catch { next.stop(); if (current.current.live) { setMic(false); setError(true); } }
   };
   const start = async (playbackOnly: boolean, chosen: DesktopSpeechSelection | undefined): Promise<boolean> => {
-    const duplex = !playbackOnly && chosen !== undefined && (chosen.protocol === 'openai-realtime' || chosen.protocol === 'qwen-audio-realtime');
+    const duplex = !playbackOnly && chosen !== undefined && isRealtimeProtocol(chosen.protocol);
     if (!duplex) chosen = reconcileDesktopSpeechSelection(chosen, value?.models ?? []);
     else if (!value?.realtimeModels.some(model => key(model) === key(chosen!)) || !chosen?.voice.trim()) chosen = undefined;
     if (blockedNow.current || current.current.ending) return false;
@@ -314,13 +314,18 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
     await stopping;
     if (!canStart()) return false;
     const callId = crypto.randomUUID(), operationId = `voice-start-${callId}`;
-    const retire = () => client.control(Action.END, { callId, ...(playbackOnly ? { playbackOnly: true, operationId } : {}) }).catch(() => undefined);
+    const pending = { callId, operationId, playbackOnly };
+    const retire = () => {
+      if (owner.pendingStart !== pending) return;
+      owner.pendingStart = undefined;
+      return client.control(Action.END, pending).catch(() => undefined);
+    };
     owner.starting = true;
-    if (playbackOnly) owner.pendingPlayback = { callId, operationId };
+    owner.pendingStart = pending;
     try {
       const result = await client.control(Action.START, { callId, operationId, selection: chosen, playbackOnly });
       if (!canStart()) {
-        if (!playbackOnly || owner.pendingPlayback?.callId === callId) await retire();
+        await retire();
         return false;
       }
       if (!result.call || result.call.callId !== callId || result.call.endedAtMs !== undefined) throw new Error('The voice call did not start.');
@@ -336,13 +341,13 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
       } else if (!playbackOnly) { setMicrophoneLost(false); await startMic(); }
       return true;
     } catch (error) {
-      if (duplex) { realtimeAudio.current?.close(); realtimeAudio.current = undefined; await retire();
+      if (duplex) { realtimeAudio.current?.close(); realtimeAudio.current = undefined;
         if (owner.callId === callId) { owner.callId = undefined; owner.kind = undefined; setMic(false); } }
-      if (playbackOnly && owner.pendingPlayback?.callId === callId) await retire();
+      await retire();
       if (canStart()) throw error;
       return false;
     } finally {
-      if (owner.pendingPlayback?.callId === callId) owner.pendingPlayback = undefined;
+      if (owner.pendingStart === pending) owner.pendingStart = undefined;
       owner.starting = false;
     }
   };
@@ -413,12 +418,15 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
         <label>{text.model}<select value={realtime ? key(realtime) : ''} onChange={event => {
           const model = value.realtimeModels.find(row => key(row) === event.target.value); changed();
           setRealtime(model ? create(DesktopSpeechSelectionSchema, { backendId: model.backendId, providerId: model.providerId, modelId: model.modelId,
-            protocol: model.protocol ?? 'openai-realtime', voice: model.protocol === 'qwen-audio-realtime' ? model.modelId.startsWith('qwen-audio-3.1-') ? 'longanqian_v3.1' : 'longanqian' : 'marin' }) : undefined);
+            protocol: model.protocol ?? 'openai-realtime', voice: defaultRealtimeVoice(model.protocol, model.modelId) }) : undefined);
         }}><option value="">{text.none}</option>{value.realtimeModels.map(model => <option key={key(model)} value={key(model)}>{model.providerName} · {model.displayName}</option>)}</select></label>
         {realtime && <><label>{text.protocol}<select value={realtime.protocol} disabled={value.realtimeModels.find(row => key(row) === key(realtime))?.protocolLocked}
           onChange={event => { changed(); setRealtime({ ...realtime, protocol: event.target.value }); }}>
-          <option value="openai-realtime">OpenAI Realtime</option><option value="qwen-audio-realtime">Qwen Audio Realtime</option></select></label>
-          <label>{text.voice}<input value={realtime.voice} maxLength={256} onChange={event => { changed(); setRealtime({ ...realtime, voice: event.target.value }); }} /></label></>}
+          {realtime.protocol === 'glm-realtime' ? <option value="glm-realtime">GLM Realtime</option> :
+            <><option value="openai-realtime">OpenAI Realtime</option><option value="qwen-audio-realtime">Qwen Audio Realtime</option></>}</select></label>
+          <label>{text.voice}<input list={realtime.protocol === 'glm-realtime' ? realtimeVoiceList : undefined} value={realtime.voice} maxLength={256}
+            onChange={event => { changed(); setRealtime({ ...realtime, voice: event.target.value }); }} /></label>
+          {realtime.protocol === 'glm-realtime' && <datalist id={realtimeVoiceList}>{GLM_REALTIME_VOICES.map(id => <option key={id} value={id} />)}</datalist>}</>}
       </fieldset>}
       {!value?.models.length && <p>{text.empty}</p>}
       <SpeechChoice title={text.conversation} value={conversation} models={value?.models ?? []} client={client} disabled={busy || blocked} language={controller.state.effectiveLocale}

@@ -49,7 +49,7 @@ it('keeps the original save operation after a lost reply and restores focus when
   }
 });
 
-it.each(['button', 'speech start'])('reports audible PCM on %s interruption and releases the original two-way call on window loss', async trigger => {
+it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['button', 'glm-realtime']])('reports audible PCM on %s interruption of %s and releases the original call on window loss', async (trigger, protocol) => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const desktop = Object.getOwnPropertyDescriptor(window, 'jokoDesktop');
   const devices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
@@ -73,7 +73,8 @@ it.each(['button', 'speech start'])('reports audible PCM on %s interruption and 
   const capture = vi.spyOn(WebAudioVoicePcmCapture.prototype, 'start').mockImplementation(async (_stream, publish) => {
     publish({ audio: Uint8Array.of(42, 0), voiced: true, durationMs: 1 });
   });
-  const selection = { backendId: 'pi', providerId: 'my-key', modelId: 'gpt-realtime', protocol: 'openai-realtime', voice: 'marin' };
+  const selection = { backendId: 'pi', providerId: 'my-key', modelId: protocol === 'glm-realtime' ? 'glm-realtime-flash' : 'gpt-realtime',
+    protocol, voice: protocol === 'glm-realtime' ? 'tongtong' : 'marin' };
   const preference = create(DesktopVoiceConversationPreferenceSchema, { realtime: selection, revision: 1n });
   const requests: ControlDesktopVoiceConversationRequest[] = [];
   let callId = '', release = () => {}, finishRead = () => {};

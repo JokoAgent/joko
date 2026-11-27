@@ -18,6 +18,8 @@ import { SessionHost } from "../session-host.js";
 import { mkdtemp } from "../test-paths.js";
 import { DesktopVoiceConversationManager } from "./manager.js";
 import { SpeechModelCatalog } from "./models.js";
+import { GLM_API_BASE, GLM_REALTIME_MODEL } from "./realtime-protocol.js";
+import type { RealtimeDial } from "./realtime-session.js";
 
 const MODELS: readonly PiManagedModel[] = [
   { id: "ordinary-chat", input: ["text"], declaredOutputModalities: ["text"] },
@@ -39,7 +41,7 @@ const MODELS: readonly PiManagedModel[] = [
 ];
 const ACCEPTED = ["custom-speech", "discovered-speech", "tts-1", "unknown-modalities"];
 
-async function fixture(baseUrl = "https://api.openai.com/v1") {
+async function fixture(baseUrl = "https://api.openai.com/v1", realtimeDial?: RealtimeDial) {
   const root = await mkdtemp(join(tmpdir(), "joko-speech-purpose-"));
   const store = new OperationalStore(join(root, "store.db"));
   const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath: join(root, "credentials.json") });
@@ -48,7 +50,7 @@ async function fixture(baseUrl = "https://api.openai.com/v1") {
   await credentials.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId,
     credentialReferenceId: "purpose-key", displayName: "Speech key", kind: "api_key" });
   const disabled = new Set<string>();
-  const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi",
+  const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi", realtimeDial,
     providerEnabled: backendId => !disabled.has(backendId),
     modelEnabled: (backendId, _providerId, modelId) => !disabled.has(`${backendId}/${modelId}`) });
   providers.initialize();
@@ -105,6 +107,47 @@ it.each(["https://api.openai.com/v1", "https://speech-proxy.example/custom/v1"])
     } finally { await f.close(); }
   }
 );
+
+it("binds an official GLM directory grant to the selected credential and Backend across restart and rotation", async () => {
+  const dial = vi.fn<RealtimeDial>().mockRejectedValue(new Error("offline"));
+  const f = await fixture(GLM_API_BASE, dial);
+  const directory = (ids: string[]) => vi.fn(async () => Response.json({ data: ids.map(id => ({ id })) })) as typeof fetch;
+  const selection = { ...f.selection("pi", GLM_REALTIME_MODEL), protocol: "glm-realtime", voice: "tongtong" };
+  try {
+    expect(f.catalog.realtimeModels()).toEqual([]);
+    await f.providers.discoverProviderModels("pi", "purpose", directory([GLM_REALTIME_MODEL]));
+    expect(dial).not.toHaveBeenCalled();
+    expect(f.catalog.realtimeModels()).toMatchObject([{ backendId: "pi", protocol: "glm-realtime", protocolLocked: true }]);
+    expect(f.routes.list().some(row => row.modelId === GLM_REALTIME_MODEL)).toBe(false);
+    const restarted = new ProviderCatalogManager({ store: f.store, credentials: f.credentials, nativeBackendId: "pi", realtimeDial: dial });
+    restarted.initialize();
+    const catalog = new SpeechModelCatalog(f.store, createModelRouteCatalog(f.store, restarted));
+    const original = catalog.resolveRealtime(selection);
+    expect(original.connection).toEqual({ url: "wss://open.bigmodel.cn/api/paas/v4/realtime", protocol: "glm-realtime",
+      headers: { authorization: "Bearer private-purpose-key" } });
+    await restarted.discoverProviderModels("pi", "purpose", directory(["ordinary-chat"]));
+    expect(dial).toHaveBeenCalledOnce();
+    expect(catalog.realtimeModels()).toHaveLength(1);
+    await f.credentials.replaceSecret("purpose-key", "rotated-purpose-key");
+    expect(original.assertCurrent).toThrow();
+    expect(catalog.realtimeModels()).toEqual([]);
+    await restarted.discoverProviderModels("pi", "purpose", directory([GLM_REALTIME_MODEL]));
+    expect(catalog.resolveRealtime(selection).connection.headers.authorization).toBe("Bearer rotated-purpose-key");
+    expect(() => catalog.resolveRealtime({ ...selection, protocol: "openai-realtime" })).toThrow("model_unavailable");
+    expect(() => catalog.resolveRealtime({ ...selection, backendId: "codex" })).toThrow("model_unavailable");
+  } finally { await f.close(); }
+});
+
+it("imports a newly discovered two-way audio model under its realtime purpose", async () => {
+  const f = await fixture();
+  try {
+    await f.providers.discoverProviderModels("pi", "purpose", async () => Response.json({ data: [
+      { id: "gpt-realtime-mini", mode: "realtime", modalities: { input: ["audio"], output: ["audio"] } }
+    ] }));
+    expect(f.catalog.realtimeModels()).toMatchObject([{ modelId: "gpt-realtime-mini", protocol: "openai-realtime" }]);
+    expect(f.routes.list().some(row => row.modelId === "gpt-realtime-mini")).toBe(false);
+  } finally { await f.close(); }
+});
 
 it("retires a discovered speech purpose and persists the withdrawal without changing another Backend", async () => {
   const f = await fixture();

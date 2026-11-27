@@ -28,6 +28,9 @@ it.each(['open', 'resolved'])('retires a pending START when permission is %s at 
     view.state.snapshot.interactions.push({ sessionId: 'task', generation: 1n, kind: 'permission' });
     await view.render();
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(view.requests.filter(row => row.action === Action.END)).toMatchObject([{
+      callId: original.callId, operationId: view.requests.find(row => row.action === Action.START)!.operationId, playbackOnly: false
+    }]);
     if (permission === 'resolved') {
       view.state.snapshot.interactions.length = 0;
       await view.render();
@@ -151,6 +154,22 @@ it('retires a pending playback when closing the panel and ignores its late Start
     await view.render();
     expect([...document.querySelectorAll<HTMLButtonElement>('button')].some(button => button.textContent === 'End call')).toBe(false);
     expect([...document.querySelectorAll<HTMLButtonElement>('button')].some(button => button.textContent === 'Read aloud')).toBe(true);
+  } finally { await view.dispose(); }
+});
+
+it('ends a pending microphone call before the panel disappears even if its Start receipt is lost', async () => {
+  let loseReply!: (error: Error) => void;
+  const view = await mountCall(request => request.action === Action.START ? new Promise((_resolve, reject) => { loseReply = reject; }) : undefined);
+  try {
+    await view.start();
+    const start = view.requests.find(request => request.action === Action.START)!;
+    await view.unmountPanel();
+    expect(view.requests.filter(request => request.action === Action.END)).toMatchObject([{
+      callId: start.callId, operationId: start.operationId, playbackOnly: false
+    }]);
+    await act(async () => loseReply(new Error('Start receipt unavailable')));
+    expect(ContinuousVoiceListener.prototype.start).not.toHaveBeenCalled();
+    expect(view.requests.filter(request => request.action === Action.END)).toHaveLength(1);
   } finally { await view.dispose(); }
 });
 

@@ -1002,7 +1002,12 @@ export async function createOrchestratorApplication(
     resolveRemoteRuntime: (scope, signal) => remoteTerminals.resolve(scope, signal)
   });
   const piBackendId = "pi";
+  const dialVoice = realtimeDial(async (url, signal) => {
+    const environment = environmentProxyForTarget(new URL(url), process.env);
+    return environment === undefined ? await dependencies.resolveOutboundProxy?.(url, { signal }) : environment;
+  });
   const providers = new ProviderCatalogManager({
+    realtimeDial: dialVoice,
     store,
     credentials,
     nativeBackendId: piBackendId,
@@ -2218,10 +2223,7 @@ export async function createOrchestratorApplication(
       return { identity: `${profile.displayName}\n${profile.identitySource}`, token: JSON.stringify([profile.id, profile.revision.toString(), profile.homeTargetId, sessionId]) };
     },
     infer: createHostedNativeTextInference({ store, registry: backendInstances, routes: modelRoutes }),
-    dial: realtimeDial(async (url, signal) => {
-      const environment = environmentProxyForTarget(new URL(url), process.env);
-      return environment === undefined ? await dependencies.resolveOutboundProxy?.(url, { signal }) : environment;
-    }),
+    dial: dialVoice,
     fetch: createSpeechFetch(async (url, signal) => {
       const environment = environmentProxyForTarget(new URL(url), process.env);
       return environment === undefined ? await dependencies.resolveOutboundProxy?.(url, { signal }) : environment;

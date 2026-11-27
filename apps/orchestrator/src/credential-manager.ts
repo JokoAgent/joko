@@ -20,13 +20,14 @@ import { isOwnedGgufProvider } from "./managed-gguf-provider.js";
 import { accountBalanceIntegration, PROVIDER_ACCOUNT_BALANCE_CAPABILITY, type AccountBalanceIdentity } from "./provider-account-balance.js";
 import {
   ProviderModelDiscoveryError,
-  fetchProviderModelCatalog,
   type DiscoveredProviderModel,
   type ProviderModelDiscoverySpec
 } from "./provider-model-discovery.js";
 import { materializeDiscoveredModel, publicDiscoveryDefaults, refreshDiscoveredModel, saveDiscoveredModelConfiguration } from "./provider-model-metadata.js";
 import { videoGenerationBaseUrl } from "./video-generation-protocol.js";
-import { realtimeModelAllowed } from "./voice-conversation/realtime-protocol.js";
+import { GLM_API_BASE, GLM_REALTIME_MODEL, glmVoiceBase, realtimeModelAllowed } from "./voice-conversation/realtime-protocol.js";
+import { discoverVoiceCatalog } from "./voice-conversation/glm-discovery.js";
+import type { RealtimeDial } from "./voice-conversation/realtime-session.js";
 import {
   PROVIDER_ACCOUNT_USAGE_CAPABILITY,
   type ProviderAccountUsageCredential,
@@ -887,6 +888,7 @@ export interface ManagedProviderEntry {
   readonly requestPath?: string;
   readonly modelsEndpoint?: string;
   readonly upstreamListing?: { readonly source: string; readonly modelIds: readonly string[] };
+  readonly glmRealtimeSource?: string;
   readonly credentialOrigin: string;
   readonly displayName: string;
   readonly kind: ProviderKind;
@@ -1016,7 +1018,7 @@ export class ProviderAuthGenerationConflictError extends Error {
   }
 }
 
-export interface ProviderDescriptor extends Omit<ManagedProviderEntry, "credentialBindings" | "upstreamListing"> {
+export interface ProviderDescriptor extends Omit<ManagedProviderEntry, "credentialBindings" | "upstreamListing" | "glmRealtimeSource"> {
   readonly credentialReferenceIds: readonly string[];
   readonly authenticationState: ProviderAuthenticationState;
   readonly credentialExpiresAt?: number;
@@ -1078,6 +1080,7 @@ export class ProviderAuthUnsupportedError extends Error {
 }
 
 export interface ProviderCatalogManagerOptions {
+  readonly realtimeDial?: RealtimeDial;
   readonly store: OperationalStore;
   readonly credentials: CredentialManager;
   /** Explicit composition owner of the native Provider authentication registry. */
@@ -1166,6 +1169,7 @@ interface ProviderInferenceOptions {
 
 /** Public provider catalog plus an in-memory credential join for Pi spawning. */
 export class ProviderCatalogManager {
+  readonly #realtimeDial?: RealtimeDial;
   readonly #store: OperationalStore;
   readonly #credentials: CredentialManager;
   readonly #nativeBackendId: string;
@@ -1185,6 +1189,7 @@ export class ProviderCatalogManager {
   #tail: Promise<void> = Promise.resolve();
 
   constructor(options: ProviderCatalogManagerOptions) {
+    this.#realtimeDial = options.realtimeDial;
     this.#store = options.store;
     this.#credentials = options.credentials;
     this.#nativeBackendId = nonBlank(options.nativeBackendId, "Native authentication Backend ID");
@@ -1446,7 +1451,8 @@ export class ProviderCatalogManager {
         const sameSource = sameEndpoint && previous?.modelsEndpoint === runtime.modelsEndpoint;
         const catalogPresetId = runtime.provider.catalogPresetId
           ?? (sameEndpoint && previous?.requestPath === runtime.requestPath ? previous?.provider.catalogPresetId : undefined);
-        return { ...runtime, upstreamListing: sameSource ? previous?.upstreamListing : undefined, provider: { ...runtime.provider,
+        return { ...runtime, upstreamListing: sameSource ? previous?.upstreamListing : undefined,
+          glmRealtimeSource: sameSource && previous?.provider.catalogPresetId === catalogPresetId ? previous?.glmRealtimeSource : undefined, provider: { ...runtime.provider,
           ...(catalogPresetId === undefined ? {} : { catalogPresetId }), models: runtime.provider.models.map(model =>
           saveDiscoveredModelConfiguration(sameSource ? previous?.provider.models.find(candidate => candidate.id === model.id) : undefined, model)) } };
       });
@@ -1573,7 +1579,9 @@ export class ProviderCatalogManager {
     if (options.requireImages === true && model.input?.includes("image") !== true) return false;
     if (options.purpose === "audio_realtime") return (entry.kind === "custom_endpoint" || entry.kind === "api_key")
       && !!entry.provider.apiKeyEnv && !entry.provider.keyless && !entry.nativeCredentialReferenceId
-      && realtimeModelAllowed(model, entry.provider.baseUrl, entry.credentialOrigin);
+      && realtimeModelAllowed(model, entry.provider.baseUrl, entry.credentialOrigin, {
+        preset: entry.provider.catalogPresetId, verified: model.id === GLM_REALTIME_MODEL && !!entry.glmRealtimeSource && entry.glmRealtimeSource === this.#withdrawalSource(entry)
+      });
     if (options.purpose === "xai_video") {
       if (entry.kind !== "api_key" && entry.kind !== "custom_endpoint" && entry.kind !== "local_keyless") return false;
       const base = videoGenerationBaseUrl(entry.provider.baseUrl);
@@ -1645,7 +1653,8 @@ export class ProviderCatalogManager {
     const supportsImages = model.input?.includes("image") === true;
     if (options.requireImages === true && !supportsImages) return undefined;
     const video = options.purpose === "xai_video";
-    const baseUrl = video ? videoGenerationBaseUrl(entry.provider.baseUrl) : model.baseUrl ?? entry.provider.baseUrl;
+    const glm = options.purpose === "audio_realtime" && modelId === GLM_REALTIME_MODEL && glmVoiceBase(entry.provider.baseUrl, entry.provider.catalogPresetId);
+    const baseUrl = glm ? GLM_API_BASE : video ? videoGenerationBaseUrl(entry.provider.baseUrl) : model.baseUrl ?? entry.provider.baseUrl;
     if (baseUrl === undefined || !safeEmbeddingBaseUrl(baseUrl)) return undefined;
 
     let secret: string | undefined;
@@ -1663,6 +1672,7 @@ export class ProviderCatalogManager {
     const headers: Record<string, string> = {};
     for (const [headerName, source] of Object.entries(entry.provider.headers ?? {})) {
       if (video && VIDEO_CONNECTION_OMITTED_HEADERS.has(headerName.toLowerCase())) continue;
+      if (glm && entry.provider.catalogPresetId === "zhipu-glm-cn") continue;
       const reference = entry.credentialBindings[source.env];
       if (reference === undefined) return undefined;
       try {
@@ -1752,6 +1762,8 @@ export class ProviderCatalogManager {
         ...input,
         credentialBindings: { ...input.credentialBindings },
         upstreamListing: existing?.upstreamListing,
+        glmRealtimeSource: existing?.provider.catalogPresetId === input.provider.catalogPresetId
+          && existing?.credentialOrigin === input.credentialOrigin ? existing?.glmRealtimeSource : undefined,
         ...(existing?.nativeCredentialReferenceId === undefined
           ? {}
           : { nativeCredentialReferenceId: existing.nativeCredentialReferenceId }),
@@ -1794,16 +1806,21 @@ export class ProviderCatalogManager {
     const source = this.#withdrawalSource(captured);
     try {
       const spec = this.#modelDiscoverySpec(captured);
-      const { models: discovered, listedIds, complete } = await fetchProviderModelCatalog({ ...spec, includeNonChat: true }, fetchImpl);
-      return await this.#mutate(async () => {
-        const current = this.#entries.get(normalized);
-        if (current === undefined || current.version !== captured.version || this.#modelDiscoveries.get(normalized) !== discovery) {
+      const assertCurrent = () => {
+        assertAuthorityCurrent?.();
+        if (this.#entries.get(normalized)?.version !== captured.version || this.#modelDiscoveries.get(normalized) !== discovery)
           throw new Error("Provider configuration changed during model catalog refresh.");
-        }
         if (credentialGenerations.some(({ reference, generation }) => {
           const credential = this.#credentials.find(reference);
           return credential?.configured !== true || credential.generation !== generation;
         })) throw new Error("Provider credentials changed during model catalog refresh.");
+      };
+      const { models: discovered, listedIds, complete, glmAccess, directoryFailure } = await discoverVoiceCatalog({ ...spec, includeNonChat: true }, fetchImpl,
+        captured.provider.catalogPresetId, source && captured.credentialOrigin === new URL(GLM_API_BASE).origin ? this.#realtimeDial : undefined, assertCurrent);
+      const result = await this.#mutate(async () => {
+        assertCurrent();
+        const current = this.#entries.get(normalized)!;
+        const glmRealtimeSource = glmAccess === "available" ? source : glmAccess === "unavailable" ? undefined : current.glmRealtimeSource;
         const customPiApi = current.backendId === this.#nativeBackendId && current.kind === "custom_endpoint"
           ? current.provider.api
           : undefined;
@@ -1815,7 +1832,8 @@ export class ProviderCatalogManager {
         const additions = discovered.filter(model => !known.has(model.id)).map(model => {
           const managed = discoveredManagedModel(model, customPiApi);
           return codexApiKeyResponses && model.cost !== undefined && isManagedChatModel(managed) ? { ...managed, cost: model.cost } : managed;
-        }).filter(model => isManagedChatModel(model) || isManagedSpeechModel(model));
+        }).filter(model => isManagedChatModel(model) || isManagedSpeechModel(model) || realtimeModelAllowed(model, spec.baseUrl, current.credentialOrigin,
+          { preset: current.provider.catalogPresetId, verified: glmAccess === "available" }));
         const updatedModelIds: string[] = [];
         const retained = current.provider.models.map(model => {
           const update = updates.get(model.id);
@@ -1832,14 +1850,14 @@ export class ProviderCatalogManager {
         const candidates = complete && reviewOwner !== undefined && source !== undefined
           ? tracked.filter(model => !listedIds.has(model.id))
           : [];
-        if (discovered.length === 0 && (listedIds.size > 0 || candidates.length === 0)) throw new ProviderModelDiscoveryError("invalid_response");
+        if (discovered.length === 0 && glmAccess !== "unavailable" && (listedIds.size > 0 || candidates.length === 0)) throw new ProviderModelDiscoveryError("invalid_response");
         const upstreamListing = tracked.length > 0 ? { source: source!, modelIds: tracked.map(model => model.id).sort() } : undefined;
         const changed = additions.length > 0 || updatedModelIds.length > 0
-          || JSON.stringify(upstreamListing) !== JSON.stringify(current.upstreamListing);
+          || JSON.stringify(upstreamListing) !== JSON.stringify(current.upstreamListing) || glmRealtimeSource !== current.glmRealtimeSource;
         assertAuthorityCurrent?.();
         if (changed) {
           const next: ManagedProviderEntry = { ...current, provider: { ...current.provider, models },
-            upstreamListing, version: current.version + 1n, updatedAt: this.#now() };
+            upstreamListing, glmRealtimeSource, version: current.version + 1n, updatedAt: this.#now() };
           validateProviderEntry(next);
           this.#entries.set(normalized, next);
           await this.#bumpAndPersist(() => this.#entries.set(normalized, current));
@@ -1858,6 +1876,8 @@ export class ProviderCatalogManager {
           ...(discovery.review ? { withdrawalReview: discovery.review.review } : {})
         };
       });
+      if (directoryFailure) throw directoryFailure.error;
+      return result;
     } finally {
       if (discovery.review === undefined && this.#modelDiscoveries.get(normalized) === discovery) this.#modelDiscoveries.delete(normalized);
     }
@@ -2513,7 +2533,7 @@ export class ProviderCatalogManager {
     else if ((native !== undefined || entry.kind === "oauth" || entry.kind === "subscription") && (nativeReference === undefined || existing.length === 0)) authenticationState = "signed_out";
     else if (providerEnvironmentNames(entry.provider).size > 0 && existing.length === 0) authenticationState = "signed_out";
     else authenticationState = "authenticated";
-    const { upstreamListing: _listing, ...descriptor } = entry;
+    const { upstreamListing: _listing, glmRealtimeSource: _voice, ...descriptor } = entry;
     const kind = this.#catalogBackendKind(entry.backendId);
     return {
       ...descriptor,
@@ -2752,12 +2772,14 @@ function providerForStorage(entry: ManagedProviderEntry): StoredProviderEntry {
     credentialBindings: sourceBindings,
     version: sourceVersion,
     upstreamListing,
+    glmRealtimeSource,
     ...metadata
   } = entry;
   const { headers: _headers, models: sourceModels, ...provider } = sourceProvider;
   return {
     ...metadata,
     ...(upstreamListing === undefined ? {} : { upstreamListing }),
+    ...(glmRealtimeSource === undefined ? {} : { glmRealtimeSource }),
     provider: {
       ...provider,
       models: sourceModels.map(({ api, baseUrl, ...model }) => ({ ...model,
@@ -2824,6 +2846,7 @@ function providerFromStorage(entry: StoredProviderEntry): ManagedProviderEntry {
     credentialEnvironmentReferences,
     version,
     upstreamListing,
+    glmRealtimeSource,
     ...metadata
   } = entry;
   const { headerEnvironmentReferences, ...provider } = storedProvider;
@@ -2836,6 +2859,7 @@ function providerFromStorage(entry: StoredProviderEntry): ManagedProviderEntry {
   return {
     ...metadata,
     ...(upstreamListing == null ? {} : { upstreamListing }),
+    ...(glmRealtimeSource == null ? {} : { glmRealtimeSource }),
     provider: { ...provider, ...(headers === undefined ? {} : { headers }),
       models: Array.isArray(provider.models) ? provider.models.map(({ api, baseUrl, ...model }) => ({ ...model,
         ...(api == null ? {} : { api }),
@@ -2991,6 +3015,8 @@ function validateProviderEntry(entry: ManagedProviderEntry): void {
   if (typeof entry.enabled !== "boolean" || typeof entry.version !== "bigint" || entry.version < 1n
     || !Number.isSafeInteger(entry.updatedAt) || entry.updatedAt < 0) throw new Error("Provider configuration metadata is malformed.");
   if (!isRecord(entry.provider)) throw new Error("Provider configuration must be an object.");
+  if (entry.glmRealtimeSource !== undefined && (typeof entry.glmRealtimeSource !== "string" || !/^[a-f0-9]{64}$/u.test(entry.glmRealtimeSource)))
+    throw new Error("Invalid realtime discovery source.");
   if (entry.upstreamListing !== undefined && (!isRecord(entry.upstreamListing) || !/^[a-f0-9]{64}$/u.test(entry.upstreamListing.source)
     || !Array.isArray(entry.upstreamListing.modelIds) || entry.upstreamListing.modelIds.length > 10_000
     || new Set(entry.upstreamListing.modelIds).size !== entry.upstreamListing.modelIds.length

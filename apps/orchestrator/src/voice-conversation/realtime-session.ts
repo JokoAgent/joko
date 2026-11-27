@@ -3,16 +3,24 @@ import { Agent, ProxyAgent, WebSocket } from "undici";
 import type { DesktopRealtimePlaybackPosition } from "@joko/contracts";
 import { createSocks5Dispatcher } from "@joko/outbound-network";
 import type { RealtimeConnection } from "./models.js";
+import { GLM_REALTIME_MODEL, glmSessionUpdate } from "./realtime-protocol.js";
+import { handoffTaskFunction, RealtimeTaskHandoffs, type RealtimeHandoffEvent } from "./realtime-handoff.js";
 
-export type RealtimeDial = (binding: RealtimeConnection, signal: AbortSignal, assertCurrent: () => void) => Promise<WebSocket>;
+export type RealtimeDial = (binding: RealtimeConnection, signal: AbortSignal, assertCurrent: () => void, handshakeStatus?: (status: number) => void) => Promise<WebSocket>;
 export function realtimeDial(resolveProxy?: (url: string, signal: AbortSignal) => Promise<string | undefined | null>): RealtimeDial {
-  return async (binding, signal, assertCurrent) => {
+  return async (binding, signal, assertCurrent, handshakeStatus) => {
     const target = new URL(binding.url); target.protocol = target.protocol === "wss:" ? "https:" : "http:";
     const proxy = await resolveProxy?.(target.href, signal); signal.throwIfAborted(); assertCurrent();
     const webSocket = { maxPayloadSize: 2 * 1024 * 1024 };
     const dispatcher = !proxy ? new Agent({ webSocket }) : /^socks5h?:/.test(proxy) ? createSocks5Dispatcher(proxy) : new ProxyAgent({ uri: proxy, webSocket });
     try {
-      const socket = new WebSocket(binding.url, { headers: { ...binding.headers }, dispatcher });
+      const observed = handshakeStatus ? dispatcher.compose(dispatch => (options, handler) => dispatch(options, {
+        ...handler, onHeaders(status, headers, resume, statusText) {
+          handshakeStatus(status);
+          return handler.onHeaders?.(status, headers, resume, statusText) ?? true;
+        }
+      })) : dispatcher;
+      const socket = new WebSocket(binding.url, { headers: { ...binding.headers }, dispatcher: observed });
       socket.addEventListener("close", () => { void dispatcher.destroy().catch(() => {}); }, { once: true });
       return socket;
     } catch (error) { void dispatcher.destroy().catch(() => {}); throw error; }
@@ -53,9 +61,28 @@ export class RealtimeVoiceSession {
   readonly #cancelEvents = new Map<string, string>();
   #lastSample?: number;
   #resamplePosition = 0;
-  readonly #inputs = new Set<string>();
+  readonly #inputs = new Map<string, { started: boolean; committed: boolean; state: "pending" | "ready" | "failed" }>();
+  readonly #responses = new Set<string>();
+  readonly #handoffs?: RealtimeTaskHandoffs;
+  #speaking?: string;
+  // Undefined means no request. Null means a continuation or multiple unassigned inputs.
+  #queuedInput?: string | null;
+  #requestedInput?: string | null;
+  #wireResponse?: string;
+  #discardRequested = false;
+  #continuation = false;
   constructor(readonly binding: RealtimeConnection, readonly selectedVoice: string, readonly instructions: string,
-    readonly assertCurrent: () => void, readonly transcript: Transcript, readonly dial: RealtimeDial) {}
+    readonly assertCurrent: () => void, readonly transcript: Transcript, readonly dial: RealtimeDial,
+    handoff?: (inputId: string) => Promise<boolean>) {
+    if (handoff) this.#handoffs = new RealtimeTaskHandoffs(binding.protocol === "glm-realtime",
+      id => { const input = this.#inputs.get(id); return input?.committed ? input.state : undefined; },
+      id => { this.check(); return handoff(id); },
+      (wireId, accepted) => {
+        this.#send({ type: "conversation.item.create", item: { type: "function_call_output", ...(wireId ? { call_id: wireId } : {}),
+          output: JSON.stringify({ status: accepted ? "accepted" : "not_accepted" }) } });
+        this.#continuation = true; this.#requestReply();
+      }, () => this.close());
+  }
 
   async open(): Promise<void> {
     const signal = this.#lifetime.signal;
@@ -69,6 +96,10 @@ export class RealtimeVoiceSession {
         signal.addEventListener("abort", aborted, { once: true });
         const opened = () => {
           try {
+            if (this.binding.protocol === "glm-realtime") {
+              this.#send(glmSessionUpdate(this.selectedVoice, this.instructions, this.#handoffs !== undefined));
+              return;
+            }
             const turn = { type: "server_vad", silence_duration_ms: 500 };
             const session = this.binding.protocol === "openai-realtime" ? {
               type: "realtime", instructions: this.instructions, output_modalities: ["audio"],
@@ -77,7 +108,9 @@ export class RealtimeVoiceSession {
                 output: { format: { type: "audio/pcm", rate: 24000 }, voice: this.selectedVoice } }
             } : { instructions: this.instructions, voice: this.selectedVoice, modalities: ["text", "audio"], input_audio_format: "pcm",
               output_audio_format: "pcm", turn_detection: { ...turn, threshold: 0.5 } };
-            this.#send({ type: "session.update", session });
+            const tools = this.binding.protocol === "qwen-audio-realtime"
+              ? [{ type: "function", function: handoffTaskFunction }] : [{ type: "function", ...handoffTaskFunction }];
+            this.#send({ type: "session.update", session: this.#handoffs ? { ...session, tools } : session });
           } catch { this.close(); }
         };
         socket.addEventListener("open", opened, { once: true });
@@ -89,7 +122,11 @@ export class RealtimeVoiceSession {
             this.assertCurrent();
             if (typeof event.data !== "string" || event.data.length > 2 * 1024 * 1024) throw new Error("realtime_message");
             const item = JSON.parse(event.data);
-            if (item.type === "session.updated") { this.#ready = true; signal.removeEventListener("abort", aborted); resolve(); }
+            if (item.type === "session.updated") {
+              if (this.binding.protocol === "glm-realtime" && (item.session?.model && item.session.model !== GLM_REALTIME_MODEL ||
+                item.session?.turn_detection?.create_response === true)) throw new Error("realtime_configuration");
+              this.#ready = true; signal.removeEventListener("abort", aborted); resolve();
+            }
             else if (item.type === "error") {
               if (!this.#isCancellationReply(item.error)) throw new Error("realtime_failed");
             }
@@ -106,49 +143,88 @@ export class RealtimeVoiceSession {
     this.assertCurrent();
     const socket = this.#socket;
     if (this.#lifetime.signal.aborted || socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 512_000) throw new Error("realtime_unavailable");
-    socket.send(JSON.stringify(message));
+    socket.send(JSON.stringify(this.binding.protocol === "glm-realtime" ? { ...message, client_timestamp: Date.now() } : message));
   }
   #isCancellationReply(error?: { code?: string; type?: string; param?: string; event_id?: string }): boolean {
     if (!error) return false;
     for (const [responseId, eventId] of this.#cancelEvents) {
       if (eventId === error.event_id) {
         this.#cancelEvents.delete(responseId);
-        return error.code === "response_cancel_not_active" || error.type === "invalid_request_error";
+        return error.code === "response_cancel_not_active" || error.type === "invalid_request_error" ||
+          this.binding.protocol === "glm-realtime" && error.code === "stop_task_error";
       }
     }
     // A completed response can race a cancel on the same socket. Some providers omit the event ID.
-    const cancelled = error.code === "response_cancel_not_active" || (!error.event_id && this.#cancelEvents.size > 0
-      && error.type === "invalid_request_error" && error.param === "response.cancel");
+    const cancelled = !error.event_id && (error.code === "response_cancel_not_active" || this.#cancelEvents.size > 0
+      && (error.type === "invalid_request_error" && error.param === "response.cancel" ||
+        this.binding.protocol === "glm-realtime" && error.code === "stop_task_error"));
     if (cancelled && !error.event_id && this.#cancelEvents.size === 1) this.#cancelEvents.clear();
     return cancelled;
   }
-  #event(event: { type?: string; item_id?: string; content_index?: number; response_id?: string; response?: { id?: string; status?: string }; delta?: string; transcript?: string }): void {
+  #event(event: RealtimeHandoffEvent & { type?: string; item_id?: string; content_index?: number; response?: { id?: string; status?: string }; delta?: string; transcript?: string }): void {
     const { type, item_id: id, response_id: responseId } = event;
-    if (type === "response.created" && event.response?.id && event.response.id !== this.#response) {
+    if (type === "response.created" && event.response?.id) {
+      const response = event.response.id;
+      if (typeof response !== "string" || response.length > 256) throw new Error("realtime_unbound_response");
+      if (this.#responses.has(response)) return;
+      if (this.binding.protocol === "glm-realtime" && (this.#wireResponse || this.#requestedInput === undefined)) throw new Error("realtime_unbound_response");
       if (++this.#responseGeneration > 2000) throw new Error("realtime_limit");
-      this.#response = event.response.id;
+      const requested = this.#requestedInput !== undefined;
+      const origin = requested ? this.#requestedInput : this.#queuedInput;
+      if (!requested) this.#queuedInput = undefined;
+      this.#responses.add(response);
+      this.#wireResponse = this.#response = response;
+      this.#requestedInput = undefined;
+      this.#continuation = false;
+      this.#handoffs?.begin(response, this.#speaking ? undefined : origin ?? undefined);
+      if (this.#discardRequested) { this.#discardRequested = false; this.interrupt(); }
     } else if (type === "response.done" && event.response?.id) {
+      this.#handoffs?.done(event.response.id, event.response.status === "completed");
       if (event.response.status === "cancelled") this.#cancelEvents.delete(event.response.id);
       for (const item of this.#outputs.values()) {
         if (item.response !== event.response.id) continue;
         item.done = true;
-        if (item.reconciled) this.#deleteQwenItem(item);
+        if (item.reconciled) this.#deleteCompletedItem(item);
       }
       if (event.response.id === this.#response) {
         if (event.response.status === "failed") throw new Error("realtime_failed");
         this.#response = undefined;
       }
+      if (event.response.id === this.#wireResponse) { this.#wireResponse = undefined; this.#requestReply(); }
     } else if (type === "input_audio_buffer.speech_started") {
+      if (id) {
+        const input = this.#input(id);
+        if (input.started) return;
+        input.started = true;
+      }
+      this.#handoffs?.clear();
+      this.#speaking = id;
+      if (this.#requestedInput !== undefined) this.#discardRequested = true;
       this.#interruptThrough = this.#responseGeneration;
       this.#dropAudio(this.#responseGeneration);
       this.#interrupted = true;
       this.#wake?.();
-    }
-    else if (type === "input_audio_buffer.committed" && typeof id === "string" && id.length <= 256) {
-      if (this.#inputs.size >= 2000) throw new Error("realtime_limit");
-      this.#inputs.add(id);
-    } else if (type === "conversation.item.input_audio_transcription.completed" && id && this.#inputs.delete(id) && event.transcript) {
-      this.transcript(id, "user", event.transcript);
+    } else if (type === "input_audio_buffer.speech_stopped" && this.#speaking === id) {
+      this.#speaking = undefined; this.#requestReply();
+    } else if (type === "input_audio_buffer.committed" && id) {
+      const input = this.#input(id);
+      if (input.committed) return;
+      input.committed = true;
+      if (this.#requestedInput !== undefined) this.#discardRequested = true;
+      this.#handoffs?.clear();
+      this.#queuedInput = this.#queuedInput === undefined ? id : null;
+      this.#requestReply();
+    } else if ((type === "conversation.item.input_audio_transcription.completed" || type === "conversation.item.input_audio_transcription.failed") && id) {
+      const input = this.#inputs.get(id);
+      if (!input || input.state !== "pending") return;
+      const text = event.transcript;
+      if (type.endsWith(".completed") && typeof text === "string" && text.length <= 32_000 && text.trim()) {
+        this.transcript(id, "user", text);
+        input.state = "ready";
+      } else input.state = "failed";
+      this.#handoffs?.flush();
+    } else if (type === "response.function_call_arguments.done") {
+      if (responseId === this.#response && this.#responseGeneration > this.#silencedThrough) this.#handoffs?.receive(event);
     } else if (responseId && responseId === this.#response && this.#responseGeneration > this.#silencedThrough) {
       if (type === "response.audio.delta" || type === "response.output_audio.delta") {
         if (typeof event.delta !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(event.delta)) throw new Error("realtime_audio");
@@ -228,6 +304,7 @@ export class RealtimeVoiceSession {
     this.check();
     const through = throughResponse ?? this.#responseGeneration;
     if (through > this.#responseGeneration) throw new Error("realtime_sequence");
+    if (through === this.#responseGeneration) this.#handoffs?.clear();
     if (this.#response && this.#responseGeneration <= through) {
       const eventId = "cancel_" + randomUUID();
       this.#send({ type: "response.cancel", event_id: eventId });
@@ -243,14 +320,42 @@ export class RealtimeVoiceSession {
       if (this.binding.protocol === "openai-realtime") {
         const heard = playing ? Math.min(position.sampleOffset, item.delivered) : 0;
         this.#send({ type: "conversation.item.truncate", item_id: item.itemId, content_index: item.contentIndex, audio_end_ms: Math.floor(heard / 24) });
-      } else this.#deleteQwenItem(item);
+      } else this.#deleteCompletedItem(item);
       item.reconciled = true;
     }
     this.#dropAudio(through);
     if (throughResponse === undefined) { this.#interrupted = true; this.#wake?.(); }
   }
-  #deleteQwenItem(item: OutputItem): void {
-    if (this.binding.protocol !== "qwen-audio-realtime" || !item.done || this.#deletedItems.has(item.itemId)) return;
+  #input(id: string) {
+    if (typeof id !== "string" || !id || id.length > 256) throw new Error("realtime_input");
+    let input = this.#inputs.get(id);
+    if (!input) {
+      if (this.#inputs.size >= 2000) throw new Error("realtime_limit");
+      input = { started: false, committed: false, state: "pending" };
+      this.#inputs.set(id, input);
+    }
+    return input;
+  }
+
+  deliverResult(taskId: string, text: string): void {
+    this.check();
+    this.#send({ type: "conversation.item.create", item: { type: "message", role: "system", content: [
+      { type: "input_text", text: JSON.stringify({ taskResult: { taskId, text: text.slice(0, 32_000) } }) }
+    ] } });
+    this.#continuation = true; this.#requestReply();
+  }
+
+  #requestReply(): void {
+    if (this.#speaking || this.#wireResponse || this.#requestedInput !== undefined || this.#handoffs?.waiting) return;
+    if (this.binding.protocol === "glm-realtime") {
+      if (this.#queuedInput === undefined && !this.#continuation) return;
+    } else if (!this.#continuation || this.#queuedInput !== undefined) return;
+    this.#requestedInput = this.#queuedInput ?? null;
+    this.#queuedInput = undefined; this.#continuation = false;
+    this.#send({ type: "response.create" });
+  }
+  #deleteCompletedItem(item: OutputItem): void {
+    if (this.binding.protocol === "openai-realtime" || !item.done || this.#deletedItems.has(item.itemId)) return;
     this.#send({ type: "conversation.item.delete", item_id: item.itemId });
     this.#deletedItems.add(item.itemId);
   }
@@ -264,6 +369,7 @@ export class RealtimeVoiceSession {
   close(): void {
     if (this.#lifetime.signal.aborted) return;
     this.#lifetime.abort(); this.#wake?.(); this.#chunks = []; this.#bytes = 0; this.#lastRead = undefined;
-    this.#outputs.clear(); this.#deletedItems.clear(); this.#inputs.clear(); this.#cancelEvents.clear(); this.#socket?.close(); this.#socket = undefined;
+    this.#handoffs?.clear(); this.#outputs.clear(); this.#deletedItems.clear(); this.#inputs.clear(); this.#responses.clear();
+    this.#cancelEvents.clear(); this.#socket?.close(); this.#socket = undefined;
   }
 }

@@ -11,6 +11,16 @@ export const SPEECH_PROTOCOLS = [
   'dashscope-tts',
 ] as const;
 export type SpeechProtocol = (typeof SPEECH_PROTOCOLS)[number];
+export type RealtimeProtocol = 'openai-realtime' | 'qwen-audio-realtime' | 'glm-realtime';
+export function isRealtimeProtocol(value: string): value is RealtimeProtocol {
+  return value === 'openai-realtime' || value === 'qwen-audio-realtime' || value === 'glm-realtime';
+}
+export const GLM_REALTIME_VOICES = ['tongtong', 'female-tianmei', 'male-qn-daxuesheng', 'male-qn-jingying', 'lovely_girl', 'female-shaonv'] as const;
+export function defaultRealtimeVoice(protocol: string | undefined, modelId: string): string {
+  if (protocol === 'glm-realtime') return GLM_REALTIME_VOICES[0];
+  if (protocol === 'qwen-audio-realtime') return modelId.startsWith('qwen-audio-3.1-') ? 'longanqian_v3.1' : 'longanqian';
+  return 'marin';
+}
 export type SpeechSpeedRange = { min: number; max: number } | null;
 
 /** Native synthesis limits, shared by settings and Main. Compatible proxies must

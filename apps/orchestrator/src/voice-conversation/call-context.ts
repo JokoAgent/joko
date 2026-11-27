@@ -311,7 +311,7 @@ export class VoiceCallContext {
     }
   }
 
-  deliverResult(id: string, text: string): void {
+  deliverResult(id: string, text: string, realtime?: { deliverResult(taskId: string, text: string): void }): void {
     const task = this.record.handoffs.find(
       (item) => item.id === id && item.state === "accepted",
     );
@@ -320,6 +320,7 @@ export class VoiceCallContext {
     task.result = text;
     this.publish();
     if (this.stopped) return;
+    if (realtime) { realtime.deliverResult(id, text); return; }
     const input = this.record.turns.find((turn) => turn.id === task.inputId);
     if (!input) return;
     this.tail = this.tail
