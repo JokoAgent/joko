@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { Suspense, act, use, type ReactNode } from "react";
+import { Suspense, act, cloneElement, use, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -113,6 +113,43 @@ describe("SchedulesPage empty states", () => {
 });
 
 describe("SchedulesPage unread history", () => {
+  const historyRow = (id: string): ScheduleView["history"][number] => ({
+    id, runId: id, sessionId: "", state: "completed", scheduledAt: 1, triggeredAt: 1, finishedAt: 2, zeroCost: true, costAttribution: "zero"
+  });
+
+  it("keeps a loaded older page through an ordinary controller refresh", async () => {
+    const listScheduleRunHistory = vi.fn<AppController["listScheduleRunHistory"]>(async (_id, token) => ({
+      history: [historyRow(token || "recent")], nextPageToken: token ? undefined : "older", totalSize: 2
+    }));
+    let refreshPage!: () => void;
+    const container = await renderSchedules([pausedSchedule()], [], { listScheduleRunHistory }, undefined, page => {
+      refreshPage = () => roots.at(-1)!.render(cloneElement(page, { controller: { ...page.props.controller } }));
+      return page;
+    });
+    await act(async () => { buttonsWithText(container, "scheduler.loadMore")[0]!.click(); });
+    expect(container.querySelectorAll(".schedule-history-card")).toHaveLength(2);
+    await act(async () => refreshPage());
+    expect(container.querySelectorAll(".schedule-history-card")).toHaveLength(2);
+    expect(listScheduleRunHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a late mark-all-read receipt on the original schedule", async () => {
+    const first = { ...pausedSchedule(), id: "a", name: "A", unreadRunCount: 1 };
+    const second = { ...first, id: "b", name: "B" };
+    const listScheduleRunHistory = vi.fn<AppController["listScheduleRunHistory"]>(async id => ({ history: [historyRow(id)], totalSize: 1 }));
+    let finish!: (count: number) => void;
+    const markScheduleRunsRead = vi.fn(() => new Promise<number>(resolve => { finish = resolve; }));
+    const container = await renderSchedules([first, second], [], { listScheduleRunHistory, markScheduleRunsRead, refresh: vi.fn(async () => {}) });
+    await act(async () => { buttonsWithText(container, "scheduler.markScheduleRunsRead")[0]!.click(); });
+    expect(markScheduleRunsRead).toHaveBeenCalledWith(first.id);
+    await act(async () => { container.querySelectorAll<HTMLButtonElement>(".schedule-master__row-main")[1]!.click(); });
+    expect(container.querySelector(".schedule-detail__header h2")?.textContent).toBe(second.name);
+    await act(async () => finish(1));
+    expect(container.querySelector(".schedule-history-card.is-unread")).not.toBeNull();
+    expect(container.querySelector(".schedule-history__notice")).toBeNull();
+    expect(buttonsWithText(container, "scheduler.markScheduleRunsRead")[0]?.disabled).toBe(false);
+  });
+
   it("loads the bound Automation's successful history when its task is unavailable", async () => {
     const schedule: ScheduleView = {
       ...pausedSchedule(), id: "bound-manual", name: "Retained Automation", enabled: true,
@@ -180,9 +217,9 @@ describe("SchedulesPage unread history", () => {
 
 async function renderSchedules(schedules: readonly ScheduleView[], sessions: readonly SessionView[] = [],
   historyActions?: Partial<Pick<AppController, "acknowledgeSessionError" | "acknowledgeSessionAttention" | "markAllScheduleRunsRead"
-    | "refresh" | "listScheduleRunHistory" | "runSchedule">>,
+    | "refresh" | "listScheduleRunHistory" | "markScheduleRunsRead" | "runSchedule">>,
   editor?: { readonly targets: readonly TargetView[]; readonly saveSchedule: AppController["saveSchedule"] },
-  wrap?: (page: ReactNode) => ReactNode
+  wrap?: (page: ReactElement<ComponentProps<typeof SchedulesPage>>) => ReactNode
 ): Promise<HTMLDivElement> {
   const targets = editor?.targets ?? [];
   const snapshot = { ...emptySnapshot(), revision: 1n, schedules, sessions, targets };
