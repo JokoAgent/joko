@@ -4903,6 +4903,7 @@ const en = {
   "workspace.loadingEntry": "Loading {name}",
   "workspace.binary": "Binary file",
   "workspace.previewTruncated": "Preview truncated",
+  "workspace.changedToBinary": "The file on disk is no longer editable as text. Your draft is still open.",
   "workspace.sourceView": "Source",
   "workspace.renderedPreview": "Preview",
   "workspace.showSource": "Show source",
@@ -6509,6 +6510,10 @@ const en = {
   ,"worktree.current": "current"
   ,"worktree.refreshRemote": "Refresh remote branches before creating"
   ,"worktree.branch.sync": "Update selected branch"
+  ,"worktree.branch.rebase": "Rebase local commits"
+  ,"worktree.branch.rebaseDescription": "Replay {count} local commits on {branch} onto {upstream}? This rewrites their commit IDs."
+  ,"worktree.branch.conflictFiles": "Conflicting files"
+  ,"worktree.branch.rebaseRestored": "A local commit conflicted during replay. The original branch was restored."
   ,"worktree.branch.syncing": "Updating branch…"
   ,"worktree.branch.refresh": "Refresh branch status"
   ,"worktree.branch.counts": "Ahead {ahead} · Behind {behind} · Local changes {dirty}"
@@ -10521,6 +10526,7 @@ const zhBase: Record<MessageKey, string> = {
   "timeline.errorRuntimeMessage": "运行时未能完成任务的这一部分。",
   "timeline.errorRuntimeRecovery": "如果可以，请重试；若再次失败，请打开诊断并修复或切换运行时。",
   "workspace.cachedPreviewUnavailable": "正在显示缓存副本，暂时无法确认最新版本。",
+  "workspace.changedToBinary": "磁盘上的文件已无法作为文本编辑。你的草稿仍在此处。",
   "workspace.openPdfInSystem": "在系统中打开",
   "workspace.openPdfContainingFolder": "打开所在文件夹",
   "workspace.downloadDirectory": "下载文件夹",
@@ -10815,6 +10821,10 @@ const zhBase: Record<MessageKey, string> = {
   "worktree.current": "当前",
   "worktree.refreshRemote": "创建前刷新远端分支",
   "worktree.branch.sync": "更新所选分支",
+  "worktree.branch.rebase": "变基本地提交",
+  "worktree.branch.rebaseDescription": "将 {branch} 的 {count} 个本地提交变基到 {upstream}？这些提交的 ID 会改变。",
+  "worktree.branch.conflictFiles": "冲突文件",
+  "worktree.branch.rebaseRestored": "重放本地提交时发生冲突，已恢复原分支。",
   "worktree.branch.syncing": "正在更新分支…",
   "worktree.branch.refresh": "刷新分支状态",
   "worktree.branch.counts": "领先 {ahead} · 落后 {behind} · 本地变更 {dirty}",

@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -13,7 +13,8 @@ const git = async (cwd: string, ...args: string[]) => (await execute("git", args
   env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" } })).stdout.trim();
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true, maxRetries: 3 }); });
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "joko-branch-sync-")); roots.push(root);
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-branch-sync-")));
+  roots.push(root);
   const remote = join(root, "remote.git"), seed = join(root, "seed"), local = join(root, "local"), checkout = join(root, "linked");
   await git(root, "init", "--bare", remote); await git(root, "clone", remote, seed);
   await git(seed, "config", "user.email", "branch@example.test"); await git(seed, "config", "user.name", "Branch test");
@@ -26,9 +27,9 @@ async function fixture() {
     await writeFile(join(seed, name), content); await git(seed, "add", "."); await git(seed, "commit", "-m", "advance " + name);
     await git(seed, "push", "origin", "main"); return git(seed, "rev-parse", "HEAD");
   };
-  const sync = async (ref = "refs/heads/main", assertCurrent = () => {}) => {
+  const sync = async (ref = "refs/heads/main", assertCurrent = () => {}, rebase = false) => {
     const status = await readWorktreeBranchStatus(local, ref);
-    return syncWorktreeBranch({ cwd: local, sourceRef: ref, expectedRevision: status.revision, assertCurrent });
+    return syncWorktreeBranch({ cwd: local, sourceRef: ref, expectedRevision: status.revision, assertCurrent, rebase });
   };
   return { root, remote, seed, local, checkout, original, advance, sync };
 }
@@ -92,9 +93,50 @@ it("uses the configured upstream and refuses divergence, overlap and changed obs
   expect(await readFile(join(f.local, "tracked.txt"), "utf8")).toBe("owner edits\n");
   await git(f.local, "add", "tracked.txt"); await git(f.local, "commit", "-m", "owner edit");
   const own = await git(f.local, "rev-parse", "HEAD");
-  expect(await f.sync()).toMatchObject({ updated: 0, status: { blocked: "diverged", ahead: 1, behind: 1 } });
+  expect(await f.sync()).toMatchObject({ updated: 0, status: { blocked: "diverged", ahead: 1, behind: 1,
+    canRebase: false, conflictFiles: ["tracked.txt"] } });
+  expect(await f.sync(undefined, undefined, true)).toMatchObject({ updated: 0 });
   expect(await git(f.local, "rev-parse", "HEAD")).toBe(own);
 });
+it("rebases only a confirmed clean checkout onto the exact observed upstream", { timeout: 60_000 }, async () => {
+  const f = await fixture();
+  await writeFile(join(f.local, "other.txt"), "local commit\n");
+  await git(f.local, "add", "other.txt"); await git(f.local, "commit", "-m", "preserve this commit");
+  const own = await git(f.local, "rev-parse", "HEAD");
+  await git(f.local, "branch", "keep", own);
+  await f.advance(); await git(f.local, "fetch", "origin");
+  expect(await f.sync()).toMatchObject({ updated: 0, status: { blocked: "diverged", canRebase: true } });
+  const next = await f.advance("upstream.txt", "another\n");
+  expect(await f.sync(undefined, undefined, true)).toMatchObject({ updated: 0, status: { blocked: "changed" } });
+  expect(await git(f.local, "rev-parse", "HEAD")).toBe(own);
+  await git(f.local, "config", "rebase.updateRefs", "true");
+  expect(await f.sync(undefined, undefined, true)).toMatchObject({ updated: 2, status: { ahead: 1, behind: 0, dirtyFiles: 0 } });
+  expect(await git(f.local, "rev-parse", "HEAD^")).toBe(next);
+  expect(await git(f.local, "rev-parse", "keep")).toBe(own);
+  const { stdout: expectedCheckout } = await execute("git", ["cat-file", "--filters", "keep:other.txt"], { cwd: f.local, windowsHide: true });
+  expect(await readFile(join(f.local, "other.txt"), "utf8")).toBe(expectedCheckout);
+});
+
+it("protects ignored data, in-progress operations and intermediate replay conflicts", { timeout: 60_000 }, async () => {
+  const f = await fixture();
+  await writeFile(join(f.local, "tracked.txt"), "intermediate local edit\n");
+  await git(f.local, "commit", "-am", "intermediate");
+  await writeFile(join(f.local, "tracked.txt"), "initial\n");
+  await writeFile(join(f.local, ".gitignore"), "protected.txt\n");
+  await git(f.local, "add", "."); await git(f.local, "commit", "-m", "restore base content");
+  const own = await git(f.local, "rev-parse", "HEAD");
+  await f.advance(); await f.advance("protected.txt", "incoming\n"); await git(f.local, "fetch", "origin");
+  await writeFile(join(f.local, "protected.txt"), "preserve\n");
+  expect(await f.sync(undefined, undefined, true)).toMatchObject({ updated: 0, status: { canRebase: false } });
+  expect(await readFile(join(f.local, "protected.txt"), "utf8")).toBe("preserve\n");
+  await rm(join(f.local, "protected.txt"));
+  const marker = join(f.local, ".git", "MERGE_HEAD"); await writeFile(marker, own + "\n");
+  expect((await readWorktreeBranchStatus(f.local, "refs/heads/main")).canRebase).toBe(false); await rm(marker);
+  expect(await f.sync(undefined, undefined, true)).toMatchObject({ updated: 0, errorCode: "rebase-conflict" });
+  expect(await git(f.local, "rev-parse", "HEAD")).toBe(own);
+  expect(await git(f.local, "status", "--porcelain")).toBe("");
+});
+
 it("updates another worktree in place, blocks ignored-file collisions, and rejects missing or malformed sources", { timeout: 40_000 }, async () => {
   const f = await fixture(); await git(f.local, "checkout", "-b", "work"); await git(f.local, "worktree", "add", f.checkout, "main");
   const next = await f.advance(); expect((await f.sync()).updated).toBe(1);

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
+import { inspectDivergence, rebaseCheckout } from "./branch-rebase.js";
 import { GitCommandError, runGit } from "./git.js";
 import { WorktreeServiceError } from "./errors.js";
 import { WorktreeOperationControl } from "./operation.js";
@@ -14,13 +15,15 @@ export interface WorktreeBranchStatus {
   readonly ahead: number;
   readonly behind: number;
   readonly dirtyFiles: number;
+  readonly canRebase?: boolean;
+  readonly conflictFiles?: string[];
   readonly blocked?: "no-remote" | "missing-remote" | "not-local" | "multiple-checkouts" | "diverged" | "conflict" | "changed";
   readonly revision: string;
 }
 export interface WorktreeBranchSyncResult {
   readonly status: WorktreeBranchStatus;
   readonly updated: number;
-  readonly errorCode?: "busy";
+  readonly errorCode?: "busy" | "rebase-conflict";
 }
 interface Inspection {
   readonly detection: WorktreeCwdDetection;
@@ -42,13 +45,14 @@ export async function readWorktreeBranchStatus(cwd: string, sourceRef: string, o
   return (await inspect(cwd, sourceRef, new WorktreeOperationControl(options, 30_000))).status;
 }
 
-/** An explicit, source-bound update. Never reset, stash, rebase, force a local
- * ref, or share the task-creation queue. Unknown native outcomes belong to the
+/** An explicit, source-bound update. Fast forward unless the user confirmed an
+ * eligible diverged checkout at this exact revision. Unknown native outcomes belong to the
  * caller's durable effect receipt and must not be automatically retried. */
 export async function syncWorktreeBranch(input: {
   readonly cwd: string;
   readonly sourceRef: string;
   readonly expectedRevision: string;
+  readonly rebase?: boolean;
   readonly assertCurrent: () => void;
 }, options?: WorktreeCallOptions): Promise<WorktreeBranchSyncResult> {
   const control = new WorktreeOperationControl(options, 6 * 60_000);
@@ -56,7 +60,7 @@ export async function syncWorktreeBranch(input: {
   const before = await inspect(input.cwd, input.sourceRef, control);
   input.assertCurrent(); control.check();
   if (before.status.revision !== input.expectedRevision) return changed(before);
-  if (before.status.blocked) return { status: before.status, updated: 0 };
+  if (input.rebase ? !before.status.canRebase : before.status.blocked) return { status: before.status, updated: 0 };
   const key = before.detection.gitCommonDirectory;
   if (mutations.has(key)) return { status: before.status, updated: 0, errorCode: "busy" };
   mutations.add(key);
@@ -81,7 +85,8 @@ export async function syncWorktreeBranch(input: {
     const fetched = await inspect(input.cwd, input.sourceRef, control);
     input.assertCurrent(); control.check();
     if (!sameSource(locked, fetched)) return changed(fetched);
-    if (fetched.status.blocked) return { status: fetched.status, updated: 0 };
+    if (input.rebase && fetched.status.revision !== locked.status.revision) return changed(fetched);
+    if (fetched.status.blocked && !(input.rebase && fetched.status.canRebase)) return { status: fetched.status, updated: 0 };
     if (fetched.status.remoteOnly) {
       const updated = await count(fetched.detection.repositoryRoot,
         locked.remoteCommit ? `${locked.remoteCommit}..${fetched.remoteCommit}` : fetched.remoteCommit!, control);
@@ -89,7 +94,7 @@ export async function syncWorktreeBranch(input: {
       return { status: fetched.status, updated };
     }
     if (!fetched.status.behind) return { status: fetched.status, updated: 0 };
-    await git(fetched.detection.repositoryRoot, ["merge-base", "--is-ancestor", fetched.localCommit!, fetched.remoteCommit!], control);
+    if (!input.rebase) await git(fetched.detection.repositoryRoot, ["merge-base", "--is-ancestor", fetched.localCommit!, fetched.remoteCommit!], control);
     input.assertCurrent(); control.check();
     const writeObservation = await inspect(input.cwd, input.sourceRef, control);
     input.assertCurrent(); control.check();
@@ -104,10 +109,18 @@ export async function syncWorktreeBranch(input: {
           input.assertCurrent();
           return changed(current);
         }
-        // Native merge protects tracked, ignored and untracked collisions and
-        // retains unrelated local edits. It never creates a merge commit.
-        await runGit(["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", fetched.remoteCommit!],
-          fetched.checkout, control, { environment, timeoutCapMs: 6 * 60_000 });
+        if (input.rebase) {
+          const rebased = await rebaseCheckout(fetched.checkout, fetched.localRef!, fetched.localCommit!, fetched.remoteCommit!, control, input.assertCurrent);
+          if (!rebased) {
+            input.assertCurrent();
+            const refreshed = await inspect(input.cwd, input.sourceRef, control);
+            input.assertCurrent();
+            return { status: { ...refreshed.status, canRebase: false }, updated: 0, errorCode: "rebase-conflict" };
+          }
+        } else {
+          await runGit(["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", fetched.remoteCommit!],
+            fetched.checkout, control, { environment, timeoutCapMs: 6 * 60_000 });
+        }
       } else {
         // Local fetch also refuses a branch checked out by another process
         // at write time. update-ref alone does not supply that protection.
@@ -117,7 +130,7 @@ export async function syncWorktreeBranch(input: {
     } catch (error) {
       input.assertCurrent();
       const refreshed = await inspect(input.cwd, input.sourceRef, control); input.assertCurrent();
-      if (refreshed.status.blocked) return { status: refreshed.status, updated: 0 };
+      if (refreshed.status.blocked && !input.rebase) return { status: refreshed.status, updated: 0 };
       if (error instanceof GitCommandError && /would be overwritten|local changes/iu.test(error.stderr)) {
         return { status: { ...refreshed.status, blocked: "conflict" }, updated: 0 };
       }
@@ -126,7 +139,8 @@ export async function syncWorktreeBranch(input: {
     }
     input.assertCurrent(); control.check();
     const completed = await inspect(input.cwd, input.sourceRef, control); input.assertCurrent();
-    if (!sameSource(fetched, completed, true) || completed.localCommit !== fetched.remoteCommit) return changed(completed);
+    if (!sameSource(fetched, completed, true) || completed.remoteCommit !== fetched.remoteCommit
+      || (input.rebase ? completed.status.behind !== 0 || !completed.localCommit : completed.localCommit !== fetched.remoteCommit)) return changed(completed);
     return { status: completed.status, updated: fetched.status.behind };
   } finally { mutations.delete(key); }
 }
@@ -181,20 +195,25 @@ async function inspect(cwd: string, sourceRef: string, control: WorktreeOperatio
   }
   const remoteCommit = remoteRef ? await optional(root, ["rev-parse", "--verify", `${remoteRef}^{commit}`], control) : undefined;
   let ahead = 0, behind = 0;
+  let divergence: Awaited<ReturnType<typeof inspectDivergence>> | undefined;
   if (!blocked && localCommit && remoteCommit) {
     const counts = (await git(root, ["rev-list", "--left-right", "--count", `${localCommit}...${remoteCommit}`], control)).split(/\s/u).filter(Boolean).map(Number);
     [ahead, behind] = [counts[0]!, counts[1]!];
     if (![ahead, behind].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 0xffff_ffff)) throw new WorktreeServiceError("GIT_FAILED", "Invalid branch comparison.");
-    if (ahead && behind) blocked = "diverged";
+    if (ahead && behind) {
+      blocked = "diverged";
+      divergence = await inspectDivergence(root, localCommit, remoteCommit, checkout, dirtyFiles, control);
+    }
     if (!blocked && behind && dirtyFiles) {
       const changes = (await runGit(["diff", "--name-only", "-z", localCommit, remoteCommit], root, control)).stdout.split("\0").filter(Boolean);
       if (dirtyPaths(dirty).paths.some(path => changes.some(other => overlaps(path, other)))) blocked = "conflict";
     }
   }
   const revision = fingerprint([detection.repositoryRoot, detection.gitCommonDirectory, repositoryIdentity, sourceRef, localCommit ?? null,
-    remote ?? null, remoteBranch, remoteRef ?? null, remoteCommit ?? null, remoteUrls, checkout ?? null, dirty, blocked ?? null]);
+    remote ?? null, remoteBranch, remoteRef ?? null, remoteCommit ?? null, remoteUrls, checkout ?? null, dirty, blocked ?? null,
+    ...(divergence ? [divergence] : [])]);
   return { detection, repositoryIdentity, status: { branch, remoteOnly, ...(remote ? { remote } : {}), ...(remoteRef ? { remoteBranch } : {}),
-    ahead, behind, dirtyFiles, ...(blocked ? { blocked } : {}), revision }, localRef, localCommit, remoteRef, remoteCommit, remoteUrls, checkout };
+    ahead, behind, dirtyFiles, ...divergence, ...(blocked ? { blocked } : {}), revision }, localRef, localCommit, remoteRef, remoteCommit, remoteUrls, checkout };
 }
 function sameSource(left: Inspection, right: Inspection, written = false): boolean {
   return left.detection.repositoryRoot === right.detection.repositoryRoot && left.detection.gitCommonDirectory === right.detection.gitCommonDirectory

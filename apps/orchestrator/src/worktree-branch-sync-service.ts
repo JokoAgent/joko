@@ -83,7 +83,8 @@ export function createWorktreeBranchSyncService(coordinator: SessionWorktreeCoor
       const owner = connection(context), key = id(request.operationId);
       branchRef(request.sourceRef);
       if (!/^[a-f0-9]{64}$/u.test(request.expectedRevision)) throw new ConnectError("Read the selected branch status before updating.", Code.InvalidArgument);
-      const body = { targetId: request.targetId, sourceRef: request.sourceRef, expectedRevision: request.expectedRevision };
+      const body = { targetId: request.targetId, sourceRef: request.sourceRef, expectedRevision: request.expectedRevision,
+        ...(request.rebase ? { rebase: true } : {}) };
       const previous = store.findOperation<Receipt>(key);
       if (previous) {
         if (previous.kind !== kind || previous.connectionId !== owner.connectionId) throw new ConnectError("Branch operation is unavailable.", Code.PermissionDenied);
@@ -112,7 +113,7 @@ export function createWorktreeBranchSyncService(coordinator: SessionWorktreeCoor
       active.add(key);
       void Promise.resolve().then(async () => {
         const result: WorktreeBranchSyncResult = await current.coordinator.syncBranch(current.target.descriptor,
-          request.sourceRef, before.revision, current.assertCurrent);
+          request.sourceRef, before.revision, current.assertCurrent, request.rebase);
         current.assertCurrent();
         store.completeAuthorizedDeferredEffectOperation<Receipt>(owner.connectionId, owner.authKeyDigest, key, claim.operation.bodyHash, () => {
           current.assertCurrent();

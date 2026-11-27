@@ -568,6 +568,9 @@ export function WorkspaceFilesRoute({
   const downloadDirectory = workspace.remoteWorkspace !== undefined && workspace.trusted && controller.state.taskSource?.kind !== "joined"
     ? controller.downloadWorkspaceDirectory : undefined;
   const documentActions = useMemo<WorkspaceFilesDocumentActions | undefined>(() => {
+    const ownsRoute = (): boolean => rootRef.current !== null && fileRouteOwnerRef.current === fileRouteOwner;
+    const ownsSelection = (revision: number, path: string | undefined): boolean =>
+      ownsRoute() && fileNavigationRevision.current === revision && selectedPathRef.current === path;
     const copyRelativePath = async ({ path }: { readonly path: string }): Promise<void> => {
       const clipboard = rootRef.current?.ownerDocument.defaultView?.navigator.clipboard;
       if (clipboard === undefined) throw new Error(t("workspace.clipboardUnavailable"));
@@ -589,35 +592,36 @@ export function WorkspaceFilesRoute({
       rename: async ({ workspaceId, fromPath, toPath, kind, expectedRevision }) => {
         const navigationRevision = fileNavigationRevision.current;
         const originalSelection = selectedPathRef.current;
-        if (!(await guardAffectedDocument("switch-file", fromPath, kind === "directory"))) return false;
+        if (!(await guardAffectedDocument("switch-file", fromPath, kind === "directory")) || !ownsRoute()) return false;
         await controllerRef.current.moveWorkspaceEntry({ workspaceId, sourcePath: fromPath, destinationPath: toPath, expectedRevision });
         workspaceOpenTabsStore.renameTabPrefix(workspaceId, fromPath, toPath);
         workspaceSelectedFileStore.renamePrefix(workspaceId, fromPath, toPath);
-        if (rootRef.current === null || fileRouteOwnerRef.current !== fileRouteOwner
-          || fileNavigationRevision.current !== navigationRevision || selectedPathRef.current !== originalSelection) return;
+        if (!ownsSelection(navigationRevision, originalSelection)) return;
         if (originalSelection === fromPath || (kind === "directory" && originalSelection?.startsWith(`${fromPath}/`) === true)) {
           const nextPath = originalSelection === fromPath ? toPath : `${toPath}/${originalSelection!.slice(fromPath.length + 1)}`;
           navigateFile(nextPath);
         }
       },
       delete: async ({ workspaceId, path, kind, expectedRevision }) => {
-        if (!(await guardAffectedDocument("close-file", path, kind === "directory"))) return false;
+        const navigationRevision = fileNavigationRevision.current;
+        const originalSelection = selectedPathRef.current;
+        if (!(await guardAffectedDocument("close-file", path, kind === "directory")) || !ownsRoute()) return false;
         const liveTabs = workspaceOpenTabsStore.getTabs(workspaceId);
         const prefix = `${path}/`;
         const closing = liveTabs.filter((tab) => tab === path || (kind === "directory" && tab.startsWith(prefix)));
-        const selectedAffected = selectedPath === path || (kind === "directory" && selectedPath?.startsWith(prefix) === true);
-        const successor = selectedAffected && selectedPath !== undefined
-          ? nextActiveWorkspaceTab(liveTabs, selectedPath, closing)
+        const selectedAffected = originalSelection === path || (kind === "directory" && originalSelection?.startsWith(prefix) === true);
+        const successor = selectedAffected && originalSelection !== undefined
+          ? nextActiveWorkspaceTab(liveTabs, originalSelection, closing)
           : undefined;
         await controllerRef.current.deleteWorkspaceEntry({ workspaceId, path, expectedRevision, confirmRecursive: kind === "directory" });
         workspaceOpenTabsStore.closeTabs(workspaceId, closing);
         workspaceSelectedFileStore.clearPrefix(workspaceId, path);
-        if (selectedAffected) navigateFile(successor);
+        if (selectedAffected && ownsSelection(navigationRevision, originalSelection)) navigateFile(successor);
       },
       copyRelativePath,
       downloadDirectory
     };
-  }, [canWrite, downloadDirectory, fileRouteOwner, guardAffectedDocument, navigateFile, selectedPath, t]);
+  }, [canWrite, downloadDirectory, fileRouteOwner, guardAffectedDocument, navigateFile, t]);
 
   const toggleRail = useCallback((): void => {
     const next = !railCollapsed;

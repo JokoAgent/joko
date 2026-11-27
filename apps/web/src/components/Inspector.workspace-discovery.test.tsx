@@ -101,7 +101,7 @@ describe("Inspector workspace discovery", () => {
       editor.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     });
     await act(async () => document.querySelector<HTMLButtonElement>(".workspace-file-editor-menu button[role=menuitem]")!.click());
-    expect(writeWorkspaceTextFile).toHaveBeenCalledExactlyOnceWith("workspace-one", { path, text: "My unsaved text", expectedRevision: "r1" });
+    expect(writeWorkspaceTextFile).toHaveBeenCalledExactlyOnceWith("workspace-one", { path, text: "My unsaved text", expectedRevision: "r1", operationId: expect.any(String) });
     expect(readWorkspaceFile).toHaveBeenCalledTimes(2);
     expect(container.querySelector("textarea")?.value).toBe("My unsaved text");
     const reload = [...container.querySelectorAll<HTMLButtonElement>(".workspace-file-editor-alert button")]
@@ -167,6 +167,39 @@ describe("Inspector workspace discovery", () => {
     expect(tabClose()).toBeNull();
     expect(container.querySelector("textarea")).toBeNull();
     expect(writeWorkspaceTextFile).toHaveBeenCalledTimes(finalChoice === "save" ? 2 : 1);
+  });
+
+  it.each(["binary", "truncated"] as const)("guards an Inspector draft when a workspace refresh returns %s content", async kind => {
+    const path = "note.txt", entries = [file(path), file("next.txt")];
+    const text = { path, name: path, kind: "text", text: "Original", revision: "one", truncated: false };
+    const readWorkspaceFile = vi.fn().mockResolvedValueOnce(text)
+      .mockResolvedValueOnce(kind === "binary" ? { path, name: path, kind, revision: "two", truncated: false }
+        : { ...text, text: "External prefix", revision: "two", truncated: true })
+      .mockResolvedValueOnce({ ...text, path: "next.txt", text: "Next file" });
+    const writeWorkspaceTextFile = vi.fn();
+    const controller = { state: { connectionGeneration: 1 }, listWorkspaceEntries: async () => entries,
+      readWorkspaceFile, writeWorkspaceTextFile } as unknown as AppController;
+    const panel = (revision: string) => <FilesPanel controller={controller} workspace={{ ...workspace(entries), revision }}
+      sessionId="inspected-task" canWrite t={t} onSelectionQuote={() => undefined} />;
+    const { container, root } = await mount(panel("first"));
+    const row = (name: string) => [...container.querySelectorAll<HTMLButtonElement>(".file-tree__row")].find(button => button.textContent?.includes(name))!;
+    await act(async () => row(path).click());
+    const editor = container.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "Unsaved note");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => root.render(panel("second")));
+    expect(readWorkspaceFile).toHaveBeenCalledTimes(2);
+    expect(container.querySelector("textarea")).toBe(editor);
+    expect(editor.value).toBe("Unsaved note");
+    await act(async () => row("next.txt").click());
+    const choose = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(button => button.textContent === label)!;
+    await act(async () => choose(t("workspace.saveAndSwitch")).click());
+    expect(writeWorkspaceTextFile).not.toHaveBeenCalled();
+    expect(container.querySelector("textarea")?.value).toBe("Unsaved note");
+    await act(async () => choose(t("workspace.discardAndSwitch")).click());
+    expect(container.querySelector("textarea")?.value).toBe("Next file");
   });
 
   it("shows and retries a child-directory failure", async () => {
@@ -236,13 +269,13 @@ describe("Inspector workspace discovery", () => {
   });
 });
 
-async function mount(node: ReactNode): Promise<{ readonly container: HTMLDivElement }> {
+async function mount(node: ReactNode): Promise<{ readonly container: HTMLDivElement; readonly root: Root }> {
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   roots.push(root);
   await act(async () => root.render(node));
   await settle();
-  return { container };
+  return { container, root };
 }
 
 async function settle(rounds = 8): Promise<void> {
