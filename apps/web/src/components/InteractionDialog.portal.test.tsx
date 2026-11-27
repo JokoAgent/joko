@@ -93,6 +93,64 @@ const twoStepQuestion: InteractionView = {
 };
 
 describe("InteractionDialog portal ownership", () => {
+  it("uses a numbered choice while the visible radio has keyboard focus", async () => {
+    const resolveInteraction = vi.fn(async () => undefined);
+    const numbered = { ...question, id: "focused-numbered-question" };
+    const view = await mountPortal(numbered, { resolveInteraction, dismissInteraction: vi.fn(async () => undefined) });
+    const radio = view.document.querySelector<HTMLButtonElement>('.question-field button[role="radio"]')!;
+    await act(async () => { radio.focus(); press(view.window, radio, "1"); });
+    await Promise.all(view.pending);
+    expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(numbered, { kind: "question", answers: {
+      approach: { kind: "single", selection: { kind: "choice", choiceId: "guided" } }
+    } });
+  });
+
+  it("continues with the original single choice after returning from the next field", async () => {
+    const resolveInteraction = vi.fn(async () => undefined);
+    const revisited = { ...twoStepQuestion, id: "revisit-single-choice" };
+    const view = await mountPortal(revisited, { resolveInteraction, dismissInteraction: vi.fn(async () => undefined) });
+    const button = (text: string) => [...view.document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === text);
+    const step = async (control: HTMLButtonElement) => {
+      await act(async () => { control.click(); await vi.advanceTimersByTimeAsync(200); });
+      await view.flushAnimationFrames();
+    };
+    vi.useFakeTimers();
+    try {
+      await step(view.document.querySelector<HTMLButtonElement>('.question-field button[role="radio"]')!);
+      await step(button("common.back")!);
+      expect(view.document.querySelector('[role="radio"][aria-checked="true"]')).not.toBeNull();
+      const next = button("common.continue");
+      expect(next).toBeDefined();
+      await step(next!);
+      const details = view.document.querySelector<HTMLInputElement>(".question-field input")!;
+      await act(async () => inputText(view.window, details, "Keep this choice"));
+      await act(async () => press(view.window, details, "Enter"));
+      await Promise.all(view.pending);
+      expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(revisited, { kind: "question", answers: {
+        approach: { kind: "single", selection: { kind: "choice", choiceId: "guided" } },
+        details: { kind: "text", value: "Keep this choice" }
+      } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips an optional field with Escape from its focused radio without settling the question", async () => {
+    const resolveInteraction = vi.fn(async () => undefined);
+    const optional = { ...twoStepQuestion, id: "skip-optional-choice", fields: [{ ...twoStepQuestion.fields[0]!, required: false }, twoStepQuestion.fields[1]!] };
+    const view = await mountPortal(optional, { resolveInteraction, dismissInteraction: vi.fn(async () => undefined) });
+    const radio = view.document.querySelector<HTMLButtonElement>('.question-field button[role="radio"]')!;
+    vi.useFakeTimers();
+    try {
+      await act(async () => { radio.focus(); press(view.window, radio, "Escape"); await vi.advanceTimersByTimeAsync(200); });
+      await view.flushAnimationFrames();
+      expect(view.document.querySelector('.question-field input[aria-label="Details"]')).not.toBeNull();
+      expect(resolveInteraction).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("routes an explicit spoken choice through the original owned Question action and retires that target", async () => {
     const resolveInteraction = vi.fn(async () => undefined);
     const owned = { ...question, runId: "call-handoff-run" };

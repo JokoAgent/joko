@@ -129,7 +129,8 @@ export function InteractionDialog({ controller, interaction, remaining, inline =
     if (dialog === null || ownerWindow === null || ownerWindow === undefined) return;
     const frame = ownerWindow.requestAnimationFrame(() => {
       if (!dialog.isConnected || dialog.ownerDocument.defaultView !== ownerWindow) return;
-      dialog.querySelector<HTMLElement>(".question-field input, .question-field textarea")?.focus();
+      const field = dialog.querySelector(".question-field");
+      field?.querySelector<HTMLElement>('input[type="text"]:enabled, textarea:enabled, button[role="radio"]:enabled, button[role="checkbox"]:enabled')?.focus();
     });
     return () => ownerWindow.cancelAnimationFrame(frame);
   }, [currentOwnership?.draft?.currentIndex, currentOwnership?.draft?.minimized, interaction?.id, interaction?.kind, ownsQuestionDraft]);
@@ -498,7 +499,8 @@ function QuestionDecision({ controller, ownerKey, runId, sessionId, workspaceRoo
   const formRef = useRef<HTMLFormElement>(null);
   const step = clampQuestionStep(currentIndex, fields.length);
   const field = fields[step];
-  const currentValid = field !== undefined && hasQuestionAnswer(field, answers[field.id]);
+  const currentAnswer = field === undefined ? undefined : answers[field.id];
+  const currentValid = field !== undefined && hasQuestionAnswer(field, currentAnswer);
   const last = step === fields.length - 1;
   const [slideDirection, setSlideDirection] = useState<"left" | "right">();
   const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -581,7 +583,8 @@ function QuestionDecision({ controller, ownerKey, runId, sessionId, workspaceRoo
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLFormElement>): void => {
     if (disabled) return;
     if (field === undefined) return;
-    if (interactionHTMLElement(event.target)?.closest("a, button")) return;
+    const control = interactionHTMLElement(event.target)?.closest("a, button");
+    if (control && (!control.matches('button[role="radio"], button[role="checkbox"]') || event.key === "Enter" || event.key === " ")) return;
     if (slideDirection !== undefined) {
       if (event.key === "Enter" || event.key === "Escape" || /^[1-9]$/.test(event.key)) {
         event.preventDefault();
@@ -645,7 +648,7 @@ function QuestionDecision({ controller, ownerKey, runId, sessionId, workspaceRoo
         <div className="modal__actions question-wizard__actions">
           {step > 0 && <Button disabled={slideDirection !== undefined} onClick={() => navigateQuestion(step - 1, "right")}>{t("common.back")}</Button>}
           {field !== undefined && !field.required && <Button disabled={slideDirection !== undefined} onClick={skip}>{t("interaction.skip")}</Button>}
-          {field?.kind !== "single" && <Button type="submit" tone="primary" disabled={slideDirection !== undefined || !currentValid || fields.length === 0}>{last ? t("interaction.submit") : t("common.continue")}</Button>}
+          {(field?.kind !== "single" || currentAnswer?.kind === "single" && currentAnswer.selection.kind === "choice") && <Button type="submit" tone="primary" disabled={slideDirection !== undefined || !currentValid || fields.length === 0}>{last ? t("interaction.submit") : t("common.continue")}</Button>}
         </div>
       </fieldset>
     </form>

@@ -23,6 +23,8 @@ mountedIt("keeps question references read-only and answers explicit in the produ
         prompt: `Read [workspace evidence](<${join(context.target.workspaceRoot, "README.md")}:1>) before answering.`,
         fields: [
           { id: "answer", kind: "text", label: "Answer", description: "Keep the file unchanged.", required: true, multiline: true },
+          { id: "format", kind: "single", label: "Format", required: true, allowOther: false,
+            choices: [{ id: "brief", label: "Brief" }, { id: "detailed", label: "Detailed" }] },
           { id: "delivery", kind: "single", label: "Delivery", required: true, allowOther: true,
             choices: [{ id: "reference", label: "Read [web evidence](https://example.com/evidence), then choose.", description: "Opening evidence does not choose this option." }] }
         ]
@@ -38,7 +40,8 @@ mountedIt("keeps question references read-only and answers explicit in the produ
   })));
   await submit(manager.clients.operation, manager.connectionId, sendInputMutation(sessionId,
     BigInt(fixture.application.store.getSession(sessionId).descriptor.binding.generation), "[question references]"));
-  await waitFor(async () => fixture!.application.store.listInteractions({ sessionId, status: "open" }), rows => rows.length === 1, "the durable question");
+  const open = await waitFor(async () => fixture!.application.store.listInteractions({ sessionId, status: "open" }), rows => rows.length === 1, "the durable question");
+  const original = open[0]!;
   const challenge = await fixture.anonymous.connection.beginPairing({ deviceDisplayName: "Question Web" });
   if (!challenge.challenge) throw new Error("The question browser has no pairing challenge.");
   browser = await chromium.launch({ executablePath: browserPath!, headless: true });
@@ -79,7 +82,15 @@ mountedIt("keeps question references read-only and answers explicit in the produ
   await answer.waitFor({ state: "visible" });
   expect(await answer.inputValue()).toBe("The original answer");
   await question.getByRole("button", { name: "Continue", exact: true }).click();
+  const format = question.locator(".question-wizard__step:not(.is-leaving-left):not(.is-leaving-right)").getByRole("radio", { name: /Brief/u });
+  await format.press("2");
   const webReference = question.getByRole("link", { name: "web evidence", exact: true });
+  await webReference.waitFor({ state: "visible" });
+  await question.getByRole("button", { name: "Back", exact: true }).click();
+  await question.getByRole("radio", { name: /Detailed/u, checked: true }).waitFor();
+  expect(resolutions).toHaveLength(0);
+  expect(fixture.application.store.getInteraction(original.id).status).toBe("open");
+  await question.getByRole("button", { name: "Continue", exact: true }).click();
   await webReference.focus(); await webReference.press("1");
   expect(await question.locator('input[type="radio"]:checked').count()).toBe(0);
   expect(await question.getByRole("radio", { checked: true }).count()).toBe(0);
@@ -98,7 +109,11 @@ mountedIt("keeps question references read-only and answers explicit in the produ
   expect(resolutions).toHaveLength(0);
   await question.getByRole("button", { name: "Submit answers", exact: true }).click();
   await waitFor(async () => resolutions, rows => rows.length === 1, "one explicit question answer");
+  const settled = fixture.application.store.getInteraction(original.id);
+  expect(settled).toMatchObject({ sessionId, generation: original.generation, status: "resolved" });
+  expect(settled.decision).toEqual(resolutions[0]);
   expect(JSON.stringify(resolutions)).toContain("The original answer");
+  expect(JSON.stringify(resolutions)).toContain("detailed");
   expect(JSON.stringify(resolutions)).toContain("Deliver the final answer here");
   expect(await readFile(join(fixture.workspaceDirectory, "README.md"), "utf8")).toBe("# Evidence\nKeep this file unchanged.\n");
   expect(errors).toEqual([]);
