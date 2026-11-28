@@ -4069,6 +4069,8 @@ export async function createOrchestratorApplication(
         if (maintenanceTimer !== undefined) clearInterval(maintenanceTimer);
         await attempt(() => partnerRoutines?.stop());
         await attempt(() => scheduler.stop());
+        // Drain ACP receipts while the task and messaging authorities can still validate their owners.
+        await attempt(() => startupExtensionAcpEngines?.close());
         await attempt(() => mobilePush.close());
         await attempt(() => sessionNavigation.dispose());
         await attempt(() => partnerWorkingStatus.dispose());
@@ -4093,7 +4095,6 @@ export async function createOrchestratorApplication(
         await attempt(() => terminals.dispose());
         await attempt(() => artifactMaintenance.close());
         await attempt(() => historyMaintenance.close());
-        await attempt(() => startupExtensionAcpEngines?.close());
         await attempt(() => sessionHost.dispose());
         await attempt(() => hostedAgentSources?.close());
         await attempt(() => hostedAgents.close());

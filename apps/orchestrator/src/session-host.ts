@@ -4,7 +4,7 @@ import { MAXIMUM_EDITABLE_PLAN_LENGTH, modelPricesWithOverride, NATIVE_HISTORY_A
   parseNativeModelUsage, parseNativeUsageRequests, type ModelPriceOverride } from "@joko/core";
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
 import { DOCUMENT_TOOL_PROVIDER_ID } from "./document-tool-provider.js";
-import { ACP_ENGINE_KIND, ExtensionAcpAdapter } from "./extension-acp-adapter.js";
+import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpBackgroundEvent } from "./extension-acp-adapter.js";
 import { prepareWorkerRuntimeWorkspace, readWorkerWorkspaceBinding, workerPathWithin, workerWorkspaceTarget, WORKER_WORKSPACE_BINDING_KEY, createSideChatWorkspaceReference,
   type WorkerWorkspacePlan } from "./collaboration-worker-workspace.js";
 import { copyableWorkerStatus, publishTaskCopyGoal, type CopiedWorker, type TaskCopyImportRole } from "./task-copy-group.js";
@@ -16960,17 +16960,29 @@ export class SessionHost {
       : { ...context, modelSelection: { providerId, modelId } };
   }
 
-  async recordAcpBackgroundToolEvent(backendId: string, backendInstanceGeneration: number, sessionId: string,
-    binding: NativeSessionBinding, payload: Extract<EventPayload, { type: "tool_start" | "tool_update" | "tool_result" }>): Promise<void> {
+  async recordAcpBackgroundEvent(backendId: string, backendInstanceGeneration: number, sessionId: string,
+    binding: NativeSessionBinding, payload: AcpBackgroundEvent, attemptId?: string): Promise<void> {
     const active = this.#active.get(sessionId);
     if (this.#disposed || active?.adapter.id !== backendId || active.backendInstanceGeneration !== backendInstanceGeneration) return;
     const stored = this.#store.getSession(sessionId);
     const session = stored.descriptor;
     if (session.backendId !== backendId || !sameNativeBinding(session.binding, binding) || session.archived || session.deletedAt !== undefined) return;
+    const attempt = attemptId === undefined ? undefined : this.#store.getAttempt(attemptId).descriptor;
+    if (attempt && (attempt.generation !== binding.generation || attempt.backendInstanceGeneration !== backendInstanceGeneration
+      || this.#store.getRun(attempt.runId).descriptor.sessionId !== sessionId)) return;
     const context = this.contextFor(stored, undefined, undefined, undefined, undefined, backendInstanceGeneration);
     if (!context.target.trusted) return;
     context.nativeToolAuthorization?.assertCurrent();
-    await context.emit(payload, { namespace: "acp.session", fields: { turnScope: "background" } });
+    const metadata = { namespace: "acp.session", fields: { turnScope: "background" } };
+    if (attempt === undefined) return context.emit(payload, metadata);
+    const input = this.#store.findQueueItemByRunId(sessionId, attempt.runId, { includeCleared: true });
+    if (input?.body.messagingOrigin) {
+      if (!this.#messagingQueueGuard) return;
+      this.#messagingQueueGuard(input);
+    }
+    // Delivery belongs to the original Attempt even after its native execution authority ends.
+    const receipt = this.contextFor(stored, attempt.runId, attempt.id, input?.operationId, undefined, backendInstanceGeneration);
+    await receipt.emit(payload, metadata);
   }
 
   recordAcpSessionModels(backendId: string, sessionId: string, binding: NativeSessionBinding, models: readonly ProviderModel[]): void {
@@ -18547,7 +18559,7 @@ export class SessionHost {
     const active = this.#active.get(sessionId);
     if (active === undefined) return false;
     const state = await this.refreshNativeStateObservation(sessionId, active);
-    return this.persistRuntimeUsage(
+    const observed = this.persistRuntimeUsage(
       sessionId,
       state.binding.generation,
       state.usage,
@@ -18556,6 +18568,8 @@ export class SessionHost {
       state.modelId,
       scheduleRunId
     );
+    // An ACP context-window update can refresh the task without establishing the cost of a scheduled run.
+    return observed && (!(active.adapter instanceof ExtensionAcpAdapter) || state.usage?.nativeAccounting?.costComplete === true);
   }
 
   private persistRuntimeUsage(
@@ -18775,6 +18789,9 @@ export class SessionHost {
         const prior = previousReferenceCounters?.[key] ?? 0;
         return usage[key] >= prior ? usage[key] > prior : usage[key] > 0;
       });
+    // ACP usage_update describes the context window. Only the prompt receipt measures the Run.
+    const contextOnly = backend.adapterKind === ACP_ENGINE_KIND && native?.sourceId === session.descriptor.binding.opaqueRef
+      && usage.contextTokens !== undefined && !native.tokensComplete && usage.totalTokens === 0;
     const result = store.recordUsageObservation({
       ownerId: this.#usageOwnerId,
       sessionId: session.descriptor.id,
@@ -18800,7 +18817,7 @@ export class SessionHost {
       ...(native === undefined && childAccounting?.costComplete === undefined ? {} : { observedCostComplete: nativeSubscriptionValue
         ? !unpricedReferenceDelta
         : native?.costComplete ?? childAccounting?.costComplete }),
-      ...(runUsageId === undefined ? {} : { runUsage: { runId: runUsageId,
+      ...(runUsageId === undefined || contextOnly ? {} : { runUsage: { runId: runUsageId,
         tokensComplete: native?.tokensComplete ?? childAccounting?.tokensComplete ?? true,
         ...(runCurrencyCode === undefined ? {} : { currencyCode: runCurrencyCode }) } }),
       currencyCode

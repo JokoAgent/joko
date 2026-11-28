@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import {
-  BackendHealth, ExtensionPackageAction, MessageRole, OperationMutationSchema, OperationState, RunState, ScheduleRunOutcome, ScheduleSessionMode, ToolCallState
+  BackendHealth, ExtensionPackageAction, MessageRole, OperationMutationSchema, OperationState, RunState, ScheduleRunCostAttribution, ScheduleRunOutcome, ScheduleSessionMode, ToolCallState,
+  UsageReportGroup
 } from "@joko/contracts";
 import { expect, it } from "vitest";
 import { waitFor } from "./fixture.js";
@@ -13,10 +14,10 @@ import {
 } from "./operations.js";
 import { RealPiSystemFixture } from "./real-pi-fixture.js";
 
-it("starts only an approved packaged ACP engine and keeps task, permission, schedule and native resume ownership", { timeout: 90_000 }, async () => {
+it.each(["native resume", "service shutdown", "prompt receipts"] as const)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 90_000 }, async scenario => {
   const fixture = await RealPiSystemFixture.start();
   try {
-    const { clients, connectionId } = await fixture.pair("Approve plugin execution");
+    const { clients, connectionId, authKey } = await fixture.pair("Approve plugin execution");
     const { store, sessionHost } = fixture.application;
     const sourceRoot = join(fixture.rootDirectory, "task-engines");
     const packageRoot = join(sourceRoot, "engine");
@@ -104,8 +105,54 @@ it("starts only an approved packaged ACP engine and keeps task, permission, sche
       const operation = await switchModel(sessionId, model);
       expect(operation.state, operation.error?.message).toBe(OperationState.SUCCEEDED);
     }
-    const generation = BigInt(binding.generation);
-    const send = async (input: string) => queueRunIdFrom(await submit(clients.operation, connectionId, sendInputMutation(sessionId, generation, input)));
+    const send = async (input: string) => {
+      const { session } = await clients.session.getSession({ sessionId });
+      return queueRunIdFrom(await submit(clients.operation, connectionId, sendInputMutation(sessionId, session!.version!.generation, input)));
+    };
+    const timeline = async () => (await clients.session.listSessionTimeline({ sessionId, limit: 200 })).events;
+    if (scenario === "prompt receipts") {
+      const terminalRun = (runId: string) => waitFor(() => clients.run.getRun({ runId }),
+        result => result.run?.state === RunState.SUCCEEDED || result.run?.state === RunState.FAILED, "the engine's prompt receipt");
+      let originalRunId: string | undefined;
+      for (const [input, stopReason] of [["vendor-stop", "end_turn"], ["no-stop", "end_turn"], ["stop_sequence", "stop_sequence"]] as const) {
+        const runId = await send(input);
+        originalRunId ??= runId;
+        const { run } = await terminalRun(runId);
+        expect(run?.state, run?.error?.message).toBe(RunState.SUCCEEDED);
+        expect((await timeline()).filter(event => event.identity?.runId === runId && event.payload?.kind.case === "messageCompleted"
+          && event.payload.kind.value.role === MessageRole.ASSISTANT).map(event => event.payload?.kind.value)).toMatchObject([
+          { stopReason, blocks: [{ content: { case: "text", value: input } }] }
+        ]);
+      }
+      const originalInput = store.findQueueItemByRunId(sessionId, originalRunId!)!;
+      const receipts = (await timeline()).filter(event => event.payload?.kind.case === "toolCallCompleted"
+        && event.payload.kind.value.toolCall?.toolCallId === "receipt-tool");
+      expect(receipts).toMatchObject([{ identity: { runId: originalRunId, attemptId: originalInput.attemptId, operationId: originalInput.operationId },
+        payload: { kind: { value: { toolCall: { state: ToolCallState.FAILED, result: { parts: [{ content: { case: "text", value: "late failure" } }] } } } } } }]);
+      const metered = await terminalRun(await send("partial-cache"));
+      expect(metered.run?.usage).toMatchObject({ tokensComplete: true, costComplete: false,
+        usage: { inputTokens: 10n, outputTokens: 4n, cacheReadTokens: 0n, cacheWriteTokens: 2n, totalTokens: 16n } });
+      const unmetered = await terminalRun(await send("bad-input-count"));
+      expect(unmetered.run?.state).toBe(RunState.SUCCEEDED);
+      expect(unmetered.run?.usage?.tokensComplete).not.toBe(true);
+      expect((await clients.backend.getUsageReport({ group: UsageReportGroup.MODEL, backendId, sessionId })).summary?.usage)
+        .toMatchObject({ inputTokens: 10n, outputTokens: 4n, cacheReadTokens: 0n, cacheWriteTokens: 2n, totalTokens: 16n });
+      for (const input of ["invalid-result", "rpc-error"]) {
+        const { run } = await terminalRun(await send(input));
+        expect(run?.state).toBe(RunState.FAILED);
+        expect((await timeline()).filter(event => event.identity?.runId === run?.runId && event.payload?.kind.case === "terminalError"))
+          .toMatchObject([{ payload: { kind: { value: { error: { code: "ACP_PROMPT_INTERRUPTED" } } } } }]);
+      }
+      const next = await terminalRun(await send("after-engine-error"));
+      expect(next.run?.state, next.run?.error?.message).toBe(RunState.SUCCEEDED);
+      expect(await readFile(launches, "utf8")).toBe("new\n");
+      expect((await timeline()).filter(event => event.identity?.runId === next.run?.runId && event.payload?.kind.case === "messageCompleted"
+        && event.payload.kind.value.role === MessageRole.ASSISTANT)).toMatchObject([
+        { payload: { kind: { value: { blocks: [{ content: { case: "text", value: "new: after-engine-error" } }] } } } }
+      ]);
+      await fixture.close();
+      return;
+    }
     const blocked = await send("Prompt requiring permission");
     const pending = await waitFor(() => clients.interaction.listInteractions({ sessionId, runId: blocked }),
       result => result.interactions.length === 1, "the ACP permission was projected to the original Run");
@@ -115,7 +162,6 @@ it("starts only an approved packaged ACP engine and keeps task, permission, sche
     }));
     expect(decided.state, decided.error?.message).toBe(OperationState.SUCCEEDED);
     await waitFor(() => clients.run.getRun({ runId: blocked }), result => result.run?.state === RunState.SUCCEEDED, "completed ACP permission");
-    const timeline = async () => (await clients.session.listSessionTimeline({ sessionId, limit: 200 })).events;
     const completedTools = async () => {
       return (await timeline()).flatMap(event => {
         const kind = event.payload?.kind;
@@ -125,18 +171,57 @@ it("starts only an approved packaged ACP engine and keeps task, permission, sche
       });
     };
     await waitFor(completedTools, results => results.some(result => result.id === "bg-audit"), "the background tool on the original task");
+    expect((await completedTools()).map(call => call.id)).not.toContain("continued-tool");
+    if (scenario === "service shutdown") {
+      await waitFor(timeline, events => events.some(event => event.payload?.kind.case === "textDelta" && event.payload.kind.value.delta === "report"),
+        "the background reply was received before shutdown");
+      const originalInput = store.findQueueItemByRunId(sessionId, blocked)!;
+      await fixture.close({ removeRoot: false });
+      const reopened = await RealPiSystemFixture.start({ rootDirectory: fixture.rootDirectory });
+      try {
+        const { events } = await reopened.clients(authKey).session.listSessionTimeline({ sessionId, limit: 200 });
+        const interrupted = events.filter(event => event.payload?.kind.case === "toolCallCompleted" &&
+          event.payload.kind.value.toolCall?.toolCallId === "continued-tool");
+        expect(interrupted).toHaveLength(1);
+        expect(interrupted[0]).toMatchObject({ identity: { runId: blocked, attemptId: originalInput.attemptId, operationId: originalInput.operationId },
+          payload: { kind: { value: { toolCall: { state: ToolCallState.ABORTED } } } } });
+        expect(events.filter(event => event.payload?.kind.case === "messageCompleted" && event.payload.kind.value.blocks.some(block =>
+          block.content.case === "text" && block.content.value === "Background report"))).toHaveLength(1);
+        expect(await readdir(join(fixture.rootDirectory, "data", "extension-acp", "snapshots"))).toEqual([]);
+      } finally { await reopened.close({ removeRoot: true }); }
+      return;
+    }
+    const backgroundMessage = async () => (await timeline()).filter(event => {
+      const kind = event.payload?.kind;
+      return kind?.case === "messageCompleted" && kind.value.blocks.some(block => block.content.case === "text" && block.content.value === "Background report");
+    });
+    await waitFor(backgroundMessage, events => events.length === 1, "the assistant's between-turn message closed on the original task");
+    expect((await backgroundMessage())[0]?.identity?.runId).toBe("");
+    const next = await send("deliver-tool-result");
+    await waitFor(() => clients.run.getRun({ runId: next }), result => result.run?.state === RunState.SUCCEEDED, "the second ACP prompt");
     const expectToolOutputs = async () => {
       const results = await completedTools();
       expect(results).toEqual(expect.arrayContaining([
         { id: "fixture-tool", output: expect.stringMatching(/Verified result[\s\S]*--- notes\.txt[\s\S]*-old[\s\S]*\+new/u), runId: blocked, state: ToolCallState.SUCCEEDED },
         { id: "failed-tool", output: "Permission denied for another file", runId: blocked, state: ToolCallState.FAILED },
-        { id: "implicit-tool", output: "file:///project/result.txt\n[image]\n[audio]", runId: blocked, state: ToolCallState.SUCCEEDED },
+        { id: "resource-tool", output: "file:///project/result.txt\n[image]\n[audio]", runId: blocked, state: ToolCallState.SUCCEEDED },
+        { id: "continued-tool", output: "Final report failed", runId: blocked, state: ToolCallState.FAILED },
         { id: "bg-audit", output: "background result", runId: "", state: ToolCallState.SUCCEEDED }
       ]));
-      for (const id of ["fixture-tool", "failed-tool", "implicit-tool", "bg-audit"]) expect(results.filter(result => result.id === id)).toHaveLength(1);
+      for (const id of ["fixture-tool", "failed-tool", "resource-tool", "continued-tool", "bg-audit"]) expect(results.filter(result => result.id === id)).toHaveLength(1);
       expect(results.some(result => result.id === "another-session")).toBe(false);
     };
     await expectToolOutputs();
+    const continued = (await timeline()).filter(event => {
+      const kind = event.payload?.kind;
+      return (kind?.case === "toolCallStarted" || kind?.case === "toolCallCompleted") && kind.value.toolCall?.toolCallId === "continued-tool";
+    });
+    const originalInput = store.findQueueItemByRunId(sessionId, blocked)!;
+    expect(originalInput.attemptId).toBeTruthy();
+    expect(continued.map(event => [event.payload?.kind.case, event.identity?.runId, event.identity?.attemptId, event.identity?.operationId])).toEqual([
+      ["toolCallStarted", blocked, originalInput.attemptId, originalInput.operationId],
+      ["toolCallCompleted", blocked, originalInput.attemptId, originalInput.operationId]
+    ]);
     expect(store.listEvents({ sessionId, limit: 200 })).toContainEqual(expect.objectContaining({
       payload: expect.objectContaining({ type: "tool_result", callId: "bg-audit" }),
       metadata: expect.objectContaining({ fields: expect.objectContaining({ turnScope: "background" }) })
@@ -146,7 +231,15 @@ it("starts only an approved packaged ACP engine and keeps task, permission, sche
     ]));
     for (const stopReason of ["max_tokens", "max_turn_requests", "refusal"]) {
       const runId = await send(stopReason);
-      await waitFor(() => clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, `completed ACP ${stopReason}`);
+      const { run } = await waitFor(() => clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, `completed ACP ${stopReason}`);
+      if (stopReason === "refusal") expect(run?.usage?.tokensComplete).not.toBe(true);
+      else {
+        const counts = stopReason === "max_tokens"
+          ? { inputTokens: 10n, outputTokens: 4n, cacheReadTokens: 5n, cacheWriteTokens: 2n, totalTokens: 21n }
+          : { inputTokens: 2n, outputTokens: 2n, cacheReadTokens: 3n, cacheWriteTokens: 1n, totalTokens: 8n };
+        expect(run?.usage).toMatchObject({ tokensComplete: true, costComplete: false, usage: counts });
+        expect(run?.usage?.messageId).toBeTruthy();
+      }
       expect((await timeline()).find(event => event.identity?.runId === runId && event.payload?.kind.case === "messageCompleted"
         && event.payload.kind.value.role === MessageRole.ASSISTANT)?.payload?.kind)
         .toMatchObject({ case: "messageCompleted", value: { stopReason, blocks: [expect.objectContaining({ content: { case: "text", value: "new: " + stopReason } })] } });
@@ -161,6 +254,11 @@ it("starts only an approved packaged ACP engine and keeps task, permission, sche
     ]);
     store.appendEvent({ backendId, targetId, sessionId, generation: binding.generation, traceId: "acp-unmarked-history",
       payload: { type: "tool_result", callId: "unmarked-tool", name: "Older plugin tool", output: "retained result", isError: false } });
+    const legacyReply = store.appendEvent({ backendId, targetId, sessionId, generation: binding.generation, traceId: "acp-legacy-usage",
+      payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Earlier unmetered reply" }], usage: undefined } });
+    const legacyMessage = (await timeline()).find(event => event.eventId === legacyReply.id)?.payload?.kind;
+    expect(legacyMessage?.case).toBe("messageCompleted");
+    expect(legacyMessage?.case === "messageCompleted" && legacyMessage.value.usage).toBeUndefined();
     const archived = await submit(clients.operation, connectionId, archiveMutation(sessionId, true));
     expect(archived.state, archived.error?.message).toBe(OperationState.SUCCEEDED);
     const restored = await submit(clients.operation, connectionId, archiveMutation(sessionId, false));
@@ -173,11 +271,15 @@ it("starts only an approved packaged ACP engine and keeps task, permission, sche
     const history = await waitFor(() => clients.scheduler.listScheduleRunHistory({ scheduleId }),
       result => result.history[0]?.outcome === ScheduleRunOutcome.SUCCEEDED, "completed from the ordinary scheduler on the original engine");
     expect(history.history[0]?.sessionId).toBe(sessionId);
+    expect(history.history[0]).toMatchObject({ zeroCost: false, costAttribution: ScheduleRunCostAttribution.UNAVAILABLE });
     expect(await readFile(launches, "utf8")).toBe("new\nload\n");
     expect(store.getSession(sessionId).descriptor.binding).toMatchObject({
       nativeSessionId: binding.nativeSessionId, opaqueRef: binding.opaqueRef, generation: detachedGeneration + 1
     });
     await expectToolOutputs();
+    expect(await backgroundMessage()).toHaveLength(1);
+    expect((await clients.backend.getUsageReport({ group: UsageReportGroup.MODEL, backendId, sessionId })).summary?.usage)
+      .toMatchObject({ inputTokens: 12n, outputTokens: 6n, cacheReadTokens: 8n, cacheWriteTokens: 3n, totalTokens: 29n });
     expect(await completedTools()).toContainEqual({ id: "unmarked-tool", state: ToolCallState.SUCCEEDED, runId: "", output: "retained result" });
 
     const second = await submit(clients.operation, connectionId, createSessionMutation({
@@ -206,6 +308,12 @@ it("starts only an approved packaged ACP engine and keeps task, permission, sche
     expect(switchedSecond.state, switchedSecond.error?.message).toBe(OperationState.SUCCEEDED);
     expect(await readFile(join(fixture.workspaceDirectory, "acp-models.txt"), "utf8")).toBe("managed-acp-session beta\nmanaged-acp-session alpha\nmanaged-acp-session beta\nsecond-acp-session delta\n");
 
+    const exiting = await send("exit-with-tool");
+    await waitFor(() => clients.run.getRun({ runId: exiting }), result => result.run?.state === RunState.SUCCEEDED, "the prompt before process exit");
+    expect((await completedTools()).map(call => call.id)).not.toContain("exit-tool");
+    await writeFile(join(fixture.workspaceDirectory, "exit-engine"), "");
+    await waitFor(completedTools, results => results.some(result => result.id === "exit-tool" && result.runId === exiting
+      && result.state === ToolCallState.ABORTED), "the process exit interrupted the original open tool");
     const attached = store.getSession(sessionId);
     store.updateSession(sessionId, { binding: { nativeSessionId: "other-native-session", opaqueRef: "acp:other-native-session",
       generation: attached.descriptor.binding.generation + 1 } }, attached.revision);
@@ -216,7 +324,12 @@ it("starts only an approved packaged ACP engine and keeps task, permission, sche
     const snapshots = join(fixture.rootDirectory, "data", "extension-acp", "snapshots");
     await waitFor(() => readdir(snapshots), files => files.length === 0, "the actual engine process exited and released its package lease");
     await waitFor(engines, items => items[0]?.health === BackendHealth.UNAVAILABLE, "the disabled engine cannot be selected");
-  } finally { await fixture.close(); }
+  } catch (error) {
+    try { await fixture.close(); }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], "The ACP scenario and fixture cleanup both failed.", { cause: error }); }
+    throw error;
+  }
+  await fixture.close();
 });
 
 const ENGINE_SOURCE = `
@@ -236,10 +349,10 @@ let mode = "new", permissionPrompt, cancelledPrompt;
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\\n");
 const respond = (id, result) => send({ id, result });
 const update = value => send({ method: "session/update", params: { sessionId: nativeId, update: value } });
-function complete(request, text, stopReason = "end_turn") {
+function complete(request, text, stopReason = "end_turn", usage) {
   send({ method: "session/update", params: { sessionId: nativeId, update: {
     sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
-  respond(request, { stopReason });
+  respond(request, { stopReason, usage });
 }
 input.on("line", line => {
   const { id, method, params, result } = JSON.parse(line);
@@ -254,12 +367,13 @@ input.on("line", line => {
     update({ sessionUpdate: "tool_call", toolCallId: "failed-tool", title: "Second fixture" });
     update({ sessionUpdate: "tool_call_update", toolCallId: "failed-tool", status: "failed",
       content: [{ type: "content", content: { type: "text", text: "Permission denied for another file" } }] });
-    update({ sessionUpdate: "tool_call", toolCallId: "implicit-tool", title: "Resources", status: "in_progress" });
-    update({ sessionUpdate: "tool_call_update", toolCallId: "implicit-tool", content: [
+    update({ sessionUpdate: "tool_call", toolCallId: "resource-tool", title: "Resources", status: "in_progress" });
+    update({ sessionUpdate: "tool_call_update", toolCallId: "resource-tool", status: "completed", content: [
       { type: "content", content: { type: "resource_link", uri: "file:///project/result.txt", name: "Result" } },
       { type: "content", content: { type: "image", mimeType: "image/png", data: "AQ==" } },
       { type: "content", content: { type: "audio", mimeType: "audio/wav", data: "AQ==" } }
     ] });
+    update({ sessionUpdate: "tool_call", toolCallId: "continued-tool", title: "Generate report", status: "in_progress", rawOutput: "Working" });
     complete(permissionPrompt, mode + ": " + result?.outcome?.optionId);
     permissionPrompt = undefined;
     setTimeout(() => {
@@ -268,6 +382,9 @@ input.on("line", line => {
       update({ sessionUpdate: "tool_call", toolCallId: "bg-audit", title: "Background work", status: "in_progress" });
       update({ sessionUpdate: "tool_call_update", toolCallId: "bg-audit", status: "completed", rawOutput: "background result" });
       update({ sessionUpdate: "tool_call_update", toolCallId: "bg-audit", status: "completed" });
+      update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Report ready" } });
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Background " } });
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "report" } });
     }, 400);
   } else if (method === "initialize") {
     respond(id, { protocolVersion: 1, agentInfo: { name: "fixture", version: "1.0.0" },
@@ -288,13 +405,38 @@ input.on("line", line => {
     respond(id, { configOptions: options() });
   } else if (method === "session/prompt") {
     const prompt = params.prompt[0]?.text ?? "";
+    if (prompt === "invalid-result") return respond(id, null);
+    if (prompt === "rpc-error") return send({ id, error: { code: -32603, message: "Fixture rejected the prompt." } });
+    if (prompt === "partial-cache" || prompt === "bad-input-count") {
+      return complete(id, prompt, "end_turn", { inputTokens: prompt === "partial-cache" ? 10 : "unknown", outputTokens: 4,
+        cachedReadTokens: "unavailable", cachedWriteTokens: 2, totalTokens: 16 });
+    }
+    if (["vendor-stop", "no-stop", "stop_sequence"].includes(prompt)) {
+      if (prompt === "vendor-stop") update({ sessionUpdate: "tool_call", toolCallId: "receipt-tool", status: "in_progress" });
+      if (prompt === "no-stop") update({ sessionUpdate: "tool_call_update", toolCallId: "receipt-tool", status: "failed", rawOutput: "late failure" });
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: prompt } });
+      return respond(id, prompt === "no-stop" ? {} : { stopReason: prompt });
+    }
+    if (prompt === "deliver-tool-result") {
+      update({ sessionUpdate: "tool_call_update", toolCallId: "continued-tool", status: "failed", rawOutput: "Final report failed" });
+      update({ sessionUpdate: "tool_call_update", toolCallId: "continued-tool", status: "completed" });
+    }
+    if (prompt === "exit-with-tool") {
+      update({ sessionUpdate: "tool_call", toolCallId: "exit-tool", title: "Open at exit", status: "in_progress" });
+      setInterval(() => { if (existsSync(join(cwd, "exit-engine"))) process.exit(0); }, 20);
+    }
     if (prompt === "cancel-check") {
       cancelledPrompt = id;
       update({ sessionUpdate: "tool_call", toolCallId: "cancelled-tool", title: "Waiting tool", status: "in_progress" });
       return;
     }
     if (!prompt.includes("permission")) {
-      complete(id, mode + ": " + prompt, ["max_tokens", "max_turn_requests", "refusal"].includes(prompt) ? prompt : "end_turn");
+      const stopReason = ["max_tokens", "max_turn_requests", "refusal"].includes(prompt) ? prompt : "end_turn";
+      const usage = prompt === "max_tokens" ? { inputTokens: 10, outputTokens: 4, cachedReadTokens: 5, cachedWriteTokens: 2, totalTokens: 21 }
+        : prompt === "max_turn_requests" ? { inputTokens: 6, outputTokens: 2, cachedReadTokens: 3, cachedWriteTokens: 1, totalTokens: 8 }
+        : undefined;
+      if (stopReason !== "end_turn" || prompt === "Run from the same engine") update({ sessionUpdate: "usage_update", used: 250, size: 32000 });
+      complete(id, mode + ": " + prompt, stopReason, usage);
       return;
     }
     permissionPrompt = id;
