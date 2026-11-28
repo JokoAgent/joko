@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
-import type { RpcTransport, RpcTransportHandlers } from "@joko/adapter-codex";
+import { RpcRemoteFault, type RpcTransport, type RpcTransportHandlers } from "@joko/adapter-codex";
 import {
   CAPABILITIES, CapabilityDrivenBackendAdapter, JokoError, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, redactSecrets,
   type AdapterContext, type BackendDescriptor, type BlobRef, type Capability, type CreateNativeSessionInput, type EventPayload,
@@ -12,6 +12,7 @@ type RpcValue = Parameters<RpcTransport["respond"]>[1];
 type ServerRequest = Parameters<RpcTransportHandlers["onRequest"]>[0];
 type Notification = Parameters<RpcTransportHandlers["onNotification"]>[0];
 type AcpToolEvent = Extract<EventPayload, { type: "tool_start" | "tool_update" | "tool_result" }>;
+export type AcpBackgroundEvent = AcpToolEvent | Extract<EventPayload, { type: "text_delta" | "thinking_delta" | "message_complete" | "usage" }>;
 
 const ACP_PROTOCOL_VERSION = 1;
 export const ACP_ENGINE_KIND = "plugin-acp";
@@ -21,6 +22,8 @@ const MAXIMUM_TOOL_OUTPUT_CHARS = 8_192;
 const MAXIMUM_CLOSED_TOOL_IDS = 4_096;
 const MAXIMUM_IMAGE_BYTES = 8 * 1024 * 1024;
 const STOP_GRACE_MS = 5_000;
+const OPEN_TOOL_QUIET_MS = 30 * 60_000;
+const BACKGROUND_REPLY_IDLE_MS = 2_000;
 const COMPLETED_STOP_REASONS = new Set(["end_turn", "stop_sequence", "max_tokens", "max_turn_requests", "refusal"]);
 const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
@@ -40,7 +43,7 @@ export interface ExtensionAcpAdapterOptions {
   readonly readBlob: (blob: BlobRef) => Promise<Uint8Array>;
   readonly catalogChanged: (observed: unknown) => void;
   readonly sessionCatalogChanged: (sessionId: string, binding: NativeSessionBinding, models: readonly ProviderModel[]) => void;
-  readonly emitBackgroundTool: (sessionId: string, binding: NativeSessionBinding, payload: AcpToolEvent) => Promise<void>;
+  readonly emitBackground: (sessionId: string, binding: NativeSessionBinding, payload: AcpBackgroundEvent, attemptId?: string) => Promise<void>;
 }
 
 interface ConfigOption {
@@ -50,19 +53,23 @@ interface ConfigOption {
   readonly choices: readonly { readonly value: string; readonly name: string }[];
 }
 
-interface AcpTurn {
-  readonly context: AdapterContext;
-  readonly controller: AbortController;
+interface AcpReply {
   readonly blockId: string;
   readonly blocks: Array<Extract<MessageBlock, { kind: "text" | "thinking" }>>;
   totalCharacters: number;
+}
+
+interface AcpTurn extends AcpReply {
+  readonly context: AdapterContext;
+  readonly controller: AbortController;
   cancelTimer?: ReturnType<typeof setTimeout>;
   cancelled: boolean;
 }
 
 interface AcpToolCall {
   readonly name: string;
-  readonly turn: AcpTurn | undefined;
+  turn: AcpTurn | undefined;
+  readonly attemptId?: string;
   content: string;
   rawOutput: string;
 }
@@ -80,6 +87,9 @@ interface AcpLiveSession {
   config: readonly ConfigOption[];
   usage?: UsageSnapshot;
   turn?: AcpTurn;
+  openToolTimer?: ReturnType<typeof setTimeout>;
+  backgroundReply?: AcpReply;
+  replyTimer?: ReturnType<typeof setTimeout>;
   closing?: Promise<void>;
 }
 
@@ -224,6 +234,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (session.turn !== undefined || input.disposition !== "prompt" || input.files.length > 0 || input.mentions.length > 0 ||
       input.images.length > 0 && !session.canUseImages) throw acpError("ACP_INPUT_UNAVAILABLE", "The task engine cannot accept this input.");
     const prompt = await this.promptContent(input, context);
+    await this.flushBackgroundReply(session);
     context.signal.throwIfAborted();
     session.owner.assertCurrent();
     const turn: AcpTurn = {
@@ -232,27 +243,36 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     };
     if (session.turn !== undefined) throw acpError("ACP_TASK_BUSY", "The task engine is already processing a prompt.");
     session.turn = turn;
+    clearTimeout(session.openToolTimer);
     await new Promise<void>((resolve, reject) => {
       let dispatched = false;
       const request = session.owner.transport.request("session/prompt", {
         sessionId: session.binding.nativeSessionId!, prompt
       }, {
-        signal: context.signal, mutation: true, timeoutMs: 30 * 60_000,
+        signal: context.signal, mutation: true, timeoutMs: null,
         beforeDispatch: session.owner.assertCurrent,
         onDispatch: () => { context.onNativeTurnDispatch?.(); dispatched = true; resolve(); }
       });
       void request.then(async result => {
         await session.drainNotifications();
-        const reason = record(result)?.["stopReason"];
-        if (reason === "cancelled" || turn.cancelled) return this.finishTurn(session, turn, "aborted", undefined, "cancelled");
-        if (typeof reason === "string" && COMPLETED_STOP_REASONS.has(reason)) return this.finishTurn(session, turn, "completed", undefined, reason);
-        await this.finishTurn(session, turn, "failed", "The task engine stopped before completing the prompt.");
-      }).catch(async () => {
+        const response = record(result);
+        const reason = response?.["stopReason"];
+        const usage = promptUsage(response?.["usage"], turn.context.inputAttemptId ?? turn.blockId, session.usage);
+        if (reason === "cancelled" || turn.cancelled) return this.finishTurn(session, turn, "aborted", undefined, "cancelled", usage);
+        if (response === undefined) return this.finishTurn(session, turn, "failed", "The task engine stopped before completing the prompt.");
+        const stopReason = typeof reason === "string" && COMPLETED_STOP_REASONS.has(reason) ? reason : "end_turn";
+        await this.finishTurn(session, turn, "completed", undefined, stopReason, usage);
+      }).catch(async failure => {
         if (!dispatched) {
           if (session.turn === turn) session.turn = undefined;
+          this.armOpenToolTimer(session);
           turn.controller.abort();
           reject(acpError("ACP_PROMPT_REJECTED", "The task engine could not accept the prompt."));
           return;
+        }
+        if (failure instanceof RpcRemoteFault && failure.requestMethod === "session/prompt") {
+          await session.drainNotifications();
+          return this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine rejected the prompt.");
         }
         await this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine lost the prompt connection.");
         await this.stop(context.sessionId, session, true);
@@ -377,14 +397,20 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (session.closing !== undefined) return session.closing;
     const plan = (async () => {
       const turn = session.turn;
-      if (turn !== undefined) {
-        turn.controller.abort();
-        await this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine exited.");
-      }
-      await this.release(session.owner, force);
-      if (this.sessions.get(id) === session) {
-        this.sessions.delete(id);
-        if (turn === undefined && session.canResume !== undefined) this.confirmedIdleExits.add(JSON.stringify([id, session.binding.opaqueRef, session.binding.generation]));
+      try {
+        await this.flushBackgroundReply(session);
+        if (turn !== undefined) {
+          turn.controller.abort();
+          await this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine exited.");
+        }
+        await Promise.all([...session.tools].map(([key, tool]) => this.settleTool(session, key, tool, "interrupted")));
+      } finally {
+        clearTimeout(session.openToolTimer);
+        await this.release(session.owner, force);
+        if (this.sessions.get(id) === session) {
+          this.sessions.delete(id);
+          if (turn === undefined && session.canResume !== undefined) this.confirmedIdleExits.add(JSON.stringify([id, session.binding.opaqueRef, session.binding.generation]));
+        }
       }
     })();
     session.closing = plan;
@@ -547,11 +573,15 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     }
     const kind = update["sessionUpdate"];
     if (kind === "tool_call" || kind === "tool_call_update") {
-      if (this.sessions.get(session.id) === session) await this.updateTool(session, update);
+      if (this.sessions.get(session.id) === session) {
+        await this.flushBackgroundReply(session);
+        await this.updateTool(session, update);
+        this.armOpenToolTimer(session);
+      }
       return;
     }
     const turn = session.turn;
-    if (turn === undefined || turn.cancelled) return;
+    if (turn?.cancelled || this.sessions.get(session.id) !== session) return;
     if (kind === "usage_update") {
       const used = update["used"], size = update["size"];
       if (typeof used !== "number" || !Number.isSafeInteger(used) || used < 0 ||
@@ -561,23 +591,42 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         contextTokens: used, contextWindow: size,
         nativeAccounting: { sourceId: session.binding.opaqueRef, tokensComplete: false, costComplete: false, costEstimated: false }
       };
-      await turn.context.emit({ type: "usage", usage: session.usage });
+      const event = { type: "usage" as const, usage: session.usage };
+      if (turn) await turn.context.emit(event);
+      else await this.options.emitBackground(session.id, session.binding, event);
     } else if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
       const content = record(update["content"]);
       const text = content?.["type"] === "text" ? content["text"] : undefined;
       if (typeof text !== "string" || text.length === 0) return;
-      if (turn.totalCharacters + text.length > MAXIMUM_REPLY_CHARS) throw acpError("ACP_REPLY_OVERSIZED", "The task engine reply exceeded the supported size.");
-      turn.totalCharacters += text.length;
+      const reply = turn ?? (session.backgroundReply ??= { blockId: randomUUID(), blocks: [], totalCharacters: 0 });
+      if (reply.totalCharacters + text.length > MAXIMUM_REPLY_CHARS) throw acpError("ACP_REPLY_OVERSIZED", "The task engine reply exceeded the supported size.");
+      reply.totalCharacters += text.length;
       const blockKind = kind === "agent_message_chunk" ? "text" : "thinking";
-      const previous = turn.blocks.at(-1);
+      const previous = reply.blocks.at(-1);
       const nextText = previous?.kind === blockKind ? previous.text + text : text;
       const block = blockKind === "text" ? { kind: "text" as const, text: nextText }
         : { kind: "thinking" as const, text: nextText, redacted: false };
-      if (previous?.kind === blockKind) turn.blocks[turn.blocks.length - 1] = block;
-      else turn.blocks.push(block);
-      await turn.context.emit({ type: blockKind === "text" ? "text_delta" : "thinking_delta",
-        blockId: `${turn.blockId}-${turn.blocks.length}`, delta: text });
+      if (previous?.kind === blockKind) reply.blocks[reply.blocks.length - 1] = block;
+      else reply.blocks.push(block);
+      const event = { type: blockKind === "text" ? "text_delta" as const : "thinking_delta" as const,
+        blockId: `${reply.blockId}-${reply.blocks.length}`, delta: text, nativeHistory: {} };
+      if (turn) await turn.context.emit(event);
+      else {
+        clearTimeout(session.replyTimer);
+        session.replyTimer = setTimeout(() => { void this.flushBackgroundReply(session).catch(() => undefined); }, BACKGROUND_REPLY_IDLE_MS);
+        session.replyTimer.unref?.();
+        this.armOpenToolTimer(session);
+        await this.options.emitBackground(session.id, session.binding, event);
+      }
     }
+  }
+
+  private async flushBackgroundReply(session: AcpLiveSession): Promise<void> {
+    clearTimeout(session.replyTimer);
+    const reply = session.backgroundReply;
+    if (!reply) return;
+    session.backgroundReply = undefined;
+    await this.options.emitBackground(session.id, session.binding, { type: "message_complete", role: "assistant", blocks: reply.blocks, nativeHistory: {} });
   }
 
   private async updateTool(session: AcpLiveSession, update: Readonly<Record<string, unknown>>): Promise<void> {
@@ -588,7 +637,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       const turn = session.turn;
       if (turn?.cancelled) return;
       const name = redactSecrets(safeIdentifier(update["title"]) ?? "Task engine tool");
-      tool = { name, turn, content: "", rawOutput: "" };
+      tool = { name, turn, attemptId: turn?.context.inputAttemptId, content: "", rawOutput: "" };
       session.tools.set(id, tool);
       await this.emitTool(session, tool, { type: "tool_start", callId: id, name, input: displayAcpValue(update["rawInput"]) });
     }
@@ -606,7 +655,17 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
 
   private emitTool(session: AcpLiveSession, tool: AcpToolCall, payload: AcpToolEvent): Promise<void> {
     const bound = { ...payload, nativeHistory: {} };
-    return tool.turn === undefined ? this.options.emitBackgroundTool(session.id, session.binding, bound) : tool.turn.context.emit(bound);
+    return tool.turn === undefined ? this.options.emitBackground(session.id, session.binding, bound, tool.attemptId) : tool.turn.context.emit(bound);
+  }
+
+  private armOpenToolTimer(session: AcpLiveSession): void {
+    clearTimeout(session.openToolTimer);
+    if (session.turn || session.closing || session.tools.size === 0) return;
+    session.openToolTimer = setTimeout(() => {
+      if (this.sessions.get(session.id) !== session || session.turn || session.closing) return;
+      void Promise.all([...session.tools].map(([id, tool]) => this.settleTool(session, id, tool, "completed"))).catch(() => undefined);
+    }, OPEN_TOOL_QUIET_MS);
+    session.openToolTimer.unref?.();
   }
 
   private async settleTool(session: AcpLiveSession, id: string, tool: AcpToolCall, state: "completed" | "failed" | "interrupted"): Promise<void> {
@@ -651,26 +710,52 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     } catch { await transport.respond(request.id, cancelled).catch(() => undefined); }
   }
 
-  private async finishTurn(session: AcpLiveSession, turn: AcpTurn, outcome: "completed" | "aborted" | "failed", error?: string, stopReason?: string): Promise<void> {
+  private async finishTurn(session: AcpLiveSession, turn: AcpTurn, outcome: "completed" | "aborted" | "failed", error?: string, stopReason?: string, usage?: UsageSnapshot): Promise<void> {
     if (session.turn !== turn) return;
     session.turn = undefined;
     turn.controller.abort();
     if (turn.cancelTimer !== undefined) clearTimeout(turn.cancelTimer);
     for (const [id, tool] of session.tools) {
-      if (tool.turn === turn) await this.settleTool(session, id, tool, outcome === "completed" ? "completed" : "interrupted");
+      if (tool.turn !== turn) continue;
+      if (outcome === "completed" && stopReason === "end_turn") tool.turn = undefined;
+      else await this.settleTool(session, id, tool, outcome === "completed" ? "completed" : "interrupted");
     }
+    if (usage !== undefined) await turn.context.emit({ type: "usage", usage });
     if (turn.blocks.length > 0 || stopReason !== undefined && stopReason !== "end_turn" && stopReason !== "cancelled") {
-      await turn.context.emit({ type: "message_complete", role: "assistant", blocks: turn.blocks, stopReason, nativeHistory: {} });
+      await turn.context.emit({ type: "message_complete", role: "assistant", blocks: turn.blocks, stopReason,
+        ...(usage === undefined ? {} : { usage }), nativeHistory: {} });
     }
     if (outcome === "failed" && error !== undefined) await turn.context.emit({
       type: "error", terminal: true, error: acpError("ACP_PROMPT_INTERRUPTED", error, true).publicError
     });
     await turn.context.emit({ type: "done", outcome });
+    this.armOpenToolTimer(session);
   }
 }
 
 function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function promptUsage(value: unknown, attemptId: string, context?: UsageSnapshot): UsageSnapshot | undefined {
+  const usage = record(value);
+  if (!usage) return undefined;
+  const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+  const input = usage["inputTokens"], outputTokens = usage["outputTokens"];
+  if (!count(input) || !count(outputTokens)) return undefined;
+  const cacheReadTokens = count(usage["cachedReadTokens"]) ? usage["cachedReadTokens"] : 0;
+  const cacheWriteTokens = count(usage["cachedWriteTokens"]) ? usage["cachedWriteTokens"] : 0;
+  const cached = cacheReadTokens + cacheWriteTokens;
+  // Some engines include cached tokens in input. Their reported total distinguishes the two formats.
+  const inputTokens = cached > 0 && usage["totalTokens"] === input + outputTokens ? input - cached : input;
+  const totalTokens = inputTokens + cached + outputTokens;
+  if (inputTokens < 0 || !count(totalTokens)) return undefined;
+  return {
+    inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens, cost: 0,
+    ...(context?.contextTokens === undefined ? {} : { contextTokens: context.contextTokens }),
+    ...(context?.contextWindow === undefined ? {} : { contextWindow: context.contextWindow }),
+    nativeAccounting: { sourceId: `acp-prompt:${attemptId}`, tokensComplete: true, costComplete: false, costEstimated: false }
+  };
 }
 
 function safeIdentifier(value: unknown): string | undefined {

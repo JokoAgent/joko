@@ -3210,7 +3210,7 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
         turnId: event.runId ?? "",
         role: MessageRole.ASSISTANT,
         blocks: payload.blocks.map(toProtoMessageBlock),
-        usage: payload.usage === undefined ? undefined : toProtoUsage(payload.usage),
+        usage: payload.usage == null ? undefined : toProtoUsage(payload.usage),
         modelSubstitution: payload.modelSubstitution === undefined ? undefined
           : message<contract.ModelSubstitution>("joko.v1.ModelSubstitution", payload.modelSubstitution),
         usageIsEstimate: payload.usageIsEstimate,

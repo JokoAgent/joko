@@ -27,7 +27,8 @@ export interface RpcTransportHandlers {
 }
 
 export interface RpcRequestOptions {
-  readonly timeoutMs?: number;
+  /** A null deadline bounds queue admission by the default, then waits for the peer, cancellation or closure. */
+  readonly timeoutMs?: number | null;
   readonly signal?: AbortSignal;
   /** Synchronous owner check at the last boundary before writing this request. */
   readonly beforeDispatch?: () => void;
@@ -413,6 +414,7 @@ export class StdioJsonRpcTransport implements RpcTransport {
           return false;
         }
         pending.dispatched = true;
+        if (options.timeoutMs === null) clearTimeout(pending.timer);
         return true;
       }).catch((error: unknown) => {
         const pending = this.#pending.get(key);
