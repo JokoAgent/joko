@@ -6,7 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
-import type { ExtensionCatalogEntryView, ExtensionLibraryOverviewView } from "../model.js";
+import { emptySnapshot, type ExtensionCatalogEntryView, type ExtensionLibraryOverviewView } from "../model.js";
 import { ExtensionLibrarySection } from "./ExtensionLibrarySection.js";
 
 const roots: Root[] = [];
@@ -23,6 +23,47 @@ afterEach(async () => {
 });
 
 describe("ExtensionLibrarySection", () => {
+  it.each(["cancel", "refresh", "reconnect"] as const)("keeps location validation bound to the current dialog across %s", async change => {
+    const extension = libraryExtension("a", "Canvas");
+    const pending = deferred<{ libraryRoot: string; warnings: string[] }>();
+    const validate = vi.fn<AppController["validateExtensionLibraryLocation"]>(() => pending.promise);
+    const controller = createController({
+      getExtensionLibraryOverview: async () => overview(extension, { location: { kind: "default", path: "/srv/current", generation: 1n } }),
+      listExtensionLibraryTrash: async () => [], listExtensionLibraryGrace: async () => [],
+      validateExtensionLibraryLocation: validate
+    });
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(view(controller, extension)));
+    await act(async () => button(container, "Move Library").click());
+    const input = requiredDialog().querySelector<HTMLInputElement>("input")!;
+    await act(async () => setValue(input, "/srv/first"));
+    await act(async () => button(requiredDialog(), "Check location").click());
+    const signal = validate.mock.calls[0]![3]!;
+    if (change === "cancel") {
+      await act(async () => button(requiredDialog(), "Cancel").click());
+    } else {
+      await act(async () => root.render(view({ ...controller, state: { ...controller.state,
+        ...(change === "reconnect" ? { connectionGeneration: 2 } : { statusMessage: "Task updated" })
+      } }, extension)));
+    }
+    await act(async () => pending.resolve({ libraryRoot: "/srv/first/library", warnings: [] }));
+    if (change === "refresh") {
+      expect(signal.aborted).toBe(false);
+      expect(requiredDialog().querySelector<HTMLInputElement>("input")?.value).toBe("/srv/first");
+      expect(button(requiredDialog(), "Confirm move").disabled).toBe(false);
+    } else {
+      expect(signal.aborted).toBe(true);
+      expect(document.querySelector(".extension-library-dialog")).toBeNull();
+      await act(async () => button(container, "Move Library").click());
+      const reopened = requiredDialog().querySelector<HTMLInputElement>("input")!;
+      expect(reopened.value).toBe("");
+      expect(reopened.disabled).toBe(false);
+      expect(button(requiredDialog(), "Confirm move").disabled).toBe(true);
+    }
+  });
+
   it("uses the selected remote node's typed path without opening the client's local folder picker", async () => {
     const extension = libraryExtension("a", "Canvas"), pickLocation = vi.fn();
     Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
@@ -289,7 +330,7 @@ function view(controller: AppController, extension: ExtensionCatalogEntryView) {
 }
 
 function createController(overrides: Partial<AppController>): AppController {
-  return { state: { preferences: { navigationOpen: true }, activeProfile: {
+  return { state: { connectionState: "connected", connectionGeneration: 1, snapshot: emptySnapshot(), preferences: { navigationOpen: true }, activeProfile: {
     id: "local-node", serverId: "local", deviceId: "local-device", name: "This computer", origin: "http://127.0.0.1", managedLocal: true
   } }, ...overrides } as unknown as AppController;
 }

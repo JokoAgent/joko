@@ -27,6 +27,42 @@ describe("mounted Extension Library main-view bridge", () => {
     fixture = undefined;
   });
 
+  mountedIt("can choose a fresh Library location after cancelling a pending location check", async () => {
+    fixture = await ExtensionLibrarySystemFixture.start({ webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")) });
+    const manager = await fixture.pair("Library location manager");
+    const extension = await installLibraryExtension(fixture, manager);
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+    await pairLibraryBrowser(page, fixture, `#/tools?extension=${encodeURIComponent(extension.extensionId)}`);
+    const move = page.locator(".extension-library").getByRole("button", { name: /^(?:Move Library|Choose location)$/u });
+    await move.click();
+    const dialog = page.getByRole("dialog", { name: "Choose a Library location" });
+    const input = dialog.locator("input");
+    await input.fill(resolve(fixture.rootDirectory, "cancelled"));
+    let release!: () => void;
+    const held = new Promise<void>(resolveHeld => { release = resolveHeld; });
+    const validationUrl = "**/joko.v1.ExtensionService/ValidateExtensionLibraryLocation";
+    await page.route(validationUrl, async route => { await held; await route.abort("aborted"); }, { times: 1 });
+    try {
+      await Promise.all([page.waitForRequest(validationUrl), dialog.getByRole("button", { name: "Check location" }).click()]);
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      await move.click();
+      expect(await input.isEditable()).toBe(true);
+    } finally {
+      release();
+    }
+    const candidate = resolve(fixture.rootDirectory, "chosen");
+    await input.fill(candidate);
+    await dialog.getByRole("button", { name: "Check location" }).click();
+    await dialog.getByText("Location verified", { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Confirm move" }).click();
+    const expected = resolve(candidate, extension.extensionId);
+    await page.locator(".extension-library__summary").getByText(expected, { exact: true }).waitFor();
+    const overview = await manager.clients.extension.getExtensionLibraryOverview({ extensionId: extension.extensionId, expectedRevision: extension.revision });
+    expect(overview.library?.location?.path).toBe(expected);
+  }, 60_000);
+
   mountedIt("runs the injected file and SQLite bridge in wide and narrow Chromium viewports", async () => {
     const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE");
     const webDirectory = resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR"));
@@ -36,10 +72,6 @@ describe("mounted Extension Library main-view bridge", () => {
     const manager = await fixture.pair("Mounted Library manager");
     const extension = await installLibraryExtension(fixture, manager);
     await writeLibraryVideo(manager, extension);
-
-    const challenge = await fixture.anonymous.connection.beginPairing({ deviceDisplayName: "Mounted Library Web" });
-    if (challenge.challenge === undefined) throw new Error("Mounted Web pairing returned no challenge.");
-    const pairingCode = fixture.pairingCode(challenge.challenge.challengeId);
 
     browser = await chromium.launch({ executablePath, headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -55,15 +87,7 @@ describe("mounted Extension Library main-view bridge", () => {
       rejectedLibraryCalls.push({ status: response.status(), kind: operation?.case, count: statements?.length,
         lastParameter: lastParameter?.case === "integerValue" ? lastParameter.value : undefined });
     });
-    await page.goto(`${fixture.baseUrl}/#/extensions/${encodeURIComponent(extension.extensionId)}`, {
-      waitUntil: "domcontentloaded"
-    });
-    await page.locator(".connection-tabs > button").nth(2).click();
-    await page.locator('details.device-authorization__manual > summary').click();
-    await page.getByLabel("Joko node address").fill(fixture.baseUrl);
-    await page.getByLabel("Pairing code").fill(pairingCode);
-    await page.getByLabel("Device name").fill("Mounted Library Web");
-    await page.locator("form.pair-form button[type=submit]").click();
+    await pairLibraryBrowser(page, fixture, `#/extensions/${encodeURIComponent(extension.extensionId)}`);
 
     const frameElement = page.locator("iframe.extension-main-view-page__frame");
     await frameElement.waitFor({ state: "visible", timeout: 20_000 });
@@ -171,6 +195,19 @@ describe("mounted Extension Library main-view bridge", () => {
     expect(browserErrors.filter(error => error.kind === "pageerror")).toEqual([]);
   }, 90_000);
 });
+
+async function pairLibraryBrowser(page: Page, fixture: ExtensionLibrarySystemFixture, hash: string): Promise<void> {
+  const name = "Mounted Library Web";
+  const { challenge } = await fixture.anonymous.connection.beginPairing({ deviceDisplayName: name });
+  if (!challenge) throw new Error("Mounted Web pairing returned no challenge.");
+  await page.goto(`${fixture.baseUrl}/${hash}`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Add Joko node", exact: true }).click();
+  await page.locator("details.device-authorization__manual > summary").click();
+  await page.getByLabel("Joko node address").fill(fixture.baseUrl);
+  await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challengeId));
+  await page.getByLabel("Device name").fill(name);
+  await page.locator("form.pair-form button[type=submit]").click();
+}
 
 async function writeLibraryVideo(manager: PairedClient, extension: ExtensionCatalogEntry): Promise<void> {
   const clip = Buffer.alloc(24 * 1024 * 1024);
