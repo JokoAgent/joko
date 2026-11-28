@@ -14,6 +14,7 @@ import {
   Unlink
 } from "lucide-react";
 
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import type { AppController } from "../controller.js";
 import type {
   ExtensionCatalogEntryView,
@@ -44,17 +45,27 @@ type ConfirmIntent =
   | { readonly kind: "purge"; readonly entry: ExtensionLibraryTrashEntryView }
   | { readonly kind: "rollback"; readonly entry: ExtensionLibraryGraceEntryView };
 
-export function ExtensionLibrarySection({ controller, extension, locale, disabled, t }: {
+interface ExtensionLibrarySectionProps {
   readonly controller: AppController;
   readonly extension: ExtensionCatalogEntryView;
   readonly locale: string;
   readonly disabled: boolean;
   readonly t: Translator;
-}): JSX.Element | null {
+}
+
+export function ExtensionLibrarySection(props: ExtensionLibrarySectionProps): JSX.Element | null {
+  if (props.extension.library === undefined) return null;
+  const ready = extensionLibraryReady(props.extension);
+  const owner = JSON.stringify([authenticatedConnectionKey(props.controller.state), props.extension.id, props.extension.revision.toString(), ready]);
+  return <ExtensionLibraryContent key={owner} {...props} ready={ready} />;
+}
+
+function ExtensionLibraryContent({ controller, extension, locale, disabled, t, ready }: ExtensionLibrarySectionProps & { readonly ready: boolean }): JSX.Element {
   const localLocationPicker = controller.state.activeProfile?.managedLocal === true
     && window.jokoDesktop?.capabilities.includes("extension.libraryLocationPicker") === true
     ? window.jokoDesktop?.extensionLibraries : undefined;
-  const ready = extensionLibraryReady(extension);
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
   const [loadRevision, setLoadRevision] = useState(0);
   const [loadState, setLoadState] = useState<LoadState>({ phase: "loading" });
   const [actionError, setActionError] = useState<string>();
@@ -84,13 +95,14 @@ export function ExtensionLibrarySection({ controller, extension, locale, disable
     const abort = new AbortController();
     setLoadState({ phase: "loading" });
     setActionError(undefined);
+    const source = controllerRef.current;
     const overview = ready
-      ? controller.getExtensionLibraryOverview(extension.id, extension.revision, abort.signal)
+      ? source.getExtensionLibraryOverview(extension.id, extension.revision, abort.signal)
       : Promise.resolve(undefined);
     void Promise.all([
       overview,
-      controller.listExtensionLibraryTrash(extension.id, abort.signal),
-      controller.listExtensionLibraryGrace(extension.id, abort.signal)
+      source.listExtensionLibraryTrash(extension.id, abort.signal),
+      source.listExtensionLibraryGrace(extension.id, abort.signal)
     ]).then(([nextOverview, trash, grace]) => {
       if (abort.signal.aborted || request !== loadRequest.current) return;
       setLoadState({ phase: "ready", data: { overview: nextOverview, trash, grace } });
@@ -99,26 +111,14 @@ export function ExtensionLibrarySection({ controller, extension, locale, disable
       setLoadState({ phase: "error", message: libraryError(cause, t) });
     });
     return () => abort.abort();
-  }, [controller, extension.id, extension.revision, loadRevision, ready, t]);
+  }, [extension.id, extension.revision, loadRevision, ready, t]);
 
-  useEffect(() => {
+  useEffect(() => () => {
     actionRequest.current += 1;
     actionAbort.current?.abort();
     validationRequest.current += 1;
     validationAbort.current?.abort();
-    setBusy(undefined);
-    setLocationIntent(undefined);
-    setConfirmIntent(undefined);
-    setRestoreEntry(undefined);
-    setRestoreDestination("original");
-    setConfirmation("");
-    return () => {
-      actionRequest.current += 1;
-      actionAbort.current?.abort();
-      validationRequest.current += 1;
-      validationAbort.current?.abort();
-    };
-  }, [controller, extension.id, extension.revision]);
+  }, []);
 
   useEffect(() => {
     if (busy !== "relocate" || !ready) return undefined;
@@ -127,14 +127,14 @@ export function ExtensionLibrarySection({ controller, extension, locale, disable
     const poll = (): void => {
       if (pending) return;
       pending = true;
-      void controller.getExtensionLibraryOverview(extension.id, extension.revision, abort.signal).then((overview) => {
+      void controllerRef.current.getExtensionLibraryOverview(extension.id, extension.revision, abort.signal).then((overview) => {
         if (!abort.signal.aborted && overview.operation?.phase !== undefined) setOperationPhase(overview.operation.phase);
       }).catch(() => undefined).finally(() => { pending = false; });
     };
     poll();
     const timer = window.setInterval(poll, 400);
     return () => { abort.abort(); window.clearInterval(timer); };
-  }, [busy, controller, extension.id, extension.revision, ready]);
+  }, [busy, extension.id, extension.revision, ready]);
 
   const reload = useCallback(() => setLoadRevision((value) => value + 1), []);
   const perform = useCallback((key: string, action: (signal: AbortSignal) => Promise<unknown>): void => {
@@ -177,6 +177,7 @@ export function ExtensionLibrarySection({ controller, extension, locale, disable
   const closeLocation = (): void => {
     validationRequest.current += 1;
     validationAbort.current?.abort();
+    setValidating(false);
     setLocationIntent(undefined);
     setValidation(undefined);
     setValidationError(undefined);
@@ -223,7 +224,6 @@ export function ExtensionLibrarySection({ controller, extension, locale, disable
     });
   };
 
-  if (extension.library === undefined) return null;
   const data = loadState.phase === "ready" ? loadState.data : undefined;
   const overview = data?.overview;
   const unavailable = overview?.state === "unavailable";
