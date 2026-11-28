@@ -59,7 +59,7 @@ function tgz(entries) {
 
 it('selects only the six fixed official archives and rejects unsafe entry paths', () => {
   for (const target of ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64']) {
-    expect(pinggyNodeArtifact(target).url).toMatch(/^https:\/\/nodejs\.org\/dist\/v24\.16\.0\/node-v24\.16\.0-.+\.(?:zip|tar\.gz)$/u);
+    expect(pinggyNodeArtifact(target).url).toMatch(/^https:\/\/nodejs\.org\/dist\/v24\.22\.3\/node-v24\.22\.3-.+\.(?:zip|tar\.gz)$/u);
     expect(pinggyNodeArtifact(target).archiveSha256).toMatch(/^[a-f0-9]{64}$/u);
   }
   expect(() => pinggyNodeArtifact('win32-ia32')).toThrow(/pinned/u);
@@ -113,7 +113,7 @@ it('rejects a modified official archive and rejects redirects or oversized downl
     network.status = status; network.length = length;
     const directory = join(root, `prepared-${index}`);
     await expect(preparePinggyNodeRuntime({ directory, target: 'win32-x64' })).rejects.toThrow();
-    expect(await readdir(directory)).toEqual(['node-v24.16.0']);
-    expect(await readdir(join(directory, 'node-v24.16.0'))).toEqual([]);
+    expect(await readdir(directory)).toEqual(['node-v24.22.3']);
+    expect(await readdir(join(directory, 'node-v24.22.3'))).toEqual([]);
   }
 });

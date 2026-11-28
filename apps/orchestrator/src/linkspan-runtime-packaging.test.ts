@@ -24,16 +24,16 @@ it("records the nested SDK directory and selected Node runtime, and removes both
 import {mkdir,writeFile} from 'node:fs/promises';import {join} from 'node:path';
 export async function preparePinggySdk({directory,target,nodeAbi}) {
   if(nodeAbi!=='137')throw new Error('Explicit SDK ABI required');
-  const sdkDirectory=join(directory,'pinggy-0.5.3',target,'node-'+nodeAbi);
+  const sdkDirectory=join(directory,'pinggy-0.5.4',target,'node-'+nodeAbi);
   await mkdir(join(sdkDirectory,'dist'),{recursive:true});await writeFile(join(sdkDirectory,'dist/index.js'),'export const Pinggy = {};');
-  return {sdkDirectory,target,nodeAbi,version:'0.5.3'};
+  return {sdkDirectory,target,nodeAbi,version:'0.5.4'};
 }
 `);
     await writeFile(join(scripts, "prepare-linkspan-pinggy-node.mjs"), `
 import {mkdir,writeFile} from 'node:fs/promises';import {join} from 'node:path';
-export const PINGGY_NODE_VERSION='24.16.0',PINGGY_NODE_ABI='137';
+export const PINGGY_NODE_VERSION='24.22.3',PINGGY_NODE_ABI='137';
 export async function preparePinggyNodeRuntime({directory,target}) {
- const parent=join(directory,'node-v24.16.0',target);await mkdir(parent,{recursive:true});
+ const parent=join(directory,'node-v24.22.3',target);await mkdir(parent,{recursive:true});
  const executable=join(parent,target.startsWith('win32-')?'node.exe':'node');await writeFile(executable,'fixed-node');await writeFile(join(parent,'LICENSE'),'fixed-license');
  return {executable,target,version:PINGGY_NODE_VERSION,nodeAbi:PINGGY_NODE_ABI,sha256:'1'.repeat(64),archiveSha256:'2'.repeat(64)};
 }
@@ -47,9 +47,9 @@ export async function preparePinggyNodeRuntime({directory,target}) {
     const output = join(dirname(scripts), "dist", "linkspan-runtime");
     const selected = JSON.parse(await readFile(join(output, "selected.json"), "utf8"));
     expect(selected).toEqual({ target, sourceCommit: "selected-test-source", backends: ["pinggy-sdk"], helpers: {}, prepared: { pinggy: {
-      sdkDirectory: `pinggy/pinggy-0.5.3/${target}/node-137`, target, nodeAbi: "137", version: "0.5.3",
-      nodeRuntime: { executable: `pinggy/node-v24.16.0/${target}/${target.startsWith("win32-") ? "node.exe" : "node"}`,
-        target, nodeAbi: "137", version: "24.16.0", sha256: "1".repeat(64), archiveSha256: "2".repeat(64) }
+      sdkDirectory: `pinggy/pinggy-0.5.4/${target}/node-137`, target, nodeAbi: "137", version: "0.5.4",
+      nodeRuntime: { executable: `pinggy/node-v24.22.3/${target}/${target.startsWith("win32-") ? "node.exe" : "node"}`,
+        target, nodeAbi: "137", version: "24.22.3", sha256: "1".repeat(64), archiveSha256: "2".repeat(64) }
     } } });
     expect(await readFile(join(output, selected.prepared.pinggy.sdkDirectory, "dist", "index.js"), "utf8")).toContain("Pinggy");
     expect(await readdir(dirname(join(output, selected.prepared.pinggy.nodeRuntime.executable)))).toEqual(["LICENSE", target.startsWith("win32-") ? "node.exe" : "node"]);

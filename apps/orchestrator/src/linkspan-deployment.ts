@@ -83,11 +83,11 @@ export function resolvePreparedPinggySdkDirectory(runtimeRoot: string, value: un
   const target = `${process.platform}-${process.arch}`;
   if (!isAbsolute(runtimeRoot) || selected.target !== target || !Array.isArray(selected.backends) || !selected.backends.includes("pinggy-sdk")
     || sdk === undefined || sdk === null || typeof sdk !== "object" || Array.isArray(sdk) || sdk.target !== target
-    || sdk.nodeAbi !== "137" || sdk.version !== "0.5.3"
+    || sdk.nodeAbi !== "137" || sdk.version !== "0.5.4"
     || typeof sdk.sdkDirectory !== "string" || sdk.sdkDirectory.length > 4096) throw new Error("Build the selected Pinggy SDK for this server target before enabling it.");
   const parts = sdk.sdkDirectory.split("/");
   if (parts.length < 2 || parts[0] !== "pinggy" || parts.some(part => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(part))) throw invalid();
-  if (sdk.sdkDirectory !== `pinggy/pinggy-0.5.3/${target}/node-137`) throw invalid();
+  if (sdk.sdkDirectory !== `pinggy/pinggy-0.5.4/${target}/node-137`) throw invalid();
   const directory = resolve(runtimeRoot, ...parts), suffix = relative(runtimeRoot, directory);
   if (!suffix || suffix === ".." || suffix.startsWith(`..${sep}`) || isAbsolute(suffix)) throw invalid();
   return directory;

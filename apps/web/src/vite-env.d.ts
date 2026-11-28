@@ -514,7 +514,10 @@ interface JokoDesktopApi {
     revoke(grantId: string): Promise<void>;
   };
   readonly voiceConversation?: { control(serverId: string, bytes: Uint8Array): Promise<Uint8Array> };
-  readonly linkspan?: { request(kind: 'iroh' | 'tailcat' | 'http-connect', message: import('@jokoagent/linkspan-core/stream').StreamBridgeRequest): Promise<{ readonly success: true; readonly value?: unknown } | { readonly success: false; readonly code: import('@jokoagent/linkspan-core').LinkspanErrorCode }> };
+  readonly linkspan?: {
+    readonly backends: readonly ('iroh' | 'tailcat')[];
+    request(kind: 'iroh' | 'tailcat' | 'http-connect', message: import('@jokoagent/linkspan-core/stream').StreamBridgeRequest): Promise<{ readonly success: true; readonly value?: unknown } | { readonly success: false; readonly code: import('@jokoagent/linkspan-core').LinkspanErrorCode }>;
+  };
   readonly menuBar?: {
     get(): Promise<import("@joko/contracts").MenubarState>;
     setEnabled(enabled: boolean): Promise<import("@joko/contracts").MenubarState>;

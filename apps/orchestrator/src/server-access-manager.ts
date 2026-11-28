@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { create } from '@bufbuild/protobuf';
+import { JokoError } from '@joko/core';
 import { ServerAccessEntrySchema, type ServerAccessEntry, type SaveServerAccessEntryRequest, type ChangeServerAccessEntryRequest } from '@joko/contracts';
 import { serverAccessMode } from '@joko/contracts/server-access';
-import { operationBodyHash, type ConnectionRecord, type OperationalStore } from '@joko/store';
+import { operationBodyHash, type ConnectionRecord, type OperationRecord, type OperationalStore } from '@joko/store';
 import type { CredentialManager } from './credential-manager.js';
 import type { ConnectionManager } from './connection-manager.js';
 import type { OrchestratorConfig } from './config.js';
@@ -35,6 +36,15 @@ export interface ServerAccessRuntime {
 }
 interface Options { readonly config: OrchestratorConfig; readonly serverId: string; readonly store: OperationalStore; readonly credentials: CredentialManager; readonly connections: ConnectionManager }
 interface Result { readonly entry?: ServerAccessEntry; readonly deleted?: boolean }
+function savesConfiguration(operation: OperationRecord): boolean {
+  const body = operation.body;
+  return operation.kind === 'server.access.save' || operation.kind === 'server.access.change'
+    && body !== null && typeof body === 'object' && 'action' in body && body.action === 'adopt';
+}
+function uncommittedConfiguration(): JokoError {
+  return new JokoError({ code: 'save_failed', message: 'The configuration was not committed.', phase: 'persistence',
+    retryable: true, stateMayHaveChanged: false, recovery: 'Review the configuration and save again.' });
+}
 async function closeOwnedHandle(handle: AccessHandle): Promise<void> {
   try { await handle.close(); }
   catch { throw Object.assign(new Error('Original runtime cleanup is unconfirmed.'), { code: 'cleanup_failed' }); }
@@ -76,8 +86,8 @@ export class ServerAccessManager {
     const interrupted = [];
     for (let offset = 0; offset < this.options.store.countOperations({ status: 'started' }); offset += 500) interrupted.push(...this.options.store.listOperations({ status: 'started', offset, limit: 500 }));
     for (const operation of interrupted) {
-      if (operation.kind === 'server.access.save' || operation.kind === 'server.access.change' && (operation.body as { action?: string }).action === 'adopt') {
-        this.options.store.failEffectOperation(operation.id, operation.bodyHash, { code: 'save_failed', message: 'The configuration was not committed.' });
+      if (savesConfiguration(operation)) {
+        this.options.store.failEffectOperation(operation.id, operation.bodyHash, uncommittedConfiguration());
       } else if (operation.kind === 'server.access.change') {
         const row = this.#saved((operation.body as { entryId: string }).entryId);
         if (row?.requestId === operation.id && !row.deleted) this.#put({ ...row, enabled: false, state: 'outcome_unknown', issue: 'query_original_operation' });
@@ -176,7 +186,13 @@ export class ServerAccessManager {
         if (operation.connectionId !== connection.id || !operation.kind.startsWith('server.access.')) return accessError('operation_owner_changed', Code.PermissionDenied);
         operationState = operation.status === 'started' ? [...this.#pending.keys()].some(id => this.#row(id)?.requestId === requestId) ? 'pending' : 'outcome_unknown' : operation.status;
         operationEntry = operation.response?.entry; operationDeleted = operation.response?.deleted ?? false;
-        operationIssue = operationEntry?.issue ?? (operationState === 'failed' ? 'operation_failed' : '');
+        operationIssue = operationEntry?.issue ?? '';
+        if (operationState === 'failed' && !operationIssue) {
+          const error = operation.error;
+          const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+          // Older saves passed a plain object to the Store, which recorded EFFECT_FAILED.
+          operationIssue = code === 'save_failed' || code === 'EFFECT_FAILED' && savesConfiguration(operation) ? 'save_failed' : 'operation_failed';
+        }
       }
     }
     return { serverId: this.options.serverId, entries: [...rows.values()].filter(record => !record.deleted).map(record => this.#view(record)), capabilities,
@@ -233,7 +249,7 @@ export class ServerAccessManager {
       }).value;
     } catch (error) {
       // No external effect was dispatched. A failed save can be retried explicitly.
-      this.options.store.failEffectOperation(request.requestId, operation.bodyHash, { code: 'save_failed', message: 'The configuration was not committed.' });
+      this.options.store.failEffectOperation(request.requestId, operation.bodyHash, uncommittedConfiguration());
       throw error instanceof ConnectError ? error : new ConnectError('save_failed', Code.Internal);
     }
   }
@@ -261,7 +277,7 @@ export class ServerAccessManager {
     if (request.action === 'start') {
       if (!this.#runtime) return accessError('runtime_unavailable');
       if (this.#handles.has(record.entryId) && this.#handles.get(record.entryId)?.isActive?.() !== false) return accessError(record.appliedRevision === record.revision ? 'already_active' : 'stop_before_apply');
-      const capability = (await accessCapabilities(this.options.config)).find(value => value.provider === record!.provider && value.mode === record!.mode);
+      const capability = (await accessCapabilities(this.options.config, record.provider)).find(value => value.mode === record!.mode);
       if (capability?.state !== 'ready') return accessError(capability?.issue ?? 'runtime_unavailable');
       const purpose = serverAccessMode(record.provider, record.mode)?.purpose;
       if (purpose === 'media' && [...this.#rows(), ...[...this.#external.values()].filter(value => !this.#saved(value.record.entryId)).map(value => value.record)].some(row => row.entryId !== record!.entryId && (row.enabled || row.state === 'outcome_unknown') && (row.mode === 'turn') === (record!.mode === 'turn') && serverAccessMode(row.provider, row.mode)?.purpose === 'media')) return accessError('media_singleton');

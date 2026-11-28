@@ -1,8 +1,10 @@
 import { randomBytes, createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { existsSync, lstatSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { CLOUDFLARED_VERSION } from '@jokoagent/linkspan-cloudflare';
 import { SERVER_ACCESS_PROVIDERS, serverAccessDefaults, serverAccessFields, serverAccessMode, serverAccessModes } from '@joko/contracts/server-access';
@@ -91,14 +93,32 @@ export function publicAccessFields(provider: string, mode: string, fields: Recor
 export const bundledCloudflared = () => fileURLToPath(new URL(`../dist/linkspan-helper/${CLOUDFLARED_VERSION}/${process.platform}-${process.arch}/${process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared'}`, import.meta.url));
 const runtimeRoot = () => fileURLToPath(new URL('../dist/linkspan-runtime/', import.meta.url));
 const regular = (path: string) => { try { const info = lstatSync(path); return info.isFile() && !info.isSymbolicLink(); } catch { return false; } };
-export async function accessCapabilities(config: OrchestratorConfig) {
+let ngrokProbe: Promise<boolean> | undefined;
+async function probeNgrokRuntime(): Promise<boolean> {
+  if (process.execArgv.includes('--no-addons') || (process.permission && !process.permission.has('addons'))) return false;
+  try {
+    // Exercise the packaged binding in the host's Node ABI without loading an
+    // unselected provider into the service or opening a provider session.
+    const entry = import.meta.resolve('@jokoagent/linkspan-ngrok');
+    await promisify(execFile)(process.execPath, ['--input-type=module', '--eval',
+      'await (await import(process.argv[1])).verifyNgrokRuntime()', entry], {
+      windowsHide: true, timeout: 5000, maxBuffer: 16_384,
+      env: process.versions.electron ? { ...process.env, ELECTRON_RUN_AS_NODE: '1' } : process.env,
+    });
+    return true;
+  } catch { return false; }
+}
+export async function accessCapabilities(config: OrchestratorConfig, selectedProvider?: string) {
+  const providers = SERVER_ACCESS_PROVIDERS.filter(provider => selectedProvider === undefined || provider.id === selectedProvider);
+  const ngrokAvailable = providers.some(provider => provider.id === 'ngrok') && await (ngrokProbe ??= probeNgrokRuntime());
   let receipt: { target?: string; backends?: string[]; helpers?: Record<string, { executable: string; target: string }>; prepared?: Record<string, unknown> } | undefined;
   try { receipt = JSON.parse(await readFile(join(runtimeRoot(), 'selected.json'), 'utf8')); } catch { /* Missing builds are a capability, not a service failure. */ }
-  return SERVER_ACCESS_PROVIDERS.flatMap(provider => serverAccessModes(provider.id).map(mode => {
+  return providers.flatMap(provider => serverAccessModes(provider.id).map(mode => {
     let state = 'ready', issue = '';
     const runtime = mode.runtime;
     if (runtime === 'cloudflare') { if (!regular(config.linkspan?.cloudflaredExecutable ?? bundledCloudflared())) state = 'missing_runtime'; }
-    else if (['ssh', 'ngrok', 'localtunnel', 'dev-tunnels', 'pinggy-ssh', 'turn'].includes(runtime)) {
+    else if (runtime === 'ngrok') { if (!ngrokAvailable) state = 'missing_runtime'; }
+    else if (['ssh', 'localtunnel', 'dev-tunnels', 'pinggy-ssh', 'turn'].includes(runtime)) {
       try {
         const entry = import.meta.resolve(`@jokoagent/linkspan-${runtime === 'pinggy-ssh' ? 'pinggy' : runtime}`);
         if (!regular(fileURLToPath(entry))) state = 'missing_runtime';

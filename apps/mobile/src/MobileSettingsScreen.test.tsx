@@ -498,6 +498,22 @@ describe("MobileSettingsScreen", () => {
     } finally { await act(async () => root?.unmount()); root = undefined; vi.useRealTimers(); }
   });
 
+  it('closes the server access confirmation after recovering the original stop receipt', async () => {
+    const container = document.createElement('div'); root = createRoot(container);
+    const entry = create(ServerAccessEntrySchema, { entryId: 'home', name: 'Home relay', provider: 'iroh', mode: 'relay', revision: 'r1', source: 'gui', state: 'active', enabled: true });
+    const change = vi.fn(async (_input: { requestId: string }) => { throw new Error('response lost'); });
+    const read = vi.fn(async (id?: string) => create(GetServerAccessSettingsResponseSchema, { entries: [entry], operationState: id ? 'completed' : '' }));
+    const api = { change, read, save: vi.fn() };
+    await act(async () => root!.render(<MobileServerAccessSettings getApi={() => api} colors={colors} locale="en" />));
+    await act(async () => button(container, 'Stop').click());
+    await act(async () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await act(async () => button(container, 'Confirm').click());
+    expect(change).toHaveBeenCalledOnce();
+    expect(read.mock.calls.at(-1)?.[0]).toBe(change.mock.calls[0]![0].requestId);
+    expect(container.querySelector('button[aria-label="Confirm"]')).toBeNull();
+    expect(container.textContent).not.toContain('The action could not be confirmed');
+  });
+
   it('opens a matching review without approving, and refuses a stale request ID', async () => {
     const container = document.createElement('div'); root = createRoot(container);
     const review = { serverId: 'node', endpointPublicKey: `ed25519:${'a'.repeat(64)}`, invitationId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222' };

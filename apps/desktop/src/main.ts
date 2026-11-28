@@ -537,7 +537,7 @@ import {
   validateCredentialSecret,
   validateProfileId
 } from "./security.js";
-import { createDesktopEndpointRuntimePreparation, installDesktopEndpointRuntimes } from './connection-transport.js';
+import { createDesktopEndpointRuntimePreparation, installDesktopEndpointRuntimes, readDesktopEndpointBackends } from './connection-transport.js';
 import { DesktopLinkspanHost, DESKTOP_LINKSPAN_CAPTURE } from './linkspan-host.js';
 
 configureNativeTrackpadInput(app.commandLine);
@@ -547,7 +547,8 @@ configureNativeTrackpadInput(app.commandLine);
 // sees the same path shape in the real Electron entry as it does in tests.
 const sourceDirectory = resolve(fileURLToPath(new URL(".", import.meta.url)));
 const desktopEndpointRuntimeOptions = { packaged: app.isPackaged, resourcesPath: process.resourcesPath, sourceDirectory };
-const prepareDesktopEndpointRuntime = createDesktopEndpointRuntimePreparation(desktopEndpointRuntimeOptions);
+const desktopEndpointBackends = readDesktopEndpointBackends(desktopEndpointRuntimeOptions);
+const prepareDesktopEndpointRuntime = createDesktopEndpointRuntimePreparation(desktopEndpointRuntimeOptions, desktopEndpointBackends);
 installDesktopEndpointRuntimes(desktopEndpointRuntimeOptions, prepareDesktopEndpointRuntime);
 const developmentUrl = process.env["JOKO_WEB_DEV_URL"];
 const packagedSmokeRequested = process.env["JOKO_DESKTOP_PACKAGED_SMOKE"] === "1";
@@ -694,7 +695,7 @@ const desktopRemoteDesktopViewers = new DesktopRemoteDesktopViewerWindows({
   onOwnerRetired: () => desktopRemoteDesktopViewerPrewarm.cancel()
 });
 const desktopMcpApps = new DesktopMcpAppHost({ assertSource: assertTrustedIpcSender, readAuthKey: readCredential, quitting: () => quitting });
-const desktopLinkspan = new DesktopLinkspanHost({ assertSource: assertTrustedIpcSender,
+const desktopLinkspan = new DesktopLinkspanHost({ assertSource: assertTrustedIpcSender, backends: desktopEndpointBackends,
   prepare: kind => kind === 'http-connect' ? Promise.resolve() : prepareDesktopEndpointRuntime(kind),
   createHost: async kind => {
     if (kind === 'iroh') return (await import('@jokoagent/linkspan-iroh/node')).createIrohBridgeHost();

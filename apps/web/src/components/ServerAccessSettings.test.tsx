@@ -46,6 +46,38 @@ it('requires an alternate trusted route confirmation before stopping an active e
   expect(change).toHaveBeenCalledWith(expect.objectContaining({ action: 'stop', expectedRevision: 'r1', confirmDisconnection: true }));
 });
 
+it('closes the saved draft without an error when the original receipt confirms a lost response', async () => {
+  const entry = create(ServerAccessEntrySchema, { entryId: 'home', name: 'Private relay', provider: 'iroh', mode: 'relay', revision: 'r1', source: 'gui', state: 'saved' });
+  const read = vi.fn(async (id?: string) => create(GetServerAccessSettingsResponseSchema, { entries: [entry], operationState: id ? 'completed' : '' }));
+  const save = vi.fn<ServerAccessClient['save']>(async () => { throw new Error('response lost'); });
+  const container = await mount({ read, save, change: vi.fn() });
+  await click(container, 'Edit');
+  await act(async () => container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  expect(save).toHaveBeenCalledOnce();
+  expect(read.mock.calls.at(-1)?.[0]).toBe(save.mock.calls[0]![0].requestId);
+  expect(container.querySelector('form')).toBeNull();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('keeps polling the request found at mount when another reader collects its receipt', async () => {
+  vi.useFakeTimers();
+  try {
+    const original = 'request-at-mount';
+    let sharedPending: string | undefined = original;
+    const read = vi.fn(async (id?: string) => create(GetServerAccessSettingsResponseSchema, {
+      operationState: (id || sharedPending) === original ? (sharedPending ? 'pending' : 'completed') : ''
+    }));
+    const api = { read, save: vi.fn(), change: vi.fn(), get pendingRequestId() { return sharedPending; } };
+    const container = await mount(api);
+    const add = [...container.querySelectorAll('button')].find(button => button.textContent === 'Add connection method')!;
+    expect(add.disabled).toBe(true);
+    sharedPending = undefined;
+    await act(async () => { vi.advanceTimersByTime(3000); });
+    expect(read.mock.calls.at(-1)?.[0]).toBe(original);
+    expect(add.disabled).toBe(false);
+  } finally { await act(async () => root?.unmount()); root = undefined; vi.useRealTimers(); }
+});
+
 it('accepts an enable action during background refresh and ignores the late stale response', async () => {
   vi.useFakeTimers();
   try {

@@ -313,7 +313,12 @@ const mainDocumentPreloadClaim = createMainDocumentPreloadClaim();
 const mcpAppDocumentValue: unknown = ipcRenderer.sendSync("joko:mcp-app:document", mainDocumentPreloadClaim);
 const mcpAppDocument = isDesktopDeepLinkOccurrence(mcpAppDocumentValue) ? mcpAppDocumentValue : undefined;
 const linkspanDocumentValue: unknown = ipcRenderer.sendSync("joko:linkspan:document", mainDocumentPreloadClaim);
-const linkspanDocument = isDesktopDeepLinkOccurrence(linkspanDocumentValue) ? linkspanDocumentValue : undefined;
+const capturedLinkspan = linkspanDocumentValue !== null && typeof linkspanDocumentValue === "object"
+  && "occurrence" in linkspanDocumentValue && "backends" in linkspanDocumentValue ? linkspanDocumentValue : undefined;
+const linkspanOccurrence = capturedLinkspan?.occurrence ?? linkspanDocumentValue;
+const linkspanDocument = isDesktopDeepLinkOccurrence(linkspanOccurrence) ? linkspanOccurrence : undefined;
+const linkspanBackends = Object.freeze((["iroh", "tailcat"] as const).filter(kind =>
+  Array.isArray(capturedLinkspan?.backends) && capturedLinkspan.backends.includes(kind)));
 const mainDocumentOccurrenceValue: unknown = ipcRenderer.sendSync(
   DESKTOP_CHANNELS.mainDocumentOccurrenceGet,
   mainDocumentPreloadClaim
@@ -442,6 +447,7 @@ const desktopApi = Object.freeze({
     }
   }) }),
   ...(linkspanDocument === undefined ? {} : { linkspan: Object.freeze({
+    backends: linkspanBackends,
     request: (kind: "iroh" | "tailcat" | "http-connect", message: StreamBridgeRequest): Promise<unknown> => {
       if ((kind !== "iroh" && kind !== "tailcat" && kind !== "http-connect") || !message || typeof message !== "object" ||
           !/^[a-f0-9]{32}$/u.test(message.streamId) ||

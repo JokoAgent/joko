@@ -3,14 +3,15 @@ import { AppState, Pressable, Switch, Text, TextInput, View } from 'react-native
 import { randomUUID } from 'expo-crypto';
 import { SERVER_ACCESS_PROVIDERS, serverAccessDefaults, serverAccessFields, serverAccessGuidance, serverAccessIssue, serverAccessText, serverAccessModes, serverAccessProvider, type ServerAccessField } from '@joko/contracts/server-access';
 import type { GetServerAccessSettingsResponse, ServerAccessEntry } from '@joko/contracts';
-import type { ServerAccessClient } from '@joko/connection-transport/server-access';
+import { submitServerAccessRequest, type ServerAccessClient } from '@joko/connection-transport/server-access';
 import type { MobileSettingsColors } from './MobileSettingsScreen';
 import { mobileMessage } from './mobile-messages';
 import type { MobileSupportedLocale } from './mobile-locale-preference';
 
 interface Draft { entryId: string; revision: string; provider: string; mode: string; name: string; fields: Record<string, string>; secrets: readonly string[] }
 export function MobileServerAccessSettings({ getApi, colors, locale }: { readonly getApi: () => ServerAccessClient; readonly colors: MobileSettingsColors; readonly locale: MobileSupportedLocale }) {
-  const api = useRef<ServerAccessClient | undefined>(undefined), alive = useRef(true), lock = useRef(false), request = useRef(''), savedDraft = useRef(false);
+  const api = useRef<ServerAccessClient | undefined>(undefined), alive = useRef(true), lock = useRef(false);
+  const request = useRef<{ id: string; form?: 'save' | 'change' } | undefined>(undefined);
   const polling = useRef(false), revision = useRef(0);
   const [settings, setSettings] = useState<GetServerAccessSettingsResponse>(), [error, setError] = useState(''), [busy, setBusy] = useState(false), [pending, setPending] = useState(false);
   const [draft, setDraft] = useState<Draft>(), [catalog, setCatalog] = useState<'connection' | 'media'>(), [provider, setProvider] = useState(''), [advanced, setAdvanced] = useState(false);
@@ -22,17 +23,30 @@ export function MobileServerAccessSettings({ getApi, colors, locale }: { readonl
   const button = (label: string, action: () => void, primary = false, blocked = disabled) => <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: blocked }} disabled={blocked} onPress={action}
     style={{ minHeight: 46, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, justifyContent: 'center', backgroundColor: primary ? colors.brandBackground : undefined, opacity: blocked ? 0.55 : 1 }}>
     <Text style={{ ...text, color: colors.accent, fontWeight: primary ? '700' : '600' }}>{label}</Text></Pressable>;
-  const refresh = async (id?: string) => {
+  const refresh = async () => {
+    if (!alive.current) return;
     const started = revision.current;
-    api.current ??= getApi(); const value = await api.current.read(id ?? request.current); if (!alive.current || started !== revision.current) return;
-    setSettings(value); if (value.operationIssue) setError(serverAccessIssue(value.operationIssue, t));
+    const client = api.current ??= getApi();
+    const pendingId = client.pendingRequestId;
+    if (!request.current && pendingId) { request.current = { id: pendingId }; setPending(true); }
+    const original = request.current;
+    const current = () => alive.current && started === revision.current;
+    const value = await client.read(original?.id, current);
+    if (!current()) return;
+    setSettings(value);
     if (value.operationState) {
-      const waiting = value.operationState === 'pending'; setPending(waiting);
-      if (value.operationState === 'outcome_unknown') setError(t('access.issue.query_original_operation'));
-      if (!waiting) { request.current = ''; if (savedDraft.current && value.operationState === 'completed' && !value.operationIssue) { setDraft(undefined); savedDraft.current = false; } }
+      const waiting = value.operationState === 'pending', completed = value.operationState === 'completed' && !value.operationIssue;
+      setPending(waiting);
+      if (!waiting) request.current = undefined;
+      if (value.operationIssue) setError(serverAccessIssue(value.operationIssue, t));
+      else if (value.operationState === 'outcome_unknown') setError(t('access.issue.query_original_operation'));
+      else if (completed || waiting) setError('');
+      if (completed && original?.form === 'save') setDraft(undefined);
+      if ((completed || waiting) && original?.form === 'change') setConfirm(undefined);
     }
+    return value;
   };
-  const run = async (work: () => Promise<void>, background = false) => {
+  const run = async (work: () => Promise<unknown>, background = false) => {
     if (lock.current || background && polling.current || AppState.currentState !== 'active') return;
     if (background) polling.current = true;
     else { lock.current = true; revision.current++; setBusy(true); setError(''); }
@@ -43,11 +57,15 @@ export function MobileServerAccessSettings({ getApi, colors, locale }: { readonl
     alive.current = true; void run(() => refresh()); const timer = setInterval(() => void run(() => refresh(), true), 3000);
     return () => { alive.current = false; clearInterval(timer); };
   }, []);
-  const change = async (entry: ServerAccessEntry, action: string, confirmation = false) => {
-    const id = randomUUID(); request.current = id; setPending(true); api.current ??= getApi();
-    try { await api.current.change({ requestId: id, entryId: entry.entryId, expectedRevision: entry.revision, action, confirmDisconnection: confirmation, confirmResourceId: confirmation ? entry.resourceId : '' }); if (alive.current) setConfirm(undefined); }
-    finally { await refresh(id); }
+  const submit = (form: 'save' | 'change', send: (client: ServerAccessClient, id: string) => Promise<void>) => {
+    const id = randomUUID(), client = api.current ??= getApi();
+    request.current = { id, form }; setPending(true);
+    return submitServerAccessRequest(() => send(client, id), refresh);
   };
+  const change = (entry: ServerAccessEntry, action: string, confirmation = false) => submit('change', (client, id) => client.change({
+    requestId: id, entryId: entry.entryId, expectedRevision: entry.revision, action,
+    confirmDisconnection: confirmation, confirmResourceId: confirmation ? entry.resourceId : ''
+  }));
   const begin = (selected: string, mode: string) => {
     setDraft({ entryId: selected === 'cloudflare' && mode === 'quick' ? 'cloudflare-quick' : `access-${randomUUID()}`, revision: '', provider: selected, mode, name: serverAccessProvider(selected)?.name ?? selected,
       fields: { ...serverAccessDefaults(selected, mode) }, secrets: [] }); setCatalog(undefined); setProvider(''); setAdvanced(false);
@@ -96,12 +114,9 @@ export function MobileServerAccessSettings({ getApi, colors, locale }: { readonl
       {serverAccessFields(draft.provider, draft.mode, draft.fields).some(value => value.advanced) && <>{button(t('access.advanced'), () => setAdvanced(value => !value))}
         {advanced && serverAccessFields(draft.provider, draft.mode, draft.fields).filter(value => value.advanced).map(field)}</>}
       <Text style={caption}>{t('access.secretHelp')}</Text>
-      {button(t('access.save'), () => void run(async () => {
-        const id = randomUUID(); request.current = id; savedDraft.current = true; setPending(true); api.current ??= getApi();
-        try { await api.current.save({ requestId: id, entryId: draft.entryId, expectedRevision: draft.revision, provider: draft.provider, mode: draft.mode, name: draft.name, fields: draft.fields }); }
-        finally { await refresh(id); }
-      }), true)}
-      {button(t('access.cancel'), () => { setDraft(undefined); savedDraft.current = false; })}
+      {button(t('access.save'), () => void run(() => submit('save', (client, id) => client.save({ requestId: id, entryId: draft.entryId, expectedRevision: draft.revision,
+        provider: draft.provider, mode: draft.mode, name: draft.name, fields: draft.fields }))), true)}
+      {button(t('access.cancel'), () => setDraft(undefined))}
     </View> : catalog ? <View style={{ gap: 12 }}><Text accessibilityRole="header" style={text}>{t(provider ? 'access.mode' : 'access.choose')}</Text>
       {provider ? serverAccessModes(provider).filter(mode => (mode.purpose === 'media') === (catalog === 'media')).map(mode => <View key={mode.id}>{button(mode.label, () => begin(provider, mode.id))}
         <Text style={caption}>{t(`access.${settings?.capabilities.find(value => value.provider === provider && value.mode === mode.id)?.state ?? 'missing_runtime'}`)}</Text></View>)

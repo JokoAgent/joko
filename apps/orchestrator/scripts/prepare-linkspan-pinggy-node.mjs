@@ -9,16 +9,16 @@ import { pipeline } from 'node:stream/promises';
 import { inflateRawSync } from 'node:zlib';
 import * as tar from 'tar';
 
-export const PINGGY_NODE_VERSION = '24.16.0';
+export const PINGGY_NODE_VERSION = '24.22.3';
 export const PINGGY_NODE_ABI = '137';
-// Fixed official https://nodejs.org/dist/v24.16.0/SHASUMS256.txt inputs.
+// Fixed official https://nodejs.org/dist/v24.22.3/SHASUMS256.txt inputs.
 export const PINGGY_NODE_ARCHIVE_SHA256 = Object.freeze({
-  'darwin-arm64': '39189dab4eeb15706c424af0ac08a3044c9e48f7db12a7d77f6b7aafc7dd5df6',
-  'darwin-x64': '298b4c7b3cb80765c8703e42b90324a4ece3b6634947b89e769c3c980ab55185',
-  'linux-arm64': '589f5b6dd4fcfee4dfda73013903c966abaa8abd93dbc9d436544e472b4f0e74',
-  'linux-x64': '2faf6a387e9b62b888e21c54f01249fb27537ffecf1842f29f4c919d0a59a0ff',
-  'win32-arm64': '14834611d4c6b3c06054e7007732b90474c16e0b32f395e05b55a571ef71c6d2',
-  'win32-x64': 'edaca9bd58ec8e92037dac4e877d52f6b8f430b81c18b57e264b4e2fb111cd56'
+  'darwin-arm64': 'ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd',
+  'darwin-x64': '977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7',
+  'linux-arm64': '261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8',
+  'linux-x64': '061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2',
+  'win32-arm64': 'b3cc74a295b39d4f273271e96f58c06dd2b35757ca12abec64c7d0598b434f14',
+  'win32-x64': 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f'
 });
 
 const maximumArchiveBytes = 200 * 1024 * 1024;
