@@ -63,14 +63,14 @@ it('carries real pairing/RPC and a 2 MiB file across the Desktop CONNECT IPC bou
   const proxyAddress = proxy.address(); if (proxyAddress === null || typeof proxyAddress === 'string') throw new Error('Missing CONNECT fixture port.');
   const contents = Object.assign(new EventEmitter(), { mainFrame: { url: 'joko://app' }, isDestroyed: () => false }) as unknown as WebContents;
   const event = { sender: contents, senderFrame: contents.mainFrame }, prepared: string[] = [], methods: string[] = [];
-  const host = new DesktopLinkspanHost({ assertSource: input => {
+  const host = new DesktopLinkspanHost({ backends: [], assertSource: input => {
     if (input.sender !== contents || input.senderFrame !== contents.mainFrame) throw new Error('Unexpected Desktop source.');
   }, quitting: () => false, prepare: async kind => { prepared.push(kind); if (kind !== 'http-connect') throw new Error('An unselected SDK was prepared.'); },
   createHost: async kind => { if (kind !== 'http-connect') throw new Error('An unselected SDK was loaded.'); return createDesktopHttpConnectBridgeHost(); } });
   const occurrence = host.capture(event, randomUUID());
   // Exercise the production renderer binding and structured IPC shape. Noise
   // authenticates in that renderer binding after Main returns CONNECT bytes.
-  const stop = installDesktopLinkspanBindings({ async request(kind: string, message: { method: string }) {
+  const stop = installDesktopLinkspanBindings({ backends: [], async request(kind: string, message: { method: string }) {
     methods.push(message.method);
     return JSON.parse(JSON.stringify(await host.request(event, occurrence, kind, JSON.parse(JSON.stringify(message)))));
   } });

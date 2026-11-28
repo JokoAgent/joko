@@ -1,15 +1,19 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { WebContents } from 'electron';
 import { LinkspanError } from '@jokoagent/linkspan-core';
 import { createStreamBridgeHost } from '@jokoagent/linkspan-core/stream';
 import type { StreamBridgeHost, StreamBridgeRequest } from '@jokoagent/linkspan-core/stream';
 import { expect, it, vi } from 'vitest';
 import { DesktopLinkspanHost } from '../src/linkspan-host.js';
+import { createDesktopEndpointRuntimePreparation, readDesktopEndpointBackends } from '../src/connection-transport.js';
 
 vi.mock('electron', () => ({ ipcMain: { on: vi.fn(), handle: vi.fn() } }));
 
-function fixture(overrideHost?: StreamBridgeHost) {
+function fixture(overrideHost?: StreamBridgeHost, backends: readonly ('iroh' | 'tailcat')[] = ['iroh', 'tailcat']) {
   const emitter = Object.assign(new EventEmitter(), { mainFrame: { url: 'joko://app' }, isDestroyed: () => false });
   const contents = emitter as unknown as WebContents;
   const event = { sender: contents, senderFrame: contents.mainFrame };
@@ -25,7 +29,7 @@ function fixture(overrideHost?: StreamBridgeHost) {
     }) };
     raw.push(host); return host;
   });
-  const bridge = new DesktopLinkspanHost({ prepare, createHost, quitting: () => false, assertSource: source => {
+  const bridge = new DesktopLinkspanHost({ prepare, createHost, backends, quitting: () => false, assertSource: source => {
     if (!trusted || source.sender !== contents || source.senderFrame !== contents.mainFrame) throw new Error('untrusted-source');
   } });
   const occurrence = bridge.capture(event, randomUUID());
@@ -34,6 +38,39 @@ function fixture(overrideHost?: StreamBridgeHost) {
 
 const stream = (number: number) => number.toString(16).padStart(32, '0');
 const dial = (id: string): StreamBridgeRequest => ({ method: 'connect', streamId: id, args: { ticket: 'private-ticket', expectedEndpointId: 'a'.repeat(64) } });
+
+it('rejects an omitted native backend before loading its SDK or creating a stream', async () => {
+  const f = fixture(undefined, []);
+  for (const kind of ['iroh', 'tailcat']) {
+    expect(await f.bridge.request(f.event, f.occurrence, kind, dial(stream(1)))).toEqual({ success: false, code: 'unavailable' });
+  }
+  expect(f.prepare).not.toHaveBeenCalled();
+  expect(f.createHost).not.toHaveBeenCalled();
+});
+
+it('reads target-specific prepared assets for both native backends without loading them', async () => {
+  const stage = await mkdtemp(join(tmpdir(), 'joko-desktop-linkspan-'));
+  try {
+    const options = { packaged: true, resourcesPath: stage, sourceDirectory: stage };
+    const root = join(stage, 'orchestrator-runtime', 'dist', 'linkspan-runtime');
+    const target = `${process.platform}-${process.arch}`;
+    await mkdir(join(root, 'iroh'), { recursive: true });
+    await mkdir(join(root, 'tailcat'));
+    for (const kind of ['iroh', 'tailcat']) await writeFile(join(root, kind, `${kind}-runtime.json`), JSON.stringify({ target }));
+    await writeFile(join(root, 'iroh', 'iroh.node'), 'fixture');
+    const prepared = { iroh: { target }, tailcat: { target } };
+    const select = (backends: string[], selectedTarget = target) => writeFile(join(root, 'selected.json'), JSON.stringify({ target: selectedTarget, prepared, backends }));
+    await select([]);
+    expect(readDesktopEndpointBackends(options)).toEqual([]);
+    await expect(createDesktopEndpointRuntimePreparation(options)('iroh')).rejects.toMatchObject({ code: 'unavailable' });
+    await select(['iroh', 'tailcat']);
+    expect(readDesktopEndpointBackends(options)).toEqual(['iroh']);
+    await writeFile(join(root, 'tailcat', process.platform === 'win32' ? 'tailcat-helper.exe' : 'tailcat-helper'), 'fixture');
+    expect(readDesktopEndpointBackends(options)).toEqual(['iroh', 'tailcat']);
+    await select(['tailcat'], 'different-target');
+    expect(readDesktopEndpointBackends(options)).toEqual([]);
+  } finally { await rm(stage, { recursive: true, force: true }); }
+});
 
 it('rejects foreign documents and invalid payloads before loading a selected SDK', async () => {
   const f = fixture();

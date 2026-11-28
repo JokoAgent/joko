@@ -68,7 +68,7 @@ it('runs generated Joko RPC, pairing, a 2 MiB blob and revocation through the re
   })().catch(error => { if (!shutdown.signal.aborted) throw error; });
   const contents = Object.assign(new EventEmitter(), { mainFrame: { url: 'joko://app' }, isDestroyed: () => false }) as unknown as WebContents;
   const event = { sender: contents, senderFrame: contents.mainFrame }, kinds: string[] = [];
-  const host = new DesktopLinkspanHost({ assertSource: input => {
+  const host = new DesktopLinkspanHost({ backends: ['iroh'], assertSource: input => {
     if (input.sender !== contents || input.senderFrame !== contents.mainFrame) throw new Error('Unexpected Desktop source.');
   }, quitting: () => false, prepare: async kind => { kinds.push(kind); if (kind !== 'iroh') throw new Error('An unselected runtime was loaded.'); configureIrohRuntime(runtimeDirectory()); },
   createHost: async kind => { if (kind !== 'iroh') throw new Error('An unselected runtime was loaded.'); return createIrohBridgeHost(); } });

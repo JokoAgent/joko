@@ -107,6 +107,23 @@ it('closes a late enable after revocation without adopting its result', async ()
   });
 });
 
+it('recovers a failed save from the original receipt after restarting', async () => {
+  const f = await fixture();
+  vi.spyOn(f.credentials, 'compareAndSetManagedSecret').mockRejectedValueOnce(new Error('Fixture write failed'));
+  const { input, result } = f.save();
+  await expect(result).rejects.toThrow('save_failed');
+  expect(f.store.getOperation(input.requestId).error).toMatchObject({ code: 'save_failed', retryable: true, stateMayHaveChanged: false });
+  const legacyId = randomUUID();
+  const { operation } = f.store.claimAuthorizedDeferredEffectOperation(f.connection.id, f.connection.authKeyDigest, {
+    id: legacyId, kind: 'server.access.save', body: { entryId: 'old-entrance' }
+  }, () => {});
+  f.store.failEffectOperation(legacyId, operation.bodyHash, { code: 'save_failed', message: 'The configuration was not committed.' });
+  await f.restart();
+  for (const id of [input.requestId, legacyId]) {
+    expect(await f.manager.read(f.connection, id)).toMatchObject({ entries: [], operationState: 'failed', operationIssue: 'save_failed' });
+  }
+});
+
 it('restores the last applied configuration while an edit is pending, and erases all private revisions on deletion', async () => {
   const f = await fixture(); await f.manager.attach(f.runtime);
   await f.save({ relayUrls: 'https://original.example', servicesApiSecret: 'original-private' }).result; await f.change('start');

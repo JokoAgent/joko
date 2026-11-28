@@ -1,6 +1,13 @@
 import { installHttpConnectClientBinding, installIrohClientBinding, installTailcatClientBinding } from '@joko/connection-transport/trust';
 import type { LinkspanErrorCode } from '@jokoagent/linkspan-core';
 import type { StreamBridge } from '@jokoagent/linkspan-core/stream';
+import type { EndpointTransportKind } from '@joko/connection-transport/trust';
+
+export function webEntrySupported(kind: EndpointTransportKind, desktop: Pick<JokoDesktopApi, 'linkspan'> | undefined = window.jokoDesktop): boolean {
+  if (kind === 'http-connect') return desktop?.linkspan !== undefined;
+  if (desktop && (kind === 'iroh' || kind === 'tailcat')) return desktop.linkspan?.backends?.includes(kind) === true;
+  return true;
+}
 
 export function installDesktopLinkspanBindings(api: JokoDesktopApi['linkspan'] = window.jokoDesktop?.linkspan): () => void {
   if (api === undefined) return () => {};

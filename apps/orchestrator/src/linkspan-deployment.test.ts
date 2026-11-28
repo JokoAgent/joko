@@ -92,17 +92,17 @@ it("derives a stable bounded UDP namespace for every valid entry length and keep
 it("resolves the actual version/target/ABI SDK layout from a selected relocatable receipt", async () => {
   const directory = await mkdtemp(join(tmpdir(), "joko-pinggy-receipt-")); directories.push(directory);
   const target = `${process.platform}-${process.arch}`;
-  const sdkDirectory = `pinggy/pinggy-0.5.3/${target}/node-137`;
-  const selected = { target, backends: ["pinggy-sdk"], prepared: { pinggy: { target, nodeAbi: "137", version: "0.5.3", sdkDirectory } } };
+  const sdkDirectory = `pinggy/pinggy-0.5.4/${target}/node-137`;
+  const selected = { target, backends: ["pinggy-sdk"], prepared: { pinggy: { target, nodeAbi: "137", version: "0.5.4", sdkDirectory } } };
   const actual = join(directory, ...sdkDirectory.split("/"));
   await mkdir(join(actual, "dist"), { recursive: true }); await writeFile(join(actual, "dist", "index.js"), "selected-sdk");
   expect(await readFile(join(resolvePreparedPinggySdkDirectory(directory, selected), "dist", "index.js"), "utf8")).toBe("selected-sdk");
-  for (const path of ["pinggy", "../pinggy", "/pinggy/node-137", "C:/pinggy/node-137", "pinggy/../outside", "pinggy\\node-137", "pinggy//node-137", "pinggy/pinggy-0.5.3/linux-other/node-137"]) {
+  for (const path of ["pinggy", "../pinggy", "/pinggy/node-137", "C:/pinggy/node-137", "pinggy/../outside", "pinggy\\node-137", "pinggy//node-137", "pinggy/pinggy-0.5.4/linux-other/node-137"]) {
     expect(() => resolvePreparedPinggySdkDirectory(directory, { ...selected, prepared: { pinggy: { ...selected.prepared.pinggy, sdkDirectory: path } } })).toThrow();
   }
   for (const value of [null, {}, { ...selected, target: "other-target" }, { ...selected, backends: [] },
     { ...selected, prepared: {} }, { ...selected, prepared: { pinggy: { ...selected.prepared.pinggy, nodeAbi: "148" } } },
-    { ...selected, prepared: { pinggy: { ...selected.prepared.pinggy, version: "0.5.4" } } }]) {
+    { ...selected, prepared: { pinggy: { ...selected.prepared.pinggy, version: "0.5.3" } } }]) {
     expect(() => resolvePreparedPinggySdkDirectory(directory, value)).toThrow();
   }
 });

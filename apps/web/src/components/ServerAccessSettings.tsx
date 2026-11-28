@@ -3,7 +3,7 @@ import './server-access.css';
 import { ArrowRight, Cloud, Plus, Server } from 'lucide-react';
 import { SERVER_ACCESS_PROVIDERS, serverAccessDefaults, serverAccessFields, serverAccessGuidance, serverAccessIssue, serverAccessText, serverAccessModes, serverAccessProvider, type ServerAccessField } from '@joko/contracts/server-access';
 import type { GetServerAccessSettingsResponse, ServerAccessEntry } from '@joko/contracts';
-import type { ServerAccessClient } from '@joko/connection-transport/server-access';
+import { submitServerAccessRequest, type ServerAccessClient } from '@joko/connection-transport/server-access';
 import type { AppController } from '../controller.js';
 import { randomUuid } from '../web-crypto.js';
 import { Button, CheckboxControl, ErrorBanner, SelectControl } from './ui.js';
@@ -16,29 +16,38 @@ export function ServerAccessSettings({ controller, t }: { readonly controller: A
 }
 function ServerAccessBody({ getApi, t: translate }: { readonly getApi: () => ServerAccessClient; readonly t: Translator }) {
   const t = (key: string) => serverAccessText(key, translate);
-  const api = useRef<ServerAccessClient | undefined>(undefined), alive = useRef(true), lock = useRef(false), request = useRef('');
+  const api = useRef<ServerAccessClient | undefined>(undefined), alive = useRef(true), lock = useRef(false);
+  const request = useRef<{ id: string; form?: 'save' | 'change' } | undefined>(undefined);
   const [settings, setSettings] = useState<GetServerAccessSettingsResponse>(), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Draft>(), [catalog, setCatalog] = useState<'connection' | 'media'>(), [provider, setProvider] = useState('');
   const [confirm, setConfirm] = useState<{ entry: ServerAccessEntry; action: string }>(), [confirmed, setConfirmed] = useState(false);
   const [pending, setPending] = useState(false), [notice, setNotice] = useState('');
-  const heading = useRef<HTMLHeadingElement>(null), savedDraft = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
   const polling = useRef(false), revision = useRef(0);
-  const refresh = async (id?: string) => {
+  const refresh = async () => {
+    if (!alive.current) return;
     const started = revision.current;
-    api.current ??= getApi(); const value = await api.current.read(id ?? request.current);
-    if (!alive.current || started !== revision.current) return;
+    const client = api.current ??= getApi();
+    const pendingId = client.pendingRequestId;
+    if (!request.current && pendingId) { request.current = { id: pendingId }; setPending(true); }
+    const original = request.current;
+    const current = () => alive.current && started === revision.current;
+    const value = await client.read(original?.id, current);
+    if (!current()) return;
     setSettings(value);
-    if (value.operationIssue) setError(serverAccessIssue(value.operationIssue, t));
     if (value.operationState) {
-      const waiting = value.operationState === 'pending'; setPending(waiting);
-      if (value.operationState === 'outcome_unknown') setError(t('access.issue.query_original_operation'));
-      if (!waiting) {
-        request.current = '';
-        if (savedDraft.current && value.operationState === 'completed' && !value.operationIssue) { setDraft(undefined); savedDraft.current = false; setNotice(t('access.saved')); }
-      }
+      const waiting = value.operationState === 'pending', completed = value.operationState === 'completed' && !value.operationIssue;
+      setPending(waiting);
+      if (!waiting) request.current = undefined;
+      if (value.operationIssue) setError(serverAccessIssue(value.operationIssue, t));
+      else if (value.operationState === 'outcome_unknown') setError(t('access.issue.query_original_operation'));
+      else if (completed || waiting) setError('');
+      if (completed && original?.form === 'save') { setDraft(undefined); setNotice(t('access.saved')); }
+      if ((completed || waiting) && original?.form === 'change') setConfirm(undefined);
     }
+    return value;
   };
-  const run = async (work: () => Promise<void>, background = false) => {
+  const run = async (work: () => Promise<unknown>, background = false) => {
     if (lock.current || background && polling.current) return;
     if (background) polling.current = true;
     else { lock.current = true; revision.current++; setBusy(true); setError(''); setNotice(''); }
@@ -51,15 +60,15 @@ function ServerAccessBody({ getApi, t: translate }: { readonly getApi: () => Ser
     return () => { alive.current = false; clearInterval(timer); };
   }, []);
   useEffect(() => { if (draft || catalog || confirm) heading.current?.focus(); }, [draft?.entryId, catalog, confirm?.action]);
-  const change = async (entry: ServerAccessEntry, action: string, confirmation = false) => {
-    const id = randomUuid(); request.current = id; setPending(true);
-    api.current ??= getApi();
-    try {
-      await api.current.change({ requestId: id, entryId: entry.entryId, expectedRevision: entry.revision, action,
-        confirmDisconnection: confirmation, confirmResourceId: confirmation ? entry.resourceId : '' });
-      if (alive.current) setConfirm(undefined);
-    } finally { await refresh(id); }
+  const submit = (form: 'save' | 'change', send: (client: ServerAccessClient, id: string) => Promise<void>) => {
+    const id = randomUuid(), client = api.current ??= getApi();
+    request.current = { id, form }; setPending(true);
+    return submitServerAccessRequest(() => send(client, id), refresh);
   };
+  const change = (entry: ServerAccessEntry, action: string, confirmation = false) => submit('change', (client, id) => client.change({
+    requestId: id, entryId: entry.entryId, expectedRevision: entry.revision, action,
+    confirmDisconnection: confirmation, confirmResourceId: confirmation ? entry.resourceId : ''
+  }));
   const begin = (selectedProvider: string, mode: string) => {
     setDraft({ entryId: selectedProvider === 'cloudflare' && mode === 'quick' ? 'cloudflare-quick' : `access-${randomUuid()}`, revision: '', provider: selectedProvider, mode,
       name: serverAccessProvider(selectedProvider)?.name ?? selectedProvider, fields: { ...serverAccessDefaults(selectedProvider, mode) }, secrets: [] }); setCatalog(undefined); setProvider('');
@@ -104,10 +113,8 @@ function ServerAccessBody({ getApi, t: translate }: { readonly getApi: () => Ser
         <Button tone="primary" disabled={disabled || ['stop', 'delete'].includes(confirm.action) && confirm.entry.enabled && !confirmed} onClick={() => void run(() => change(confirm.entry, confirm.action, true))}>{t('access.confirm')}</Button></div>
     </section> : draft ? <form className="server-access__form" onSubmit={event => {
       event.preventDefault(); if (disabled) return;
-      void run(async () => { const id = randomUuid(); request.current = id; savedDraft.current = true; setPending(true); api.current ??= getApi();
-        try { await api.current.save({ requestId: id, entryId: draft.entryId, expectedRevision: draft.revision, provider: draft.provider, mode: draft.mode, name: draft.name, fields: draft.fields }); }
-        finally { await refresh(id); }
-      });
+      void run(() => submit('save', (client, id) => client.save({ requestId: id, entryId: draft.entryId, expectedRevision: draft.revision,
+        provider: draft.provider, mode: draft.mode, name: draft.name, fields: draft.fields })));
     }}>
       <h4>{serverAccessProvider(draft.provider)?.name} · {serverAccessModes(draft.provider).find(mode => mode.id === draft.mode)?.label}</h4>
       {serverAccessGuidance(draft.provider, draft.mode).map(key => <p key={key}>{t(key)}</p>)}
@@ -116,7 +123,7 @@ function ServerAccessBody({ getApi, t: translate }: { readonly getApi: () => Ser
       {serverAccessFields(draft.provider, draft.mode, draft.fields).filter(value => !value.advanced).map(field)}
       {serverAccessFields(draft.provider, draft.mode, draft.fields).some(value => value.advanced) && <details className="server-access__advanced"><summary>{t('access.advanced')}</summary><div>{serverAccessFields(draft.provider, draft.mode, draft.fields).filter(value => value.advanced).map(field)}</div></details>}
       <p className="server-access__note">{t('access.secretHelp')}</p>
-      <div className="server-access__actions"><Button disabled={disabled} onClick={() => { setDraft(undefined); savedDraft.current = false; }}>{t('access.cancel')}</Button><Button type="submit" tone="primary" disabled={disabled}>{t('access.save')}</Button></div>
+      <div className="server-access__actions"><Button disabled={disabled} onClick={() => setDraft(undefined)}>{t('access.cancel')}</Button><Button type="submit" tone="primary" disabled={disabled}>{t('access.save')}</Button></div>
     </form> : catalog ? <section className="server-access__form"><h4>{t(provider ? 'access.mode' : 'access.choose')}</h4>
       {provider ? serverAccessModes(provider).filter(mode => (mode.purpose === 'media') === (catalog === 'media')).map(mode => {
         const capability = settings?.capabilities.find(value => value.provider === provider && value.mode === mode.id);

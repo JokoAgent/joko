@@ -6,6 +6,17 @@ import { compiledPreloadSource } from "./support/preload-source.js";
 import { parseDesktopCodeHostLoginScope } from "../src/desktop-code-host-login.js";
 import { parseDesktopNativeTaskStatusSnapshot, parseDesktopNativeTaskStatusVisibleSessionIds } from "../src/native-task-status.js";
 
+it("exposes only the selected Linkspan backends and retains the original document for IPC", async () => {
+  const occurrence = "00000000-0000-4000-8000-000000000023";
+  const loaded = loadPreload("main-document", undefined, undefined, undefined, undefined, undefined,
+    { occurrence, backends: ["iroh", "unknown", "iroh"] });
+  const api = loaded.exposed["linkspan"] as { backends: readonly string[]; request(kind: string, message: unknown): Promise<unknown> };
+  expect(api.backends).toEqual(["iroh"]);
+  const request = { method: "identity", streamId: "0".repeat(32) };
+  await api.request("iroh", request);
+  expect(loaded.invoke).toHaveBeenCalledWith("joko:linkspan:request", occurrence, "iroh", request);
+});
+
 describe("native task-status contract across the actual preload and Main parser", () => {
   const session = { sessionId: "task-one", title: "Task", detail: "", phase: "running", activityLines: [], updatedAt: 1 };
   const snapshot = (sessions: readonly unknown[]) => ({ ownerId: "owner", revision: "1", locale: "en", sessions });
@@ -190,7 +201,8 @@ function loadPreload(
   preferredSystemLocale: unknown = "zh-CN",
   platform: NodeJS.Platform = "win32",
   nativeGamepadOccurrence: unknown = "native-gamepad-document",
-  openWithOccurrence: unknown = "00000000-0000-4000-8000-000000000010"
+  openWithOccurrence: unknown = "00000000-0000-4000-8000-000000000010",
+  linkspanCapture: unknown = false
 ): {
   readonly exposed: Readonly<Record<string, unknown>>;
   readonly deepLinks: DeepLinkApi;
@@ -226,6 +238,7 @@ function loadPreload(
     ipcRenderer: {
       sendSync: (channel: string, ...parameters: unknown[]): unknown => {
         synchronousChannels.push(channel);
+        if (channel === "joko:linkspan:document") return linkspanCapture;
         if (channel === "joko:main-document:occurrence:get") {
           expect(parameters).toEqual([MAIN_DOCUMENT_CLAIM]);
         }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { webEntrySupported } from './desktop-linkspan-binding.js';
 import { activateConnectionEntry, activeConnectionEntry, connectionEntryViews, initialConnectionEntries, mergeConnectionEntryDirectory,
   prepareEntryAndSave, prepareSelectedConnectionEntry, readConnectionEntryDirectory, resolvePreparedConnection, verifyConnectionEntry, entryReadiness, acceptInvitedConnectionEntry, entriesNeedingRenewal,
   type ConnectionEntryOwner, type ConnectionEntryView, type SavedConnectionEntries } from '@joko/connection-transport/entries';
@@ -405,9 +406,6 @@ export interface ConnectionSelectionOptions {
 function webEntryOwner(profile: ConnectionProfile): ConnectionEntryOwner {
   if (!profile.endpointPublicKey) throw new Error('The saved node has no trusted full public key.');
   return { profileId: profile.id, serverId: profile.serverId, deviceId: profile.deviceId, endpointPublicKey: profile.endpointPublicKey };
-}
-function webEntrySupported(kind: import('@joko/connection-transport/trust').EndpointTransportKind): boolean {
-  return kind !== 'http-connect' || window.jokoDesktop?.linkspan !== undefined;
 }
 
 function withControllerPreferences(

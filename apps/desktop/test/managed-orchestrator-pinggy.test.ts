@@ -16,12 +16,12 @@ import {
 
 const target = `${process.platform}-${process.arch}`;
 const archives: Readonly<Record<string, string>> = {
-  'darwin-arm64': '39189dab4eeb15706c424af0ac08a3044c9e48f7db12a7d77f6b7aafc7dd5df6',
-  'darwin-x64': '298b4c7b3cb80765c8703e42b90324a4ece3b6634947b89e769c3c980ab55185',
-  'linux-arm64': '589f5b6dd4fcfee4dfda73013903c966abaa8abd93dbc9d436544e472b4f0e74',
-  'linux-x64': '2faf6a387e9b62b888e21c54f01249fb27537ffecf1842f29f4c919d0a59a0ff',
-  'win32-arm64': '14834611d4c6b3c06054e7007732b90474c16e0b32f395e05b55a571ef71c6d2',
-  'win32-x64': 'edaca9bd58ec8e92037dac4e877d52f6b8f430b81c18b57e264b4e2fb111cd56'
+  'darwin-arm64': 'ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd',
+  'darwin-x64': '977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7',
+  'linux-arm64': '261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8',
+  'linux-x64': '061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2',
+  'win32-arm64': 'b3cc74a295b39d4f273271e96f58c06dd2b35757ca12abec64c7d0598b434f14',
+  'win32-x64': 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f'
 };
 const cleanups: string[] = [];
 afterEach(() => {
@@ -36,22 +36,22 @@ function fixture(selected = true, source = false) {
   const orchestrator = resolve(directory, 'orchestrator');
   const entry = resolve(orchestrator, source ? 'src/main.ts' : 'dist/main.js');
   const root = resolve(orchestrator, 'dist/linkspan-runtime');
-  const sdkDirectory = `pinggy/pinggy-0.5.3/${target}/node-137`;
-  const nodeDirectory = `pinggy/node-v24.16.0/${target}`;
+  const sdkDirectory = `pinggy/pinggy-0.5.4/${target}/node-137`;
+  const nodeDirectory = `pinggy/node-v24.22.3/${target}`;
   const executable = `${nodeDirectory}/${process.platform === 'win32' ? 'node.exe' : 'node'}`;
   mkdirSync(dirname(entry), { recursive: true }); writeFileSync(entry, 'export {};\n');
   mkdirSync(root, { recursive: true });
   const bytes = Buffer.from('a release-prepared Node fixture');
   const receipt = { target, backends: selected ? ['pinggy-sdk'] : [], prepared: {
-    ...(selected ? { pinggy: { sdkDirectory, target, nodeAbi: '137', version: '0.5.3', nodeRuntime: {
-      executable, target, nodeAbi: '137', version: '24.16.0', sha256: createHash('sha256').update(bytes).digest('hex'), archiveSha256: archives[target]!
+    ...(selected ? { pinggy: { sdkDirectory, target, nodeAbi: '137', version: '0.5.4', nodeRuntime: {
+      executable, target, nodeAbi: '137', version: '24.22.3', sha256: createHash('sha256').update(bytes).digest('hex'), archiveSha256: archives[target]!
     } } } : {})
   } };
   const selectedFile = resolve(root, 'selected.json');
   const save = () => writeFileSync(selectedFile, JSON.stringify(receipt));
   if (selected) {
     mkdirSync(resolve(root, sdkDirectory, 'dist'), { recursive: true }); mkdirSync(resolve(root, sdkDirectory, 'lib'), { recursive: true });
-    writeFileSync(resolve(root, sdkDirectory, 'prepared.json'), JSON.stringify({ version: '0.5.3', target, nodeAbi: '137' }));
+    writeFileSync(resolve(root, sdkDirectory, 'prepared.json'), JSON.stringify({ version: '0.5.4', target, nodeAbi: '137' }));
     writeFileSync(resolve(root, sdkDirectory, 'dist/index.js'), 'export {};\n');
     writeFileSync(resolve(root, sdkDirectory, 'lib/addon.node'), 'SDK native fixture');
     writeFileSync(resolve(root, sdkDirectory, 'LICENSE.pinggy-sdk'), 'SDK license');
@@ -89,7 +89,7 @@ it.each([
   ['missing executable', (layout: ReturnType<typeof fixture>) => { rmSync(layout.executable); }],
   ['missing license', (layout: ReturnType<typeof fixture>) => { rmSync(resolve(layout.root, layout.nodeDirectory, 'LICENSE')); }],
   ['missing SDK entry', (layout: ReturnType<typeof fixture>) => { rmSync(resolve(layout.root, layout.sdkDirectory, 'dist/index.js')); }],
-  ['SDK receipt mismatch', (layout: ReturnType<typeof fixture>) => { writeFileSync(resolve(layout.root, layout.sdkDirectory, 'prepared.json'), '{"version":"0.5.3","target":"wrong","nodeAbi":"137"}'); }],
+  ['SDK receipt mismatch', (layout: ReturnType<typeof fixture>) => { writeFileSync(resolve(layout.root, layout.sdkDirectory, 'prepared.json'), '{"version":"0.5.4","target":"wrong","nodeAbi":"137"}'); }],
   ['oversized selection', (layout: ReturnType<typeof fixture>) => { writeFileSync(layout.selectedFile, ' '.repeat(65_537)); }]
 ] as const)('rejects %s instead of falling back to Electron', async (_label, mutate) => {
   const layout = fixture(); mutate(layout);
@@ -145,7 +145,7 @@ preparedIt('runs the actual verified Pinggy SDK and private managed bootstrap on
   const result = await promisify(execFile)(executable, ['--input-type=module', '-e', script, sdkDirectory], {
     cwd: dirname(entry), env: environment, timeout: 30_000, windowsHide: true
   });
-  expect(JSON.parse(result.stdout.trim().split(/\r?\n/u).at(-1)!)).toEqual({ version: '24.16.0', nodeAbi: '137', sdkImported: true });
+  expect(JSON.parse(result.stdout.trim().split(/\r?\n/u).at(-1)!)).toEqual({ version: '24.22.3', nodeAbi: '137', sdkImported: true });
   const directory = mkdtempSync(join(tmpdir(), 'joko-pinggy-managed-')); cleanups.push(directory);
   const workspaceRoot = resolve(directory, 'workspace'); mkdirSync(workspaceRoot);
   const workspaceEntry = fileURLToPath(new URL('../../orchestrator/dist/main.js', import.meta.url));

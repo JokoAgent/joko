@@ -1,4 +1,6 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -22,6 +24,16 @@ it('recognizes installed ESM connector and TURN entry points without initializin
   ];
   for (const [provider, mode] of selected) expect(capabilities.find(value => value.provider === provider && value.mode === mode)).toMatchObject({ state: 'ready', issue: '' });
 });
+
+it('reports every ngrok mode as missing when the service runtime disables native addons', async () => {
+  const module = new URL('./server-access-configuration.ts', import.meta.url).href;
+  const { stdout } = await promisify(execFile)(process.execPath, ['--no-addons', '--import', 'tsx', '--input-type=module', '--eval',
+    'const { accessCapabilities } = await import(process.argv[1]); console.log(JSON.stringify(await accessCapabilities({ tls: {} }, "ngrok")));', module],
+  { windowsHide: true, timeout: 20_000 });
+  const modes = JSON.parse(stdout);
+  expect(modes.map((mode: { mode: string }) => mode.mode).sort()).toEqual(['http', 'tcp', 'tls']);
+  for (const mode of modes) expect(mode).toMatchObject({ state: 'missing_runtime', issue: `runtime:ngrok:${process.platform}-${process.arch}` });
+}, 25_000);
 
 it('serializes media preparation and preserves the configured external ICE broker', async () => {
   let finish!: () => void;

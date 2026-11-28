@@ -139,18 +139,18 @@ test("a changed protected SDK or Node input cannot be ignored or enter the outer
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 async function selectedPinggy(fixture) {
   const root = join(dirname(fixture.root), "orchestrator-runtime", "dist", "linkspan-runtime");
-  const target = "darwin-x64", sdkDirectory = `pinggy/pinggy-0.5.3/${target}/node-137`, executable = `pinggy/node-v24.16.0/${target}/node`;
+  const target = "darwin-x64", sdkDirectory = `pinggy/pinggy-0.5.4/${target}/node-137`, executable = `pinggy/node-v24.22.3/${target}/node`;
   const inputs = [join(root, executable), join(root, sdkDirectory, "lib/addon.node"), join(root, sdkDirectory, "lib/libcrypto.3.dylib")];
   const bytes = await readFile(join(fixture.root, names[0]));
   for (const path of inputs) { await mkdir(dirname(path), { recursive: true }); await writeFile(path, bytes); }
   const javascript = join(root, sdkDirectory, "dist/index.js"); await mkdir(dirname(javascript), { recursive: true }); await writeFile(javascript, "export {};\n");
   await writeFile(join(dirname(inputs[0]), "LICENSE"), "Official Node license\n");
   await writeFile(join(root, sdkDirectory, "LICENSE.pinggy-sdk"), "SDK license\n");
-  await writeFile(join(root, sdkDirectory, "prepared.json"), JSON.stringify({ version: "0.5.3", target, nodeAbi: "137", archive: { target, abi: "137", files:
+  await writeFile(join(root, sdkDirectory, "prepared.json"), JSON.stringify({ version: "0.5.4", target, nodeAbi: "137", archive: { target, abi: "137", files:
     ["lib/addon.node", "lib/libcrypto.3.dylib"].map(path => ({ path, bytes: bytes.length, sha256: fixture.original })) } }));
   const receiptPath = join(root, "selected.json");
-  await writeFile(receiptPath, JSON.stringify({ target, backends: ["pinggy-sdk"], prepared: { pinggy: { sdkDirectory, target, version: "0.5.3", nodeAbi: "137", nodeRuntime: {
-    executable, target, version: "24.16.0", nodeAbi: "137", sha256: fixture.original, archiveSha256: "a".repeat(64)
+  await writeFile(receiptPath, JSON.stringify({ target, backends: ["pinggy-sdk"], prepared: { pinggy: { sdkDirectory, target, version: "0.5.4", nodeAbi: "137", nodeRuntime: {
+    executable, target, version: "24.22.3", nodeAbi: "137", sha256: fixture.original, archiveSha256: "a".repeat(64)
   } } } }));
   return { inputs, receiptPath, javascript, unrelated: join(root, "other-sdk", "lib/addon.node") };
 }

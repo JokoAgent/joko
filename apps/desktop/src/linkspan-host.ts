@@ -21,6 +21,7 @@ export class DesktopLinkspanHost {
   readonly #documents = new Map<WebContents, DocumentState>();
   #disposed = false;
   constructor(readonly dependencies: {
+    readonly backends: readonly ('iroh' | 'tailcat')[];
     readonly assertSource: (event: Source) => void;
     readonly prepare: (kind: Kind) => Promise<void>;
     readonly createHost: (kind: Kind) => Promise<StreamBridgeHost>;
@@ -29,7 +30,7 @@ export class DesktopLinkspanHost {
 
   register(): void {
     ipcMain.on(DESKTOP_LINKSPAN_CAPTURE, (event, claim: unknown) => {
-      try { event.returnValue = this.capture(event, claim); }
+      try { event.returnValue = { occurrence: this.capture(event, claim), backends: this.dependencies.backends }; }
       catch { event.returnValue = undefined; }
     });
     ipcMain.handle(DESKTOP_LINKSPAN_REQUEST, (event, occurrence: unknown, kind: unknown, message: unknown) => this.request(event, occurrence, kind, message));
@@ -68,6 +69,7 @@ export class DesktopLinkspanHost {
       };
       current();
       if (value !== 'iroh' && value !== 'tailcat' && value !== 'http-connect') throw new LinkspanError('invalid_argument', 'Invalid selected carrier.');
+      if (value !== 'http-connect' && !this.dependencies.backends.includes(value)) throw new LinkspanError('unavailable', 'The selected Desktop carrier is not installed.');
       const kind = value, message = parseRequest(input), owner = state!;
       if (message.method === 'identity') {
         if (owner.identities >= 4) throw new LinkspanError('resource_exhausted', 'The local identity request limit was reached.');

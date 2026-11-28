@@ -1,13 +1,37 @@
 import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { LinkspanError } from '@jokoagent/linkspan-core';
 import { installEndpointTransportPreparation, normalizeEndpointPublicKey, normalizeEndpointTransport, requireEndpointTrust, type EndpointTrust } from '@joko/connection-transport/node';
 
+type DesktopRuntimeOptions = { readonly packaged: boolean; readonly resourcesPath: string; readonly sourceDirectory: string };
+type NativeBackend = 'iroh' | 'tailcat';
+const runtimeRoot = (options: DesktopRuntimeOptions) => join(options.packaged ? options.resourcesPath : options.sourceDirectory,
+  'orchestrator-runtime', 'dist', 'linkspan-runtime');
+
+export function readDesktopEndpointBackends(options: DesktopRuntimeOptions): NativeBackend[] {
+  const root = runtimeRoot(options), target = `${process.platform}-${process.arch}`;
+  try {
+    const path = join(root, 'selected.json'), info = lstatSync(path);
+    if (!info.isFile() || info.size > 65_536) return [];
+    const receipt = JSON.parse(readFileSync(path, 'utf8'));
+    if (receipt?.target !== target || !Array.isArray(receipt.backends)) return [];
+    return (['iroh', 'tailcat'] as const).filter(kind => {
+      const prepared = receipt.prepared?.[kind];
+      if (!receipt.backends.includes(kind) || prepared?.target !== target) return false;
+      const files = kind === 'tailcat' ? [process.platform === 'win32' ? 'tailcat-helper.exe' : 'tailcat-helper']
+        : prepared.kind === 'wasm' ? ['wasm/index.js', 'wasm/runtime/linkspan_iroh.js', 'wasm/runtime/linkspan_iroh_bg.wasm'] : ['iroh.node'];
+      return [`${kind}-runtime.json`, ...files].every(file => lstatSync(join(root, kind, file), { throwIfNoEntry: false })?.isFile());
+    });
+  } catch { return []; }
+}
+
 /** Register locations only. SDK code and binary loading wait for a selected path. */
-export function createDesktopEndpointRuntimePreparation(options: { readonly packaged: boolean; readonly resourcesPath: string; readonly sourceDirectory: string }): (kind: 'iroh' | 'tailcat') => Promise<void> {
-  const root = options.packaged ? join(options.resourcesPath, 'orchestrator-runtime', 'dist', 'linkspan-runtime')
-    : join(options.sourceDirectory, 'orchestrator-runtime', 'dist', 'linkspan-runtime');
+export function createDesktopEndpointRuntimePreparation(options: DesktopRuntimeOptions, backends = readDesktopEndpointBackends(options)): (kind: NativeBackend) => Promise<void> {
+  const root = runtimeRoot(options);
   const configured = new Map<'iroh' | 'tailcat', Promise<void>>();
   return kind => {
+    if (!backends.includes(kind)) return Promise.reject(new LinkspanError('unavailable', 'The selected Desktop carrier is not installed.'));
     const existing = configured.get(kind);
     if (existing !== undefined) return existing;
     const directory = join(root, kind);

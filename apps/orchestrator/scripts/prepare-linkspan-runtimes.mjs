@@ -52,8 +52,8 @@ export async function prepareLinkspanServerRuntimes() {
     const result = await preparePinggySdk({ directory: join(output, 'pinggy'), target, nodeAbi: PINGGY_NODE_ABI });
     const sdkDirectory = relative(output, result.sdkDirectory);
     if (!isAbsolute(result.sdkDirectory) || !sdkDirectory || sdkDirectory === '..' || sdkDirectory.startsWith(`..${sep}`) || isAbsolute(sdkDirectory)
-      || result.target !== target || result.nodeAbi !== PINGGY_NODE_ABI || result.version !== '0.5.3'
-      || sdkDirectory.replaceAll('\\', '/') !== `pinggy/pinggy-0.5.3/${target}/node-${PINGGY_NODE_ABI}`) throw new Error('The prepared Pinggy SDK escaped its selected runtime output.');
+      || result.target !== target || result.nodeAbi !== PINGGY_NODE_ABI || result.version !== '0.5.4'
+      || sdkDirectory.replaceAll('\\', '/') !== `pinggy/pinggy-0.5.4/${target}/node-${PINGGY_NODE_ABI}`) throw new Error('The prepared Pinggy SDK escaped its selected runtime output.');
     const node = await preparePinggyNodeRuntime({ directory: join(output, 'pinggy'), target });
     if (target === `${process.platform}-${process.arch}`) {
       const environment = { ...process.env };

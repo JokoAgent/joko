@@ -75,9 +75,9 @@ async function selectedPinggySigningInputs(resourcesRoot, architecture) {
   if (!Array.isArray(selected.backends)) throw new Error("The selected Linkspan signing receipt is invalid.");
   if (!selected.backends.includes("pinggy-sdk")) return preserved;
   const target = `darwin-${architecture}`, sdk = selected.prepared?.pinggy, node = sdk?.nodeRuntime;
-  const sdkDirectory = `pinggy/pinggy-0.5.3/${target}/node-137`, executable = `pinggy/node-v24.16.0/${target}/node`;
-  if (selected.target !== target || sdk?.target !== target || sdk?.version !== "0.5.3" || sdk?.nodeAbi !== "137" || sdk?.sdkDirectory !== sdkDirectory
-    || node?.target !== target || node?.version !== "24.16.0" || node?.nodeAbi !== "137" || node?.executable !== executable
+  const sdkDirectory = `pinggy/pinggy-0.5.4/${target}/node-137`, executable = `pinggy/node-v24.22.3/${target}/node`;
+  if (selected.target !== target || sdk?.target !== target || sdk?.version !== "0.5.4" || sdk?.nodeAbi !== "137" || sdk?.sdkDirectory !== sdkDirectory
+    || node?.target !== target || node?.version !== "24.22.3" || node?.nodeAbi !== "137" || node?.executable !== executable
     || !/^[a-f0-9]{64}$/u.test(node?.sha256 ?? "") || !/^[a-f0-9]{64}$/u.test(node?.archiveSha256 ?? "")) {
     throw new Error("The selected Pinggy signing identity is invalid.");
   }
@@ -95,7 +95,7 @@ async function selectedPinggySigningInputs(resourcesRoot, architecture) {
   const receiptPath = join(root, sdkDirectory, "prepared.json");
   await boundedRegularFile(root, receiptPath, 65_536);
   const receipt = JSON.parse(await readFile(receiptPath, "utf8")), files = receipt.archive?.files;
-  if (receipt.version !== "0.5.3" || receipt.target !== target || receipt.nodeAbi !== "137" || receipt.archive?.target !== target || receipt.archive?.abi !== "137"
+  if (receipt.version !== "0.5.4" || receipt.target !== target || receipt.nodeAbi !== "137" || receipt.archive?.target !== target || receipt.archive?.abi !== "137"
     || !Array.isArray(files) || files.length < 1 || files.length > 32 || !files.some(file => file.path === "lib/addon.node")) {
     throw new Error("The selected Pinggy SDK signing receipt is invalid.");
   }
