@@ -277,6 +277,7 @@ import type { ExtraDirectoryRecord } from "./extra-directory-manager.js";
 import { TIMED_EXTENSION_INTERACTION_EXPIRED_REASON } from "./interaction-expiry.js";
 import {
   scheduleExtensionSnapshot,
+  selectSchedulePluginEvents,
   scheduleWorktreeConfiguration,
   withScheduleExtensionSnapshot,
   type ScheduleExtensionSnapshot
@@ -5570,6 +5571,7 @@ function toProtoScheduleExecution(value: unknown): ScheduleExecutionSnapshot {
     worktreeSourceRef: stringField(record, "worktreeSourceRef"),
     refreshWorktreeRemote: booleanField(record, "refreshWorktreeRemote") ?? false,
     followPullRequest: extension.followPullRequest === undefined ? undefined : contract.schedulePullRequestRuleToProto(extension.followPullRequest),
+    pluginEvents: extension.pluginEvents === undefined ? undefined : contract.schedulePluginSourcesToProto(extension.pluginEvents.sources),
     extraDirectoryIds,
     executionMode: extension.executionMode === "script"
       ? contract.ScheduleExecutionMode.SCRIPT
@@ -5653,6 +5655,9 @@ function fromProtoScheduleExecution(value: ScheduleExecutionSnapshot | undefined
           ? {}
           : { timeoutMs: fromProtoDuration(value.preRunHook.timeout, "schedule.execution.pre_run_hook.timeout") as number })
       };
+  let pluginEvents: ScheduleExtensionSnapshot["pluginEvents"];
+  try { if (value.pluginEvents) pluginEvents = selectSchedulePluginEvents(contract.schedulePluginSourcesFromProto(value.pluginEvents)); }
+  catch { throw new ProtoMappingError("invalid_argument", "schedule.execution.plugin_events", "Invalid Schedule plugin event selection."); }
   const followPullRequest = value.followPullRequest === undefined
     ? undefined : contract.schedulePullRequestRuleFromProto(value.followPullRequest);
   if (value.followPullRequest !== undefined && followPullRequest === undefined &&
@@ -5669,7 +5674,8 @@ function fromProtoScheduleExecution(value: ScheduleExecutionSnapshot | undefined
       expireAt: fromProtoTimestamp(value.expireAt, "schedule.execution.expire_at") as number
     }),
     ...(preRunHook === undefined ? {} : { preRunHook }),
-    ...(followPullRequest === undefined ? {} : { followPullRequest })
+    ...(followPullRequest === undefined ? {} : { followPullRequest }),
+    ...(pluginEvents === undefined ? {} : { pluginEvents })
   };
   return withScheduleExtensionSnapshot(base, extension);
 }

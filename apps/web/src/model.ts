@@ -2869,6 +2869,7 @@ export interface ScheduleView {
   };
   readonly overlapPolicy: "queue" | "skip";
   readonly followPullRequest?: SchedulePullRequestRule;
+  readonly pluginEventSources?: readonly import("@joko/contracts").SchedulePluginSource[];
   readonly misfirePolicy: "runOnce" | "skip";
   readonly nextRunAt?: number;
   readonly lastRun?: { readonly state: ScheduleRunHistoryView["state"]; readonly at: number };
@@ -3048,6 +3049,7 @@ export interface ScheduleDraft {
   readonly expireAtExpression: string;
   readonly preRunHook?: ScheduleView["preRunHook"];
   readonly followPullRequest?: SchedulePullRequestRule | null;
+  readonly pluginEventSources?: readonly import("@joko/contracts").SchedulePluginSource[];
   readonly overlapPolicy: ScheduleView["overlapPolicy"];
   readonly misfirePolicy: ScheduleView["misfirePolicy"];
 }
@@ -6593,6 +6595,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   testScheduleHook(scheduleId: string | undefined, draft: ScheduleDraft, signal?: AbortSignal, operationId?: string): Promise<SchedulePreRunResultView>;
   getScheduleHookOperation(operationId: string, signal?: AbortSignal): Promise<ScheduleHookOperationView>;
   listScheduleRunHistory(scheduleId: string, pageToken?: string, pageSize?: number): Promise<ScheduleHistoryPageView>;
+  listScheduleEventSources(signal?: AbortSignal): Promise<readonly import("@joko/contracts").RoutineSource[]>;
   getSchedulerRuntime(signal?: AbortSignal): Promise<SchedulerRuntimeView>;
   cancelQueueItem(queueItemId: string): Promise<void>;
   setQueueItemEditLock(queueItemId: string, lockToken: string, locked: boolean): Promise<void>;

@@ -194,14 +194,14 @@ export function matchesRoutineEvent(
             : Object.hasOwn(event.data, filter.field)
               ? event.data[filter.field]
               : undefined;
-        if (actual === undefined) return false;
+        if (actual === undefined) return filter.operator === "not-equals";
         switch (filter.operator) {
           case "equals":
             return String(actual) === filter.value;
           case "not-equals":
             return String(actual) !== filter.value;
           case "contains":
-            return String(actual).includes(filter.value);
+            return String(actual).toLowerCase().includes(filter.value.toLowerCase());
         }
       });
     })

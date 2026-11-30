@@ -480,6 +480,7 @@ const CATALOG_ROLLOUT_HISTORY_NAMESPACE = "codex.catalog_rollout_history";
 const RETAINED_CONTEXT_EVENTS_KEY = "runtime.retained_context_events";
 export const EXTENSION_USAGE_SETTINGS_PREFIX = "extension-usage.v1:";
 export const SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY = "schedule.pull-request-watch.v1";
+export const SCHEDULE_PLUGIN_EVENT_SCOPE = "schedule.plugin-events";
 const EXTENSION_USAGE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface ExtensionUsageSubject {
@@ -16270,6 +16271,11 @@ export class OperationalStore {
           input.id,
           asSqlInteger(existing.revision)
         );
+        if (input.enabled !== existing.enabled || input.backendId !== existing.backendId || input.targetId !== existing.targetId
+          || input.sessionMode !== existing.sessionMode || input.sessionMode === "bound" && input.sessionId !== existing.sessionId
+          || storedSchedulePluginScope(input.executionSnapshot) !== storedSchedulePluginScope(existing.executionSnapshot)) {
+          this.deleteSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, input.id);
+        }
         const previousRule = storedSchedulePullRequestRule(existing.executionSnapshot);
         if (previousRule !== undefined && (
           input.enabled !== existing.enabled || input.backendId !== existing.backendId ||
@@ -16440,6 +16446,7 @@ export class OperationalStore {
         throw new RevisionConflictError("Schedule", id, current.revision, this.findSchedule(id)?.revision ?? 0n);
       }
       this.deleteSetting("service", id, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY);
+      this.deleteSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, id);
       const linkedSessions = (this.database.prepare(`
         SELECT id FROM product_sessions WHERE automation_schedule_id = ? ORDER BY id
       `).all(id) as Row[]).map((row) => stringValue(row["id"]));
@@ -21087,6 +21094,12 @@ function messageSearchVectorFingerprint(semantic: NormalizedMessageSearchSemanti
     )
     .update(bytes)
     .digest("hex");
+}
+
+function storedSchedulePluginScope(snapshot: unknown): string | undefined {
+  if (!isRecord(snapshot) || !isRecord(snapshot.scheduler) || !isRecord(snapshot.scheduler.pluginEvents)) return undefined;
+  const id = snapshot.scheduler.pluginEvents.scopeId;
+  return typeof id === "string" ? id : undefined;
 }
 
 function storedSchedulePullRequestRule(snapshot: unknown): unknown {

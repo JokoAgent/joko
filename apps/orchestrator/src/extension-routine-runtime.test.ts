@@ -1,10 +1,11 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { chromium } from "playwright-core";
 import { describe, expect, it, vi } from "vitest";
 import type { RoutineInput } from "@joko/core";
 import { PartnerRoutineStore, type StoredBackend } from "@joko/store";
-import { ExtensionRoutineRuntime, validateRoutineRequestSize } from "./extension-routine-runtime.js";
+import { ExtensionRoutineRuntime, validateRoutineRequestSize, type RoutinePublisherStartupError } from "./extension-routine-runtime.js";
 import { ExtensionMainViewManager } from "./extension-main-view-manager.js";
 import { RoutineEngine } from "./partner-routine-engine.js";
 import type { ExtensionCatalogDescriptor } from "./extension-catalog.js";
@@ -19,7 +20,7 @@ describe("resident Extension event authority", () => {
       expect(() => validateRoutineRequestSize(payload)).toThrow();
     }
   });
-  browserIt("executes inspected publisher assets without a UI, authors the source ID and revokes a disabled package immediately", async () => {
+  browserIt.each(["ready", "cold retry", "unavailable"])("follows a real subscription through Chrome startup (%s) and the original publisher authority", async scenario => {
     const root = await mkdtemp(join(tmpdir(), "joko-routine-publisher-"));
     const id = "extension_0123456789abcdef0123456789abcdef"; const revision = `sha256:${"a".repeat(64)}`;
     let enabled = true; let notify: ((ids: readonly string[]) => void) | undefined; let serial = 0;
@@ -39,6 +40,11 @@ describe("resident Extension event authority", () => {
         await writeFile(join(destination, "extensions/events.js"), "export default function setup() {}\n");
         await writeFile(join(destination, "ui/events/index.html"), '<!doctype html><html><head><script src="./publisher.js"></script></head><body></body></html>');
         await writeFile(join(destination, "ui/events/publisher.js"), `async function publish() {
+          const read = await window.joko.routines.request({action:"subscriptions",sourceId:"extension:other"});
+          if (JSON.stringify(read.subscriptions) !== JSON.stringify([{events:["changed"]}])) return;
+          window.joko.routines.onSubscriptionsChanged(async rows => {
+            if (rows.length === 0) await window.joko.routines.request({action:"status",status:"disconnected"});
+          });
           await window.joko.routines.request({action:"status",status:"listening"});
           await window.joko.routines.request({action:"publish",sourceId:"extension:impostor",event:{id:"event-one",type:"changed",occurredAt:Date.now(),data:{scope:"home"}}});
           await window.joko.routines.request({action:"publish",event:{id:"event-secret",type:"changed",occurredAt:Date.now(),data:{token:"private-token"}}});
@@ -47,19 +53,63 @@ describe("resident Extension event authority", () => {
         return { discoveredRevision: revision, files: 4, bytes: 2048, entries: [] };
       }
     }) } });
+    const launch = vi.spyOn(chromium, "launch");
+    const startupMessage = "Fixture browser exited before DevTools was ready.";
+    if (scenario !== "ready") launch.mockRejectedValueOnce(new Error(startupMessage));
+    if (scenario === "unavailable") launch.mockRejectedValueOnce(new Error("Fixture DevTools pipe closed."));
+    let opened!: () => void, failed!: (failure: RoutinePublisherStartupError) => void;
+    const surfaceOpened = new Promise<void>(resolve => { opened = resolve; });
+    const startupFailed = new Promise<RoutinePublisherStartupError>(resolve => { failed = resolve; });
+    const observedFailures: RoutinePublisherStartupError[] = [];
+    const originalOpen = surfaces.open.bind(surfaces);
+    const openSurface = vi.spyOn(surfaces, "open").mockImplementation(async (...args) => {
+      const surface = await originalOpen(...args);
+      opened();
+      return surface;
+    });
+    const readSubscriptions = vi.spyOn(engine, "readPublisherSubscriptions");
+    const publish = vi.spyOn(engine, "publish");
     const runtime = new ExtensionRoutineRuntime({ engine, surfaces, executablePath: process.env.JOKO_BROWSER_EXECUTABLE,
+      onStartupError: failure => { observedFailures.push(failure); if (!failure.retrying) failed(failure); },
       resources: { get: () => resource }, store: { getBackend: () => ({ revision: 1n, descriptor: { instanceGeneration: 1 } } as StoredBackend) },
       catalog: { get: () => extension(), snapshot: () => ({ revision: 1n, entries: [extension()], recoveredFromCorruption: false }), onAuthorityChanged: listener => { notify = listener; return () => { notify = undefined; }; } } });
     try {
-      await surfaces.initialize(); await engine.start();
+      await surfaces.initialize(); await engine.start(); await runtime.start();
+      expect(engine.listSources()).toMatchObject([{ id: `extension:${id}`, status: "disconnected" }]);
+      expect(launch).not.toHaveBeenCalled();
+      expect(openSurface).not.toHaveBeenCalled();
       const definition: RoutineInput = { name: "Calendar review", prompt: "Review the event.", enabled: true, silentWhenIdle: false,
         triggers: [{ id: "event", kind: "event", sourceId: `extension:${id}`, eventType: "changed", filters: [] }] };
       const routine = await engine.createOnce("partner-one", definition, "publisher-routine-creation");
-      await runtime.start(); await vi.waitFor(() => expect(engine.history(routine.id)[0]?.status).toBe("success"), { timeout: 10000 });
+      expect(engine.publisherSubscriptions(`extension:${id}`)).toEqual([{ events: ["changed"] }]);
+      await vi.waitFor(() => expect(launch).toHaveBeenCalled());
+      if (scenario === "unavailable") {
+        expect(await startupFailed).toEqual({ extensionId: id, stage: "browser", retrying: false, message: "Fixture DevTools pipe closed." });
+        await vi.waitFor(() => expect(engine.listSources()[0]?.status).toBe("error"));
+        expect(launch).toHaveBeenCalledTimes(2);
+        expect(openSurface).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
+        return;
+      }
+      const failOnStartupError = startupFailed.then(failure => { throw new Error(`Routine publisher ${failure.stage}: ${failure.message}`); });
+      await Promise.race([surfaceOpened, failOnStartupError]);
+      expect(openSurface).toHaveBeenCalledOnce();
+      await Promise.race([vi.waitFor(() => expect(readSubscriptions).toHaveBeenCalledWith(`extension:${id}`), { timeout: 20_000 }), failOnStartupError]);
+      if (scenario === "cold retry") expect(observedFailures).toContainEqual({ extensionId: id, stage: "browser", retrying: true, message: startupMessage });
+      expect(readSubscriptions.mock.results[0]?.value).toEqual([{ events: ["changed"] }]);
+      await vi.waitFor(() => expect(engine.history(routine.id)[0]?.status).toBe("success"), { timeout: 10_000 });
       expect(execute).toHaveBeenCalledOnce(); expect(engine.history(routine.id)[0]?.events[0]?.sourceId).toBe(`extension:${id}`);
-      await new Promise(resolve => setTimeout(resolve, 100)); expect(engine.history(routine.id)).toHaveLength(1);
+      await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+      expect(publish.mock.calls).toMatchObject([
+        [`extension:${id}`, { id: "event-one" }, expect.any(Function)],
+        [`extension:${id}`, { id: "event-undeclared" }, expect.any(Function)]
+      ]);
+      await expect(publish.mock.results[1]!.value).rejects.toThrow("Event type is undeclared");
+      expect(engine.history(routine.id)).toHaveLength(1);
       expect((await storage.load())?.runs.flatMap(run => run.events).some(item => item.event.id === "event-secret")).toBe(false);
+      await engine.setPartnerPaused("partner-one", true);
+      await vi.waitFor(() => expect(engine.listSources()[0]?.status).toBe("disconnected"), { timeout: 5_000 });
       enabled = false; notify?.([id]); expect(engine.listSources()[0]?.status).toBe("disconnected");
-    } finally { await runtime.stop(); await engine.stop(); await surfaces.close(); await rm(root, { recursive: true, force: true }); }
-  }, 30000);
+    } finally { launch.mockRestore(); await runtime.stop(); await engine.stop(); await surfaces.close(); await rm(root, { recursive: true, force: true }); }
+  }, 60_000);
 });

@@ -22,6 +22,34 @@ afterEach(async () => {
   Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 });
 
+it("saves installed plugin event types and field conditions from the mounted Schedule editor", async () => {
+  const saveSchedule = vi.fn(async () => undefined);
+  const controller = {
+    state: { snapshot: { ...emptySnapshot(), workspaces: [workspace] }, activeProfile: { id: "owner", serverId: "server" },
+      preferences: { navigationOpen: true } },
+    getSchedulerRuntime: async () => ({ instanceId: "scheduler", inFlight: 0, slotsInUse: 0, maxConcurrentRuns: 8, runs: [], waiting: [] }),
+    probeTargetWorktree: async () => ({ targetId: target.id, eligibility: "unavailable" }),
+    providerGroups: { taskModels: { list: async () => ({ config: { groups: [] } }) } },
+    listScheduleEventSources: async () => [{ id: "extension:calendar", name: "Team calendar", status: 1,
+      events: [{ type: "change", name: "Changed", fields: ["room"] }, { type: "delete", name: "Deleted", fields: ["room"] }] }],
+    saveSchedule
+  } as unknown as AppController;
+  const container = await render(controller);
+  await act(async () => findButton(container, "New schedule").click());
+  await act(async () => setValue(findSelectByLabel(container, "Add event source"), "extension:calendar", "change"));
+  await act(async () => findInputByLabel(container, "Deleted").click());
+  await act(async () => findButton(container, "Add condition").click());
+  await act(async () => setValue(findSelectByLabel(container, "Field"), "room", "change"));
+  await act(async () => setValue(findSelectByLabel(container, "Condition"), "contains", "change"));
+  await act(async () => setValue(findInputByLabel(container, "Value"), "design", "input"));
+  await act(async () => setValue(findInputByLabel(container, "Name"), "Calendar updates", "input"));
+  await act(async () => setValue(container.querySelector<HTMLTextAreaElement>("textarea")!, "Review these changes", "input"));
+  await act(async () => container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click());
+  expect(saveSchedule).toHaveBeenCalledWith(undefined, expect.objectContaining({ pluginEventSources: [{
+    sourceId: "extension:calendar", events: ["change"], filters: [{ field: "room", operator: "contains", value: "design" }]
+  }] }));
+});
+
 describe("Schedule editor isolated workspace controls", () => {
   it("probes independently from enabled state and submits the selected source and refresh behavior", async () => {
     const saveSchedule = vi.fn(async () => undefined);

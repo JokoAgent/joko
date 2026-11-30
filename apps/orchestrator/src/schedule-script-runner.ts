@@ -72,6 +72,7 @@ export interface ExecuteScheduleScriptInput {
   readonly runId: string;
   readonly firedAt: number;
   readonly capabilities: readonly ScheduleScriptCapability[];
+  readonly pluginEvents?: Pick<import("./schedule-plugin-event-queue.js").SchedulePluginBatch, "events" | "omitted">;
   /** Missing, non-finite, or non-positive means no whole-run timeout. */
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
@@ -452,6 +453,7 @@ export async function executeScheduleScript(
       runId: input.runId,
       firedAt: input.firedAt,
       workingDir: input.cwd,
+      ...(input.pluginEvents === undefined ? {} : { pluginEvents: input.pluginEvents }),
       ...(schedule.sessionMode === "bound" && schedule.sessionId !== undefined ? { targetSessionId: schedule.sessionId } : {})
     },
     capabilities: [...granted]

@@ -22,7 +22,7 @@ export function createPartnerRoutineConnectService(manager: PartnerRoutineManage
       const catalog = owner().catalog(request.partnerId);
       return create(contract.ListPartnerRoutinesResponseSchema, { partnerId: catalog.partnerId,
         partnerRevision: toProtoRevision(catalog.partnerRevision), writable: catalog.writable,
-        routines: catalog.routines.map(toProtoRoutine), sources: catalog.sources.map(toProtoSource),
+        routines: catalog.routines.map(toProtoRoutine), sources: catalog.sources.map(toProtoRoutineSource),
         models: catalog.models.map(model => ({ ...model, route: toProtoRoutineModel(model.route) })) });
     }),
     savePartnerRoutine: (request, context) => invoke(context, async () => {
@@ -185,7 +185,7 @@ function toProtoRoutineModel(value: NonNullable<Routine["modelOverride"]>) {
   return { backendId: value.backendId, selection: { model: { providerId: value.providerId, modelId: value.modelId },
     ...(value.effort === undefined ? {} : { effortId: value.effort }), ...contract.encodeModelSpeed(value.fastMode) } };
 }
-function toProtoSource(value: RoutineSource): contract.RoutineSource {
+export function toProtoRoutineSource(value: RoutineSource): contract.RoutineSource {
   return create(contract.RoutineSourceSchema, { id: value.id, name: value.name, events: value.events,
     status: value.status === "listening" ? contract.RoutineSourceStatus.LISTENING
       : value.status === "error" ? contract.RoutineSourceStatus.ERROR : contract.RoutineSourceStatus.DISCONNECTED,

@@ -31,6 +31,7 @@ import {
 } from "../usage-limit-recovery.js";
 import { deleteScheduleWithGeneratedSessions, prepareScheduleDeletion, type GeneratedSessionDisposition, type ScheduleDeletionPreview, type SessionRemovalPreparer } from "../schedule-deletion.js";
 import { createScheduleRunNowDispatchTracker } from "../schedule-run-now-dispatch.js";
+import { SchedulePluginEventFields, SchedulePluginEventSummary } from "./SchedulePluginEventFields.js";
 import { ScheduleDeleteDialog } from "./ScheduleDeleteDialog.js";
 import { ScheduleRunHistoryCard } from "./ScheduleRunHistoryCard.js";
 import { groupScheduleHistoryRuns } from "./schedule-history-grouping.js";
@@ -731,6 +732,7 @@ function ScheduleDetail({ controller, schedule, sessions, session, target, runti
         {runtimeStatus?.kind === "run" && <div><dt>{t("scheduler.fireSource")}</dt><dd>{runtimeStatus.run.source === "runNow" ? t("scheduler.sourceRunNow") : t("scheduler.sourceAutomatic")}</dd></div>}
         {runtimeStatus?.kind === "run" && <div><dt>{t("scheduler.lastProgress")}</dt><dd>{formatRelativeTime(runtimeStatus.run.lastProgressAt, locale)}</dd></div>}
         <div><dt>{t("scheduler.type")}</dt><dd><Pill>{scheduleKind(schedule.kind, t)}</Pill></dd></div>
+        {schedule.pluginEventSources?.length ? <SchedulePluginEventSummary controller={controller} value={schedule.pluginEventSources} t={t} /> : null}
         {schedule.followPullRequest !== undefined && <div><dt>{t("scheduler.followPullRequest")}</dt><dd>
           <a href={schedule.followPullRequest.url} target="_blank" rel="noreferrer">{schedule.followPullRequest.url.replace("https://github.com/", "")}</a>
           <small>{t(`scheduler.pullRequest.${schedule.followPullRequest.change}`)}</small>
@@ -1021,7 +1023,8 @@ function ScheduleEditor({ controller, open, schedule, initialDraft, targets, ses
           const kind = event.target.value as ScheduleDraft["kind"];
           setDraft((current) => ({
             ...current, ...defaultRecurrence(kind, current.timezone),
-            ...(kind === "once" && current.followPullRequest != null ? { followPullRequest: null } : {})
+            ...(kind === "once" && current.followPullRequest != null ? { followPullRequest: null } : {}),
+            ...(kind === "once" && current.pluginEventSources?.length ? { pluginEventSources: [] } : {})
           }));
         }}><option value="manual">{t("scheduler.manual")}</option><option value="once">{t("scheduler.once")}</option><option value="interval">{t("scheduler.interval")}</option><option value="cron">{t("scheduler.cron")}</option></SelectControl></label>
         {draft.kind !== "manual" && <label className="field"><span>{draft.kind === "once" ? t("scheduler.triggerAt") : draft.kind === "interval" ? t("scheduler.intervalSeconds") : t("scheduler.cronExpression")}</span><input required aria-invalid={onceInvalid || oncePast || undefined} type={draft.kind === "once" ? "datetime-local" : draft.kind === "interval" ? "number" : "text"} min={draft.kind === "interval" ? 1 : undefined} value={draft.expression} onChange={(event) => setDraft((current) => ({ ...current, expression: event.target.value, onceTriggerAt: undefined }))} placeholder={draft.kind === "cron" ? "0 9 * * 1-5" : undefined} />{onceInvalid && <small className="inline-error">{t("scheduler.invalidOneShot")}</small>}{oncePast && <small className="inline-error">{t("scheduler.oneShotPast")}</small>}</label>}
@@ -1031,7 +1034,10 @@ function ScheduleEditor({ controller, open, schedule, initialDraft, targets, ses
         }} />{timezoneInvalid && <small className="inline-error">{t("scheduler.invalidTimezone")}</small>}</label>
         <datalist id="schedule-time-zone-options">{scheduleTimeZoneOptions(draft.timezone).map((timezone) => <option value={timezone} key={timezone} />)}</datalist>
       </div>
-      {canFollowPullRequest && <fieldset className="schedule-editor__execution">
+      {open && !projectOwned && draft.kind !== "once" && !followPullRequest && selectedTarget?.trusted && !selectedTarget.remoteWorkspace
+        && <SchedulePluginEventFields controller={controller} t={t} value={draft.pluginEventSources ?? []}
+          onChange={pluginEventSources => setDraft(current => ({ ...current, pluginEventSources }))} />}
+      {canFollowPullRequest && !draft.pluginEventSources?.length && <fieldset className="schedule-editor__execution">
         <legend>{t("scheduler.followPullRequest")}</legend>
         <div className="schedule-editor__toggles"><label>
           <CheckboxControl checked={followPullRequest != null} onChange={event => setDraft(current => ({
@@ -1192,6 +1198,7 @@ export function scheduleDraft(schedule: ScheduleView | undefined, targets: reado
     expireAtExpression: schedule?.expireAt === undefined ? "" : scheduleLocalDateTimeFromEpoch(schedule.expireAt, timezone),
     ...(schedule?.preRunHook === undefined ? {} : { preRunHook: schedule.preRunHook }),
     ...(schedule?.followPullRequest === undefined ? {} : { followPullRequest: schedule.followPullRequest }),
+    ...(schedule?.pluginEventSources === undefined ? {} : { pluginEventSources: schedule.pluginEventSources }),
     overlapPolicy: schedule?.overlapPolicy ?? "queue",
     misfirePolicy: schedule?.misfirePolicy ?? "runOnce"
   };

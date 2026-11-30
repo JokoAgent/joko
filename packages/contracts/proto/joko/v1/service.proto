@@ -22,6 +22,7 @@ import "joko/v1/model.proto";
 import "joko/v1/objective.proto";
 import "joko/v1/operation.proto";
 import "joko/v1/partner.proto";
+import "joko/v1/partner_routine.proto";
 import "joko/v1/partner_autonomy.proto";
 import "joko/v1/partner_todo.proto";
 import "joko/v1/partner_workbench.proto";
@@ -209,6 +210,7 @@ service QueueService {
 
 service SchedulerService {
   rpc ListSchedules(ListSchedulesRequest) returns (ListSchedulesResponse);
+  rpc ListScheduleEventSources(ListScheduleEventSourcesRequest) returns (ListScheduleEventSourcesResponse);
   rpc GetSchedule(GetScheduleRequest) returns (GetScheduleResponse);
   rpc ListScheduleRunHistory(ListScheduleRunHistoryRequest) returns (ListScheduleRunHistoryResponse);
   rpc GetSchedulerRuntime(GetSchedulerRuntimeRequest) returns (GetSchedulerRuntimeResponse);
@@ -3600,3 +3602,6 @@ message GetProjectArchivePreviewResponse {
   Revision target_revision = 2;
   repeated ProjectArchiveMember members = 3;
 }
+
+message ListScheduleEventSourcesRequest {}
+message ListScheduleEventSourcesResponse { repeated RoutineSource sources = 1; }

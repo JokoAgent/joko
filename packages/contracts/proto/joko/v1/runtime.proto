@@ -8,6 +8,7 @@ import "joko/v1/capability.proto";
 import "joko/v1/code_host.proto";
 import "joko/v1/common.proto";
 import "joko/v1/model.proto";
+import "joko/v1/partner_routine.proto";
 import "joko/v1/settings.proto";
 import "joko/v1/task_sharing_types.proto";
 import "joko/v1/workspace.proto";
@@ -923,6 +924,8 @@ message ScheduleExecutionSnapshot {
   // An empty message explicitly clears a previously configured trigger.
   SchedulePullRequestTrigger follow_pull_request = 14;
   optional string task_model_group_id = 15;
+  // Omit to preserve a saved selection; an empty selection explicitly removes it.
+  SchedulePluginEvents plugin_events = 16;
 }
 
 enum ScheduleExecutionMode {
@@ -1348,4 +1351,14 @@ enum SchedulePullRequestChange {
 message SchedulePullRequestTrigger {
   string url = 1;
   SchedulePullRequestChange change = 2;
+}
+
+message SchedulePluginEvents {
+  repeated SchedulePluginEventSource sources = 1;
+}
+
+message SchedulePluginEventSource {
+  string source_id = 1;
+  repeated string events = 2;
+  repeated RoutineEventFilter filters = 3;
 }

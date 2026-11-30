@@ -1,4 +1,5 @@
-import { normalizeSchedulePullRequestRule, type SchedulePullRequestRule } from "@joko/contracts";
+import { randomUUID } from "node:crypto";
+import { normalizeSchedulePluginSources, normalizeSchedulePullRequestRule, type SchedulePluginSource, type SchedulePullRequestRule } from "@joko/contracts";
 import type { ScheduleRecord } from "@joko/store";
 import type { ScheduleScriptCapability } from "./schedule-script-runner.js";
 
@@ -43,6 +44,14 @@ export interface ScheduleExtensionSnapshot {
   readonly expireAt?: number;
   readonly preRunHook?: SchedulePreRunHookConfiguration;
   readonly followPullRequest?: SchedulePullRequestRule;
+  readonly pluginEvents?: { readonly scopeId: string; readonly sources: readonly SchedulePluginSource[] };
+}
+
+export function selectSchedulePluginEvents(sources: readonly SchedulePluginSource[], previous?: ScheduleExtensionSnapshot["pluginEvents"]): ScheduleExtensionSnapshot["pluginEvents"] {
+  if (!sources.length) return undefined;
+  const normalized = normalizeSchedulePluginSources(sources);
+  if (previous && JSON.stringify(normalized) === JSON.stringify(previous.sources)) return previous;
+  return { scopeId: randomUUID(), sources: normalized };
 }
 
 export function scheduleExtensionSnapshot(value: unknown): ScheduleExtensionSnapshot {
@@ -67,6 +76,11 @@ export function scheduleExtensionSnapshot(value: unknown): ScheduleExtensionSnap
   if (scheduler["followPullRequest"] !== undefined && followPullRequest === undefined) {
     throw new Error("Stored Schedule pull request trigger is invalid.");
   }
+  const saved = scheduler["pluginEvents"];
+  if (saved !== undefined && (!isRecord(saved) || typeof saved.scopeId !== "string" || !/^[0-9a-f-]{36}$/u.test(saved.scopeId))) {
+    throw new Error("Stored Schedule plugin event scope is invalid.");
+  }
+  const pluginEvents = saved === undefined ? undefined : { scopeId: saved.scopeId as string, sources: normalizeSchedulePluginSources(saved.sources) };
   const executionMode = scheduler["executionMode"];
   if (executionMode !== "agent" && executionMode !== "script") {
     throw new Error("Stored Schedule execution mode is invalid.");
@@ -85,7 +99,8 @@ export function scheduleExtensionSnapshot(value: unknown): ScheduleExtensionSnap
     ...(scriptConfig === undefined ? {} : { scriptConfig }),
     ...(expireAt === undefined ? {} : { expireAt: expireAt as number }),
     ...(preRunHook === undefined ? {} : { preRunHook }),
-    ...(followPullRequest === undefined ? {} : { followPullRequest })
+    ...(followPullRequest === undefined ? {} : { followPullRequest }),
+    ...(pluginEvents === undefined ? {} : { pluginEvents })
   };
 }
 
@@ -110,7 +125,8 @@ export function withScheduleExtensionSnapshot(
       }),
       ...(extension.expireAt === undefined ? {} : { expireAt: extension.expireAt }),
       ...(extension.preRunHook === undefined ? {} : { preRunHook: { ...extension.preRunHook } }),
-      ...(extension.followPullRequest === undefined ? {} : { followPullRequest: { ...extension.followPullRequest } })
+      ...(extension.followPullRequest === undefined ? {} : { followPullRequest: { ...extension.followPullRequest } }),
+      ...(extension.pluginEvents === undefined ? {} : { pluginEvents: extension.pluginEvents })
     }
   };
 }

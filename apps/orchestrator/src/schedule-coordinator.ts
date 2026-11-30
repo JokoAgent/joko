@@ -19,6 +19,7 @@ import {
   type ScheduleWorktreeConfiguration
 } from "./schedule-extensions.js";
 import { validateScheduleHookScriptBinding } from "./schedule-hook-script-installer.js";
+import { SchedulePluginEventQueue, schedulePluginEventContext, type SchedulePluginBatch } from "./schedule-plugin-event-queue.js";
 import {
   SchedulePullRequestAuthorization,
   SchedulePullRequestWatcher,
@@ -100,6 +101,7 @@ export class ScheduleCoordinator {
   readonly #runtime: SchedulerRuntimeState;
   readonly #recovery: SchedulerOccurrenceRecovery;
   readonly #pullRequests: SchedulePullRequestWatcher | undefined;
+  readonly pluginEvents: SchedulePluginEventQueue;
   readonly #activeOccurrences = new Map<string, Map<AbortController, string>>();
   readonly #deletionFences = new Map<string, string>();
   readonly #deletionCreationReceipts = new Map<string, {
@@ -155,6 +157,10 @@ export class ScheduleCoordinator {
         return run.state === "queued" && item?.state === "accepted" && item.backendInstanceGeneration === undefined;
       }
     });
+    this.pluginEvents = new SchedulePluginEventQueue(store, this.#now, (schedule, batch, current) => this.dispatchPluginBatch(schedule, batch, current), () => {
+      const owner = store.getSchedulerRuntimeOwner();
+      return this.#timer !== undefined && owner?.ownerId === this.#runtime.instanceId() && owner.leaseExpiresAt > this.#now();
+    });
     if (options.pullRequestProviders !== undefined) {
       const authority = new SchedulePullRequestAuthorization(store, host, this.#now);
       const providers = options.pullRequestProviders(authority);
@@ -178,6 +184,7 @@ export class ScheduleCoordinator {
     this.connectRunLifecycle();
     this.observeAdmittedRuns();
     this.#recovery.start();
+    this.pluginEvents.start();
     this.reconcileInterruptedScripts();
     void this.#host.reconcileScheduledWorktrees?.();
     this.#timer = setInterval(() => void this.tick(), this.#tickMs);
@@ -189,6 +196,7 @@ export class ScheduleCoordinator {
     if (this.#timer !== undefined) clearInterval(this.#timer);
     this.#timer = undefined;
     this.#pullRequests?.stop();
+    this.pluginEvents.stop();
     this.#recovery.stop();
     this.#unsubscribeRuns?.();
     this.#unsubscribeRuns = undefined;
@@ -439,6 +447,7 @@ export class ScheduleCoordinator {
       }
       this.#runtime.syncWaiting(waiting);
       this.#pullRequests?.tick();
+      this.pluginEvents.tick();
     } finally {
       this.#ticking = false;
     }
@@ -465,6 +474,20 @@ export class ScheduleCoordinator {
       source: "run-now",
       ...(canDispatch === undefined ? {} : { canDispatch })
     });
+  }
+
+  private async dispatchPluginBatch(schedule: ScheduleRecord, batch: SchedulePluginBatch, current: () => boolean): Promise<boolean> {
+    const runId = scheduledRunId(batch.operationId);
+    const recorded = () => {
+      const history = this.#store.findScheduleRunByRunId(runId);
+      return history?.scheduleId === schedule.id && history.status !== "preflight_passed";
+    };
+    if (recorded()) return true;
+    if (!current() || !this.#runtime.hasCapacity() || this.#activeOccurrences.has(schedule.id) || this.#deletionFences.has(schedule.id)) return false;
+    if (schedule.sessionId && !this.pullRequestTaskIdle(schedule.sessionId)) return false;
+    await this.dispatchOccurrence(schedule, { scheduledAt: batch.firstAt, operationId: batch.operationId, preserveNextRun: true,
+      ignoreMisfire: true, pluginBatch: batch, canDispatch: current });
+    return recorded();
   }
 
   private async dispatchPullRequestWakeup(
@@ -510,6 +533,7 @@ export class ScheduleCoordinator {
       readonly source?: "automatic" | "run-now";
       readonly canDispatch?: () => boolean;
       readonly pullRequestUrl?: string;
+      readonly pluginBatch?: SchedulePluginBatch;
     } = {}
   ): Promise<ScheduleDispatchResult> {
     if (this.#deletionFences.has(schedule.id)) {
@@ -635,6 +659,7 @@ export class ScheduleCoordinator {
       readonly source?: "automatic" | "run-now";
       readonly canDispatch?: () => boolean;
       readonly pullRequestUrl?: string;
+      readonly pluginBatch?: SchedulePluginBatch;
     },
     signal: AbortSignal
   ): Promise<ScheduleDispatchResult> {
@@ -777,9 +802,14 @@ export class ScheduleCoordinator {
     }
     const preRunRevision = schedule.revision;
     this.#recovery.transition(runId, "running", { executionMode: extension.executionMode });
-    const preRun = await this.evaluatePreRunHook(schedule, runId, scheduledAt, extension.preRunHook, signal, subscription?.assertCurrent);
+    const assertTriggerCurrent = () => {
+      subscription?.assertCurrent();
+      if (options.canDispatch?.() === false) throw new Error("Schedule trigger authority changed.");
+    };
+    if (options.canDispatch?.() === false) return { runId, status: "aborted" };
+    const preRun = await this.evaluatePreRunHook(schedule, runId, scheduledAt, extension.preRunHook, signal, assertTriggerCurrent);
     if (this.#recovery.wasForceReleased(runId)) return { runId, status: "failed" };
-    if (options.pullRequestUrl !== undefined && (signal.aborted || options.canDispatch?.() === false)) {
+    if ((options.pullRequestUrl !== undefined || options.pluginBatch !== undefined) && (signal.aborted || options.canDispatch?.() === false)) {
       return { runId, status: "aborted" };
     }
     if (preRun !== undefined) {
@@ -850,6 +880,7 @@ export class ScheduleCoordinator {
         ...(nextRunAt === undefined ? {} : { nextRunAt }),
         signal,
         ...(options.canDispatch === undefined ? {} : { canDispatch: options.canDispatch }),
+        ...(options.pluginBatch === undefined ? {} : { pluginBatch: options.pluginBatch }),
         ...(preRun === undefined ? {} : { preRunDetail: preRun.detail })
       });
     }
@@ -917,6 +948,7 @@ export class ScheduleCoordinator {
         && currentSession.automationOrigin.scheduleId === schedule.id) ? { quietArchiveSince } : {}),
       ...(boundBackendId === undefined ? {} : { boundBackendId }),
       ...(options.pullRequestUrl === undefined ? {} : { pullRequestUrl: options.pullRequestUrl }),
+      ...(options.pluginBatch === undefined ? {} : { eventContext: schedulePluginEventContext(options.pluginBatch) }),
       // The admitted Run consumes a one-shot, even when Run Now fired it early.
       ...(schedule.kind === "one_shot" || nextRunAt === undefined ? {} : { nextRunAt })
     }); } catch (error) { this.#admittedRuns.delete(runId); throw error; }
@@ -1052,6 +1084,7 @@ export class ScheduleCoordinator {
     readonly signal: AbortSignal;
     readonly canDispatch?: () => boolean;
     readonly preRunDetail?: Readonly<Record<string, unknown>>;
+    readonly pluginBatch?: SchedulePluginBatch;
   }): Promise<ScheduleDispatchResult> {
     const config = input.extension.scriptConfig;
     if (
@@ -1140,6 +1173,7 @@ export class ScheduleCoordinator {
         command: config.command,
         cwd: executionTarget.workspaceRoot,
         schedule: runningSchedule,
+        ...(input.pluginBatch ? { pluginEvents: { events: input.pluginBatch.events, omitted: input.pluginBatch.omitted } } : {}),
         assertCurrent,
         runId: input.runId,
         firedAt: input.scheduledAt,

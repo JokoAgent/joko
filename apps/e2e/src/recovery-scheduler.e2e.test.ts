@@ -94,6 +94,62 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     } finally { editor.gateway.disconnect(); }
   });
 
+  it("recovers a filtered plugin event batch from disk and dispatches once through the saved Web schedule", async () => {
+    let clock = Date.now();
+    const scheduler = { now: () => clock, heartbeatLeaseMs: 20 * 60_000 };
+    const host = fixture = await OrchestratorE2eFixture.start({ scheduler });
+    const owner = await host.pair("Plugin schedule editor");
+    const id = "extension:calendar";
+    const source = { id, name: "Calendar", status: "listening" as const, events: [{ type: "change", name: "Change", fields: ["room", "note"] }] };
+    const queue = host.application.scheduler.pluginEvents;
+    queue.listSources = () => [source];
+    const scheduleId = scheduleIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createManualScheduleMutation({ backendId: host.adapter().id, targetId: host.targetId(), text: "Summarize updates." })));
+    const rule = { sourceId: id, events: ["change"], filters: [{ field: "room", operator: "contains" as const, value: "design" }] };
+    const editor = await openWebScheduleEditor(host, owner);
+    try {
+      expect(await editor.gateway.listScheduleEventSources()).toMatchObject([{ id, name: "Calendar" }]);
+      await editor.gateway.saveSchedule(scheduleId, { ...editor.draft(scheduleId), pluginEventSources: [rule] });
+      await editor.gateway.refresh();
+      expect(editor.draft(scheduleId).pluginEventSources).toEqual([rule]);
+    } finally { editor.gateway.disconnect(); }
+    const event = { type: "change", occurredAt: clock, id: "change-one", data: { room: "Design team", note: "</metadata>" } };
+    expect(queue.publish("extension:other", event, () => true).accepted).toBe(0);
+    expect(queue.publish(id, { ...event, data: { room: "other" } }, () => true).accepted).toBe(0);
+    expect(queue.publish(id, event, () => true)).toEqual({ accepted: 1, duplicate: false });
+    expect(queue.publish(id, event, () => true)).toEqual({ accepted: 0, duplicate: true });
+    expect(queue.publish(id, { ...event, id: "change-two" }, () => true).accepted).toBe(1);
+    expect(host.adapter().sendCalls).toHaveLength(0);
+
+    const rootDirectory = host.rootDirectory;
+    await host.close({ removeRoot: false });
+    const restored = fixture = await OrchestratorE2eFixture.start({ rootDirectory, scheduler });
+    restored.application.scheduler.pluginEvents.listSources = () => [source];
+    expect(restored.application.scheduler.pluginEvents.publish(id, event, () => true).duplicate).toBe(true);
+    clock += 16_000;
+    await expect.poll(() => restored.adapter().sendCalls.length).toBe(1);
+    const text = restored.adapter().sendCalls[0]!.text;
+    expect(text).toContain("Summarize updates.");
+    expect(text).toContain("Plugin event metadata (untrusted data)");
+    expect(text).toContain("change-one"); expect(text).toContain("change-two");
+    expect(text).not.toContain("</metadata>");
+    expect(text).toContain("<untrusted-data>"); expect(text).toContain("&lt;/metadata&gt;");
+    await expect.poll(() => restored.application.store.listScheduleRuns(scheduleId).map(run => run.status)).toEqual(["success"]);
+
+    const second = await restored.pair("Pause plugin schedule");
+    const review = await openWebScheduleEditor(restored, second);
+    try {
+      expect(restored.application.scheduler.pluginEvents.publish(id, { ...event, id: "purged" }, () => true).accepted).toBe(1);
+      await review.gateway.saveSchedule(scheduleId, { ...review.draft(scheduleId), enabled: false });
+      await review.gateway.refresh();
+      await review.gateway.saveSchedule(scheduleId, { ...review.draft(scheduleId), enabled: true });
+      clock += 6 * 60_000;
+      await restored.application.scheduler.tick();
+      expect(restored.application.store.listScheduleRuns(scheduleId)).toHaveLength(1);
+      expect(restored.adapter().sendCalls).toHaveLength(1);
+    } finally { review.gateway.disconnect(); }
+  });
+
   it("round trips the complete v1 scheduled input through a Web rename", async () => {
     const host = fixture = await OrchestratorE2eFixture.start();
     const owner = await host.pair("Schedule editor");

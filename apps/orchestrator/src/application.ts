@@ -2889,8 +2889,14 @@ export async function createOrchestratorApplication(
     storage: new PartnerRoutineStore(join(config.dataDirectory, "partner-routines")) });
   const partnerAutonomy = new PartnerAutonomyManager({ store, profiles: partnerStore, partners, tasks: partnerSessionTasks,
     home: () => partnerHomeRuntime, peers: devicePeers });
+  partnerRoutines.engine.attachScheduleEvents(scheduler.pluginEvents);
   const extensionRoutineRuntime = new ExtensionRoutineRuntime({ catalog: extensionCatalog, resources: piResources, store,
-    surfaces: extensionMainViews, engine: partnerRoutines.engine, ...(config.browser ? { executablePath: config.browser.executablePath } : {}) });
+    surfaces: extensionMainViews, engine: partnerRoutines.engine, ...(config.browser ? { executablePath: config.browser.executablePath } : {}),
+    onStartupError: failure => {
+      if (!closed) store.appendDiagnostic({ severity: "warning", component: "extension-routines", code: "ROUTINE_PUBLISHER_START_FAILED",
+        message: credentials.redactText(failure.message), details: { extensionId: failure.extensionId, stage: failure.stage, retrying: failure.retrying } });
+    } });
+  scheduler.pluginEvents.listSources = () => extensionRoutineRuntime.availableSources();
   startupRoutineRuntime = extensionRoutineRuntime;
   const extensionDeviceSync = new ExtensionDeviceSync({ store, vault: credentialVault, peers: devicePeers, catalog: extensionCatalog, resources: piResources,
     deliver: async (...args) => extensionCardRuntime?.deliverDeviceSync(...args) ?? false });
