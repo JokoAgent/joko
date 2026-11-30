@@ -4376,6 +4376,7 @@ export function useAppController(): AppController {
     testScheduleHook: (scheduleId, draft, signal, operationId) => gateway().testScheduleHook(scheduleId, draft, signal, operationId),
     getScheduleHookOperation: (operationId, signal) => gateway().getScheduleHookOperation(operationId, signal),
     listScheduleRunHistory: (scheduleId, pageToken, pageSize) => gateway().listScheduleRunHistory(scheduleId, pageToken, pageSize),
+    listScheduleEventSources: (signal) => gateway().listScheduleEventSources(signal),
     getSchedulerRuntime: (signal) => gateway().getSchedulerRuntime(signal),
     ...queueApi,
     restartBrowser: (browserId) => gateway().restartBrowser(browserId),

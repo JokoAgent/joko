@@ -4409,6 +4409,7 @@ export class SessionHost {
     readonly boundBackendId?: string;
     readonly nextRunAt?: number;
     readonly pullRequestUrl?: string;
+    readonly eventContext?: string;
     readonly quietArchiveSince?: bigint;
   }): OperationExecution<EnqueueResult> {
     const sessionId = input.sessionId;
@@ -4438,12 +4439,13 @@ export class SessionHost {
         planMode: savedOverrides?.planMode ?? session.planMode
       };
     }
-    let acceptedPrompt = input.schedule.prompt;
+    const occurrencePrompt = input.eventContext === undefined ? input.schedule.prompt : { ...input.schedule.prompt, text: input.schedule.prompt.text + input.eventContext };
+    let acceptedPrompt = occurrencePrompt;
     let validationCause: unknown;
     let validationFailure: PublicError | undefined;
     try {
       this.validateTurnOverrides(sessionId, overrides, { checkInheritedRoute: true });
-      acceptedPrompt = this.canonicalQueuedPrompt(sessionId, input.schedule.prompt);
+      acceptedPrompt = this.canonicalQueuedPrompt(sessionId, occurrencePrompt);
       assertPromptInlineTextRanges(acceptedPrompt);
       this.assertInputCapabilities(sessionId, acceptedPrompt);
     } catch (error) {

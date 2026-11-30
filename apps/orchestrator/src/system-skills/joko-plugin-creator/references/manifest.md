@@ -33,5 +33,13 @@ independently approved target delivery and encrypted same-plugin device exchange
 only through the actual declared host SDK. Read the relevant
 reference and inspect a real host response before using an unfamiliar capability.
 
+A resident `routineEvents` publisher can read its current subscriptions with
+`await window.joko.routines.request({ action: "subscriptions" })`. Each row
+contains the declared event types and any public field conditions. Register
+`window.joko.routines.onSubscriptionsChanged(listener)` to receive replacements,
+including an empty list when the owners pause or remove the last matching rule.
+The returned function removes the listener. The host checks the full rule again
+when a publisher sends an event.
+
 No migration, alternate manifest, compatibility reader or dual write is required
 for the current first-release shape. Rebuild incompatible development fixtures.

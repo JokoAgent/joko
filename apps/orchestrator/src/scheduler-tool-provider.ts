@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
+import { normalizeSchedulePluginSources } from "@joko/contracts";
+import type { SchedulePluginEventQueue } from "./schedule-plugin-event-queue.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 
 import { redactSecrets, type PermissionMode, type PromptInput, type SessionDescriptor } from "@joko/core";
@@ -22,6 +24,7 @@ import {
   defaultScheduleExtensionSnapshot,
   defaultScheduleWorktreeConfiguration,
   scheduleExtensionSnapshot,
+  selectSchedulePluginEvents,
   scheduleWorktreeConfiguration,
   withScheduleExtensionSnapshot,
   type ScheduleExtensionSnapshot,
@@ -41,6 +44,7 @@ export const SCHEDULER_TOOL_PROVIDER_ID = "joko-scheduler";
 export const SCHEDULER_TOOL_NAMES = [
   "schedule_list",
   "schedule_get",
+  "schedule_list_event_sources",
   "schedule_create",
   "schedule_update",
   "schedule_delete",
@@ -54,6 +58,7 @@ export const SCHEDULER_TOOL_NAMES = [
 ] as const;
 
 export interface SchedulerToolCoordinator {
+  readonly pluginEvents?: Pick<SchedulePluginEventQueue, "listSources" | "validateSources">;
   runNowWithResult(
     scheduleId: string,
     operationId?: string
@@ -156,6 +161,13 @@ const CREATE_PROPERTIES = {
     additionalProperties: false
   },
   expireAt: { type: "integer", minimum: 0, description: "Optional Unix-millisecond expiration." },
+  pluginEventSources: { type: "array", maxItems: 16, items: {
+    type: "object", required: ["sourceId"], additionalProperties: false, properties: {
+      sourceId: { type: "string" }, events: { type: "array", maxItems: 32, items: { type: "string" } },
+      filters: { type: "array", maxItems: 16, items: { type: "object", additionalProperties: false, required: ["field", "operator", "value"],
+        properties: { field: { type: "string" }, operator: { type: "string", enum: ["equals", "contains", "not-equals"] }, value: { type: "string", maxLength: 500 } } } }
+    }
+  } },
   preRunHook: PRE_RUN_HOOK_SCHEMA,
   executionMode: { type: "string", enum: ["agent", "script"] },
   scriptConfig: SCRIPT_CONFIG_SCHEMA
@@ -174,6 +186,7 @@ export const SCHEDULER_TOOLS: readonly McpToolDescriptor[] = [
     objectSchema({ id: ID_SCHEMA }, ["id"]),
     false
   ),
+  tool("schedule_list_event_sources", "List installed plugin event sources, their declared events and fields on this node.", objectSchema({}), false),
   tool(
     "schedule_create",
     "Create a durable one-shot, cron, interval, or manual schedule. Agent mode requires prompt; script mode requires scriptConfig and executes without model tokens.",
@@ -309,6 +322,11 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
         case "schedule_list": {
           assertKeys(arguments_, []);
           return toolResult(this.#store.listSchedules({ targetId: context.targetId }).filter(schedule => !isPartnerRoutineSchedule(schedule)).map(publicSchedule));
+        }
+        case "schedule_list_event_sources": {
+          assertKeys(arguments_, []);
+          if (this.#store.getTarget(caller.targetId).descriptor.remoteWorkspace) throw new SchedulerToolError("PATH_NOT_ALLOWED", "Select a project on this node.");
+          return toolResult(this.#coordinator()?.pluginEvents?.listSources() ?? []);
         }
         case "schedule_get": {
           assertKeys(arguments_, ["id"]);
@@ -448,6 +466,16 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     return schedule;
   }
 
+  #validateEventSelection(extension: ScheduleExtensionSnapshot, kind: ScheduleRecord["kind"], targetId: string, previous?: ScheduleExtensionSnapshot): void {
+    if (!extension.pluginEvents) return;
+    if (kind === "one_shot" || extension.followPullRequest || this.#store.getTarget(targetId).descriptor.remoteWorkspace) {
+      throw new SchedulerToolError("INVALID_ARGS", "Choose a local Schedule without a one-shot or pull request trigger.");
+    }
+    const queue = this.#coordinator()?.pluginEvents;
+    if (!queue) throw new SchedulerToolError("UNAVAILABLE", "The event catalog is unavailable.");
+    queue.validateSources(extension.pluginEvents.sources, previous?.pluginEvents?.sources);
+  }
+
   #assertScriptWorkspace(extension: ScheduleExtensionSnapshot, targetId: string): void {
     if (extension.executionMode === "script" && this.#store.getTarget(targetId).descriptor.remoteWorkspace !== undefined) {
       throw new SchedulerToolError("INVALID_PARAMS", "Script schedules require a project on this node.");
@@ -466,6 +494,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     const binding = sessionBinding(input, caller, this.#store);
     const executionSnapshot = await scheduleExecutionInput(input, caller, this.#store);
     const extension = safeScheduleExtensions(executionSnapshot);
+    this.#validateEventSelection(extension, timing.kind, caller.targetId);
     const prompt = promptInput(input["prompt"] === undefined
       ? ""
       : requiredText(input, "prompt", 262_144));
@@ -510,7 +539,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       : { mode: current.sessionMode, sessionId: current.sessionId } as const;
     const executionSnapshot = hasAny(input, [
       "providerId", "model", "effort", "fastMode", "permissionMode", "planMode",
-      "silentWhenIdle", "notify", "expireAt", "preRunHook", "executionMode", "scriptConfig"
+      "silentWhenIdle", "notify", "expireAt", "preRunHook", "executionMode", "scriptConfig", "pluginEventSources"
     ])
       ? await scheduleExecutionInput(input, caller, this.#store, current.executionSnapshot)
       : current.executionSnapshot;
@@ -519,6 +548,14 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       ? promptInput(requiredText(input, "prompt", 262_144))
       : current.prompt;
     const extension = safeScheduleExtensions(executionSnapshot);
+    if (extension.followPullRequest && (binding.mode !== "bound" || timing.kind === "one_shot" || extension.executionMode !== "agent")) {
+      throw new SchedulerToolError("INVALID_ARGS", "Review the pull request trigger before changing its task binding or execution mode.");
+    }
+    if (extension.pluginEvents && !hasOwn(input, "pluginEventSources") && (binding.mode !== current.sessionMode
+      || binding.mode === "bound" && binding.sessionId !== current.sessionId)) {
+      throw new SchedulerToolError("INVALID_ARGS", "Review the plugin event sources before changing their task binding.");
+    }
+    this.#validateEventSelection(extension, timing.kind, caller.targetId, safeScheduleExtensions(current.executionSnapshot));
     assertExecutionCompatibility(
       extension,
       scheduleWorktreeConfiguration(executionSnapshot),
@@ -918,7 +955,12 @@ function executionInput(
   const worktree = previous === undefined
     ? defaultScheduleWorktreeConfiguration()
     : scheduleWorktreeConfiguration(previous);
+  const retained = { ...prior };
+  const explicitModel = hasAny(input, ["providerId", "model"]);
+  if (explicitModel || input["executionMode"] === "script") delete retained["taskModelGroupId"];
+  if (input["executionMode"] === "script" || explicitModel && providerId !== prior["providerId"]) delete retained["nativeSubscriptionAccountKey"];
   return {
+    ...retained,
     ...(providerId === undefined ? {} : { providerId, modelId }),
     ...(effort === undefined ? {} : { effort }),
     fastMode,
@@ -946,6 +988,8 @@ async function scheduleExecutionInput(
   const notify = hasOwn(input, "notify")
     ? notificationInput(input["notify"])
     : current.notify;
+  const pluginEvents = hasOwn(input, "pluginEventSources")
+    ? selectSchedulePluginEvents(normalizeSchedulePluginSources(input["pluginEventSources"]), current.pluginEvents) : current.pluginEvents;
   const expireAt = hasOwn(input, "expireAt")
     ? input["expireAt"] === null
       ? undefined
@@ -991,7 +1035,9 @@ async function scheduleExecutionInput(
     executionMode,
     ...(scriptConfig === undefined ? {} : { scriptConfig }),
     ...(expireAt === undefined ? {} : { expireAt }),
-    ...(preRunHook === undefined ? {} : { preRunHook })
+    ...(preRunHook === undefined ? {} : { preRunHook }),
+    ...(current.followPullRequest === undefined ? {} : { followPullRequest: current.followPullRequest }),
+    ...(pluginEvents === undefined ? {} : { pluginEvents })
   });
 }
 
@@ -1177,6 +1223,7 @@ function publicSchedule(schedule: ScheduleRecord): Readonly<Record<string, unkno
     overlapPolicy: schedule.overlapPolicy,
     misfirePolicy: schedule.misfirePolicy,
     silentWhenIdle: extension.silentWhenIdle,
+    ...(extension.pluginEvents === undefined ? {} : { pluginEventSources: extension.pluginEvents.sources }),
     notify: { desktop: extension.notify.desktop },
     ...(extension.expireAt === undefined ? {} : { expireAt: extension.expireAt }),
     ...(extension.preRunHook === undefined ? {} : {

@@ -346,6 +346,7 @@ import {
   boundOneShotScheduleProvider,
   defaultScheduleExtensionSnapshot,
   scheduleExtensionSnapshot,
+  selectSchedulePluginEvents,
   scheduleWorktreeConfiguration,
   withScheduleExtensionSnapshot,
   type ScheduleExtensionSnapshot,
@@ -496,7 +497,7 @@ import { createMessagingConnectService } from "./messaging-connect-service.js";
 import { createContactConnectService } from "./contact-connect-service.js";
 import { createPartnerConnectService } from "./partner-connect-service.js";
 import { PartnerMemoryManager } from "./partner-memory.js";
-import { createPartnerRoutineConnectService } from "./partner-routine-connect-service.js";
+import { createPartnerRoutineConnectService, toProtoRoutineSource } from "./partner-routine-connect-service.js";
 import { createPartnerGroupConnectService } from "./partner-group-connect-service.js";
 import { createPartnerImportConnectService } from "./partner-import-connect-service.js";
 import { partnerPackageOpeningFromEvent, partnerPackageStarterAvailable } from "./partner-package-opening.js";
@@ -3611,6 +3612,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
 
   const scheduler = {
     ...createScheduleHookConnectMethods({ store: dependencies.store, installer: dependencies.scheduleHookScripts, sessionHost: dependencies.sessionHost, authenticate }),
+    listScheduleEventSources: (_request, context) => {
+      authenticate(context);
+      return { sources: dependencies.scheduleCoordinator.pluginEvents.listSources().map(toProtoRoutineSource) };
+    },
     listSchedules: (request, context) => {
       authenticate(context);
       let records = dependencies.store.listSchedules({
@@ -19657,6 +19662,11 @@ async function dispatchMutation(
         throw invalidArgument("Review the pull request trigger before changing its task binding.");
       }
       const parsed = scheduleInput(existing.id, runtimeInput, (dependencies.now ?? Date.now)(), existing);
+      if (runtimeInput.execution?.pluginEvents === undefined && scheduleExtensionSnapshot(existing.executionSnapshot).pluginEvents
+        && (parsed.backendId !== existing.backendId || parsed.targetId !== existing.targetId || parsed.sessionMode !== existing.sessionMode
+          || parsed.sessionMode === "bound" && parsed.sessionId !== existing.sessionId)) {
+        throw invalidArgument("Review the plugin event sources before changing their task binding.");
+      }
       const candidate = projectOrigin === undefined
         ? parsed
         : {
@@ -25397,6 +25407,9 @@ function scheduleInput(
   const prompt = fromProtoInputContent(input.input, "prompt");
   const executionSnapshot = scheduleExecutionSnapshot(input.execution, existing?.executionSnapshot);
   const extension = scheduleExtensionSnapshot(executionSnapshot);
+  if (extension.pluginEvents && (kind === "one_shot" || extension.followPullRequest)) {
+    throw invalidArgument("A plugin event source cannot be combined with a one-shot or pull request trigger.");
+  }
   if (extension.followPullRequest !== undefined && (sessionMode !== "bound" || kind === "one_shot" || extension.executionMode !== "agent")) {
     throw invalidArgument("Pull request following requires a task-bound Agent automation with a manual or recurring trigger.");
   }
@@ -25482,10 +25495,18 @@ function assertScriptScheduleWorkspace(store: OperationalStore, schedule: Pick<S
 
 async function validateScheduleWorkspaceEligibility(
   dependencies: ConnectServiceDependencies,
-  schedule: Pick<ScheduleRecord, "targetId" | "sessionMode" | "sessionId" | "enabled" | "executionSnapshot">
+  schedule: Pick<ScheduleRecord, "id" | "targetId" | "sessionMode" | "sessionId" | "enabled" | "executionSnapshot">
 ): Promise<void> {
   assertScriptScheduleWorkspace(dependencies.store, schedule);
   const extension = scheduleExtensionSnapshot(schedule.executionSnapshot);
+  if (extension.pluginEvents) {
+    const target = dependencies.store.getTarget(schedule.targetId).descriptor;
+    if (!target.trusted || target.remoteWorkspace) throw invalidArgument("Plugin event Schedules require a trusted project on this node.");
+    const existing = dependencies.store.findSchedule(schedule.id);
+    try { dependencies.scheduleCoordinator.pluginEvents.validateSources(extension.pluginEvents.sources,
+      existing ? scheduleExtensionSnapshot(existing.executionSnapshot).pluginEvents?.sources : undefined); }
+    catch { throw invalidArgument("Choose an installed event source and its declared events and fields."); }
+  }
   if (extension.followPullRequest !== undefined) {
     if (!dependencies.scheduleCoordinator.pullRequestFollowAvailable()) {
       throw invalidArgument("Pull request following is unavailable on this node.");
@@ -25632,6 +25653,12 @@ function scheduleExecutionSnapshot(
   const requestedPreRunHook = publicSchedulePreRunHook(input.preRunHook);
   const preRunHook = requestedPreRunHook;
   const expireAt = fromProtoTimestamp(input.expireAt, "schedule.execution.expire_at");
+  const previous = existing === undefined ? undefined : scheduleExtensionSnapshot(existing);
+  let pluginEvents = previous?.pluginEvents;
+  if (input.pluginEvents !== undefined) {
+    try { pluginEvents = selectSchedulePluginEvents(contract.schedulePluginSourcesFromProto(input.pluginEvents), pluginEvents); }
+    catch { throw invalidArgument("Invalid Schedule plugin event selection."); }
+  }
   const follow = input.followPullRequest;
   const followPullRequest = follow === undefined
     ? existing === undefined ? undefined : scheduleExtensionSnapshot(existing).followPullRequest
@@ -25648,7 +25675,8 @@ function scheduleExecutionSnapshot(
     ...(scriptConfig === undefined ? {} : { scriptConfig }),
     ...(expireAt === undefined ? {} : { expireAt }),
     ...(preRunHook === undefined ? {} : { preRunHook }),
-    ...(followPullRequest === undefined ? {} : { followPullRequest })
+    ...(followPullRequest === undefined ? {} : { followPullRequest }),
+    ...(pluginEvents === undefined ? {} : { pluginEvents })
   };
   return withScheduleExtensionSnapshot(base, extension);
 }

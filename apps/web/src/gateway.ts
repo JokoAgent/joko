@@ -9,7 +9,8 @@ import { providerModelInheritedField, protoProviderModelInheritedField } from ".
 import { extensionSettingsOperationReceipt, extensionSettingsProfileKey, pendingExtensionSettingsOperation,
   parsePendingExtensionSettingsOperation, type ExtensionSettingsOperationKind } from "./extension-settings-operation.js";
 import { ProjectArchiveBlocker, readSessionArchivePreview, type GetProjectArchivePreviewResponse } from "@joko/contracts";
-import { normalizeSchedulePullRequestRule, schedulePullRequestRuleFromProto, schedulePullRequestRuleToProto, schedulePullRequestUrl } from "@joko/contracts";
+import { normalizeSchedulePullRequestRule, schedulePullRequestRuleFromProto, schedulePullRequestRuleToProto, schedulePullRequestUrl,
+  schedulePluginSourcesFromProto, schedulePluginSourcesToProto } from "@joko/contracts";
 import { builtinSkillIntentForText, resolveBuiltinSkillDraft } from "./builtin-skill-intent.js";
 import { CONTACTS_TOOL_POLICY_ID } from "./contacts-draft.js";
 import { projectProviderGroupRebalance } from "@joko/contracts";
@@ -4585,6 +4586,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           : { worktreeSourceRef: draft.worktreeSourceRef }),
         refreshWorktreeRemote: draft.useWorktree && draft.refreshWorktreeRemote,
         ...(followPullRequest === undefined ? {} : { followPullRequest: schedulePullRequestRuleToProto(followPullRequest) }),
+        ...(draft.pluginEventSources === undefined ? {} : { pluginEvents: schedulePluginSourcesToProto(draft.pluginEventSources) }),
         extraDirectoryIds: scriptMode ? [] : [...draft.extraDirectoryIds],
         executionMode: scriptMode ? ScheduleExecutionMode.SCRIPT : ScheduleExecutionMode.AGENT,
         ...(scriptMode ? {
@@ -7915,6 +7917,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         }
       })
     };
+  }
+
+  async listScheduleEventSources(signal?: AbortSignal) {
+    const client = createClient(SchedulerService, this.requireTransport());
+    const combined = combinedAbortSignal(this.#abort?.signal, signal);
+    return (await client.listScheduleEventSources({}, combined === undefined ? undefined : { signal: combined })).sources;
   }
 
   async getSchedulerRuntime(signal?: AbortSignal): Promise<SchedulerRuntimeView> {
@@ -17397,6 +17405,7 @@ function mapSchedule(schedule: Schedule): ScheduleView {
       : { worktreeSourceRef: schedule.execution.worktreeSourceRef }),
     refreshWorktreeRemote: schedule.execution?.refreshWorktreeRemote ?? false,
     ...(followPullRequest === undefined ? {} : { followPullRequest }),
+    ...(schedule.execution?.pluginEvents ? { pluginEventSources: schedulePluginSourcesFromProto(schedule.execution.pluginEvents) } : {}),
     extraDirectoryIds: [...(schedule.execution?.extraDirectoryIds ?? [])],
     silentWhenIdle: schedule.execution?.silentWhenIdle ?? false,
     notifyDesktop: schedule.execution?.notify?.desktop ?? true,

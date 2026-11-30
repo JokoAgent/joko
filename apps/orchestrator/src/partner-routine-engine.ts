@@ -1,4 +1,5 @@
 import { RoutineEventAdmission, addRoutineReceipt, compactRoutineReceipts, receiptIsLive } from './partner-routine-event-admission.js';
+import type { SchedulePluginEventQueue } from "./schedule-plugin-event-queue.js";
 import {
   matchesRoutineEvent,
   nextRoutineTriggerAt,
@@ -12,7 +13,13 @@ import type {
   RoutineSource,
 } from "./partner-routine-definition.js";
 
-import type { RoutineRun, RoutineState } from "@joko/core";
+import { redactSecrets, type RoutineRun, type RoutineState, type RoutineTrigger } from "@joko/core";
+
+type EventFilter = Extract<RoutineTrigger, { kind: "event" }>["filters"][number];
+export interface RoutinePublisherSubscription {
+  readonly events: readonly string[];
+  readonly filters?: readonly EventFilter[];
+}
 
 export interface RoutineEngineDeps {
   load(): Promise<RoutineState | null>;
@@ -52,6 +59,13 @@ export class RoutineEngine {
     retiredRoutineIds: [],
   };
   private readonly sources = new Map<string, RoutineSource>();
+  private readonly subscriptionListeners = new Set<() => void>();
+  private scheduleEvents?: SchedulePluginEventQueue;
+
+  attachScheduleEvents(queue: SchedulePluginEventQueue): void {
+    this.scheduleEvents = queue;
+    queue.subscriptionsChanged = () => { for (const update of this.subscriptionListeners) update(); };
+  }
   private readonly eventAdmission = new RoutineEventAdmission();
   private readonly sourceAdmission = new RoutineEventAdmission();
   private readonly active = new Map<string, AbortController>();
@@ -163,6 +177,49 @@ export class RoutineEngine {
 
   listSources(): RoutineSource[] {
     return structuredClone([...this.sources.values()]);
+  }
+
+  publisherSubscriptions(sourceId: string): RoutinePublisherSubscription[] {
+    const source = this.sources.get(sourceId);
+    if (!source || this.stopped) return [];
+    const unique = new Map<string, RoutinePublisherSubscription>();
+    const add = (events: readonly string[], conditions: readonly EventFilter[]) => {
+      if (unique.size >= 200) return;
+      const declarations = source.events.filter(event => !events.length || events.includes(event.type));
+      if (!declarations.length) return;
+      const filters = conditions.filter(filter => (filter.field === "subject" || declarations.some(event => event.fields.includes(filter.field)))
+        && filter.value.length <= 500 && redactSecrets(filter.value) === filter.value
+        && redactSecrets(JSON.stringify({ [filter.field]: filter.value })) === JSON.stringify({ [filter.field]: filter.value }))
+        .map(({ field, operator, value }) => ({ field, operator, value }))
+        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+      const item = { events: events.length ? declarations.map(event => event.type).sort() : [], ...(filters.length ? { filters } : {}) };
+      unique.set(JSON.stringify(item), item);
+    };
+    for (const rule of this.scheduleEvents?.subscriptions(sourceId) ?? []) add(rule.events, rule.filters);
+    for (const routine of this.state.routines) {
+      if (!routine.enabled || this.blockedPartners.has(routine.partnerId) || this.removing.has(routine.id)) continue;
+      for (const trigger of routine.triggers) {
+        if (trigger.kind === "event" && trigger.sourceId === sourceId) add([trigger.eventType], trigger.filters);
+      }
+    }
+    return [...unique.values()];
+  }
+
+  readPublisherSubscriptions(sourceId: string): RoutinePublisherSubscription[] {
+    const release = this.sourceAdmission.acquire(sourceId, this.deps.now());
+    try { return this.publisherSubscriptions(sourceId); } finally { release(); }
+  }
+
+  observePublisherSubscriptions(sourceId: string, listener: (subscriptions: RoutinePublisherSubscription[]) => void): () => void {
+    let previous: string | undefined;
+    const update = () => {
+      const current = this.publisherSubscriptions(sourceId), signature = JSON.stringify(current);
+      if (previous === signature) return;
+      previous = signature; listener(current);
+    };
+    this.subscriptionListeners.add(update);
+    update();
+    return () => { this.subscriptionListeners.delete(update); };
   }
 
   registerSource(source: RoutineSource): void {
@@ -384,7 +441,7 @@ export class RoutineEngine {
     }
     try {
       await this.change((state) => this.applyPartnerState(state, partnerId, paused ? "paused" : "active"));
-      if (!paused) this.blockedPartners.delete(partnerId);
+      if (!paused && this.blockedPartners.delete(partnerId)) this.notifyChanged();
     } finally {
       if (paused) await Promise.all(ids.map((id) => this.activeTasks.get(id)));
     }
@@ -429,10 +486,10 @@ export class RoutineEngine {
       if (!source.events.some((item) => item.type === event.type))
         throw new Error("Event type is undeclared");
       if (!isCurrent()) throw new Error("Event publisher is no longer active");
+      const schedules = this.scheduleEvents?.publish(sourceId, event, isCurrent) ?? { accepted: 0, duplicate: false };
       const receipt = JSON.stringify([sourceId, event.id]);
       // A committed duplicate needs no clone or disk write. The queued check below handles races.
-      if (receiptIsLive(this.state.receipts[receipt], this.deps.now()))
-        return { accepted: 0, duplicate: true };
+      if (receiptIsLive(this.state.receipts[receipt], this.deps.now())) return { accepted: schedules.accepted, duplicate: schedules.accepted === 0 };
       const result = await this.change((state) => {
         if (!isCurrent()) throw new Error("Event publisher is no longer active");
         const now = this.deps.now();
@@ -449,7 +506,8 @@ export class RoutineEngine {
       });
       source.lastEventAt = this.deps.now();
       this.pump();
-      return result;
+      return { accepted: result.accepted + schedules.accepted,
+        duplicate: !result.accepted && !schedules.accepted && (result.duplicate || schedules.duplicate) };
     } finally {
       release();
     }
@@ -542,6 +600,7 @@ export class RoutineEngine {
   private notifyChanged(): void {
     try {
       this.deps.changed();
+      for (const update of this.subscriptionListeners) update();
     } catch (error) {
       this.deps.onError(error);
     }

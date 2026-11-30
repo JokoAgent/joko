@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
 import { scheduleExtensionSnapshot, scheduleWorktreeConfiguration } from "./schedule-extensions.js";
 import { ScheduleHookScriptInstaller } from "./schedule-hook-script-installer.js";
+import { SchedulePluginEventQueue, type SchedulePluginBatch } from "./schedule-plugin-event-queue.js";
 import { ScheduleRunNotificationController } from "./schedule-run-notifications.js";
 import {
   SCHEDULER_TOOL_NAMES,
@@ -43,6 +44,7 @@ describe("SchedulerToolBridgeProvider", () => {
     expect(provider.tools.filter((tool) => !tool.requiresPermission).map((tool) => tool.name)).toEqual([
       "schedule_list",
       "schedule_get",
+      "schedule_list_event_sources",
       "schedule_list_runs"
     ]);
     expect(provider.tools.filter((tool) => tool.requiresPermission).map((tool) => tool.name)).toEqual([
@@ -59,6 +61,76 @@ describe("SchedulerToolBridgeProvider", () => {
     expect(provider.includeForTarget("target-a")).toBe(true);
     expect(provider.includeForTarget("target-untrusted")).toBe(false);
     expect(provider.includeForTarget("missing")).toBe(false);
+  });
+
+  it("preserves the original plugin event batch across a lost dispatch receipt and filters before truncating", async () => {
+    let now = NOW;
+    const source = { id: "extension:calendar", name: "Team calendar", status: "listening" as const,
+      events: [{ type: "change", name: "Change", fields: ["room", "note"] }] };
+    const { store, provider } = fixture({ pluginEvents: { listSources: () => [source],
+      validateSources: (...args) => queue.validateSources(...args) } });
+    const admitted = new Set<string>();
+    const dispatch = vi.fn(async (_schedule: unknown, batch: SchedulePluginBatch, current: () => boolean) => {
+      expect(current()).toBe(true);
+      if (admitted.has(batch.operationId)) return true;
+      admitted.add(batch.operationId);
+      throw new Error("Dispatch receipt lost");
+    });
+    const start = (): SchedulePluginEventQueue => {
+      const instance = new SchedulePluginEventQueue(store, () => now, dispatch, () => true);
+      instance.listSources = () => [source];
+      instance.start();
+      return instance;
+    };
+    let queue: SchedulePluginEventQueue = start();
+    try {
+      expect(resultData(await call(provider, "schedule_list_event_sources", {}))).toMatchObject([{ id: source.id }]);
+      const rule = { sourceId: source.id, events: ["change"], filters: [{ field: "room", operator: "contains", value: "design" }] };
+      expect((await call(provider, "schedule_create", { name: "Invalid", manual: true, prompt: "Observe",
+        pluginEventSources: [{ ...rule, events: ["undeclared"] }] })).isError).toBe(true);
+      const schedule = resultData(await call(provider, "schedule_create", { name: "Inbox", manual: true,
+        prompt: "Observe", pluginEventSources: [rule] })) as { id: string };
+      expect(schedule).toMatchObject({ pluginEventSources: [rule] });
+      const updated = resultData(await call(provider, "schedule_update", { id: schedule.id, silentWhenIdle: true }));
+      expect(updated).toMatchObject({ pluginEventSources: [rule] });
+      const published = { id: "delivery", type: "change", occurredAt: now, data: { room: "x".repeat(1500) + "Design" } };
+      expect(() => queue.publish(source.id, published, () => false)).toThrow("publisher changed");
+      expect(queue.publish(source.id, published, () => true)).toEqual({ accepted: 1, duplicate: false });
+      for (let i = 1; i < 23; i++) queue.publish(source.id, { ...published, id: "delivery-" + i }, () => true);
+      expect(queue.publish(source.id, published, () => true)).toEqual({ accepted: 0, duplicate: true });
+      now += 14_999; queue.tick(); expect(dispatch).not.toHaveBeenCalled();
+      now++; queue.tick();
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+      const batch = dispatch.mock.calls[0]![1];
+      expect(batch.events).toHaveLength(20); expect(batch.omitted).toBe(3);
+      expect(batch.events[0]).toMatchObject({ truncated: true, fields: { room: "x".repeat(1000) } });
+
+      queue.stop();
+      queue = start();
+      queue.tick();
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+      expect(dispatch.mock.calls[1]![1]).toEqual(batch); expect(admitted.size).toBe(1);
+      expect(queue.publish(source.id, { ...published, id: "next" }, () => true).accepted).toBe(1);
+      now += 290_000; queue.tick(); expect(dispatch).toHaveBeenCalledTimes(2);
+      await call(provider, "schedule_pause", { id: schedule.id });
+      await call(provider, "schedule_resume", { id: schedule.id });
+      now += 60_000; queue.tick(); expect(dispatch).toHaveBeenCalledTimes(2);
+    } finally { queue.stop(); }
+  });
+
+  it("keeps the saved model group, directories and original account when the agent edits only a notification", async () => {
+    const { provider, store } = fixture();
+    const { id } = resultData(await call(provider, "schedule_create", { name: "Review", manual: true, prompt: "Check changes" })) as { id: string };
+    const saved = store.getSchedule(id);
+    const retained = { taskModelGroupId: "work", nativeSubscriptionAccountKey: "a".repeat(64), extraDirectoryIds: ["docs"] };
+    store.upsertSchedule({ ...saved, executionSnapshot: { ...(saved.executionSnapshot as Record<string, unknown>), ...retained }, expectedRevision: saved.revision });
+    expect((await call(provider, "schedule_update", { id, notify: { desktop: false } })).isError).toBe(false);
+    expect(store.getSchedule(id).executionSnapshot).toMatchObject(retained);
+    expect((await call(provider, "schedule_update", { id, providerId: "another", model: "specific" })).isError).toBe(false);
+    const changed = store.getSchedule(id).executionSnapshot;
+    expect(changed).toMatchObject({ providerId: "another", modelId: "specific", extraDirectoryIds: ["docs"] });
+    expect(changed).not.toHaveProperty("taskModelGroupId");
+    expect(changed).not.toHaveProperty("nativeSubscriptionAccountKey");
   });
 
   it("creates a durable cron schedule from authenticated routing and caller execution defaults", async () => {

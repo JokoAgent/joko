@@ -14,6 +14,43 @@ function fixture(execute: RoutineEngineDeps["execute"] = async () => ({}), initi
 }
 async function idle(): Promise<void> { for (let i = 0; i < 30; i++) await Promise.resolve(); }
 describe("durable routine admission", () => {
+  it("matches contains without case sensitivity and distinguishes a missing field from an unequal value", async () => {
+    const f = fixture(); await f.engine.start();
+    const id = "extension:calendar";
+    try {
+      await f.engine.put("partner", { ...definition, triggers: [{ id: "event", kind: "event", sourceId: id, eventType: "changed", filters: [
+        { field: "scope", operator: "contains", value: "Home" }, { field: "hidden", operator: "not-equals", value: "yes" }
+      ] }] });
+      f.engine.registerSource({ id, name: "Calendar", events: [{ type: "changed", name: "Changed", fields: ["scope", "hidden"] }], status: "listening" });
+      const publish = (event: string, data: Record<string, string>) => f.engine.publish(id, { id: event, type: "changed", occurredAt: 100000, data });
+      expect(await publish("event-allowed", { scope: "my HOME office" })).toMatchObject({ accepted: 1 });
+      expect(await publish("event-rejected", { scope: "my HOME office", hidden: "yes" })).toMatchObject({ accepted: 0 });
+      expect(await publish("event-missing", {})).toMatchObject({ accepted: 0 });
+    } finally { await f.engine.stop(); }
+  });
+  it("publishes only the enabled declared subscriptions of the requesting extension and withdraws them on pause", async () => {
+    const f = fixture(); await f.engine.start();
+    const id = "extension:calendar";
+    f.engine.registerSource({ id, name: "Calendar", events: [{ type: "changed", name: "Changed", fields: ["scope"] }], status: "listening" });
+    const observed = vi.fn(), stop = f.engine.observePublisherSubscriptions(id, observed);
+    try {
+      await f.engine.createOnce("partner-one", definition, "original-private-plan");
+      await f.engine.createOnce("partner-two", definition, "another-private-plan");
+      const expected = [{ events: ["changed"], filters: [{ field: "scope", operator: "equals", value: "home" }] }];
+      expect(f.engine.readPublisherSubscriptions(id)).toEqual(expected);
+      expect(f.engine.readPublisherSubscriptions("extension:other")).toEqual([]);
+      expect(observed.mock.calls).toEqual([[[]], [expected]]);
+      await f.engine.setPartnerPaused("partner-one", true);
+      expect(observed).toHaveBeenCalledTimes(2);
+      await f.engine.setPartnerPaused("partner-two", true);
+      expect(observed).toHaveBeenLastCalledWith([]);
+      await f.engine.setPartnerPaused("partner-one", false);
+      expect(observed).toHaveBeenLastCalledWith(expected);
+      stop();
+      await f.engine.setPartnerPaused("partner-one", true);
+      expect(observed).toHaveBeenLastCalledWith(expected);
+    } finally { stop(); await f.engine.stop(); }
+  });
   it("retires both host rules before recovering a due cursor or a queued run and preserves the user's timer", async () => {
     const first = fixture();
     await first.engine.start();
