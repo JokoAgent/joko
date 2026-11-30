@@ -15,6 +15,8 @@ import { mobileTaskTagMessages } from "./mobile-task-tag-messages";
 import { mobileExtensionMessages } from "./mobile-extension-messages";
 
 const taskInboxEnglish = {
+  "taskInbox.offlineSummary": "{age} · Inbox changes will sync when this computer reconnects",
+  "taskInbox.pending": "Waiting for the task’s computer", "taskInbox.rejected": "The computer could not apply an offline inbox change. Review the current task.",
   "taskInbox.title": "Task Inbox", "taskInbox.inbox": "Inbox", "taskInbox.working": "Working", "taskInbox.snoozed": "Snoozed",
   "taskInbox.snooze": "Snooze", "taskInbox.wake": "Wake", "taskInbox.done": "Done", "taskInbox.indefinitely": "Until I wake it",
   "taskInbox.custom": "Choose date and time", "taskInbox.choice.oneHour": "In one hour", "taskInbox.choice.threeHours": "In three hours",
@@ -383,6 +385,8 @@ export type MobileMessageKey = keyof typeof en;
 type MobileMessageCatalog = { readonly [K in MobileMessageKey]: string };
 
 const zhCN: MobileMessageCatalog = {
+  "taskInbox.offlineSummary": "{age} · 收件箱更改将在电脑重新连接时同步",
+  "taskInbox.pending": "等待任务所在电脑确认", "taskInbox.rejected": "电脑未能应用一项离线收件箱更改，请查看任务现状。",
   "taskInbox.title": "任务收件箱", "taskInbox.inbox": "收件箱", "taskInbox.working": "工作中", "taskInbox.snoozed": "稍后处理",
   "taskInbox.snooze": "稍后处理", "taskInbox.wake": "唤醒", "taskInbox.done": "完成", "taskInbox.indefinitely": "直到手动唤醒",
   "taskInbox.custom": "选择日期和时间", "taskInbox.choice.oneHour": "一小时后", "taskInbox.choice.threeHours": "三小时后",

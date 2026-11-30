@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { cachedInboxForProfile } from "./task-inbox-sources.js";
 import { webEntrySupported } from './desktop-linkspan-binding.js';
 import { activateConnectionEntry, activeConnectionEntry, connectionEntryViews, initialConnectionEntries, mergeConnectionEntryDirectory,
-  prepareEntryAndSave, prepareSelectedConnectionEntry, readConnectionEntryDirectory, resolvePreparedConnection, verifyConnectionEntry, entryReadiness, acceptInvitedConnectionEntry, entriesNeedingRenewal,
+  prepareEntryAndSave, prepareSelectedConnectionEntry, readConnectionEntryDirectory, resolvePreparedConnection, verifyConnectionEntry, entryReadiness, entryTransportUnavailable, acceptInvitedConnectionEntry, entriesNeedingRenewal,
   type ConnectionEntryOwner, type ConnectionEntryView, type SavedConnectionEntries } from '@joko/connection-transport/entries';
 import { DeviceKind, taskLinkSourceProfileId } from '@joko/contracts';
 import { translate } from "./i18n.js";
@@ -1228,10 +1230,14 @@ export function useAppController(): AppController {
         // Desktop owns managed-local bearer diagnosis and retirement. Keep it
         // available so the main process can prove an explicit server logout;
         // generic saved connections remain renderer-owned and are forgotten.
+        const local = requireLocal(localRef.current);
         if (!trustFailed && shouldDeleteInvalidatedConnectionCredential(profile)) {
-          await requireLocal(localRef.current).deleteAuthKey(profile.id);
+          await local.deleteAuthKey(profile.id);
+        } else if ((await local.listMachineCaches()).some(cache => cache.profileId === profile.id)) {
           if (gatewayGenerationRef.current !== generation) return;
+          await local.deleteMachineCache(profile.id, profile);
         }
+        if (gatewayGenerationRef.current !== generation) return;
         if (automaticConnectionTargetMatchesProfile(preferencesRef.current.automaticConnectionTarget, profile.id, [profile])) {
           automaticPreferenceIntentRef.current += 1;
           await updatePreferences({ automaticConnectionTarget: undefined }).catch(() => undefined);
@@ -1251,6 +1257,7 @@ export function useAppController(): AppController {
             : { activeProfile: undefined }),
           connectionState: "disconnected",
           snapshot: emptySnapshot(),
+          machineCaches: current.machineCaches.filter(cache => cache.profileId !== profile.id),
           statusMessage: undefined,
           error: error.message
         }));
@@ -1384,7 +1391,7 @@ export function useAppController(): AppController {
       if (gatewayGenerationRef.current !== generation) return false;
       if (safeProfile.serverId !== identity.serverId) {
         if (safeProfile.managedLocal === true) managedRecoveryReason = "identityConflict";
-        throw new Error("This address now belongs to a different Joko node. Pair it again before sending a saved credential.");
+        throw new MachineIdentityError("This address now belongs to a different Joko node. Pair it again before sending a saved credential.");
       }
       const verifiedProfile: ConnectionProfile = {
         ...safeProfile,
@@ -1483,10 +1490,24 @@ export function useAppController(): AppController {
       // preflight. Failure there precedes the gateway transition's own catch.
       // Retain a healthy gateway when a manually selected candidate fails.
       if (entryAttemptRef.current === attempt && !gatewayRef.current) {
-        activeProfileRef.current = undefined;
-        connectionStateRef.current = 'disconnected';
-        setState(current => ({ ...current, activeProfile: undefined, connectionState: 'disconnected',
-          snapshot: emptySnapshot(), statusMessage: undefined, error: messageOf(failure) }));
+        const denied = isUnauthenticatedError(error) || isEndpointTrustError(error) || error instanceof MachineIdentityError
+          || ConnectError.from(error).code === Code.PermissionDenied;
+        if (denied && (await local.listMachineCaches()).some(cache => cache.profileId === profile.id)) {
+          if (entryAttemptRef.current !== attempt || attempt.signal.aborted) return false;
+          await local.deleteMachineCache(profile.id, profile);
+        }
+        const offline = !denied && !machineCacheAuthorityRef.current.get(profile.id)?.revoked && offlineConnectionFailure(error);
+        const caches = offline ? await local.listMachineCaches().catch(() => []) : [];
+        if (entryAttemptRef.current !== attempt || attempt.signal.aborted || gatewayRef.current || forgottenProfilesRef.current.has(profile.id)) return false;
+        const cached = cachedInboxForProfile(profile, caches);
+        activeProfileRef.current = cached ? profile : undefined;
+        connectionStateRef.current = cached ? "offline" : "disconnected";
+        setState(current => ({ ...current, activeProfile: cached ? profile : undefined,
+          connectionState: cached ? "offline" : "disconnected", snapshot: emptySnapshot(), statusMessage: undefined, error: messageOf(failure),
+          ...(cached ? { machineCaches: upsertMachineCache(current.machineCaches, cached),
+            machinePresenceByProfile: { ...current.machinePresenceByProfile, [profile.id]: "offline" } } : {}),
+          ...(denied ? { machineCaches: current.machineCaches.filter(cache => cache.profileId !== profile.id) } : {})
+        }));
       }
       const saved = await local.readConnectionEntries?.(profile);
       if (saved && entryAttemptRef.current === attempt && !forgottenProfilesRef.current.has(profile.id)) projectEntries(activeProfileRef.current?.id === profile.id ? activeProfileRef.current : profile, saved);
@@ -4272,6 +4293,7 @@ export function useAppController(): AppController {
       return result;
     },
     pinSession: (sessionId, pinned) => gateway().pinSession(sessionId, pinned),
+    offlineInboxOperation: (profile, id, intent, signal) => gateway().offlineInboxOperation!(profile, id, intent, signal),
     setSessionSnooze: (sessionId, choice) => gateway().setSessionSnooze(sessionId, choice),
     archiveSession: (sessionId, archived, confirmation, projectId) => gateway().archiveSession(sessionId, archived, confirmation, projectId),
     openSideChat: (...args) => gateway().openSideChat(...args),
@@ -5052,6 +5074,12 @@ function remoteSearchFilterValueForProfile(profileId: string, value: string): st
 
 function throwIfRemoteSearchAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted === true) throw signal.reason ?? new DOMException("Search cancelled", "AbortError");
+}
+
+function offlineConnectionFailure(error: unknown): boolean {
+  if (entryTransportUnavailable(error) || error instanceof GatewayError && error.offline) return true;
+  const cause = error instanceof ConnectError ? error.cause : error;
+  return cause instanceof TypeError && /^(Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.)$/iu.test(cause.message);
 }
 
 class MachineIdentityError extends Error {}

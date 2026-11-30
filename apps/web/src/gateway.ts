@@ -2931,6 +2931,25 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.submit({ case: "pinSession", value: { sessionId, pinned } });
   }
 
+  async offlineInboxOperation(profile: ConnectionProfile, operationId: string,
+    intent: import("@joko/contracts").ApplyOfflineInboxIntentMutation | undefined, signal: AbortSignal): Promise<Operation | undefined> {
+    const scope = this.captureActionScope();
+    const connectionId = profile.id;
+    if (this.#taskSharing || this.#profile?.id !== connectionId || this.#profile.serverId !== profile.serverId || this.#profile.deviceId !== profile.deviceId) {
+      throw new GatewayError("The original inbox connection changed.");
+    }
+    const client = createClient(OperationService, scope.transport), options = { signal: AbortSignal.any([signal, scope.signal]) };
+    try {
+      const result = intent === undefined ? await client.getOperation({ operationId }, options)
+        : await client.submitOperation({ operationId, connectionId, mutation: { payload: { case: "applyOfflineInboxIntent", value: intent } } }, options);
+      options.signal.throwIfAborted();
+      return result.operation;
+    } catch (error) {
+      if (intent === undefined && error instanceof ConnectError && error.code === Code.NotFound) return undefined;
+      throw error;
+    }
+  }
+
   async setSessionSnooze(sessionId: string, choice: import("@joko/contracts").TaskSnoozeChoice): Promise<void> {
     const scope = this.captureActionScope();
     const session = this.#rawSnapshot?.sessions.find(candidate => candidate.sessionId === sessionId);

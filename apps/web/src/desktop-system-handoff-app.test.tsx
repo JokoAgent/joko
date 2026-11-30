@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppWithController, reserveMessageDeepLinkHistoryPage } from "./App.js";
 import { currentAppShortcutPlatform } from "./app-shortcuts.js";
+import { machineCacheFromSnapshot, normalizeMachineCache } from "./machine-federation.js";
+import { OfflineInboxJournal, offlineInboxOwner } from "@joko/contracts";
 import { CONVERSATION_KEYWORD_DEBOUNCE_MS } from "./components/Sidebar.js";
 import { useAppController, type AppController, type ControllerState } from "./controller.js";
 import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
@@ -50,6 +52,49 @@ afterEach(async () => {
 });
 
 describe("Desktop system handoff App boundary", () => {
+  it("opens a cold offline inbox and persists only actions from its saved device and task", async () => {
+    const known = connectedState({ route: { kind: "session" }, sessions: [{ ...session("cold"), inboxSnoozeAllowed: true,
+      updatedAt: 100, lastUserInputAt: 90 }] });
+    const profile = known.activeProfile!;
+    const cache = normalizeMachineCache(JSON.parse(JSON.stringify(machineCacheFromSnapshot(profile, { ...known.snapshot, generation: 1n }))))!;
+    const initial: ControllerState = { ...known, snapshot: emptySnapshot(), connectionState: "offline", machineCaches: [cache] };
+    const owner = offlineInboxOwner(profile.id, profile.id, profile.serverId, profile.deviceId)!;
+    const journal = new OfflineInboxJournal(localStorage, owner);
+    const navigate = vi.fn(), transport = vi.fn();
+    const oldLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Object.defineProperty(navigator, "locks", { configurable: true, value: { request: (_key: string, write: () => Promise<void>) => write() } });
+    const app = renderApp(initial, { navigate, offlineInboxOperation: transport });
+    const button = (pattern: RegExp) => [...app.container.querySelectorAll("button")].find(node => pattern.test(node.textContent ?? ""));
+    try {
+      await app.render();
+      expect(button(/inbox/i)).toBeDefined();
+      await act(async () => button(/inbox/i)!.click());
+      expect(navigate).toHaveBeenCalledWith({ kind: "taskInbox" });
+      const opened = { ...initial, route: { kind: "taskInbox" as const } };
+      await app.render(opened);
+      const ready = async () => { await act(async () => { await import("./components/TaskInboxPage.js"); }); };
+      await ready();
+      expect(app.container.textContent).toContain("Task cold");
+      await act(async () => button(/^done$/i)!.click());
+      const [entry] = await journal.list();
+      expect(entry).toMatchObject({ sessionId: "cold", targetId: "target", backendId: "backend", generation: "3",
+        activityAt: 100, userInputAt: 90, choice: "complete", sent: false });
+      await app.render({ ...opened, activeProfile: { ...profile, deviceId: "replacement" } });
+      expect(app.container.textContent).not.toContain("Task cold");
+      await app.render({ ...opened, machinePresenceByProfile: { [profile.id]: "accessDenied" } });
+      expect(app.container.textContent).not.toContain("Task cold");
+      await app.render({ ...opened, machineCaches: [{ ...cache, deviceId: undefined }] });
+      expect(button(/inbox/i)).toBeUndefined();
+      await app.render(opened);
+      await ready();
+      await act(async () => button(/^cancel$/i)!.click());
+      expect(await journal.list()).toEqual([]);
+      expect(transport).not.toHaveBeenCalled();
+    } finally {
+      if (oldLocks) Object.defineProperty(navigator, "locks", oldLocks); else Reflect.deleteProperty(navigator, "locks");
+      localStorage.removeItem(journal.key);
+    }
+  });
   it.each([false, true])("does not display or read a same-ID task from the previous public node (local profile=%s)", async localProfile => {
     const task = session("same-task");
     const loadSessionTimelinePage = vi.fn<AppController["loadSessionTimelinePage"]>(async () => ({ items: [] }));

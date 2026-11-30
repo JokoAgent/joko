@@ -2,6 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { machineCacheFromSnapshot } from "./machine-federation.js";
 import { ListConnectionEntriesResponseSchema } from "@joko/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAppController, type AppController } from "./controller.js";
@@ -25,6 +27,34 @@ afterEach(async () => {
   await act(async () => root?.unmount()); root = undefined; document.body.replaceChildren();
   window.history.replaceState(null, "", "/");
   vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers();
+});
+
+it("retains a cold offline inbox only for a saved unreachable owner and clears it after an identity mismatch", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const profile: ConnectionProfile = { id: "owner", serverId: "server", deviceId: "device", name: "Node", origin: "http://127.0.0.1:4319" };
+  const task = { id: "one", name: "Saved task", targetId: "target", backendId: "backend", archived: false, pinned: false, generation: 1n,
+    state: "idle" as const, inboxSnoozeAllowed: true, updatedAt: 100, fastMode: false, permissionMode: "ask" as const, planMode: false };
+  let caches = [machineCacheFromSnapshot(profile, { ...emptySnapshot(), revision: 1n, generation: 1n, sessions: [task] })];
+  const readAuthKey = vi.fn(async () => "credential"), remove = vi.fn(async () => { caches = []; });
+  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [profile], listMachineCaches: async () => caches,
+    readPreferences: async () => DEFAULT_UI_PREFERENCES, readAuthKey, deleteMachineCache: remove,
+    loadEndpointTransport: LocalState.prototype.loadEndpointTransport } as unknown as LocalState);
+  const probe = vi.mocked(probeOrchestratorOrigin);
+  probe.mockRejectedValue(new ConnectError("Unreachable", Code.Unavailable));
+  let app!: AppController;
+  function Probe() { app = useAppController(); return null; }
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root!.render(<Probe />));
+  await act(async () => { await expect(app.connect(profile)).rejects.toThrow("Unreachable"); });
+  expect(app.state).toMatchObject({ activeProfile: profile, connectionState: "offline", snapshot: { revision: 0n } });
+  probe.mockResolvedValueOnce({ serverId: "replacement", displayName: "Other", version: "1", apiVersion: "1", pairingEnabled: false });
+  await act(async () => { await expect(app.connect(profile)).rejects.toThrow("different Joko node"); });
+  expect(remove).toHaveBeenCalledWith(profile.id, profile);
+  expect(app.state).toMatchObject({ connectionState: "disconnected", machineCaches: [] });
+  await act(async () => { await expect(app.connect(profile)).rejects.toThrow("Unreachable"); });
+  expect(app.state.activeProfile).toBeUndefined();
+  expect(readAuthKey).not.toHaveBeenCalled();
 });
 
 it("keeps the prepared backup when a preferred entrance probe finishes after return was disabled", async () => {

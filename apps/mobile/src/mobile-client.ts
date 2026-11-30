@@ -12,7 +12,8 @@ import type { ProviderDescriptor, SessionArchivePreview } from "@joko/contracts"
 import { InteractionSchema, splitQuestionReferences } from "@joko/contracts";
 import { clipBareHttpAutolinkText } from "./mobile-markdown-url-boundary";
 import { clone, create, equals, fromJsonString, toBinary } from "@bufbuild/protobuf";
-import { timestampFromDate } from "@bufbuild/protobuf/wkt";
+import { timestampFromDate, timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
+import { OfflineInboxJournal, offlineInboxOwner, SessionSnoozeSchema, type OfflineInboxChoice, type OfflineInboxEntry } from "@joko/contracts";
 import { SetSessionSnoozeMutationSchema, type TaskSnoozeChoice } from "@joko/contracts";
 import { MobileTaskOutboxStore, mobileTaskOutboxHistoryDeleted, mobileTaskOutboxHistoryMatches, mobileTaskOutboxModel,
   mobileTaskOutboxOwnerMatches, mobileTaskOutboxQueueMatches, mobileTaskOutboxSessionMatches,
@@ -555,6 +556,8 @@ export interface MobileState {
   readonly discoveryError?: string;
   readonly challenge?: { readonly id: string; readonly origin: string; readonly deviceName: string; readonly endpointPublicKey?: string; readonly transportKind?: import('@joko/connection-transport/trust').EndpointTransportKind };
   readonly owner?: Snapshot;
+  readonly offlineInbox?: { readonly owner: string; readonly entries: readonly OfflineInboxEntry[] };
+  readonly offlineInboxRejectedOwner?: string;
   readonly selectedId?: string;
   readonly taskSource?: MobileTaskSource;
   readonly detail?: Snapshot;
@@ -1061,6 +1064,7 @@ export class MobileClient {
   #automaticProfileId?: string;
   #activeProfileId?: string;
   #allPending: PendingOperation[] = [];
+  #offlineInboxFlight?: AbortSignal;
   #listeners = new Set<(state: MobileState) => void>();
   #epoch = 0;
   readonly #sessionAttentionFlights = new Set<string>();
@@ -4204,6 +4208,7 @@ export class MobileClient {
       next = { ...next, timelinePreview: undefined };
     }
     this.#state = next;
+    if (patch.status === "offline") void this.#loadOfflineInbox();
     if ((this.#filesPreviewPager && !this.#filesPreviewPagerCurrent(this.#filesPreviewPager)) || (next.files.previewPager && !this.#filesPreviewPager)) {
       this.#retireFilesPreviewPager(); this.#filesPreviewAbort?.abort();
       this.#state = { ...next, files: { ...next.files, preview: undefined, previewPager: undefined } };
@@ -5809,6 +5814,8 @@ export class MobileClient {
     this.#profiles = this.#profiles.filter((candidate) => candidate.profileId !== profileId);
     if (this.#automaticProfileId === profileId) this.#automaticProfileId = undefined;
     const cleanupFailures: string[] = [];
+    try { await this.#offlineInboxFor(profile)?.journal.forget(); }
+    catch (error) { cleanupFailures.push(`offline task inbox: ${message(error)}`); }
     try { await this.#taskOutbox?.clearProfile(profileId); this.#publishTaskOutbox(); }
     catch (error) { cleanupFailures.push(`task outbox: ${message(error)}`); }
     try { await this.storage.saveSelection(profileId); }
@@ -15811,6 +15818,102 @@ export class MobileClient {
     });
   }
 
+  #offlineInboxFor(profile: MobileConnectionProfile) {
+    const driver = this.newTaskDrafts?.driver ?? this.composerDrafts?.driver;
+    const owner = offlineInboxOwner(profile.profileId, profile.connectionId, profile.serverId, profile.deviceId);
+    return driver && owner ? { profile, owner, journal: new OfflineInboxJournal(driver, owner) } : undefined;
+  }
+
+  #offlineInboxContext() {
+    const profile = this.#profiles.find(row => row.profileId === this.#activeProfileId);
+    return profile && !this.#joinedTask && this.#state.activeProfileId === profile.profileId ? this.#offlineInboxFor(profile) : undefined;
+  }
+
+  offlineInboxRejected(): boolean {
+    return this.#state.offlineInboxRejectedOwner !== undefined && this.#state.offlineInboxRejectedOwner === this.#offlineInboxContext()?.owner;
+  }
+
+  canQueueOfflineInbox(): boolean {
+    const ctx = this.#offlineInboxContext();
+    return ctx !== undefined && this.#foreground && this.#state.status === "offline" && this.#state.owner !== undefined
+      && this.#lastAuthenticatedAt !== undefined && this.#state.node?.serverId === ctx.profile.serverId;
+  }
+
+  offlineInboxEntries(): readonly OfflineInboxEntry[] {
+    const saved = this.#state.offlineInbox;
+    return saved && saved.owner === this.#offlineInboxContext()?.owner ? saved.entries : [];
+  }
+
+  offlineInboxProjection(): Snapshot | undefined {
+    const owner = this.#state.owner, entries = this.offlineInboxEntries();
+    if (!owner || !entries.length || !this.canQueueOfflineInbox()) return owner;
+    return { ...owner, sessions: owner.sessions.map(session => {
+      const row = entries.find(item => item.sessionId === session.sessionId && item.generation === session.nativeBinding?.runtimeGeneration.toString()
+        && item.backendId === session.backendId && item.targetId === session.targetId);
+      if (!row) return session;
+      if (row.choice === "complete") return { ...session, archived: true, pinned: false, snooze: undefined };
+      return { ...session, snooze: row.choice === "wake" ? undefined : create(SessionSnoozeSchema, {
+        setAt: timestampFromMs(row.createdAt), until: typeof row.choice === "number" ? timestampFromMs(row.choice) : undefined }) };
+    }) };
+  }
+
+  async #loadOfflineInbox(): Promise<void> {
+    const ctx = this.#offlineInboxContext();
+    if (!ctx) return;
+    try {
+      const entries = await ctx.journal.list();
+      if (this.#offlineInboxContext()?.owner === ctx.owner && (entries.length || this.#state.offlineInbox?.owner !== ctx.owner || this.#state.offlineInbox.entries.length)) {
+        this.#set({ offlineInbox: { owner: ctx.owner, entries } });
+      }
+    } catch (error) {
+      if (this.#offlineInboxContext()?.owner === ctx.owner) this.#set({ error: message(error) });
+    }
+  }
+
+  async queueOfflineInbox(sessionId: string, generation: bigint | undefined, choice: OfflineInboxChoice): Promise<boolean> {
+    const ctx = this.#offlineInboxContext(), task = this.#state.owner?.sessions.find(row => row.sessionId === sessionId);
+    if (!ctx || !this.canQueueOfflineInbox() || !task?.inboxSnoozeAllowed || task.archived || !task.nativeBinding
+      || task.nativeBinding.runtimeGeneration !== generation || !task.lastActivityAt) return false;
+    await ctx.journal.queue({ sessionId, generation: task.nativeBinding.runtimeGeneration.toString(), targetId: task.targetId,
+      backendId: task.backendId, activityAt: timestampMs(task.lastActivityAt), userInputAt: task.lastUserInputAt && timestampMs(task.lastUserInputAt),
+      choice, createdAt: this.now(), operationId: this.newId(), sent: false
+    }, !!task.snooze && (!task.snooze.until || timestampMs(task.snooze.until) > this.now()));
+    await this.#loadOfflineInbox();
+    if (this.#offlineInboxContext()?.owner !== ctx.owner) return false;
+    if (this.#state.status === "connected" && this.#credential) await this.#replayOfflineInbox(this.#credential, this.#epoch);
+    return true;
+  }
+
+  async cancelOfflineInbox(operationId: string): Promise<boolean> {
+    const ctx = this.#offlineInboxContext();
+    if (!ctx) return false;
+    await ctx.journal.cancel(operationId);
+    await this.#loadOfflineInbox();
+    return true;
+  }
+
+  async #replayOfflineInbox(credential: PairedCredential, epoch: number): Promise<void> {
+    const ctx = this.#offlineInboxContext(), signal = this.#abort?.signal;
+    if (!ctx || !signal || this.#offlineInboxFlight === signal || !this.#foreground || this.#state.status !== "connected"
+      || this.#credential !== credential || ctx.profile.connectionId !== credential.connectionId) return;
+    this.#offlineInboxFlight = signal;
+    try {
+      const result = await ctx.journal.replay(credential.connectionId, signal, {
+        read: id => this.network.getOperation(credential, id, signal),
+        submit: (id, intent) => this.network.submit(credential, id, create(OperationMutationSchema,
+          { payload: { case: "applyOfflineInboxIntent", value: intent } }), signal),
+        definitive: error => error instanceof ConnectError && [Code.InvalidArgument, Code.FailedPrecondition, Code.NotFound, Code.Unimplemented, Code.PermissionDenied].includes(error.code)
+      });
+      if (!this.#current(epoch) || this.#credential !== credential) return;
+      await this.#loadOfflineInbox();
+      if (!this.#current(epoch)) return;
+      if (result.rejected || result.applied) this.#set({ offlineInboxRejectedOwner: result.rejected ? ctx.owner : undefined });
+      if (result.applied) this.#scheduleProjection(epoch, credential);
+    } catch (error) {
+      if (this.#current(epoch) && this.#credential === credential) this.#set({ error: message(error) });
+    } finally { if (this.#offlineInboxFlight === signal) this.#offlineInboxFlight = undefined; }
+  }
+
   async setSessionSnooze(sessionId: string, choice: TaskSnoozeChoice): Promise<boolean> {
     if (!this.#state.owner?.sessions.some(session => session.sessionId === sessionId && session.inboxSnoozeAllowed)) {
       throw new Error("A current task is required to change its snooze.");
@@ -18217,6 +18320,8 @@ export class MobileClient {
         if (wasAutomatic) this.#automaticProfileId = undefined;
         await this.storage.saveSelection(profile.profileId).catch(() => undefined);
         await this.newTaskDrafts?.clear({ profileId: profile.profileId }).catch(() => undefined);
+        try { await this.#offlineInboxFor(profile)?.journal.forget(); }
+        catch (error) { localCleanupFailures.push(`${profile.displayName}: ${message(error)}`); }
         await this.#taskOutbox?.clearProfile(profile.profileId).catch(() => undefined);
         await this.attachmentFiles?.clearProfile(profile.profileId).catch(() => undefined);
         const offlineCacheFailure = await this.#clearOfflineCache(profile.profileId);
@@ -18541,6 +18646,8 @@ export class MobileClient {
   async reconcile(epoch = this.#epoch): Promise<void> {
     const credential = this.#credential;
     if (!credential || !this.#current(epoch)) return;
+    await this.#replayOfflineInbox(credential, epoch);
+    if (!this.#current(epoch)) return;
     for (const pending of this.#state.pending) {
       if (pending.connectionId !== credential.connectionId || this.#preparingInteractionReceipts.has(pending)) continue;
       try {

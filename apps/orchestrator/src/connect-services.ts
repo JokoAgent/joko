@@ -17069,6 +17069,25 @@ async function releaseRevokedBrowserTakeover(
   }
 }
 
+function evaluateOfflineInbox(dependencies: ConnectServiceDependencies, intent: contract.ApplyOfflineInboxIntentMutation) {
+  const stored = dependencies.store.getSession(intent.sessionId), session = stored.descriptor;
+  return contract.offlineInboxDecision(intent, {
+    sessionId: session.id, backendId: session.backendId, targetId: session.targetId,
+    generation: session.binding.generation.toString(), activityAt: session.updatedAt,
+    userInputAt: dependencies.store.findLatestVisibleUserMessageAt(session.id), snooze: session.snooze,
+    archived: session.archived || session.deletedAt !== undefined, allowed: dependencies.sessionHost.canSnoozeSession(stored)
+  }, (dependencies.now ?? Date.now)());
+}
+
+function assertOfflineCompletion(dependencies: ConnectServiceDependencies, intent: contract.ApplyOfflineInboxIntentMutation): void {
+  if (evaluateOfflineInbox(dependencies, intent) !== "apply"
+    || dependencies.store.findMessagingConversationBySessionId(intent.sessionId) !== undefined
+    || dependencies.store.readSessionArchiveSchedules(intent.sessionId).count > 0) {
+    throw new ConnectError("The offline completion was superseded or the task is attached. Review the current task.", Code.FailedPrecondition);
+  }
+  assertSessionArchiveIdle(dependencies.store, intent.sessionId);
+}
+
 async function dispatchMutation(
   dependencies: ConnectServiceDependencies,
   operationId: string,
@@ -17079,7 +17098,25 @@ async function dispatchMutation(
 ): Promise<PresentedOperation> {
   const host = withOperationPreconditions(dependencies.sessionHost as ExtendedSessionHost, mutation, privateBody);
   dependencies = { ...dependencies, sessionHost: host };
-  const payload = mutation.payload;
+  const offline = mutation.payload.case === "applyOfflineInboxIntent" ? mutation.payload.value : undefined;
+  let payload = mutation.payload;
+  if (payload.case === "applyOfflineInboxIntent") {
+    const intent = payload.value;
+    if (!intent.sessionId || !intent.backendId || !intent.targetId || !intent.runtimeGeneration || !intent.basedOnActivityAt
+      || !intent.choice.case || intent.choice.case !== "until" && !intent.choice.value) throw invalidArgument("The original inbox task and choice are required.");
+    if (intent.choice.case === "complete") {
+      if (dependencies.store.getSession(intent.sessionId).descriptor.archived) {
+        return presented(await host.mutate({ operationId, connection, kind: "applyOfflineInboxIntent", body: mutation,
+          commit: () => {
+            if (evaluateOfflineInbox(dependencies, intent) !== "unchanged") throw new ConnectError("The original offline task changed.", Code.FailedPrecondition);
+            return { accepted: true, resultCase: "session", entityId: intent.sessionId } satisfies OperationOutcome;
+          } }));
+      }
+      payload = { case: "archiveSession", value: create(contract.ArchiveSessionMutationSchema, { sessionId: intent.sessionId, archived: true, archiveConfirmation: "" }) };
+    } else {
+      payload = { case: "setSessionSnooze", value: create(contract.SetSessionSnoozeMutationSchema, { sessionId: intent.sessionId, choice: intent.choice }) };
+    }
+  }
   if (payload.value && typeof payload.value === "object" && "scheduleId" in payload.value && typeof payload.value.scheduleId === "string") {
     requirePublicSchedule(dependencies.store, payload.value.scheduleId);
   }
@@ -18271,6 +18308,11 @@ async function dispatchMutation(
       return presented(await host.mutate({
         operationId, connection, kind: payload.case, body: mutation,
         commit: store => {
+          if (offline) {
+            const decision = evaluateOfflineInbox(dependencies, offline);
+            if (decision === "unchanged" || decision === "superseded") return { accepted: true, resultCase: "session", entityId: sessionId } satisfies OperationOutcome;
+            if (decision !== "apply") throw new ConnectError("The original offline task is unavailable.", Code.FailedPrecondition);
+          }
           if (!host.canSnoozeSession(store.getSession(sessionId))) {
             throw new ConnectError("This task cannot be snoozed.", Code.FailedPrecondition);
           }
@@ -18327,6 +18369,7 @@ async function dispatchMutation(
           body: mutation,
           sessionLifecycleFenceId: payload.value.sessionId,
           precondition: (store) => {
+            if (offline && store.findSessionLifecycleCleanup(operationId) === undefined) assertOfflineCompletion(dependencies, offline);
             if (projectArchive !== undefined && store.findSessionLifecycleCleanup(operationId) === undefined) {
               validatePreconditions(store, mutation);
               const project = requireLocalProjectArchiveTarget(store, projectArchive.targetId);
@@ -18355,6 +18398,15 @@ async function dispatchMutation(
             }
           },
           effect: async () => {
+            if (offline && !dependencies.store.findSessionLifecycleCleanup(operationId)) {
+              if (existing.descriptor.worktree) {
+                const preview = await dependencies.sessionWorktrees?.previewRemoval(offline.sessionId);
+                if (!preview?.hasWorktree || preview.dirty) throw new ConnectError("Review local changes before completing this task.", Code.FailedPrecondition);
+              }
+              dependencies.connections.fence(connection);
+              assertOfflineCompletion(dependencies, offline);
+              host.assertSessionLifecycleIdle(offline.sessionId);
+            }
             cleanup = dependencies.store.findSessionLifecycleCleanup(operationId)
               ?? dependencies.store.prepareSessionLifecycleCleanup({
                 operationId,

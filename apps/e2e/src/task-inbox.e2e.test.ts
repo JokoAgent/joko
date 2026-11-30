@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
-import { Code } from "@connectrpc/connect";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { OperationMutationSchema, OperationState, SnapshotScopeSchema } from "@joko/contracts";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium } from "playwright-core";
@@ -47,6 +47,54 @@ it("shares the exact snoozed task between paired owners and wakes it when a new 
     expect((await submit(desktop.clients.operation, desktop.connectionId, archiveMutation(idleTask, true))).state).toBe(OperationState.SUCCEEDED);
     const archived = (await mobile.clients.event.getSnapshot({ scope })).snapshot?.sessions.find(task => task.sessionId === idleTask);
     expect(archived).toMatchObject({ archived: true, inboxSnoozeAllowed: false });
+  } finally { await fixture.close(); }
+});
+
+it("applies an offline inbox intent only to its original task and recovers the same durable receipt", async () => {
+  const fixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE] });
+  try {
+    const phone = await fixture.pair("Inbox phone"), other = await fixture.pair("Second owner");
+    const id = sessionIdFrom(await submit(phone.clients.operation, phone.connectionId,
+      createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: fixture.targetId() })));
+    const scope = create(SnapshotScopeSchema, { kind: { case: "owner", value: {} } });
+    const read = async () => (await phone.clients.event.getSnapshot({ scope })).snapshot!.sessions.find(task => task.sessionId === id)!;
+    const intent = async (choice: "indefinitely" | "complete", wrongTarget = false) => {
+      const row = await read();
+      return create(OperationMutationSchema, { payload: { case: "applyOfflineInboxIntent", value: {
+        sessionId: id, backendId: row.backendId, targetId: wrongTarget ? "different-target" : row.targetId,
+        runtimeGeneration: row.nativeBinding!.runtimeGeneration, basedOnActivityAt: row.lastActivityAt,
+        basedOnUserInputAt: row.lastUserInputAt, choice: { case: choice, value: true }
+      } } });
+    };
+    const rejected = async (value: ReturnType<typeof submit>) => {
+      try { expect((await value).state).toBe(OperationState.FAILED); }
+      catch (error) {
+        if (!(error instanceof ConnectError)) throw error;
+        expect(error.code).toBe(Code.FailedPrecondition);
+      }
+    };
+    const staleComplete = await intent("complete"), snooze = await intent("indefinitely");
+    const first = await submit(phone.clients.operation, phone.connectionId, snooze, "offline-snooze");
+    expect(first.state).toBe(OperationState.SUCCEEDED);
+    expect((await read()).snooze?.setAt).toBeDefined();
+    const recovered = (await phone.clients.operation.getOperation({ operationId: "offline-snooze" })).operation!;
+    expect(recovered.mutation).toEqual(snooze);
+    expect(recovered.connectionId).toBe(phone.connectionId);
+    expect((await submit(phone.clients.operation, phone.connectionId, snooze, "offline-snooze")).state).toBe(OperationState.SUCCEEDED);
+    await expect(other.clients.operation.submitOperation({ operationId: "wrong-device", connectionId: phone.connectionId, mutation: snooze }))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    await rejected(submit(phone.clients.operation, phone.connectionId, await intent("complete", true)));
+    expect((await read()).archived).toBe(false);
+    const stored = fixture.application.store.getSession(id);
+    fixture.application.store.updateSession(id, { title: "More recent host activity" }, stored.revision, stored.descriptor.updatedAt + 1);
+    expect((await read()).displayName).toBe("More recent host activity");
+    await rejected(submit(phone.clients.operation, phone.connectionId, staleComplete));
+    expect((await read()).archived).toBe(false);
+    const complete = await intent("complete");
+    expect((await submit(phone.clients.operation, phone.connectionId, complete, "offline-complete")).state).toBe(OperationState.SUCCEEDED);
+    expect((await read()).archived).toBe(true);
+    expect((await phone.clients.operation.getOperation({ operationId: "offline-complete" })).operation?.mutation).toEqual(complete);
+    await rejected(submit(phone.clients.operation, phone.connectionId, await intent("complete", true)));
   } finally { await fixture.close(); }
 });
 

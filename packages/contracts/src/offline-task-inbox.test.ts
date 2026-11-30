@@ -1,0 +1,87 @@
+import { create } from "@bufbuild/protobuf";
+import { expect, it, vi } from "vitest";
+import { OperationSchema, OperationState } from "./gen/joko/v1/operation_pb.js";
+import { OfflineInboxJournal, offlineInboxDecision, offlineInboxMutation, offlineInboxOwner, offlineInboxProfileKeyPrefix, type OfflineInboxEntry } from "./offline-task-inbox.js";
+
+const owner = offlineInboxOwner("profile", "connection", "server", "device")!;
+const entry: OfflineInboxEntry = { sessionId: "task", backendId: "backend", targetId: "target", generation: "3",
+  activityAt: 100, userInputAt: 90, operationId: "first", createdAt: 12_345, sent: false, choice: "indefinitely" };
+const anchor = { ...entry, archived: false, allowed: true };
+function storage() {
+  const values = new Map<string, string>();
+  return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value) };
+}
+function receipt(row: OfflineInboxEntry, connectionId = "connection") {
+  return create(OperationSchema, { operationId: row.operationId, connectionId, state: OperationState.SUCCEEDED,
+    mutation: { payload: { case: "applyOfflineInboxIntent", value: offlineInboxMutation(row) } } });
+}
+const signal = () => new AbortController().signal;
+
+it("evaluates the original host clocks, task generation and current eligibility for snooze, wake and complete", () => {
+  const decide = (choice: OfflineInboxEntry["choice"], overrides: Partial<typeof anchor> & { snooze?: { until?: number } } = {}) =>
+    offlineInboxDecision(offlineInboxMutation({ ...entry, choice }), { ...anchor, ...overrides }, 500);
+  expect(decide("complete")).toBe("apply");
+  expect(decide("complete", { activityAt: 101 })).toBe("superseded");
+  expect(decide("complete", { userInputAt: 91 })).toBe("superseded");
+  expect(decide("indefinitely", { activityAt: 101 })).toBe("apply");
+  expect(decide("indefinitely", { userInputAt: 91 })).toBe("superseded");
+  expect(decide("indefinitely", { snooze: {} })).toBe("unchanged");
+  expect(decide("wake", { userInputAt: 91, snooze: {} })).toBe("apply");
+  expect(decide("wake")).toBe("unchanged");
+  expect(decide(500)).toBe("superseded");
+  expect(decide(501)).toBe("apply");
+  expect(decide("complete", { archived: true, allowed: false })).toBe("unchanged");
+  expect(decide("complete", { generation: "4", archived: true })).toBe("unavailable");
+  expect(decide("complete", { targetId: "other" })).toBe("unavailable");
+  expect(decide("indefinitely", { allowed: false })).toBe("unavailable");
+});
+
+it("coalesces unsent changes for one original owner, cancels a local snooze, and keeps independent writes", async () => {
+  const driver = storage(), a = new OfflineInboxJournal(driver, owner), b = new OfflineInboxJournal(driver, owner);
+  await Promise.all([a.queue(entry, false), b.queue({ ...entry, sessionId: "other", operationId: "second" }, false)]);
+  expect(await a.list()).toHaveLength(2);
+  await a.queue({ ...entry, operationId: "third", choice: "wake" }, false);
+  expect((await b.list()).map(row => row.operationId)).toEqual(["second"]);
+  expect(await new OfflineInboxJournal(driver, offlineInboxOwner("profile", "connection", "server", "new-device")!).list()).toEqual([]);
+  await b.cancel("second");
+  expect(await a.list()).toEqual([]);
+  expect(a.key.startsWith(offlineInboxProfileKeyPrefix("profile"))).toBe(true);
+  expect(a.key.startsWith(offlineInboxProfileKeyPrefix("prof"))).toBe(false);
+  await b.queue(entry, false); await a.forget();
+  expect(await b.list()).toEqual([]);
+});
+
+it("recovers a lost reply using only the original operation and verified terminal receipt", async () => {
+  const driver = storage(), a = new OfflineInboxJournal(driver, owner);
+  await a.queue(entry, false);
+  const read = vi.fn(async () => receipt(entry)), submit = vi.fn(async () => { throw new Error("reply lost"); });
+  await expect(a.replay("connection", signal(), { read, submit, definitive: () => false })).rejects.toThrow("reply lost");
+  expect(read).not.toHaveBeenCalled();
+  expect(await a.list()).toEqual([{ ...entry, sent: true }]);
+  await a.cancel(entry.operationId);
+  await expect(a.queue({ ...entry, operationId: "replacement", choice: "complete" }, false)).rejects.toThrow("awaiting");
+  const remounted = new OfflineInboxJournal(driver, owner);
+  for (const wrong of [receipt(entry, "other"), receipt({ ...entry, choice: "complete" }), { ...receipt(entry), state: OperationState.RUNNING }]) {
+    expect(await remounted.replay("connection", signal(), { read: async () => wrong, submit, definitive: () => false })).toEqual({ applied: 0, rejected: 0 });
+  }
+  expect(await remounted.replay("connection", signal(), { read, submit, definitive: () => false })).toEqual({ applied: 1, rejected: 0 });
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledWith("first");
+  expect(await a.list()).toEqual([]);
+});
+
+it("reuses the claimed ID and original body after a confirmed missing operation and preserves unrelated rows on rejection", async () => {
+  const journal = new OfflineInboxJournal(storage(), owner);
+  await journal.queue(entry, false);
+  await journal.replay("connection", signal(), { read: async () => undefined, submit: async () => undefined, definitive: () => false });
+  const submit = vi.fn(async () => receipt(entry));
+  expect(await journal.replay("connection", signal(), { read: async () => undefined, submit, definitive: () => false })).toEqual({ applied: 1, rejected: 0 });
+  expect(submit).toHaveBeenCalledWith(entry.operationId, offlineInboxMutation(entry));
+  await journal.queue(entry, false);
+  await journal.queue({ ...entry, sessionId: "another", operationId: "second" }, false);
+  expect(await journal.replay("connection", signal(), { read: async () => undefined, submit: async id => {
+    if (id === "first") throw new Error("host precondition");
+    return undefined;
+  }, definitive: () => true })).toEqual({ applied: 0, rejected: 1 });
+  expect((await journal.list()).map(row => row.operationId)).toEqual(["second"]);
+});

@@ -1,4 +1,5 @@
 import type { AppSnapshot, ConnectionProfile, MachineCacheView, MachinePresenceView, MachineSessionCacheView, TaskTagColorView, TaskTagDisplayView } from "./model.js";
+import { liveInboxSources } from "./task-inbox-sources.js";
 
 export type MachineSelection = "all" | readonly string[];
 
@@ -71,9 +72,12 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
   const cursor = snapshot.generation > 0n && snapshot.cursor >= 0n
     ? { generation: snapshot.generation.toString(), sequence: snapshot.cursor.toString() }
     : undefined;
+  const deviceId = cursor && snapshot.revision > 0n && safeIdentifier(profile.deviceId) ? profile.deviceId : undefined;
+  const inboxSources = new Map((deviceId ? liveInboxSources(snapshot) : []).map(source => [source.session.id, source]));
   return {
     profileId: profile.id,
     serverId: profile.serverId,
+    ...(deviceId ? { deviceId } : {}),
     name: boundedText(profile.name, MAX_NAME_LENGTH) || boundedText(snapshot.server.name, MAX_NAME_LENGTH) || profile.id,
     origin: profile.origin,
     updatedAt: now,
@@ -86,6 +90,7 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
         const targetName = boundedText(targets.get(session.targetId)?.name, MAX_NAME_LENGTH);
         const project = session.projectId === undefined ? undefined : targets.get(session.projectId);
         const projectName = boundedText(project?.name, MAX_NAME_LENGTH);
+        const source = inboxSources.get(session.id);
         return {
           id: session.id,
           name: boundedText(session.name, MAX_NAME_LENGTH) || session.id,
@@ -97,6 +102,14 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
           pinned: session.pinned,
           archived: session.archived,
           lastActivityAt: session.updatedAt,
+          ...(source && typeof session.inboxSnoozeAllowed === "boolean" && safeIdentifier(session.backendId)
+            && safeIdentifier(session.targetId) && cacheTime(session.updatedAt) && session.generation > 0n ? {
+            inbox: { targetId: session.targetId, generation: session.generation.toString(), allowed: session.inboxSnoozeAllowed,
+              subscribed: source.subscribed, teammate: source.teammate,
+              ...(session.lastUserInputAt === undefined ? {} : { lastUserInputAt: session.lastUserInputAt }),
+              ...(session.snooze ? { snooze: { setAt: session.snooze.setAt, ...(session.snooze.until === undefined ? {} : { until: session.snooze.until }) } } : {})
+            }
+          } : {}),
           ...(session.attention === undefined ? {} : {
             attentionKind: session.attention.kind,
             attentionUnread: session.attention.unread
@@ -117,7 +130,8 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
 export function normalizeMachineCache(value: unknown): MachineCacheView | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).some(key => !["name", "origin", "profileId", "serverId", "sessions", "updatedAt", "cursor"].includes(key)) ||
+  if (Object.keys(record).some(key => !["name", "origin", "profileId", "serverId", "deviceId", "sessions", "updatedAt", "cursor"].includes(key)) ||
+    (record["deviceId"] !== undefined && !safeIdentifier(record["deviceId"])) ||
     !safeIdentifier(record["profileId"]) || !safeIdentifier(record["serverId"]) ||
     typeof record["origin"] !== "string" || record["origin"].length > 2_048 || !Array.isArray(record["sessions"])) return undefined;
   if (typeof record["updatedAt"] !== "number" || !Number.isSafeInteger(record["updatedAt"]) || record["updatedAt"] < 0) return undefined;
@@ -136,6 +150,7 @@ export function normalizeMachineCache(value: unknown): MachineCacheView | undefi
   return {
     profileId: record["profileId"],
     serverId: record["serverId"],
+    ...(safeIdentifier(record["deviceId"]) ? { deviceId: record["deviceId"] } : {}),
     name,
     origin: record["origin"],
     updatedAt: record["updatedAt"],
@@ -157,7 +172,8 @@ function normalizeMachineCacheCursor(value: unknown): MachineCacheView["cursor"]
 
 export function machineCacheCanReplace(current: MachineCacheView | undefined, incoming: MachineCacheView): boolean {
   if (current?.cursor === undefined || current.profileId !== incoming.profileId
-    || current.serverId !== incoming.serverId || current.origin !== incoming.origin) return true;
+    || current.serverId !== incoming.serverId || current.origin !== incoming.origin
+    || current.deviceId !== undefined && incoming.deviceId !== undefined && current.deviceId !== incoming.deviceId) return true;
   if (incoming.cursor === undefined) return false;
   return current.cursor.generation !== incoming.cursor.generation || BigInt(incoming.cursor.sequence) >= BigInt(current.cursor.sequence);
 }
@@ -198,7 +214,7 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   const required = ["archived", "id", "lastActivityAt", "name", "pinned", "state", "taskTags"];
-  const allowed = new Set([...required, "attentionKind", "attentionUnread", "interactionKind", "targetName", "backendId", "project"]);
+  const allowed = new Set([...required, "attentionKind", "attentionUnread", "interactionKind", "targetName", "backendId", "project", "inbox"]);
   if (required.some((key) => !Object.hasOwn(record, key)) || Object.keys(record).some((key) => !allowed.has(key)) ||
     !safeIdentifier(record["id"]) || !SESSION_STATES.has(record["state"] as MachineSessionCacheView["state"]) ||
     boundedText(record["name"], MAX_NAME_LENGTH) === "" || boundedText(record["name"], MAX_NAME_LENGTH) !== record["name"] || typeof record["pinned"] !== "boolean" ||
@@ -211,6 +227,8 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
   const targetName = boundedText(record["targetName"], MAX_NAME_LENGTH);
   const backendId = record["backendId"];
   const project = normalizeCachedProject(record["project"]);
+  const inbox = normalizeCachedInbox(record["inbox"]);
+  if (record["inbox"] !== undefined && (!inbox || !safeIdentifier(backendId) || !cacheTime(lastActivityAt))) return undefined;
   const hasAttentionKind = Object.hasOwn(record, "attentionKind");
   const hasAttentionUnread = Object.hasOwn(record, "attentionUnread");
   const hasInteractionKind = Object.hasOwn(record, "interactionKind");
@@ -236,6 +254,7 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
     ...(hasTargetName ? { targetName } : {}),
     ...(safeIdentifier(backendId) ? { backendId } : {}),
     ...(project === undefined ? {} : { project }),
+    ...(inbox ? { inbox } : {}),
     pinned: record["pinned"],
     archived: record["archived"],
     lastActivityAt,
@@ -247,6 +266,29 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
       : {}),
     taskTags
   };
+}
+
+function normalizeCachedInbox(value: unknown): MachineSessionCacheView["inbox"] {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const data = value as Record<string, unknown>;
+  const { targetId, generation, allowed, subscribed, teammate, lastUserInputAt } = data;
+  if (Object.keys(data).some(key => !["targetId", "generation", "allowed", "subscribed", "teammate", "lastUserInputAt", "snooze"].includes(key))
+    || !safeIdentifier(targetId) || typeof generation !== "string" || !/^[1-9][0-9]{0,19}$/u.test(generation)
+    || BigInt(generation) > 0xffff_ffff_ffff_ffffn || typeof allowed !== "boolean" || typeof subscribed !== "boolean"
+    || typeof teammate !== "boolean" || lastUserInputAt !== undefined && !cacheTime(lastUserInputAt)) return undefined;
+  let snooze: { setAt: number; until?: number } | undefined;
+  if (data["snooze"] !== undefined) {
+    if (data["snooze"] === null || typeof data["snooze"] !== "object" || Array.isArray(data["snooze"])) return undefined;
+    const raw = data["snooze"] as Record<string, unknown>;
+    if (Object.keys(raw).some(key => key !== "setAt" && key !== "until")
+      || !cacheTime(raw["setAt"]) || raw["until"] !== undefined && !cacheTime(raw["until"])) return undefined;
+    snooze = { setAt: raw["setAt"], ...(raw["until"] === undefined ? {} : { until: raw["until"] }) };
+  }
+  return { targetId, generation, allowed, subscribed, teammate, ...(lastUserInputAt === undefined ? {} : { lastUserInputAt }), ...(snooze ? { snooze } : {}) };
+}
+
+function cacheTime(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 8_640_000_000_000_000;
 }
 
 function normalizeCachedProject(value: unknown): MachineSessionCacheView["project"] {
