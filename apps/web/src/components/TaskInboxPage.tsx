@@ -1,59 +1,75 @@
-import { useEffect, useId, useRef, useState, type JSX } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type JSX } from "react";
 import { Menu } from "lucide-react";
 import { classifyTaskInbox, parseLocalTaskSnoozeTime, taskInboxSections, taskSnoozeChoices, taskSnoozeDeadline,
   type TaskInboxSection, type TaskSnoozeChoice } from "@joko/contracts";
-import type { AppSnapshot, SessionView } from "../model.js";
+import type { AppSnapshot, InboxTaskSource, InboxTaskView, SessionView } from "../model.js";
+import { liveInboxSources } from "../task-inbox-sources.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, Modal } from "./ui.js";
 
-interface InboxRow {
-  readonly session: SessionView;
+interface InboxRow<T extends InboxTaskView> extends InboxTaskSource<T> {
   readonly section: TaskInboxSection;
-  readonly subscribed: boolean;
 }
 
-export function TaskInboxPage({ snapshot, t, locale, editable, navigationOpen, onOpenNavigation, onOpen, onSnooze, onDone }: {
-  readonly snapshot: AppSnapshot;
+interface InboxProps<T extends InboxTaskView> {
+  readonly offline?: boolean;
+  readonly pendingEntries?: readonly import("@joko/contracts").OfflineInboxEntry[];
+  readonly onCancel?: (operationId: string) => void;
   readonly t: Translator;
   readonly locale: string;
   readonly editable: boolean;
   readonly navigationOpen: boolean;
-  readonly onOpenNavigation: () => void;
-  readonly onOpen: (session: SessionView) => void;
-  readonly onSnooze: (session: SessionView) => void;
-  readonly onDone: (session: SessionView, subscribed: boolean) => void;
+  readonly onOpenNavigation?: () => void;
+  readonly onBack?: () => void;
+  readonly onOpen?: (session: T) => void;
+  readonly onSnooze: (session: T) => void;
+  readonly onDone: (session: T, subscribed: boolean) => void;
+}
+
+export function TaskInboxPage({ snapshot, ...props }: InboxProps<SessionView> & { readonly snapshot: AppSnapshot }): JSX.Element {
+  const sources = useMemo(() => liveInboxSources(snapshot), [snapshot.sessions, snapshot.schedules, snapshot.interactions]);
+  return <InboxContent {...props} sources={sources} />;
+}
+
+export function ColdTaskInboxPage({ sources, onQueue, ...props }: Pick<InboxProps<InboxTaskView>, "t" | "locale" | "pendingEntries" | "onCancel" | "onBack"> & {
+  readonly sources: readonly InboxTaskSource[];
+  readonly onQueue: (session: InboxTaskView, choice: import("@joko/contracts").OfflineInboxChoice) => void;
 }): JSX.Element {
+  const [selected, setSelected] = useState<InboxTaskView>();
+  const current = selected && sources.find(({ session }) => session.id === selected.id && session.generation === selected.generation
+    && session.backendId === selected.backendId && session.targetId === selected.targetId && session.inboxSnoozeAllowed && !session.archived)?.session;
+  return <>
+    <InboxContent {...props} sources={sources} editable navigationOpen offline
+      onSnooze={session => { if (taskSnoozeDeadline(session.snooze) > Date.now()) onQueue(session, "wake"); else setSelected(session); }}
+      onDone={(session, subscribed) => { if (!session.archived && !subscribed) onQueue(session, "complete"); }} />
+    {current && <TaskSnoozeDialog session={current} t={props.t} locale={props.locale} onClose={() => setSelected(undefined)}
+      onChoose={choice => { setSelected(undefined); onQueue(current, choice); }} />}
+  </>;
+}
+
+function InboxContent<T extends InboxTaskView>({ sources, t, locale, editable, offline, pendingEntries = [], onCancel, navigationOpen,
+  onOpenNavigation, onBack, onOpen, onSnooze, onDone }: InboxProps<T> & { readonly sources: readonly InboxTaskSource<T>[] }): JSX.Element {
   const sectionsId = useId();
   const [now, setNow] = useState(Date.now);
-  const [frozen, setFrozen] = useState<readonly InboxRow[]>();
+  const [frozen, setFrozen] = useState<readonly InboxRow<T>[]>();
   const [finished, setFinished] = useState<string>();
   const heldAction = useRef<HTMLButtonElement | null>(null);
-  useEffect(() => setNow(Date.now()), [snapshot.sessions]);
+  useEffect(() => setNow(Date.now()), [sources]);
   useEffect(() => {
-    const next = snapshot.sessions.reduce((earliest, session) => {
+    const next = sources.reduce((earliest, { session }) => {
       const until = session.snooze?.until ?? 0;
       return until > now ? Math.min(earliest, until) : earliest;
     }, Number.POSITIVE_INFINITY);
     if (!Number.isFinite(next)) return;
     const timer = window.setTimeout(() => setNow(Date.now()), Math.max(1, Math.min(2_147_483_647, next - Date.now())));
     return () => window.clearTimeout(timer);
-  }, [snapshot.sessions, now]);
+  }, [sources, now]);
 
-  const schedules = snapshot.schedules.filter(schedule => schedule.enabled);
-  const followed = new Set(schedules.flatMap(schedule => schedule.sessionId === undefined ? [] : [schedule.sessionId]));
-  const enabledScheduleIds = new Set(schedules.map(schedule => schedule.id));
-  const awaiting = new Set(snapshot.interactions.map(interaction => interaction.sessionId));
-  const rows = snapshot.sessions.flatMap((session): InboxRow[] => {
-    if (session.hidden || session.derivationOrigin?.sideChat || session.provisionalDraftId) return [];
-    const subscribed = followed.has(session.id) || (session.automationOrigin !== undefined
-      && enabledScheduleIds.has(session.automationOrigin.scheduleId));
-    const section = classifyTaskInbox({ archived: session.archived, snooze: session.snooze, subscribed,
-      awaiting: awaiting.has(session.id) || session.state === "waiting" || session.attention?.kind === "error",
-      running: session.state === "running" || session.state === "retrying",
-      unread: session.attention?.unread === true, teammate: session.inboxSnoozeAllowed === false
-        || session.taskActivity?.completionNotification === "teammate"
-    }, now);
-    return section === undefined ? [] : [{ session, subscribed, section }];
+  const rows = sources.flatMap((source): InboxRow<T>[] => {
+    const { session, subscribed, awaiting, unread, teammate } = source;
+    const section = classifyTaskInbox({ archived: session.archived, snooze: session.snooze, subscribed, awaiting,
+      running: session.state === "running" || session.state === "retrying", unread, teammate }, now);
+    return section === undefined ? [] : [{ ...source, section }];
   }).sort((left, right) => {
     const deadline = left.section === "snoozed" && right.section === "snoozed"
       ? taskSnoozeDeadline(left.session.snooze) - taskSnoozeDeadline(right.session.snooze) : 0;
@@ -72,6 +88,7 @@ export function TaskInboxPage({ snapshot, t, locale, editable, navigationOpen, o
   return <main className="route-page task-inbox-page" onPointerLeave={unfreeze}>
     <header className="route-header">
       {!navigationOpen && <IconButton className="mobile-panel-toggle" label={t("a11y.openNavigation")} onClick={onOpenNavigation}><Menu aria-hidden="true" /></IconButton>}
+      {onBack && <Button onClick={onBack}>{t("common.back")}</Button>}
       <h1>{t("inbox.title")}</h1>
     </header>
     <div className="task-inbox-sections">
@@ -81,20 +98,22 @@ export function TaskInboxPage({ snapshot, t, locale, editable, navigationOpen, o
         return <section key={section} aria-labelledby={sectionId}>
           <h2 id={sectionId}>{t(`inbox.section.${section}`)}</h2>
           {listed.length === 0 ? <p className="task-inbox-empty">{t("inbox.empty")}</p> : <ul>
-            {listed.map(({ session, subscribed }) => <li key={session.id}>
-              <button type="button" className="task-inbox-task" onClick={() => onOpen(session)}>
+            {listed.map(({ session, subscribed, unread }) => <li key={session.id}>
+              <button type="button" className="task-inbox-task" disabled={!onOpen} onClick={() => onOpen?.(session)}>
                 <span>{session.name}</span>
                 {section === "snoozed" && <small>{session.snooze?.until === undefined
                   ? t("inbox.indefinitely")
                   : new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(session.snooze.until)}</small>}
               </button>
               <div className="task-inbox-actions">
-                {session.inboxSnoozeAllowed && <Button disabled={!editable} onClick={() => onSnooze(session)}>
+                {pendingEntries.filter(item => item.sessionId === session.id && item.generation === session.generation.toString()).map(item =>
+                  <span key={item.operationId}>{t("inbox.offlinePending")} {!item.sent && <Button onClick={() => onCancel?.(item.operationId)}>{t("common.cancel")}</Button>}</span>)}
+                {session.inboxSnoozeAllowed && !session.archived && <Button disabled={!editable} onClick={() => onSnooze(session)}>
                   {t(section === "snoozed" ? "inbox.wake" : "inbox.snooze")}
                 </Button>}
                 {(session.archived || session.inboxSnoozeAllowed) && !(subscribed && section === "working") && <Button
-                  disabled={!editable || !session.archived && (session.state === "running" || session.state === "retrying"
-                    || subscribed && session.attention?.unread !== true)}
+                  disabled={!editable || offline && (session.archived || subscribed) || !session.archived && (session.state === "running" || session.state === "retrying"
+                    || subscribed && !unread)}
                   onPointerEnter={event => freeze(event.currentTarget)} onPointerLeave={unfreeze}
                   onFocus={event => freeze(event.currentTarget)} onBlur={unfreeze}
                   onClick={() => { setFinished(session.id); onDone(session, subscribed); }}>
@@ -109,9 +128,9 @@ export function TaskInboxPage({ snapshot, t, locale, editable, navigationOpen, o
   </main>;
 }
 
-function holdInboxPlacement(current: readonly InboxRow[], frozen: readonly InboxRow[], finished?: string): readonly InboxRow[] {
+function holdInboxPlacement<T extends InboxTaskView>(current: readonly InboxRow<T>[], frozen: readonly InboxRow<T>[], finished?: string): readonly InboxRow<T>[] {
   const remaining = new Map(current.map(row => [row.session.id, row]));
-  const visible: InboxRow[] = [];
+  const visible: InboxRow<T>[] = [];
   const settled = (section: TaskInboxSection) => section === "snoozed" || section === "archived";
   const moved = new Set<string>();
   for (const previous of frozen) {
@@ -129,7 +148,7 @@ function holdInboxPlacement(current: readonly InboxRow[], frozen: readonly Inbox
 }
 
 export function TaskSnoozeDialog({ session, t, locale, onClose, onChoose }: {
-  readonly session: SessionView;
+  readonly session: Pick<SessionView, "name">;
   readonly t: Translator;
   readonly locale: string;
   readonly onClose: () => void;

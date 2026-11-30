@@ -53,6 +53,7 @@ import { PortableSessionDialogHost, type PortableSessionImportRequest } from "./
 import { TaskCopyDialog } from "./components/TaskCopyDialog.js";
 import { taskCopySourceSupported } from "./task-copy-ui.js";
 import { authenticatedConnectionKey } from "./connection-owner.js";
+import { useOfflineTaskInbox } from "./offline-task-inbox.js";
 import type { PortableSessionImportOwner } from "./portable-session-import-connection.js";
 import { PortableSessionDropTarget } from "./components/PortableSessionDropTarget.js";
 import { SessionSplitView } from "./components/SessionSplitView.js";
@@ -181,6 +182,7 @@ const Inspector = lazy(async () => ({ default: (await import("./components/Inspe
 const SchedulesPage = lazy(async () => ({ default: (await import("./components/SchedulesPage.js")).SchedulesPage }));
 const ProjectsPage = lazy(async () => ({ default: (await import("./components/ProjectsPage.js")).ProjectsPage }));
 const TaskInboxPage = lazy(async () => ({ default: (await import("./components/TaskInboxPage.js")).TaskInboxPage }));
+const ColdTaskInboxPage = lazy(async () => ({ default: (await import("./components/TaskInboxPage.js")).ColdTaskInboxPage }));
 const TaskSnoozeDialog = lazy(async () => ({ default: (await import("./components/TaskInboxPage.js")).TaskSnoozeDialog }));
 const PartnersPage = lazy(async () => ({ default: (await import("./components/PartnersPage.js")).PartnersPage }));
 const SettingsPage = lazy(async () => ({ default: (await import("./components/SettingsPage.js")).SettingsPage }));
@@ -374,6 +376,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const [desktopPageSearchOpen, setDesktopPageSearchOpen] = useState(false);
   const actionFlightRef = useRef(0);
   const [layoutNotice, setLayoutNotice] = useState<string>();
+  const offlineInbox = useOfflineTaskInbox(controller, setLayoutNotice, t("inbox.offlineRejected"));
+  const inboxOwner = offlineInbox.offline ? offlineInbox.owner : connectionOwner;
   const [sessionProjectOverrides, setSessionProjectOverrides] = useState<ReadonlyMap<string, SessionProjectNavigationPlacement>>(() => new Map());
   const [movingSessionProjectIds, setMovingSessionProjectIds] = useState<ReadonlySet<string>>(() => new Set());
   const movingSessionProjectIdsRef = useRef<ReadonlySet<string>>(movingSessionProjectIds);
@@ -383,7 +387,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const [splitMessageForks, setSplitMessageForks] = useState<readonly SplitMessageFork[]>([]);
   const [portableExportSession, setPortableExportSession] = useState<SessionView>();
   const [taskCopyRequest, setTaskCopyRequest] = useState<{ readonly owner: string; readonly session: SessionView }>();
-  const [snoozeRequest, setSnoozeRequest] = useState<{ readonly owner: string; readonly sessionId: string }>();
+  const [snoozeRequest, setSnoozeRequest] = useState<{ readonly owner: string; readonly sessionId: string; readonly generation: bigint }>();
   const [portableImportRequest, setPortableImportRequest] = useState<PortableSessionImportRequest>();
   const portableImportOwner = useMemo<PortableSessionImportOwner | undefined>(() => connectionOwner === undefined ? undefined : {
     key: connectionOwner,
@@ -2043,7 +2047,18 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     } }} initialInvitation={deviceInvitation} t={t} /></>;
   if (state.activeProfile === undefined || state.connectionState === "disconnected") return <>{applicationMenuFeedback}{actionErrorFeedback !== null && <div className="app-banners">{actionErrorFeedback}</div>}<ConnectionScreen controller={controller} t={t} /></>;
   if (state.connectionState === "connecting" && state.snapshot.revision === 0n) return <>{applicationMenuFeedback}{actionErrorFeedback !== null && <div className="app-banners">{actionErrorFeedback}</div>}<ConnectingScreen controller={controller} t={t} /></>;
-  if (state.snapshot.revision === 0n && state.connectionState !== "connected") return <>{applicationMenuFeedback}{actionErrorFeedback !== null && <div className="app-banners">{actionErrorFeedback}</div>}<UnavailableScreen controller={controller} t={t} error={state.error} /></>;
+  if (state.snapshot.revision === 0n && state.connectionState !== "connected") {
+    const cached = offlineInbox.coldSources;
+    return <>{applicationMenuFeedback}{actionErrorFeedback !== null && <div className="app-banners">{actionErrorFeedback}</div>}
+      {cached && state.route.kind === "taskInbox" ? <Suspense fallback={<LoadingScreen label={t("common.loading")} body={t("inbox.title")} />}>
+        <ColdTaskInboxPage key={offlineInbox.owner} t={t} locale={state.effectiveLocale}
+          sources={cached.map(row => ({ ...row, session: offlineInbox.project(row.session) }))}
+          pendingEntries={offlineInbox.entries} onCancel={id => runAction("inbox-cancel:" + id, () => offlineInbox.cancel(id))}
+          onQueue={(session, choice) => runAction("offline-inbox:" + session.id, () => offlineInbox.queue(session, choice))}
+          onBack={() => controller.navigate({ kind: "session" })} />
+      </Suspense> : <UnavailableScreen controller={controller} t={t} error={state.error}
+        onOpenInbox={cached ? () => controller.navigate({ kind: "taskInbox" }) : undefined} />}</>;
+  }
 
   const preferredNavigation = auxiliaryApplicationWindow ? sessionWindowNavigation : {
     mode: state.preferences.navigationMode,
@@ -2415,21 +2430,31 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     }
     runAction(`unarchive:${session.id}`, () => controller.archiveSession(session.id, false));
   };
-  const applySnooze = (sessionId: string, choice: TaskSnoozeChoice, owner: string): void => {
-    if (authenticatedConnectionKey(controllerRef.current.state) !== owner) return;
+  const applySnooze = (sessionId: string, generation: bigint, choice: TaskSnoozeChoice, owner: string): void => {
+    if (inboxOwner !== owner) return;
     setSnoozeRequest(undefined);
+    if (offlineInbox.offline) {
+      const task = controllerRef.current.state.snapshot.sessions.find(row => row.id === sessionId && row.generation === generation);
+      if (task) runAction(`snooze:${sessionId}`, () => offlineInbox.queue(task, choice));
+      return;
+    }
+    if (authenticatedConnectionKey(controllerRef.current.state) !== owner) return;
     runAction(`snooze:${sessionId}`, () => controllerRef.current.setSessionSnooze(sessionId, choice));
   };
   const requestSessionSnooze = (session: SessionView): void => {
-    if (connectionOwner === undefined || authenticatedConnectionKey(controllerRef.current.state) !== connectionOwner) return;
+    if (!inboxOwner || !offlineInbox.offline && authenticatedConnectionKey(controllerRef.current.state) !== inboxOwner) return;
     const current = controllerRef.current.state.snapshot.sessions.find(task => task.id === session.id);
     if (current?.inboxSnoozeAllowed !== true) return;
-    if (taskSnoozeDeadline(current.snooze) > Date.now()) applySnooze(current.id, "wake", connectionOwner);
-    else setSnoozeRequest({ owner: connectionOwner, sessionId: current.id });
+    if (taskSnoozeDeadline(offlineInbox.project(current).snooze) > Date.now()) applySnooze(current.id, current.generation, "wake", inboxOwner);
+    else setSnoozeRequest({ owner: inboxOwner, sessionId: current.id, generation: current.generation });
   };
-  const snoozeSession = snoozeRequest?.owner === connectionOwner
-    && state.snapshot.sessions.find(task => task.id === snoozeRequest?.sessionId && task.inboxSnoozeAllowed);
+  const snoozeSession = snoozeRequest?.owner === inboxOwner
+    && state.snapshot.sessions.find(task => task.id === snoozeRequest?.sessionId && task.generation === snoozeRequest?.generation && task.inboxSnoozeAllowed);
   const completeInboxTask = (session: SessionView, subscribed: boolean): void => {
+    if (offlineInbox.offline) {
+      if (!session.archived && !subscribed) runAction(`inbox-complete:${session.id}`, () => offlineInbox.queue(session, "complete"));
+      return;
+    }
     if (session.archived || !subscribed) { requestArchiveSession(session); return; }
     const attention = session.attention;
     if (!attention?.unread) return;
@@ -2911,8 +2936,10 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
           {state.route.kind === "files" && <main className="empty-session-page"><EmptyState icon={<AlertTriangle />} title={t("workspace.filesLoadFailed")} body={t("workspace.noWorkspace")} action={<Button onClick={() => { const sessionId = activeSession?.id; controller.navigate(sessionId === undefined ? { kind: "session" } : { kind: "session", sessionId }); }}>{t("workspace.filesBack")}</Button>} /></main>}
           {state.route.kind === "schedules" && <SchedulesPage controller={controller} schedules={state.snapshot.schedules} sessions={state.snapshot.sessions} targets={state.snapshot.targets} models={state.snapshot.models} backends={state.snapshot.backends} extraDirectories={state.snapshot.extraDirectories} focusScheduleId={state.route.scheduleId} locale={state.effectiveLocale} t={t} runAction={runAction} onOpenNavigation={() => setWindowNavigationOpen(true)} prepareSessionRemoval={prepareWorktreeRemoval} />}
           {state.route.kind === "projects" && <ProjectsPage controller={controller} snapshot={state.snapshot} focusProjectId={state.route.projectId} t={t} runAction={runAction} onOpenNavigation={() => setWindowNavigationOpen(true)} prepareSessionRemoval={prepareWorktreeRemoval} />}
-          {state.route.kind === "taskInbox" && <TaskInboxPage key={state.activeProfile?.id} snapshot={state.snapshot}
-            t={t} locale={state.effectiveLocale} editable={connectionOwner !== undefined} navigationOpen={navigationOpen}
+          {state.route.kind === "taskInbox" && <TaskInboxPage key={state.activeProfile?.id}
+            snapshot={offlineInbox.offline ? { ...state.snapshot, sessions: state.snapshot.sessions.map(offlineInbox.project) } : state.snapshot}
+            offline={offlineInbox.offline} pendingEntries={offlineInbox.entries} onCancel={id => runAction("inbox-cancel:" + id, () => offlineInbox.cancel(id))}
+            t={t} locale={state.effectiveLocale} editable={inboxOwner !== undefined} navigationOpen={navigationOpen}
             onOpenNavigation={() => setWindowNavigationOpen(true)} onOpen={(session) => controller.navigate({ kind: "session", sessionId: session.id })}
             onSnooze={requestSessionSnooze} onDone={completeInboxTask} />}
           {state.route.kind === "partners" && (state.route.groupId === undefined
@@ -2974,7 +3001,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       />
       {snoozeRequest && snoozeSession && <Suspense fallback={null}><TaskSnoozeDialog session={snoozeSession}
         t={t} locale={state.effectiveLocale} onClose={() => setSnoozeRequest(undefined)}
-        onChoose={choice => applySnooze(snoozeRequest.sessionId, choice, snoozeRequest.owner)} /></Suspense>}
+        onChoose={choice => applySnooze(snoozeRequest.sessionId, snoozeRequest.generation, choice, snoozeRequest.owner)} /></Suspense>}
       <TaskTagDialog
         session={taskTagSessionId === undefined ? undefined : state.snapshot.sessions.find((session) => session.id === taskTagSessionId)}
         catalog={state.snapshot.taskTags}
@@ -3255,9 +3282,9 @@ function ConnectingScreen({ controller, t }: { readonly controller: ReturnType<t
   return <main className="full-state" aria-busy="true"><div className="loading-avatar" aria-hidden="true" /><Spinner label={t("connection.connecting")} /><h1>{t("connection.connecting")}</h1><p>{controller.state.activeProfile?.name}<br /><span>{controller.state.activeProfile?.origin}</span></p><Button tone="ghost" onClick={() => void controller.disconnect()}>{t("common.cancel")}</Button></main>;
 }
 
-function UnavailableScreen({ controller, t, error }: { readonly controller: ReturnType<typeof useAppController>; readonly t: (key: Parameters<typeof translate>[1]) => string; readonly error?: string }): JSX.Element {
+function UnavailableScreen({ controller, t, error, onOpenInbox }: { readonly controller: ReturnType<typeof useAppController>; readonly t: (key: Parameters<typeof translate>[1]) => string; readonly onOpenInbox?: () => void; readonly error?: string }): JSX.Element {
   const profile = controller.state.activeProfile;
-  return <main className="full-state"><div className="full-state__error"><ServerCrash aria-hidden="true" /></div><h1>{t("connection.failed")}</h1><p>{error ?? t("error.snapshotUnavailable")}</p><div className="full-state__actions">{profile !== undefined && <Button tone="primary" onClick={() => void controller.connect(profile)}><RefreshCcw aria-hidden="true" />{t("connection.reconnect")}</Button>}<Button onClick={() => void controller.disconnect()}>{t("common.back")}</Button></div></main>;
+  return <main className="full-state"><div className="full-state__error"><ServerCrash aria-hidden="true" /></div><h1>{t("connection.failed")}</h1><p>{error ?? t("error.snapshotUnavailable")}</p><div className="full-state__actions">{profile !== undefined && <Button tone="primary" onClick={() => void controller.connect(profile)}><RefreshCcw aria-hidden="true" />{t("connection.reconnect")}</Button>}{onOpenInbox && <Button onClick={onOpenInbox}>{t("inbox.title")}</Button>}<Button onClick={() => void controller.disconnect()}>{t("common.back")}</Button></div></main>;
 }
 
 function EmptySessionPage({ navigationOpen, linkedSessionRecoveryBody, t, onOpenNavigation, onOpenConnections, onNewTask }: { readonly navigationOpen: boolean; readonly linkedSessionRecoveryBody?: string; readonly t: (key: Parameters<typeof translate>[1]) => string; readonly onOpenNavigation: () => void; readonly onOpenConnections: () => void; readonly onNewTask: () => void }): JSX.Element {

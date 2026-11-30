@@ -1,5 +1,6 @@
 import type { AttachmentDraft, BrowserCommentDraftItem, ComposerDraft, ComposerMentionDraft, ConnectionProfile, LocalePreference, MachineCacheView, NewSessionLocalDraft, PendingExtensionSuggestionView, PendingExtensionUseView, PermissionMode, Theme } from "./model.js";
 import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type ImageAnnotationStroke } from "./image-annotations.js";
+import { offlineInboxProfileKeyPrefix } from "@joko/contracts";
 import { normalizeEndpointTransport, rememberEndpointTransport, rememberEndpointTrust, retainIrohRelayRequest, selectEndpointTransport, trustedEndpointTransport, type RetainedIrohRelayRequest } from "@joko/connection-transport/trust";
 import { builtinSkillIntentForText } from "./builtin-skill-intent.js";
 import { normalizeBrowserCommentStyleChanges, normalizeBrowserCommentTarget, sanitizeBrowserCommentPageUrl } from "./browser-comment-draft.js";
@@ -741,9 +742,12 @@ export class LocalState {
     await transactionDone(transaction);
   }
 
-  async deleteMachineCache(profileId: string): Promise<void> {
+  async deleteMachineCache(profileId: string, owner?: ConnectionProfile): Promise<void> {
     const transaction = this.#database.transaction(MACHINE_CACHE_STORE, "readwrite");
-    transaction.objectStore(MACHINE_CACHE_STORE).delete(profileId);
+    const rows = transaction.objectStore(MACHINE_CACHE_STORE);
+    const cache = owner ? normalizeMachineCache(await requestResult(rows.get(profileId))) : undefined;
+    if (!owner || cache && cache.serverId === owner.serverId && cache.origin === owner.origin
+      && (cache.deviceId === undefined || cache.deviceId === owner.deviceId)) rows.delete(profileId);
     await transactionDone(transaction);
   }
 
@@ -876,7 +880,8 @@ export class LocalState {
     this.#volatileSecrets.delete(`transport:${profileId}`);
     await window.jokoDesktop?.credentials.delete(profileId);
     if (window.jokoDesktop?.credentials !== undefined) await window.jokoDesktop.credentials.delete(await endpointTransportCredentialId(profileId));
-    const transaction = this.#database.transaction(SECRET_STORE, "readwrite");
+    const transaction = this.#database.transaction([SECRET_STORE, MACHINE_CACHE_STORE], "readwrite");
+    transaction.objectStore(MACHINE_CACHE_STORE).delete(profileId);
     transaction.objectStore(SECRET_STORE).delete(profileId);
     transaction.objectStore(SECRET_STORE).delete(`entries_${profileId}`);
     transaction.objectStore(SECRET_STORE).delete(`transport:${profileId}`);
@@ -897,6 +902,10 @@ export class LocalState {
     transaction.objectStore(SECRET_STORE).delete(`transport:${id}`);
     transaction.objectStore(MACHINE_CACHE_STORE).delete(id);
     await transactionDone(transaction);
+    const prefix = offlineInboxProfileKeyPrefix(id), storage = window.localStorage;
+    if (!storage) return;
+    const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index)).filter((key): key is string => key?.startsWith(prefix) === true);
+    for (const key of keys) await withLocalReceiptLock(window, key, async () => storage.removeItem(key));
   }
 
   async saveDraft(serverId: string, profileId: string, sessionId: string, draft: ComposerDraft, surface: SessionDraftSurface = "application"): Promise<void> {

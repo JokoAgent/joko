@@ -90,6 +90,7 @@ async function fixture(savedCredential = credential) {
       version: { revision: { value: 3n } } }], workspaces: [{ workspaceId: "workspace", targetId: "target",
       kind: WorkspaceKind.USER_PROJECT }], sessions: [{ sessionId: "session", backendId: "backend", targetId: "target",
       state: SessionState.IDLE, permissionMode: PermissionMode.ASK, nativeBinding: { runtimeGeneration: nativeGeneration },
+      inboxSnoozeAllowed: true, lastActivityAt: { seconds: 1n, nanos: 0 },
       version: { revision: { value: 9n } } }] });
   const detail = clone(SnapshotSchema, owner);
   detail.snapshotId = "session-snapshot";
@@ -174,6 +175,28 @@ async function preparedFixture() {
 }
 
 describe("durable ordinary mobile task inputs", () => {
+  it("recovers an offline inbox choice from the authenticated cached task on the original phone", async () => {
+    const f = await fixture(), first = f.makeClient();
+    await first.client.start();
+    expect(first.client.canQueueOfflineInbox()).toBe(true);
+    expect(await first.client.queueOfflineInbox("session", nativeGeneration + 1n, "complete")).toBe(false);
+    expect(await first.client.queueOfflineInbox("session", nativeGeneration, "indefinitely")).toBe(true);
+    expect(first.client.offlineInboxProjection()?.sessions[0]?.snooze?.setAt).toBeDefined();
+    const [queued] = first.client.offlineInboxEntries();
+    expect(queued).toMatchObject({ sent: false, activityAt: 1000, generation: nativeGeneration.toString() });
+    expect(f.network.submit).not.toHaveBeenCalled();
+    first.client.dispose();
+    f.network.submit.mockImplementationOnce(async (cred, operationId, mutation) => create(OperationSchema, {
+      operationId, connectionId: cred.connectionId, mutation, state: OperationState.SUCCEEDED }));
+    f.online();
+    const second = f.makeClient(); await second.client.start();
+    await vi.waitFor(() => expect(f.network.submit).toHaveBeenCalledTimes(1));
+    expect(f.network.submit.mock.calls[0]?.slice(0, 3)).toMatchObject([credential, queued!.operationId, {
+      payload: { case: "applyOfflineInboxIntent", value: { sessionId: "session", runtimeGeneration: nativeGeneration, choice: { case: "indefinitely" } } }
+    }]);
+    await vi.waitFor(() => expect(second.client.offlineInboxEntries()).toEqual([]));
+  });
+
   it.each([false, true])("queues on cold prepared-route outage and recovers the original input on the verified backup (already saved=%s)", async alreadySaved => {
     const f = await preparedFixture(), first = f.makeClient();
     vi.mocked(resolvePreparedConnection).mockRejectedValueOnce(new ConnectError("Both prepared routes are offline", Code.Unavailable));

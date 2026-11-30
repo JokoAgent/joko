@@ -256,6 +256,7 @@ message OperationMutation {
     CancelBrowserDownloadMutation cancel_browser_download = 234;
     ConfirmProviderModelWithdrawalsMutation confirm_provider_model_withdrawals = 235;
     SetSessionSnoozeMutation set_session_snooze = 236;
+    ApplyOfflineInboxIntentMutation apply_offline_inbox_intent = 237;
   }
 }
 
@@ -742,6 +743,22 @@ message SetSessionSnoozeMutation {
     google.protobuf.Timestamp until = 2;
     bool indefinitely = 3;
     bool wake = 4;
+  }
+}
+
+// A controller's cached host-clock anchors. Only the original task incarnation may apply the intent.
+message ApplyOfflineInboxIntentMutation {
+  string session_id = 1;
+  string backend_id = 2;
+  string target_id = 3;
+  uint64 runtime_generation = 4;
+  google.protobuf.Timestamp based_on_activity_at = 5;
+  google.protobuf.Timestamp based_on_user_input_at = 6;
+  oneof choice {
+    google.protobuf.Timestamp until = 7;
+    bool indefinitely = 8;
+    bool wake = 9;
+    bool complete = 10;
   }
 }
 

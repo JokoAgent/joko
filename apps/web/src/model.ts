@@ -48,12 +48,29 @@ export interface MachineSessionCacheView {
   readonly attentionUnread?: boolean;
   readonly interactionKind?: InteractionView["kind"];
   readonly taskTags: readonly TaskTagDisplayView[];
+  readonly inbox?: {
+    readonly targetId: string; readonly generation: string; readonly lastUserInputAt?: number;
+    readonly snooze?: { readonly setAt: number; readonly until?: number };
+    readonly allowed: boolean; readonly subscribed: boolean; readonly teammate: boolean;
+  };
 }
 
-/** Content-light owner cache used only to keep remote task navigation available while a node is offline. */
+export type InboxTaskView = Pick<SessionView, "id" | "name" | "generation" | "backendId" | "targetId" | "updatedAt"
+  | "lastUserInputAt" | "snooze" | "archived" | "pinned" | "state" | "inboxSnoozeAllowed">;
+
+export interface InboxTaskSource<T extends InboxTaskView = InboxTaskView> {
+  readonly session: T;
+  readonly subscribed: boolean;
+  readonly awaiting: boolean;
+  readonly unread: boolean;
+  readonly teammate: boolean;
+}
+
+/** Content-light navigation and host-validated offline inbox anchors for a saved machine. */
 export interface MachineCacheView {
   readonly profileId: string;
   readonly serverId: string;
+  readonly deviceId?: string;
   readonly name: string;
   readonly origin: string;
   readonly updatedAt: number;
@@ -6442,6 +6459,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   deleteTaskTag(originSessionId: string, preview: TaskTagDeletePreviewView): Promise<void>;
   suggestSessionTitle(sessionId: string, signal?: AbortSignal): Promise<SessionTitleSuggestionView>;
   pinSession(sessionId: string, pinned: boolean): Promise<void>;
+  offlineInboxOperation?(profile: ConnectionProfile, operationId: string, intent: import("@joko/contracts").ApplyOfflineInboxIntentMutation | undefined,
+    signal: AbortSignal): Promise<import("@joko/contracts").Operation | undefined>;
   setSessionSnooze(sessionId: string, choice: import("@joko/contracts").TaskSnoozeChoice): Promise<void>;
   archiveSession(sessionId: string, archived: boolean, archiveConfirmation?: string, projectId?: string): Promise<void>;
   openSideChat(sessionId: string, expectedGeneration: bigint, options?: {
