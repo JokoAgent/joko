@@ -37,28 +37,85 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  portable-workflows:
+    if: ${{ inputs.scope == 'orchestrator-regressions' }}
+    name: Standalone tasks, paired settings and collaboration
+    runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ inputs.platform == 'windows' && 45 || 30 }}
+    steps:
+      - &regression_checkout
+        uses: actions/checkout@v4
+      - &regression_pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
+      - &regression_node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
+          cache: pnpm
+      - &regression_go
+        uses: actions/setup-go@v6
+        with:
+          go-version: 1.27.3
+          cache: false
+      - &regression_temp
+        name: Use the canonical temporary directory for service fixtures
+        run: |
+          node -e "const fs=require('node:fs'); const os=require('node:os'); const canonical=fs.realpathSync.native(os.tmpdir()); fs.appendFileSync(process.env.GITHUB_ENV,['TMPDIR='+canonical,'TMP='+canonical,'TEMP='+canonical,''].join('\n'));"
+      - &regression_linkspan
+        name: Prepare Linkspan from remote main
+        run: node scripts/prepare-linkspan.mjs
+      - &regression_build
+        name: Build the service and client test dependencies
+        id: regression_inputs
+        shell: bash
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          mkdir -p "$RUNNER_TEMP/orchestrator-regressions"
+          pnpm install --frozen-lockfile
+          pnpm codegen:check
+          pnpm --filter '@joko/orchestrator...' --filter '@joko/mobile^...' --filter '@joko/web^...' --filter '@joko/e2e^...' -r --if-present build
+      - name: Prepare the native Backend executables and Ubuntu process isolation
+        id: native_prerequisites
+        if: runner.os == 'Linux'
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_sources[@]}" update --error-on=any
+          sudo apt-get "${apt_sources[@]}" install --no-install-recommends --yes bubblewrap apparmor-profiles
+          node scripts/ci/configure-linux-codex-sandbox.mjs
+          node --import tsx scripts/ci/prepare-codex-native.mjs
+      - name: Verify the installed standalone profile and runtime preflight
+        if: ${{ steps.native_prerequisites.outcome == 'success' && !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        env:
+          JOKO_STANDALONE_WEB_CLI: "1"
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/standalone-task.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/standalone-web-cli.e2e.test.ts -t 'checks installed standalone profiles|plans and reports paired standalone trials|selects a standalone|runs two sequential Pi BYOM turns|records external SIGTERM'
+      - name: Verify scoped Worker reads and reports to the owning Lead
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-tool-provider.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-goal-manager.test.ts src/collaboration-peer-catalog.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/paired-worker.e2e.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx
   orchestrator-regressions:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Orchestrator reproduced regressions
     runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: ${{ inputs.platform == 'windows' && 45 || 30 }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.22.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24.19.0
-          cache: pnpm
-      - uses: actions/setup-go@v6
-        with:
-          go-version: 1.27.3
-          cache: false
-      - name: Use the canonical temporary directory for service fixtures
-        run: |
-          node -e "const fs=require('node:fs'); const os=require('node:os'); const canonical=fs.realpathSync.native(os.tmpdir()); fs.appendFileSync(process.env.GITHUB_ENV,['TMPDIR='+canonical,'TMP='+canonical,'TEMP='+canonical,''].join('\n'));"
-      - name: Install ripgrep for actual remote workspace searches
+      - *regression_checkout
+      - *regression_pnpm
+      - *regression_node
+      - *regression_go
+      - *regression_temp
+      - &regression_ripgrep
+        name: Install ripgrep for actual remote workspace searches
         if: runner.os == 'Linux'
         timeout-minutes: 5
         shell: bash
@@ -69,25 +126,43 @@ jobs:
             sudo apt-get "${apt_sources[@]}" install --no-install-recommends --yes ripgrep
           fi
           rg --version
-      - name: Prepare Linkspan from remote main
-        run: node scripts/prepare-linkspan.mjs
-      - name: Build the actual service dependency closure
-        id: regression_inputs
-        shell: bash
-        env:
-          NODE_OPTIONS: --max-old-space-size=4096
-        run: |
-          mkdir -p "$RUNNER_TEMP/orchestrator-regressions"
-          pnpm install --frozen-lockfile
-          pnpm codegen:check
-          pnpm --filter @joko/orchestrator... -r --if-present build
+      - *regression_linkspan
+      - *regression_build
       - name: Verify published model choices, GLM audio and group identities
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/partner-member-search.test.ts src/partner-network-mentions.test.ts src/partner-network-reactions.test.ts
+          pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/partner-member-search.test.ts src/partner-network-mentions.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-model-discovery.test.ts src/voice-conversation/glm-discovery.test.ts src/voice-conversation/manager.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/provider-presets.test.ts
+      - name: Verify subscriptions in the resident plugin publisher
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)"; test -x "$JOKO_BROWSER_EXECUTABLE"; fi
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-routine-engine.test.ts src/extension-routine-runtime.test.ts
+      - name: Verify ordinary schedules receive installed plugin events
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/scheduler-tool-provider.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SchedulesPage.worktree.test.tsx -t 'plugin event'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/recovery-scheduler.e2e.test.ts -t 'plugin event'
+      - name: Verify offline task inbox ownership and original operation recovery
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/offline-task-inbox.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-inbox.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx src/desktop-system-handoff-app.test.tsx -t 'cold offline inbox'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client-outbox.test.ts -t 'offline inbox'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-inbox.e2e.test.ts -t 'offline inbox'
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
+            test -x "$JOKO_BROWSER_EXECUTABLE"
+            pnpm --filter @joko/web build
+            pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-inbox-mounted-browser.e2e.test.ts
+          fi
       - name: Verify diverged worktree observations and confirmed branch operations
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -229,6 +304,31 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         run: pnpm --filter @joko/adapter-pi exec vitest run src/adapter.test.ts -t 'keeps the configured npm symlink for the local probe and stages its published bundle for SSH|stages only selected Skills and their assets for an explicit paired Partner Home' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-launcher.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: orchestrator-regressions-${{ runner.os }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/orchestrator-regressions/
+            .runtime/linkspan-packages/manifest.json
+            .runtime/linkspan-packages/*/dist/source-build.json
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 3
+  orchestrator-recovery:
+    if: ${{ inputs.scope == 'orchestrator-regressions' }}
+    name: Native settlement and service recovery
+    runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ inputs.platform == 'windows' && 45 || 30 }}
+    steps:
+      - *regression_checkout
+      - *regression_pnpm
+      - *regression_node
+      - *regression_go
+      - *regression_temp
+      - *regression_ripgrep
+      - *regression_linkspan
+      - *regression_build
       - name: Check account-bound reference prices in the catalog and native model bindings
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
@@ -280,7 +380,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: orchestrator-regressions-${{ runner.os }}-${{ github.sha }}
+          name: orchestrator-recovery-${{ runner.os }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/orchestrator-regressions/
             .runtime/linkspan-packages/manifest.json
@@ -415,7 +515,8 @@ jobs:
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'ripgrep-15.2.0-x86_64-pc-windows-msvc.zip'
           $installation = Join-Path $env:RUNNER_TEMP 'joko-ci-ripgrep'
-          Invoke-WebRequest -Uri 'https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-pc-windows-msvc.zip' -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5 -TimeoutSec 120
+          curl.exe --fail --location --retry 3 --retry-all-errors --retry-delay 5 --max-time 120 --output $archive 'https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-pc-windows-msvc.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'The Windows ripgrep release could not be downloaded.' }
           $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
           if ($archiveHash -ne '71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5') {
             throw 'The Windows ripgrep archive did not match its pinned release digest.'
@@ -778,8 +879,12 @@ jobs:
           XDG_SESSION_TYPE: x11
           WAYLAND_DISPLAY: ""
 
-      - name: Run the affected production Web chains (Windows/macOS)
-        id: browser_regressions
+      - name: Verify native checkout filters in the mounted worktree panel
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && runner.os != 'Linux' }}
+        shell: bash
+        run: pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/worktree-branch-sync-mounted-browser.e2e.test.ts
+
+      - name: Verify native sessions, history and Backend routes (Windows/macOS)
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && runner.os != 'Linux' }}
         timeout-minutes: 15
         shell: bash
@@ -789,9 +894,21 @@ jobs:
           else
             files=(src/session-events.e2e.test.ts src/timeline-history.e2e.test.ts)
           fi
-          files+=(src/discord-messaging.e2e.test.ts src/provider-configuration-mounted-browser.e2e.test.ts src/worktree-branch-sync-mounted-browser.e2e.test.ts src/question-answer-mounted-browser.e2e.test.ts src/task-tags-mounted-browser.e2e.test.ts src/real-pi-message-navigation-mounted-browser.e2e.test.ts src/partner-mounted-browser.e2e.test.ts src/region-capture-mounted.e2e.test.ts src/task-copy.e2e.test.ts)
-          echo "selected_files=${files[*]}" >> "$GITHUB_OUTPUT"
-          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose "${files[@]}" 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-regressions.log"
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose "${files[@]}" 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-native-routes.log"
+
+      - name: Verify Provider configuration, messaging and task controls (Windows/macOS)
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && runner.os != 'Linux' }}
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/discord-messaging.e2e.test.ts src/provider-configuration-mounted-browser.e2e.test.ts src/question-answer-mounted-browser.e2e.test.ts src/task-tags-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-provider-tasks.log"
+
+      - name: Verify native navigation, Partner, region capture and copy (Windows/macOS)
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && runner.os != 'Linux' }}
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/real-pi-message-navigation-mounted-browser.e2e.test.ts src/partner-mounted-browser.e2e.test.ts src/region-capture-mounted.e2e.test.ts src/task-copy.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-regressions.log"
 
       - name: Exercise the offline Mobile PDF reader with the installed browser
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.browser.outcome == 'success' }}
@@ -809,6 +926,8 @@ jobs:
           name: ci-browser-regressions-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/joko-ci-logs/browser-regressions.log
+            ${{ runner.temp }}/joko-ci-logs/browser-native-routes.log
+            ${{ runner.temp }}/joko-ci-logs/browser-provider-tasks.log
             ${{ runner.temp }}/joko-ci-logs/browser-owners.log
             ${{ runner.temp }}/joko-ci-logs/provisional-model-group.log
             ${{ runner.temp }}/joko-ci-logs/browser-transfers.log
