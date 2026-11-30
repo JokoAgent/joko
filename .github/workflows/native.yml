@@ -172,34 +172,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pnpm 11.22.0
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.22.0
-          run_install: false
-
       - name: Install Node.js 24.19.0
         uses: actions/setup-node@v4
         with:
           node-version: 24.19.0
-          cache: pnpm
-
-      - name: Install the source build toolchain
-        uses: actions/setup-go@v6
-        with:
-          go-version: 1.27.3
-          cache: false
 
       - name: Prepare isolated logs and canonical temporary directory
         run: |
           mkdir -p "$RUNNER_TEMP/joko-native-logs"
           node -e "const fs=require('node:fs'); const os=require('node:os'); const canonical=fs.realpathSync(os.tmpdir()); fs.appendFileSync(process.env.GITHUB_ENV,['TMPDIR='+canonical,'TMP='+canonical,'TEMP='+canonical,''].join('\n'));"
-
-      - name: Prepare Linkspan from remote main
-        run: node scripts/prepare-linkspan.mjs
-      - name: Install locked JavaScript dependencies without product build hooks
-        id: dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/pnpm-install.log"
 
       - name: Execute the existing macOS native signing transaction fixtures
         id: signing

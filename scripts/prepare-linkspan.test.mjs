@@ -21,7 +21,12 @@ test('retries confirmed tool download failures once on the same empty output and
     + '[TypeError: fetch failed] {\n  [cause]: Error: read ECONNRESET\n  }\n' });
   const bodyReset = Object.assign(new Error('Consumer build failed'), { stderr: browserFetchFailure.stderr.replace(
     '[TypeError: fetch failed] {', 'TypeError: terminated\n    at Fetch.onAborted (node:internal/deps/undici/undici:13842:53)\n    at TCP.done (node:internal/tls/wrap:770:7) {') });
-  const retryable = [dnsFailure, browserFetchFailure, bodyReset];
+  const archiveFailure = Object.assign(new Error('Consumer build failed'), { stderr: [
+    'Error: Command failed: C:\\node\\node.exe C:\\pnpm\\pnpm.cjs build:browser-runtimes',
+    'Error: The fixed WASM build tool could not be fetched.',
+    '    at downloadFixedArchive (file:///D:/a/joko/joko/.runtime/linkspan-source/packages/iroh-wasm/scripts/toolchains.mjs:29:41)'
+  ].join('\r\r\n') });
+  const retryable = [dnsFailure, browserFetchFailure, bodyReset, archiveFailure];
   try {
     await mkdir(output);
     for (const failure of retryable) {
@@ -42,7 +47,9 @@ test('retries confirmed tool download failures once on the same empty output and
       browserFetchFailure.stderr.replace('build:browser-runtimes', 'build'),
       browserFetchFailure.stderr.replace('read ECONNRESET', 'The fixed WASM build tool failed integrity verification.'),
       bodyReset.stderr.replace('read ECONNRESET', 'The fixed WASM build tool failed integrity verification.'),
-      bodyReset.stderr.replace('build:browser-runtimes', 'build')]) {
+      bodyReset.stderr.replace('build:browser-runtimes', 'build'),
+      archiveFailure.stderr.replace('could not be fetched', 'failed integrity verification'),
+      archiveFailure.stderr.replace('iroh-wasm/scripts/toolchains', 'other/toolchains')]) {
       let calls = 0;
       const failure = Object.assign(new Error('Consumer build failed'), { stderr });
       await assert.rejects(buildSourceConsumers(checkout, output, async () => { calls++; throw failure; }), failure);
