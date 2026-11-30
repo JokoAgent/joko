@@ -12,12 +12,14 @@ import {
   ListManagedModelRuntimesResponseSchema,
   ListSessionTimelineResponseSchema,
   MessageRole,
+  OperationSchema,
   OperationState,
   SharedTaskAuthorSchema,
   SnapshotSchema,
   StreamEventsResponseSchema,
   SubmitOperationResponseSchema,
   type Event,
+  type Operation,
   type SubmitOperationRequest
 } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -110,6 +112,56 @@ describe("input preparation and admission", () => {
       expect(submission.mutation?.preconditions[0]?.expectedRevision).toBeUndefined();
     }
     gateway.disconnect();
+  });
+
+  it("confirms an ordinary input on its original queue item when both idempotent submission responses are lost", async () => {
+    const submissions: SubmitOperationRequest[] = [], receipts: string[] = [];
+    let recover = (operation: Operation) => operation;
+    let retryError = Code.Unavailable;
+    const profile: ConnectionProfile = { id: "original-owner", serverId: "node", deviceId: "device", name: "Browser", origin: "http://127.0.0.1:4318" };
+    const transport = {
+      unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
+        let message;
+        if (method.localName === "getSnapshot") message = create(GetSnapshotResponseSchema, { snapshot: {} });
+        else if (method.localName === "submitOperation") {
+          const code = submissions.some(request => request.operationId === input.operationId) ? retryError : Code.Unavailable;
+          submissions.push(input); throw new ConnectError("The admitted input's response was lost", code);
+        } else if (method.localName === "getOperation") {
+          receipts.push(input.operationId);
+          const first = submissions.find(row => row.operationId === input.operationId)!;
+          message = create(GetOperationResponseSchema, { operation: recover(create(OperationSchema, { operationId: input.operationId, connectionId: profile.id, mutation: first.mutation,
+            state: OperationState.SUCCEEDED, result: { payload: { case: "queueItem", value: { queueItemId: "queued-original", sessionId: "task", sourceId: first.operationId } } } })) });
+        } else throw new Error(`Unexpected RPC ${method.localName}`);
+        return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message };
+      }),
+      stream: vi.fn(async (method: any) => ({ stream: true, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: idleStream() }))
+    } as Transport;
+    const gateway = createOrchestratorGateway(profile, "secret", {}, () => transport);
+    try {
+      await gateway.connect();
+      const send = () => gateway.send("task", { text: "One original input", attachments: [], mentions: [], deliveryMode: "prompt" }, { expectedGeneration: 3n });
+      await expect(send()).resolves.toBeUndefined();
+      expect(submissions).toHaveLength(2); expect(new Set(submissions.map(value => value.operationId)).size).toBe(1);
+      expect(receipts).toEqual([submissions[0]!.operationId]);
+      const operationId = "11111111-1111-4111-8111-111111111111";
+      const beforeDispatch = vi.fn<(digest: string) => Promise<void>>().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Local preparation interrupted"));
+      await expect(gateway.send("task", { text: "One interrupted retry", attachments: [], mentions: [], deliveryMode: "prompt" },
+        { expectedGeneration: 3n, original: { operationId, beforeDispatch } })).resolves.toBeUndefined();
+      expect(submissions.filter(row => row.operationId === operationId)).toHaveLength(1);
+      expect(beforeDispatch).toHaveBeenCalledTimes(2); expect(receipts.at(-1)).toBe(operationId);
+      retryError = Code.PermissionDenied;
+      await expect(send()).resolves.toBeUndefined();
+      expect(receipts.at(-1)).toBe(submissions.at(-1)!.operationId);
+      for (const change of [
+        (operation: Operation) => ({ ...operation, connectionId: "foreign-owner" }),
+        (operation: Operation) => ({ ...operation, operationId: "foreign-operation" }),
+        (operation: Operation) => ({ ...operation, mutation: operation.mutation && { ...operation.mutation, preconditions: [] } }),
+        (operation: Operation) => ({ ...operation, result: undefined })
+      ]) {
+        recover = change;
+        await expect(send()).rejects.toMatchObject({ code: "INPUT_ADMISSION_UNKNOWN" });
+      }
+    } finally { gateway.disconnect(); }
   });
 
   it("reads the original edited input when both the submission receipt and its first lookup are lost", async () => {

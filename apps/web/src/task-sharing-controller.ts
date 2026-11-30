@@ -81,7 +81,7 @@ export function createTaskSharingController(input: {
       }, taskSource: source,
         sessionAccess: input.access(), route: { kind: "session", sessionId: source.sessionId, profileId: source.homeProfileId } }; }
       if (property === "taskSourceKey") return taskSourceKey(source);
-      if (property === "taskSharing" || property === "appDefaultModelUi") return undefined;
+      if (property === "taskSharing" || property === "appDefaultModelUi" || property === "inputRecovery") return undefined;
       if (Object.hasOwn(methods, property)) return methods[property as keyof typeof methods];
       if (functions.has(property)) return functions.get(property);
       const method = taskMethods.has(property) ? (...args: unknown[]) => {

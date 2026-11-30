@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BackendView, QueueItemView } from "../model.js";
-import { ComposerOperationGuard, composerQueueWindow, getComposerSendShortcutLabel, hasPendingComposerQueueItems, pauseQueueThenAbort, pauseQueueThenAbortRetry, resolveComposerAttachmentPolicy, resolveComposerEnterIntent, resolveComposerEscapeIntent, resolveComposerHistoryKey, resolveComposerPaletteKey, resolveQueueReorderShortcut, resolveTypedComposerPalette, resolveUserShellDraft, type ComposerEnterEvent } from "./composer-behavior.js";
+import { ComposerOperationGuard, composerQueueWindow, getComposerSendShortcutLabel, hasPendingComposerQueueItems, pauseQueueThenAbort, pauseQueueThenAbortRetry, preferredComposerDeliveryMode, resolveComposerAttachmentPolicy, resolveComposerEnterIntent, resolveComposerEscapeIntent, resolveComposerHistoryKey, resolveComposerPaletteKey, resolveQueueReorderShortcut, resolveTypedComposerPalette, resolveUserShellDraft, type ComposerEnterEvent } from "./composer-behavior.js";
 
 const ENTER: ComposerEnterEvent = {
   key: "Enter",
@@ -13,6 +13,22 @@ const ENTER: ComposerEnterEvent = {
 };
 
 describe("composer Enter semantics", () => {
+  it("uses the chosen running mode, inverts only a supported alternate and keeps idle sends ordinary", () => {
+    const active = { turnRunning: true, followUpBehavior: "steer" as const, alternateOnModifier: true, platform: "Win32" };
+    expect(resolveComposerEnterIntent(ENTER, "enter", active)).toBe("steer");
+    expect(resolveComposerEnterIntent({ ...ENTER, ctrlKey: true }, "enter", active)).toBe("queue");
+    expect(resolveComposerEnterIntent({ ...ENTER, ctrlKey: true }, "modifier-enter", active)).toBe("steer");
+    expect(resolveComposerEnterIntent(ENTER, "modifier-enter", active)).toBe("native");
+    expect(resolveComposerEnterIntent({ ...ENTER, ctrlKey: true }, "enter", { ...active, alternateOnModifier: false })).toBe("steer");
+    expect(resolveComposerEnterIntent(ENTER, "enter", { ...active, turnRunning: false })).toBe("queue");
+    expect(preferredComposerDeliveryMode(["followUp", "steer"], "steer")).toBe("steer");
+    expect(preferredComposerDeliveryMode(["steer", "followUp"], "queue")).toBe("followUp");
+    expect(preferredComposerDeliveryMode(["followUp", "steer"], "steer", "followUp")).toBe("followUp");
+    expect(preferredComposerDeliveryMode(["followUp"], "steer", "steer")).toBe("followUp");
+    expect(preferredComposerDeliveryMode(["prompt"], "steer", "followUp")).toBe("prompt");
+    expect(preferredComposerDeliveryMode([], "steer", "steer")).toBeUndefined();
+  });
+
   it("queues on Enter and steers a running turn only with the platform modifier", () => {
     expect(resolveComposerEnterIntent(ENTER, "enter", { turnRunning: false, platform: "Win32" })).toBe("queue");
     expect(resolveComposerEnterIntent(ENTER, "enter", { turnRunning: true, platform: "Win32" })).toBe("queue");

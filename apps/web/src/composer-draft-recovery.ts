@@ -1,5 +1,6 @@
 import type { ComposerDraft } from "./model.js";
-import { composerDocumentPlainText, joinComposerDocuments, normalizeComposerDocument } from "./composer-quote-document.js";
+import { builtinSkillIntentForText } from "./builtin-skill-intent.js";
+import { composerDocumentIsEmpty, composerDocumentPlainText, joinComposerDocuments, normalizeComposerDocument } from "./composer-quote-document.js";
 import { restoreComposerInlineMentionRanges } from "./components/composer-inline-mention.js";
 
 const MAXIMUM_DRAFT_RECOVERY_ATTEMPTS = 8;
@@ -9,7 +10,8 @@ export interface RecoveredComposerDraft {
   readonly revision: number;
 }
 
-export function mergeRejectedComposerDraft(input: ComposerDraft, current: ComposerDraft | undefined): ComposerDraft {
+export function mergeRejectedComposerDraft(input: ComposerDraft, current: ComposerDraft | undefined):
+  ComposerDraft & Required<Pick<ComposerDraft, "editorDocument" | "inlineMentionRanges" | "browserComments">> {
   const sourceDocument = normalizeComposerDocument(input.editorDocument, input.text);
   const sourceText = composerDocumentPlainText(sourceDocument);
   const sourceRanges = restoreComposerInlineMentionRanges(sourceText, input.mentions, input.inlineMentionRanges);
@@ -26,7 +28,9 @@ export function mergeRejectedComposerDraft(input: ComposerDraft, current: Compos
   ]);
   return {
     text: restoredText,
-    builtinSkillIntent: input.builtinSkillIntent,
+    builtinSkillIntent: composerDocumentIsEmpty(sourceDocument)
+      ? builtinSkillIntentForText(currentText, current?.builtinSkillIntent)
+      : builtinSkillIntentForText(sourceText, input.builtinSkillIntent),
     editorDocument: restoredDocument,
     deliveryMode: current?.deliveryMode ?? input.deliveryMode,
     mentions,

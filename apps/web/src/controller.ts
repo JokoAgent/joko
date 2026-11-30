@@ -54,6 +54,7 @@ import {
   LocalState,
   type AutomaticConnectionTarget,
   type ComposerSendShortcutPreference,
+  type ComposerFollowUpBehavior,
   type LinkOpenPreference,
   type LinkOpenKind,
   type MessageSearchSortPreference,
@@ -100,6 +101,8 @@ import type {
 import { readHostSystemLocale, resolveLocalePreference } from "./system-locale.js";
 import { appendTextToComposerDocument, composerDocumentKeepingQuotes } from "./composer-quote-document.js";
 import { restoreRejectedComposerDraft } from "./composer-draft-recovery.js";
+import { bindTaskDeletions, confirmedScheduleDraftDeletions } from "./task-deletion-receipt.js";
+import { bindTaskInputRecovery, type TaskInputRecoveryApi } from "./task-input-admission.js";
 import { sessionDraftSurface } from "./session-draft-surface.js";
 import { isSessionApplicationWindow } from "./session-window-navigation.js";
 import { partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
@@ -347,6 +350,7 @@ export interface AppController extends OperationApi {
   setTerminalSize(size: number | null): Promise<void>;
   changeWindowZoom(intent: WindowZoomIntent): Promise<number>;
   setComposerSendShortcut(shortcut: ComposerSendShortcutPreference): Promise<void>;
+  setComposerFollowUpBehavior(behavior: ComposerFollowUpBehavior): Promise<void>;
   setMessageSearchSort(sort: MessageSearchSortPreference): Promise<void>;
   setMessageNavRailEnabled(enabled: boolean): Promise<void>;
   resetMessageNavRailEnabled(): Promise<void>;
@@ -384,6 +388,7 @@ export interface AppController extends OperationApi {
     stage(sessionId: string, edit: PendingMessageEdit, expectedDraftRevision: number): Promise<boolean>;
     finish(sessionId: string, operationId: string, recover: boolean): Promise<void>;
   };
+  readonly inputRecovery?: TaskInputRecoveryApi;
   readPendingSideChat?(sessionId: string): Promise<import("./model.js").PendingSideChatDraft | undefined>;
   savePendingSideChat?(sourceSessionId: string, expected: import("./model.js").PendingSideChatDraft | undefined, next: import("./model.js").PendingSideChatDraft | undefined): Promise<boolean>;
   adoptPendingSideChat?(record: import("./model.js").PendingSideChatDraft, child: { readonly sessionId: string; readonly generation: bigint },
@@ -3495,6 +3500,63 @@ export function useAppController(): AppController {
   const draftStore = localRef.current;
   const draftServerId = state.activeProfile?.serverId;
   const draftProfileId = state.activeProfile?.id;
+  const pendingDeletions = useMemo(() => {
+    const profile = state.activeProfile, client = artifactGateway;
+    if (!profile || state.connectionState !== "connected" || state.sessionAccess !== undefined || !draftStore || !client?.readTaskDeletion) return;
+    return bindTaskDeletions(profile, draftStore, {
+      deleteSession: (id, deleteNative, operationId) => client.deleteSession(id, deleteNative, operationId),
+      deleteSchedule: (id, disposition, operationId) => client.deleteSchedule(id, disposition, operationId),
+      read: client.readTaskDeletion.bind(client)
+    }, taskGateway);
+  }, [state.activeProfile, state.connectionState, state.sessionAccess, draftStore, artifactGateway, taskGateway]);
+  useEffect(() => {
+    if (!pendingDeletions) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false, delay = 2000;
+    const recover = async () => {
+      if (running || abort.signal.aborted) return;
+      clearTimeout(timer);
+      running = true;
+      const pending = await pendingDeletions.recover(abort.signal).catch(() => false);
+      running = false;
+      if (pending && !abort.signal.aborted) {
+        timer = setTimeout(() => void recover(), delay);
+        delay = Math.min(delay * 2, 60_000);
+      } else delay = 2000;
+    };
+    const wake = () => { delay = 2000; void recover(); };
+    void recover();
+    pendingDeletions.pending.addEventListener("pending", wake);
+    window.addEventListener("focus", wake);
+    window.addEventListener("online", wake);
+    return () => { abort.abort(); clearTimeout(timer); pendingDeletions.pending.removeEventListener("pending", wake);
+      window.removeEventListener("focus", wake); window.removeEventListener("online", wake); };
+  }, [pendingDeletions]);
+  const taskDeletion = useMemo<Pick<AppController, "deleteSession" | "deleteSchedule">>(() => {
+    const discard = async (sessionIds: readonly string[]) => {
+      if (draftStore && draftServerId && draftProfileId) await draftStore.discardDeletedSessionDrafts(draftServerId, draftProfileId, sessionIds);
+    };
+    return {
+      deleteSession: async (sessionId, deleteNative) => {
+        if (pendingDeletions) { await pendingDeletions.remove({ kind: "session", id: sessionId, deleteNative }); return; }
+        await taskGateway().deleteSession(sessionId, deleteNative);
+        await discard([sessionId]);
+      },
+      deleteSchedule: async (scheduleId, disposition) => {
+        if (pendingDeletions && disposition === "delete") {
+          const result = await pendingDeletions.remove({ kind: "schedule", id: scheduleId });
+          if (!result) throw new Error("The original Schedule deletion has not been confirmed.");
+          return result;
+        }
+        const result = await taskGateway().deleteSchedule(scheduleId, disposition);
+        if (disposition === "delete" && result.scheduleId === scheduleId && result.disposition === disposition) {
+          await discard(confirmedScheduleDraftDeletions(result, scheduleId));
+        }
+        return result;
+      }
+    };
+  }, [draftStore, draftServerId, draftProfileId, taskGateway, pendingDeletions]);
   const withDraftSurface = useCallback(async <T,>(sessionId: string, run: (surface: import("./local-state.js").SessionDraftSurface) => Promise<T>,
     mode?: "current-task"): Promise<T> => {
     if (draftServerId === undefined || draftProfileId === undefined) throw new Error("Connect to Joko before using a task draft.");
@@ -3861,6 +3923,14 @@ export function useAppController(): AppController {
       restartMcpServer: async (...args: Parameters<OperationApi["restartMcpServer"]>) => original().restartMcpServer(...args)
     };
   }, [artifactGateway]);
+  const inputRecovery = useMemo(() => {
+    const profile = state.activeProfile, client = artifactGateway;
+    if (!profile || state.connectionState !== "connected" || state.sessionAccess !== undefined || !client?.readTaskInput || !draftStore) return;
+    return bindTaskInputRecovery(profile, draftStore, {
+      surface: id => withDraftSurface(id, async surface => surface, "current-task"), current: taskGateway,
+      read: client.readTaskInput.bind(client), send: client.send.bind(client), restored: publishRecoveredDraft
+    });
+  }, [state.activeProfile, state.connectionState, state.sessionAccess, artifactGateway, draftStore, withDraftSurface, taskGateway, publishRecoveredDraft]);
   const inputApi = useMemo(() => {
     const original = (): OrchestratorGateway => {
       if (artifactGateway === undefined) throw new Error("Connect to Joko before submitting task input.");
@@ -3871,7 +3941,9 @@ export function useAppController(): AppController {
       listSessionArtifacts: async (...args: Parameters<OperationApi["listSessionArtifacts"]>) => original().listSessionArtifacts(...args),
       listArtifactReferenceCatalog: async (...args: Parameters<OperationApi["listArtifactReferenceCatalog"]>) => original().listArtifactReferenceCatalog(...args),
       readSessionArtifact: async (...args: Parameters<OperationApi["readSessionArtifact"]>) => original().readSessionArtifact(...args),
-      send: async (...args: Parameters<OperationApi["send"]>) => original().send(...args),
+      inputRecovery,
+      send: async (...args: Parameters<OperationApi["send"]>) => inputRecovery && args[2].messageEdit === undefined
+        ? inputRecovery.send(...args) : original().send(...args),
       readFailedInputModel: (...args: Parameters<NonNullable<OperationApi["readFailedInputModel"]>>) => original().readFailedInputModel!(...args),
       confirmMessageEdit: async (...args: Parameters<OperationApi["confirmMessageEdit"]>) => original().confirmMessageEdit(...args),
       sendRichAnswer: async (...args: Parameters<OperationApi["sendRichAnswer"]>) => original().sendRichAnswer(...args),
@@ -3902,7 +3974,7 @@ export function useAppController(): AppController {
       prewarmSession: (...args: Parameters<NonNullable<OperationApi["prewarmSession"]>>) => original().prewarmSession!(...args),
       discardProvisionalSession: (...args: Parameters<NonNullable<OperationApi["discardProvisionalSession"]>>) => original().discardProvisionalSession!(...args)
     };
-  }, [artifactGateway, inputOwnerId]);
+  }, [artifactGateway, inputOwnerId, inputRecovery]);
   const voiceApi = useMemo(() => {
     const original = () => { if (artifactGateway === undefined) throw new Error("Connect to Joko before using voice input."); return artifactGateway; };
     return {
@@ -4310,6 +4382,7 @@ export function useAppController(): AppController {
     setTerminalSize,
     changeWindowZoom,
     setComposerSendShortcut,
+    setComposerFollowUpBehavior: (composerFollowUpBehavior) => updatePreferences({ composerFollowUpBehavior }),
     setMessageSearchSort: (messageSearchSort) => updatePreferences({ messageSearchSort }),
     setMessageNavRailEnabled: (messageNavRailEnabled) => updatePreferences({ messageNavRailEnabled }),
     resetMessageNavRailEnabled: () => updatePreferences({ messageNavRailEnabled: true }),
@@ -4471,7 +4544,7 @@ export function useAppController(): AppController {
     moveSessionProject: (sessionId, projectId, catalogImport) => gateway().moveSessionProject(sessionId, projectId, catalogImport),
     acknowledgeSessionAttention: (sessionId, throughCursor) => gateway().acknowledgeSessionAttention(sessionId, throughCursor),
     acknowledgeSessionError: (sessionId, throughCursor) => gateway().acknowledgeSessionError(sessionId, throughCursor),
-    deleteSession: (sessionId, deleteNative) => gateway().deleteSession(sessionId, deleteNative),
+    ...taskDeletion,
     askHelp: (messages, locale, signal) => gateway().askHelp(messages, locale, signal),
     createHelpFeedbackDraft: (draft, signal) => gateway().createHelpFeedbackDraft(draft, signal),
     listWorktreeRecycleStatus: (signal) => gateway().listWorktreeRecycleStatus(signal),
@@ -4530,7 +4603,6 @@ export function useAppController(): AppController {
     dismissInteraction: (interaction) => gateway().dismissInteraction(interaction),
     runSchedule: (scheduleId, operationId) => gateway().runSchedule(scheduleId, operationId),
     setScheduleEnabled: (scheduleId, enabled) => gateway().setScheduleEnabled(scheduleId, enabled),
-    deleteSchedule: (scheduleId, disposition) => gateway().deleteSchedule(scheduleId, disposition),
     markScheduleRunRead: (scheduleId, triggerId) => gateway().markScheduleRunRead(scheduleId, triggerId),
     markScheduleRunsRead: (scheduleId) => gateway().markScheduleRunsRead(scheduleId),
     markAllScheduleRunsRead: () => gateway().markAllScheduleRunsRead(),
@@ -5158,7 +5230,7 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [portableImportApi, taskCopy, setupMigration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [portableImportApi, taskCopy, taskDeletion, setupMigration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function upsertMachineCache(caches: readonly MachineCacheView[], cache: MachineCacheView): readonly MachineCacheView[] {

@@ -1,4 +1,5 @@
 import type { AppController } from "./controller.js";
+import { pendingInputError } from "./task-input-admission.js";
 import type {
   ComposerDraft,
   NewSessionDraft,
@@ -156,7 +157,7 @@ export async function createSessionFromFirstInput(
       () => { recoveryAttempted = true; }
     );
   } catch (error) {
-    if (!recoveryAttempted) {
+    if (!recoveryAttempted && !pendingInputError(error)) {
       try {
         recoveryAttempted = true;
         await api.restoreFirstInputDraft(sessionId, input);

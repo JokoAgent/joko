@@ -9,6 +9,17 @@ import { subscribeLocalePreferenceChange } from "./locale-preference-sync.js";
 import { subscribeConversationPreferencesChange } from "./conversation-preference-sync.js";
 
 describe("cross-window durable UI preference mutations", () => {
+  it("rehydrates queue for old records and removes a restored follow-up default from the saved preferences", async () => {
+    const database = memoryPreferenceDatabase(), local = memoryLocalState(database.database);
+    await local.savePreferences({ ...DEFAULT_UI_PREFERENCES, composerSendShortcut: "modifier-enter" });
+    expect(database.readUiRecord()).not.toHaveProperty("composerFollowUpBehavior");
+    expect((await local.readPreferences())?.composerFollowUpBehavior).toBe("queue");
+    await local.mutatePreferences(current => ({ ...current, composerFollowUpBehavior: "steer" }));
+    expect(await memoryLocalState(database.database).readPreferences()).toMatchObject({ composerFollowUpBehavior: "steer", composerSendShortcut: "modifier-enter" });
+    await local.mutatePreferences(current => ({ ...current, composerFollowUpBehavior: "queue" }));
+    expect(database.readUiRecord()).not.toHaveProperty("composerFollowUpBehavior");
+  });
+
   it("merges a stale renderer's unrelated patch with the latest durable owner layout", async () => {
     const database = memoryPreferenceDatabase();
     const firstWindow = memoryLocalState(database.database);

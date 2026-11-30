@@ -1,6 +1,6 @@
 import { isAbsolute, dirname, extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { desktopExtensionWindowKey, isDesktopExtensionWindowOwner, isDesktopPartnerWindowOwner, type DesktopExtensionWindowOwner, type DesktopPartnerWindowOwner } from "./channels.js";
+import { desktopExtensionWindowKey, isDesktopExtensionWindowOwner, isDesktopPartnerWindowOwner, type DesktopExtensionWindowOwner, type DesktopPartnerWindowOwner, type DesktopSessionWindowOwner } from "./channels.js";
 
 export const DESKTOP_APP_SCHEME = "joko";
 export const DESKTOP_APP_HOST = "app";
@@ -173,6 +173,18 @@ export function isAllowedSessionWindowNavigation(
   } catch {
     return false;
   }
+}
+
+/** Read-only window metadata for the original document after an in-page navigation. */
+export function isAllowedSessionWindowMetadata(value: string, owner: DesktopSessionWindowOwner, policy: DesktopNavigationPolicy): boolean {
+  if (!isAllowedMainFrameNavigation(value, policy)) return false;
+  const url = new URL(value), entry = new URL(policy.developmentUrl ?? DESKTOP_APP_ENTRY_URL);
+  if (url.pathname !== entry.pathname || sessionWindowIdentity(url.searchParams) !== owner.sessionId) return false;
+  const [path, query] = url.hash.slice(1).split("?", 2);
+  if (!/^\/(?:tasks|new|settings|files)(?:\/|$)/u.test(path ?? "")) return false;
+  const params = new URLSearchParams(query), profiles = params.getAll("profile");
+  return !params.has("partner") && !params.has("backgroundExtension") && !params.has("join")
+    && (profiles.length === 0 ? !params.has("server") : profiles.length === 1 && profiles[0] === owner.profileId);
 }
 
 export function isAllowedExtensionWindowNavigation(

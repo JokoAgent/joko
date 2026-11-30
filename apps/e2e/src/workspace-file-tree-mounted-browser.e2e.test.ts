@@ -10,7 +10,7 @@ import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { expect, it } from "vitest";
 
-import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { OrchestratorE2eFixture, pairMountedNode, waitFor } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -321,12 +321,19 @@ mountedIt("drags a Files directory into published Pi and submits its original ty
 
 async function pairFilesBrowser(page: Page, fixture: Pick<OrchestratorE2eFixture, "anonymous" | "baseUrl" | "pairingCode">,
   sessionId: string, device: string, route: "files" | "tasks" = "files"): Promise<void> {
-  const challenge = (await fixture.anonymous.connection.beginPairing({ deviceDisplayName: device })).challenge!;
-  await page.goto(`${fixture.baseUrl}/#/${route}/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "Add Joko node", exact: true }).click();
-  await page.locator("details.device-authorization__manual > summary").click();
-  await page.getByLabel("Joko node address").fill(fixture.baseUrl);
-  await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challengeId));
-  await page.getByLabel("Device name").fill(device);
-  await page.locator("form.pair-form button[type=submit]").click();
+  const url = `${fixture.baseUrl}/#/${route}/${encodeURIComponent(sessionId)}`;
+  const bootErrors: string[] = [];
+  page.on("pageerror", error => bootErrors.push(error.message));
+  page.on("requestfailed", request => {
+    if (request.resourceType() === "script") bootErrors.push(`${new URL(request.url()).pathname} ${request.failure()?.errorText}`);
+  });
+  const response = await page.goto(url, { waitUntil: "domcontentloaded" });
+  expect(response?.status(), "mounted Web document").toBe(200);
+  try {
+    await page.locator(".connection-card").waitFor({ state: "visible" });
+  } catch (cause) {
+    const rootChildren = await page.locator("#root").locator(":scope > *").count();
+    throw new Error(`Files pairing screen failed to mount (root children: ${rootChildren}, startup errors: ${JSON.stringify(bootErrors)}).`, { cause });
+  }
+  await pairMountedNode(page, fixture, device);
 }

@@ -1,11 +1,89 @@
-import { chromium } from "playwright-core";
-import { expect, it } from "vitest";
+import { join } from "node:path";
+import { chromium, type BrowserContext, type Page } from "playwright-core";
+import { expect, it, vi } from "vitest";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
-import { OrchestratorE2eFixture } from "./fixture.js";
+import { OrchestratorE2eFixture, pairMountedNode } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
 const browserPath = process.env.JOKO_BROWSER_EXECUTABLE, webDirectory = process.env.JOKO_MOUNTED_WEB_DIR;
 const mountedIt = browserPath && webDirectory ? it : it.skip;
+
+mountedIt("cold-confirms the original deletion after the browser closes with its draft file still staged", { timeout: 90_000 }, async () => {
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
+  const openBrowser = () => chromium.launchPersistentContext(join(fixture.rootDirectory, "deleting-browser"), {
+    executablePath: browserPath, headless: true, locale: "en-US", viewport: { width: 1440, height: 900 }
+  });
+  let context: BrowserContext | undefined;
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const owner = await fixture.pair("Task creator");
+    const id = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: fixture.targetId(), providerId: "vision", modelId: "multimodal", displayName: "Draft to discard" })));
+    context = await openBrowser();
+    const page = await context.newPage();
+    await page.goto(`${fixture.baseUrl}/#/tasks/${encodeURIComponent(id)}`); await pairMountedNode(page, fixture, "Removing browser");
+    await page.locator(".composer-rich-editor__content[contenteditable=true]").fill("Unsent draft from the removal window");
+    await page.locator(".composer-add-menu__trigger").click();
+    const picker = page.waitForEvent("filechooser");
+    await page.getByRole("menuitem", { name: /Attach image or file/u }).click();
+    await (await picker).setFiles({ name: "staged.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZfekAAAAASUVORK5CYII=", "base64") });
+    await expect.poll(() => deletionDraft(page, id)).toMatchObject({ file: "staged.png", text: "Unsent draft from the removal window", retired: false });
+
+    const host = fixture.application.sessionHost;
+    const mutations = vi.spyOn(host, "mutate");
+    const close = host.closeIfActive.bind(host);
+    const boundary = vi.spyOn(host, "closeIfActive").mockImplementationOnce(async taskId => {
+      expect(taskId).toBe(id); await hold; await close(taskId);
+    });
+    const row = page.locator(`.sidebar [data-session-id="${id}"]`).first();
+    await row.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Delete task", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+    await expect.poll(() => boundary.mock.calls.length).toBe(1);
+    const original = await deletionDraft(page, id);
+    expect(original).toMatchObject({ file: "staged.png", retired: false, operationId: expect.any(String) });
+    await context.close(); release();
+    await expect.poll(() => fixture.application.store.getSession(id).descriptor.deletedAt).toBeDefined();
+    const reads = vi.spyOn(fixture.application.store, "getOperation");
+    context = await openBrowser();
+    const reopened = await context.newPage();
+    await reopened.goto(fixture.baseUrl);
+    const saved = reopened.getByRole("button", { name: "Saved nodes", exact: true });
+    const savedProfile = reopened.locator(".connection-card .profile-card").filter({ hasText: fixture.baseUrl }).getByRole("button", { name: "Connect", exact: true });
+    await saved.or(savedProfile).or(reopened.locator(".sidebar")).first().waitFor();
+    if (await saved.isVisible()) await saved.click();
+    if (await savedProfile.isVisible()) await savedProfile.click();
+    await expect.poll(() => deletionDraft(reopened, id), { timeout: 25_000 }).toEqual({ retired: true });
+    expect(fixture.application.store.listOperations({ limit: 50 }).filter(item => item.kind === "deleteSession").map(item => item.id)).toEqual([original.operationId]);
+    expect(reads.mock.calls.some(([operationId]) => operationId === original.operationId)).toBe(true);
+    expect(mutations.mock.calls.filter(([input]) => input.kind === "deleteSession").map(([input]) => input.operationId)).toEqual([original.operationId]);
+  } finally { release(); await context?.close(); await fixture.close(); }
+});
+
+function deletionDraft(page: Page, id: string): Promise<{ retired: boolean; operationId?: string; text?: string; file?: string }> {
+  return page.evaluate(task => new Promise<{ retired: boolean; operationId?: string; text?: string; file?: string }>((resolve, reject) => {
+    const opening = indexedDB.open("joko-ui");
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const database = opening.result, tx = database.transaction("drafts"), cursor = tx.objectStore("drafts").openCursor();
+      const result: { retired: boolean; operationId?: string; text?: string; file?: string } = { retired: false };
+      cursor.onsuccess = () => {
+        const row = cursor.result;
+        if (!row) return;
+        const key = String(row.key);
+        if (key.startsWith("task-deletion-v1\u0000") && row.value.id === task) result.operationId = row.value.operationId;
+        if (key.startsWith("deleted-task-draft-v1:") && JSON.parse(key.slice("deleted-task-draft-v1:".length))[2] === task) result.retired = row.value === true;
+        if (key.startsWith("[") && JSON.parse(key)[2] === task && row.value?.draft) {
+          result.text = row.value.draft.text; result.file = row.value.draft.attachments[0]?.name;
+        }
+        row.continue();
+      };
+      tx.oncomplete = () => { database.close(); resolve(result); };
+      tx.onerror = () => { database.close(); reject(tx.error); };
+    };
+  }), id);
+}
 
 mountedIt("opens the cold offline inbox from IndexedDB and applies the saved action to the original task after reconnect", { timeout: 90_000 }, async () => {
   const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });

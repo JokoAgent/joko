@@ -1,16 +1,97 @@
 import { create, fromBinary } from "@bufbuild/protobuf";
-import { EntityKind, OperationMutationSchema, OperationState, PromptRecommendationSettingsPatchSchema, RunState, SnapshotScopeSchema,
+import { CompletePairingResponseSchema, EntityKind, OperationMutationSchema, OperationState, PromptRecommendationSettingsPatchSchema, QueueDeliveryMode, RunState, SnapshotScopeSchema,
   SubmitOperationRequestSchema, UpdatePromptRecommendationSettingsMutationSchema } from "@joko/contracts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
 
-import { closeCompactNavigationDrawer, selectSystemTheme, setBrowserColorScheme, waitFor } from "./fixture.js";
+import { closeCompactNavigationDrawer, pairMountedNode, routeFixtureDiscovery, selectSystemTheme, setBrowserColorScheme, waitFor } from "./fixture.js";
 import { cancelQueuedInputMutation, createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
 const mountedIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim() ? it : it.skip;
+
+mountedIt("uses the saved running-message preference with published Pi and preserves a reopened draft's own delivery mode", { timeout: 150_000 }, async () => {
+  const fixture = await RealPiSystemFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!, holdProviderResponses: true });
+  let browser: Browser | undefined;
+  try {
+    const manager = await fixture.pair("Delivery preferences manager");
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+      backendId: "pi", targetId: "workspace-real-pi", displayName: "Delivery defaults", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effortId: "off"
+    })));
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const context = await browser.newContext({ viewport: { width: 1760, height: 1000 }, locale: "en-US" });
+    await routeFixtureDiscovery(context, fixture.baseUrl);
+    const page = await context.newPage(), requests: { id: string; mode: QueueDeliveryMode }[] = [];
+    page.on("request", r => {
+      if (r.url() !== fixture.baseUrl + "/joko.v1.OperationService/SubmitOperation") return;
+      const body = r.postDataBuffer();
+      if (!body) return;
+      const operation = fromBinary(SubmitOperationRequestSchema, body), payload = operation.mutation?.payload;
+      if (payload?.case === "sendInput" && payload.value.sessionId === sessionId) requests.push({ id: operation.operationId, mode: payload.value.deliveryMode });
+    });
+    const connected = page.waitForResponse(resp => resp.url() === fixture.baseUrl + "/joko.v1.ConnectionService/CompletePairing" && resp.request().method() === "POST");
+    await page.goto(fixture.baseUrl + "/#/tasks"); await pairMountedNode(page, fixture, "Delivery settings browser");
+    const sender = fixture.clients(fromBinary(CompletePairingResponseSchema, await (await connected).body()).result!.authKey);
+    const changeRoute = (hash: string) => page.evaluate(next => { location.hash = next; }, hash);
+    const sendModifier = process.platform === "darwin" ? "Meta" : "Control";
+    await changeRoute("#/settings/general");
+    const preference = page.getByRole("combobox", { name: "Messages sent during a run", exact: true });
+    await preference.click(); await page.getByRole("option", { name: "Steer current run", exact: true }).click();
+    await expect.poll(() => preference.innerText()).toContain("Steer current run");
+    await changeRoute("#/tasks/" + sessionId);
+    const editor = page.locator(".composer-rich-editor__content[contenteditable=true]");
+    await editor.fill("Start the held native run"); await editor.press("Enter");
+    await expect.poll(() => fixture.providerRequests.length, { timeout: 20_000 }).toBeGreaterThan(0);
+    const steer = page.locator(".composer__send .send-button").and(page.getByRole("button", { name: "Steer current run", exact: true }));
+    await editor.fill("Queue after the held run");
+    await steer.waitFor(); await editor.press(`${sendModifier}+Enter`);
+    await expect.poll(() => requests.map(row => row.mode)).toEqual([QueueDeliveryMode.PROMPT, QueueDeliveryMode.FOLLOW_UP]);
+    await editor.fill("Keep this draft's explicit mode");
+    const queueOption = page.getByRole("radio", { name: "Follow up after completion", exact: true });
+    if (await queueOption.isVisible()) await queueOption.click();
+    else {
+      await page.locator(".composer__mobile-delivery").getByRole("combobox").click();
+      await page.getByRole("option", { name: "Follow up after completion", exact: true }).click();
+    }
+    const savedMode = () => page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open("joko-ui"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+      });
+      try {
+        const rows = await new Promise<unknown[]>((resolve, reject) => {
+          const r = db.transaction("drafts").objectStore("drafts").getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error);
+        });
+        return rows.flatMap(row => {
+          const draft = (row as { draft?: { text?: string; deliveryMode?: string } } | undefined)?.draft;
+          return draft?.text === "Keep this draft's explicit mode" ? [draft.deliveryMode] : [];
+        });
+      } finally { db.close(); }
+    });
+    await expect.poll(savedMode).toEqual(["followUp"]);
+    await expect.poll(() => page.locator(".composer__send").ariaSnapshot()).toContain('button "Follow up after completion"');
+    await page.reload();
+    await expect.poll(savedMode).toEqual(["followUp"]);
+    await page.locator(".connection-card .profile-card").filter({ hasText: fixture.baseUrl }).getByRole("button", { name: "Connect", exact: true }).click();
+    await expect.poll(() => editor.innerText()).toBe("Keep this draft's explicit mode");
+    const queue = page.locator(".composer__send .send-button").and(page.getByRole("button", { name: "Follow up after completion", exact: true }));
+    await expect.poll(() => page.locator(".composer__send").ariaSnapshot(), { timeout: 10_000 }).toContain('button "Follow up after completion"');
+    await queue.hover();
+    const choices = page.getByRole("dialog", { name: "Messages sent during a run", exact: true });
+    await choices.getByRole("button", { name: "Use queue as the default", exact: true }).click();
+    await choices.getByRole("button", { name: "Use steer as the default", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await queue.click({ modifiers: [sendModifier] });
+    await expect.poll(() => requests.map(row => row.mode)).toEqual([QueueDeliveryMode.PROMPT, QueueDeliveryMode.FOLLOW_UP, QueueDeliveryMode.STEER]);
+    const expected = requests.map(row => row.mode);
+    await expect.poll(async () => (await manager.clients.queue.listQueueItems({ sessionId })).queueItems.map(row => row.deliveryMode)).toEqual(expected);
+    for (const { id, mode } of requests) expect((await sender.operation.getOperation({ operationId: id })).operation).toMatchObject({
+      state: OperationState.SUCCEEDED, mutation: { payload: { case: "sendInput", value: { sessionId, deliveryMode: mode } } } });
+    await changeRoute("#/settings/general");
+    await expect.poll(() => preference.innerText()).toContain("Follow up after completion");
+  } finally { fixture.releaseProviderResponses(); await browser?.close(); await fixture.close({ removeRoot: true }); }
+});
 
 mountedIt("rewinds and edits original real Pi rows, rejects stale edits and stops only the active input selected for editing", { timeout: 180_000 }, async () => {
   let fixture: RealPiSystemFixture | undefined, browser: Browser | undefined, page: Page | undefined;
@@ -18,6 +99,7 @@ mountedIt("rewinds and edits original real Pi rows, rejects stale edits and stop
   let releaseProviderResponse: (() => void) | undefined;
   let releaseStop: (() => void) | undefined;
   let holdNextResponse = false;
+  const browserErrors: string[] = [];
   const evidenceDirectory = process.env.RUNNER_TEMP === undefined ? undefined
     : join(process.env.RUNNER_TEMP, "joko-web-evidence", "message-navigation");
   const capture = async (name: string) => {
@@ -63,26 +145,42 @@ mountedIt("rewinds and edits original real Pi rows, rejects stale edits and stop
     const owner = await manager.clients.event.getSnapshot({ scope: create(SnapshotScopeSchema, { kind: { case: "owner", value: {} } }) });
     expect(owner.snapshot?.timeline).toEqual([]);
 
-    const challenge = (await fixture.anonymous.connection.beginPairing({ deviceDisplayName: "Message navigation browser" })).challenge!;
+    const deviceName = "Message navigation browser";
     browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
     page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
-    await page.goto(`${fixture.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
-    await page.locator(".connection-tabs > button").nth(2).click();
-    await page.locator("details.device-authorization__manual > summary").click();
-    await page.getByLabel("Joko node address").fill(fixture.baseUrl);
-    await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challengeId));
-    await page.getByLabel("Device name").fill("Message navigation browser");
-    await page.locator("form.pair-form button[type=submit]").click();
+    page.on("pageerror", error => browserErrors.push(error.message));
+    page.on("requestfailed", request => {
+      if (request.resourceType() === "script") browserErrors.push(new URL(request.url()).pathname + " " + request.failure()?.errorText);
+    });
+    page.on("response", response => {
+      if (response.request().resourceType() === "script" && !response.ok()) browserErrors.push(new URL(response.url()).pathname + " " + response.status());
+    });
+    const initial = await page.goto(`${fixture.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`, { waitUntil: "load" });
+    expect(initial?.status()).toBe(200);
+    const chooser = page.getByRole("region", { name: "Connection method", exact: true });
+    const add = chooser.getByRole("button", { name: "Add Joko node", exact: true });
+    await add.click();
+    expect(await add.getAttribute("aria-pressed")).toBe("true");
+    await chooser.getByLabel("Manual configuration", { exact: true }).click();
+    const form = chooser.locator("form.pair-form");
+    const challenge = (await fixture.anonymous.connection.beginPairing({ deviceDisplayName: deviceName })).challenge!;
+    await form.getByLabel("Joko node address").fill(fixture.baseUrl);
+    await form.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challengeId));
+    await form.getByLabel("Device name").fill(deviceName);
+    await form.locator("button[type=submit]").click();
     const pane = page.locator(`.session-pane[data-input-session-id='${sessionId}']`);
     await pane.waitFor({ state: "visible", timeout: 30_000 });
     await selectSystemTheme(page);
     const reload = async () => {
-      await page!.reload({ waitUntil: "domcontentloaded" });
+      const loaded = await page!.reload({ waitUntil: "load" });
+      expect(loaded?.status()).toBe(200);
       const expires = Date.now() + 30_000;
       const timeLeft = () => Math.max(1, expires - Date.now());
-      await page!.getByRole("button", { name: "Saved nodes", exact: true }).click({ timeout: timeLeft() });
-      await page!.locator(".connection-card .profile-card").filter({ hasText: fixture!.baseUrl })
-        .getByRole("button", { name: "Connect", exact: true }).click({ timeout: timeLeft() });
+      const saved = chooser.getByRole("button", { name: "Saved nodes", exact: true });
+      await saved.click({ timeout: timeLeft() });
+      expect(await saved.getAttribute("aria-pressed")).toBe("true");
+      const profile = chooser.getByRole("article").filter({ has: page!.getByText(fixture!.baseUrl, { exact: true }) });
+      await profile.getByRole("button", { name: "Connect", exact: true }).click({ timeout: timeLeft() });
       await pane.waitFor({ state: "visible", timeout: timeLeft() });
     };
     await reload();
@@ -321,7 +419,7 @@ mountedIt("rewinds and edits original real Pi rows, rejects stale edits and stop
     }, null, 2));
     navigation.mockRestore();
   } catch (error) {
-    if (page !== undefined) console.error("Message navigation browser state", (await page.locator("body").innerText()).slice(0, 6_000));
+    if (page !== undefined) console.error("Message navigation browser state", browserErrors, (await page.locator("body").innerText()).slice(0, 6_000));
     await capture("failed.png").catch(() => undefined);
     throw error;
   } finally {

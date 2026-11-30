@@ -92,6 +92,7 @@
     "@types/react-dom": "19.2.2",
     "@types/sortablejs": "1.15.9",
     "@vitejs/plugin-react": "5.0.4",
+    "fake-indexeddb": "6.2.4",
     "jsdom": "26.1.0",
     "typescript": "5.9.3",
     "vite": "7.1.12",

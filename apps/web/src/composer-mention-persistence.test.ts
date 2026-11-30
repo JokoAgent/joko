@@ -1,12 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { IDBFactory } from "fake-indexeddb";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LocalState } from "./local-state.js";
 import { plainTextToComposerDocument } from "./composer-quote-document.js";
 import type { ComposerDraft, ComposerMentionDraft, NewSessionLocalDraft } from "./model.js";
 
+beforeEach(() => { vi.stubGlobal("indexedDB", new IDBFactory()); });
+afterEach(() => { vi.unstubAllGlobals(); });
+
 describe("durable composer mention inventory", () => {
   it("stores selected Skill slash occurrences with their exact Resource identity while rejecting slash tokens for other mention kinds", async () => {
-    const state = memoryLocalState();
+    const state = await LocalState.open();
     const selected: ComposerDraft = { text: "/Release args @Earlier", deliveryMode: "prompt", attachments: [], mentions: [
       { id: "selected", kind: "resource", reference: "opaque", label: "/Release", token: "/Release", discoveredRevision: "approved-revision", resourceVersion: "9", runtimeGeneration: 3 },
       { id: "earlier", kind: "session", reference: "previous", label: "Earlier", token: "@Earlier" }
@@ -20,7 +24,7 @@ describe("durable composer mention inventory", () => {
     expect(await state.readDraft("server", "profile", "session")).toMatchObject(selected);
   });
   it("atomically rejects stale replacement and rollback writes even when the draft text returns to its previous value", async () => {
-    const state = memoryLocalState();
+    const state = await LocalState.open();
     const draft = { text: "Original", deliveryMode: "prompt" as const, mentions: [], attachments: [] };
     expect(await state.readDraftSnapshot("server", "profile", "session")).toEqual({ revision: 0 });
     await state.saveDraft("server", "profile", "session", draft);
@@ -33,12 +37,20 @@ describe("durable composer mention inventory", () => {
     await state.saveDraft("server", "profile", "session", draft);
     expect(await state.saveDraftIfRevision("server", "profile", "session", { ...draft, text: "Stale" }, initial.revision)).toBeUndefined();
     const current = await state.readDraftSnapshot("server", "profile", "session");
-    const writes = await Promise.all([state.saveDraftIfRevision("server", "profile", "session", draft, current.revision), state.saveDraftIfRevision("server", "profile", "session", draft, current.revision)]);
-    expect(writes.filter((value) => value !== undefined)).toHaveLength(1);
+    const otherWindow = await LocalState.open();
+    const writes = await Promise.all([
+      state.saveDraftIfRevision("server", "profile", "session", { ...draft, text: "First window" }, current.revision),
+      otherWindow.saveDraftIfRevision("server", "profile", "session", { ...draft, text: "Second window" }, current.revision)
+    ]);
+    expect(writes.filter(value => value !== undefined)).toEqual([current.revision + 1]);
+    const winner = writes[0] !== undefined ? "First window" : "Second window";
+    expect(await otherWindow.readDraftSnapshot("server", "profile", "session")).toMatchObject({
+      revision: current.revision + 1, draft: { text: winner }
+    });
   });
 
   it("isolates equal task IDs across servers and profiles", async () => {
-    const state = memoryLocalState();
+    const state = await LocalState.open();
     const mentions: ComposerMentionDraft[] = [{ id: "artifact:one", kind: "artifact", sourceSessionId: "source-one", reference: "one", label: "Report", token: "@Report" }];
     const draft = { text: "First server @Report", deliveryMode: "prompt" as const, mentions, attachments: [],
       inlineMentionRanges: [{ mentionId: "artifact:one", from: 13, to: 20 }] };
@@ -73,7 +85,7 @@ describe("durable composer mention inventory", () => {
     }));
     const mentions = [...workspaceMentions, ...messageMentions];
     const text = workspaceMentions.map((mention) => mention.kind === "message" ? "" : mention.token).join(" ");
-    const state = memoryLocalState();
+    const state = await LocalState.open();
     let offset = 0;
     const inlineMentionRanges = workspaceMentions.map((mention) => {
       const length = mention.kind === "message" ? 0 : mention.token.length;
@@ -99,7 +111,7 @@ describe("durable composer mention inventory", () => {
   });
 
   it("persists exact repeated same-name identities independently of inventory order in task and delayed-create drafts", async () => {
-    const state = memoryLocalState();
+    const state = await LocalState.open();
     const draft = occurrenceDraft();
     await state.saveDraft("server", "profile", "session", draft);
     expect((await state.readDraft("server", "profile", "session"))?.inlineMentionRanges).toEqual(draft.inlineMentionRanges);
@@ -130,19 +142,18 @@ describe("durable composer mention inventory", () => {
     ["wrong token", [{ mentionId: "artifact:a", from: 1, to: 3 }]],
     ["alternate shape", [{ mentionId: "artifact:a", from: 0, to: 2, start: 0 }]]
   ])("rejects %s without replacing a valid draft or guessing identities on read", async (_name, inlineMentionRanges) => {
-    const records = new Map<IDBValidKey, unknown>();
-    const state = memoryLocalState(records);
+    const state = await LocalState.open();
     const draft = occurrenceDraft();
     await state.saveDraft("server", "profile", "session", draft);
     const invalid = { ...draft, inlineMentionRanges } as ComposerDraft;
     await expect(state.saveDraft("server", "profile", "session", invalid)).rejects.toThrow("mention occurrences");
     expect((await state.readDraft("server", "profile", "session"))?.inlineMentionRanges).toEqual(draft.inlineMentionRanges);
-    records.set(JSON.stringify(["server", "profile", "session", "application"]), { revision: 1, draft: invalid });
+    await replaceStoredDraft({ revision: 1, draft: invalid });
     await expect(state.readDraft("server", "profile", "session")).rejects.toThrow("mention occurrences");
   });
 
   it("rejects duplicated identity records and treats unselected token spelling as ordinary prose", async () => {
-    const state = memoryLocalState();
+    const state = await LocalState.open();
     const draft = occurrenceDraft();
     await expect(state.saveDraft("server", "profile", "session", { ...draft, mentions: [...draft.mentions, draft.mentions[0]!] })).rejects.toThrow("mention identities");
     await state.saveDraft("server", "profile", "session", { ...draft, mentions: draft.mentions.filter((mention) => mention.kind === "message"), inlineMentionRanges: undefined });
@@ -166,42 +177,18 @@ function occurrenceDraft(): ComposerDraft {
   ] };
 }
 
-function memoryLocalState(drafts = new Map<IDBValidKey, unknown>()): LocalState {
-  const database = {
-    transaction(): IDBTransaction {
-      const transaction = {
-        error: null as DOMException | null,
-        oncomplete: null as ((event: Event) => void) | null,
-        onabort: null as ((event: Event) => void) | null,
-        onerror: null as ((event: Event) => void) | null,
-        objectStore(): IDBObjectStore {
-          return {
-            put(value: unknown, key?: IDBValidKey): IDBRequest<IDBValidKey> {
-              if (key === undefined) throw new Error("The in-memory draft store requires a key.");
-              drafts.set(key, value);
-              queueMicrotask(() => transaction.oncomplete?.(new Event("complete")));
-              return {} as IDBRequest<IDBValidKey>;
-            },
-            get(key: IDBValidKey): IDBRequest<unknown> {
-              const request = {
-                result: undefined as unknown,
-                error: null as DOMException | null,
-                onsuccess: null as ((event: Event) => void) | null,
-                onerror: null as ((event: Event) => void) | null
-              };
-              queueMicrotask(() => {
-                request.result = drafts.get(key);
-                request.onsuccess?.(new Event("success"));
-                queueMicrotask(() => transaction.oncomplete?.(new Event("complete")));
-              });
-              return request as unknown as IDBRequest<unknown>;
-            }
-          } as IDBObjectStore;
-        }
-      };
-      return transaction as unknown as IDBTransaction;
-    }
-  };
-  const LocalStateConstructor = LocalState as unknown as new (database: IDBDatabase) => LocalState;
-  return new LocalStateConstructor(database as unknown as IDBDatabase);
+async function replaceStoredDraft(record: { revision: number; draft: ComposerDraft }): Promise<void> {
+  const database = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open("joko-ui");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = database.transaction("drafts", "readwrite");
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+      tx.objectStore("drafts").put(record, JSON.stringify(["server", "profile", "session", "application"]));
+    });
+  } finally { database.close(); }
 }

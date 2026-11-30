@@ -2026,6 +2026,9 @@ details[open] > summary .details-chevron { transform: rotate(180deg); }
 .send-button:hover:not(:disabled) { background: var(--accent-hover); }
 .send-button:disabled { opacity: .35; cursor: not-allowed; }
 .send-button--stop { background: var(--red); color: var(--red-ink); }
+.composer-delivery-tip { display: grid; gap: 2px; }
+.composer-delivery-tip .button { justify-content: space-between; gap: 12px; }
+.composer-delivery-tip kbd { color: var(--text-muted); font: inherit; }
 .attachment-list { display: flex; gap: 7px; overflow-x: auto; padding: 8px 8px 0; }
 .composer-reference-list { display: flex; gap: 7px; overflow-x: auto; padding: 8px 8px 0; }
 .composer-reference-chip { min-width: 0; max-width: 260px; display: flex; align-items: center; gap: 7px; flex: 0 0 auto; border: 1px solid var(--line); border-radius: 9px; padding: 5px; background: var(--surface); }

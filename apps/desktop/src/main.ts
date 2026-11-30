@@ -524,6 +524,7 @@ import {
   isAllowedRuntimeProcessMonitorNavigation,
   isAllowedRendererNetworkUrl,
   isAllowedSessionWindowNavigation,
+  isAllowedSessionWindowMetadata,
   partnerWindowEntryUrl,
   isSafeExternalUrl,
   isSecureStorageBackend,
@@ -882,6 +883,7 @@ let globalVoiceSystemAudioOwnerSequence = 0;
 let managedMainWindowState: windowStateKeeper.State | undefined;
 let managedRuntimeProcessMonitorWindowState: windowStateKeeper.State | undefined;
 const sessionWindows = new SessionWindowRegistry<BrowserWindow, WebContents>();
+const sessionMetadataFrames = new WeakMap<WebContents, WebContents["mainFrame"]>();
 const partnerWindows = new Map<WebContents, { readonly window: BrowserWindow; readonly owner: DesktopPartnerWindowOwner }>();
 const extensionWindows = new Map<string, BrowserWindow>();
 const extensionWindowIdsByContents = new Map<WebContents, DesktopExtensionWindowOwner>();
@@ -5873,7 +5875,16 @@ async function openConversationApplicationWindow(
     containDroppedWindow();
     if (dropWorkArea !== undefined) window.on("resize", containDroppedWindow);
     if ("partnerWindow" in target) partnerWindows.set(windowContents, { window, owner: Object.freeze({ ...target.partnerWindow }) });
-    else sessionWindows.register(window, target);
+    else {
+      sessionWindows.register(window, target);
+      windowContents.on("did-navigate", (_event, url) => {
+        if (isAllowedSessionWindowNavigation(url, target.sessionId, navigationPolicy)) sessionMetadataFrames.set(windowContents, windowContents.mainFrame);
+      });
+      windowContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) sessionMetadataFrames.delete(windowContents);
+      });
+      windowContents.on("render-process-gone", () => { sessionMetadataFrames.delete(windowContents); });
+    }
     bindNativeTrackpadForApplicationWindow(window);
     installDesktopNativeTaskStatusVisibilityLifecycle(window);
     window.webContents.setZoomFactor(currentWindowZoomFactor);
@@ -9108,7 +9119,7 @@ function registerIpc(): void {
     }
   });
   ipcMain.handle(DESKTOP_CHANNELS.appGetInfo, (event, ...parameters: unknown[]) => {
-    assertTrustedIpcSender(event);
+    assertTrustedWindowMetadataSender(event);
     if (parameters.length !== 0) throw new TypeError("Desktop app info does not accept parameters.");
     return {
       name: app.getName(),
@@ -9135,7 +9146,7 @@ function registerIpc(): void {
     return openSessionApplicationWindow(parameters[0], source);
   });
   ipcMain.handle(DESKTOP_CHANNELS.sessionWindowGetOwner, (event, ...parameters: unknown[]) => {
-    assertTrustedIpcSender(event);
+    assertTrustedWindowMetadataSender(event);
     if (parameters.length !== 0) throw new TypeError("Task window owner does not accept parameters.");
     const context = sessionWindows.contextForContents(event.sender);
     if (context === undefined || ownedSessionWindowForContents(event.sender) === undefined) {
@@ -11560,6 +11571,13 @@ function assertTrustedIpcSender(event: Pick<IpcMainInvokeEvent, "sender" | "send
   if (!isTrustedDesktopIpcSender(event)) {
     throw new Error("Desktop IPC request did not originate from the trusted Joko application frame.");
   }
+}
+
+function assertTrustedWindowMetadataSender(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): void {
+  const contents = event.sender, frame = event.senderFrame, owner = sessionWindows.ownerForContents(contents);
+  if (frame && owner && ownedSessionWindowForContents(contents) && frame === contents.mainFrame && frame === sessionMetadataFrames.get(contents)
+    && isAllowedSessionWindowMetadata(frame.url, owner, navigationPolicy) && isAllowedSessionWindowMetadata(contents.getURL(), owner, navigationPolicy)) return;
+  assertTrustedIpcSender(event);
 }
 
 function currentMainWindowDocumentOccurrence(): string | undefined {

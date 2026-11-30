@@ -1,7 +1,7 @@
 import { queuePauseForStopReason } from "@joko/contracts";
-import type { ComposerSendShortcutPreference } from "../local-state.js";
+import type { ComposerFollowUpBehavior, ComposerSendShortcutPreference } from "../local-state.js";
 import type { AppController } from "../controller.js";
-import type { BackendView, QueueItemView } from "../model.js";
+import type { BackendView, DeliveryMode, QueueItemView } from "../model.js";
 
 export type ComposerEnterIntent = "queue" | "steer" | "native" | "ignore" | null;
 export type ComposerSubmissionKind = "send" | "bash" | "reset" | "review";
@@ -96,10 +96,19 @@ export interface ComposerOwnershipToken {
   readonly draftRevision: number;
 }
 
+export function preferredComposerDeliveryMode(
+  supported: readonly DeliveryMode[], preference: ComposerFollowUpBehavior, saved?: DeliveryMode
+): DeliveryMode | undefined {
+  if (saved && supported.includes(saved)) return saved;
+  if (supported.includes("prompt")) return "prompt";
+  const desired = preference === "steer" ? "steer" : "followUp";
+  return supported.includes(desired) ? desired : supported[0];
+}
+
 export function resolveComposerEnterIntent(
   event: ComposerEnterEvent,
   preference: ComposerSendShortcutPreference,
-  options: { readonly turnRunning: boolean; readonly platform?: string }
+  options: { readonly turnRunning: boolean; readonly platform?: string; readonly followUpBehavior?: ComposerFollowUpBehavior; readonly alternateOnModifier?: boolean }
 ): ComposerEnterIntent {
   if (event.key !== "Enter" || event.shiftKey || event.altKey) return null;
   if (event.isComposing) return "native";
@@ -109,9 +118,12 @@ export function resolveComposerEnterIntent(
     const isSendShortcut = preference === "enter" || hasModifier;
     return isSendShortcut ? "ignore" : "native";
   }
-  if (preference === "modifier-enter") return hasModifier ? "queue" : "native";
-  if (!hasModifier) return "queue";
-  return options.turnRunning ? "steer" : "queue";
+  if (preference === "modifier-enter" && !hasModifier) return "native";
+  if (!options.turnRunning) return "queue";
+  const mode = options.followUpBehavior ?? "queue";
+  const alternate = options.alternateOnModifier ?? options.followUpBehavior === undefined;
+  if (preference === "enter" && hasModifier && alternate) return mode === "queue" ? "steer" : "queue";
+  return mode;
 }
 
 export function getComposerSendShortcutLabel(preference: ComposerSendShortcutPreference, platform?: string): string {

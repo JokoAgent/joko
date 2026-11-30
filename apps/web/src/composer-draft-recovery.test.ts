@@ -5,6 +5,15 @@ import { mergeRejectedComposerDraft, restoreRejectedComposerDraft } from "./comp
 import type { BrowserCommentDraftItem, ComposerDraft } from "./model.js";
 
 describe("rejected composer draft recovery", () => {
+  it("keeps the selected built-in Skill from the leading document when a rejected attachment is restored", () => {
+    const file = { id: "original-file", file: new File(["only attachment"], "original.txt"), kind: "file" as const };
+    const rejected: ComposerDraft = { text: "", attachments: [file], mentions: [], deliveryMode: "prompt" };
+    const current: ComposerDraft = { ...rejected, attachments: [], text: "/joko-skill-creator Make a guide", builtinSkillIntent: "skill_creator" };
+    expect(mergeRejectedComposerDraft(rejected, current)).toMatchObject({ text: current.text, builtinSkillIntent: "skill_creator", attachments: [file] });
+    expect(mergeRejectedComposerDraft({ ...rejected, text: "/joko-skill-creator manually typed" }, current).builtinSkillIntent).toBeUndefined();
+    expect(mergeRejectedComposerDraft(rejected, { ...current, text: "Replaced with ordinary text" }).builtinSkillIntent).toBeUndefined();
+  });
+
   it("prefixes the rejected structured input while preserving newer text and identity-owned media", () => {
     const firstMention = { id: "workspace:first", kind: "workspace" as const, reference: "first.ts", label: "first.ts", token: "@first", workspaceId: "workspace" };
     const laterMention = { id: "workspace:later", kind: "workspace" as const, reference: "later.ts", label: "later.ts", token: "@later", workspaceId: "workspace" };
