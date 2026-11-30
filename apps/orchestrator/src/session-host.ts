@@ -1,4 +1,6 @@
 import { Buffer } from "node:buffer";
+import { assertPairedReportBinding } from "./paired-worker-controller.js";
+import { sessionReferenceMessage, truncateUnicodeText } from "./session-reference-text.js";
 import { capabilityNames, codexRetryProgressKind, portableSessionNativeFormat, queuePauseForStopReason, supportedExtraDirectoryAccessModes, taskMessageReferenceHref, validInputMessageReferences } from "@joko/contracts";
 import { MAXIMUM_EDITABLE_PLAN_LENGTH, modelPricesWithOverride, NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD, NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD,
   parseNativeModelUsage, parseNativeUsageRequests, type ModelPriceOverride } from "@joko/core";
@@ -663,6 +665,9 @@ export interface CreateServiceSessionInput {
   /** Approved plugin ownership is adopted atomically with its normal Session. */
   readonly hidden?: boolean;
   readonly onExtensionAdmitted?: (store: OperationalStore, session: StoredSession) => void;
+  readonly onPairedWorkerAdmitted?: (store: OperationalStore, session: StoredSession) => void;
+  /** The Goal owner adopts its original reservation with an explicitly routed native Worker. */
+  readonly onGroupWorkerAdmitted?: (store: OperationalStore, session: StoredSession) => void;
   readonly targetId: string;
   /** Private Partner primary route; the home Target keeps its workspace identity. */
   readonly runtimeBackendId?: string;
@@ -872,6 +877,7 @@ export interface EnqueueServiceInput {
   /** Trusted Partner service authority, persisted on the admitting Operation. */
   readonly partnerPrivateOrigin?: PartnerPrivateMessageOrigin;
   readonly collaborationReportOrigin?: CollaborationReportOrigin;
+  readonly pairedWorkerReport?: { readonly deviceId: string; readonly serverId: string; readonly assignmentOperationId: string };
   readonly taskMessageOrigin?: TaskMessageOrigin;
   readonly overrides?: TurnExecutionOverrides;
   /** The service owner will wake dispatch after its enclosing transaction commits. */
@@ -1058,6 +1064,7 @@ export class SessionHost {
   readonly #inputHandoffAdmissions = new WeakSet<PromptInput>();
   #partnerHomeInputGuard: ((sessionId: string) => void) | undefined;
   #messagingQueueGuard: ((item: QueueItemRecord) => void) | undefined;
+  #pairedWorkerQueueGuard?: (item: QueueItemRecord) => void;
   #messagingToolReview: ((item: QueueItemRecord, request: import('@joko/core').NativeToolAuthorizationRequest) => import('@joko/core').NativeToolAuthorizationDecision) | undefined;
   #extensionTaskQueueGuard?: (item: QueueItemRecord) => void;
   #extensionTargetSteerFallback?: ExtensionTargetSteerFallback;
@@ -1227,6 +1234,22 @@ export class SessionHost {
     if (this.#providerGroups && this.#providerGroups !== runtime) throw new StoreError("The Provider group runtime is already installed.");
     this.#providerGroups = runtime;
     this.#restoreProviderGroupRecoveries();
+  }
+  collaborationGroupForSession(session: SessionDescriptor): ProviderGroupRuntime["store"] | undefined {
+    const groups = this.#providerGroups, binding = groups?.store.collaborationBinding(session);
+    if (groups && binding && groups.allowsCollaborationMember(binding.memberKey, binding.backendId, binding.providerId, binding.modelId)) return groups.store;
+  }
+  assertGroupWorkerCurrent(sessionId: string): void {
+    const worker = this.#store.findCollaborationWorkerBySession(sessionId);
+    if (!worker) return;
+    const original = this.#store.collaborationWorkerReservedRoute(worker.id);
+    if (!original) return;
+    const session = this.#store.getSession(sessionId).descriptor;
+    if (session.targetId !== worker.targetId || session.backendId !== worker.backendId || session.binding.generation !== worker.sessionGeneration
+      || this.#store.getBackend(session.backendId).descriptor.instanceGeneration !== worker.backendInstanceGeneration
+      || !this.collaborationGroupForSession(session)?.collaborationBinding(session, original)) {
+      throw new AuthorizationError("The Worker lost its approved project or model computer.");
+    }
   }
   providerGroupSessionPort(): ProviderGroupSessionPort {
     return {
@@ -2426,6 +2449,9 @@ export class SessionHost {
   async createServiceSession(input: CreateServiceSessionInput): Promise<OperationExecution<{ readonly sessionId: string }>> {
     this.#assertOpen();
     input.assertServiceScope?.();
+    if ((input.onPairedWorkerAdmitted || input.onGroupWorkerAdmitted) && (input.serviceKind !== "collaboration" || !input.assertServiceScope)) {
+      throw new StoreError("A Worker requires its original execution authority.");
+    }
     if ((input.onExtensionAdmitted !== undefined || input.serviceKind === "extension")
       && (input.serviceKind !== "extension" || !input.assertServiceScope || !input.onExtensionAdmitted)) {
       throw new StoreError("Plugin task creation requires its exact installation owner.");
@@ -2680,7 +2706,9 @@ export class SessionHost {
   /** Only this native effect owner can confirm an unstored private creation ended. */
   isPrivateSessionCreationClosed(operationId: string, sessionId: string): boolean {
     const operation = this.#store.findOperation(operationId), value = this.#store.findSetting("service", sessionId, PRIVATE_CREATION_RECEIPT_KEY)?.value;
-    if (operation?.kind !== "create_partner_session" && operation?.kind !== "create_personal_development_session" || operation.status !== "failed" || !isRecord(value)
+    if (!operation || !["create_partner_session", "create_personal_development_session", "create_collaboration_worker_session"].includes(operation.kind)
+      || operation.kind === "create_collaboration_worker_session" && sessionId !== serviceSessionIdForOperation(operationId)
+      || operation.status !== "failed" || !isRecord(value)
       || Object.keys(value).some(key => !["version", "operationId", "phase"].includes(key)) || value["version"] !== 1 || value["operationId"] !== operationId
       || !["prepared", "closed"].includes(String(value["phase"])) || this.#store.listSessions({ includeArchived: true, includeDeleted: true }).some(session => session.descriptor.id === sessionId)) return false;
     return true;
@@ -4285,9 +4313,9 @@ export class SessionHost {
     this.assertBackendAdmissionOpen(session.backendId);
     if (input.originSessionId !== undefined) {
       if (input.source !== "system") throw new StoreError("Only system Session handoffs may carry an origin task.");
-      const origin = this.#store.getSession(input.originSessionId).descriptor;
-      if (origin.deletedAt !== undefined) throw new StoreError("The origin task is deleted.");
+      if (!input.pairedWorkerReport && this.#store.getSession(input.originSessionId).descriptor.deletedAt !== undefined) throw new StoreError("The origin task is deleted.");
     }
+    if (input.pairedWorkerReport && (!input.collaborationReportOrigin || !input.onAdmitted)) throw new StoreError("The remote report requires its bound execution device.");
     if (input.partnerPrivateOrigin !== undefined) {
       if (input.source !== "system" || input.originSessionId === undefined || input.originSessionId === input.sessionId) {
         throw new StoreError("Private message provenance requires a trusted system handoff between two tasks.");
@@ -4307,9 +4335,12 @@ export class SessionHost {
         || report.workerSessionId !== input.originSessionId || report.leadSessionId !== input.sessionId) {
         throw new StoreError("A collaboration report requires its original worker and lead tasks.");
       }
-      const worker = this.#store.getCollaborationWorker(report.workerId), goal = this.#store.getCollaborationGoal(report.goalId);
-      if (worker.goalId !== goal.id || worker.sessionId !== report.workerSessionId || goal.leadSessionId !== report.leadSessionId
-        || worker.label !== report.workerLabel || goal.status !== "active") throw new StoreError("The collaboration report membership changed.");
+      if (input.pairedWorkerReport) assertPairedReportBinding(this.#store, report, input.pairedWorkerReport);
+      else {
+        const worker = this.#store.getCollaborationWorker(report.workerId), goal = this.#store.getCollaborationGoal(report.goalId);
+        if (worker.goalId !== goal.id || worker.sessionId !== report.workerSessionId || goal.leadSessionId !== report.leadSessionId
+          || worker.label !== report.workerLabel || goal.status !== "active") throw new StoreError("The collaboration report membership changed.");
+      }
     }
     this.assertSessionNotPendingScheduleDeletion(input.sessionId);
     this.assertMessageDeletionAdmission(input.sessionId);
@@ -4331,6 +4362,7 @@ export class SessionHost {
           ...(input.originSessionId === undefined ? {} : { originSessionId: input.originSessionId }),
           ...(input.partnerPrivateOrigin === undefined ? {} : { partnerPrivateOrigin: input.partnerPrivateOrigin }),
           ...(input.collaborationReportOrigin === undefined ? {} : { collaborationReportOrigin: input.collaborationReportOrigin }),
+          ...(input.pairedWorkerReport === undefined ? {} : { pairedWorkerReport: input.pairedWorkerReport }),
           ...(input.taskMessageOrigin === undefined ? {} : { taskMessageOrigin: input.taskMessageOrigin }),
           ...(input.overrides === undefined ? {} : { overrides: input.overrides })
         }
@@ -5357,6 +5389,25 @@ export class SessionHost {
     const operation = this.#store.findOperation(item.operationId);
     return operation?.connectionId !== undefined && operation.status === "completed"
       && (operation.kind === "sendInput" || operation.kind === "send_input");
+  }
+
+  captureOwnerInputConnection(sessionId: string, input: { id: string; runId: string; attemptId: string }) {
+    const item = this.#store.getQueueItem(input.id);
+    const operation = this.#store.getOperation(item.operationId);
+    if (!operation.connectionId || !this.isOwnerRunInput(item)) throw new StoreError("A device-owned task input is required.");
+    const connection = this.#store.getConnection(operation.connectionId);
+    const assertCurrent = () => {
+      const current = this.#store.getQueueItem(input.id), run = this.#store.getRun(input.runId).descriptor;
+      const attempt = this.#store.getAttempt(input.attemptId).descriptor, session = this.#store.getSession(sessionId).descriptor;
+      if (current.sessionId !== sessionId || run.sessionId !== sessionId || run.source !== "user" || current.runId !== run.id
+        || current.attemptId !== attempt.id || attempt.runId !== run.id || run.activeAttemptId !== attempt.id
+        || attempt.endedAt !== undefined || attempt.generation !== session.binding.generation || current.operationId !== operation.id
+        || current.bodyHash !== item.bodyHash || !["dispatching", "backend_accepted"].includes(current.state)
+        || !this.isOwnerRunInput(current)) throw new StoreError("The originating device's task input has retired.");
+      this.#store.authorizeConnection(connection.id, connection.authKeyDigest);
+    };
+    assertCurrent();
+    return { connection, assertCurrent };
   }
 
   releaseEmptyQueueAfterOwnerStop(store: OperationalStore, withdrawn: QueueItemRecord, traceId: string): void {
@@ -13604,7 +13655,13 @@ export class SessionHost {
     let groupAssignment: ProviderGroupAssignment | undefined;
     let taskModelAssignment: TaskModelGroupAssignment | undefined;
     let groupCreationEffectDispatched = false;
+    const pairedWorkerCreation = "onPairedWorkerAdmitted" in input && input.onPairedWorkerAdmitted !== undefined;
     try {
+      if (pairedWorkerCreation) {
+        privateCreationSessionId = serviceSessionIdForOperation(input.operationId);
+        this.#store.setSetting("service", privateCreationSessionId, PRIVATE_CREATION_RECEIPT_KEY,
+          { version: 1, operationId: claim.operation.id, phase: "prepared" } satisfies PrivateCreationReceipt);
+      }
       const registeredTarget = this.assertTargetAcceptsSessionCreation(this.#store, input.targetId);
       const runtimeBackendId = "runtimeBackendId" in input ? input.runtimeBackendId : undefined;
       if (runtimeBackendId !== undefined && (!("serviceKind" in input) || input.serviceKind !== "partner"
@@ -13664,6 +13721,20 @@ export class SessionHost {
             ...(groupAssignment.profile.effort === undefined ? {} : { effort: groupAssignment.profile.effort }), fastMode: groupAssignment.profile.fastMode };
         }
       }
+      const routedWorker = () => "serviceKind" in input && input.serviceKind === "collaboration" && groupAssignment !== undefined
+        && (groupAssignment.profile.backendId !== registeredTarget.descriptor.backendId || groupAssignment.profile.providerId !== initialProfile?.providerId
+          || groupAssignment.profile.modelId !== initialProfile?.modelId);
+      const assertWorkerGroup = () => {
+        if (!groupAssignment || !routedWorker()) return;
+        const { member, profile } = groupAssignment;
+        if (!("onGroupWorkerAdmitted" in input) || !input.onGroupWorkerAdmitted || member.kind === "share"
+          || groupAssignment.group.backendId !== registeredTarget.descriptor.backendId || groupAssignment.group.providerId !== initialProfile?.providerId
+          || input.onPairedWorkerAdmitted && groupAssignment.snapshot.ownerNodeId !== undefined
+          || !this.#providerGroups?.allowsCollaborationMember(member.key, profile.backendId, profile.providerId, profile.modelId)) {
+          throw new AuthorizationError("The Worker owner has not authorized this model computer.");
+        }
+      };
+      assertWorkerGroup();
       let adapter = this.requireAdapter(target.descriptor.backendId);
       let backendInstanceGeneration = this.requireAdapterGeneration(target.descriptor.backendId, adapter);
       let resourceCatalogEpoch = this.#resourceCatalogEpoch;
@@ -13940,8 +14011,6 @@ export class SessionHost {
         if (catalogBinding !== undefined) {
           binding = catalogBinding;
         } else {
-          if (privateCreationSessionId !== undefined) this.#store.setSetting("service", privateCreationSessionId, PRIVATE_CREATION_RECEIPT_KEY,
-            { version: 1, operationId: claim.operation.id, phase: "creating" } satisfies PrivateCreationReceipt);
           if ("serviceKind" in input && (input.serviceKind === "personal_development" || input.workerWorkspace !== undefined)) personalNativeCreationDispatched = true;
           for (;;) {
             if (operationKind === "create_scheduled_session" && input.permissionMode === "acceptEdits"
@@ -13970,6 +14039,7 @@ export class SessionHost {
             }
             try {
               if (groupAssignment || taskModelAssignment) {
+                assertWorkerGroup();
                 groupAssignment?.assertCurrent();
                 taskModelAssignment?.assertCurrent();
                 this.#runtimeHandoffs.stageCreation({ operationId: claim.operation.id, operationBodyHash: claim.operation.bodyHash, sessionId,
@@ -13981,6 +14051,8 @@ export class SessionHost {
               if (provisionalReadiness !== undefined && "connection" in input && this.assertProvisionalCreationReady(input) !== provisionalReadiness) {
                 throw new StoreError("Draft runtime approval changed before native startup.");
               }
+              if (privateCreationSessionId !== undefined) this.#store.setSetting("service", privateCreationSessionId, PRIVATE_CREATION_RECEIPT_KEY,
+                { version: 1, operationId: claim.operation.id, phase: "creating" } satisfies PrivateCreationReceipt);
               binding = await adapter.createSession({ target: runtimeTarget, name: input.title, ...creationAuthority,
                 ...(!attaching && routedInput.providerId !== undefined ? { providerId: routedInput.providerId } : {}),
                 ...(!attaching && routedInput.modelId !== undefined ? { modelId: routedInput.modelId } : {}),
@@ -13989,9 +14061,14 @@ export class SessionHost {
                 ...(nativeAppendSystemPrompt === undefined ? {} : { appendSystemPrompt: nativeAppendSystemPrompt }), nativeStart }, context);
               break;
             } catch (error) {
-              if (!groupAssignment && !taskModelAssignment) throw error;
+              if (!pairedWorkerCreation && !groupAssignment && !taskModelAssignment) throw error;
               const evidence = providerGroupFailureSignals(error);
               const closed = evidence.stateMayHaveChanged === false;
+              if (pairedWorkerCreation && privateCreationSessionId !== undefined && closed) {
+                this.#store.setSetting("service", privateCreationSessionId, PRIVATE_CREATION_RECEIPT_KEY,
+                  { version: 1, operationId: claim.operation.id, phase: "closed" } satisfies PrivateCreationReceipt);
+              }
+              if (!groupAssignment && !taskModelAssignment) throw error;
               this.#runtimeHandoffs.creationPhase(claim.operation.id, closed ? "closed" : "unknown");
               if (!closed) throw error;
               groupCreationEffectDispatched = false;
@@ -14148,11 +14225,13 @@ export class SessionHost {
             });
             if (workerWorkspace) store.setSetting("service", sessionId, WORKER_WORKSPACE_BINDING_KEY, workerWorkspace);
             groupAssignment?.commit();
+            if (routedWorker() && "onGroupWorkerAdmitted" in input) input.onGroupWorkerAdmitted?.(store, created);
             taskModelAssignment?.bind(sessionId);
             if (savedGroupId && taskModelAssignment && !creationCancelled) this.#providerGroups!.taskModels.commitBoundRotation(sessionId);
             this.#runtimeHandoffs.finishCreation(claim.operation.id);
             if ("onAdmitted" in input && input.onAdmitted !== undefined) input.onAdmitted(store, created);
             if ("onMessagingAdmitted" in input) input.onMessagingAdmitted?.(store, created);
+            if ("onPairedWorkerAdmitted" in input) input.onPairedWorkerAdmitted?.(store, created);
             if ("serviceKind" in input && input.serviceKind === "extension") {
               input.assertServiceScope?.();
               input.onExtensionAdmitted?.(store, created);
@@ -18050,6 +18129,7 @@ export class SessionHost {
   }
   setExtensionNativeToolAuthorization(factory: (sessionId: string) => import("@joko/core").NativeToolAuthorization | undefined): void { this.#extensionNativeToolAuthorization = factory; }
   setPartnerHomeInputGuard(guard: (sessionId: string) => void): void { this.#partnerHomeInputGuard = guard; }
+  setPairedWorkerQueueGuard(guard: (item: QueueItemRecord) => void): void { this.#pairedWorkerQueueGuard = guard; }
   setMessagingQueueGuard(guard: (item: QueueItemRecord) => void,
     review?: (item: QueueItemRecord, request: import('@joko/core').NativeToolAuthorizationRequest) => import('@joko/core').NativeToolAuthorizationDecision): void {
     this.#messagingQueueGuard = guard; this.#messagingToolReview = review;
@@ -18057,6 +18137,8 @@ export class SessionHost {
   }
 
   async #assertApplicationQueueCurrent(item: QueueItemRecord): Promise<void> {
+    this.assertGroupWorkerCurrent(item.sessionId);
+    this.#pairedWorkerQueueGuard?.(item);
     if (item.body.messagingOrigin) {
       if (!this.#messagingQueueGuard) throw new StoreError('The originating message channel is unavailable.');
       this.#messagingQueueGuard(item);
@@ -19751,7 +19833,7 @@ export class SessionHost {
     const privateOrigin = this.privateServiceInputOrigin(sessionId, queued.operationId).partnerPrivateOrigin;
     const ownedPayload = { ...messagePayload, ...(privateOrigin === undefined ? {} : { partnerPrivateOrigin: privateOrigin }) };
     if (payload.role !== "user") return ownedPayload;
-    const reportOrigin = this.collaborationServiceInputOrigin(sessionId, queued.operationId);
+    const reportOrigin = readCollaborationReportOrigin(this.#store.readQueuedReportOrigin(queued.id));
     const taskOrigin = this.taskServiceInputOrigin(sessionId, queued.operationId);
     const operationBody = operation?.kind === "schedule_dispatch" && isRecord(operation.body)
       ? operation.body
@@ -19815,17 +19897,6 @@ export class SessionHost {
     const originSessionId = operation.body["originSessionId"];
     if (typeof originSessionId !== "string" || originSessionId.trim() === "" || originSessionId === sessionId) throw new StoreError("Private message origin task is invalid.");
     return { partnerPrivateOrigin, originSessionId };
-  }
-
-  private collaborationServiceInputOrigin(sessionId: string, operationId: string): CollaborationReportOrigin | undefined {
-    const operation = this.#store.findOperation(operationId);
-    if (operation?.kind !== "service_send_input" || !isRecord(operation.body)
-      || operation.body["source"] !== "system" || operation.body["sessionId"] !== sessionId) return undefined;
-    const report = readCollaborationReportOrigin(operation.body["collaborationReportOrigin"]);
-    if (report && (report.leadSessionId !== sessionId || report.workerSessionId !== operation.body["originSessionId"])) {
-      throw new StoreError("The collaboration report belongs to another task.");
-    }
-    return report;
   }
 
   private taskServiceInputOrigin(sessionId: string, operationId: string): TaskMessageOrigin | undefined {
@@ -20942,6 +21013,10 @@ function nestedOperationFailure(error: unknown): unknown {
 
 function stableId(prefix: string, operationId: string): string {
   return `${prefix}-${createHash("sha256").update(operationId).digest("hex").slice(0, 24)}`;
+}
+
+export function serviceSessionIdForOperation(operationId: string): string {
+  return stableId("session", operationId);
 }
 
 function appendAcceptedResourceUsageEvidence(
@@ -22313,26 +22388,6 @@ interface SessionReferenceDispatchSource {
   readonly messages: readonly SessionReferenceDispatchMessage[];
 }
 
-function sessionReferenceMessage(
-  event: PersistedEvent,
-  maximumChars = 8_192
-): Omit<SessionReferenceDispatchMessage, "cursor"> | undefined {
-  if (event.payload.type !== "message_complete"
-    || event.payload.automaticContinuation !== undefined
-    || event.payload.objectiveContinuation !== undefined
-    || event.payload.role === "user" && event.payload.partnerPrivateOrigin !== undefined
-    || (event.payload.role !== "user" && event.payload.role !== "assistant")) return undefined;
-  const acceptedText = event.payload.role === "user" ? event.payload.acceptedInput?.text : undefined;
-  const text = acceptedText !== undefined && acceptedText.trim() !== ""
-    ? acceptedText
-    : event.payload.blocks.flatMap((block) => block.kind === "text" ? [block.text] : []).join("\n");
-  const redacted = redactSecrets(text).trim();
-  if (redacted === "") return undefined;
-  return {
-    role: event.payload.role,
-    content: truncateUnicodeText(redacted, maximumChars)
-  };
-}
 
 /** Keep one newest message for every explicit source, then spend the shared
  * remainder on the newest messages across all sources. */
@@ -22399,10 +22454,6 @@ function sessionReferenceAppendix(sources: readonly SessionReferenceDispatchSour
   return appendix;
 }
 
-function truncateUnicodeText(value: string, maximumCharacters: number): string {
-  const characters = [...value];
-  return characters.length <= maximumCharacters ? value : characters.slice(0, maximumCharacters).join("");
-}
 
 /** Session-reference hydration is Host-owned and reaches every text-capable
  * adapter as ordinary bounded text. Publish that composed behavior without

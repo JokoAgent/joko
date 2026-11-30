@@ -129,7 +129,7 @@ import {
   type DevicePeerTerminalHandle,
   type DevicePeerTerminalTransportPort
 } from "./ports.js";
-import { devicePeerNativeAgentMethodEffect, DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES } from "./native-agent-method.js";
+import { devicePeerNativeAgentMethodCapability, devicePeerNativeAgentMethodEffect, DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES } from "./native-agent-method.js";
 import { atomicWritePrivateFile, readPrivateFile, sameFileIdentity, sameStableFile } from "./private-files.js";
 import {
   isBoundedRemoteDesktopCursorPng,
@@ -293,7 +293,8 @@ export class NodeDevicePeerAgentExecutor {
       DevicePeerCapabilityKind.FORWARDING,
       ...(this.#remoteDesktop === undefined ? [] : [DevicePeerCapabilityKind.REMOTE_DESKTOP]),
       ...(this.#nativeAgents === undefined ? [] : [DevicePeerCapabilityKind.NATIVE_AGENTS]),
-      ...(this.#nativeAgents?.supportsExtensionSync === true ? [DevicePeerCapabilityKind.EXTENSION_SYNC] : [])
+      ...(this.#nativeAgents?.supportsExtensionSync === true ? [DevicePeerCapabilityKind.EXTENSION_SYNC] : []),
+      ...(this.#nativeAgents?.supportsCollaborationWorkers === true ? [DevicePeerCapabilityKind.COLLABORATION_WORKERS] : [])
     ]);
   }
 
@@ -307,13 +308,7 @@ export class NodeDevicePeerAgentExecutor {
     const output = new AgentOutput(emit);
     this.#assertActive();
     signal.throwIfAborted();
-    const specification = commandSpecification(
-      command,
-      this.#terminals !== undefined,
-      this.#remoteDesktop !== undefined,
-      this.#nativeAgents !== undefined,
-      this.#nativeAgents?.supportsExtensionSync === true
-    );
+    const specification = commandSpecification(command, this.capabilities);
     validateCommandInput(command);
 
     await output.emit(DevicePeerResponsePhase.ACCEPTED, {
@@ -1910,14 +1905,8 @@ interface RemoteDesktopClipboardTransferState {
   timer: ReturnType<typeof setTimeout>;
 }
 
-function commandSpecification(
-  command: DevicePeerCommand,
-  terminalAvailable: boolean,
-  remoteDesktopAvailable: boolean,
-  nativeAgentsAvailable: boolean,
-  extensionSyncAvailable: boolean
-): CommandSpecification {
-  const byAction: Partial<Record<NonNullable<DevicePeerCommand["action"]["case"]>, CommandSpecification>> = {
+export function devicePeerCommandSpecification(action: DevicePeerCommand["action"]): CommandSpecification | undefined {
+  const byAction: Record<Exclude<DevicePeerCommand["action"]["case"], "invokeHostedAgent" | undefined>, CommandSpecification> = {
     listRecentDirectories: readOnly(DevicePeerCapabilityKind.FILES),
     listDirectories: readOnly(DevicePeerCapabilityKind.FILES),
     inspectDirectory: readOnly(DevicePeerCapabilityKind.FILES),
@@ -1973,18 +1962,20 @@ function commandSpecification(
     transferRemoteDesktopClipboardText: effect(DevicePeerCapabilityKind.REMOTE_DESKTOP),
     transferRemoteDesktopClipboardContent: effect(DevicePeerCapabilityKind.REMOTE_DESKTOP)
   };
-  const nativeEffect = command.action.case === "invokeHostedAgent" ? devicePeerNativeAgentMethodEffect(command.action.value.method) : undefined;
-  const specification = command.action.case === "invokeHostedAgent"
-    ? nativeEffect === undefined ? undefined : command.action.value.method === HostedAgentPeerMethod.EXTENSION_SYNC ? effect(DevicePeerCapabilityKind.EXTENSION_SYNC)
-      : nativeEffect === "read_only" ? readOnly(DevicePeerCapabilityKind.NATIVE_AGENTS) : effect(DevicePeerCapabilityKind.NATIVE_AGENTS)
-    : command.action.case === undefined ? undefined : byAction[command.action.case];
-  const unavailable = specification?.capability === DevicePeerCapabilityKind.TERMINAL && !terminalAvailable
-    || specification?.capability === DevicePeerCapabilityKind.REMOTE_DESKTOP && !remoteDesktopAvailable
-    || specification?.capability === DevicePeerCapabilityKind.NATIVE_AGENTS && !nativeAgentsAvailable;
-  const extensionUnavailable = specification?.capability === DevicePeerCapabilityKind.EXTENSION_SYNC && !extensionSyncAvailable;
+  if (action.case === "invokeHostedAgent") {
+    const nativeEffect = devicePeerNativeAgentMethodEffect(action.value.method);
+    if (nativeEffect === undefined) return undefined;
+    return (nativeEffect === "read_only" ? readOnly : effect)(devicePeerNativeAgentMethodCapability(action.value.method));
+  }
+  return action.case === undefined ? undefined : byAction[action.case];
+}
+
+function commandSpecification(command: DevicePeerCommand, capabilities: readonly DevicePeerCapabilityKind[]): CommandSpecification {
+  const specification = devicePeerCommandSpecification(command.action);
+  const unavailable = specification !== undefined && !capabilities.includes(specification.capability);
   if (specification === undefined || command.capability !== specification.capability
-    || command.effect !== specification.effect || unavailable || extensionUnavailable) {
-    throw agentError(unavailable || extensionUnavailable
+    || command.effect !== specification.effect || unavailable) {
+    throw agentError(unavailable
       ? DevicePeerFailureCode.CAPABILITY_UNAVAILABLE
       : DevicePeerFailureCode.INVALID_REQUEST, false);
   }

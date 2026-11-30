@@ -25,6 +25,7 @@ import {
  * A generic file/process agent must not advertise or emulate this service. */
 export interface DevicePeerNativeAgentPort {
   readonly supportsExtensionSync?: boolean;
+  readonly supportsCollaborationWorkers?: boolean;
   invoke(method: HostedAgentPeerMethod, request: Uint8Array, signal: AbortSignal,
     authority: { readonly controllerDeviceId: string }): Promise<Uint8Array>;
   /** Retires only the native authority owned by this exact route instance. */

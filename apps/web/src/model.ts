@@ -326,7 +326,15 @@ export interface DevicePeerView {
   readonly name: string;
   readonly kind: "desktop" | "service";
   readonly platform: string;
-  readonly capabilities: readonly ("files" | "process" | "terminal" | "forwarding")[];
+  readonly capabilities: readonly ("files" | "process" | "terminal" | "forwarding" | "remote_desktop" | "native_agents" | "extension_sync" | "collaboration_workers")[];
+}
+
+export interface CollaborationExecutionView {
+  readonly devices: readonly DevicePeerView[];
+  readonly catalog?: { readonly serverId: string; readonly supportsWorkerCommands?: boolean; readonly targets: readonly {
+    readonly targetId: string; readonly displayName: string; readonly revision: bigint; readonly backendId: string; readonly backendGeneration: bigint;
+    readonly models: readonly { readonly providerId: string; readonly modelId: string; readonly displayName: string }[];
+  }[] };
 }
 
 export interface DevicePeerRecentDirectoryView {
@@ -969,10 +977,21 @@ export interface CollaborationQueueEntryView {
 
 export interface CollaborationGoalTreeView {
   readonly goal: CollaborationGoalView;
+  readonly pairedWorkers?: readonly PairedWorkerView[];
   readonly workers: readonly CollaborationWorkerView[];
   readonly queue: readonly CollaborationQueueEntryView[];
   readonly focusedWorkerId?: string;
 }
+export interface PairedWorkerView {
+  readonly id: string; readonly deviceId: string; readonly deviceName: string; readonly label: string; readonly role: string;
+  readonly sessionId: string; readonly revision: bigint; readonly state: "opening" | "ready" | "sending" | "releasing" | "archiving" | "released" | "archived";
+  readonly lastQueueItemId: string;
+}
+export type PairedWorkerActionView = {
+  readonly kind: "open"; readonly device: DevicePeerRouteIdentityView; readonly serverId: string;
+  readonly project: NonNullable<CollaborationExecutionView["catalog"]>["targets"][number];
+  readonly providerId: string; readonly modelId: string; readonly label: string; readonly role: string; readonly initialTask: string;
+} | { readonly kind: "send" | "release" | "archive" | "retry"; readonly worker: PairedWorkerView; readonly message?: string };
 
 export interface CollaborationWorkerDraftView {
   readonly workspace?: { readonly workingDirectory?: string; readonly createWorktree: boolean; readonly sourceRef?: string };
@@ -7051,6 +7070,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   resolvePartnerWorkbenchReference(owner: PartnerWorkbenchOwnerView, ref: string, signal?: AbortSignal): Promise<{ readonly kind: "https" | "file"; readonly value: string; readonly workspaceId?: string; readonly relativePath?: string; readonly directory: boolean }>;
   readPartnerWorkbenchDocument(owner: PartnerWorkbenchOwnerView, path: string, signal?: AbortSignal): Promise<{ readonly path: string; readonly text: string; readonly truncated: boolean }>;
   listCollaborationGoals(sessionId: string, includeArchived?: boolean, signal?: AbortSignal): Promise<readonly CollaborationGoalView[]>;
+  listCollaborationExecutionTargets?(goal: CollaborationGoalView, device: DevicePeerRouteIdentityView | undefined, signal: AbortSignal): Promise<CollaborationExecutionView>;
+  managePairedWorker?(goal: CollaborationGoalView, operationId: string, action: PairedWorkerActionView, signal: AbortSignal): Promise<CollaborationGoalTreeView>;
   getCollaborationGoal(goalId: string, viewerSessionId: string, signal?: AbortSignal): Promise<CollaborationGoalTreeView>;
   createCollaborationGoal(leadSessionId: string, expectedSessionGeneration: bigint, title: string, objective: string, maximumWorkers?: number, signal?: AbortSignal): Promise<CollaborationGoalTreeView>;
   setCollaborationGoalStatus(goal: CollaborationGoalView, status: Exclude<CollaborationGoalStatusView, "active">, signal?: AbortSignal): Promise<CollaborationGoalTreeView>;

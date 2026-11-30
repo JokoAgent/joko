@@ -50,6 +50,9 @@ enum HostedAgentPeerMethod {
   HOSTED_AGENT_PEER_METHOD_GUEST_RELAY_CLOSE = 23;
   // A separate capability gates this bounded encrypted plugin exchange.
   HOSTED_AGENT_PEER_METHOD_EXTENSION_SYNC = 24;
+  HOSTED_AGENT_PEER_METHOD_WORKER_CATALOG = 25;
+  HOSTED_AGENT_PEER_METHOD_WORKER_COMMAND = 26;
+  HOSTED_AGENT_PEER_METHOD_WORKER_SETTLEMENT = 27;
 }
 
 // Only the authenticated private Device route accepts this envelope. The group

@@ -484,7 +484,7 @@ import {
 import { ReviewStartError, type ReviewCoordinator } from "./review-coordinator.js";
 import type { RuntimeActivityTracker } from "./runtime-activity-tracker.js";
 import { createDevicePeerCapabilityPorts, DevicePeerExecutionError } from "./device-peer-capability-ports.js";
-import { createDevicePeerConnectService, fromProtoRouteIdentity } from "./device-peer-connect-service.js";
+import { authenticateAgentRoute, createDevicePeerConnectService, fromProtoRouteIdentity } from "./device-peer-connect-service.js";
 import { DevicePeerAuthorityError, DevicePeerOwner } from "./device-peer-owner.js";
 import { createRemoteDesktopConnectService } from "./remote-desktop-connect-service.js";
 import { RemoteDesktopCoordinator } from "./remote-desktop-coordinator.js";
@@ -504,6 +504,7 @@ import { partnerPackageOpeningFromEvent, partnerPackageStarterAvailable } from "
 import { createPartnerHomeConnectService } from "./partner-home-connect-service.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { createCollaborationConnectService } from "./collaboration-connect-service.js";
+import { listCollaborationExecutionTargets } from "./collaboration-peer-catalog.js";
 import { createObjectiveConnectService } from "./objective-connect-service.js";
 import type { ManagedModelRuntimeRegistry } from "./managed-model-runtime-registry.js";
 import { PortableSessionPackageError } from "./portable-session-package.js";
@@ -1715,9 +1716,20 @@ export function createConnectServices(application: OrchestratorApplication, proj
     (connectionId, callback) => application.connections.onRevoked(connectionId, callback), { workspaces: application.workspaces, artifacts: application.artifacts });
   const partnerImport = createPartnerImportConnectService(application.partnerImports, context => authenticate(context));
   const partnerHome = createPartnerHomeConnectService(application.partnerHomes, application.partnerHomeRuntime, context => authenticate(context));
-  const collaborationGoal = createCollaborationConnectService(
+  const { pairedWorkers, collaborationTools } = application;
+  const collaborationGoal = createCollaborationConnectService<ReturnType<typeof authenticate>>(
     application.collaborationGoals,
-    (context) => authenticate(context)
+    (context) => authenticate(context),
+    application.devicePeers && ((actor, request, signal, assertLead) =>
+      listCollaborationExecutionTargets(application.devicePeers!, actor, request, signal, assertLead)),
+    {
+      authenticateAgent: context => authenticateAgentRoute(application.connections, context),
+      ...(pairedWorkers && collaborationTools && {
+        manage: (actor, request, signal) => pairedWorkers.manage(actor, request, signal),
+        forward: (actor, request, signal) => pairedWorkers.forward(actor, request, signal, application.sessionHost,
+          (tool, args, workerId, leadId) => collaborationTools.readBoundLead(tool, args, workerId, leadId, application.sessionHost.isSessionActive(leadId)))
+      })
+    }
   );
   const objective = createObjectiveConnectService(
     application.objectives,

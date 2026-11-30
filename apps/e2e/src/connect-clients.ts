@@ -11,6 +11,7 @@ import {
   DevicePeerService,
   EventService,
   HistoryMaintenanceService,
+  HostedAgentService,
   ExtensionService,
   InteractionService,
   MessagingService,
@@ -23,6 +24,7 @@ import {
   PartnerImportService,
   PiService,
   PortableSessionService,
+  ProviderGroupService,
   QueueService,
   RunService,
   SchedulerService,
@@ -57,6 +59,7 @@ export interface E2eClients {
   readonly target: Client<typeof TargetService>;
   readonly session: Client<typeof SessionService>;
   readonly portableSession: Client<typeof PortableSessionService>;
+  readonly providerGroup: Client<typeof ProviderGroupService>;
   readonly settings: Client<typeof SettingsService>;
   readonly skill: Client<typeof SkillService>;
   readonly run: Client<typeof RunService>;
@@ -67,6 +70,7 @@ export interface E2eClients {
   readonly workspace: Client<typeof WorkspaceContractService>;
   readonly artifact: Client<typeof ArtifactService>;
   readonly historyMaintenance: Client<typeof HistoryMaintenanceService>;
+  readonly hostedAgent: Client<typeof HostedAgentService>;
   readonly tool: Client<typeof ToolService>;
   readonly voiceInput: Client<typeof VoiceInputService>;
   readonly browser: Client<typeof BrowserService>;
@@ -116,6 +120,7 @@ export function createE2eClients(baseUrl: string, authKey?: string, timeoutMs = 
     target: createClient(TargetService, transport),
     session: createClient(SessionService, transport),
     portableSession: createClient(PortableSessionService, transport),
+    providerGroup: createClient(ProviderGroupService, transport),
     settings: createClient(SettingsService, transport),
     skill: createClient(SkillService, transport),
     run: createClient(RunService, transport),
@@ -126,6 +131,7 @@ export function createE2eClients(baseUrl: string, authKey?: string, timeoutMs = 
     workspace: createClient(WorkspaceContractService, transport),
     artifact: createClient(ArtifactService, transport),
     historyMaintenance: createClient(HistoryMaintenanceService, transport),
+    hostedAgent: createClient(HostedAgentService, transport),
     tool: createClient(ToolService, transport),
     voiceInput: createClient(VoiceInputService, transport),
     browser: createClient(BrowserService, transport),

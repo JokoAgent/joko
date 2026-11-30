@@ -9,6 +9,8 @@ import { locateClaudeNativeRuntime } from "@joko/adapter-claude-code";
 import {
   NodeDevicePeerAgentExecutor,
   NodeDevicePeerAgentLifecycle,
+  runNodeDevicePeerAgentRoute,
+  type PairedWorkerToolForwarder,
   type DevicePeerTerminalHandle,
   type DevicePeerTerminalStartRequest,
   type DevicePeerTerminalTransportPort,
@@ -26,8 +28,32 @@ import { DeviceKind } from "@joko/contracts";
 import { normalizeEndpointTransport, type EndpointTransport } from "@joko/connection-transport/trust";
 
 import type { OrchestratorConfig } from "./config.js";
+import type { OrchestratorApplication } from "./application.js";
+import { createHostedAgentPeerPort } from "./hosted-agent-peer-port.js";
+import { withCollaborationWorkerCatalog } from "./collaboration-peer-catalog.js";
+import { withProviderGroupPeerPort } from "./provider-group-peer.js";
 
 type ServiceDevicePeerAgentConfig = NonNullable<OrchestratorConfig["devicePeerAgent"]>;
+
+export async function startServiceDevicePeerAgent(application: OrchestratorApplication, config: ServiceDevicePeerAgentConfig) {
+  const { hostedAgents, pairedWorkerExecution, providerGroups } = application;
+  const agent = new ServiceDevicePeerAgent({
+    config,
+    ...(pairedWorkerExecution && { bindWorkerBridge: forward => pairedWorkerExecution.bindBridge(forward) }),
+    ...(hostedAgents && {
+      createNativeAgentPort: () => {
+        const native = withCollaborationWorkerCatalog(createHostedAgentPeerPort(hostedAgents, config.controllerServerId),
+          application.serverId, hostedAgents.settings, pairedWorkerExecution && { owner: pairedWorkerExecution, controllerServerId: config.controllerServerId });
+        return providerGroups ? withProviderGroupPeerPort(native,
+          providerGroups.connectOptions(() => { throw new Error("A current Device route is required."); })) : native;
+      }
+    }),
+    runtimeExecutables: await createServiceDevicePeerRuntimeExecutables(application.config)
+  });
+  if (!application.registerServiceCleanup?.(() => agent.close())) throw new Error("The Service Device peer lifecycle owner is unavailable.");
+  await agent.start();
+  return agent;
+}
 
 export interface ServiceDevicePeerAgentOptions {
   readonly config: ServiceDevicePeerAgentConfig;
@@ -44,6 +70,7 @@ export interface ServiceDevicePeerAgentOptions {
   readonly retryMaximumDelayMs?: number;
   readonly runtimeExecutables?: NodeDevicePeerRuntimeExecutableMap;
   readonly createNativeAgentPort?: () => DevicePeerNativeAgentPort;
+  readonly bindWorkerBridge?: (forward: PairedWorkerToolForwarder) => () => void;
 }
 
 /**
@@ -94,7 +121,7 @@ export class ServiceDevicePeerAgent {
         : Promise.resolve(undefined),
       isAuthorityCurrent: (candidate) => this.#started && !this.#closed
         && sameConnection(candidate, this.#connection),
-      ...(options.runRoute === undefined ? {} : { runRoute: options.runRoute }),
+      runRoute: route => (options.runRoute ?? runNodeDevicePeerAgentRoute)({ ...route, bindWorkerBridge: options.bindWorkerBridge }),
       ...(options.wait === undefined ? {} : { wait: options.wait }),
       ...(options.retryBaseDelayMs === undefined ? {} : { retryBaseDelayMs: options.retryBaseDelayMs }),
       ...(options.retryMaximumDelayMs === undefined

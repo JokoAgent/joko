@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { PiManagedProvider, PiManagedSettings } from "@joko/adapter-pi";
+import type { DeviceKind } from "@joko/contracts";
 import {
   createOrchestratorApplication,
   createInternalServer,
@@ -350,8 +351,9 @@ export class RealPiSystemFixture {
     }
   }
 
-  async pair(displayName = "Real Pi binary Connect E2E"): Promise<PairedClient> {
-    const begun = await this.anonymous.connection.beginPairing({ deviceDisplayName: displayName });
+  async pair(displayName = "Real Pi binary Connect E2E", deviceKind?: DeviceKind): Promise<PairedClient> {
+    const identity = deviceKind === undefined ? {} : { deviceKind, platform: process.platform, deviceNameSource: { defaultDisplayName: displayName } };
+    const begun = await this.anonymous.connection.beginPairing({ deviceDisplayName: displayName, ...identity });
     const challenge = begun.challenge;
     if (challenge === undefined) throw new Error("Orchestrator returned no pairing challenge.");
     const code = this.#pairingCodes.get(challenge.challengeId);
@@ -359,7 +361,7 @@ export class RealPiSystemFixture {
     const completed = await this.anonymous.connection.completePairing({
       challengeId: challenge.challengeId,
       humanCode: code,
-      deviceDisplayName: displayName
+      deviceDisplayName: displayName, ...identity
     });
     const authKey = completed.result?.authKey;
     const connectionId = completed.result?.connection?.connectionId;

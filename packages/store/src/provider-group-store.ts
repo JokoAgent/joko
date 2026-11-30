@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { SessionDescriptor } from "@joko/core";
 import { RevisionConflictError, StoreError } from "./errors.js";
 import type { OperationalStore } from "./operational-store.js";
+import { isTargetDeleted } from "./types.js";
 
 export type ProviderGroupStrategy = "least_busy" | "round_robin" | "ordered" | "weighted";
 export interface ProviderGroupKey { readonly backendId: string; readonly providerId: string; }
@@ -64,6 +66,21 @@ export class ProviderGroupStore {
     const row = this.#read(key);
     return { ...key, revision: BigInt(row.revision), ...(row.config ? { config: structuredClone(row.config) } : {}), cleanup: structuredClone(row.cleanup),
       ...(row.ownerNodeId ? { ownerNodeId: row.ownerNodeId } : {}) };
+  }
+  /** A collaboration task may use a same-owner model computer for its original trusted local project. */
+  collaborationBinding(session: SessionDescriptor, requested?: { backendId: string; providerId?: string; modelId?: string }): ProviderGroupBinding | undefined {
+    const binding = this.binding(session.id), project = this.store.getTarget(session.targetId), target = project.descriptor;
+    if (!binding || !target.trusted || isTargetDeleted(project) || target.remoteWorkspace || session.remoteWorkspace || binding.group.backendId !== target.backendId
+      || binding.backendId !== session.backendId || binding.providerId !== session.providerId || binding.modelId !== session.modelId) return;
+    if (requested && (requested.backendId !== binding.group.backendId || requested.providerId !== undefined && requested.providerId !== binding.group.providerId)) return;
+    const member = this.snapshot(binding.group).config?.members.find(row => row.key === binding.memberKey);
+    if (!member || member.kind === "share" || member.backendId !== binding.backendId || member.providerId !== binding.providerId) return;
+    if (requested?.modelId !== undefined && requested.modelId !== binding.modelId) {
+      const source = this.store.getBackend(target.backendId).descriptor.models.find(model => model.providerId === binding.group.providerId && model.modelId === requested.modelId);
+      const selected = this.store.getBackend(session.backendId).descriptor.models.find(model => model.providerId === binding.providerId && model.modelId === binding.modelId);
+      if (!source?.logicalId || !selected || (selected.logicalId ?? selected.modelId) !== source.logicalId) return;
+    }
+    return binding;
   }
   list(): readonly ProviderGroupSnapshot[] {
     return this.store.listSettingsByKeyPrefix("service", SCOPE, this.#prefix + "group:").map(row => {

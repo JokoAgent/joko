@@ -4,6 +4,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { Code, ConnectError, createClient, createRouterTransport } from "@connectrpc/connect";
+import { create } from "@bufbuild/protobuf";
+import * as contract from "@joko/contracts";
+import { createInProcessDevicePeerHarness, NodeDevicePeerAgentExecutor } from "@joko/device-peer";
+import { PairedWorkerController, pairedWorkers } from "./paired-worker-controller.js";
+import { PairedWorkerExecution, incomingPairedWorker } from "./paired-worker-execution.js";
+import { listCollaborationExecutionTargets, withCollaborationWorkerCatalog } from "./collaboration-peer-catalog.js";
+import { DevicePeerOwner } from "./device-peer-owner.js";
+import { HostedAgentSettings } from "./hosted-agent-settings.js";
+import { CollaborationToolBridgeProvider } from "./collaboration-tool-provider.js";
 import { COLLABORATION_WORKER_HARD_LIMIT_CODE, CollaborationService, CollaborationWorkerStatus, ErrorInfoSchema, PermissionMode } from "@joko/contracts";
 import { DEFAULT_COLLABORATION_SETTINGS, WorkerHardLimitError } from "@joko/runtime-governance";
 import { OperationalStore, RevisionConflictError, collaborationWorkerSessionOperationId, operationBodyHash } from "@joko/store";
@@ -26,6 +35,159 @@ afterEach(async () => {
 });
 
 describe("CollaborationGoalManager", () => {
+  it("reconciles an unacknowledged Worker on the original executing node, fences reports and separates release from archive", async () => {
+    let finishTurn!: () => void;
+    const activeTurn = new Promise<void>(resolve => { finishTurn = resolve; });
+    let finishUnknown!: () => void;
+    const unknownTurn = new Promise<void>(resolve => { finishUnknown = resolve; });
+    const bAdapter = new class extends FakeBackendAdapter {
+      override async send(input: PromptInput, context: AdapterContext) {
+        await (input.text === "Unconfirmed manual report" ? unknownTurn : activeTurn); return super.send(input, context);
+      }
+    }(PI_LIKE_PROFILE);
+    const a = await createFixture(), b = await createFixture(DEFAULT_COLLABORATION_SETTINGS, bAdapter);
+    cleanups.push(finishTurn, finishUnknown);
+    const { goal } = a.manager.createGoal({ operationId: "paired-goal", leadSessionId: a.leadSessionId, expectedSessionGeneration: a.leadGeneration,
+      title: "Team", objective: "Review on the execution computer." });
+    const pair = (deviceId: string) => a.store.createConnection({ id: deviceId, deviceId, name: deviceId, authKeyDigest: deviceId,
+      device: { defaultName: deviceId, kind: "service", platform: process.platform } });
+    const controller = pair("owner-device"), agent = pair("executing-device"), different = pair("unrelated-device");
+    a.store.setDeviceRemoteControlEnabled(agent.deviceId, true);
+    const peers = new DevicePeerOwner({ store: a.store }), settings = new HostedAgentSettings(b.store);
+    const target = b.store.getTarget("target-one"), backend = b.store.getBackend(target.descriptor.backendId).descriptor, model = backend.models[0]!;
+    let updated = settings.update({ kind: "remote_control", enabled: true }, 0n);
+    updated = settings.update({ kind: "provider", backendId: backend.id, providerId: model.providerId, enabled: true }, updated.revision);
+    settings.update({ kind: "model_access", backendId: backend.id, providerId: model.providerId, modelIds: [model.modelId] }, updated.revision);
+    const nodeId = "original-lead-node", executionId = "execution-node";
+    let owner = new PairedWorkerController(a.store, peers, a.manager, () => DEFAULT_COLLABORATION_SETTINGS, nodeId, a.host);
+    cleanups.push(async () => { await owner.close(); peers.shutdown(); });
+    const signal = () => AbortSignal.timeout(10_000);
+    let loseResponse = true;
+    let execution: PairedWorkerExecution;
+    const attach = () => {
+      execution = new PairedWorkerExecution(executionId, settings, b.host);
+      const port = withCollaborationWorkerCatalog({ invoke: async () => { throw Error("Unexpected native catalog call"); }, retire: async () => {} },
+        executionId, settings, { owner: execution, controllerServerId: nodeId });
+      const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(target.descriptor.workspaceRoot, "recent.json"), nativeAgents: port });
+      const harness = createInProcessDevicePeerHarness({ targetDeviceId: agent.deviceId, capabilities: ["files", "process", "native_agents", "collaboration_workers"],
+        agent: { async handle(frame, active) {
+          let value: contract.DevicePeerAgentResult["payload"] | undefined;
+          await executor.execute(frame.payload as contract.DevicePeerCommand, active, async result => { if (result.phase === contract.DevicePeerResponsePhase.COMPLETED) value = result.payload; });
+          if (loseResponse) return { outcome: "outcome_unknown", errorCode: "ACK_LOST" };
+          return { outcome: "completed", value };
+        }, retire: () => executor.retire() } });
+      return peers.registerRoute(agent, harness.transport);
+    };
+    const lease = attach();
+    const listed = await listCollaborationExecutionTargets(peers, controller, create(contract.ListCollaborationExecutionTargetsRequestSchema,
+      { goalId: goal.id, callerLeadSessionId: a.leadSessionId }), signal(), () => {});
+    const request = create(contract.ManagePairedWorkerRequestSchema, { goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId: "remote-create",
+      command: { case: "open", value: { expectedGoalRevision: { value: goal.revision }, device: listed.devices[0]!.route, label: "Reviewer", role: "review", initialTask: "",
+        project: { serverId: executionId, targetId: target.descriptor.id, targetRevision: { value: target.revision }, backendId: backend.id,
+          backendGeneration: BigInt(backend.instanceGeneration), providerId: model.providerId, modelId: model.modelId } } } });
+    const leadProject = a.store.getTarget(goal.targetId);
+    a.store.upsertTarget({ ...leadProject.descriptor, remoteWorkspace: { kind: "ssh", hostTargetId: goal.targetId, hostId: "ssh-lead", workspaceRoot: "/project" } }, leadProject.metadata);
+    await expect(owner.manage(controller, request, signal())).rejects.toThrow("SSH host");
+    expect(pairedWorkers(a.store, goal.id)).toHaveLength(0);
+    a.store.upsertTarget(leadProject.descriptor, leadProject.metadata);
+    const first = (await owner.manage(controller, request, signal())).worker!;
+    expect(first.state).toBe("opening"); expect(a.store.findSession(first.sessionId)).toBeUndefined();
+    expect(incomingPairedWorker(b.store, first.sessionId)).toMatchObject({ state: "ready", controllerDeviceId: controller.deviceId, controllerServerId: nodeId });
+    expect(() => b.manager.createGoal({ operationId: "nested-goal", leadSessionId: first.sessionId,
+      expectedSessionGeneration: b.store.getSession(first.sessionId).descriptor.binding.generation, title: "Nested", objective: "Unauthorized team" })).toThrow("nested Goal");
+    peers.retireRoute(lease, "connection_closed"); await owner.close();
+    owner = new PairedWorkerController(a.store, peers, a.manager, () => DEFAULT_COLLABORATION_SETTINGS, nodeId, a.host); loseResponse = false; attach();
+    await vi.waitFor(() => expect(pairedWorkers(a.store, goal.id)[0]?.worker.state).toBe("ready"));
+    expect(b.store.listSessions().filter(item => item.descriptor.id === first.sessionId)).toHaveLength(1);
+    const change = (operationId: string, action: { case: "send"; value: string } | { case: "release" | "archive"; value: true }) =>
+      owner.manage(controller, create(contract.ManagePairedWorkerRequestSchema, { goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId,
+        command: { case: "update", value: { workerId: first.workerId, expectedRevision: { value: pairedWorkers(a.store, goal.id)[0]!.revision }, action } } }), signal());
+    const sent = await change("original-assignment", { case: "send", value: "Review the execution directory." });
+    expect(b.store.getQueueItem(sent.worker!.lastQueueItemId).sessionId).toBe(first.sessionId);
+    const report = create(contract.ForwardPairedWorkerToolRequestSchema, { tool: "send_to_lead", workerId: first.workerId, workerSessionId: first.sessionId,
+      goalId: goal.id, leadSessionId: goal.leadSessionId, executionServerId: executionId, requestId: "a".repeat(64), assignmentOperationId: "original-assignment",
+      argumentsJson: new TextEncoder().encode(JSON.stringify({ worker_id: first.workerId, message: "Review finished." })) });
+    const forward = (actor = agent, req = report) => owner.forward(actor, req, signal(), a.host, () => { throw Error("Unexpected read"); });
+    expect(() => forward(different)).toThrow();
+    expect(() => forward(agent, create(contract.ForwardPairedWorkerToolRequestSchema, { ...report, assignmentOperationId: "a-human-turn" }))).toThrow();
+    const tools = new CollaborationToolBridgeProvider({ store: b.store, manager: b.manager, paired: execution! });
+    expect(tools.toolsForSession(first.sessionId).find(tool => tool.name === "send_to_lead")?.requiresNativeRoot).toBe(true);
+    const leadTools = new CollaborationToolBridgeProvider({ store: a.store, manager: a.manager });
+    const assigned = b.store.getQueueItem(sent.worker!.lastQueueItemId);
+    await vi.waitFor(() => expect(["dispatching", "backend_accepted"]).toContain(b.store.getQueueItem(assigned.id).state));
+    const turn = { sessionId: first.sessionId, targetId: target.descriptor.id, generation: b.store.getSession(first.sessionId).descriptor.binding.generation,
+      inputQueueItem: { id: assigned.id, runId: assigned.runId, attemptId: assigned.attemptId! }, effectIdentity: report.requestId };
+    const args = { worker_id: first.workerId, message: "Review finished." };
+    expect((await tools.callTool("send_to_lead", args, signal(), turn)).isError).toBe(true);
+    const query = { workerId: first.workerId, sessionId: first.sessionId, goalId: goal.id, leadSessionId: goal.leadSessionId,
+      queueItemId: assigned.id, executionServerId: executionId, operationId: "original-assignment" };
+    expect(execution!.settlement(nodeId, controller.deviceId, query)).toEqual({ ...query, state: "pending" });
+    expect(() => execution!.settlement(nodeId, different.deviceId, query)).toThrow();
+    expect(() => execution!.settlement(nodeId, controller.deviceId, { ...query, operationId: "other-input" })).toThrow();
+    expect(() => execution!.settlement(nodeId, controller.deviceId, query, "other-desktop")).toThrow();
+    execution!.bindBridge(async () => { throw new Error("Manual delivery outcome unknown"); });
+    expect((await tools.callTool("send_to_lead", args, signal(), { ...turn, assertNativeRoot: () => {} })).isError).toBe(true);
+    expect(a.store.listQueueItems({ sessionId: goal.leadSessionId })).toHaveLength(0);
+    expect(new PairedWorkerExecution(executionId, settings, b.host).settlement(nodeId, controller.deviceId, query))
+      .toEqual({ ...query, state: "manual", requestId: report.requestId });
+    execution!.bindBridge(async req => owner.forward(agent, req, signal(), a.host, (tool, values, workerId, leadId) =>
+      leadTools.readBoundLead(tool, values, workerId, leadId, a.host.isSessionActive(leadId))));
+    expect((await tools.callTool("call_tool", { name: "lead_status", args: { worker_id: first.workerId } }, signal(), turn)).structuredContent)
+      .toMatchObject({ data: { lead_session_id: goal.leadSessionId, worker_id: first.workerId } });
+    expect((await tools.callTool("send_to_lead", args, signal(), { ...turn, assertNativeRoot: () => {} })).isError).toBe(false);
+    expect(forward()).toEqual(forward());
+    expect(a.store.listQueueItems({ sessionId: goal.leadSessionId })).toHaveLength(1);
+    finishTurn();
+    const unknown = (await change("unconfirmed-assignment", { case: "send", value: "Unconfirmed manual report" })).worker!;
+    const pending = b.store.getQueueItem(unknown.lastQueueItemId);
+    await vi.waitFor(() => expect(["dispatching", "backend_accepted"]).toContain(b.store.getQueueItem(pending.id).state));
+    const nativeReport = { ...turn, inputQueueItem: { id: pending.id, runId: pending.runId, attemptId: pending.attemptId! }, effectIdentity: "b".repeat(64), assertNativeRoot: () => {} };
+    let originalReport!: contract.ForwardPairedWorkerToolRequest;
+    execution!.bindBridge(async req => { originalReport = req; throw new Error("Report receipt unavailable"); });
+    expect((await tools.callTool("send_to_lead", args, signal(), nativeReport)).isError).toBe(true);
+    finishUnknown();
+    await vi.waitFor(() => expect(b.store.getRun(pending.runId).descriptor.state).toBe("completed"));
+    await owner.close();
+    const project = vi.spyOn(execution!, "settlement");
+    owner = new PairedWorkerController(a.store, peers, a.manager, () => DEFAULT_COLLABORATION_SETTINGS, nodeId, a.host);
+    await vi.waitFor(() => expect(project.mock.results.some(result => result.value.state === "manual" && result.value.operationId === "unconfirmed-assignment")).toBe(true));
+    expect(a.store.listQueueItems({ sessionId: goal.leadSessionId })).toHaveLength(1);
+    expect(forward(agent, originalReport)).toEqual(forward(agent, originalReport));
+    expect(a.store.listQueueItems({ sessionId: goal.leadSessionId })).toHaveLength(2);
+    const release = await change("remote-release", { case: "release", value: true });
+    expect(release.worker?.state).toBe("released"); expect(() => forward()).toThrow();
+    expect(incomingPairedWorker(b.store, first.sessionId)?.state).toBe("released");
+    expect(b.store.getSession(first.sessionId).descriptor.archived).toBe(false);
+    await expect(change("archive-after-release", { case: "archive", value: true })).rejects.toThrow();
+    const second = create(contract.ManagePairedWorkerRequestSchema, { goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId: "another-open",
+      command: { case: "open", value: { project: (request.command.value as contract.OpenPairedWorker).project,
+        role: "review", label: "Archive me",
+        expectedGoalRevision: { value: a.store.getCollaborationGoal(goal.id).revision },
+        device: (await listCollaborationExecutionTargets(peers, controller, create(contract.ListCollaborationExecutionTargetsRequestSchema,
+          { goalId: goal.id, callerLeadSessionId: a.leadSessionId }), signal(), () => {})).devices[0]!.route } } });
+    const archiveWorker = (await owner.manage(controller, second, signal())).worker!;
+    const archived = await owner.manage(controller, create(contract.ManagePairedWorkerRequestSchema, { goalId: goal.id, callerLeadSessionId: a.leadSessionId,
+      operationId: "confirmed-archive", command: { case: "update", value: { workerId: archiveWorker.workerId, expectedRevision: archiveWorker.revision,
+        action: { case: "archive", value: true } } } }), signal());
+    expect(archived.worker?.state).toBe("archived"); expect(b.host.isSessionActive(archiveWorker.sessionId)).toBe(false);
+    expect(b.store.getSession(archiveWorker.sessionId).descriptor.deletedAt).toBeUndefined();
+  });
+
+  it("binds execution computer discovery to the active Lead and its trusted project revision", async () => {
+    const { manager, store, leadSessionId, leadGeneration } = await createFixture();
+    const { goal } = manager.createGoal({ operationId: "catalog-goal", leadSessionId, expectedSessionGeneration: leadGeneration,
+      title: "Team", objective: "Select an execution computer." });
+    const { worker } = await manager.createWorker(workerInput(goal.id, goal.revision, leadSessionId, {
+      operationId: "catalog-worker", label: "Reviewer", role: "review", assignment: ""
+    }));
+    expect(() => manager.captureLeadForExecutionDevice(goal.id, worker.sessionId!)).toThrow("owning Lead");
+    const current = manager.captureLeadForExecutionDevice(goal.id, leadSessionId);
+    current();
+    const target = store.getTarget(goal.targetId);
+    store.upsertTarget({ ...target.descriptor, trusted: false }, target.metadata);
+    expect(current).toThrow("no longer owns");
+  });
+
   it("persists a worker report's exact service origin before publishing canonical lead input", async () => {
     const adapter = new class extends FakeBackendAdapter {
       override async send(input: PromptInput, context: AdapterContext): Promise<void> {
@@ -42,21 +204,66 @@ describe("CollaborationGoalManager", () => {
     }));
     const input = { operationId: "worker-report", workerId: worker.id, callerWorkerSessionId: worker.sessionId!,
       expectedWorkerRevision: worker.revision, expectedWorkerSessionGeneration: worker.sessionGeneration!, message: "Completed the assigned work.\nConcrete evidence." };
+    fixture.store.setQueuePaused({ sessionId: fixture.leadSessionId, paused: true, traceId: "pause-reports" });
     const report = fixture.manager.sendWorkerReport(input);
     const origin = { goalId: goal.id, workerId: worker.id, leadSessionId: fixture.leadSessionId,
       workerSessionId: worker.sessionId!, workerLabel: "Developer", body: input.message };
     expect(fixture.store.getOperation(input.operationId).body).toMatchObject({ collaborationReportOrigin: origin });
     expect(fixture.store.getQueueItem(report.queueItemId).body.text).toBe(`[From Developer]\n${input.message}`);
+    const updated = "Completed the assigned work.\nVerified the result.";
+    fixture.store.changeWorkerReport({ ...origin, ids: [report.queueItemId], action: "update", message: updated, operationId: "edit-report" });
+    const replaced = fixture.manager.sendWorkerReport({ ...input, operationId: "second-report" });
+    const other = fixture.store.getQueueItem(replaced.queueItemId);
+    fixture.store.editQueueItem({ queueItemId: other.id, body: { ...other.body, text: "Owner replacement" }, traceId: "owner-edit" });
+    fixture.store.setQueuePaused({ sessionId: fixture.leadSessionId, paused: false, traceId: "resume-reports" });
+    fixture.host.requestQueueDrain(fixture.leadSessionId);
     await vi.waitFor(() => expect(fixture.store.listEvents({ sessionId: fixture.leadSessionId, order: "asc", limit: 1_000 })
-      .some(event => event.payload.type === "message_complete" && event.payload.role === "user" && event.payload.collaborationReportOrigin?.workerId === worker.id)).toBe(true));
+      .filter(event => event.payload.type === "message_complete" && event.payload.role === "user")).toHaveLength(2));
     const events = fixture.store.listEvents({ sessionId: fixture.leadSessionId, order: "asc", limit: 1_000 });
-    expect(events.filter(event => event.payload.type === "message_complete" && event.payload.role === "user")).toMatchObject([{ payload: { collaborationReportOrigin: origin } }]);
+    const messages = events.flatMap(event => event.payload.type === "message_complete" && event.payload.role === "user" ? [event.payload] : []);
+    expect(messages[0]).toMatchObject({ acceptedInput: { text: "[From Developer]\n" + updated }, collaborationReportOrigin: { ...origin, body: updated } });
+    expect(messages[1]).toMatchObject({ acceptedInput: { text: "Owner replacement" } });
+    expect(messages[1]?.collaborationReportOrigin).toBeUndefined();
+    expect(fixture.store.getOperation(input.operationId).body).toMatchObject({ collaborationReportOrigin: origin });
     expect(events.filter(event => event.payload.type === "message_complete" && event.payload.role === "assistant")
       .every(event => event.payload.type === "message_complete" && event.payload.collaborationReportOrigin === undefined)).toBe(true);
     expect(() => fixture.manager.sendWorkerReport({ ...input, operationId: "report-impostor", callerWorkerSessionId: fixture.leadSessionId })).toThrow("selected worker");
     expect(() => fixture.host.enqueueServiceInput({ operationId: "report-forged-target", sessionId: worker.sessionId!, source: "system",
       originSessionId: fixture.leadSessionId, collaborationReportOrigin: origin,
       prompt: { text: input.message, images: [], files: [], mentions: [], disposition: "prompt" } })).toThrow("original worker and lead");
+  });
+  it.each(["trust revoked", "Backend instance replaced", "Worker released"])("fences new reports at Queue admission after %s", async change => {
+    const fixture = await createFixture();
+    const { store, manager, leadSessionId } = fixture;
+    const goal = manager.createGoal({ operationId: "bound-goal", leadSessionId,
+      expectedSessionGeneration: fixture.leadGeneration, title: "Team", objective: "Check report ownership." }).goal;
+    const { worker } = await manager.createWorker(workerInput(goal.id, goal.revision, leadSessionId, {
+      operationId: "bound-worker", label: "Reviewer", role: "review", assignment: ""
+    }));
+    const send = (operationId: string) => manager.sendWorkerReport({ operationId, workerId: worker.id, callerWorkerSessionId: worker.sessionId!,
+      expectedWorkerRevision: store.getCollaborationWorker(worker.id).revision, expectedWorkerSessionGeneration: worker.sessionGeneration!, message: "Ready." });
+    const lead = store.getSession(leadSessionId).descriptor;
+    // The Goal follows a resumed generation of the same product Lead Session.
+    const resumed = store.updateSession(leadSessionId, { binding: { ...lead.binding, generation: lead.binding.generation + 1 } });
+    expect(manager.leadForWorkerRead(worker.id, worker.sessionId!)).toMatchObject({
+      sessionId: leadSessionId, generation: resumed.descriptor.binding.generation
+    });
+    const receipt = send("report-current");
+    expect(send("report-current")).toEqual(receipt);
+    if (change === "trust revoked") {
+      const target = store.getTarget(lead.targetId);
+      store.upsertTarget({ ...target.descriptor, trusted: false }, target.metadata);
+    } else if (change === "Backend instance replaced") {
+      const backend = store.getBackend(lead.backendId).descriptor;
+      const successor = store.reserveBackendInstanceGeneration({ backendId: backend.id, adapterKind: backend.adapterKind });
+      expect(store.publishBackendInstanceDescriptor({ descriptor: { ...backend, instanceGeneration: successor.generation },
+        expectedCurrentGeneration: backend.instanceGeneration }).status).toBe("published");
+    } else {
+      await manager.releaseWorker({ operationId: "release-bound-worker", workerId: worker.id, callerLeadSessionId: leadSessionId,
+        expectedRevision: store.getCollaborationWorker(worker.id).revision, expectedSessionGeneration: worker.sessionGeneration! });
+    }
+    expect(() => send("report-stale")).toThrow();
+    expect(store.listQueueItems({ sessionId: leadSessionId }).map(item => item.id)).toEqual([receipt.queueItemId]);
   });
   it("creates a ready worker with no initial input and never dispatches edited metadata during recovery", async () => {
     const fixture = await createFixture();
@@ -76,6 +283,7 @@ describe("CollaborationGoalManager", () => {
     fixture.managers.push(recovered); await recovered.initialize();
     const worker = recovered.getTree(goal.id).workers[0]!;
     expect(worker.assignment).toBe("Updated role notes.");
+    expect(recovered.initialTaskReceipt(worker)).toEqual({ state: "none" });
     expect(fixture.store.listCollaborationDispatches({ workerId: worker.id })).toEqual([]);
     await recovered.sendMessage({ operationId: "ready-worker-explicit-message", goalId: goal.id, workerId: worker.id,
       callerLeadSessionId: fixture.leadSessionId, expectedWorkerRevision: worker.revision,
@@ -126,6 +334,7 @@ describe("CollaborationGoalManager", () => {
     expect(fixture.store.getOperation(dispatches[0]!.operationId).body).toMatchObject({ taskMessageOrigin: {
       senderSessionId: fixture.leadSessionId, senderSessionTitle: "Lead"
     } });
+    await vi.waitFor(() => expect(fixture.manager.initialTaskReceipt(created.worker)).toEqual({ state: "delivered" }));
 
     await vi.waitFor(() => {
       expect(["idle", "completed"]).toContain(fixture.manager.getTree(goal.id).workers[0]!.status);

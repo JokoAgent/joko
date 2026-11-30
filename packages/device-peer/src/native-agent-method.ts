@@ -1,12 +1,21 @@
-import { HostedAgentPeerMethod } from "@joko/contracts";
+import { DevicePeerCapabilityKind, HostedAgentPeerMethod } from "@joko/contracts";
 import type { DevicePeerEffectKind } from "./protocol.js";
 export const DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES = 66 * 1024 * 1024;
+
+export function devicePeerNativeAgentMethodCapability(method: HostedAgentPeerMethod): DevicePeerCapabilityKind {
+  if (method === HostedAgentPeerMethod.WORKER_CATALOG || method === HostedAgentPeerMethod.WORKER_COMMAND
+    || method === HostedAgentPeerMethod.WORKER_SETTLEMENT) return DevicePeerCapabilityKind.COLLABORATION_WORKERS;
+  if (method === HostedAgentPeerMethod.EXTENSION_SYNC) return DevicePeerCapabilityKind.EXTENSION_SYNC;
+  return DevicePeerCapabilityKind.NATIVE_AGENTS;
+}
 
 /** Every model mutation remains a side-effecting Device command even when the
  * nested native call happens to be an observation. Unknown delivery is never
  * converted into permission to dispatch another native turn. */
 export function devicePeerNativeAgentMethodEffect(method: HostedAgentPeerMethod): DevicePeerEffectKind | undefined {
   switch (method) {
+    case HostedAgentPeerMethod.WORKER_CATALOG:
+    case HostedAgentPeerMethod.WORKER_SETTLEMENT:
     case HostedAgentPeerMethod.GET_CATALOG:
     case HostedAgentPeerMethod.GET_SETTINGS:
     case HostedAgentPeerMethod.GROUP_GET:
@@ -18,6 +27,7 @@ export function devicePeerNativeAgentMethodEffect(method: HostedAgentPeerMethod)
     case HostedAgentPeerMethod.POLL:
     case HostedAgentPeerMethod.READ_ARTIFACT: return "read_only";
     case HostedAgentPeerMethod.UPDATE_SETTINGS:
+    case HostedAgentPeerMethod.WORKER_COMMAND:
     case HostedAgentPeerMethod.GROUP_PICK:
     case HostedAgentPeerMethod.GROUP_COOL:
     case HostedAgentPeerMethod.GROUP_LEASES:

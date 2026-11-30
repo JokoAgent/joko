@@ -37,6 +37,7 @@ message OpenDesktopHostedAgentDelegateResponse {
   // Supplied by the service; the caller cannot override the Source Hub.
   string server_id = 3;
   bool supports_extension_sync = 4;
+  bool supports_collaboration_workers = 5;
 }
 message InvokeDesktopHostedAgentDelegateRequest {
   uint32 format = 1;

@@ -25,6 +25,7 @@ import type {
   ArtifactReferenceSnapshot,
   BackendDescriptor,
   Capability,
+  CollaborationReportOrigin,
   DeviceContentProjection,
   EventPayload,
   PartnerLearningFeedback,
@@ -69,6 +70,7 @@ import {
   nativeHistoryEventContext,
   redactSecrets
 } from "@joko/core";
+import { ProviderGroupStore } from "./provider-group-store.js";
 
 import {
   AsyncTransactionError,
@@ -319,6 +321,17 @@ import type {
 } from "./types.js";
 
 type Row = Record<string, unknown>;
+
+interface SessionConversationPage {
+  readonly order: "asc" | "desc";
+  readonly limit: number;
+  readonly fromMs?: number;
+  readonly cursor?: { readonly emittedAt: number; readonly id: string };
+  readonly assistantAttempt?: {
+    readonly runId: string; readonly attemptId: string; readonly includeDeltas: boolean; readonly beforeCursor?: bigint;
+    readonly generation?: number; readonly completedQueueOperationId?: string;
+  };
+}
 
 type TransactionFrame = {
   readonly savepoint?: string;
@@ -589,6 +602,33 @@ function queueItemSqlFilter(options: QueueItemListOptions): SqlFilter {
     params.push(...options.states);
   }
   return { where: clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`, params };
+}
+
+type WorkerReportQueueScope = Pick<CollaborationReportOrigin, "goalId" | "workerId" | "leadSessionId" | "workerSessionId">;
+const REPORT_PROOF_KEY = "collaboration-report:";
+const REPORT_PENDING_STATES = ["accepted", "dispatching", "dispatch_unknown"] as const;
+const REPORT_ORIGIN_JOIN = `
+  JOIN operations AS op ON op.id = item.operation_id AND op.kind = 'service_send_input'
+    AND json_extract(op.body_json, '$.source') = 'system'
+    AND json_extract(op.body_json, '$.sessionId') = item.session_id
+    AND json_extract(op.body_json, '$.collaborationReportOrigin.leadSessionId') = item.session_id
+    AND json_extract(op.body_json, '$.collaborationReportOrigin.workerSessionId') = json_extract(op.body_json, '$.originSessionId')
+    AND json_type(op.body_json, '$.collaborationReportOrigin.body') = 'text'
+  LEFT JOIN settings AS proof ON proof.scope_type = 'service' AND proof.scope_id = item.session_id
+    AND proof.key = '${REPORT_PROOF_KEY}' || item.id`;
+// The original operation is immutable. New receipts attest a Worker edit to the
+// current body hash. Existing reports retain authority only for their original body.
+const REPORT_BODY_ATTESTED = `((proof.key IS NULL AND json_extract(op.body_json, '$.prompt') = item.body_json)
+  OR json_extract(proof.value_json, '$.bodyHash') = item.body_hash)`;
+const OWN_REPORT = `json_extract(op.body_json, '$.collaborationReportOrigin.workerSessionId') = ?
+  AND json_extract(op.body_json, '$.collaborationReportOrigin.goalId') = ?
+  AND json_extract(op.body_json, '$.collaborationReportOrigin.workerId') = ?`;
+const REPORT_CONTENT = `coalesce(json_extract(proof.value_json, '$.body'), json_extract(op.body_json, '$.collaborationReportOrigin.body'))`;
+
+function workerReportError(code: string, message: string): StoreError {
+  const error = new StoreError(message);
+  error.name = code;
+  return error;
 }
 
 function interactionSqlFilter(options: InteractionListOptions): SqlFilter {
@@ -4710,6 +4750,18 @@ export class OperationalStore {
     `).all(...params) as Row[]).map(collaborationGoalFromRow);
   }
 
+  touchCollaborationGoal(goalId: string, leadSessionId: string, expectedRevision: bigint): CollaborationGoalRecord {
+    return this.write(() => {
+      const goal = this.getCollaborationGoal(goalId);
+      assertCollaborationLead(goal, leadSessionId);
+      assertCollaborationRevision("Collaboration Goal", goal.id, goal.revision, expectedRevision);
+      if (goal.status !== "active") throw new StoreError("An active Goal is required.");
+      this.database.prepare("UPDATE collaboration_goals SET updated_at = ?, revision = ? WHERE id = ? AND revision = ?")
+        .run(Math.max(goal.updatedAt, this.now()), asSqlInteger(this.requireActiveRevision()), goal.id, asSqlInteger(goal.revision));
+      return this.getCollaborationGoal(goal.id);
+    });
+  }
+
   updateCollaborationGoalStatus(
     input: UpdateCollaborationGoalStatusInput
   ): CollaborationGoalRecord {
@@ -4771,7 +4823,9 @@ export class OperationalStore {
     return this.transaction(() => {
       const replay = this.findCollaborationWorkerByCreateOperation(input.createOperationId);
       if (replay !== undefined) {
-        assertSameCollaborationWorkerReservation(replay, input);
+        const original = this.collaborationWorkerReservedRoute(replay.id);
+        assertSameCollaborationWorkerReservation(original ? { ...replay, backendId: original.backendId, providerId: original.providerId,
+          modelId: original.modelId, effort: original.effort } : replay, input);
         return replay;
       }
       const goal = this.getCollaborationGoal(input.goalId);
@@ -4934,8 +4988,13 @@ export class OperationalStore {
     `).all(...params) as Row[]).map(collaborationWorkerFromRow);
   }
 
+  collaborationWorkerReservedRoute(workerId: string): Pick<CollaborationWorkerRecord, "backendId" | "providerId" | "modelId" | "effort"> | undefined {
+    return this.findSetting<Pick<CollaborationWorkerRecord, "backendId" | "providerId" | "modelId" | "effort">>(
+      "service", workerId, "collaboration.worker-reserved-route.v1")?.value;
+  }
+
   bindCollaborationWorkerSession(
-    input: BindCollaborationWorkerSessionInput
+    input: BindCollaborationWorkerSessionInput, groups?: ProviderGroupStore
   ): CollaborationWorkerRecord {
     return this.write(() => {
       const current = this.getCollaborationWorker(input.workerId);
@@ -4957,15 +5016,16 @@ export class OperationalStore {
       if (existingWorker !== undefined && existingWorker.id !== current.id) {
         throw new StoreError("A collaboration Session can belong to only one worker.");
       }
+      const selectedByGroup = groups?.store === this && groups.collaborationBinding(session.descriptor, current) !== undefined;
       if (
-        session.descriptor.backendId !== current.backendId ||
+        session.descriptor.backendId !== current.backendId && !selectedByGroup ||
         session.descriptor.targetId !== current.targetId
       ) {
         throw new StoreError("The collaboration worker Session route does not match its reservation.");
       }
       if (
-        (current.providerId !== undefined && current.providerId !== session.descriptor.providerId) ||
-        (current.modelId !== undefined && current.modelId !== session.descriptor.modelId) ||
+        (!selectedByGroup && current.providerId !== undefined && current.providerId !== session.descriptor.providerId) ||
+        (!selectedByGroup && current.modelId !== undefined && current.modelId !== session.descriptor.modelId) ||
         (current.effort !== undefined && current.effort !== session.descriptor.effort) ||
         current.fastMode !== session.descriptor.fastMode ||
         current.permissionMode !== session.descriptor.permissionMode ||
@@ -4979,7 +5039,7 @@ export class OperationalStore {
           session.descriptor.binding.generation
         );
       }
-      const backendGeneration = this.getBackend(current.backendId).descriptor.instanceGeneration;
+      const backendGeneration = this.getBackend(session.descriptor.backendId).descriptor.instanceGeneration;
       if (backendGeneration !== input.expectedBackendInstanceGeneration) {
         throw new StaleGenerationError(input.expectedBackendInstanceGeneration, backendGeneration);
       }
@@ -4987,15 +5047,19 @@ export class OperationalStore {
         input.updatedAt ?? this.now(),
         "worker bind time"
       ));
+      if (selectedByGroup) this.setSetting("service", current.id, "collaboration.worker-reserved-route.v1", {
+        backendId: current.backendId, providerId: current.providerId, modelId: current.modelId, effort: current.effort
+      });
       const result = this.database.prepare(`
         UPDATE collaboration_workers
-        SET session_id = ?, provider_id = ?, model_id = ?, effort = ?,
+        SET session_id = ?, backend_id = ?, provider_id = ?, model_id = ?, effort = ?,
             session_generation = ?, backend_instance_generation = ?,
             status = 'idle', runtime_released = 0, idle_since = ?,
             last_error_json = NULL, updated_at = ?, revision = ?
         WHERE id = ? AND revision = ?
       `).run(
         session.descriptor.id,
+        session.descriptor.backendId,
         session.descriptor.providerId ?? null,
         session.descriptor.modelId ?? null,
         session.descriptor.effort ?? null,
@@ -10427,6 +10491,122 @@ export class OperationalStore {
     return numberValue(row["count"]);
   }
 
+  hasPairedWorkerReport(leadSessionId: string, workerId: string, assignmentOperationId: string): boolean {
+    this.assertOpen();
+    return this.database.prepare(`
+      SELECT 1 FROM queue_items item JOIN operations op ON op.id = item.operation_id
+      WHERE item.session_id = ? AND op.kind = 'service_send_input' AND op.status = 'completed'
+        AND json_extract(op.body_json, '$.collaborationReportOrigin.workerId') = ?
+        AND json_extract(op.body_json, '$.pairedWorkerReport.assignmentOperationId') = ? LIMIT 1
+    `).get(leadSessionId, workerId, assignmentOperationId) !== undefined;
+  }
+
+  hasNativeSteerForInput(input: QueueItemRecord): boolean {
+    this.assertOpen();
+    return this.database.prepare(`
+      SELECT 1 FROM queue_items WHERE session_id = ? AND disposition = 'steer'
+        AND (state IN ('dispatching', 'backend_accepted', 'completed', 'dispatch_unknown')
+          OR (state = 'failed' AND json_extract(error_json, '$.stateMayHaveChanged') = 1))
+        AND json_extract(body_json, '$.nativeSteerTarget.queueItemId') = ?
+        AND json_extract(body_json, '$.nativeSteerTarget.attemptId') = ? LIMIT 1
+    `).get(input.sessionId, input.id, input.attemptId ?? null) !== undefined;
+  }
+
+  private pendingWorkerReports(scope: WorkerReportQueueScope) {
+    const filter = queueItemSqlFilter({ sessionId: scope.leadSessionId, states: REPORT_PENDING_STATES });
+    return {
+      sql: `WITH pending AS (
+        SELECT item.id, row_number() OVER (ORDER BY item.position, item.created_at, item.id) - 1 AS queue_index
+        FROM queue_items AS item ${filter.where}
+      ) SELECT item.id, item.state, pending.queue_index, ${REPORT_CONTENT} AS content,
+          json_extract(proof.value_json, '$.dispatchId') AS dispatch_id,
+          json_type(proof.value_json, '$.dispatchId') IS NOT NULL AS dispatch_known
+        FROM pending JOIN queue_items AS item ON item.id = pending.id ${REPORT_ORIGIN_JOIN}
+        WHERE ${REPORT_BODY_ATTESTED} AND ${OWN_REPORT}`,
+      params: [...filter.params, scope.workerSessionId, scope.goalId, scope.workerId]
+    };
+  }
+
+  readWorkerReportQueue(input: WorkerReportQueueScope & { fromPosition: number }) {
+    const count = this.countQueueItems({ sessionId: input.leadSessionId, states: REPORT_PENDING_STATES });
+    const query = this.pendingWorkerReports(input);
+    const rows = this.database.prepare(`${query.sql} AND pending.queue_index >= ? ORDER BY pending.queue_index LIMIT 51`)
+      .all(...query.params, normalizeOffset(input.fromPosition)) as Row[];
+    return { count, reports: rows.map(row => ({ id: stringValue(row["id"]), position: numberValue(row["queue_index"]),
+      content: stringValue(row["content"]), consuming: row["state"] !== "accepted" })) };
+  }
+
+  readQueuedReportOrigin(queueItemId: string): CollaborationReportOrigin | undefined {
+    const row = this.database.prepare(`SELECT json_extract(op.body_json, '$.collaborationReportOrigin') AS origin,
+        ${REPORT_CONTENT} AS content FROM queue_items AS item ${REPORT_ORIGIN_JOIN}
+        WHERE item.id = ? AND ${REPORT_BODY_ATTESTED}`).get(queueItemId) as Row | undefined;
+    return row && { ...parseJson<CollaborationReportOrigin>(stringValue(row["origin"])), body: stringValue(row["content"]) };
+  }
+
+  recordWorkerReportDispatch(queueItemId: string, dispatchId: string | null): void {
+    const item = this.getQueueItem(queueItemId);
+    this.setSetting("service", item.sessionId, REPORT_PROOF_KEY + item.id, { bodyHash: item.bodyHash, dispatchId });
+  }
+
+  changeWorkerReport(input: WorkerReportQueueScope & {
+    action: "update" | "cancel" | "merge"; ids: readonly string[]; message?: string; dispatchId?: string; operationId: string;
+  }): { queueItemId: string } {
+    const { ids, action, message, dispatchId, operationId } = input;
+    if ((action === "merge" ? ids.length < 2 || new Set(ids).size !== ids.length : ids.length !== 1)
+      || (action !== "cancel" && (!message?.trim() || message.length > 32_000 || message.includes("\0")))) {
+      throw workerReportError("INVALID_ARGS", "Provide distinct report IDs and a replacement message.");
+    }
+    return this.runOperation({ id: operationId, kind: "collaboration_worker_report_" + action,
+      body: { goalId: input.goalId, workerId: input.workerId, workerSessionId: input.workerSessionId, leadSessionId: input.leadSessionId,
+        ids, ...(dispatchId ? { dispatchId } : {}), ...(message !== undefined ? { message } : {}) } }, () => {
+      const query = this.pendingWorkerReports(input);
+      const rows = this.database.prepare(`${query.sql} AND item.id IN (${ids.map(() => "?").join(",")}) ORDER BY pending.queue_index`)
+        .all(...query.params, ...ids) as Row[];
+      if (action === "merge" && (rows.length !== ids.length || rows.some((row, i) => row["id"] !== ids[i]
+        || row["state"] !== "accepted" || numberValue(row["queue_index"]) !== numberValue(rows[0]!["queue_index"]) + i))) {
+        throw workerReportError("QUEUE_CHANGED", "Select your waiting reports in consecutive Lead queue positions.");
+      }
+      const first = rows[0];
+      if (!first) {
+        const filter = queueItemSqlFilter({ sessionId: input.leadSessionId, states: REPORT_PENDING_STATES });
+        if (!this.database.prepare(`SELECT 1 FROM queue_items AS item ${filter.where} AND item.id = ?`).get(...filter.params, ids[0]!)) {
+          throw workerReportError("QUEUED_MESSAGE_NOT_FOUND", "This message is no longer waiting in the Lead queue.");
+        }
+        throw workerReportError("NOT_YOUR_MESSAGE", "This pending report does not belong to this Worker.");
+      }
+      if (first["state"] !== "accepted") throw workerReportError("MESSAGE_CONSUMING", "The Lead has begun receiving this report.");
+      const at = this.now();
+      this.assertQueueInteractionAuthority(input.leadSessionId, undefined, undefined, at);
+      for (const id of ids) this.assertQueueItemEditAuthority(id, undefined, undefined, at);
+      const id = stringValue(first["id"]);
+      if (action === "cancel") {
+        const tracked = dispatchId !== undefined && first["dispatch_known"] === 1;
+        if (!tracked || first["dispatch_id"] === dispatchId) {
+          const filter = queueItemSqlFilter({ sessionId: input.leadSessionId });
+          const covered = this.database.prepare(`SELECT 1 FROM queue_items AS item ${REPORT_ORIGIN_JOIN}
+            ${filter.where} AND item.id <> ? AND ${REPORT_BODY_ATTESTED} AND ${OWN_REPORT}
+            AND (item.state IN ('accepted','dispatching','dispatch_unknown') ${tracked ? "OR item.backend_accepted_at IS NOT NULL" : ""})
+            ${tracked ? "AND json_extract(proof.value_json, '$.dispatchId') = ?" : ""} LIMIT 1`)
+            .get(...filter.params, id, input.workerSessionId, input.goalId, input.workerId, ...(tracked ? [dispatchId!] : []));
+          if (!covered) throw workerReportError("LAST_REPORT", "Update the only report the Lead will receive for this assignment.");
+        }
+      } else {
+        const item = this.getQueueItem(id);
+        const origin = this.readQueuedReportOrigin(id)!;
+        const updated = this.editQueueItem({ queueItemId: id, body: { ...item.body, text: `[From ${origin.workerLabel}]\n${message!}` },
+          expectedRevision: item.revision, traceId: operationId, at });
+        const carriesCurrent = dispatchId !== undefined && rows.some(row => row["dispatch_id"] === dispatchId);
+        this.setSetting("service", input.leadSessionId, REPORT_PROOF_KEY + id,
+          { bodyHash: updated.bodyHash, body: message, ...(carriesCurrent ? { dispatchId }
+            : first["dispatch_known"] === 1 ? { dispatchId: first["dispatch_id"] } : {}) });
+      }
+      for (const removed of action === "cancel" ? ids : ids.slice(1)) {
+        this.cancelQueueItem({ queueItemId: removed, traceId: operationId, at });
+      }
+      return { queueItemId: id };
+    }).value;
+  }
+
   setQueueQuotaWait(queueItemId: string, retryAt?: number): void {
     this.write(() => {
       const item = this.getQueueItem(queueItemId);
@@ -10779,6 +10959,10 @@ export class OperationalStore {
       if (result.changes !== 1) {
         const changed = this.getQueueItem(current.id);
         throw new RevisionConflictError("Queue item", current.id, current.revision, changed.revision);
+      }
+      if (this.database.prepare(`SELECT 1 FROM operations WHERE id = ? AND kind = 'service_send_input'
+        AND json_type(body_json, '$.collaborationReportOrigin') = 'object'`).get(current.operationId)) {
+        this.setSetting("service", current.sessionId, REPORT_PROOF_KEY + current.id, { revoked: true });
       }
       const updated = this.getQueueItem(current.id);
       this.appendQueueEvent(updated, this.getSession(updated.sessionId), input.traceId);
@@ -15144,7 +15328,7 @@ export class OperationalStore {
       const effectError = effectOutcomeUnknownError();
       for (const row of effectRows) {
         const operationId = stringValue(row["id"]);
-        if (row["kind"] === "create_collaboration_worker" && this.hasCommittedCollaborationWorkerSession(operationId)) continue;
+        if (row["kind"] === "create_collaboration_worker" && this.committedCollaborationWorkerSession(operationId)) continue;
         this.database.prepare(`
           UPDATE operations
           SET status = 'failed', error_json = ?, updated_at = ?, revision = ?
@@ -15204,17 +15388,22 @@ export class OperationalStore {
     });
   }
 
-  private hasCommittedCollaborationWorkerSession(operationId: string): boolean {
+  committedCollaborationWorkerSession(operationId: string): { session: StoredSession; groups?: ProviderGroupStore } | undefined {
     const worker = this.findCollaborationWorkerByCreateOperation(operationId);
-    if (worker?.status !== "provisioning" || worker.sessionId !== undefined) return false;
+    if (worker?.status !== "provisioning" || worker.sessionId !== undefined) return;
     const child = this.findOperation<{ readonly sessionId: string }>(collaborationWorkerSessionOperationId(operationId));
     if (child?.kind !== "create_collaboration_worker_session" || child.status !== "completed"
-      || child.connectionId !== undefined || typeof child.response?.sessionId !== "string") return false;
-    const session = this.findSession(child.response.sessionId)?.descriptor;
+      || child.connectionId !== undefined || typeof child.response?.sessionId !== "string") return;
+    const stored = this.findSession(child.response.sessionId), session = stored?.descriptor;
     // The collaboration owner will replay the committed child and bind its
     // original Session in the same transaction as the parent's receipt.
-    return session !== undefined && !session.archived && session.deletedAt === undefined
-      && session.targetId === worker.targetId && session.backendId === worker.backendId;
+    if (!stored || !session || session.archived || session.deletedAt !== undefined || session.targetId !== worker.targetId) return;
+    if (session.backendId === worker.backendId && (worker.providerId === undefined || worker.providerId === session.providerId)
+      && (worker.modelId === undefined || worker.modelId === session.modelId)) return { session: stored };
+    const identity = this.findSetting<{ serverId?: unknown }>("service", "orchestrator", "public.node_identity")?.value;
+    if (typeof identity?.serverId !== "string" || !/^[a-z0-9][a-z0-9._:-]{0,127}$/iu.test(identity.serverId)) return;
+    const groups = new ProviderGroupStore(this, identity.serverId);
+    if (groups.collaborationBinding(session, worker)) return { session: stored, groups };
   }
 
   private recoverCompletedClaudeInput(item: QueueItemRecord, traceId: string): boolean {
@@ -15537,6 +15726,89 @@ export class OperationalStore {
       normalizedLimit
     ) as Row[];
     return rows.reverse().map(eventFromRow);
+  }
+
+  /** Read public text in the current native branch, honoring rewinds, side-chat boundaries and deletions before paging. */
+  listVisibleSessionConversation(sessionId: string, page: SessionConversationPage): PersistedEvent[] {
+    this.assertOpen();
+    const source = this.getSession(sessionId).descriptor;
+    if (source.deletedAt !== undefined) throw new StoreError("The conversation is no longer available.");
+    const limit = normalizeLimit(page.limit, 100);
+    if (limit > 201) throw new StoreError("Conversation pages cannot exceed 200 messages and a lookahead.");
+    const visibility = this.nativeMessageSearchVisibility({ kind: "session", id: source.id }, this.latestEventCursor());
+    const direction = page.order === "asc" ? "ASC" : "DESC";
+    const attempt = page.assistantAttempt;
+    const textBlocks = `(json_extract(event.payload_json, '$.payload.role') = 'user' AND
+        length(trim(json_extract(event.payload_json, '$.payload.acceptedInput.text'))) > 0) OR EXISTS (
+        SELECT 1 FROM json_each(event.payload_json, '$.payload.blocks') AS block
+        WHERE json_extract(block.value, '$.kind') = 'text' AND length(trim(json_extract(block.value, '$.text'))) > 0)`;
+    const completeText = `(json_extract(event.payload_json, '$.payload.type') = 'message_complete'
+      AND json_extract(event.payload_json, '$.payload.role') IN (${attempt ? "'assistant'" : "'user', 'assistant'"})
+      ${attempt?.completedQueueOperationId ? "" : `AND (${textBlocks})`})`;
+    const constraints = [
+      "event.session_id = ?", "tombstone.event_id IS NULL",
+      attempt?.includeDeltas ? `(${completeText} OR (json_extract(event.payload_json, '$.payload.type') = 'text_delta'
+        AND length(json_extract(event.payload_json, '$.payload.delta')) > 0))` : completeText,
+      "json_extract(event.payload_json, '$.payload.partnerPrivateOrigin') IS NULL",
+      "json_extract(event.payload_json, '$.payload.automaticContinuation') IS NULL",
+      "json_extract(event.payload_json, '$.payload.objectiveContinuation') IS NULL",
+      "json_extract(event.payload_json, '$.payload.inputHandoffContinuation') IS NULL"
+    ];
+    const params: (string | number | bigint)[] = [source.id];
+    let queueEntries = "";
+    const queueParams: (string | number)[] = [];
+    if (page.fromMs !== undefined) {
+      constraints.push("event.emitted_at >= ?");
+      params.push(page.fromMs);
+    }
+    if (page.cursor !== undefined) {
+      constraints.push(`(event.emitted_at, event.id) ${direction === "ASC" ? ">" : "<"} (?, ?)`);
+      params.push(page.cursor.emittedAt, page.cursor.id);
+    }
+    if (attempt) {
+      const generation = attempt.generation ?? source.binding.generation;
+      constraints.push("event.run_id = ?");
+      params.push(attempt.runId);
+      if (attempt.completedQueueOperationId) {
+        // Hydration can supersede an observed assistant message without copying its Attempt.
+        // Walk from that Attempt's accepted native input and stop at every other user input.
+        queueEntries = `, assigned_entries(binding_fingerprint, entry_id) AS (
+          SELECT identity.binding_fingerprint, identity.entry_id
+          FROM events input JOIN native_history_event_identities identity ON identity.event_cursor = input.global_cursor
+          LEFT JOIN message_event_tombstones deleted ON deleted.event_id = input.id
+          WHERE input.session_id = ? AND input.run_id = ? AND input.attempt_id = ? AND input.operation_id = ? AND input.generation = ?
+            AND deleted.event_id IS NULL AND json_extract(input.payload_json, '$.payload.role') = 'user'
+            AND json_type(input.payload_json, '$.payload.acceptedInput') = 'object'
+          UNION
+          SELECT child.binding_fingerprint, child.entry_id FROM assigned_entries parent
+          JOIN native_history_canonical_identities child ON child.session_id = ? AND child.binding_fingerprint = parent.binding_fingerprint AND child.parent_entry_id = parent.entry_id
+          JOIN events canonical ON canonical.global_cursor = child.event_cursor
+          WHERE json_extract(canonical.payload_json, '$.payload.role') IS NOT 'user'
+        )`;
+        queueParams.push(source.id, attempt.runId, attempt.attemptId, attempt.completedQueueOperationId, generation, source.id);
+        constraints.push(`((event.attempt_id = ? AND event.generation = ?) OR
+          (event.attempt_id IS NULL AND event.operation_id = ? AND json_extract(event.metadata_json, '$.nativeHydration') = 1
+            AND EXISTS (SELECT 1 FROM native_history_event_identities identity JOIN assigned_entries owned
+              ON owned.binding_fingerprint = identity.binding_fingerprint AND owned.entry_id = identity.entry_id WHERE identity.event_cursor = event.global_cursor)))`);
+        params.push(attempt.attemptId, generation, attempt.completedQueueOperationId);
+      } else {
+        constraints.push("event.attempt_id = ? AND event.generation = ?");
+        params.push(attempt.attemptId, generation);
+      }
+      if (attempt.beforeCursor !== undefined) {
+        constraints.push("event.global_cursor < ?");
+        params.push(asSqlInteger(attempt.beforeCursor));
+      }
+    }
+    const orderBy = attempt ? "event.global_cursor DESC" : `event.emitted_at ${direction}, event.id ${direction}`;
+    const rows = this.database.prepare(`
+      WITH RECURSIVE ${visibility.ctes}${queueEntries}
+      SELECT event.* FROM events AS event
+      LEFT JOIN message_event_tombstones AS tombstone ON tombstone.event_id = event.id
+      WHERE ${constraints.join(" AND ")}${visibility.clause("event")}
+      ORDER BY ${orderBy} LIMIT ?
+    `).all(...visibility.params, ...queueParams, ...params, limit) as Row[];
+    return rows.map(eventFromRow);
   }
 
   private appendQueueEvent(

@@ -31,6 +31,7 @@ import type {
   TargetView
 } from "../model.js";
 import { Button, CheckboxControl, IconButton, Modal, Pill, Spinner, StatusDot, cx } from "./ui.js";
+import { CollaborationExecutionTargets, PairedWorkerRow, type WorkerDestination } from "./CollaborationExecutionTargets.js";
 import type { Translator } from "./types.js";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
 import "./collaboration-goal-panel.css";
@@ -110,6 +111,8 @@ export function CollaborationGoalPanel({
   const [goalDraft, setGoalDraft] = useState<GoalDraft>({ title: "", objective: "", maximumWorkers: "" });
   const targets = controller.state.snapshot.targets.filter((candidate) => candidate.trusted && !candidate.archived);
   const [workerDraft, setWorkerDraft] = useState<WorkerDraft>(() => initialWorkerDraft(session, targets, models));
+  const [destination, setDestination] = useState<{ scope: string; selected: WorkerDestination | null }>();
+  const pairedOperation = useRef<{ fingerprint: string; id: string; goal: CollaborationGoalView } | undefined>(undefined);
   const [workerEdit, setWorkerEdit] = useState<WorkerEditDraft>();
   const [message, setMessage] = useState("");
   const [editingDispatchId, setEditingDispatchId] = useState<string>();
@@ -256,8 +259,22 @@ export function CollaborationGoalPanel({
   const selectedMergeEntries = mergeable.filter((entry) => selectedDispatchIds.has(entry.dispatch.id));
   const canMerge = tree?.goal.status === "active" && contiguousSelection(mergeable, selectedDispatchIds);
   const goalCanComplete = tree !== undefined && tree.workers.every(workerTerminal)
+    && (tree.pairedWorkers ?? []).every(worker => worker.state === "released" || worker.state === "archived")
     && !tree.queue.some(pendingQueueEntry);
   const goalActive = tree?.goal.status === "active";
+  const executionScope = JSON.stringify([ownerKey, tree?.goal.id, tree?.goal.sessionGeneration.toString()]);
+  const remote = destination?.scope === executionScope ? destination.selected : undefined;
+  const runPaired = (action: import("../model.js").PairedWorkerActionView) => {
+    const manage = latestControllerRef.current.managePairedWorker;
+    if (!tree || !manage) return Promise.resolve(false);
+    const fingerprint = JSON.stringify([executionScope, action], (_key, value) => typeof value === "bigint" ? value.toString() : value);
+    if (pairedOperation.current?.fingerprint !== fingerprint) pairedOperation.current = { fingerprint, id: crypto.randomUUID(), goal: tree.goal };
+    const { id, goal } = pairedOperation.current;
+    return runMutation("paired-worker", signal => manage(goal, id, action, signal)).then(ok => {
+      if (ok && pairedOperation.current?.id === id) pairedOperation.current = undefined;
+      return ok;
+    });
+  };
   const hasActiveGoal = goals.some((goal) => goal.status === "active");
   const workerTargets = targets.length === 0
     ? controller.state.snapshot.targets.filter((candidate) => !candidate.archived)
@@ -291,11 +308,18 @@ export function CollaborationGoalPanel({
 
   const createWorker = (event: FormEvent): void => {
     event.preventDefault();
-    if (tree === undefined || !goalActive || draftTarget === undefined || !speedSupported) return;
+    if (tree === undefined || !goalActive) return;
     const label = workerDraft.label.trim();
     const role = workerDraft.role.trim();
     const assignment = workerDraft.assignment.trim();
-    if (label === "" || role === "" || assignment === "") return;
+    if (label === "" || role === "") return;
+    if (remote !== undefined) {
+      if (remote) void runPaired({ kind: "open", ...remote, label, role, initialTask: assignment }).then(ok => {
+        if (ok) setWorkerDraft(current => ({ ...current, label: "", role: "", assignment: "" }));
+      });
+      return;
+    }
+    if (draftTarget === undefined || !speedSupported) return;
     const draft: CollaborationWorkerDraftView = {
       ...(workerDraft.parentWorkerId === "" ? {} : { parentWorkerId: workerDraft.parentWorkerId }),
       label,
@@ -408,12 +432,19 @@ export function CollaborationGoalPanel({
             </button>)}
           </div>
 
+          {(tree.pairedWorkers ?? []).map(worker => <PairedWorkerRow key={worker.id} worker={worker} run={runPaired}
+            disabled={!goalActive || collaborationReadOnly || pendingAction !== undefined} t={t} />)}
           {goalActive && <details className="collaboration-panel__create-worker">
             <summary><Plus aria-hidden="true" />{t("collaboration.addWorker")}</summary>
+            {!collaborationReadOnly && controller.listCollaborationExecutionTargets && <CollaborationExecutionTargets
+              key={JSON.stringify([ownerKey, tree.goal.id, tree.goal.sessionGeneration.toString()])}
+              goal={tree.goal} load={controller.listCollaborationExecutionTargets} t={t}
+              choose={selected => setDestination(selected === undefined ? undefined : { scope: executionScope, selected })} />}
             <form onSubmit={createWorker}>
               <label>{t("collaboration.workerLabel")}<input required maxLength={64} value={workerDraft.label} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, label: value })); }} /></label>
               <label>{t("collaboration.workerRole")}<input required maxLength={128} value={workerDraft.role} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, role: value })); }} /></label>
-              <label className="is-wide">{t("collaboration.workerAssignment")}<textarea required maxLength={32_000} rows={3} value={workerDraft.assignment} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, assignment: value })); }} /></label>
+              <label className="is-wide">{t("collaboration.workerInitialAssignment")}<textarea maxLength={32_000} rows={3} value={workerDraft.assignment} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, assignment: value })); }} /></label>
+              {remote === undefined && <>
               <label>{t("collaboration.workerParent")}<select value={workerDraft.parentWorkerId} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, parentWorkerId: value })); }}><option value="">{t("collaboration.workerParentLead")}</option>{tree.workers.filter((worker) => worker.status !== "archived").map((worker) => <option key={worker.id} value={worker.id}>{worker.label}</option>)}</select></label>
               <label>{t("subagents.target")}<select value={workerDraft.targetId} onChange={(event) => {
                 const targetId = event.currentTarget.value;
@@ -433,7 +464,10 @@ export function CollaborationGoalPanel({
               <label>{t("controls.permission")}<select value={workerDraft.permissionMode} onChange={(event) => { const value = event.currentTarget.value as PermissionMode; setWorkerDraft((current) => ({ ...current, permissionMode: value })); }}><option value="ask">{t("permission.ask")}</option>{controller.state.snapshot.backends.find(candidate => candidate.id === draftTarget?.backendId)?.capabilities.get("permission.modes")?.options.includes("acceptEdits") && <option value="acceptEdits">{t("permission.edits")}</option>}<option value="auto">{t("permission.auto")}</option><option value="bypassPermissions">{t("permission.full")}</option></select></label>
               <ModelSpeedControl value={workerDraft.fastMode} supportsFast={draftModel?.supportsFast === true} supportsUltrafast={draftModel?.supportsUltrafast === true} disabled={pendingAction !== undefined} className="collaboration-panel__choice" t={t} onChange={fastMode => setWorkerDraft(current => ({ ...current, fastMode }))} />
               <label className="collaboration-panel__choice"><CheckboxControl checked={workerDraft.planMode} onChange={(event) => { const checked = event.currentTarget.checked; setWorkerDraft((current) => ({ ...current, planMode: checked })); }} />{t("controls.plan")}</label>
-              <Button tone="primary" type="submit" disabled={collaborationReadOnly || pendingAction !== undefined || workerTargets.length === 0 || !speedSupported}><Plus aria-hidden="true" />{t("collaboration.addWorker")}</Button>
+              </>}
+              <Button tone="primary" type="submit" disabled={collaborationReadOnly || pendingAction !== undefined
+                || (remote === undefined ? workerTargets.length === 0 || !speedSupported : !remote)}>
+                <Plus aria-hidden="true" />{t(remote === undefined ? "collaboration.addWorker" : "collaboration.addPairedWorker")}</Button>
             </form>
           </details>}
         </section>
@@ -449,7 +483,7 @@ export function CollaborationGoalPanel({
             {workerEdit?.workerId === selectedWorker.id ? <form className="collaboration-panel__worker-edit" onSubmit={(event) => {
               event.preventDefault();
               const edit = workerEdit;
-              if (edit.label.trim() === "" || edit.role.trim() === "" || edit.assignment.trim() === "") return;
+              if (edit.label.trim() === "" || edit.role.trim() === "") return;
               void runMutation(`update-worker:${selectedWorker.id}`, (signal) => latestControllerRef.current.updateCollaborationWorker(tree.goal, selectedWorker, {
                 label: edit.label.trim(), role: edit.role.trim(), assignment: edit.assignment.trim()
               }, signal)).then((succeeded) => { if (succeeded) setWorkerEdit(undefined); });

@@ -265,6 +265,9 @@ import { AppDefaultModelTools } from "./app-default-model-tools.js";
 import { SkillPublicationManager } from "./skill-publication-manager.js";
 import { CollaborationManager } from "./collaboration-manager.js";
 import { CollaborationGoalManager } from "./collaboration-goal-manager.js";
+import { PairedWorkerController } from "./paired-worker-controller.js";
+import { PairedWorkerExecution } from "./paired-worker-execution.js";
+import { PairedWorkerLeadTools } from "./paired-worker-lead-tools.js";
 import { ExtensionTargets } from "./extension-targets.js";
 import { ObjectiveManager } from "./objective-manager.js";
 import { AccountResetError, ProviderAccountResets, accountResetQuotaRestored } from "./provider-account-resets.js";
@@ -556,6 +559,9 @@ export interface OrchestratorApplication {
   readonly collaboration?: CollaborationManager;
   /** Durable Goal/lead/worker scheduling authority. */
   readonly collaborationGoals?: CollaborationGoalManager;
+  readonly pairedWorkers?: PairedWorkerController;
+  readonly pairedWorkerExecution?: PairedWorkerExecution;
+  readonly collaborationTools?: CollaborationToolBridgeProvider;
   /** Durable autonomous continuation authority for one existing Session. */
   readonly objectives?: ObjectiveManager;
   readonly providerAccountResets?: ProviderAccountResets;
@@ -2573,9 +2579,19 @@ export async function createOrchestratorApplication(
     assertWorkerAdmission: leadSessionId => extensionTasks.assertTeamWorkerCurrent(leadSessionId),
     readSettings: () => runtimeGovernance.collaboration()
   });
-  const unregisterCollaborationGoalTools = mcpRouter.registerBridgeToolProvider(
-    new CollaborationToolBridgeProvider({ store, manager: collaborationGoals })
-  );
+  const pairedWorkers = new PairedWorkerController(store, devicePeers, collaborationGoals, () => runtimeGovernance.collaboration(), serverId, sessionHost);
+  const pairedWorkerExecution = new PairedWorkerExecution(serverId, hostedAgents.settings, sessionHost, (controllerDeviceId, desktopDeviceId) => {
+    const route = pairedWorkers.captureDesktop(controllerDeviceId, desktopDeviceId);
+    return async (request, signal) => {
+      route.assertCurrent();
+      const result = pairedWorkers.forward(route.connection, request, signal, sessionHost,
+        (tool, args, workerId, leadId) => collaborationTools.readBoundLead(tool, args, workerId, leadId, sessionHost.isSessionActive(leadId)));
+      route.assertCurrent(); return result;
+    };
+  });
+  const collaborationTools: CollaborationToolBridgeProvider = new CollaborationToolBridgeProvider({ store, manager: collaborationGoals,
+    paired: pairedWorkerExecution, leadDevices: new PairedWorkerLeadTools(pairedWorkers, sessionHost) });
+  const unregisterCollaborationGoalTools = mcpRouter.registerBridgeToolProvider(collaborationTools);
   const unregisterPartnerTools = mcpRouter.registerBridgeToolProvider(
     new PartnerToolBridgeProvider({ store, partners })
   );
@@ -3502,7 +3518,8 @@ export async function createOrchestratorApplication(
       if (storedTarget !== undefined) {
         const metadata = isRecord(storedTarget.metadata) ? storedTarget.metadata : {};
         if (metadata["deletedAt"] !== undefined) continue;
-        await sessionHost.registerTarget(storedTarget.descriptor, storedTarget.metadata);
+        // Startup revalidates the persisted project without reissuing its authorization revision.
+        await sessionHost.validateTarget(storedTarget.descriptor);
       } else {
         await sessionHost.registerTarget(target, { workspaceId: config.workspace.id });
       }
@@ -3767,6 +3784,7 @@ export async function createOrchestratorApplication(
     await attempt(() => providerAccountBalance.dispose());
     await attempt(() => managedModelRuntimeSystem.close());
     await attempt(() => objectives?.close());
+    await attempt(() => pairedWorkers.close());
     await attempt(() => collaborationGoals.close());
     await attempt(() => messaging.close());
     await attempt(() => refreshTail);
@@ -3929,6 +3947,9 @@ export async function createOrchestratorApplication(
       : { messagingCreateWeChatAuthorization: dependencies.messagingCreateWeChatAuthorization }),
     collaboration,
     collaborationGoals,
+    pairedWorkers,
+    pairedWorkerExecution,
+    collaborationTools,
     objectives,
     providerAccountResets,
     contacts,
@@ -4093,6 +4114,7 @@ export async function createOrchestratorApplication(
         await attempt(() => localBackendRuntimeSetup.close());
         await attempt(() => managedModelRuntimeSystem.close());
         await attempt(() => objectives?.close());
+        await attempt(() => pairedWorkers.close());
         await attempt(() => collaborationGoals.close());
         await attempt(() => messaging.close());
         await refreshTail.catch(() => undefined);

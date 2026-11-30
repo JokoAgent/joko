@@ -1,8 +1,13 @@
-import type { PermissionMode, SessionDescriptor } from "@joko/core";
+import { redactSecrets, type PermissionMode, type RunDescriptor, type SessionDescriptor } from "@joko/core";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
+import { incomingPairedWorker, type PairedWorkerExecution } from "./paired-worker-execution.js";
+import { pairedLeadTools, type PairedWorkerLeadTools } from "./paired-worker-lead-tools.js";
+import { sessionReferenceMessage } from "./session-reference-text.js";
+import { serviceSessionIdForOperation } from "./session-host.js";
 import {
   AuthorizationError,
   StoreError,
+  collaborationWorkerSessionOperationId,
   type CollaborationDispatchRecord,
   type CollaborationWorkerRecord,
   type OperationalStore
@@ -22,6 +27,7 @@ import type {
 } from "./mcp-router.js";
 
 export const COLLABORATION_GOAL_TOOL_PROVIDER_ID = "joko_collaboration";
+const nativeLeadTools = pairedLeadTools(COLLABORATION_GOAL_TOOL_PROVIDER_ID);
 
 const LIST_TOOLS = "list_tools";
 const CALL_TOOL = "call_tool";
@@ -93,10 +99,10 @@ export const COLLABORATION_GOAL_NESTED_TOOLS: readonly CollaborationNestedTool[]
   ),
   nestedTool(
     "create_worker",
-    "Create one visible, durable worker task and dispatch its initial assignment. Use only when the user explicitly asks for a new worker; this is not a disposable native subagent.",
+    "Create one visible, durable worker task when the user asks for a new worker. Omit assignment to leave it ready. The receipt reports the initial task's delivery state.",
     "lead",
     false,
-    objectSchema(WORKER_SPEC_PROPERTIES, ["label", "role", "assignment"])
+    objectSchema(WORKER_SPEC_PROPERTIES, ["label", "role"])
   ),
   nestedTool(
     "create_workers",
@@ -108,7 +114,7 @@ export const COLLABORATION_GOAL_NESTED_TOOLS: readonly CollaborationNestedTool[]
         type: "array",
         minItems: 2,
         maxItems: 20,
-        items: objectSchema(WORKER_SPEC_PROPERTIES, ["label", "role", "assignment"])
+        items: objectSchema(WORKER_SPEC_PROPERTIES, ["label", "role"])
       }
     }, ["workers"])
   ),
@@ -242,15 +248,37 @@ export const COLLABORATION_GOAL_NESTED_TOOLS: readonly CollaborationNestedTool[]
     false,
     objectSchema({})
   ),
-  nestedTool(
-    "send_to_lead",
-    "Worker-only reporting channel. Send one final result or blocking question to the exact lead task; do not use it for progress polling.",
-    "worker",
-    false,
-    objectSchema({ message: MESSAGE_SCHEMA }, ["message"])
-  )
+  nestedTool("read_lead_history",
+    "Read visible user and assistant messages from the Lead that owns this Worker. Use the returned cursor with the same order to continue.",
+    "worker", true, objectSchema({
+      worker_id: ID_SCHEMA,
+      from_ms: { type: "integer", minimum: 0 },
+      order: { type: "string", enum: ["asc", "desc"] },
+      limit: { type: "integer", minimum: 1, maximum: 200 },
+      cursor: objectSchema({ created_at_ms: { type: "integer", minimum: 0 }, id: { type: "string", minLength: 1, maxLength: 4096 } }, ["created_at_ms", "id"])
+    }, ["worker_id"])),
+  nestedTool("lead_status", "Check the owning Lead's current run and native Session without waking it.",
+    "worker", true, objectSchema({ worker_id: ID_SCHEMA }, ["worker_id"])),
+  nestedTool("get_lead_queue_status", "Inspect the owning Lead's pending queue and this Worker's original reports. Use next_position to continue.",
+    "worker", true, objectSchema({ worker_id: ID_SCHEMA, from_position: { type: "integer", minimum: 0 } }, ["worker_id"])),
+  nestedTool("read_lead", "Read the owning Lead's status and captured public assistant text from its current native attempt.",
+    "worker", true, objectSchema({ worker_id: ID_SCHEMA }, ["worker_id"]))
 ]);
 
+const pairedReportTool: McpToolDescriptor = { ...tool("send_to_lead", "Send the root Worker's result for its current original Lead assignment.",
+  objectSchema({ worker_id: ID_SCHEMA, message: MESSAGE_SCHEMA }, ["worker_id", "message"]), true), requiresNativeRoot: true };
+const workerReportTools: readonly McpToolDescriptor[] = [
+  pairedReportTool,
+  ...[
+    tool("update_queued_report", "Replace the complete text of one of your waiting reports to the Lead.",
+      objectSchema({ worker_id: ID_SCHEMA, queued_message_id: ID_SCHEMA, message: MESSAGE_SCHEMA }, ["worker_id", "queued_message_id", "message"]), true),
+    tool("cancel_queued_report", "Withdraw a waiting report when the Lead will still receive this assignment's result.",
+      objectSchema({ worker_id: ID_SCHEMA, queued_message_id: ID_SCHEMA }, ["worker_id", "queued_message_id"]), true),
+    tool("merge_queued_reports", "Merge your consecutive waiting reports in Lead queue order. The first ID survives.",
+      objectSchema({ worker_id: ID_SCHEMA, queued_message_ids: { type: "array", items: ID_SCHEMA, minItems: 2, uniqueItems: true }, message: MESSAGE_SCHEMA },
+        ["worker_id", "queued_message_ids", "message"]), true)
+  ].map(item => ({ ...item, requiresNativeRoot: true as const }))
+];
 const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   tool(
     LIST_TOOLS,
@@ -282,9 +310,14 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
   readonly tools = BRIDGE_TOOLS;
   readonly #store: OperationalStore;
   readonly #manager: CollaborationGoalManager;
+  readonly #paired?: PairedWorkerExecution;
+  readonly #leadDevices?: PairedWorkerLeadTools;
 
-  constructor(options: { readonly store: OperationalStore; readonly manager: CollaborationGoalManager }) {
+  constructor(options: { readonly store: OperationalStore; readonly manager: CollaborationGoalManager; readonly paired?: PairedWorkerExecution;
+    readonly leadDevices?: PairedWorkerLeadTools }) {
     this.#store = options.store;
+    this.#paired = options.paired;
+    this.#leadDevices = options.leadDevices;
     this.#manager = options.manager;
   }
 
@@ -294,6 +327,18 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     } catch {
       return false;
     }
+  }
+
+  toolsForSession(sessionId: string): readonly McpToolDescriptor[] {
+    if (this.#paired && incomingPairedWorker(this.#store, sessionId)) return [...BRIDGE_TOOLS, pairedReportTool];
+    // The first native grant is issued while createServiceSession is still
+    // provisioning, before the durable Worker acquires its Session binding.
+    const worker = this.#store.findCollaborationWorkerBySession(sessionId)
+      ?? this.#store.listCollaborationWorkers({ statuses: ["provisioning"] }).find(candidate =>
+        serviceSessionIdForOperation(collaborationWorkerSessionOperationId(candidate.createOperationId)) === sessionId);
+    if (worker) return !worker.runtimeReleased && worker.status !== "stopped" && worker.status !== "stopping" && worker.status !== "archived"
+      ? [...BRIDGE_TOOLS, ...workerReportTools] : BRIDGE_TOOLS;
+    return this.#leadDevices && !isExtensionTaskControlled(this.#store, sessionId) ? [...BRIDGE_TOOLS, ...nativeLeadTools] : BRIDGE_TOOLS;
   }
 
   async callTool(
@@ -308,12 +353,37 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         throw new CollaborationToolError("STALE_SCOPE", "The collaboration Tool snapshot is stale.");
       }
       const session = this.#requireSession(context);
+      const incoming = incomingPairedWorker(this.#store, session.id);
+      if (incoming && incoming.state !== "released" && incoming.state !== "archived") {
+        if (!this.#paired) throw new CollaborationToolError("STALE_SCOPE", "The execution service is unavailable.");
+        if (name === LIST_TOOLS) return success({ role: "worker", worker_id: incoming.open.workerId, lead_session_id: incoming.open.leadSessionId,
+          tools: COLLABORATION_GOAL_NESTED_TOOLS.filter(item => ["read_lead_history", "lead_status", "read_lead"].includes(item.name)),
+          report_tool: pairedReportTool.name });
+        const action = name === CALL_TOOL ? requiredText(arguments_, "name", 128) : name;
+        if (name === CALL_TOOL && action === "send_to_lead") throw new CollaborationToolError("NOT_AUTHORIZED", "Use the native root send_to_lead tool to report this assignment.");
+        const args = name === CALL_TOOL ? requiredRecord(arguments_, "args") : arguments_;
+        return success(await this.#paired.forward(incoming, action, args, context, signal ?? AbortSignal.timeout(30_000)));
+      }
       if (name === LIST_TOOLS) return this.#listTools(arguments_, session);
+      if (this.#leadDevices && nativeLeadTools.some(tool => tool.name === name)) {
+        const lead = requireLead(this.#requireCollaborationCaller(session));
+        return success(await this.#leadDevices.call(name, arguments_, lead.goalId, context, signal ?? new AbortController().signal));
+      }
+      if (workerReportTools.some(tool => tool.name === name)) {
+        const caller = requireWorker(this.#requireCollaborationCaller(session));
+        if (!context.assertNativeRoot) throw new CollaborationToolError("NOT_AUTHORIZED", "Only the native root Worker can change its reports.");
+        context.assertNativeRoot();
+        context.assertCurrent?.();
+        return success(this.#workerReport(name, arguments_, caller, context));
+      }
       if (name !== CALL_TOOL) {
         throw new CollaborationToolError("UNKNOWN_TOOL", "The collaboration Tool is unavailable.");
       }
       assertKeys(arguments_, ["name", "args"]);
       const selectedName = requiredText(arguments_, "name", 128);
+      if (workerReportTools.some(tool => tool.name === selectedName)) {
+        throw new CollaborationToolError("NOT_AUTHORIZED", "Use the native root Worker report tool directly.");
+      }
       const selected = COLLABORATION_GOAL_NESTED_TOOLS.find((candidate) => candidate.name === selectedName);
       if (selected === undefined) {
         throw new CollaborationToolError("UNKNOWN_TOOL", "The requested collaboration action is unavailable.");
@@ -345,6 +415,9 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     return success({
       role,
       active_role: observed ?? "none",
+      ...(observed === "lead" && this.#leadDevices ? { native_execution_tools: nativeLeadTools.map(item => ({ name: item.name, input_schema: item.inputSchema })) } : {}),
+      ...(observed === "worker" ? { worker_id: this.#store.findCollaborationWorkerBySession(session.id)!.id,
+        native_report_tools: workerReportTools.map(item => ({ name: item.name, input_schema: item.inputSchema })) } : {}),
       tools: COLLABORATION_GOAL_NESTED_TOOLS
         .filter((item) => role === "any" || item.role === "any" || item.role === role)
         .map((item) => ({
@@ -387,23 +460,24 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         ...(maximumWorkers === undefined ? {} : { maximumWorkers })
       }));
     }
-    if (name === "send_to_lead") {
-      const workerCaller = requireWorker(caller);
-      assertKeys(input, ["message"]);
-      const current = this.#store.getCollaborationWorker(workerCaller.worker.id);
-      const queued = this.#manager.sendWorkerReport({
-        operationId: operationId(context, name),
-        workerId: current.id,
-        callerWorkerSessionId: workerCaller.session.id,
-        expectedWorkerRevision: current.revision,
-        expectedWorkerSessionGeneration: requiredWorkerGeneration(current),
-        message: requiredText(input, "message", 32_000, true)
-      });
-      return { goal_id: current.goalId, worker_id: current.id, queued_message_id: queued.queueItemId };
+    if (name === "read_lead_history" || name === "read_lead" || name === "lead_status" || name === "get_lead_queue_status") {
+      const { worker, session } = requireWorker(caller);
+      assertKeys(input, name === "read_lead_history" ? ["worker_id", "limit", "order", "from_ms", "cursor"]
+        : name === "get_lead_queue_status" ? ["worker_id", "from_position"] : ["worker_id"]);
+      if (requiredId(input, "worker_id") !== worker.id) {
+        throw new CollaborationToolError("NOT_AUTHORIZED", "Only the calling Worker's own Lead is available.");
+      }
+      context.assertCurrent?.();
+      const lead = this.#manager.leadForWorkerRead(worker.id, session.id);
+      if (name === "get_lead_queue_status") {
+        const fromPosition = optionalInteger(input["from_position"], "from_position", 0, Number.MAX_SAFE_INTEGER) ?? 0;
+        return this.#reportQueue(worker, session.id, lead.sessionId, fromPosition);
+      }
+      return this.readBoundLead(name, input, worker.id, lead.sessionId, lead.active);
     }
     const lead = requireLead(caller);
     if (name === "create_worker") {
-      return publicWorkerResult(await this.#createWorker(input, lead, operationId(context, name), signal));
+      return this.#createWorker(input, lead, operationId(context, name), signal);
     }
     if (name === "create_workers") {
       assertKeys(input, ["workers"]);
@@ -429,7 +503,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         const value = specifications[index]!;
         try {
           const result = await this.#createWorker(value, lead, `${batchOperationId}:${index}`, signal);
-          results.push({ index, ok: true, ...publicWorkerResult(result) });
+          results.push({ index, ok: true, ...result });
         } catch (error) {
           const mapped = toolError(error);
           results.push({ index, ok: false, error_code: mapped.code, message: mapped.message });
@@ -640,6 +714,11 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
   ) {
     validateWorkerSpecInput(input);
     const currentGoal = this.#manager.getTree(lead.goalId).goal;
+    const previous = this.#store.findOperation(operationIdValue);
+    const original = previous?.kind === "create_collaboration_worker" && isRecord(previous.body) ? previous.body : undefined;
+    const originalRevision = original?.["goalId"] === currentGoal.id && original["callerLeadSessionId"] === lead.session.id
+      && typeof original["expectedGoalRevision"] === "string" && /^[1-9][0-9]*$/u.test(original["expectedGoalRevision"])
+      ? BigInt(original["expectedGoalRevision"]) : undefined;
     const providerId = optionalId(input["provider_id"], "provider_id");
     const modelId = optionalId(input["model_id"], "model_id");
     if ((providerId === undefined) !== (modelId === undefined)) {
@@ -664,11 +743,11 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       ...(signal === undefined ? {} : { signal }),
       goalId: lead.goalId,
       callerLeadSessionId: lead.session.id,
-      expectedGoalRevision: currentGoal.revision,
+      expectedGoalRevision: originalRevision ?? currentGoal.revision,
       ...(parentWorkerId === undefined ? {} : { parentWorkerId }),
       label: requiredText(input, "label", 64),
       role: requiredText(input, "role", 128),
-      assignment: requiredText(input, "assignment", 32_000, true),
+      assignment: optionalText(input["assignment"], "assignment", 32_000, true) ?? "",
       ...(workingDirectory === undefined && worktree === undefined ? {} : { workspace: {
         ...(workingDirectory === undefined ? {} : { workingDirectory }), createWorktree: worktree !== undefined,
         ...(sourceRef === undefined ? {} : { sourceRef })
@@ -682,14 +761,176 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         planMode: optionalBoolean(input["plan_mode"], "plan_mode") ?? caller.planMode
       }
     };
-    return this.#manager.createWorker(creation);
+    const created = await this.#manager.createWorker(creation);
+    const receipt = this.#manager.initialTaskReceipt(created.worker);
+    return { ...publicWorkerResult(created), initial_task_state: receipt.state,
+      ...(receipt.queueItemId === undefined ? {} : { queued_message_id: receipt.queueItemId }) };
+  }
+
+  #workerReport(name: string, input: Readonly<Record<string, unknown>>, caller: Extract<Caller, { kind: "worker" }>, context: BridgeToolCallContext) {
+    const { worker, session } = caller;
+    if (requiredId(input, "worker_id") !== worker.id) throw new CollaborationToolError("NOT_AUTHORIZED", "Only the calling Worker's own reports are available.");
+    const lead = this.#manager.leadForWorkerRead(worker.id, session.id);
+    const identity = { goal_id: worker.goalId, worker_id: worker.id };
+    const dispatchId = this.#reportDispatch(worker, context);
+    const op = operationId(context, name);
+    if (name === "send_to_lead") {
+      assertKeys(input, ["worker_id", "message"]);
+      const report = this.#manager.sendWorkerReport({ operationId: op, workerId: worker.id, callerWorkerSessionId: session.id,
+        expectedWorkerRevision: worker.revision, expectedWorkerSessionGeneration: requiredWorkerGeneration(worker),
+        message: requiredText(input, "message", 32_000, true), ...(dispatchId ? { sourceDispatchId: dispatchId } : {}) });
+      return { ...identity, queued_message_id: report.queueItemId };
+    }
+    const action = name === "merge_queued_reports" ? "merge" : name === "update_queued_report" ? "update" : "cancel";
+    assertKeys(input, ["worker_id", action === "merge" ? "queued_message_ids" : "queued_message_id", ...(action === "cancel" ? [] : ["message"])]);
+    const values = input["queued_message_ids"];
+    if (action === "merge" && (!Array.isArray(values) || values.length < 2)) {
+      throw new CollaborationToolError("INVALID_ARGS", "Provide at least two report IDs in Lead queue order.");
+    }
+    const ids = action === "merge" && Array.isArray(values) ? values.map(value => requiredId({ id: value }, "id")) : [requiredId(input, "queued_message_id")];
+    let result: { queueItemId: string };
+    try {
+      result = this.#store.changeWorkerReport({ action, ids, goalId: worker.goalId, workerId: worker.id, workerSessionId: session.id,
+        leadSessionId: lead.sessionId, operationId: op, ...(dispatchId ? { dispatchId } : {}),
+        ...(action === "cancel" ? {} : { message: requiredText(input, "message", 32_000, true) }) });
+    } catch (error) {
+      if (action === "merge" && error instanceof StoreError && error.name === "QUEUE_CHANGED") {
+        throw new CollaborationToolError(error.name, error.message, this.#reportQueue(worker, session.id, lead.sessionId, 0));
+      }
+      throw error;
+    }
+    return { ...identity, queued_message_id: result.queueItemId,
+      ...(action === "merge" ? { merged_count: ids.length, ...this.#reportQueue(worker, session.id, lead.sessionId, 0) } : {}) };
+  }
+
+  #reportDispatch(worker: CollaborationWorkerRecord, context: BridgeToolCallContext): string | undefined {
+    context.nativeRootQueueInput?.assertCurrent();
+    const capture = context.inputQueueItem;
+    const queueId = context.nativeRootQueueInput?.queueItemId ?? capture?.id;
+    if (!queueId) {
+      if (this.#store.countQueueItems({ sessionId: context.sessionId, states: ["dispatching", "backend_accepted"] })) {
+        throw new CollaborationToolError("STALE_SCOPE", "The native Worker turn has no unique input.");
+      }
+      return undefined;
+    }
+    const item = this.#store.getQueueItem(queueId);
+    const run = this.#store.getRun(item.runId).descriptor;
+    if (item.sessionId !== context.sessionId || !item.attemptId || run.activeAttemptId !== item.attemptId
+      || (item.state !== "dispatching" && item.state !== "backend_accepted")
+      || (capture && (capture.id !== item.id || capture.attemptId !== item.attemptId || capture.runId !== run.id))) {
+      throw new CollaborationToolError("STALE_SCOPE", "The original native Worker turn has ended.");
+    }
+    const assignment = this.#store.findCollaborationDispatchByQueueItem(item.id);
+    if (!assignment) return undefined;
+    if (assignment.workerId !== worker.id || assignment.goalId !== worker.goalId || run.source !== "system") {
+      throw new CollaborationToolError("NOT_AUTHORIZED", "The current assignment belongs to another Worker.");
+    }
+    return assignment.id;
+  }
+
+  #reportQueue(worker: CollaborationWorkerRecord, workerSessionId: string, leadSessionId: string, fromPosition: number) {
+    const queue = this.#store.readWorkerReportQueue({ leadSessionId, workerSessionId, goalId: worker.goalId, workerId: worker.id, fromPosition });
+    const control = this.#store.getQueueControl(leadSessionId);
+    const working = this.#store.listRuns({ sessionId: leadSessionId, states: ["running", "waiting", "retrying", "dispatch_unknown"], limit: 1 }).length > 0;
+    const reports = [];
+    let bytes = 0;
+    for (const row of queue.reports.slice(0, 50)) {
+      const item = { queued_message_id: row.id, position: row.position, content: redactSecrets(row.content), consuming: row.consuming };
+      const size = Buffer.byteLength(JSON.stringify(item));
+      if (reports.length && bytes + size > 48_000) break;
+      reports.push(item);
+      bytes += size;
+    }
+    return { worker_id: worker.id, lead_session_id: leadSessionId, lead_is_working: working,
+      will_queue: working || control.paused || control.interactionLocked || queue.count > 0,
+      queue_paused: control.paused, lead_queued_count: queue.count, your_queued_reports: reports,
+      next_position: queue.reports[reports.length]?.position ?? null };
+  }
+
+  readBoundLead(name: string, input: Readonly<Record<string, unknown>>, workerId: string, sessionId: string, active: boolean) {
+    assertKeys(input, name === "read_lead_history" ? ["worker_id", "limit", "order", "from_ms", "cursor"] : ["worker_id"]);
+    const identity = { worker_id: workerId, lead_session_id: sessionId };
+    if (name === "read_lead_history") return { ...identity, ...this.#leadHistory(sessionId, input) };
+    if (name !== "read_lead" && name !== "lead_status") throw new CollaborationToolError("UNKNOWN_TOOL", "Invalid Lead read.");
+    const session = this.#store.getSession(sessionId).descriptor, generation = session.binding.generation;
+    const run = this.#store.findLatestRunForSessionGeneration(sessionId, generation)?.descriptor;
+    const event = this.#store.listEvents({ sessionId, order: "desc", limit: 1 })[0];
+    const status = { ...identity, status: run?.state ?? "idle", session_status: active ? "active" : "not_running",
+      idle_ms: Math.max(0, Date.now() - (event?.generation === generation ? event.emittedAt : session.updatedAt)) };
+    return name === "lead_status" ? status : { ...status, result: run ? this.#leadOutput(run) : "" };
+  }
+
+  #leadOutput(run: RunDescriptor): string {
+    if (!run.activeAttemptId) return "";
+    const item = this.#store.findQueueItemByRunId(run.sessionId, run.id);
+    const operation = item ? this.#store.findOperation(item.operationId) : undefined;
+    if (operation?.kind === "service_send_input" && isRecord(operation.body) && operation.body["partnerPrivateOrigin"]) return "";
+    const includeDeltas = run.state === "running" || run.state === "waiting" || run.state === "retrying";
+    const chunks: string[] = [];
+    let length = 0;
+    let beforeCursor: bigint | undefined;
+    capture: while (length < 8192) {
+      const events = this.#store.listVisibleSessionConversation(run.sessionId, {
+        order: "desc", limit: includeDeltas ? 100 : 1,
+        assistantAttempt: { runId: run.id, attemptId: run.activeAttemptId, includeDeltas,
+          ...(beforeCursor === undefined ? {} : { beforeCursor }) }
+      });
+      for (const event of events) {
+        if (event.payload.type === "message_complete") {
+          if (!chunks.length) return sessionReferenceMessage(event)?.content ?? "";
+          break capture;
+        }
+        if (event.payload.type === "text_delta") {
+          chunks.push(event.payload.delta);
+          length += event.payload.delta.length;
+          if (length >= 8192) break;
+        }
+      }
+      if (events.length < 100) break;
+      beforeCursor = events[events.length - 1]!.globalCursor;
+    }
+    return redactSecrets(chunks.reverse().join("")).slice(-8192);
+  }
+
+  #leadHistory(sessionId: string, input: Readonly<Record<string, unknown>>) {
+    const limit = optionalInteger(input["limit"], "limit", 1, 200) ?? 100;
+    const order = optionalEnum(input["order"], "order", ["asc", "desc"] as const) ?? "asc";
+    const fromMs = optionalInteger(input["from_ms"], "from_ms", 0, Number.MAX_SAFE_INTEGER);
+    let cursor: { emittedAt: number; id: string } | undefined;
+    if (input["cursor"] !== undefined) {
+      const value = requiredRecord(input, "cursor");
+      assertKeys(value, ["id", "created_at_ms"]);
+      const emittedAt = optionalInteger(value["created_at_ms"], "created_at_ms", 0, Number.MAX_SAFE_INTEGER);
+      if (emittedAt === undefined) throw new CollaborationToolError("INVALID_ARGS", "The history cursor requires a timestamp.");
+      cursor = { emittedAt, id: requiredText(value, "id", 4096) };
+    }
+    const rows = this.#store.listVisibleSessionConversation(sessionId, {
+      order, limit: limit + 1, ...(fromMs === undefined ? {} : { fromMs }), ...(cursor ? { cursor } : {})
+    });
+    const messages = [];
+    let consumed = 0;
+    let bytes = 0;
+    for (const row of rows.slice(0, limit)) {
+      const message = sessionReferenceMessage(row, 4096);
+      if (message) {
+        const item = { id: row.id, created_at_ms: row.emittedAt, ...message };
+        const size = Buffer.byteLength(JSON.stringify(item));
+        if (bytes + size > 48_000) break;
+        bytes += size;
+        messages.push(item);
+      }
+      consumed++;
+    }
+    const last = rows[consumed - 1];
+    const hasMore = consumed < rows.length;
+    return { order, messages, has_more: hasMore, next_cursor: hasMore && last ? { created_at_ms: last.emittedAt, id: last.id } : null };
   }
 
   #requireSession(context: BridgeToolCallContext): SessionDescriptor {
     const session = this.#store.getSession(context.sessionId).descriptor;
     const target = this.#store.getTarget(context.targetId).descriptor;
     if (!target.trusted) throw new CollaborationToolError("UNTRUSTED_TARGET", "Collaboration tools require a trusted Target.");
-    if (session.targetId !== target.id || session.backendId !== target.backendId ||
+    if (session.targetId !== target.id || !this.#manager.ownsRuntimeRoute(session) ||
         session.binding.generation !== context.generation || session.archived || session.deletedAt !== undefined) {
       throw new CollaborationToolError("STALE_SCOPE", "The collaboration Tool scope is stale or unavailable.");
     }
@@ -755,6 +996,8 @@ function publicTree(tree: CollaborationGoalTreeView): Readonly<Record<string, un
       updated_at: tree.goal.updatedAt
     },
     workers: tree.workers.map(publicWorker),
+    paired_workers: (tree.pairedWorkers ?? []).map(worker => ({ worker_id: worker.workerId, revision: worker.revision?.value.toString(),
+      label: worker.label, role: worker.role, state: worker.state, device: worker.deviceName, session_id: worker.sessionId || null })),
     focused_worker_id: tree.focusedWorkerId ?? null,
     queue: tree.queue.map((entry) => publicDispatch(entry.dispatch, tree, entry.queueItem))
   };
@@ -902,7 +1145,7 @@ function validateWorkerSpecInput(input: Readonly<Record<string, unknown>>): void
   ]);
   requiredText(input, "label", 64);
   requiredText(input, "role", 128);
-  requiredText(input, "assignment", 32_000, true);
+  optionalText(input["assignment"], "assignment", 32_000, true);
   optionalId(input["parent_worker_id"], "parent_worker_id");
   optionalId(input["target_id"], "target_id");
   const providerId = optionalId(input["provider_id"], "provider_id");
@@ -1036,7 +1279,7 @@ function failure(error: unknown): McpCallResult {
   const mapped = toolError(error);
   return {
     content: [{ type: "text", text: mapped.message }],
-    structuredContent: { errorCode: mapped.code, message: mapped.message },
+    structuredContent: { errorCode: mapped.code, message: mapped.message, ...mapped.details },
     isError: true
   };
 }
@@ -1062,7 +1305,7 @@ function isAbortError(error: unknown): boolean {
 }
 
 class CollaborationToolError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly details?: Readonly<Record<string, unknown>>) {
     super(message);
     this.name = "CollaborationToolError";
   }

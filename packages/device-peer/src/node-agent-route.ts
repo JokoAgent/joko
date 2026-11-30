@@ -6,6 +6,9 @@ import { createConnectTransport, EndpointTrustError, isEndpointTrustError, norma
 import { normalizeEndpointTransport, type EndpointTransport, type EndpointTransportKind } from "@joko/connection-transport/trust";
 import {
   ConnectionService,
+  CollaborationService,
+  type ForwardPairedWorkerToolRequest,
+  type ForwardPairedWorkerToolResponse,
   ConnectionState,
   DevicePeerAgentRouteAttachmentSchema,
   DevicePeerAgentHeartbeatSchema,
@@ -80,6 +83,7 @@ export interface NodeDevicePeerAgentRoutePort {
 type NodeDevicePeerAgentTransport = Pick<NodeDevicePeerAgentConnection, "transportKind" | "endpointTransport">;
 
 export interface NodeDevicePeerAgentRouteOptions {
+  readonly bindWorkerBridge?: (forward: PairedWorkerToolForwarder) => () => void;
   readonly connection: NodeDevicePeerAgentConnection;
   readonly executor: Pick<NodeDevicePeerAgentExecutor, "capabilities" | "execute" | "retire">;
   readonly signal: AbortSignal;
@@ -102,9 +106,12 @@ export interface NodeDevicePeerAgentRouteOptions {
  * Commands and results are deliberately transient: this boundary never logs,
  * persists, or exposes the credential or command payloads to a UI process.
  */
+export type PairedWorkerToolForwarder = (request: ForwardPairedWorkerToolRequest, signal: AbortSignal) => Promise<ForwardPairedWorkerToolResponse>;
+
 export async function runNodeDevicePeerAgentRoute(
   options: NodeDevicePeerAgentRouteOptions
 ): Promise<void> {
+  let releaseBridge: (() => void) | undefined;
   const origin = canonicalOrigin(options.connection.origin);
   const endpoint: NodeDevicePeerAgentTransport | undefined = options.connection.transportKind === undefined && options.connection.endpointTransport === undefined ? undefined : {
     ...(options.connection.transportKind === undefined ? {} : { transportKind: options.connection.transportKind }),
@@ -206,6 +213,16 @@ export async function runNodeDevicePeerAgentRoute(
     const first = await iterator.next();
     if (first.done) throw routeFailure();
     const generation = await acceptRoute(options, first.value, helloRequestId, routeController.signal);
+    if (options.bindWorkerBridge) {
+      const owner = createClient(CollaborationService, createDevicePeerAgentTransport(origin, undefined, routeAuthorization, endpointPublicKey, endpoint));
+      releaseBridge = options.bindWorkerBridge(async (request, signal) => {
+        const active = AbortSignal.any([signal, routeController.signal]);
+        await assertAuthority(options, active);
+        const receipt = await owner.forwardPairedWorkerTool(request, { signal: active });
+        await assertAuthority(options, active);
+        return receipt;
+      });
+    }
 
     heartbeatTask = pumpHeartbeats({
       options,
@@ -275,6 +292,7 @@ export async function runNodeDevicePeerAgentRoute(
         && (error.code === Code.Unauthenticated || error.code === Code.PermissionDenied)) terminalFailure = error;
     }
   } finally {
+    releaseBridge?.();
     options.signal.removeEventListener("abort", abortRoute);
     routeController.abort();
     for (const controller of commands.values()) controller.abort();
@@ -405,7 +423,8 @@ function validateCapabilities(values: readonly DevicePeerCapabilityKind[]): void
       && value !== DevicePeerCapabilityKind.TERMINAL
       && value !== DevicePeerCapabilityKind.FORWARDING
       && value !== DevicePeerCapabilityKind.REMOTE_DESKTOP
-      && value !== DevicePeerCapabilityKind.NATIVE_AGENTS && value !== DevicePeerCapabilityKind.EXTENSION_SYNC)) throw routeFailure();
+      && value !== DevicePeerCapabilityKind.NATIVE_AGENTS && value !== DevicePeerCapabilityKind.EXTENSION_SYNC
+      && value !== DevicePeerCapabilityKind.COLLABORATION_WORKERS)) throw routeFailure();
 }
 
 function validateDeviceKind(value: DeviceKind): void {

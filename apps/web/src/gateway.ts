@@ -877,6 +877,9 @@ import type {
   CollaborationGoalStatusView,
   CollaborationGoalTreeView,
   CollaborationGoalView,
+  CollaborationExecutionView,
+  PairedWorkerActionView,
+  PairedWorkerView,
   CollaborationInterruptStopOutcomeView,
   CollaborationQueueEntryView,
   CollaborationScopeKindView,
@@ -10040,6 +10043,28 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return { path: response.path, text: response.text, truncated: response.truncated };
   }
 
+  async listCollaborationExecutionTargets(goal: CollaborationGoalView, device: DevicePeerRouteIdentityView | undefined, signal: AbortSignal): Promise<CollaborationExecutionView> {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(CollaborationService, scope.transport).listCollaborationExecutionTargets({ goalId: goal.id,
+      callerLeadSessionId: goal.leadSessionId, ...(device ? { device: devicePeerRouteMessage(device) } : {}) }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    const devices = response.devices.map(mapDevicePeer);
+    if (devices.some(item => !item.capabilities.includes("collaboration_workers") || !item.capabilities.includes("native_agents"))
+      || new Set(devices.map(item => item.route.targetDeviceId)).size !== devices.length || Boolean(device) !== Boolean(response.catalog)
+      || device && devices.length) throw new GatewayError("The Worker execution-device selection is inconsistent.");
+    if (!response.catalog) return { devices };
+    const { serverId, targets } = response.catalog;
+    if (!validCollaborationOwnedIdentity(serverId) || new Set(targets.map(item => item.targetId)).size !== targets.length) {
+      throw new GatewayError("The execution computer returned an invalid project catalog.");
+    }
+    return { devices, catalog: { serverId, supportsWorkerCommands: response.catalog.supportsWorkerCommands, targets: targets.map(item => {
+      if (!item.revision || item.revision.value < 1n || !validCollaborationOwnedIdentity(item.targetId) || !validCollaborationOwnedIdentity(item.backendId)
+        || !item.models.length || item.models.some(model => !model.modelId || !model.providerId)) throw new GatewayError("The Worker project is unavailable.");
+      return { targetId: item.targetId, displayName: item.displayName, backendId: item.backendId, revision: item.revision.value,
+        backendGeneration: item.backendGeneration, models: item.models.map(({ modelId, providerId, displayName }) => ({ modelId, providerId, displayName })) };
+    }) } };
+  }
+
   async listCollaborationGoals(
     sessionId: string,
     includeArchived = false,
@@ -10131,6 +10156,25 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const tree = mapOwnedCollaborationTree(response.tree, goal.id, goal.leadSessionId);
     if (tree.goal.status !== status) throw new GatewayError("Orchestrator returned a mismatched collaboration Goal status.");
     return tree;
+  }
+
+  async managePairedWorker(goal: CollaborationGoalView, operationId: string, action: PairedWorkerActionView, signal: AbortSignal) {
+    const scope = this.captureActionScope(signal);
+    const client = createClient(CollaborationService, scope.transport);
+    const command = action.kind === "open" ? { case: "open" as const, value: {
+      expectedGoalRevision: { value: goal.revision }, device: devicePeerRouteMessage(action.device), label: action.label, role: action.role,
+      initialTask: action.initialTask, project: { serverId: action.serverId, targetId: action.project.targetId, targetRevision: { value: action.project.revision },
+        backendId: action.project.backendId, backendGeneration: action.project.backendGeneration, providerId: action.providerId, modelId: action.modelId }
+    } } : { case: "update" as const, value: { workerId: action.worker.id, expectedRevision: { value: action.worker.revision },
+      action: action.kind === "send" ? { case: "send" as const, value: action.message ?? "" } :
+        action.kind === "archive" ? { case: "archive" as const, value: true } :
+        action.kind === "release" ? { case: "release" as const, value: true } : { case: "retry" as const, value: true } } };
+    const result = await client.managePairedWorker({ operationId, goalId: goal.id, callerLeadSessionId: goal.leadSessionId, command }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    if (!result.worker || action.kind !== "open" && result.worker.workerId !== action.worker.id) throw new GatewayError("The Worker receipt belongs to a different task.");
+    const response = await client.getCollaborationGoal({ goalId: goal.id, viewerSessionId: goal.leadSessionId }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return mapOwnedCollaborationTree(response.tree, goal.id, goal.leadSessionId);
   }
 
   async createCollaborationWorker(
@@ -21329,6 +21373,10 @@ function mapDevicePeer(descriptor: ProtoDevicePeerDescriptor): DevicePeerView {
     else if (capability === DevicePeerCapabilityKind.PROCESS) capabilities.push("process");
     else if (capability === DevicePeerCapabilityKind.TERMINAL) capabilities.push("terminal");
     else if (capability === DevicePeerCapabilityKind.FORWARDING) capabilities.push("forwarding");
+    else if (capability === DevicePeerCapabilityKind.REMOTE_DESKTOP) capabilities.push("remote_desktop");
+    else if (capability === DevicePeerCapabilityKind.NATIVE_AGENTS) capabilities.push("native_agents");
+    else if (capability === DevicePeerCapabilityKind.EXTENSION_SYNC) capabilities.push("extension_sync");
+    else if (capability === DevicePeerCapabilityKind.COLLABORATION_WORKERS) capabilities.push("collaboration_workers");
     else throw new GatewayError("Orchestrator returned an unknown Device peer capability.");
   }
   if (!seen.has(DevicePeerCapabilityKind.FILES) || !seen.has(DevicePeerCapabilityKind.PROCESS)) {
@@ -23368,6 +23416,14 @@ function mapCollaborationQueueEntry(value: ProtoCollaborationQueueEntry): Collab
 function mapCollaborationGoalTree(value: ProtoCollaborationGoalTree | undefined): CollaborationGoalTreeView {
   if (value === undefined) throw new GatewayError("Orchestrator returned no collaboration Goal tree.");
   const goal = mapCollaborationGoal(value.goal);
+  const pairedWorkers = (value.pairedWorkers ?? []).map(worker => {
+    const state = worker.state as PairedWorkerView["state"];
+    if (!worker.revision || worker.revision.value < 1n || !worker.workerId || !worker.deviceId
+      || !["opening", "ready", "sending", "releasing", "archiving", "released", "archived"].includes(state)) throw new GatewayError("Invalid paired Worker state.");
+    return { id: worker.workerId, deviceId: worker.deviceId, deviceName: worker.deviceName, label: worker.label, role: worker.role,
+      sessionId: worker.sessionId, revision: worker.revision.value, state, lastQueueItemId: worker.lastQueueItemId };
+  });
+  if (new Set(pairedWorkers.map(worker => worker.id)).size !== pairedWorkers.length) throw new GatewayError("Duplicate paired Worker identity.");
   const workers = value.workers.map(mapCollaborationWorker);
   const queue = value.queue.map(mapCollaborationQueueEntry);
   const workerIds = new Set(workers.map((worker) => worker.id));
@@ -23398,6 +23454,7 @@ function mapCollaborationGoalTree(value: ProtoCollaborationGoalTree | undefined)
     goal,
     workers,
     queue,
+    ...(pairedWorkers.length ? { pairedWorkers } : {}),
     ...(value.focusedWorkerId === undefined ? {} : { focusedWorkerId: value.focusedWorkerId })
   };
 }
