@@ -2,6 +2,8 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { create } from "@bufbuild/protobuf";
+import { SetupSettingsOverridesSchema } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
@@ -27,7 +29,10 @@ describe("RuntimeGovernanceSettings", () => {
     const updateCollaborationSettings = vi.fn(async () => undefined);
     const updateGitSafetySettings = vi.fn(async () => undefined);
     const cleanupGitSafetySavepoints = vi.fn(async () => undefined);
+    const updateGoalSettings = vi.fn(async () => undefined);
     const controller = {
+      state: { activeProfile: { id: "owner" } },
+      updateGoalSettings,
       updateAgentResourceSettings,
       updateCollaborationSettings,
       updateGitSafetySettings,
@@ -38,6 +43,8 @@ describe("RuntimeGovernanceSettings", () => {
       ...snapshot,
       settings: {
         ...snapshot.settings,
+        objectiveDefaults: { maximumTurns: 7, tokenBudget: 600_000 },
+        setupOverrides: create(SetupSettingsOverridesSchema, { goal: { maximumTurns: { value: 7n } } }),
         agentResource: {
           maxConcurrentCommands: 7,
           processPriority: "low" as const,
@@ -101,6 +108,17 @@ describe("RuntimeGovernanceSettings", () => {
     expect(cleanupGitSafetySavepoints).toHaveBeenCalledTimes(1);
     await clickButton(container, "Restore default");
     expect(updateCollaborationSettings).toHaveBeenCalledWith({ resetAll: true });
+    const section = container.querySelector<HTMLElement>('section[aria-labelledby="goal-default-settings-heading"]')!;
+    const tokenBudget = inputFor(section, "Token budget");
+    expect(tokenBudget.value).toBe("600000");
+    await changeAndBlur(tokenBudget, "");
+    await clickButton(tokenBudget.closest("form")!, "Save");
+    expect(updateGoalSettings).toHaveBeenLastCalledWith({ tokenBudget: null });
+    const turns = inputFor(section, "Maximum turns");
+    await clickButton(turns.closest("form")!, "Save");
+    expect(updateGoalSettings).toHaveBeenLastCalledWith({ maximumTurns: 7 });
+    await clickButton(section, "Restore default");
+    expect(updateGoalSettings).toHaveBeenLastCalledWith({ resetAll: true });
     await act(async () => Promise.all(pending));
   });
 });

@@ -1,5 +1,5 @@
 import type { Client } from "@connectrpc/connect";
-import { ObjectiveLifecycleAction, ObjectiveStatus, type Objective, type ObjectiveService, type ObjectiveLifecycleEvent } from "@joko/contracts";
+import { ObjectiveLifecycleAction, ObjectiveStatus, type Objective, type ObjectiveLimits, type ObjectiveService, type ObjectiveLifecycleEvent } from "@joko/contracts";
 
 export type MobileObjectiveStatus = "active" | "paused" | "blocked" | "complete" | "budgetLimited" | "usageLimited" | "dispatchUnknown";
 export interface MobileObjectiveLimits {
@@ -61,6 +61,14 @@ export function normalizeMobileObjectiveInput(input: MobileObjectiveInput): Mobi
   } };
 }
 
+export function projectMobileObjectiveLimits(value: Pick<ObjectiveLimits, "maximumTurns" | "tokenBudget" | "noProgressTurnLimit">): MobileObjectiveLimits {
+  return {
+    maximumTurns: value.maximumTurns === undefined ? null : limit(value.maximumTurns, 10_000),
+    tokenBudget: value.tokenBudget === undefined ? null : limit(safeNumber(value.tokenBudget), Number.MAX_SAFE_INTEGER),
+    noProgressTurnLimit: value.noProgressTurnLimit === undefined ? null : limit(value.noProgressTurnLimit, 1_000)
+  };
+}
+
 export function projectMobileObjective(value: Objective, sessionId: string, generation: bigint): MobileObjective {
   const revision = value.version?.revision?.value;
   const statuses: Partial<Record<ObjectiveStatus, MobileObjectiveStatus>> = {
@@ -81,9 +89,7 @@ export function projectMobileObjective(value: Objective, sessionId: string, gene
   timestamp(value.startedAt);
   if (value.version?.generation !== value.ownerGeneration) throw new Error("The objective owner generation is invalid.");
   return { sessionId, text, status, revision, ownerGeneration: value.ownerGeneration, sessionGeneration: generation,
-    maximumTurns: value.maximumTurns === undefined ? null : limit(value.maximumTurns, 10_000),
-    tokenBudget: value.tokenBudget === undefined ? null : limit(safeNumber(value.tokenBudget), Number.MAX_SAFE_INTEGER),
-    noProgressTurnLimit: value.noProgressTurnLimit === undefined ? null : limit(value.noProgressTurnLimit, 1_000),
+    ...projectMobileObjectiveLimits(value),
     turnsUsed: value.turnsUsed, tokensUsed: safeNumber(value.tokensUsed), lastReason: value.lastReason,
     ...(value.usageResetAt === undefined ? {} : { usageResetAt: timestamp(value.usageResetAt) }) };
 }

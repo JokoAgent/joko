@@ -17,6 +17,7 @@ export function RuntimeGovernanceSettings({ controller, snapshot, runAction, t }
   const agent = snapshot.settings.agentResource;
   const collaboration = snapshot.settings.collaboration;
   const gitSafety = snapshot.settings.gitSafety;
+  const defaults = snapshot.settings.objectiveDefaults, goal = snapshot.settings.setupOverrides?.goal;
 
   return <>
     <CollaborationSettings
@@ -32,6 +33,25 @@ export function RuntimeGovernanceSettings({ controller, snapshot, runAction, t }
       t={t}
     />
     <GitSafetySettings controller={controller} settings={gitSafety} runAction={runAction} t={t} />
+    {defaults && <section className="runtime-governance-section" aria-labelledby="goal-default-settings-heading">
+      <GovernanceHeading id="goal-default-settings-heading" title={t("settings.goalDefaults.title")} body={t("settings.goalDefaults.description")}
+        customized={Boolean(goal?.maximumTurns || goal?.tokenBudget || goal?.noProgressTurnLimit)}
+        onReset={() => runAction("goal-default-reset", () => controller.updateGoalSettings({ resetAll: true }))} t={t} />
+      <div className="settings-card runtime-governance-card">
+        {([["maximumTurns", "objective.maximumTurns", 10_000], ["tokenBudget", "objective.tokenBudget", Number.MAX_SAFE_INTEGER],
+          ["noProgressTurnLimit", "objective.noProgressTurnLimit", 1_000]] as const).map(([field, label, maximum]) =>
+          <form className="setting-row" key={JSON.stringify([controller.state.activeProfile?.id, field, defaults[field]])} onSubmit={event => {
+            event.preventDefault();
+            const input = event.currentTarget.elements.namedItem("limit") as HTMLInputElement;
+            const value = input.value === "" ? null : input.valueAsNumber;
+            runAction(`goal-default-${field}`, () => controller.updateGoalSettings({ [field]: value }));
+          }}>
+            <label>{t(label)} <input name="limit" type="number" step={1} min={1} max={maximum}
+              placeholder={t("objective.unlimited")} defaultValue={defaults[field] ?? ""} /></label>
+            <Button type="submit">{t("common.save")}</Button>
+          </form>)}
+      </div>
+    </section>}
   </>;
 }
 

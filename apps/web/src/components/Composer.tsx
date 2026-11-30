@@ -1670,7 +1670,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
               sourceSessionId,
               session.generation,
               builtInCommand.text ?? "",
-              { noProgressTurnLimit: 3 },
+              undefined,
               requestController.signal
             );
           } else {

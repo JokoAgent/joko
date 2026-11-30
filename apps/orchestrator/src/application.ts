@@ -359,6 +359,7 @@ import {
 } from "./session-helper-tool-provider.js";
 import { SessionHost, withSessionReferenceCapability } from "./session-host.js";
 import { configuredSessionRuntimeFallback } from "./session-runtime-fallback.js";
+import { configuredSilentEncryptedRetry } from "./silent-encrypted-retry.js";
 import { ToolPolicySettingsRepository } from "./tool-policy-settings.js";
 import {
   VoiceInputCoordinator,
@@ -2386,7 +2387,7 @@ export async function createOrchestratorApplication(
   sessionContextBudget = new SessionContextBudgetCoordinator(store, modelWorkingContext,
     (sessionId, target, check) => sessionHost.refreshModelWorkingContexts([target], check, undefined, sessionId),
     sessionId => { const session = store.getSession(sessionId).descriptor; return store.findSessionRuntimePolicy(sessionId)?.policy === "review_read_only" || session.derivationOrigin?.sideChat === true && session.worktree === undefined; });
-  objectives = new ObjectiveManager({ store, sessionHost });
+  objectives = new ObjectiveManager({ store, sessionHost, readGoalDefaults: () => runtimeGovernance.goalSnapshot().value });
   providerAccountResets = new ProviderAccountResets({ store,
     redactText: value => credentials.redactText(value),
     warn: () => { if (!closed) store.appendDiagnostic({ severity: "warning", component: "provider-account",
@@ -4522,15 +4523,6 @@ function persistedLocale(store: OperationalStore): string {
     if (typeof locale === "string" && locale.trim() !== "") return locale;
   }
   return "en";
-}
-
-function configuredSilentEncryptedRetry(store: OperationalStore): boolean {
-  const value = store.findSetting<unknown>(
-    "service",
-    "orchestrator",
-    "settings.personalization.silent_encrypted_retry"
-  )?.value;
-  return isRecord(value) && typeof value["enabled"] === "boolean" ? value["enabled"] : true;
 }
 
 function browserDisplayName(executablePath: string): string {

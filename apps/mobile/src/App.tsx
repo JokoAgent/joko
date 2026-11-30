@@ -3940,6 +3940,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         }
       }} />
     <MobileObjectiveSheet key={`new-objective-${profileId ?? "none"}-${draft.targetId}`} visible={newObjectiveVisible}
+      readDefaults={(owner, signal) => client.readObjectiveDefaults(owner, draft.targetId, signal)}
       colors={colors} dark={colors.dark} locale={locale} initialText={draft.input.text.trim()}
       disabled={!ownerReady || !targetAvailable || state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
       onClose={() => setNewObjectiveVisible(false)} create={{
@@ -8457,6 +8458,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       disabled={state.busy || attachmentBusy || voice.busy || state.pending.some(item => item.sessionId === state.selectedId && item.kind.startsWith("collaboration-"))}
       onClose={() => setCollaborationVisible(false)} onCheck={() => client.reconcile()} />
     <MobileObjectiveSheet visible={objectiveVisible && objectiveApi !== undefined} api={objectiveApi}
+      readDefaults={(owner, signal) => client.readObjectiveDefaults(owner, undefined, signal)}
       colors={colors} dark={colors.dark} locale={locale} initialText={objectiveDraftLease.current?.draft.text.trim() ?? draft.text.trim()}
       disabled={state.busy || attachmentBusy || voice.busy || state.pending.some(item => item.sessionId === state.selectedId && item.kind.startsWith("objective-"))}
       onClose={() => { setObjectiveVisible(false); composerInputRef.current?.focus(); }} onCheck={() => client.reconcile()}

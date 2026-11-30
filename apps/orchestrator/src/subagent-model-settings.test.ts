@@ -35,6 +35,7 @@ describe("SubagentModelSettings", () => {
       unavailableReason: "",
       smartRoutingSupported: false,
       smartRoutingEnabled: false,
+      smartRoutingCustomized: false,
       smartRoutingAvailable: false,
       smartRoutingUnavailableReason: "",
       smartRoutingApplied: false,

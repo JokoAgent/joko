@@ -76,7 +76,7 @@ import { conditionTimeoutMs } from "./test-deadlines.js";
 export type { E2eClients, PairedClient } from "./connect-clients.js";
 
 type FixtureAuxiliaryServices = Pick<OrchestratorApplication,
-  "auxiliaryText" | "subagentModels" | "sessionNavigation" | "providers" | "providerAuth"
+  "auxiliaryText" | "subagentModels" | "runtimeGovernance" | "sessionNavigation" | "providers" | "providerAuth"
   | "refreshPiGeneration" | "mcpRouter" | "sshKeys" | "credentials" | "remoteHosts" | "browser"
   | "messageSearch" | "providerAccountBalance"
   | "browserSettings" | "browserState" | "voiceInput" | "diagnosticsBundles">;
@@ -860,6 +860,17 @@ export async function closeCompactNavigationDrawer(page: Page): Promise<void> {
     await page.locator(".sidebar.is-open").getByRole("button", { name: "Close navigation", exact: true }).click();
   }
   await scrim.waitFor({ state: "hidden", timeout: 15_000 });
+}
+
+export async function pairMountedNode(page: Page, fixture: Pick<OrchestratorE2eFixture, "anonymous" | "baseUrl" | "pairingCode">, name: string): Promise<void> {
+  const { challenge } = await fixture.anonymous.connection.beginPairing({ deviceDisplayName: name });
+  await page.locator(".connection-tabs > button").nth(2).click({ timeout: 20_000 });
+  await page.locator("details.device-authorization__manual > summary").click();
+  await page.getByLabel("Joko node address").fill(fixture.baseUrl);
+  await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge!.challengeId));
+  await page.getByLabel("Device name").fill(name);
+  await page.locator("form.pair-form button[type=submit]").click();
+  await page.locator(".connection-card").waitFor({ state: "hidden", timeout: 25_000 });
 }
 
 export async function selectSystemTheme(page: Page): Promise<void> {

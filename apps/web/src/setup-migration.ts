@@ -1,0 +1,285 @@
+import { create, equals, toJsonString } from "@bufbuild/protobuf";
+import {
+  AgentResourceSettingsPatchSchema, ApplySetupSettingsGroupMutationSchema, CollaborationSettingsPatchSchema, GitSafetySettingsPatchSchema,
+  BackendMemoryKind, GitSafetyMode, ManagedProcessPriority, ModelKeySchema, ModelRouteRefListSchema, OperationState,
+  SetupBackendMemorySettingSchema, SetupGoalSettingsSchema, SetupMemorySettingsSchema, SetupModelPriceOverridesSchema, SetupModelVisibilitySchema,
+  SetupSettingsOverridesSchema, SetupSubagentSettingsSchema, SetupToggleSettingSchema,
+  type ApplySetupSettingsGroupMutation, type ModelRouteRefList, type Operation, type SetupMemorySettings, type SetupModelPriceEntry,
+  type SetupModelPriceOverrides, type SetupModelVisibility, type SetupSettingsOverrides, type SetupSubagentSettings
+} from "@joko/contracts";
+import type { MessageKey } from "./i18n.js";
+import type { ConnectionProfile, ModelRouteRefView, SubagentModelSettingsView } from "./model.js";
+import { sha256HexSync } from "./web-crypto.js";
+
+type SettingsGroup = Exclude<ApplySetupSettingsGroupMutation["group"], { case: undefined }>;
+export type SetupGroupId = SettingsGroup["case"];
+export const setupGroupTitles = {
+  agentResource: "settings.agentResource.title", collaboration: "settings.collaboration.title", gitSafety: "settings.gitSafety.title",
+  silentEncryptedRetry: "settings.silentEncryptedRetry.label", sessionRuntimeFallback: "settings.sessionRuntimeFallback.label",
+  memory: "settings.memory.title", auxiliaryModels: "settings.auxiliaryText.title", subagentModels: "settings.subagentModels.title",
+  modelVisibility: "settings.setupMigration.modelAccess", modelPriceOverrides: "settings.setupMigration.modelPrices",
+  goal: "settings.goalDefaults.title"
+} as const satisfies Record<SetupGroupId, MessageKey>;
+export const setupGroupIds = Object.keys(setupGroupTitles) as SetupGroupId[];
+type FieldValue = MessageKey | number | boolean | { readonly text: string } | { readonly prices: readonly SetupModelPriceEntry[] };
+export interface SetupFieldPreview {
+  readonly label: MessageKey;
+  readonly backend?: string;
+  readonly incoming: FieldValue;
+  readonly local?: FieldValue;
+  readonly status: "ready" | "same" | "keep" | "unavailable";
+  readonly reason?: MessageKey;
+}
+export interface SetupGroupPreview {
+  readonly id: SetupGroupId;
+  readonly fields: readonly SetupFieldPreview[];
+  readonly mutation: SettingsGroup;
+}
+type BoundSetupGroup = SetupGroupPreview & { readonly intentDigest: string };
+export interface SetupGroupOperation { readonly groupId: SetupGroupId; readonly operationId: string; readonly intentDigest?: string }
+export type SetupGroupReceipt = { readonly state: "pending" | "failed" | "missing" } |
+  { readonly state: "succeeded"; readonly appliedFields: number; readonly retainedFields: number };
+export interface SetupMigrationPlan {
+  readonly partial: boolean;
+  readonly groups: readonly BoundSetupGroup[];
+  apply(ids: readonly SetupGroupId[], signal: AbortSignal,
+    progress: (id: SetupGroupId, receipt: SetupGroupReceipt | Error) => void): Promise<void>;
+}
+export interface SetupMigrationApi {
+  readonly owner: string;
+  readonly destination: ConnectionProfile;
+  readonly sources: readonly ConnectionProfile[];
+  firstPreview?(signal: AbortSignal, visible: () => boolean): Promise<import("./setup-first-preview.js").FirstSetupPreview | undefined>;
+  preview(id: string, signal: AbortSignal, requireSetupItems?: boolean): Promise<SetupMigrationPlan>;
+  pending(): Promise<readonly SetupGroupOperation[]>;
+  check(original: SetupGroupOperation, signal: AbortSignal): Promise<SetupGroupReceipt>;
+}
+
+function previewFields<T extends object, K extends keyof T>(source: T | undefined, local: T | undefined, patch: T, fields: readonly {
+  readonly key: K; readonly label: MessageKey; readonly display?: (value: T[K]) => MessageKey
+}[]) {
+  const rows: SetupFieldPreview[] = [];
+  for (const { key, label, display } of fields) {
+    const incoming = source?.[key], current = local?.[key];
+    if (incoming === undefined) continue;
+    const show = (value: T[K]) => {
+      if (display) return display(value);
+      if (typeof value === "boolean" || typeof value === "number") return value;
+      throw new Error("The node returned an invalid portable setting.");
+    };
+    const status = !local ? "unavailable" : current === undefined ? "ready" : current === incoming ? "same" : "keep";
+    rows.push({ label, incoming: show(incoming), ...(current === undefined ? {} : { local: show(current) }), status });
+    if (status === "ready") patch[key] = incoming;
+  }
+  return { rows, patch };
+}
+
+function togglePreview(label: MessageKey, incoming: boolean, local: boolean | undefined, reason?: MessageKey): SetupFieldPreview {
+  if (reason) return { label, incoming, status: "unavailable", reason };
+  return { label, incoming, local, status: local === undefined ? "ready" : local === incoming ? "same" : "keep" };
+}
+
+function previewMemory(source: SetupMemorySettings, local: SetupMemorySettings | undefined): SetupGroupPreview {
+  const patch = create(SetupMemorySettingsSchema), fields: SetupFieldPreview[] = [];
+  if (source.makerEnabled !== undefined) {
+    const row = togglePreview("settings.memory.makerLabel", source.makerEnabled, local?.makerEnabled,
+      local ? undefined : "settings.setupMigration.unavailable");
+    fields.push(row);
+    if (row.status === "ready") patch.makerEnabled = source.makerEnabled;
+  }
+  const effectiveMaker = local?.makerEnabled ?? patch.makerEnabled ?? true;
+  for (const [field, backend] of [["pi", "Pi"], ["codex", "Codex"], ["claudeCode", "Claude Code"]] as const) {
+    const incoming = source[field], target = local?.[field];
+    if (incoming?.enabled === undefined) continue;
+    const reason = !target || incoming.kind !== target.kind ? "settings.setupMigration.unavailable"
+      : target.enabled === undefined && target.kind === BackendMemoryKind.NATIVE_AUTO_MEMORY && effectiveMaker ? "settings.memory.nativeBlocked" : undefined;
+    const row = togglePreview("settings.memory.backendLabel", incoming.enabled, target?.enabled, reason);
+    fields.push({ ...row, backend });
+    if (row.status === "ready") patch[field] = create(SetupBackendMemorySettingSchema, {
+      backendId: target!.backendId, kind: target!.kind, enabled: incoming.enabled
+    });
+  }
+  return { id: "memory", fields, mutation: { case: "memory", value: patch } };
+}
+
+interface DestinationModels {
+  readonly models: readonly ModelRouteRefView[];
+  readonly auxiliaryRoutes: readonly ModelRouteRefView[];
+  readonly subagents: readonly Pick<SubagentModelSettingsView, "backendId" | "available" | "smartRoutingAvailable">[];
+  readonly accessProviders?: readonly { readonly backendId: string; readonly providerId: string }[];
+  readonly accessModels?: readonly ModelRouteRefView[];
+  readonly priceModels?: readonly ModelRouteRefView[];
+}
+
+function routeAvailable(routes: readonly ModelRouteRefView[] | undefined, wanted: ModelRouteRefView): boolean {
+  return routes?.some(route => route.backendId === wanted.backendId && route.providerId === wanted.providerId && route.modelId === wanted.modelId) === true;
+}
+
+function modelField(label: MessageKey, incoming: string, local: string | undefined, same: boolean, available: boolean): SetupFieldPreview {
+  const status = local !== undefined ? (same ? "same" : "keep") : available ? "ready" : "unavailable";
+  return { label, incoming: { text: incoming }, ...(local === undefined ? {} : { local: { text: local } }), status };
+}
+
+function previewModelVisibility(source: SetupModelVisibility, local: SetupModelVisibility | undefined, catalog?: DestinationModels): SetupGroupPreview {
+  const fields: SetupFieldPreview[] = [], patch = create(SetupModelVisibilitySchema);
+  const showProviders = (rows: SetupModelVisibility["disabledProviders"]) => rows.map(row => `${row.backendId} / ${row.providerId}`).join(", ");
+  const showModels = (rows: SetupModelVisibility["disabledModels"]) => rows.map(row => `${row.backendId} / ${row.providerId} / ${row.modelId}`).join(", ");
+  if (source.disabledProviders.length) {
+    const row = modelField("settings.setupMigration.disabledProviders", showProviders(source.disabledProviders),
+      local?.disabledProviders.length ? showProviders(local.disabledProviders) : undefined,
+      JSON.stringify(source.disabledProviders) === JSON.stringify(local?.disabledProviders),
+      Boolean(local) && source.disabledProviders.every(wanted => catalog?.accessProviders?.some(
+        provider => provider.backendId === wanted.backendId && provider.providerId === wanted.providerId)));
+    fields.push(row);
+    if (row.status === "ready") patch.disabledProviders = source.disabledProviders;
+  }
+  if (source.disabledModels.length) {
+    const row = modelField("settings.setupMigration.disabledModels", showModels(source.disabledModels),
+      local?.disabledModels.length ? showModels(local.disabledModels) : undefined,
+      JSON.stringify(source.disabledModels) === JSON.stringify(local?.disabledModels),
+      Boolean(local) && source.disabledModels.every(model => routeAvailable(catalog?.accessModels, model)));
+    fields.push(row);
+    if (row.status === "ready") patch.disabledModels = source.disabledModels;
+  }
+  return { id: "modelVisibility", fields, mutation: { case: "modelVisibility", value: patch } };
+}
+
+function previewModelPrices(source: SetupModelPriceOverrides, local: SetupModelPriceOverrides | undefined, catalog?: DestinationModels): SetupGroupPreview {
+  const status = local?.entries.length ? (equals(SetupModelPriceOverridesSchema, source, local) ? "same" : "keep")
+    : local && source.entries.every(entry => entry.route && routeAvailable(catalog?.priceModels, entry.route)) ? "ready" : "unavailable";
+  return { id: "modelPriceOverrides", fields: [{ label: "settings.setupMigration.priceEntries", incoming: { prices: source.entries }, status,
+    ...(local?.entries.length ? { local: { prices: local.entries } } : {}) }], mutation: { case: "modelPriceOverrides", value: source } };
+}
+
+function previewAuxiliary(source: ModelRouteRefList, local: ModelRouteRefList | undefined, catalog?: DestinationModels): SetupGroupPreview {
+  const show = (list: ModelRouteRefList) => list.values.map(route => `${route.backendId} / ${route.providerId} / ${route.modelId}`).join(" → ");
+  const row = modelField("settings.auxiliaryText.mode", show(source), local?.values.length ? show(local) : undefined,
+    local !== undefined && equals(ModelRouteRefListSchema, source, local), Boolean(local) && source.values.every(route => routeAvailable(catalog?.auxiliaryRoutes, route)));
+  return { id: "auxiliaryModels", fields: [row], mutation: { case: "auxiliaryModels", value: source } };
+}
+
+function previewSubagents(source: SetupSubagentSettings, local: SetupSubagentSettings | undefined, catalog?: DestinationModels): SetupGroupPreview {
+  const patch = create(SetupSubagentSettingsSchema), fields: SetupFieldPreview[] = [];
+  if (source.claudeModel) {
+    const model = source.claudeModel, current = local?.claudeModel, id = local?.claudeBackendId ?? "";
+    const available = catalog?.subagents.some(row => row.backendId === id && row.available) && routeAvailable(catalog.models, { backendId: id, ...model });
+    const row = modelField("settings.subagentModels.default", `${model.providerId} / ${model.modelId}`,
+      current && `${current.providerId} / ${current.modelId}`, Boolean(current && equals(ModelKeySchema, model, current)), Boolean(available));
+    fields.push(row);
+    if (row.status === "ready") { patch.claudeBackendId = id; patch.claudeModel = model; }
+  }
+  if (source.codexSmartRoutingEnabled !== undefined) {
+    const incoming = source.codexSmartRoutingEnabled, current = local?.codexSmartRoutingEnabled, id = local?.codexBackendId ?? "";
+    const usable = id !== "" && (!incoming || current !== undefined || catalog?.subagents.some(row => row.backendId === id && row.smartRoutingAvailable));
+    const row = togglePreview("settings.subagentModels.smartRouting", incoming, current, usable ? undefined : "settings.setupMigration.unavailable");
+    fields.push(row);
+    if (row.status === "ready") { patch.codexBackendId = id; patch.codexSmartRoutingEnabled = incoming; }
+  }
+  return { id: "subagentModels", fields, mutation: { case: "subagentModels", value: patch } };
+}
+
+export function planSetupGroups(source: SetupSettingsOverrides | undefined, local: SetupSettingsOverrides | undefined, catalog?: DestinationModels): SetupGroupPreview[] {
+  if (!source || !local) throw new Error("Both nodes must support portable settings.");
+  const agent = previewFields(source.agentResource, local.agentResource, create(AgentResourceSettingsPatchSchema), [
+    { key: "maxConcurrentCommands", label: "settings.agentResource.maxConcurrent" },
+    { key: "capToolchainThreads", label: "settings.agentResource.capThreads" },
+    { key: "processPriority", label: "settings.agentResource.priority", display: value => {
+      if (value === ManagedProcessPriority.NORMAL) return "settings.agentResource.priorityOptions.normal";
+      if (value === ManagedProcessPriority.LOW) return "settings.agentResource.priorityOptions.low";
+      if (value === ManagedProcessPriority.LOWEST) return "settings.agentResource.priorityOptions.lowest";
+      throw new Error("The node uses an unsupported process priority.");
+    } }
+  ]);
+  const collaboration = previewFields(source.collaboration, local.collaboration, create(CollaborationSettingsPatchSchema), [
+    { key: "workerSoftLimit", label: "settings.collaboration.workerSoftLimit" },
+    { key: "workerHardLimit", label: "settings.collaboration.workerHardLimit" },
+    { key: "workerIdleReleaseMinutes", label: "settings.collaboration.idleRelease" }
+  ]);
+  const git = previewFields(source.gitSafety, local.gitSafety, create(GitSafetySettingsPatchSchema), [
+    { key: "mode", label: "settings.gitSafety.modeAria", display: value => {
+      if (value === GitSafetyMode.OFF) return "settings.gitSafety.modes.off";
+      if (value === GitSafetyMode.EXISTING_GIT) return "settings.gitSafety.modes.existingGit";
+      if (value === GitSafetyMode.ALL_PROJECTS) return "settings.gitSafety.modes.allProjects";
+      throw new Error("The node uses an unsupported Git safety mode.");
+    } }
+  ]);
+  const groups: SetupGroupPreview[] = [
+    { id: "agentResource", fields: agent.rows, mutation: { case: "agentResource", value: agent.patch } },
+    { id: "collaboration", fields: collaboration.rows, mutation: { case: "collaboration", value: collaboration.patch } },
+    { id: "gitSafety", fields: git.rows, mutation: { case: "gitSafety", value: git.patch } }
+  ];
+  for (const id of ["silentEncryptedRetry", "sessionRuntimeFallback"] as const) {
+    const incoming = source[id]?.enabled;
+    if (incoming === undefined) continue;
+    const row = togglePreview("common.enabled", incoming, local[id]?.enabled, local[id] ? undefined : "settings.setupMigration.unavailable");
+    groups.push({ id, fields: [row], mutation: { case: id, value: create(SetupToggleSettingSchema, {
+      enabled: row.status === "ready" ? incoming : undefined
+    }) } });
+  }
+  if (source.memory) groups.push(previewMemory(source.memory, local.memory));
+  if (source.auxiliaryModels?.values.length) groups.push(previewAuxiliary(source.auxiliaryModels, local.auxiliaryModels, catalog));
+  if (source.subagentModels) groups.push(previewSubagents(source.subagentModels, local.subagentModels, catalog));
+  if (source.modelVisibility) groups.push(previewModelVisibility(source.modelVisibility, local.modelVisibility, catalog));
+  if (source.modelPriceOverrides?.entries.length) groups.push(previewModelPrices(source.modelPriceOverrides, local.modelPriceOverrides, catalog));
+  if (source.goal) {
+    const patch = create(SetupGoalSettingsSchema), fields: SetupFieldPreview[] = [];
+    for (const [field, label] of [["maximumTurns", "objective.maximumTurns"], ["tokenBudget", "objective.tokenBudget"],
+      ["noProgressTurnLimit", "objective.noProgressTurnLimit"]] as const) {
+      const incoming = source.goal[field], current = local.goal?.[field];
+      if (!incoming) continue;
+      const show = (value?: bigint) => value === undefined ? "objective.unlimited" as const : Number(value);
+      const status = !local.goal ? "unavailable" : !current ? "ready" : current.value === incoming.value ? "same" : "keep";
+      fields.push({ label, incoming: show(incoming.value), ...(current ? { local: show(current.value) } : {}), status });
+      if (status === "ready") patch[field] = incoming;
+    }
+    groups.push({ id: "goal", fields, mutation: { case: "goal", value: patch } });
+  }
+  return groups.filter(group => group.fields.length > 0);
+}
+
+export function setupGroupReceipt(connectionId: string, original: SetupGroupOperation, operation: Operation | undefined): SetupGroupReceipt {
+  const payload = operation?.mutation?.payload;
+  if (!operation || operation.operationId !== original.operationId || operation.connectionId !== connectionId
+    || payload?.case !== "applySetupSettingsGroup" || payload.value.group.case !== original.groupId) {
+    throw new Error("The settings receipt does not match the original connection and group.");
+  }
+  if ([OperationState.CONFLICT, OperationState.FAILED, OperationState.CANCELLED].includes(operation.state)) return { state: "failed" };
+  if (operation.state !== OperationState.SUCCEEDED) return { state: "pending" };
+  const result = operation.result?.payload;
+  if (result?.case !== "setupSettingsGroup") throw new Error("The node did not confirm the settings result.");
+  return { state: "succeeded", appliedFields: result.value.appliedFields, retainedFields: result.value.retainedFields };
+}
+
+export function createSetupMigrationPlan(options: {
+  sourceOwner: string; source: SetupSettingsOverrides; destination: SetupSettingsOverrides | undefined;
+  destinationModels?: DestinationModels;
+  assertCurrent: () => void;
+  readSource: (signal: AbortSignal) => Promise<SetupSettingsOverrides>;
+  submit: (group: BoundSetupGroup, signal: AbortSignal) => Promise<SetupGroupReceipt>;
+}): SetupMigrationPlan {
+  const groups = planSetupGroups(options.source, options.destination, options.destinationModels).map(group => {
+    const mutation = create(ApplySetupSettingsGroupMutationSchema, { group: group.mutation });
+    const intent = JSON.stringify([options.sourceOwner, toJsonString(ApplySetupSettingsGroupMutationSchema, mutation)]);
+    return { ...group, intentDigest: sha256HexSync(new TextEncoder().encode(intent)) };
+  });
+  const expiresAt = Date.now() + 30 * 60_000;
+  let used = false;
+  return { groups, partial: options.source.partial || Boolean(options.destination?.partial), async apply(ids, signal, progress) {
+    function current() {
+      signal.throwIfAborted(); options.assertCurrent();
+      if (Date.now() >= expiresAt) throw new Error("The settings preview expired. Preview the source again.");
+    }
+    current();
+    const selected = groups.filter(group => ids.includes(group.id) && group.fields.some(field => field.status === "ready"));
+    if (used || !selected.length || selected.length !== ids.length) throw new Error("Choose groups from a fresh settings preview.");
+    used = true;
+    const fresh = await options.readSource(signal);
+    current();
+    if (!equals(SetupSettingsOverridesSchema, options.source, fresh)) throw new Error("The source settings changed. Preview them again.");
+    for (const group of selected) {
+      current();
+      try { const receipt = await options.submit(group, signal); current(); progress(group.id, receipt); }
+      catch (error) { current(); progress(group.id, error instanceof Error ? error : new Error("Could not confirm the settings operation.")); }
+    }
+  } };
+}

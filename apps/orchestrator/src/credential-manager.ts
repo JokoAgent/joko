@@ -1340,6 +1340,17 @@ export class ProviderCatalogManager {
     return [...this.#entries.values()].filter((entry) => entry.backendId === backendId).map((entry) => this.#descriptor(entry, undefined));
   }
 
+  hasUserProviderConfiguration(): boolean {
+    this.#assertInitialized();
+    return [...this.#entries.values()].some(entry => entry.kind !== "managed");
+  }
+
+  hasConfiguredNativeApiKey(): boolean {
+    this.#assertInitialized();
+    return [...this.#nativeEntries.values()].some(entry => entry.kind === "api_key" && entry.credentialReferenceId !== undefined
+      && this.#credentials.find(entry.credentialReferenceId)?.configured === true);
+  }
+
   list(backendId?: string): readonly ProviderDescriptor[] {
     this.#assertInitialized();
     const managed = [...this.#entries.values()]

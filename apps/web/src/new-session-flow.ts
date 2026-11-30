@@ -80,7 +80,7 @@ export type FirstInputDisposition =
       readonly requestId: string;
       readonly action: "set";
       readonly text: string;
-      readonly limits: ObjectiveLimitsView;
+      readonly limits?: ObjectiveLimitsView;
     };
 
 export type FirstInputAcceptance =

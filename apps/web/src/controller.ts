@@ -17,6 +17,8 @@ import { nativeTaskStatusAvatar } from "./native-task-status-avatar.js";
 import { readDesktopMenuBarUsage, type DesktopMenuBarSource, type DesktopMenuBarUsage } from "./desktop-menu-bar.js";
 import { bindPortableSessionImportApi } from "./portable-session-import-connection.js";
 import { copyPortableTask, taskCopyDestination, taskCopySourceSupported, type TaskCopyApi, type TaskCopyChannel, type TaskCopySelection } from "./task-copy-ui.js";
+import { createSetupMigrationPlan, setupGroupReceipt, type SetupGroupOperation, type SetupMigrationApi } from "./setup-migration.js";
+import { firstPortablePreview } from "./setup-first-preview.js";
 import { bindExtensionSettingsOperationJournal, extensionSettingsProfileKey } from "./extension-settings-operation.js";
 import type { AppDefaultModelUiPort } from "./app-default-model-ui.js";
 import type { SessionAccess, TaskSource } from "./task-sharing.js";
@@ -215,6 +217,7 @@ export interface BrowserInspectorFocusRequest {
 }
 
 export interface ControllerState {
+  readonly setupEntryGeneration?: number;
   readonly connectionEntries?: { readonly profileId: string; readonly entries: readonly ConnectionEntryView[]; readonly returnToPreferred: boolean; readonly notice?: string };
   readonly ready: boolean;
   readonly connectionState: GatewayConnectionState;
@@ -314,6 +317,7 @@ export interface AppController extends OperationApi {
   openMachineCatalog(profileId: string, tab: "extensions" | "skills", signal?: AbortSignal): Promise<boolean>;
   openMachineSession(profileId: string, sessionId: string, messageTarget?: MachineSessionMessageTarget): Promise<void>;
   readonly taskCopy?: TaskCopyApi;
+  readonly setupMigration?: SetupMigrationApi;
   refreshPartnerSource?(sourceKey: string): Promise<void>;
   openSourcePartner?(sourceKey: string, partnerId: string, destination: "session" | "settings" | "preparation"): Promise<void>;
   readSourcePartnerAvatar?(sourceKey: string, partnerId: string, revision: bigint, image: import("./partner-avatar.js").PartnerAvatarImageView, signal: AbortSignal): Promise<string>;
@@ -404,6 +408,7 @@ export interface AppController extends OperationApi {
 export interface ConnectionSelectionOptions {
   readonly automatic?: boolean;
   readonly entryId?: string;
+  readonly fromConnectionPage?: boolean;
 }
 function webEntryOwner(profile: ConnectionProfile): ConnectionEntryOwner {
   if (!profile.endpointPublicKey) throw new Error('The saved node has no trusted full public key.');
@@ -1426,6 +1431,7 @@ export function useAppController(): AppController {
         entryLastSwitchRef.current = Date.now();
         setState((current) => ({
           ...current,
+          setupEntryGeneration: options?.fromConnectionPage && profile.lastConnectedAt === undefined ? generation : undefined,
           activeProfile: connectedProfile,
           profiles: [...current.profiles.filter((candidate) => candidate.id !== connectedProfile.id), connectedProfile]
         }));
@@ -1909,6 +1915,7 @@ export function useAppController(): AppController {
         activeProfileRef.current = recentProfile;
         setState((current) => ({
           ...current,
+          setupEntryGeneration: reusableProfile === undefined ? generation : undefined,
           activeProfile: recentProfile,
           profiles: [...current.profiles.filter((profile) => profile.id !== recentProfile.id), recentProfile]
         }));
@@ -3196,6 +3203,131 @@ export function useAppController(): AppController {
     }
     return artifactGateway;
   }, [artifactGateway, linkGatewayGeneration]);
+  const setupMigration = useMemo<SetupMigrationApi | undefined>(() => {
+    const destination = state.activeProfile;
+    if (!destination || state.sessionAccess || state.connectionState !== "connected" || !state.snapshot.settings.setupOverrides
+      || !artifactGateway?.applySetupSettingsGroup || !artifactGateway.readSetupSettingsOperation) return undefined;
+    const owner = remoteMachineProfileKey(destination);
+    const local = requireLocal(localRef.current);
+    const assertDestination = () => {
+      catalogGateway();
+      if (!activeProfileRef.current || remoteMachineProfileKey(activeProfileRef.current) !== owner) throw new Error("The destination connection changed.");
+    };
+    const sources = state.profiles.filter((source, i, all) => source.serverId !== destination.serverId && !machineCacheRevoked(source)
+      && all.findIndex(candidate => candidate.serverId === source.serverId && !machineCacheRevoked(candidate)) === i);
+    const check = async (original: SetupGroupOperation, signal: AbortSignal) => {
+      assertDestination();
+      if (!(await local.pendingSetupSettingsGroups(destination)).some(record => record.groupId === original.groupId && record.operationId === original.operationId)) {
+        throw new Error("The original settings operation is no longer pending.");
+      }
+      assertDestination();
+      let operation;
+      try { operation = await artifactGateway.readSetupSettingsOperation!(original.operationId, signal); }
+      catch (error) {
+        assertDestination(); signal.throwIfAborted();
+        if (ConnectError.from(error).code === Code.NotFound) return { state: "missing" } as const;
+        throw error;
+      }
+      assertDestination(); signal.throwIfAborted();
+      const receipt = setupGroupReceipt(destination.id, original, operation);
+      if (receipt.state !== "pending") await local.finishSetupSettingsGroup(destination, original);
+      return receipt;
+    };
+    const api: SetupMigrationApi = { owner: JSON.stringify([owner, linkGatewayGeneration]), destination, sources, check,
+      firstPreview: state.setupEntryGeneration !== linkGatewayGeneration ? undefined : async (signal, visible) => {
+        const current = () => { signal.throwIfAborted(); assertDestination(); };
+        current();
+        if (!sources.length || !visible() || await local.hasSeenSetupPreview(destination) || (await local.pendingSetupSettingsGroups(destination)).length
+          || !await artifactGateway.inspectSetupDestination?.(signal)) return;
+        const preview = await firstPortablePreview(api, signal, current, id => state.machinePresenceByProfile[id] === "offline");
+        current();
+        if (!preview || !await artifactGateway.inspectSetupDestination?.(signal) || !await local.claimSetupPreview(destination, () => {
+          current(); return visible();
+        })) return;
+        current();
+        return preview;
+      },
+      pending: async () => { assertDestination(); const rows = await local.pendingSetupSettingsGroups(destination); assertDestination(); return rows; },
+      async preview(id, signal, requireSetupItems = false) {
+        const source = sources.find(item => item.id === id);
+        if (!source) throw new Error("Choose a paired source node.");
+        const authority = machineCacheAuthorityRef.current.get(id);
+        const assertCurrent = () => {
+          assertDestination();
+          if (!currentMachineCacheOwner(source, authority) || machineCacheRevoked(source)) throw new Error("The selected source connection changed.");
+        };
+        const readSource = async (requestSignal: AbortSignal, inspect = false) => {
+          const current = () => { requestSignal.throwIfAborted(); assertCurrent(); };
+          current(); await local.loadEndpointTransport(source); current();
+          rememberEndpointTrust(source);
+          const identity = await probeOrchestratorOrigin(source.origin, AbortSignal.any([requestSignal, AbortSignal.timeout(15_000)]));
+          current();
+          if (identity.serverId !== source.serverId) throw new Error("The selected address belongs to a different node.");
+          const key = await local.readAuthKey(source); current();
+          if (!key) throw new Error("Pair the source node again to read its settings.");
+          const remote = createOrchestratorGateway(source, key, {});
+          try {
+            const overrides = await remote.readSetupOverrides!(requestSignal, inspect);
+            current();
+            if (!overrides) throw new Error("The source node does not support portable settings.");
+            return overrides;
+          } catch (error) {
+            current();
+            if (isUnauthenticatedError(error)) await revokeMachineCache(source, local);
+            throw error;
+          } finally { remote.disconnect(); }
+        };
+        const incoming = await readSource(signal, requireSetupItems); assertCurrent();
+        const snapshot = snapshotRef.current;
+        const priceModels: { backendId: string; providerId: string; modelId: string }[] = [];
+        const priceEntries = incoming.modelPriceOverrides?.entries ?? [];
+        if (snapshot.settings.setupOverrides?.modelPriceOverrides?.entries.length === 0) {
+          for (let offset = 0; offset < priceEntries.length; offset += 8) {
+            assertCurrent(); signal.throwIfAborted();
+            const routes = await Promise.all(priceEntries.slice(offset, offset + 8).map(async entry => {
+              const route = entry.route;
+              if (!route) return undefined;
+              try { await catalogGateway().getModelPriceOverride(route.backendId, route.providerId, route.modelId, signal); return route; }
+              catch (error) { if (ConnectError.from(error).code === Code.NotFound) return undefined; throw error; }
+            }));
+            for (const route of routes) if (route) priceModels.push(route);
+          }
+          assertCurrent(); signal.throwIfAborted();
+        }
+        return createSetupMigrationPlan({ sourceOwner: remoteMachineProfileKey(source), source: incoming, destination: snapshot.settings.setupOverrides, readSource, assertCurrent,
+          destinationModels: { models: snapshot.models.filter(model => model.available && model.routingEnabled !== false),
+            auxiliaryRoutes: snapshot.settings.auxiliaryText.options.filter(option => option.available).map(option => option.route),
+            subagents: snapshot.settings.subagentModels, priceModels,
+            accessProviders: [...snapshot.providers.map(provider => ({ backendId: provider.backendId, providerId: provider.id })), ...snapshot.models],
+            accessModels: [...snapshot.models, ...snapshot.providers.flatMap(provider => provider.credentialSurfaces.flatMap(surface =>
+              surface.models.map(model => ({ backendId: provider.backendId, providerId: provider.id, modelId: model.modelId }))))] },
+          async submit(group, requestSignal) {
+            assertCurrent(); requestSignal.throwIfAborted();
+            const saved = (await local.pendingSetupSettingsGroups(destination)).find(operation => operation.groupId === group.id);
+            assertCurrent(); requestSignal.throwIfAborted();
+            const original = saved ?? { groupId: group.id, operationId: randomUuid(), intentDigest: group.intentDigest };
+            if (saved) {
+              if (saved.intentDigest !== group.intentDigest) throw new Error("The original settings operation belongs to a different source or selection.");
+              const receipt = await check(saved, requestSignal);
+              if (receipt.state !== "missing") return receipt;
+            } else {
+              await local.claimSetupSettingsGroup(destination, { ...original, intentDigest: group.intentDigest });
+              try { assertCurrent(); requestSignal.throwIfAborted(); }
+              catch (error) { await local.finishSetupSettingsGroup(destination, original); throw error; }
+            }
+            assertCurrent(); requestSignal.throwIfAborted();
+            let operation;
+            try { operation = await artifactGateway.applySetupSettingsGroup!(group, original.operationId, requestSignal); }
+            catch { return check(original, requestSignal); }
+            const result = setupGroupReceipt(destination.id, original, operation);
+            if (result.state !== "pending") await local.finishSetupSettingsGroup(destination, original);
+            return result;
+          }
+        });
+      } };
+    return api;
+  }, [state.activeProfile, state.connectionState, state.profiles, state.sessionAccess, state.setupEntryGeneration, state.machinePresenceByProfile, Boolean(state.snapshot.settings.setupOverrides),
+    artifactGateway, catalogGateway, linkGatewayGeneration, machineCacheRevoked, currentMachineCacheOwner, revokeMachineCache]);
   const modelPriceApi = useMemo<Pick<AppController, "getModelPriceOverride" | "setModelPriceOverride" | "resetModelPriceOverride">>(() => ({
     getModelPriceOverride: async (...args) => {
       const value = await catalogGateway().getModelPriceOverride(...args);
@@ -3976,7 +4108,7 @@ export function useAppController(): AppController {
             webEntrySupported, signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000))).entryId;
         }) : undefined;
         setState(current => ({ ...current, profiles: [...current.profiles.filter(value => value.id !== profile.id), profile] }));
-        await connectProfile(profile, { automatic, entryId: selectedEntryId }, () => !signal?.aborted && generation === gatewayGenerationRef.current);
+        await connectProfile(profile, { automatic, entryId: selectedEntryId, fromConnectionPage: true }, () => !signal?.aborted && generation === gatewayGenerationRef.current);
         if (activeProfileRef.current?.id !== profile.id || connectionStateRef.current !== 'connected') throw new Error('The approved device is saved. Resume its connection from Add Joko node.');
         await receiver.clear(draft.requestId);
       }
@@ -4077,7 +4209,7 @@ export function useAppController(): AppController {
       claimAppDefaultModel: (id, requestId, signal) => gateway().claimAppDefaultModel(id, requestId, signal)
     },
     probeRuntimeActivity,
-    connect,
+    connect: (profile, options) => connect(profile, { ...options, fromConnectionPage: true }),
     refreshConnectionEntries,
     connectSavedInvitation,
     prepareConnectionEntry,
@@ -4124,6 +4256,7 @@ export function useAppController(): AppController {
     openMachineCatalog,
     openMachineSession,
     taskCopy,
+    setupMigration,
     openSourcePartner,
     refreshPartnerSource: (sourceKey) => partnerDirectoryRef.current!.refresh(sourceKey),
     readSourcePartnerAvatar: (sourceKey, partnerId, revision, image, signal) => partnerDirectoryRef.current!.readAvatar(sourceKey, partnerId, revision, image, signal),
@@ -4968,6 +5101,7 @@ export function useAppController(): AppController {
     resetPromptRecommendationSettings: () => gateway().resetPromptRecommendationSettings(),
     updateLanguageToolSettings: (enabled) => gateway().updateLanguageToolSettings(enabled),
     updateToolPolicySettings: (toolProviderId, targetId, patch) => gateway().updateToolPolicySettings(toolProviderId, targetId, patch),
+    updateGoalSettings: async (patch) => catalogGateway().updateGoalSettings(patch),
     updateAgentResourceSettings: async (patch) => catalogGateway().updateAgentResourceSettings(patch),
     updateCollaborationSettings: (patch) => gateway().updateCollaborationSettings(patch),
     updateGitSafetySettings: (patch) => gateway().updateGitSafetySettings(patch),
@@ -4989,7 +5123,7 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [portableImportApi, taskCopy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [portableImportApi, taskCopy, setupMigration, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function upsertMachineCache(caches: readonly MachineCacheView[], cache: MachineCacheView): readonly MachineCacheView[] {

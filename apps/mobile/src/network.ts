@@ -25,7 +25,7 @@ import { ObjectiveService } from "@joko/contracts";
 import { McpAppService, McpAppNativeService } from "@joko/contracts";
 import { ExtensionCardService, ExtensionTaskService, extensionCardFormDeliveryScope } from "@joko/contracts";
 import type { MobileMcpAppApi } from "./mobile-mcp-app-api";
-import { createMobileObjectiveRpc, type MobileObjectiveRpc } from "./mobile-objective";
+import { createMobileObjectiveRpc, projectMobileObjectiveLimits, type MobileObjectiveLimits, type MobileObjectiveRpc } from "./mobile-objective";
 import { createMobileCollaborationRpc, type MobileCollaborationRpc } from "./mobile-collaboration";
 import type { CollaborationSettings } from "@joko/contracts";
 import { mobileTaskHeaderRole, type MobileTaskHeaderRole } from "./mobile-task-header-role";
@@ -236,6 +236,7 @@ export interface MobileNetwork {
   collaborationRpc?(credential: PairedCredential, sessionId: string, generation: bigint,
     assertCurrent: (signal: AbortSignal) => void): MobileCollaborationRpc;
   getCollaborationSettings?(credential: PairedCredential, signal?: AbortSignal): Promise<CollaborationSettings>;
+  getObjectiveDefaults?(credential: PairedCredential, signal: AbortSignal): Promise<MobileObjectiveLimits | undefined>;
   inspect(origin: string, signal?: AbortSignal): Promise<NodeIdentity>;
   discover(origin: string, signal?: AbortSignal): Promise<readonly DiscoveredNodeRecord[]>;
   requestPairing(origin: string, deviceName: string, platform: string, deviceNameSource: DeviceNameSource, signal?: AbortSignal): Promise<{ identity: NodeIdentity; challengeId: string }>;
@@ -2112,6 +2113,12 @@ export const mobileNetwork: MobileNetwork = {
       throw new Error("The collaboration capacity settings are unavailable.");
     }
     return value;
+  },
+  async getObjectiveDefaults(credential, signal) {
+    signal.throwIfAborted();
+    const defaults = (await createClient(SettingsService, credentialTransport(credential)).getSettings({}, options(signal))).settings?.objectiveDefaults;
+    signal.throwIfAborted();
+    return defaults && projectMobileObjectiveLimits(defaults);
   },
   async getServiceOperation(credential, operationId, signal) {
     signal?.throwIfAborted();

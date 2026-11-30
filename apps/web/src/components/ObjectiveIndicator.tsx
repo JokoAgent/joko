@@ -324,7 +324,7 @@ export function ObjectiveIndicator({
     objectiveRef.current = next;
     setObjective(next);
   };
-  const submitDialog = async (text: string, limits: ObjectiveDialogLimits): Promise<void> => {
+  const submitDialog = async (text: string, limits: ObjectiveDialogLimits, inheritDefaults = false): Promise<void> => {
     const fence = dialogFenceRef.current;
     const source = objectiveRef.current;
     const ownerMatches = fence !== undefined && fence.sessionGeneration === session.generation && (
@@ -338,7 +338,7 @@ export function ObjectiveIndicator({
     // A completed Objective is immutable history. Editing it starts a fresh
     // replacement lifecycle instead of changing completed text in place.
     await mutate("save", (signal) => source === undefined || source.status === "complete"
-      ? controller.setObjective(session.id, session.generation, text, objectiveLimitsFromDialog(limits), signal)
+      ? controller.setObjective(session.id, session.generation, text, inheritDefaults ? undefined : objectiveLimitsFromDialog(limits), signal)
       : controller.updateObjective(source, {
           text,
           maximumTurns: limits.maximumTurns,
@@ -416,6 +416,7 @@ export function ObjectiveIndicator({
       key={dialogInvocationKey}
       open={dialogOpen}
       objective={objective}
+      defaults={controller.state.snapshot.settings.objectiveDefaults}
       ownerDocument={host?.ownerDocument}
       t={t}
       onClose={() => {

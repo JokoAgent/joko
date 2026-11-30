@@ -6,7 +6,7 @@ import path from "node:path";
 import { OperationalStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { MakerMemoryBridgeProvider, MakerMemoryController } from "./maker-memory.js";
+import { MAKER_MEMORY_SETTING_KEY, MakerMemoryBridgeProvider, MakerMemoryController } from "./maker-memory.js";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 
@@ -328,6 +328,23 @@ describe("MakerMemoryController", () => {
     await memory.update({ backendId: "native-memory", backendEnabled: false });
     expect(memory.nativeEnabledForBackend("native-memory")).toBe(false);
     expect(refreshed).toHaveBeenCalledTimes(4);
+  });
+
+  it("distinguishes a legacy effective Maker default from an explicit default across Backend edits", async () => {
+    const { memory, store } = createFixture();
+    const legacy = (makerEnabled: boolean) => store.setSetting("service", "orchestrator", MAKER_MEMORY_SETTING_KEY,
+      { format: 1, makerEnabled, backendEnabled: { "memory-capable": false } });
+    legacy(true);
+    expect(memory.settings().makerCustomized).toBeUndefined();
+    await memory.update({ backendId: "another-memory", backendEnabled: true });
+    expect(memory.settings().makerCustomized).toBeUndefined();
+    legacy(false);
+    expect(memory.settings()).toMatchObject({ makerEnabled: false, makerCustomized: true });
+    await memory.update({ makerEnabled: true });
+    await memory.update({ backendId: "another-memory", backendEnabled: false });
+    expect(memory.settings()).toMatchObject({ makerEnabled: true, makerCustomized: true });
+    await memory.restoreDefaults();
+    expect(memory.settings().makerCustomized).toBeUndefined();
   });
 
   it("scopes bridge reads to the authenticated product Target", async () => {

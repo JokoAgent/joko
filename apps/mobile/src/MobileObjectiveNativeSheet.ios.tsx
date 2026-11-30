@@ -48,8 +48,9 @@ function CreateForm(props: MobileObjectiveNativeSheetProps) {
   const { colors, locale, busy } = props;
   const initial = props.initial;
   const nativeText = useNativeState(initial?.text ?? ""), [text, setText] = useState(initial?.text ?? "");
-  const [limits, setLimits] = useState<MobileObjectiveLimits>(initial?.limits ?? mobileObjectiveDefaultLimits);
+  const [editedLimits, setLimits] = useState<MobileObjectiveLimits>(initial?.limits ?? mobileObjectiveDefaultLimits);
   const [touched, setTouched] = useState(initial?.limits !== undefined), [expanded, setExpanded] = useState(false);
+  const limits = touched ? editedLimits : props.defaults ?? mobileObjectiveDefaultLimits;
   return <>
     <Section title={mobileMessage(locale, "objective.label")}>
       <TextField text={nativeText} onTextChange={setText} axis="vertical" placeholder={mobileMessage(locale, "objective.placeholder")}
@@ -57,11 +58,12 @@ function CreateForm(props: MobileObjectiveNativeSheetProps) {
     </Section>
     <Section><DisclosureGroup label={mobileMessage(locale, "objective.advanced")} isExpanded={expanded} onIsExpandedChange={setExpanded}>
       <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.muted)]}>{mobileMessage(locale, "objective.hint")}</Text>
-      {(["maximumTurns", "tokenBudget", "noProgressTurnLimit"] as const).map(field => {
+      {props.limitsUnavailable && !touched && !props.error && <ProgressView />}
+      {(!props.limitsUnavailable || touched) && (["maximumTurns", "tokenBudget", "noProgressTurnLimit"] as const).map(field => {
         const presets: readonly number[] = mobileObjectivePresets[field], value = limits[field];
         const options = value !== null && !presets.includes(value) ? [value, ...presets] : presets;
         return <Picker key={field} label={mobileMessage(locale, `objective.${field}`)} selection={value ?? "unlimited"}
-          onSelectionChange={(next: number | string) => { setTouched(true); setLimits(current => ({ ...current, [field]: typeof next === "number" ? next : null })); }}
+          onSelectionChange={(next: number | string) => { setLimits({ ...limits, [field]: typeof next === "number" ? next : null }); setTouched(true); }}
           modifiers={[pickerStyle("menu"), disabled(busy)]}>
           {options.map(option => <Text key={option} modifiers={[tag(option)]}>{field === "tokenBudget" ? formatMobileObjectiveTokens(option) : String(option)}</Text>)}
           <Text modifiers={[tag("unlimited")]}>{mobileMessage(locale, "objective.unlimited")}</Text>

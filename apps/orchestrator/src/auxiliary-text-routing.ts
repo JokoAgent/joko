@@ -96,6 +96,11 @@ export class AuxiliaryTextRouting {
     return { ...state, runtimeRevision: `${this.#incarnation}:${this.#epoch}` };
   }
 
+  configuredModels(): { models: readonly ModelRouteRef[] | undefined; revision: bigint } {
+    const stored = this.#store.findSetting<unknown>("service", "orchestrator", AUXILIARY_TEXT_SETTING_KEY);
+    return { models: stored === undefined ? [] : readModels(stored.value)?.models, revision: stored?.revision ?? 0n };
+  }
+
   /** Called synchronously inside the authenticated operation's Store transaction. */
   replace(models: readonly ModelRouteRef[], expectedRevision: bigint): void {
     if (this.#disposed) throw new Error("Auxiliary text routing is disposed.");
@@ -231,9 +236,8 @@ export class AuxiliaryTextRouting {
   }
 
   #readState(): RoutingState {
-    const stored = this.#store.findSetting<unknown>("service", "orchestrator", AUXILIARY_TEXT_SETTING_KEY);
-    const configured = stored === undefined ? { models: [] } : readModels(stored.value);
-    const models = configured?.models ?? [];
+    const { models: configured, revision } = this.configuredModels();
+    const models = configured ?? [];
     const catalog = this.#routes.list();
     const backends = this.#store.listBackends();
     const descriptors = new Map(catalog.map((descriptor) => [routeKey(descriptor), descriptor]));
@@ -281,7 +285,6 @@ export class AuxiliaryTextRouting {
     const effective = models.length === 0 ? automaticModels : models;
     const ready = configured !== undefined && !this.#disposed && effective.some((reference) =>
       options.some((option) => option.available && routeKey(option.route) === routeKey(reference)));
-    const revision = stored?.revision ?? 0n;
     return {
       models, automaticModels, options, available: ready, revision,
       unavailableReason: configured === undefined ? "Auxiliary text settings are invalid."

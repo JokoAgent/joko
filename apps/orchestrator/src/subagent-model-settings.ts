@@ -21,6 +21,7 @@ export interface SubagentModelSettingsSnapshot {
   readonly unavailableReason: string;
   readonly smartRoutingSupported: boolean;
   readonly smartRoutingEnabled: boolean;
+  readonly smartRoutingCustomized: boolean;
   readonly smartRoutingAvailable: boolean;
   readonly smartRoutingUnavailableReason: string;
   readonly smartRoutingApplied: boolean;
@@ -42,6 +43,7 @@ interface StoredSubagentModelSettings {
   readonly format: 1;
   readonly model: SubagentModelSelection | null;
   readonly smartRoutingEnabled: boolean;
+  readonly smartRoutingCustomized?: true;
 }
 
 export function subagentModelSettingKey(backendId: string): string {
@@ -72,7 +74,7 @@ export class SubagentModelSettings {
     }
     return [...ids].sort((left, right) => left.localeCompare(right, "en")).map((backendId) => {
       const stored = this.#store.findSetting<unknown>("service", "orchestrator", subagentModelSettingKey(backendId));
-      const decoded = stored === undefined
+      const decoded: StoredSubagentModelSettings | undefined = stored === undefined
         ? { format: 1 as const, model: null, smartRoutingEnabled: false }
         : readStored(stored.value);
       const model = decoded?.model ?? undefined;
@@ -101,6 +103,7 @@ export class SubagentModelSettings {
           : "",
         smartRoutingSupported,
         smartRoutingEnabled: decoded?.smartRoutingEnabled === true,
+        smartRoutingCustomized: decoded?.smartRoutingCustomized === true || decoded?.smartRoutingEnabled === true,
         smartRoutingAvailable: smartRoutingSupported && smartReason === "",
         smartRoutingUnavailableReason: smartRecoveryVisible ? smartReason : "",
         smartRoutingApplied: runtime?.applied === true,
@@ -135,7 +138,8 @@ export class SubagentModelSettings {
     this.#store.setSetting("service", "orchestrator", key, {
       format: 1,
       model: nextModel,
-      smartRoutingEnabled: current?.smartRoutingEnabled ?? false
+      smartRoutingEnabled: current?.smartRoutingEnabled ?? false,
+      ...(current?.smartRoutingCustomized && !current.smartRoutingEnabled ? { smartRoutingCustomized: true } : {})
     } satisfies StoredSubagentModelSettings);
   }
 
@@ -162,7 +166,8 @@ export class SubagentModelSettings {
     this.#store.setSetting("service", "orchestrator", key, {
       format: 1,
       model: current?.model ?? null,
-      smartRoutingEnabled: enabled
+      smartRoutingEnabled: enabled,
+      ...(!enabled ? { smartRoutingCustomized: true } : {})
     } satisfies StoredSubagentModelSettings);
   }
 
@@ -218,11 +223,12 @@ export class SubagentModelSettings {
 }
 
 function readStored(value: unknown): StoredSubagentModelSettings | undefined {
-  if (!isRecord(value) || Object.keys(value).length !== 3 || value["format"] !== 1
+  if (!isRecord(value) || Object.keys(value).some(key => !["format", "model", "smartRoutingEnabled", "smartRoutingCustomized"].includes(key))
+    || value["format"] !== 1 || (value["smartRoutingCustomized"] !== undefined && value["smartRoutingCustomized"] !== true)
     || !("model" in value) || typeof value["smartRoutingEnabled"] !== "boolean") return undefined;
-  if (value["model"] === null) return { format: 1, model: null, smartRoutingEnabled: value["smartRoutingEnabled"] };
-  const model = readSelection(value["model"]);
-  return model === undefined ? undefined : { format: 1, model, smartRoutingEnabled: value["smartRoutingEnabled"] };
+  const model = value["model"] === null ? null : readSelection(value["model"]);
+  return model === undefined ? undefined : { format: 1, model, smartRoutingEnabled: value["smartRoutingEnabled"],
+    ...(value["smartRoutingCustomized"] === true || value["smartRoutingEnabled"] ? { smartRoutingCustomized: true } : {}) };
 }
 
 function readSelection(value: unknown): SubagentModelSelection | undefined {

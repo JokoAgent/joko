@@ -257,6 +257,8 @@ message OperationMutation {
     ConfirmProviderModelWithdrawalsMutation confirm_provider_model_withdrawals = 235;
     SetSessionSnoozeMutation set_session_snooze = 236;
     ApplyOfflineInboxIntentMutation apply_offline_inbox_intent = 237;
+    ApplySetupSettingsGroupMutation apply_setup_settings_group = 238;
+    UpdateGoalSettingsMutation update_goal_settings = 239;
   }
 }
 
@@ -265,6 +267,29 @@ message ConsumeProviderAccountResetMutation {
   string provider_id = 2;
   string account_key = 3;
   string offer_id = 4;
+}
+
+// Each selected group has its own durable operation. The receiving node merges
+// only fields without a local override under the operation transaction.
+message ApplySetupSettingsGroupMutation {
+  oneof group {
+    AgentResourceSettingsPatch agent_resource = 1;
+    CollaborationSettingsPatch collaboration = 2;
+    GitSafetySettingsPatch git_safety = 3;
+    SetupToggleSetting silent_encrypted_retry = 4;
+    SetupToggleSetting session_runtime_fallback = 5;
+    SetupMemorySettings memory = 6;
+    ModelRouteRefList auxiliary_models = 7;
+    SetupSubagentSettings subagent_models = 8;
+    SetupModelVisibility model_visibility = 9;
+    SetupModelPriceOverrides model_price_overrides = 10;
+    SetupGoalSettings goal = 11;
+  }
+}
+
+message UpdateGoalSettingsMutation {
+  SetupGoalSettings patch = 1;
+  bool reset_all = 2;
 }
 
 message UpdateProviderAccountResetSettingsMutation {
@@ -1794,12 +1819,18 @@ message OperationResult {
     ProviderAccountResetResult provider_account_reset = 38;
     ProviderModelWithdrawalReview provider_model_withdrawal_review = 39;
     WriteWorkspaceTextFileResponse workspace_text_file_write = 40;
+    SetupSettingsGroupResult setup_settings_group = 41;
   }
 }
 
 message ProviderModelWithdrawalCandidate {
   string model_id = 1;
   string display_name = 2;
+}
+
+message SetupSettingsGroupResult {
+  uint32 applied_fields = 1;
+  uint32 retained_fields = 2;
 }
 
 message ProviderModelWithdrawalReview {

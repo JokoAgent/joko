@@ -20260,12 +20260,17 @@ export class OperationalStore {
   }
 
   listModelPriceOverrides(ownerId: string): ModelPriceOverrideRecord[] {
+    return [...this.iterateModelPriceOverrides(ownerId)];
+  }
+
+  *iterateModelPriceOverrides(ownerId: string): IterableIterator<ModelPriceOverrideRecord> {
     this.assertOpen();
     const owner = usageIdentity(ownerId, "model price owner ID", 256, false);
-    return (this.database.prepare(`
+    const rows = this.database.prepare(`
       SELECT * FROM model_price_overrides
       WHERE owner_id = ? ORDER BY backend_id, provider_id, model_id
-    `).all(owner) as Row[]).map(modelPriceOverrideFromRow);
+    `).iterate(owner);
+    for (const row of rows) yield modelPriceOverrideFromRow(row as Row);
   }
 
   upsertModelPriceOverride(input: UpsertModelPriceOverrideInput): ModelPriceOverrideRecord {

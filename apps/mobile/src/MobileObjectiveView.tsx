@@ -9,6 +9,8 @@ import { formatMobileObjectiveTokens, mobileObjectiveDefaultLimits, mobileObject
 export interface MobileObjectiveViewProps {
   readonly objective?: MobileObjective;
   readonly initial?: MobileObjectiveInput;
+  readonly defaults?: MobileObjectiveLimits;
+  readonly limitsUnavailable?: boolean;
   readonly busy: boolean;
   readonly disabled: boolean;
   readonly error?: string;
@@ -45,10 +47,11 @@ export function MobileObjectiveView(props: MobileObjectiveViewProps) {
   </View>;
 }
 
-export function MobileObjectiveCreateForm({ initial, busy, disabled, error, colors, locale, onSet }: MobileObjectiveViewProps) {
+export function MobileObjectiveCreateForm({ initial, defaults, limitsUnavailable, busy, disabled, error, colors, locale, onSet }: MobileObjectiveViewProps) {
   const [text, setText] = useState(initial?.text ?? "");
-  const [limits, setLimits] = useState<MobileObjectiveLimits>(initial?.limits ?? mobileObjectiveDefaultLimits);
+  const [editedLimits, setLimits] = useState<MobileObjectiveLimits>(initial?.limits ?? mobileObjectiveDefaultLimits);
   const [touched, setTouched] = useState(initial?.limits !== undefined);
+  const limits = touched ? editedLimits : defaults ?? mobileObjectiveDefaultLimits;
   const [advanced, setAdvanced] = useState(false);
   return <View style={styles.stack}>
     <Text style={[styles.label, { color: colors.muted }]}>{mobileMessage(locale, "objective.label")}</Text>
@@ -62,9 +65,10 @@ export function MobileObjectiveCreateForm({ initial, busy, disabled, error, colo
     </Pressable>
     {advanced && <>
       <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "objective.hint")}</Text>
-      {(["maximumTurns", "tokenBudget", "noProgressTurnLimit"] as const).map(field => <LimitRow key={field} field={field}
+      {limitsUnavailable && !touched && !error && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "objective.loading")}</Text>}
+      {(!limitsUnavailable || touched) && (["maximumTurns", "tokenBudget", "noProgressTurnLimit"] as const).map(field => <LimitRow key={field} field={field}
         value={limits[field]} busy={busy} colors={colors} locale={locale}
-        onChange={value => { setTouched(true); setLimits(current => ({ ...current, [field]: value })); }} />)}
+        onChange={value => { setLimits({ ...limits, [field]: value }); setTouched(true); }} />)}
     </>}
     {error && <Text accessibilityRole="alert" style={[styles.caption, { color: colors.negative }]}>{error}</Text>}
     <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "objective.start")}

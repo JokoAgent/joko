@@ -75,13 +75,18 @@ export function writeBackendModelAccess(
     if (update.enabled) disabledModels.delete(key);
     else disabledModels.set(key, create(ModelKeySchema, { providerId, modelId }));
   }
-  if (disabledProviderIds.size > MAXIMUM_DISABLED_PROVIDERS || disabledModels.size > MAXIMUM_DISABLED_MODELS) {
-    throw new Error("The model access settings exceed their supported size.");
-  }
+  return replaceBackendModelAccess(store, backendId, [...disabledProviderIds], [...disabledModels.values()]);
+}
+
+export function replaceBackendModelAccess(
+  store: Pick<OperationalStore, "setSetting">,
+  backendId: string,
+  disabledProviderIds: readonly string[],
+  disabledModels: BackendModelAccessSettings["disabledModels"]
+): BackendModelAccessSettings {
   const next = create(BackendModelAccessSettingsSchema, {
-    disabledProviderIds: [...disabledProviderIds].sort(),
-    disabledModels: [...disabledModels.values()].sort((left, right) =>
-      left.providerId.localeCompare(right.providerId) || left.modelId.localeCompare(right.modelId))
+    disabledProviderIds: normalizedIds(disabledProviderIds, MAXIMUM_DISABLED_PROVIDERS),
+    disabledModels: normalizedModels(disabledModels, MAXIMUM_DISABLED_MODELS)
   });
   const key = backendModelAccessSettingKey(backendId);
   // Keep the current setting revision when restoring access so old routing plans stay retired.

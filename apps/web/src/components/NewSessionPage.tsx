@@ -2306,8 +2306,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
               source: "slash",
               requestId: randomUuid(),
               action: "set",
-              text: objectiveCommand.text ?? "",
-              limits: { noProgressTurnLimit: 3 }
+              text: objectiveCommand.text ?? ""
             });
     const clearDraftOnAccepted = options.clearDraftOnAccepted === true || objectiveCommand !== undefined || personalCommand !== undefined;
     const clearAcceptedSource = (): void => {
@@ -2511,7 +2510,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     });
   };
 
-  const submitObjectiveDialog = async (objectiveText: string, limits: ObjectiveDialogLimits): Promise<void> => {
+  const submitObjectiveDialog = async (objectiveText: string, limits: ObjectiveDialogLimits, inheritDefaults = false): Promise<void> => {
     const dialog = objectiveDialog;
     if (dialog === undefined || dialog.ownerDocument !== voiceRoot?.ownerDocument || !goalCommandSupported
       || dialog.submissionScope !== submissionScopeRef.current
@@ -2525,7 +2524,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         requestId: randomUuid(),
         action: "set",
         text: objectiveText,
-        limits: objectiveLimitsFromDialog(limits)
+        ...(inheritDefaults ? {} : { limits: objectiveLimitsFromDialog(limits) })
       },
       allowEmpty: true,
       propagateError: true,
@@ -3305,6 +3304,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     </Modal>
     <ObjectiveDialog
       open={objectiveDialog !== undefined}
+      defaults={snapshot.settings.objectiveDefaults}
       initialText={objectiveDialog?.initialText}
       ownerDocument={objectiveDialog?.ownerDocument}
       t={t}
