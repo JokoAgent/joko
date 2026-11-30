@@ -5,7 +5,7 @@ import {
   DEVICE_PEER_AGENT_AUTHORIZATION_HEADER,
   DEVICE_PEER_PROTOCOL_VERSION,
   DevicePeerProtocolError,
-  devicePeerNativeAgentMethodEffect,
+  devicePeerCommandSpecification,
   DevicePeerRegistryError,
   type DevicePeerAbortFrame,
   type DevicePeerCapability,
@@ -1046,57 +1046,19 @@ function commandMetadata(command: contract.DevicePeerCommand): {
   readonly capability: DevicePeerCapability;
   readonly effectKind: DevicePeerEffectKind;
 } {
-  const action = command.action.case;
-  if (action === "invokeHostedAgent") {
-    const effectKind = devicePeerNativeAgentMethodEffect(command.action.value.method);
-    const extension = command.action.value.method === contract.HostedAgentPeerMethod.EXTENSION_SYNC;
-    if (effectKind === undefined || command.capability !== (extension ? contract.DevicePeerCapabilityKind.EXTENSION_SYNC : contract.DevicePeerCapabilityKind.NATIVE_AGENTS)
-      || command.effect !== (effectKind === "read_only" ? contract.DevicePeerEffectKind.READ_ONLY : contract.DevicePeerEffectKind.SIDE_EFFECT)) {
-      throw protocolViolation("The native Agent command capability or effect is invalid.");
-    }
-    return { capability: extension ? "extension_sync" : "native_agents", effectKind };
-  }
-  if (action === undefined) throw protocolViolation("The Device peer command action is required.");
-  const readOnly = action === "listRecentDirectories" || action === "listDirectories"
-    || action === "inspectDirectory" || action === "realpath" || action === "statFile"
-    || action === "listFiles" || action === "readFile"
-    || action === "getRemoteDesktopCapabilities" || action === "getRemoteDesktopPermissions"
-    || action === "getRemoteDesktopFrame" || action === "probeRemoteDesktopPresentation"
-    || action === "listRemoteDesktopDisplayModes";
-  const capability: DevicePeerCapability = action === "startProcess" || action === "writeProcess" || action === "signalProcess"
-    ? "process"
-    : action === "openTerminal" || action === "writeTerminal" || action === "resizeTerminal"
-      || action === "killTerminal" || action === "pauseTerminal" || action === "resumeTerminal"
-      ? "terminal"
-      : action === "openLoopbackForward" || action === "writeLoopbackForward"
-        || action === "closeLoopbackForward" || action === "listenLoopbackForward"
-        || action === "writeReverseForward" || action === "closeReverseForwardConnection"
-        || action === "closeLoopbackListener"
-        ? "forwarding"
-        : action === "getRemoteDesktopCapabilities" || action === "getRemoteDesktopPermissions"
-          || action === "showRemoteDesktopPermissionGuide" || action === "startRemoteDesktop"
-          || action === "heartbeatRemoteDesktop" || action === "stopRemoteDesktop"
-          || action === "setRemoteDesktopControl" || action === "setRemoteDesktopPresentation"
-          || action === "probeRemoteDesktopPresentation" || action === "sendRemoteDesktopInput"
-          || action === "createRemoteDesktopOffer" || action === "exchangeRemoteDesktopIce"
-          || action === "getRemoteDesktopFrame" || action === "transferRemoteDesktopClipboardText"
-          || action === "transferRemoteDesktopClipboardContent"
-          || action === "listRemoteDesktopDisplayModes" || action === "setRemoteDesktopDisplayMode"
-          || action === "setRemoteDesktopViewerDisplay" || action === "restoreRemoteDesktopViewerDisplay"
-          ? "remote_desktop"
-          : "files";
-  const effectKind: DevicePeerEffectKind = readOnly ? "read_only" : "side_effect";
-  if (command.capability !== toProtoCapability(capability)
-    || command.effect !== (readOnly ? contract.DevicePeerEffectKind.READ_ONLY : contract.DevicePeerEffectKind.SIDE_EFFECT)) {
+  const specification = devicePeerCommandSpecification(command.action);
+  if (!specification || command.capability !== specification.capability || command.effect !== specification.effect) {
     throw protocolViolation("The Device peer command capability or effect is invalid.");
   }
-  return { capability, effectKind };
+  return { capability: fromProtoCapability(specification.capability),
+    effectKind: specification.effect === contract.DevicePeerEffectKind.READ_ONLY ? "read_only" : "side_effect" };
 }
 
 function completedPayloadCase(
   action: contract.DevicePeerCommand["action"]["case"]
-): contract.DevicePeerAgentResult["payload"]["case"] {
+): NonNullable<contract.DevicePeerAgentResult["payload"]["case"]> {
   switch (action) {
+    case "invokeHostedAgent": return "hostedAgent";
     case "listRecentDirectories": return "recentDirectories";
     case "listDirectories": return "directories";
     case "inspectDirectory": return "directoryInspection";
@@ -1124,6 +1086,13 @@ function completedPayloadCase(
     case "getRemoteDesktopFrame": return "remoteDesktopFrame";
     case "transferRemoteDesktopClipboardText": return "remoteDesktopClipboardText";
     case "transferRemoteDesktopClipboardContent": return "remoteDesktopClipboardContent";
+    case "setRemoteDesktopHostMute": return "remoteDesktopHostMute";
+    case "setRemoteDesktopClipboardSync": return "remoteDesktopClipboardSync";
+    case "getRemoteDesktopClipboardVersion": return "remoteDesktopClipboardVersion";
+    case "setRemoteDesktopPrivacyScreen": return "remoteDesktopPrivacyScreen";
+    case "getRemoteDesktopLockState": return "remoteDesktopLockState";
+    case "requestRemoteDesktopCredentials": return "remoteDesktopCredentials";
+    case "performRemoteDesktopSystemAction": return "remoteDesktopSystemAction";
     case "listRemoteDesktopDisplayModes": return "remoteDesktopDisplayModes";
     case "setRemoteDesktopViewerDisplay":
     case "restoreRemoteDesktopViewerDisplay": return "remoteDesktopViewerDisplay";
@@ -1140,6 +1109,7 @@ function completedPayloadCase(
     case "closeReverseForwardConnection":
     case "closeLoopbackListener":
     case "showRemoteDesktopPermissionGuide":
+    case "closeRemoteDesktopCredentials":
     case "stopRemoteDesktop":
     case "sendRemoteDesktopInput": return "acknowledgement";
     case "setRemoteDesktopDisplayMode": return "acknowledgement";
@@ -1227,7 +1197,7 @@ function authenticate(connections: PeerConnections, context: HandlerContext): Co
   return connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
 }
 
-function authenticateAgentRoute(
+export function authenticateAgentRoute(
   connections: PeerConnections,
   context: HandlerContext
 ): ConnectionRecord {
@@ -1273,7 +1243,7 @@ function toProtoRouteIdentity(value: DevicePeerSelectionIdentity): contract.Devi
   });
 }
 
-function toProtoPeer(value: DevicePeerSelectionView): contract.DevicePeerDescriptor {
+export function toProtoPeer(value: DevicePeerSelectionView): contract.DevicePeerDescriptor {
   return create(contract.DevicePeerDescriptorSchema, {
     route: toProtoRouteIdentity(value),
     displayName: value.displayName,
@@ -1293,6 +1263,7 @@ function toProtoCapability(value: DevicePeerCapability): contract.DevicePeerCapa
     case "remote_desktop": return contract.DevicePeerCapabilityKind.REMOTE_DESKTOP;
     case "native_agents": return contract.DevicePeerCapabilityKind.NATIVE_AGENTS;
     case "extension_sync": return contract.DevicePeerCapabilityKind.EXTENSION_SYNC;
+    case "collaboration_workers": return contract.DevicePeerCapabilityKind.COLLABORATION_WORKERS;
   }
 }
 
@@ -1305,6 +1276,7 @@ function fromProtoCapability(value: contract.DevicePeerCapabilityKind): DevicePe
     case contract.DevicePeerCapabilityKind.REMOTE_DESKTOP: return "remote_desktop";
     case contract.DevicePeerCapabilityKind.NATIVE_AGENTS: return "native_agents";
     case contract.DevicePeerCapabilityKind.EXTENSION_SYNC: return "extension_sync";
+    case contract.DevicePeerCapabilityKind.COLLABORATION_WORKERS: return "collaboration_workers";
     default: throw new ConnectError("The Device peer capability is invalid.", Code.InvalidArgument);
   }
 }

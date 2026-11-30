@@ -1,4 +1,4 @@
-import { create } from "@bufbuild/protobuf";
+import { create, fromJson } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import {
@@ -804,6 +804,46 @@ describe("DevicePeerService Connect boundary", () => {
     await expect(published).resolves.toBeDefined();
     await downlink.next();
     await expect(downlink.next()).resolves.toMatchObject({ done: true });
+  });
+
+  it("preserves the executor's capability, effect and result for each remote desktop control on the split route", async () => {
+    const f = setup();
+    const helloId = "desktop-controls";
+    const down = openCommandRoute(f.service, remoteDesktopHello(f.target.deviceId, helloId), context(f.targetKey));
+    await down.next();
+    const up = new TestInput<contract.PublishDevicePeerAgentRouteRequest>();
+    up.push(attachment(f.target.deviceId, 1n, helloId));
+    const publishing = publishRoute(f.service, up, context(f.targetKey));
+    try {
+      await expect.poll(() => f.routes.getRoute(f.target.deviceId)).toBeDefined();
+      const { routeGeneration } = f.routes.getRoute(f.target.deviceId)!;
+      const controls = [
+        ["setRemoteDesktopHostMute", "side_effect", "remoteDesktopHostMute"],
+        ["setRemoteDesktopClipboardSync", "side_effect", "remoteDesktopClipboardSync"],
+        ["getRemoteDesktopClipboardVersion", "read_only", "remoteDesktopClipboardVersion"],
+        ["setRemoteDesktopPrivacyScreen", "side_effect", "remoteDesktopPrivacyScreen"],
+        ["getRemoteDesktopLockState", "read_only", "remoteDesktopLockState"],
+        ["requestRemoteDesktopCredentials", "side_effect", "remoteDesktopCredentials"],
+        ["closeRemoteDesktopCredentials", "side_effect", "acknowledgement"],
+        ["performRemoteDesktopSystemAction", "side_effect", "remoteDesktopSystemAction"]
+      ] as const;
+      for (const [action, effectKind, result] of controls) {
+        const command = fromJson(contract.DevicePeerCommandSchema, { controllerDeviceId: f.controller.deviceId,
+          capability: contract.DevicePeerCapabilityKind.REMOTE_DESKTOP,
+          effect: effectKind === "read_only" ? contract.DevicePeerEffectKind.READ_ONLY : contract.DevicePeerEffectKind.SIDE_EFFECT,
+          [action]: {} });
+        const claim = f.routes.registerClaim({ requestId: action, controllerDeviceId: f.controller.deviceId, targetDeviceId: f.target.deviceId,
+          routeGeneration, capability: "remote_desktop", effectKind, action, payload: command });
+        const dispatched = f.routes.dispatch(claim);
+        await expect(down.next()).resolves.toMatchObject({ value: { requestId: action, payload: { case: "command", value: command } } });
+        up.push(publishAgentResult(f.target.deviceId, BigInt(routeGeneration), action, { phase: contract.DevicePeerResponsePhase.ACCEPTED,
+          sequence: 1n, payload: { case: "acknowledgement", value: {} } }));
+        const completion = fromJson(contract.DevicePeerAgentResultSchema, { phase: contract.DevicePeerResponsePhase.COMPLETED, sequence: "2", [result]: {} });
+        up.push(publishAgentResult(f.target.deviceId, BigInt(routeGeneration), action, completion));
+        await expect(dispatched).resolves.toMatchObject({ outcome: "completed", value: { case: result } });
+        f.routes.forgetClaim(claim);
+      }
+    } finally { up.close(); await publishing; await down.return?.(undefined); }
   });
 
   it("fences split attachment across replacement and revocation and bounds unattached lifetime", async () => {

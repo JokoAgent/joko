@@ -120,6 +120,18 @@ describe("CollaborationService", () => {
     expect(authenticate).toHaveBeenCalledTimes(7);
   });
 
+  it("authenticates the private forwarding route before revealing Worker availability", () => {
+    const ordinary = vi.fn(() => "ordinary");
+    const authenticateAgent = vi.fn(() => "agent");
+    const service = createCollaborationConnectService(undefined, ordinary, undefined, { authenticateAgent });
+    const request = create(contract.ForwardPairedWorkerToolRequestSchema);
+    authenticateAgent.mockImplementationOnce(() => { throw new Error("Missing device route credential"); });
+    expect(() => service.forwardPairedWorkerTool(request, context())).toThrow(expect.objectContaining({ code: Code.Unauthenticated }));
+    expect(() => service.forwardPairedWorkerTool(request, context())).toThrow(expect.objectContaining({ code: Code.Unimplemented }));
+    expect(authenticateAgent).toHaveBeenCalledTimes(2);
+    expect(ordinary).not.toHaveBeenCalled();
+  });
+
   it("fails closed for unavailable ownership, invalid enums, and the machine hard limit", async () => {
     const unavailable = createCollaborationConnectService(undefined, () => undefined);
     expect(() => unavailable.listCollaborationGoals(

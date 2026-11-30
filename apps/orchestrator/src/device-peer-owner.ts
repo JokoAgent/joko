@@ -87,6 +87,7 @@ export class DevicePeerAuthorityError extends Error {
 export class DevicePeerOwner {
   readonly #store: OperationalStore;
   readonly #routes: DevicePeerRouteRegistry;
+  readonly #available = new Set<(deviceId: string) => void>();
   readonly #localDesktopHostConnection: ((connection: ConnectionRecord) => boolean) | undefined;
   readonly #onDeviceRevoked: ((deviceId: string, listener: () => void) => () => void) | undefined;
   readonly #localDesktopRoutes = new Map<string, { readonly connection: ConnectionRecord; readonly generation: number }>();
@@ -111,7 +112,13 @@ export class DevicePeerOwner {
     const lease = this.#routes.registerRoute(device.id, transport, options);
     this.#localDesktopRoutes.delete(device.id);
     if (this.#localDesktopHostConnection?.(current) === true) this.#localDesktopRoutes.set(device.id, { connection: current, generation: lease.routeGeneration });
+    if (!options.deferredActivation) for (const listener of this.#available) listener(device.id);
     return lease;
+  }
+
+  onRouteAvailable(listener: (deviceId: string) => void): () => void {
+    this.#available.add(listener);
+    return () => { this.#available.delete(listener); };
   }
 
   /** Registered only from an independently authenticated managed Desktop agent;
@@ -128,7 +135,9 @@ export class DevicePeerOwner {
   }
 
   activateRoute(identity: Pick<DevicePeerRouteLease, "targetDeviceId" | "routeGeneration">): DevicePeerRouteLease {
-    return this.#routes.activateRoute(identity);
+    const lease = this.#routes.activateRoute(identity);
+    for (const listener of this.#available) listener(identity.targetDeviceId);
+    return lease;
   }
 
   retireRoute(

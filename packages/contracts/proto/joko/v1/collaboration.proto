@@ -5,7 +5,114 @@ package joko.v1;
 import "google/protobuf/timestamp.proto";
 import "joko/v1/capability.proto";
 import "joko/v1/common.proto";
+import "joko/v1/device_peer.proto";
 import "joko/v1/runtime.proto";
+
+message CollaborationExecutionModel {
+  string provider_id = 1;
+  string model_id = 2;
+  string display_name = 3;
+}
+
+message CollaborationExecutionTarget {
+  string target_id = 1;
+  string display_name = 2;
+  Revision revision = 3;
+  string backend_id = 4;
+  uint64 backend_generation = 5;
+  repeated CollaborationExecutionModel models = 6;
+}
+
+message CollaborationExecutionCatalog {
+  string server_id = 1;
+  repeated CollaborationExecutionTarget targets = 2;
+  bool supports_worker_commands = 3;
+}
+
+// Original execution choices retained by both nodes. The controller device
+// identity is supplied by the authenticated Device transport.
+message PairedWorkerProject {
+  string server_id = 1;
+  string target_id = 2;
+  Revision target_revision = 3;
+  string backend_id = 4;
+  uint64 backend_generation = 5;
+  string provider_id = 6;
+  string model_id = 7;
+}
+
+message OpenPairedWorker {
+  DevicePeerRouteIdentity device = 1;
+  PairedWorkerProject project = 2;
+  string label = 3;
+  string role = 4;
+  string initial_task = 5;
+  Revision expected_goal_revision = 6;
+}
+
+message PairedWorkerAction {
+  string worker_id = 1;
+  Revision expected_revision = 2;
+  oneof action {
+    string send = 3;
+    bool release = 4;
+    bool archive = 5;
+    bool retry = 6;
+  }
+}
+
+message ManagePairedWorkerRequest {
+  string goal_id = 1;
+  string caller_lead_session_id = 2;
+  string operation_id = 3;
+  oneof command {
+    OpenPairedWorker open = 4;
+    PairedWorkerAction update = 5;
+  }
+}
+
+message PairedWorker {
+  string worker_id = 1;
+  string device_id = 2;
+  string device_name = 3;
+  PairedWorkerProject project = 4;
+  string label = 5;
+  string role = 6;
+  string session_id = 7;
+  // opening, ready, sending, releasing, archiving, released or archived.
+  string state = 8;
+  Revision revision = 9;
+  string last_queue_item_id = 10;
+}
+
+message ManagePairedWorkerResponse { PairedWorker worker = 1; }
+
+// Execution node to the original Lead. Only its separately authenticated
+// Device can forward the four Worker tools for a current binding.
+message ForwardPairedWorkerToolRequest {
+  string worker_id = 1;
+  string goal_id = 2;
+  string lead_session_id = 3;
+  string worker_session_id = 4;
+  string execution_server_id = 5;
+  string tool = 6;
+  bytes arguments_json = 7;
+  string request_id = 8;
+  string assignment_operation_id = 9;
+}
+message ForwardPairedWorkerToolResponse { bytes result_json = 1; }
+
+message ListCollaborationExecutionTargetsRequest {
+  string goal_id = 1;
+  string caller_lead_session_id = 2;
+  // Omission lists eligible paired devices. Supplying the selected identity
+  // reads that execution node's current trusted projects and permitted models.
+  DevicePeerRouteIdentity device = 3;
+}
+message ListCollaborationExecutionTargetsResponse {
+  repeated DevicePeerDescriptor devices = 1;
+  CollaborationExecutionCatalog catalog = 2;
+}
 
 enum CollaborationGoalStatus {
   COLLABORATION_GOAL_STATUS_UNSPECIFIED = 0;
@@ -146,6 +253,7 @@ message CollaborationGoalTree {
   repeated CollaborationWorker workers = 2;
   repeated CollaborationQueueEntry queue = 3;
   optional string focused_worker_id = 4;
+  repeated PairedWorker paired_workers = 5;
 }
 
 message CollaborationGoalAccess {

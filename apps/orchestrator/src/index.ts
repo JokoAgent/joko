@@ -40,6 +40,7 @@ export * from "./credential-manager.js";
 export * from "./credential-vault.js";
 export * from "./diagnostics-bundle.js";
 export * from "./device-peer-owner.js";
+export { startServiceDevicePeerAgent } from "./service-device-peer-agent.js";
 export * from "./document-tool-provider.js";
 export * from "./document-electron-pdf-renderer.js";
 export * from "./event-hub.js";

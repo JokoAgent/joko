@@ -1,9 +1,10 @@
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
+import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { createPiAdapter, type PiMcpBridgeOptions } from "@joko/adapter-pi";
 import { createInProcessDevicePeerHarness, NodeDevicePeerAgentExecutor } from "@joko/device-peer";
@@ -32,6 +33,12 @@ import { HostedAgentSourceResourceCatalog } from "./hosted-agent-source-resource
 import { CredentialManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
 import { McpRouter } from "./mcp-router.js";
+import { DEFAULT_COLLABORATION_SETTINGS } from "@joko/runtime-governance";
+import { CollaborationGoalManager } from "./collaboration-goal-manager.js";
+import { CollaborationToolBridgeProvider } from "./collaboration-tool-provider.js";
+import { activeIncomingWorkers, incomingPairedWorker, PairedWorkerExecution } from "./paired-worker-execution.js";
+import { activePairedWorkerCount, pairedWorkers, PairedWorkerController } from "./paired-worker-controller.js";
+import { listCollaborationExecutionTargets, withCollaborationWorkerCatalog } from "./collaboration-peer-catalog.js";
 
 async function fixture(waitForModelResponse?: Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "joko-group-source-native-")), calls: { node: string; body: string }[] = [], nativeTrust: { node: string; trust: string; guestHome?: string }[] = [], mcpCalls: string[] = [];
@@ -48,16 +55,21 @@ async function fixture(waitForModelResponse?: Promise<void>) {
     if (!paths.some(path => /[\\/]proof\.txt$/u.test(path))) paths.unshift("proof.txt");
     const hasTool = messages.slice(latestUser + 1).some(message => message.role === "tool");
     const tool = !hasTool;
+    const instructions = messages.filter(message => typeof message.content === "string").map(message => message.content).join("\n");
+    const workerId = userText.includes("MODEL_COMPUTER_WORKER")
+      ? /Your worker_id is "([^"]+)"/u.exec(instructions)?.[1] ?? /Worker \(([^)]+)\) for a Goal/u.exec(instructions)?.[1] : undefined;
     response.writeHead(200, { "content-type": "text/event-stream" }); response.end(`data: ${JSON.stringify({ id: `turn-${calls.length}`, object: "chat.completion.chunk", created: 1, model: "model",
       choices: [{ index: 0, delta: tool ? { role: "assistant", tool_calls: [...(paths.length ? paths : ["proof.txt"]).map((path, index) => ({ index, id: `read-${calls.length}-${index}`, type: "function", function: { name: "read", arguments: JSON.stringify({ path }) } })),
-        { index: paths.length, id: `source-mcp-${calls.length}`, type: "function", function: { name: "mcp__original_tools__owner_echo", arguments: "{}" } }] }
+        { index: paths.length, id: `source-mcp-${calls.length}`, type: "function", function: { name: "mcp__original_tools__owner_echo", arguments: "{}" } },
+        ...(workerId ? [{ index: paths.length + 1, id: `lead-status-${calls.length}`, type: "function", function: { name: "mcp__joko_collaboration__call_tool",
+          arguments: JSON.stringify({ name: "lead_status", args: { worker_id: workerId } }) } }] : [])] }
         : { role: "assistant", content: `Executed on ${node}: ORIGINAL_SOURCE_BYTES` }, finish_reason: tool ? "tool_calls" : "stop" }], usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 } })}\n\ndata: [DONE]\n\n`);
   });
   await new Promise<void>(resolve => model.listen(0, "127.0.0.1", resolve)); const address = model.address(); if (!address || typeof address === "string") throw new Error("No native model port.");
   const port = address.port;
   const nodes: Node[] = [];
   interface Node { id: string; root: string; store: OperationalStore; registry: BackendInstanceRegistry; host: SessionHost; sources: HostedAgentSources; peers: DevicePeerOwner;
-    native: HostedAgentRuntime; groups: ProviderGroupRuntime; artifacts: ArtifactStore; connection: ConnectionRecord; close(): Promise<void>; }
+    native: HostedAgentRuntime; groups: ProviderGroupRuntime; artifacts: ArtifactStore; router: McpRouter; connection: ConnectionRecord; close(): Promise<void>; }
   async function node(id: string, sharing?: ProviderSharingDirectoryPort): Promise<Node> {
     const directory = join(root, id); await mkdir(directory); const workspace = join(directory, "workspace"); await mkdir(workspace); await writeFile(join(workspace, "proof.txt"), "ORIGINAL_SOURCE_BYTES");
     const store = new OperationalStore(join(directory, "store.db")), registry = new BackendInstanceRegistry(store), peers = new DevicePeerOwner({ store });
@@ -111,21 +123,241 @@ async function fixture(waitForModelResponse?: Promise<void>) {
     native.installEndpoint(createProviderGroupHostedEndpoint({ base: native.host, runtime: groups, root: join(directory, "native"), assertSelection: (principal, input) => native.assertGuestSelection(principal, input),
       capture: (member, principal, models, current) => groups.captureHosted(member, principal, models, current) }));
     await host.registerTarget({ id: "target", backendId: local.id, displayName: "Original", workspaceRoot: workspace, managed: false, trusted: true });
-    const value: Node = { id, root: directory, store, registry, host, sources, peers, native, groups, artifacts, connection,
+    const value: Node = { id, root: directory, store, registry, host, sources, peers, native, groups, artifacts, router, connection,
       close: async () => { await host.dispose(); await sources.close(); await native.close(); await groups.close(); await peers.shutdown(); await router.dispose(); store.close(); } }; nodes.push(value); return value;
   }
-  async function pair(controller: Node, target: Node) {
-    const device = controller.store.createConnection({ id: "peer-" + target.id, deviceId: "device-" + target.id, name: "Computer " + target.id, authKeyDigest: "peer-digest-" + target.id,
-      device: { defaultName: "Computer " + target.id, kind: "service", platform: process.platform } }); controller.store.setDeviceRemoteControlEnabled(device.deviceId, true);
-    const port = withProviderGroupPeerPort(createHostedAgentPeerPort(target.native, "service-" + controller.id), target.groups.connectOptions(() => { throw new Error("Peer principal is inserted by its owner."); }));
+  async function pair(controller: Node, target: Node, worker?: { owner: PairedWorkerExecution; device?: ConnectionRecord; loseResponse?: () => boolean }) {
+    const device = worker?.device ?? controller.store.createConnection({ id: "peer-" + target.id, deviceId: "device-" + target.id, name: "Computer " + target.id, authKeyDigest: "peer-digest-" + target.id,
+      device: { defaultName: "Computer " + target.id, kind: "service", platform: process.platform } });
+    if (!worker?.device) controller.store.setDeviceRemoteControlEnabled(device.deviceId, true);
+    const base = withProviderGroupPeerPort(createHostedAgentPeerPort(target.native, "service-" + controller.id), target.groups.connectOptions(() => { throw new Error("Peer principal is inserted by its owner."); }));
+    const port = worker ? withCollaborationWorkerCatalog(base, target.id, target.native.settings, { owner: worker.owner, controllerServerId: controller.id }) : base;
     const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(controller.root, "recent-" + target.id + ".json"), nativeAgents: port });
-    const harness = createInProcessDevicePeerHarness({ targetDeviceId: device.deviceId, capabilities: ["native_agents"], agent: { handle: async (frame, signal) => {
+    const harness = createInProcessDevicePeerHarness({ targetDeviceId: device.deviceId, capabilities: worker ? ["files", "process", "native_agents", "collaboration_workers"] : ["native_agents"], agent: { handle: async (frame, signal) => {
       let payload: contract.DevicePeerAgentResult["payload"] | undefined;
-      await executor.execute(frame.payload as contract.DevicePeerCommand, signal, async result => { if (result.phase === contract.DevicePeerResponsePhase.COMPLETED) payload = result.payload; }); return { outcome: "completed", value: payload };
-    }, retire: () => executor.retire() } }); controller.peers.registerRoute(device, harness.transport); await controller.sources.refresh(controller.connection);
+      const command = frame.payload as contract.DevicePeerCommand;
+      await executor.execute(command, signal, async result => { if (result.phase === contract.DevicePeerResponsePhase.COMPLETED) payload = result.payload; });
+      if (command.action.case === "invokeHostedAgent" && (command.action.value.method === contract.HostedAgentPeerMethod.WORKER_COMMAND
+        || command.action.value.method === contract.HostedAgentPeerMethod.WORKER_SETTLEMENT) && worker?.loseResponse?.()) return { outcome: "outcome_unknown", errorCode: "ACK_LOST" };
+      return { outcome: "completed", value: payload };
+    }, retire: () => executor.retire() } }); const lease = controller.peers.registerRoute(device, harness.transport); await controller.sources.refresh(controller.connection);
+    return { device, lease };
   }
   return { root, calls, nativeTrust, mcpCalls, node, pair, fail: (value: boolean) => { failA = value; }, close: async () => { for (const node of nodes.reverse()) await node.close(); model.closeAllConnections(); await new Promise<void>(resolve => model.close(() => resolve())); await rm(root, { recursive: true, force: true, maxRetries: 3 }); } };
 }
+it("keeps the original Goal, project and Worker queue on C while A runs the approved model and reads its original Lead", { timeout: 90_000 }, async () => {
+  const f = await fixture(); let manager: CollaborationGoalManager | undefined;
+  try {
+    const a = await f.node("A"), c = await f.node("C"); await f.pair(c, a);
+    await writeFile(join(c.root, "workspace", "proof.txt"), "PRIVATE_PROJECT_ON_C");
+    const { value: { sessionId: leadId } } = await c.host.createSession({ operationId: "lead-on-project", connection: c.connection,
+      targetId: "target", title: "Original Lead C", providerId: "provider", modelId: "model", permissionMode: "bypassPermissions", fastMode: false, planMode: false });
+    const lead = c.store.getSession(leadId).descriptor, key = { backendId: "pi", providerId: "provider" };
+    const remote = providerGroupDefaultMember(c.groups.sources().find(source => source.nodeId === "A" && source.providerId === key.providerId)!);
+    const group = c.groups.store.update(key, { strategy: "ordered", autoSwitch: false, members: [remote] }, 0n);
+    manager = new CollaborationGoalManager({ store: c.store, sessionHost: c.host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS });
+    const bridge = new CollaborationToolBridgeProvider({ store: c.store, manager }); c.router.registerBridgeToolProvider(bridge);
+    const invoke = (name: string, args: Record<string, unknown>, seed: string) => bridge.callTool("call_tool", { name, args }, undefined, {
+      sessionId: leadId, targetId: lead.targetId, generation: lead.binding.generation, providerGeneration: 1,
+      requestIdentity: seed.repeat(64), effectIdentity: seed.repeat(64), requestBodyHash: "sha256:" + seed.repeat(64) });
+    expect(await invoke("start_goal", { title: "Original goal", objective: "Verify Worker model location" }, "a")).toMatchObject({ isError: false });
+    const request = { label: "Worker", role: "verification", assignment: "MODEL_COMPUTER_WORKER Read the project and check the original Lead." };
+    const result = await invoke("create_worker", request, "b");
+    expect(result.isError, JSON.stringify(result.structuredContent)).toBe(false);
+    const worker = c.store.listCollaborationWorkers()[0]!, session = c.store.getSession(worker.sessionId!).descriptor;
+    expect(session).toMatchObject({ targetId: "target", backendId: remote.backendId });
+    expect(worker).toMatchObject({ backendId: remote.backendId, targetId: "target", sessionGeneration: session.binding.generation });
+    expect(c.groups.taskMember(session.id)?.nodeId).toBe("A");
+    expect(a.store.listCollaborationWorkers()).toEqual([]);
+    await vi.waitFor(() => expect(c.store.listQueueItems({ sessionId: session.id }).map(item => item.state)).toEqual(["completed"]), { timeout: 30_000 });
+    const outputs = (JSON.parse(f.calls.at(-1)!.body).messages as { role: string; content: unknown }[]).filter(message => message.role === "tool");
+    expect(JSON.stringify(outputs)).toContain("PRIVATE_PROJECT_ON_C");
+    expect(JSON.stringify(outputs)).toContain(leadId);
+    expect(f.calls.every(call => call.node === "A")).toBe(true);
+    const receipts = c.store.listSessions({ includeArchived: true }).map(row => row.descriptor.id);
+    const replay = await invoke("create_worker", request, "b");
+    expect(replay.isError, JSON.stringify(replay.structuredContent)).toBe(false);
+    expect((await invoke("create_worker", { ...request, assignment: "different request" }, "b")).isError).toBe(true);
+    expect(c.store.listSessions({ includeArchived: true }).map(row => row.descriptor.id)).toEqual(receipts);
+    expect(c.store.listQueueItems({ sessionId: session.id })).toHaveLength(1);
+    vi.spyOn(c.host, "collaborationGroupForSession").mockReturnValueOnce(undefined);
+    const denied = await invoke("create_worker", { ...request, label: "Withdrawn before adoption" }, "c");
+    expect(denied.isError).toBe(true);
+    expect(c.store.listSessions({ includeArchived: true }).map(row => row.descriptor.id)).toEqual(receipts);
+    expect(new HostedAgentStore(a.store).list().some(row => row.state === "closed")).toBe(true);
+    // Older services committed the native child before its parent Worker. Capture that exact on-disk boundary.
+    c.store.setSetting("service", "orchestrator", "public.node_identity", { serverId: c.id });
+    const coldPath = c.store.filePath + ".history-maintenance.work";
+    const originalCreate = c.host.createServiceSession.bind(c.host);
+    vi.spyOn(c.host, "createServiceSession").mockImplementationOnce(async input => {
+      const created = await originalCreate({ ...input, onGroupWorkerAdmitted: () => {} });
+      expect(await c.store.createHistoryMaintenanceCopy({ workingPath: coldPath, expectedRevision: c.store.health().revision })).toBe(true);
+      return created;
+    });
+    const legacy = await invoke("create_worker", { label: "Existing reservation", role: "verification" }, "d");
+    expect(legacy.isError, JSON.stringify(legacy.structuredContent)).toBe(false);
+    const revokedPath = join(c.root, "revoked-worker.db"); await copyFile(coldPath, revokedPath);
+    const operationId = "collaboration-tool:create_worker:" + "d".repeat(64);
+    const reopened = new OperationalStore(coldPath);
+    const restored = new CollaborationGoalManager({ store: reopened, sessionHost: c.host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS });
+    const createCalls = vi.spyOn(c.host, "createServiceSession");
+    try {
+      reopened.recoverStartup();
+      const stored = reopened.committedCollaborationWorkerSession(operationId)!;
+      expect(stored.groups?.ownerKey).toBe("C");
+      expect(reopened.getOperation(operationId).status).toBe("started");
+      const callsBefore = createCalls.mock.calls.length;
+      vi.spyOn(c.host, "collaborationGroupForSession").mockReturnValueOnce(undefined);
+      await restored.initialize();
+      expect(reopened.findCollaborationWorkerByCreateOperation(operationId)).toMatchObject({ status: "provisioning" });
+      await vi.waitFor(() => expect(reopened.getOperation(operationId).status).toBe("completed"), { timeout: 15_000 });
+      expect(createCalls.mock.calls.length).toBe(callsBefore);
+      expect(reopened.findCollaborationWorkerByCreateOperation(operationId)).toMatchObject({ status: "idle", sessionId: stored.session.descriptor.id, backendId: remote.backendId });
+      expect(reopened.getOperation(operationId).status).toBe("completed");
+      expect(reopened.listQueueItems({ sessionId: stored.session.descriptor.id })).toHaveLength(0);
+    } finally { await restored.close(); reopened.close(); }
+    const revoked = new OperationalStore(revokedPath), revokedHost = new SessionHost(revoked, c.artifacts, []);
+    const revokedOwner = new CollaborationGoalManager({ store: revoked, sessionHost: revokedHost, readSettings: () => DEFAULT_COLLABORATION_SETTINGS,
+      assertWorkerAdmission: id => { expect(id).toBe(leadId); throw new Error("The original Worker owner was revoked after the snapshot."); } });
+    try {
+      revoked.recoverStartup();
+      const childId = revoked.committedCollaborationWorkerSession(operationId)!.session.descriptor.id;
+      const create = vi.spyOn(revokedHost, "createServiceSession");
+      await revokedOwner.initialize();
+      expect(create).not.toHaveBeenCalled();
+      expect(revoked.findCollaborationWorkerByCreateOperation(operationId)).toMatchObject({ status: "failed", runtimeReleased: true });
+      expect(revoked.findCollaborationWorkerBySession(childId)).toBeUndefined();
+      expect(revoked.getSession(childId).descriptor.archived).toBe(true);
+      expect(revoked.listQueueItems({ sessionId: childId })).toHaveLength(0);
+    } finally { await revokedOwner.close(); await revokedHost.dispose(); revoked.close(); }
+    c.groups.store.update(key, undefined, group.revision);
+    expect(() => manager!.leadForWorkerRead(worker.id, session.id)).toThrow();
+    const latest = c.store.getCollaborationWorker(worker.id);
+    await expect(manager.sendMessage({ operationId: "revoked-worker-model", callerLeadSessionId: leadId, goalId: worker.goalId, workerId: worker.id,
+      expectedWorkerRevision: latest.revision, expectedSessionGeneration: session.binding.generation, message: "Must not reach the removed model computer" })).rejects.toThrow();
+    expect(c.store.listQueueItems({ sessionId: session.id })).toHaveLength(1);
+  } finally { await manager?.close(); await f.close(); }
+});
+it("keeps C's paired Lead, E's project and A's native model independent across a lost opening receipt and a withdrawn model route", { timeout: 90_000 }, async () => {
+  const f = await fixture(); let leadManager: CollaborationGoalManager | undefined, executionManager: CollaborationGoalManager | undefined, owner: PairedWorkerController | undefined;
+  try {
+    const a = await f.node("A"), e = await f.node("E"), c = await f.node("C"); await f.pair(e, a);
+    await writeFile(join(e.root, "workspace", "proof.txt"), "PRIVATE_EXECUTION_PROJECT_E");
+    const key = { backendId: "pi", providerId: "provider" };
+    const remote = providerGroupDefaultMember(e.groups.sources().find(source => source.nodeId === "A" && source.providerId === key.providerId)!);
+    const group = e.groups.store.update(key, { strategy: "ordered", autoSwitch: false, members: [remote] }, 0n);
+    const { value: { sessionId: leadId } } = await c.host.createSession({ operationId: "lead-on-C", connection: c.connection,
+      targetId: "target", title: "Original Lead C", providerId: key.providerId, modelId: "model", permissionMode: "bypassPermissions", fastMode: false, planMode: false });
+    leadManager = new CollaborationGoalManager({ store: c.store, sessionHost: c.host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS });
+    executionManager = new CollaborationGoalManager({ store: e.store, sessionHost: e.host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS });
+    const goal = leadManager.createGoal({ operationId: "goal-on-C", leadSessionId: leadId, expectedSessionGeneration: c.store.getSession(leadId).descriptor.binding.generation,
+      title: "Review E's project", objective: "Check the approved model computer.", maximumWorkers: 2 }).goal;
+    owner = new PairedWorkerController(c.store, c.peers, leadManager, () => DEFAULT_COLLABORATION_SETTINGS, c.id, c.host);
+    const execution = new PairedWorkerExecution(e.id, e.native.settings, e.host);
+    let lost = true;
+    const route = await f.pair(c, e, { owner: execution, loseResponse: () => lost });
+    const cTools = new CollaborationToolBridgeProvider({ store: c.store, manager: leadManager });
+    e.router.registerBridgeToolProvider(new CollaborationToolBridgeProvider({ store: e.store, manager: executionManager, paired: execution }));
+    execution.bindBridge(async (request, signal) => owner!.forward(route.device, request, signal, c.host,
+      (tool, args, workerId, lead) => cTools.readBoundLead(tool, args, workerId, lead, c.host.isSessionActive(lead))));
+    const scope = { goalId: goal.id, callerLeadSessionId: leadId };
+    const signal = () => AbortSignal.timeout(10_000);
+    const devices = await listCollaborationExecutionTargets(c.peers, c.connection, create(contract.ListCollaborationExecutionTargetsRequestSchema, scope), signal(), () => {});
+    expect(devices.devices.map(device => device.route?.targetDeviceId)).toEqual([route.device.deviceId]);
+    const device = devices.devices[0]!.route!;
+    const listed = await listCollaborationExecutionTargets(c.peers, c.connection, create(contract.ListCollaborationExecutionTargetsRequestSchema, { ...scope, device }), signal(), () => {});
+    const project = listed.catalog!.targets.find(target => target.targetId === "target")!;
+    expect(project.models).toContainEqual(expect.objectContaining({ providerId: key.providerId, modelId: "model" }));
+    const request = create(contract.ManagePairedWorkerRequestSchema, { ...scope, operationId: "paired-create", command: { case: "open", value: {
+      expectedGoalRevision: { value: goal.revision }, device, label: "Reviewer on E", role: "verification", initialTask: "MODEL_COMPUTER_WORKER Read the project and check the original Lead.",
+      project: { serverId: listed.catalog!.serverId, targetId: project.targetId, targetRevision: project.revision, backendId: project.backendId,
+        backendGeneration: project.backendGeneration, providerId: key.providerId, modelId: "model" } } } });
+    const first = (await owner.manage(c.connection, request, signal())).worker!;
+    expect(first.state).toBe("opening");
+    const binding = incomingPairedWorker(e.store, first.sessionId)!;
+    expect(binding).toMatchObject({ state: "ready", controllerServerId: "C", open: { project: { serverId: "E", backendId: "pi", targetId: "target" } },
+      modelComputer: { backendId: remote.backendId, memberKey: remote.key, providerId: key.providerId, modelId: "model" } });
+    expect(e.groups.taskMember(first.sessionId)?.nodeId).toBe("A");
+    expect(c.store.findSession(first.sessionId)).toBeUndefined(); expect(a.store.findSession(first.sessionId)).toBeUndefined();
+    const approved: string[] = [];
+    await vi.waitFor(() => {
+      for (const interaction of e.store.listInteractions({ sessionId: first.sessionId, status: "open" })) {
+        expect(interaction.kind).toBe("permission"); approved.push(interaction.payload.title);
+        e.host.resolveInteraction(interaction.id, interaction.generation, { kind: "permission", decision: "allow_once" }, "execution-owner");
+      }
+      expect(e.store.listQueueItems({ sessionId: first.sessionId }).map(item => item.state), JSON.stringify(approved)).toEqual(["completed"]);
+    }, { timeout: 30_000 });
+    expect(approved.length).toBeGreaterThan(0);
+    const turns = f.calls.filter(call => call.node === "A");
+    const returned = (JSON.parse(turns.at(-1)!.body).messages as { role: string; content: unknown }[]).filter(message => message.role === "tool");
+    expect(JSON.stringify(returned)).toContain("PRIVATE_EXECUTION_PROJECT_E"); expect(JSON.stringify(returned)).toContain(leadId);
+    c.peers.retireRoute(route.lease, "connection_closed"); await owner.close();
+    owner = new PairedWorkerController(c.store, c.peers, leadManager, () => DEFAULT_COLLABORATION_SETTINGS, c.id, c.host);
+    lost = false; await f.pair(c, e, { owner: execution, device: route.device, loseResponse: () => lost });
+    await vi.waitFor(() => expect(pairedWorkers(c.store, goal.id)[0]?.worker.state).toBe("ready"), { timeout: 10_000 });
+    const recovered = pairedWorkers(c.store, goal.id)[0]!;
+    expect(recovered.worker).toMatchObject({ workerId: first.workerId, sessionId: first.sessionId });
+    expect(e.store.listSessions().filter(row => row.descriptor.id === first.sessionId)).toHaveLength(1);
+    const original = e.store.listQueueItems({ sessionId: first.sessionId }); expect(original).toHaveLength(1);
+    const query = { workerId: first.workerId, sessionId: first.sessionId, goalId: goal.id, leadSessionId: leadId, executionServerId: e.id, operationId: request.operationId, queueItemId: original[0]!.id };
+    expect(execution.settlement(c.id, c.connection.deviceId, query)).toMatchObject({ state: "reply", body: expect.stringContaining("Executed on A") });
+    if (request.command.case !== "open") throw new Error("Missing original open command.");
+    const opening = request.command.value;
+    const currentDevices = await listCollaborationExecutionTargets(c.peers, c.connection, create(contract.ListCollaborationExecutionTargetsRequestSchema, scope), signal(), () => {});
+    const anotherOpening = (operationId: string) => create(contract.ManagePairedWorkerRequestSchema, { ...scope, operationId, command: { case: "open", value: {
+      ...opening, label: "Second reviewer", device: currentDevices.devices[0]!.route!, expectedGoalRevision: create(contract.RevisionSchema, { value: c.store.getCollaborationGoal(goal.id).revision }),
+      initialTask: "This rejected assignment must not run." } } });
+    const selected = e.host.collaborationGroupForSession.bind(e.host);
+    const withdrawn = vi.spyOn(e.host, "collaborationGroupForSession").mockImplementation(session => session.id === first.sessionId ? selected(session) : undefined);
+    const denied = anotherOpening("denied-native-open"); lost = true;
+    const pending = (await owner.manage(c.connection, denied, signal())).worker!;
+    expect(pending.state).toBe("opening"); expect(activeIncomingWorkers(e.store).map(row => row.sessionId)).toEqual([first.sessionId]);
+    const rejected = incomingPairedWorker(e.store, pending.sessionId)!;
+    expect(rejected).toMatchObject({ state: "released", openingRejected: true });
+    expect(e.store.findSession(pending.sessionId)).toBeUndefined();
+    expect(e.store.listQueueItems({ sessionId: pending.sessionId })).toHaveLength(0);
+    const closed = new HostedAgentStore(a.store).list().filter(row => row.state === "closed"); expect(closed).toHaveLength(1);
+    const restarted = new PairedWorkerExecution(e.id, e.native.settings, e.host);
+    expect(restarted.commandReceipt(c.id, c.connection.deviceId, rejected.open)).toMatchObject({ state: "released", operationId: denied.operationId });
+    expect(restarted.commandReceipt(c.id, "different-controller", rejected.open)).toBeNull();
+    expect(restarted.commandReceipt(c.id, c.connection.deviceId, { ...rejected.open, initialTask: "changed" })).toBeNull();
+    lost = false;
+    expect((await owner.manage(c.connection, denied, signal())).worker).toMatchObject({ workerId: pending.workerId, state: "released" });
+    expect(activePairedWorkerCount(c.store, goal.id)).toBe(1);
+    expect(new HostedAgentStore(a.store).list().filter(row => row.state === "closed")).toEqual(closed);
+    const local = (await leadManager.createWorker({ ...scope, operationId: "replace-failed-with-local", expectedGoalRevision: c.store.getCollaborationGoal(goal.id).revision,
+      label: "Second reviewer", role: "verification", assignment: "", route: { targetId: "target", providerId: "provider", modelId: "model",
+        permissionMode: "ask", fastMode: false, planMode: false } })).worker;
+    const stopped = (await leadManager.stopWorker({ operationId: "stop-local", callerLeadSessionId: leadId, workerId: local.id,
+      expectedRevision: local.revision, expectedSessionGeneration: local.sessionGeneration })).worker;
+    await leadManager.archiveWorker({ operationId: "archive-local", callerLeadSessionId: leadId, workerId: local.id, expectedRevision: stopped.revision });
+    const adapter = e.registry.availableAdapters().find(adapter => adapter.id === remote.backendId)!;
+    const uncertainClose = vi.spyOn(adapter, "closeSession").mockRejectedValueOnce(new Error("Native close confirmation unavailable"));
+    const uncertain = anotherOpening("unknown-native-open");
+    // Both an explicit route error and a lost response leave this command unconfirmed on C.
+    await owner.manage(c.connection, uncertain, signal()).catch(() => undefined);
+    const held = pairedWorkers(c.store, goal.id).find(row => row.worker.pending?.operationId === uncertain.operationId)!.worker;
+    const heldOnE = incomingPairedWorker(e.store, held.sessionId!)!;
+    expect(uncertainClose).toHaveBeenCalledOnce(); expect(held.state).toBe("opening"); expect(heldOnE.state).toBe("opening");
+    await expect(owner.manage(c.connection, anotherOpening("third-worker"), signal())).rejects.toThrow("limit");
+    expect(e.store.findSession(held.sessionId!)).toBeUndefined(); expect(activeIncomingWorkers(e.store)).toHaveLength(2);
+    expect(new PairedWorkerExecution(e.id, e.native.settings, e.host).commandReceipt(c.id, c.connection.deviceId, heldOnE.open)).toBeNull();
+    const nativeCount = new HostedAgentStore(a.store).list().length;
+    await owner.manage(c.connection, uncertain, signal()).catch(() => undefined);
+    expect(new HostedAgentStore(a.store).list()).toHaveLength(nativeCount); expect(activeIncomingWorkers(e.store)).toHaveLength(2);
+    uncertainClose.mockRestore();
+    withdrawn.mockRestore();
+    e.store.setQueuePaused({ sessionId: first.sessionId, paused: true, traceId: "pause-on-E" });
+    const sent = (await owner.manage(c.connection, create(contract.ManagePairedWorkerRequestSchema, { ...scope, operationId: "second-assignment", command: { case: "update",
+      value: { workerId: first.workerId, expectedRevision: { value: recovered.revision }, action: { case: "send", value: "Only run with E's original approval." } } } }), signal())).worker!;
+    expect(e.store.getQueueItem(sent.lastQueueItemId).state).toBe("accepted");
+    e.groups.store.update(key, undefined, group.revision);
+    expect(() => execution.assertExecution(binding)).toThrow(); expect(() => execution.settlement(c.id, c.connection.deviceId, query)).toThrow();
+    e.store.setQueuePaused({ sessionId: first.sessionId, paused: false, traceId: "resume-on-E" }); e.host.drainQueuedInput(first.sessionId);
+    await vi.waitFor(() => expect(["failed", "cancelled"]).toContain(e.store.getQueueItem(sent.lastQueueItemId).state), { timeout: 10_000 });
+    expect(f.calls.filter(call => call.node === "A")).toHaveLength(turns.length);
+  } finally { await owner?.close(); await leadManager?.close(); await executionManager?.close(); await f.close(); }
+});
 it("runs same-owner C through B's group decision directly on A with the actual Source queue, SDK tools, load and usage reports", { timeout: 90_000 }, async () => {
   let finishModelResponse!: () => void;
   const waitForResponse = new Promise<void>(resolve => { finishModelResponse = resolve; });

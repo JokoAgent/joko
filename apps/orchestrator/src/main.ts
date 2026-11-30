@@ -29,14 +29,9 @@ import { manageLinkspanResource } from "./linkspan-resource-manager.js";
 import { withOfflineLinkspanContext } from "./linkspan-offline-context.js";
 import { issuePrivateIrohRelayInvitation } from "./linkspan-iroh-lease.js";
 import { recoverOfflineEndpointIdentity } from "./linkspan-recovery.js";
-import { createHostedAgentPeerPort } from "./hosted-agent-peer-port.js";
 import { LocalAgentApplications } from "./local-agent-service.js";
-import { withProviderGroupPeerPort } from "./provider-group-peer.js";
 import { OrchestratorServiceLifecycle, OrchestratorStartupInterruptedError } from "./service-lifecycle.js";
-import {
-  createServiceDevicePeerRuntimeExecutables,
-  ServiceDevicePeerAgent
-} from "./service-device-peer-agent.js";
+import { startServiceDevicePeerAgent } from "./service-device-peer-agent.js";
 
 async function main(): Promise<void> {
   if (process.argv[2] === "run-task") {
@@ -188,22 +183,7 @@ async function main(): Promise<void> {
     await internalServer.listen({ host: "127.0.0.1", port: config.internalPort });
     lifecycle.assertStartupActive();
     if (config.devicePeerAgent !== undefined) {
-      const serviceDevicePeerAgent = new ServiceDevicePeerAgent({
-        config: config.devicePeerAgent,
-        ...(application.hostedAgents === undefined ? {} : {
-          createNativeAgentPort: () => {
-            const native = createHostedAgentPeerPort(application.hostedAgents!, config.devicePeerAgent!.controllerServerId);
-            return application.providerGroups ? withProviderGroupPeerPort(native,
-              application.providerGroups.connectOptions(() => { throw new Error("A current Device route is required."); })) : native;
-          }
-        }),
-        runtimeExecutables: await createServiceDevicePeerRuntimeExecutables(config)
-      });
-      const unregister = application.registerServiceCleanup?.(() => serviceDevicePeerAgent.close());
-      if (unregister === undefined) {
-        throw new Error("The Service Device peer lifecycle owner is unavailable.");
-      }
-      await serviceDevicePeerAgent.start();
+      await startServiceDevicePeerAgent(application, config.devicePeerAgent);
       lifecycle.assertStartupActive();
     }
     if (desktopBootstrap !== undefined) {

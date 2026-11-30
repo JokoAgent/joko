@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { DEFAULT_COLLABORATION_SETTINGS, type CollaborationSettings } from "@joko/runtime-governance";
-import { OperationalStore } from "@joko/store";
+import { AuthorizationError, OperationalStore, type AppendEventInput } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
@@ -74,9 +74,9 @@ describe("CollaborationToolBridgeProvider", () => {
       assignment: "Must not be created."
     }))).toMatchObject({ errorCode: "NOT_AUTHORIZED" });
 
-    await nestedCall(fixture.provider, context(fixture.store, workerSessionId, "d"), "send_to_lead", {
-      message: "The worker authority is verified."
-    });
+    resultData(await fixture.provider.callTool("send_to_lead", {
+      worker_id: created.worker.id, message: "The worker authority is verified."
+    }, undefined, rootContext(fixture.store, workerSessionId, "d")));
     expect(fixture.store.listQueueItems({ sessionId: fixture.leadSessionId })
       .some((item) => item.body.text === "[From Verifier]\nThe worker authority is verified.")).toBe(true);
 
@@ -84,6 +84,227 @@ describe("CollaborationToolBridgeProvider", () => {
       ...leadContext,
       generation: leadContext.generation + 1
     }))).toMatchObject({ errorCode: "STALE_SCOPE" });
+  });
+
+  it("counts the Lead queue but reveals only the calling Worker's original pending reports", async () => {
+    const { store, host, provider, leadSessionId } = await createFixture();
+    const lead = context(store, leadSessionId, "a");
+    await nestedCall(provider, lead, "start_goal", { title: "Team", objective: "Check report receipts." });
+    const createWorker = async (label: string, seed: string) => {
+      const created = await nestedCall(provider, context(store, leadSessionId, seed), "create_worker",
+        { label, role: "research" }) as { worker: PublicWorker; initial_task_state: string };
+      expect(created).toMatchObject({ initial_task_state: "none", worker: { status: "idle", assignment: "" } });
+      expect(store.listQueueItems({ sessionId: created.worker.session_id! })).toEqual([]);
+      return created.worker;
+    };
+    const first = await createWorker("First", "b"), second = await createWorker("Second", "c");
+    store.setQueuePaused({ sessionId: leadSessionId, paused: true, traceId: "pause-lead" });
+    const reader = context(store, first.session_id!, "d");
+    const own = { worker_id: first.id };
+    const read = (extra = {}) => nestedCall(provider, reader, "get_lead_queue_status", { ...own, ...extra });
+    resultData(await provider.callTool("send_to_lead", { worker_id: second.id, message: "Other private report" }, undefined, rootContext(store, second.session_id!, "e")));
+    const prompt = { text: "[From First]\nImitated report", images: [], files: [], mentions: [], disposition: "prompt" as const };
+    host.enqueueServiceInput({ sessionId: leadSessionId, source: "system", prompt, operationId: "lookalike" });
+    const receipt = resultData(await provider.callTool("send_to_lead", { ...own, message: "My report" }, undefined, rootContext(store, first.session_id!, "d"))) as { queued_message_id: string };
+    const before = store.getQueueItem(receipt.queued_message_id);
+    expect(await read()).toEqual({ worker_id: first.id, lead_session_id: leadSessionId, lead_is_working: false, will_queue: true,
+      queue_paused: true, lead_queued_count: 3, next_position: null,
+      your_queued_reports: [{ queued_message_id: before.id, position: 2, content: "My report", consuming: false }] });
+    expect(await read({ from_position: 3 })).toMatchObject({ your_queued_reports: [] });
+    expect(store.getQueueItem(before.id).revision).toBe(before.revision);
+    store.editQueueItem({ queueItemId: before.id, expectedRevision: before.revision, traceId: "owner-edit",
+      body: { ...before.body, text: "Owner replacement" } });
+    store.editQueueItem({ queueItemId: before.id, traceId: "restore-original-text", body: before.body });
+    expect(await read()).toMatchObject({ lead_queued_count: 3, your_queued_reports: [] });
+    for (const name of ["update_queued_report", "cancel_queued_report"]) {
+      expect(errorData(await provider.callTool(name, { ...own, queued_message_id: before.id, ...(name === "update_queued_report" ? { message: "Replace" } : {}) },
+        undefined, rootContext(store, first.session_id!, "f")))).toMatchObject({ errorCode: "NOT_YOUR_MESSAGE" });
+    }
+    expect(store.readQueuedReportOrigin(before.id)).toBeUndefined();
+    const legacy = host.enqueueServiceInput({ sessionId: leadSessionId, operationId: "legacy-worker-report", source: "system",
+      originSessionId: first.session_id!, collaborationReportOrigin: { leadSessionId, workerSessionId: first.session_id!,
+        workerId: first.id, goalId: first.goal_id, workerLabel: "First", body: "Pre-upgrade report" },
+      prompt: { ...prompt, text: "[From First]\nPre-upgrade report" } }).value.queueItemId;
+    expect(await read()).toMatchObject({ your_queued_reports: [{ queued_message_id: legacy, content: "Pre-upgrade report" }] });
+    resultData(await provider.callTool("update_queued_report", { ...own, queued_message_id: legacy, message: "Updated legacy report" },
+      undefined, rootContext(store, first.session_id!, "4")));
+    expect(store.readQueuedReportOrigin(legacy)?.body).toBe("Updated legacy report");
+    expect(errorData(await rawNestedCall(provider, reader, "get_lead_queue_status", { worker_id: second.id }))).toMatchObject({ errorCode: "NOT_AUTHORIZED" });
+    expect(errorData(await rawNestedCall(provider, lead, "get_lead_queue_status", own))).toMatchObject({ errorCode: "NOT_AUTHORIZED" });
+  });
+
+  it("edits and withdraws only root-owned waiting reports and merges consecutive positions atomically across restart", async () => {
+    const { store, host, manager, provider, leadSessionId } = await createFixture();
+    const lead = context(store, leadSessionId, "a");
+    const tree = await nestedCall(provider, lead, "start_goal", { title: "Team", objective: "Consolidate reports." }) as PublicTree;
+    const { worker } = await nestedCall(provider, context(store, leadSessionId, "b"), "create_worker",
+      { label: "Writer", role: "writer" }) as { worker: PublicWorker };
+    const sessionId = worker.session_id!;
+    const own = { worker_id: worker.id };
+    const names = ["send_to_lead", "update_queued_report", "cancel_queued_report", "merge_queued_reports"];
+    expect(provider.toolsForSession(sessionId).filter(tool => tool.requiresNativeRoot).map(tool => tool.name)).toEqual(names);
+    expect(provider.toolsForSession(leadSessionId).some(tool => names.includes(tool.name))).toBe(false);
+    for (const name of names) {
+      expect(errorData(await rawNestedCall(provider, rootContext(store, sessionId, "1"), name, own))).toMatchObject({ errorCode: "NOT_AUTHORIZED" });
+      expect(errorData(await provider.callTool(name, own, undefined, context(store, sessionId, "1")))).toMatchObject({ errorCode: "NOT_AUTHORIZED" });
+    }
+    store.setQueuePaused({ sessionId: leadSessionId, paused: true, traceId: "pause" });
+    let request = 0;
+    const invoke = (name: string, args: object, repeat?: string) => provider.callTool(name, { ...own, ...args }, undefined,
+      rootContext(store, sessionId, repeat ?? (++request).toString(16).padStart(64, "0")));
+    const send = async (message: string) => (resultData(await invoke("send_to_lead", { message })) as { queued_message_id: string }).queued_message_id;
+    const first = await send("First");
+    expect(errorData(await invoke("cancel_queued_report", { queued_message_id: first }))).toMatchObject({ errorCode: "LAST_REPORT" });
+    const gap = host.enqueueServiceInput({ sessionId: leadSessionId, source: "system", operationId: "foreign-gap",
+      prompt: { text: "Private owner content", files: [], images: [], mentions: [], disposition: "prompt" } }).value.queueItemId;
+    const second = await send("Second");
+    const merge = { queued_message_ids: [first, second], message: "Single checked result" };
+    const gapFailure = errorData(await invoke("merge_queued_reports", merge));
+    expect(gapFailure).toMatchObject({ errorCode: "QUEUE_CHANGED", lead_queued_count: 3, your_queued_reports: [{ position: 0 }, { position: 2 }] });
+    expect(JSON.stringify(gapFailure)).not.toContain("Private owner content");
+    store.cancelQueueItem({ queueItemId: gap, traceId: "remove-gap" });
+    expect(errorData(await invoke("merge_queued_reports", { ...merge, queued_message_ids: [second, first] }))).toMatchObject({ errorCode: "QUEUE_CHANGED" });
+    expect(errorData(await invoke("merge_queued_reports", { ...merge, queued_message_ids: [first, first] }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    const lock = { queueItemId: second, connectionId: "collaboration-tool-test-connection", lockToken: "report-edit-lock-token" };
+    store.setQueueItemEditLock({ ...lock, locked: true });
+    expect((await invoke("merge_queued_reports", merge)).isError).toBe(true);
+    expect((await invoke("cancel_queued_report", { queued_message_id: second })).isError).toBe(true);
+    expect(store.readQueuedReportOrigin(first)?.body).toBe("First");
+    store.setQueueItemEditLock({ ...lock, locked: false });
+    const queueLock = { sessionId: leadSessionId, connectionId: lock.connectionId, lockToken: "report-queue-lock-token" };
+    store.setQueueInteractionLock({ ...queueLock, locked: true });
+    expect((await invoke("update_queued_report", { queued_message_id: first, message: "Blocked" })).isError).toBe(true);
+    store.setQueueInteractionLock({ ...queueLock, locked: false });
+    const edited = { queued_message_id: first, message: "Edited" };
+    expect(resultData(await invoke("update_queued_report", edited, "e"))).toMatchObject({ queued_message_id: first });
+    expect(store.readQueuedReportOrigin(first)?.body).toBe("Edited");
+    expect(resultData(await invoke("merge_queued_reports", merge, "f"))).toMatchObject({ queued_message_id: first, merged_count: 2,
+      lead_queued_count: 1, your_queued_reports: [{ position: 0, content: merge.message }] });
+    const revision = store.getQueueItem(first).revision;
+    expect(resultData(await invoke("merge_queued_reports", merge, "f"))).toMatchObject({ queued_message_id: first });
+    expect(store.getQueueItem(first).revision).toBe(revision);
+    expect(store.getQueueItem(second).state).toBe("cancelled");
+    await manager.close(); await host.dispose(); store.close();
+    const reopened = new OperationalStore(store.filePath);
+    try {
+      const reports = reopened.readWorkerReportQueue({ leadSessionId, workerSessionId: sessionId, goalId: tree.goal.id, workerId: worker.id, fromPosition: 0 });
+      expect(reports).toEqual({ count: 1, reports: [{ id: first, position: 0, content: merge.message, consuming: false }] });
+      expect(reopened.getQueueItem(first).body.text).toBe("[From Writer]\n" + merge.message);
+      expect(reopened.readQueuedReportOrigin(first)).toMatchObject({ body: merge.message, workerId: worker.id, workerSessionId: sessionId });
+    } finally { reopened.close(); }
+  });
+
+  it("keeps the active assignment's last report when an older survivor absorbs it and recognizes delivered coverage", async () => {
+    const { store, adapter, provider, leadSessionId } = await createFixture();
+    await nestedCall(provider, context(store, leadSessionId, "a"), "start_goal", { title: "Team", objective: "Report on each assignment." });
+    const { worker } = await nestedCall(provider, context(store, leadSessionId, "b"), "create_worker",
+      { label: "Verifier", role: "review" }) as { worker: PublicWorker };
+    const sessionId = worker.session_id!;
+    const setPause = (paused: boolean) => store.setQueuePaused({ sessionId: leadSessionId, paused, traceId: "stage-reports" });
+    setPause(true);
+    const invoke = (name: string, args: object, seed: string) => provider.callTool(name, { worker_id: worker.id, ...args }, undefined, rootContext(store, sessionId, seed));
+    const send = async (message: string, seed: string) => (resultData(await invoke("send_to_lead", { message }, seed)) as { queued_message_id: string }).queued_message_id;
+    const earlier = await send("Before the assignment", "c");
+    adapter.injectFault(sessionId, "hang");
+    await nestedCall(provider, context(store, leadSessionId, "d"), "send_to_worker", { worker_id: worker.id, message: "Current assignment" });
+    await vi.waitFor(() => expect(store.listQueueItems({ sessionId, states: ["dispatching", "backend_accepted"] })).toHaveLength(1));
+    const current = await send("Assignment completed", "e");
+    expect(errorData(await invoke("cancel_queued_report", { queued_message_id: current }, "f"))).toMatchObject({ errorCode: "LAST_REPORT" });
+    expect(resultData(await invoke("merge_queued_reports", { queued_message_ids: [earlier, current], message: "Combined" }, "1"))).toMatchObject({ queued_message_id: earlier });
+    expect(errorData(await invoke("cancel_queued_report", { queued_message_id: earlier }, "2"))).toMatchObject({ errorCode: "LAST_REPORT" });
+    const followup = await send("Additional evidence", "3");
+    setPause(false);
+    const claimed = store.claimNextQueueItem({ sessionId: leadSessionId, backendInstanceGeneration: store.getBackend(PI_LIKE_PROFILE.id).descriptor.instanceGeneration })!;
+    expect(claimed.id).toBe(earlier);
+    expect(errorData(await invoke("update_queued_report", { queued_message_id: earlier, message: "Late edit" }, "4")))
+      .toMatchObject({ errorCode: "MESSAGE_CONSUMING" });
+    store.updateQueueState({ queueItemId: earlier, state: "backend_accepted", traceId: "accepted" });
+    expect(resultData(await invoke("cancel_queued_report", { queued_message_id: followup }, "5"))).toMatchObject({ queued_message_id: followup });
+    expect(store.getQueueItem(followup).state).toBe("cancelled");
+  });
+
+  it("pages only the owning Lead's visible conversation and reads its current attempt without waking it", async () => {
+    let permitted = true;
+    const fixture = await createFixture(undefined, () => {
+      if (!permitted) throw new AuthorizationError("The team is no longer authorized.");
+    });
+    const { store, host, provider, leadSessionId } = fixture;
+    const lead = context(store, leadSessionId, "a");
+    await nestedCall(provider, lead, "start_goal", { title: "Context", objective: "Read the owner's public messages." });
+    const { worker } = await nestedCall(provider, context(store, leadSessionId, "b"), "create_worker",
+      { label: "Reader", role: "research", assignment: "Read the Lead's context." }) as { worker: PublicWorker };
+    const reader = context(store, worker.session_id!, "c");
+    const own = { worker_id: worker.id };
+    const leadWasRunning = host.isSessionActive(leadSessionId);
+    store.createRun({ id: "lead-run", sessionId: leadSessionId, source: "user", state: "running", createdAt: 1 });
+    store.createAttempt({ id: "lead-attempt", runId: "lead-run", ordinal: 1, generation: lead.generation, startedAt: 1 });
+    const add = (id: string, emittedAt: number, payload: AppendEventInput["payload"], sessionId = leadSessionId) => {
+      const session = store.getSession(sessionId).descriptor;
+      store.appendEvent({ id, emittedAt, payload, traceId: "read-lead", sessionId, backendId: session.backendId,
+        targetId: session.targetId, generation: session.binding.generation,
+        ...(sessionId === leadSessionId ? { runId: "lead-run", attemptId: store.getRun("lead-run").descriptor.activeAttemptId! } : {}) });
+    };
+    add("a/1", 10, { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Model input" }],
+      acceptedInput: { text: "First public question", mentions: [], images: [], files: [], disposition: "prompt" } });
+    add("a/2", 10, { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Second question" }] });
+    add("b", 20, { type: "message_complete", role: "assistant", blocks: [
+      { kind: "thinking", text: "Internal reasoning", redacted: true }, { kind: "text", text: "Answer token: abcdefghijklmnop" }] });
+    add("private", 30, { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Private conversation" }],
+      partnerPrivateOrigin: { messageId: "private-message", threadId: "private-thread", senderPartnerId: "sender",
+        recipientPartnerId: "recipient", senderDisplayName: "Sender" } });
+    add("internal", 31, { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Automatic recovery" }],
+      automaticContinuation: { recoveryId: "recovery" } });
+    add("other", 32, { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Worker output" }] }, worker.session_id!);
+    add("thought", 35, { type: "message_complete", role: "assistant", blocks: [{ kind: "thinking", text: "Hidden", redacted: true }] });
+    type Page = { messages: { id: string; content: string }[]; has_more: boolean; next_cursor: { created_at_ms: number; id: string } | null };
+    const page = (args: Record<string, unknown>) => nestedCall(provider, reader, "read_lead_history", { ...own, ...args }) as Promise<Page>;
+    const first = await page({ limit: 1 });
+    expect(first).toMatchObject({ messages: [{ id: "a/1", content: "First public question" }], has_more: true });
+    const rest = await page({ cursor: first.next_cursor });
+    expect(rest.messages.map(item => item.id)).toEqual(["a/2", "b"]);
+    expect(rest.messages[1]!.content).toContain("[REDACTED]");
+    expect(JSON.stringify(rest)).not.toMatch(/abcdefghijklmnop|reasoning|Worker output|Private conversation|Automatic recovery|Hidden/);
+    const latest = await page({ order: "desc", from_ms: 10, limit: 2 });
+    expect(latest.messages.map(item => item.id)).toEqual(["b", "a/2"]);
+    const tail = await page({ order: "desc", from_ms: 10, cursor: latest.next_cursor });
+    expect(tail).toMatchObject({ messages: [{ id: "a/1" }], has_more: false, next_cursor: null });
+    expect((await page({ from_ms: 11 })).messages.map(item => item.id)).toEqual(["b"]);
+    expect(await nestedCall(provider, reader, "lead_status", own)).toMatchObject({ lead_session_id: leadSessionId, status: "running" });
+    expect(await nestedCall(provider, reader, "read_lead", own)).toMatchObject({ result: rest.messages[1]!.content });
+    store.createAttempt({ id: "retry", runId: "lead-run", generation: lead.generation, ordinal: 2, startedAt: 40 });
+    expect(await nestedCall(provider, reader, "read_lead", own)).toMatchObject({ result: "" });
+    for (let i = 0; i < 103; i++) add("stream-" + i, 41, { type: "text_delta", blockId: "public", delta: "x" });
+    add("stream-token", 42, { type: "text_delta", blockId: "public", delta: " token: " });
+    add("stream-value", 43, { type: "text_delta", blockId: "public", delta: "abcdefghijklmnop" });
+    add("stream-hidden", 44, { type: "thinking_delta", blockId: "reasoning", delta: "private reasoning" });
+    expect(await nestedCall(provider, reader, "read_lead", own)).toMatchObject({ result: "x".repeat(103) + " token: [REDACTED]" });
+    add("retry-answer", 45, { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Final public answer" }] });
+    expect(await nestedCall(provider, reader, "read_lead", own)).toMatchObject({ result: "Final public answer" });
+    expect(host.isSessionActive(leadSessionId)).toBe(leadWasRunning);
+    expect(errorData(await rawNestedCall(provider, lead, "lead_status", own))).toMatchObject({ errorCode: "NOT_AUTHORIZED" });
+    expect(errorData(await rawNestedCall(provider, reader, "read_lead_history", { worker_id: "another-worker" }))).toMatchObject({ errorCode: "NOT_AUTHORIZED" });
+    expect(errorData(await rawNestedCall(provider, reader, "read_lead", { ...own, lead_session_id: worker.session_id }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    store.runOperation({ id: "remove-first", kind: "delete_message", body: { eventId: "a/1" } }, owner => {
+      owner.commitMessageDeletion({ sessionId: leadSessionId, requestedEventId: "a/1", deletedEventIds: ["a/1"],
+        operationId: "remove-first", traceId: "read-lead:delete" });
+      return {};
+    });
+    expect((await page({})).messages.map(item => item.id)).toEqual(["a/2", "b", "retry-answer"]);
+    for (let i = 0; i < 10; i++) add("large-" + i, 50 + i, {
+      type: "message_complete", role: "user", blocks: [{ kind: "text", text: "行".repeat(4096) }] });
+    const bounded = await page({ from_ms: 50 });
+    expect(bounded.has_more).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(bounded.messages))).toBeLessThan(48_100);
+    const following = await page({ from_ms: 50, cursor: bounded.next_cursor });
+    expect(following.messages[0]?.id).toBe("large-" + bounded.messages.length);
+    permitted = false;
+    expect((await rawNestedCall(provider, reader, "read_lead_history", { ...own, cursor: first.next_cursor })).isError).toBe(true);
+    permitted = true;
+    const session = store.getSession(leadSessionId);
+    store.updateSession(leadSessionId, { archived: true }, session.revision);
+    for (const name of ["read_lead_history", "lead_status", "read_lead", "get_lead_queue_status"]) {
+      expect((await rawNestedCall(provider, reader, name, own)).isError).toBe(true);
+    }
   });
 
   it("validates a worker batch before dispatch and stops invoking the host after the hard limit", async () => {
@@ -148,7 +369,7 @@ describe("CollaborationToolBridgeProvider", () => {
   });
 });
 
-async function createFixture(settings: CollaborationSettings = DEFAULT_COLLABORATION_SETTINGS) {
+async function createFixture(settings: CollaborationSettings = DEFAULT_COLLABORATION_SETTINGS, assertWorkerAdmission?: (leadId: string) => void) {
   const directory = mkdtempSync(join(tmpdir(), "joko-collaboration-tools-"));
   const store = new OperationalStore(join(directory, "operational.db"));
   const artifacts = new ArtifactStore({
@@ -157,7 +378,8 @@ async function createFixture(settings: CollaborationSettings = DEFAULT_COLLABORA
     ingestRoots: [directory]
   });
   await artifacts.initialize();
-  const host = new SessionHost(store, artifacts, [new FakeBackendAdapter(PI_LIKE_PROFILE)]);
+  const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+  const host = new SessionHost(store, artifacts, [adapter]);
   await host.initialize();
   await host.registerTarget({
     id: "target-one",
@@ -181,7 +403,7 @@ async function createFixture(settings: CollaborationSettings = DEFAULT_COLLABORA
     permissionMode: "ask",
     planMode: false
   })).value.sessionId;
-  const manager = new CollaborationGoalManager({ store, sessionHost: host, readSettings: () => settings });
+  const manager = new CollaborationGoalManager({ store, sessionHost: host, readSettings: () => settings, ...(assertWorkerAdmission ? { assertWorkerAdmission } : {}) });
   await manager.initialize();
   const provider = new CollaborationToolBridgeProvider({ store, manager });
   cleanups.push(async () => {
@@ -190,7 +412,13 @@ async function createFixture(settings: CollaborationSettings = DEFAULT_COLLABORA
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  return { store, host, manager, provider, leadSessionId };
+  return { store, host, manager, provider, leadSessionId, adapter };
+}
+
+function rootContext(store: OperationalStore, sessionId: string, seed: string): BridgeToolCallContext {
+  const item = store.listQueueItems({ sessionId, states: ["dispatching", "backend_accepted"], limit: 1 })[0];
+  return { ...context(store, sessionId, seed), assertNativeRoot: () => {},
+    ...(item?.attemptId ? { inputQueueItem: { id: item.id, runId: item.runId, attemptId: item.attemptId } } : {}) };
 }
 
 function context(store: OperationalStore, sessionId: string, seed: string): BridgeToolCallContext {
@@ -200,9 +428,9 @@ function context(store: OperationalStore, sessionId: string, seed: string): Brid
     targetId: session.targetId,
     generation: session.binding.generation,
     providerGeneration: 1,
-    requestIdentity: seed.repeat(64),
-    effectIdentity: seed.repeat(64),
-    requestBodyHash: `sha256:${seed.repeat(64)}`
+    requestIdentity: seed.padEnd(64, seed),
+    effectIdentity: seed.padEnd(64, seed),
+    requestBodyHash: `sha256:${seed.padEnd(64, seed)}`
   };
 }
 

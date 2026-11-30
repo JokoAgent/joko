@@ -327,6 +327,7 @@ export async function createPublicServer(application: OrchestratorApplication, o
   const projectionShutdown = new AbortController();
   if (application.hostedAgents) await registerHostedAgentDesktopService(server, {
     runtime: application.hostedAgents, connections: application.connections, serverId: application.serverId,
+    ...(application.pairedWorkerExecution && application.pairedWorkers && { workers: { owner: application.pairedWorkerExecution, controller: application.pairedWorkers } }),
     ...(application.remoteDesktop === undefined ? {} : { media: application.remoteDesktop }),
     ...(application.providerGroups ? { groupOptions: application.providerGroups.connectOptions(() => { throw new Error("A current Device route is required."); }) } : {})
   });

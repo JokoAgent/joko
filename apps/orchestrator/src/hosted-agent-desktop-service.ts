@@ -1,4 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { withCollaborationWorkerCatalog } from "./collaboration-peer-catalog.js";
+import type { PairedWorkerExecution } from "./paired-worker-execution.js";
+import type { PairedWorkerController } from "./paired-worker-controller.js";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import { fastifyConnectPlugin } from "@connectrpc/connect-fastify";
@@ -34,6 +37,7 @@ export interface HostedAgentDesktopServiceOptions {
   /** The managed service's own identity, never accepted from an RPC message. */
   readonly serverId: string;
   readonly groupOptions?: Omit<ProviderGroupConnectOptions, "authenticate">;
+  readonly workers?: { owner: PairedWorkerExecution; controller: PairedWorkerController };
   readonly media?: { readonly localUdpRetirementRequired: boolean; retireLocalMedia(connection: ConnectionRecord, leaseId: string, attemptId: string): Promise<void> };
 }
 
@@ -88,7 +92,17 @@ export class HostedAgentDesktopDelegates {
         if (!entry) {
           if (this.#routes.size >= 4_096) throw new ConnectError("Native Desktop route capacity has been reached.", Code.ResourceExhausted);
           const id = randomBytes(32).toString("base64url");
-          const native = createHostedAgentPeerPort(this.options.runtime, this.options.serverId, () => this.#assertAuthority(authority), true);
+          const workers = this.options.workers;
+          const native = withCollaborationWorkerCatalog(createHostedAgentPeerPort(this.options.runtime, this.options.serverId,
+            () => this.#assertAuthority(authority), true), this.options.serverId, this.options.runtime.settings,
+            workers && { owner: workers.owner, controllerServerId: this.options.serverId, desktop: {
+              deviceId: authority.connection.deviceId,
+              capture: controllerDeviceId => {
+                const route = workers.controller.captureDesktop(controllerDeviceId, authority.connection.deviceId);
+                if (route.connection.id !== authority.connection.id) throw new ConnectError("The Desktop connection changed.", Code.PermissionDenied);
+                return () => { this.#assertAuthority(authority); route.assertCurrent(); };
+              }
+            } });
           const port = this.options.groupOptions
             ? withProviderGroupPeerPort(native, this.options.groupOptions, () => this.#assertAuthority(authority)) : native;
           let captured!: Delegate;
@@ -99,7 +113,7 @@ export class HostedAgentDesktopDelegates {
           this.#routes.set(id, entry); this.#instances.set(instanceKey, entry);
         }
         return create(contract.OpenDesktopHostedAgentDelegateResponseSchema, { format: FORMAT, delegateId: entry.id, serverId: this.options.serverId,
-          supportsExtensionSync: entry.port.supportsExtensionSync === true });
+          supportsExtensionSync: entry.port.supportsExtensionSync === true, supportsCollaborationWorkers: entry.port.supportsCollaborationWorkers === true });
       }),
       invokeDesktopHostedAgentDelegate: (request, context) => invoke(request.format, context, async authority => {
         const entry = this.#entry(authority, request.delegateId);

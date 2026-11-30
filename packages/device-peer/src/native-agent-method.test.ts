@@ -39,6 +39,23 @@ it("does not advertise native Agent hosting or admit its commands on a generic f
     expect(emit).not.toHaveBeenCalled();
   } finally { await executor.retire(); if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup."); await rm(root, { recursive: true, force: true }); }
 });
+it("admits a Worker receipt lookup only with its collaboration grant and read-only effect", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-worker-receipt-")), invoke = vi.fn(async () => new Uint8Array());
+  const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(root, "recent.json"),
+    nativeAgents: { invoke, retire: async () => {}, supportsCollaborationWorkers: true } });
+  try {
+    const request = command(HostedAgentPeerMethod.WORKER_SETTLEMENT, DevicePeerEffectKind.READ_ONLY);
+    const signal = new AbortController().signal, emit = vi.fn();
+    await expect(executor.execute(request, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.INVALID_REQUEST });
+    request.capability = DevicePeerCapabilityKind.COLLABORATION_WORKERS;
+    request.effect = DevicePeerEffectKind.SIDE_EFFECT;
+    await expect(executor.execute(request, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.INVALID_REQUEST });
+    expect(invoke).not.toHaveBeenCalled(); expect(emit).not.toHaveBeenCalled();
+    request.effect = DevicePeerEffectKind.READ_ONLY;
+    await executor.execute(request, signal, emit);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(HostedAgentPeerMethod.WORKER_SETTLEMENT, new Uint8Array(), signal, { controllerDeviceId: "authenticated-controller" });
+  } finally { await executor.retire(); if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup."); await rm(root, { recursive: true, force: true }); }
+});
 it("fences native effects before acceptance, forwards only the closed native method, and retires its owned service", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-native-peer-command-")), invoke = vi.fn(async () => Uint8Array.of(1, 2, 3)), retire = vi.fn(async () => {});
   const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(root, "recent.json"), nativeAgents: { invoke, retire } });

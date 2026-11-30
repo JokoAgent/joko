@@ -36,9 +36,16 @@ import {
   toProtoTimestamp
 } from "./proto-mapper.js";
 
-export function createCollaborationConnectService(
+export function createCollaborationConnectService<Actor>(
   manager: CollaborationGoalManager | undefined,
-  authenticate: (context: HandlerContext) => unknown
+  authenticate: (context: HandlerContext) => Actor,
+  executionTargets?: (actor: Actor, request: contract.ListCollaborationExecutionTargetsRequest, signal: AbortSignal,
+    assertLead: () => void) => Promise<contract.ListCollaborationExecutionTargetsResponse>,
+  paired?: {
+    authenticateAgent: (context: HandlerContext) => Actor;
+    manage?: (actor: Actor, request: contract.ManagePairedWorkerRequest, signal: AbortSignal) => Promise<contract.ManagePairedWorkerResponse>;
+    forward?: (actor: Actor, request: contract.ForwardPairedWorkerToolRequest, signal: AbortSignal) => contract.ForwardPairedWorkerToolResponse;
+  }
 ): ServiceImpl<typeof contract.CollaborationService> {
   const owner = (): CollaborationGoalManager => {
     if (manager === undefined) {
@@ -48,6 +55,27 @@ export function createCollaborationConnectService(
   };
 
   return {
+    managePairedWorker: (request, context) => {
+      const actor = authenticate(context);
+      const manage = paired?.manage;
+      if (!manage) throw new ConnectError("Paired Workers are unavailable.", Code.Unimplemented);
+      return collaborationRpc(() => manage(actor, request, context.signal));
+    },
+    forwardPairedWorkerTool: (request, context) => {
+      if (!paired) throw new ConnectError("The executing device's private route authorization is required.", Code.Unauthenticated);
+      let actor: Actor;
+      try { actor = paired.authenticateAgent(context); }
+      catch { throw new ConnectError("The executing device's private route authorization is required.", Code.Unauthenticated); }
+      const forward = paired.forward;
+      if (!forward) throw new ConnectError("Paired Workers are unavailable.", Code.Unimplemented);
+      return collaborationRpc(() => forward(actor, request, context.signal));
+    },
+    listCollaborationExecutionTargets: (request, context) => {
+      const actor = authenticate(context);
+      if (!executionTargets) throw new ConnectError("Execution computer discovery is unavailable.", Code.Unimplemented);
+      return collaborationRpc(() => executionTargets(actor, request, context.signal,
+        owner().captureLeadForExecutionDevice(request.goalId, request.callerLeadSessionId)));
+    },
     listCollaborationGoals: (request, context) => {
       authenticate(context);
       return collaborationRpc(() => create(contract.ListCollaborationGoalsResponseSchema, {
@@ -377,6 +405,7 @@ function toProtoTree(view: CollaborationGoalTreeView): contract.CollaborationGoa
   return create(contract.CollaborationGoalTreeSchema, {
     goal: toProtoGoal(view.goal),
     workers: view.workers.map(toProtoWorker),
+    pairedWorkers: [...(view.pairedWorkers ?? [])],
     queue: view.queue.map((entry, index) => {
       const worker = workers.get(entry.dispatch.workerId);
       return create(contract.CollaborationQueueEntrySchema, {

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import {
   emptySnapshot,
+  type CollaborationExecutionView,
   type CollaborationGoalTreeView,
   type CollaborationGoalView,
   type CollaborationQueueEntryView,
@@ -34,6 +35,95 @@ afterEach(async () => {
 });
 
 describe("CollaborationGoalPanel", () => {
+  it("reads only the selected execution computer and retires a late catalog after a selection change", async () => {
+    const devices = ["alpha", "beta"].map(targetDeviceId => ({
+      name: targetDeviceId, kind: "service" as const, platform: "linux", capabilities: ["collaboration_workers"] as const,
+      route: { targetDeviceId, relationId: "relation-" + targetDeviceId, relationRevision: 4n, targetDeviceRevision: 6n, routeGeneration: 8n }
+    }));
+    const catalog = (name: string): CollaborationExecutionView => ({ devices: [], catalog: { serverId: name, targets: [{
+      targetId: "project", revision: 3n, displayName: name + " project", backendId: "native", backendGeneration: 2n,
+      models: [{ providerId: "provider", modelId: "allowed", displayName: name + " model" }]
+    }] } });
+    let finishAlpha!: (value: CollaborationExecutionView) => void;
+    const alpha = new Promise<CollaborationExecutionView>(resolve => { finishAlpha = resolve; });
+    const load = vi.fn<NonNullable<AppController["listCollaborationExecutionTargets"]>>()
+      .mockResolvedValueOnce({ devices }).mockReturnValueOnce(alpha).mockResolvedValueOnce(catalog("beta"));
+    const createWorker = vi.fn<AppController["createCollaborationWorker"]>();
+    await render(panel(controller({ listCollaborationExecutionTargets: load, createCollaborationWorker: createWorker })));
+    expect(load).not.toHaveBeenCalled();
+    await act(async () => { button("collaboration.readExecutionComputers").click(); await settle(); });
+    const select = required(host.querySelector<HTMLSelectElement>('section[aria-label="collaboration.executionComputers"] select'));
+    for (const device of devices) {
+      await act(async () => { select.value = device.route.targetDeviceId; select.dispatchEvent(new Event("change", { bubbles: true })); await settle(); });
+    }
+    expect(load.mock.calls.slice(1).map(call => call[1])).toEqual(devices.map(device => device.route));
+    expect(load.mock.calls[1]![2]!.aborted).toBe(true);
+    await act(async () => { finishAlpha(catalog("alpha")); await settle(); });
+    expect(host.textContent).toContain("beta project");
+    expect(host.textContent).toContain("beta model");
+    expect(host.textContent).not.toContain("alpha project");
+    expect(createWorker).not.toHaveBeenCalled();
+  });
+
+  it("creates a ready worker when the owner leaves the initial assignment empty", async () => {
+    const createCollaborationWorker = vi.fn().mockResolvedValue(tree());
+    await render(panel(controller({ createCollaborationWorker })));
+    const form = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
+    const input = (key: string) => required([...form.querySelectorAll("label")].find(label => label.textContent?.startsWith(key))?.querySelector<HTMLInputElement>("input"));
+    await act(async () => {
+      changeValue(input("collaboration.workerLabel"), "Reviewer");
+      changeValue(input("collaboration.workerRole"), "review");
+    });
+    expect(required(form.querySelector("textarea")).required).toBe(false);
+    await act(async () => { button("collaboration.addWorker", form).click(); await settle(); });
+    expect(createCollaborationWorker).toHaveBeenCalledWith(expect.objectContaining({ id: "goal-one" }),
+      expect.objectContaining({ label: "Reviewer", role: "review", assignment: "" }), expect.any(AbortSignal));
+  });
+
+  it("retries the selected computer and project with the original operation and releases the confirmed binding", async () => {
+    const device = { name: "Build computer", kind: "service" as const, platform: "linux", capabilities: ["collaboration_workers"] as const,
+      route: { targetDeviceId: "build-device", relationId: "paired", relationRevision: 4n, targetDeviceRevision: 6n, routeGeneration: 8n } };
+    const project = { targetId: "build-project", revision: 3n, displayName: "Build project", backendId: "native", backendGeneration: 2n,
+      models: [{ providerId: "native-provider", modelId: "allowed", displayName: "Remote model" }] };
+    const load = vi.fn<NonNullable<AppController["listCollaborationExecutionTargets"]>>()
+      .mockResolvedValueOnce({ devices: [device] })
+      .mockResolvedValueOnce({ devices: [], catalog: { serverId: "build-service", supportsWorkerCommands: true, targets: [project] } });
+    const confirmed = { id: "worker-at-build", deviceId: device.route.targetDeviceId, deviceName: device.name, label: "Build reviewer",
+      role: "review", sessionId: "remote-session", revision: 3n, state: "ready" as const, lastQueueItemId: "remote-queue" };
+    const manage = vi.fn<NonNullable<AppController["managePairedWorker"]>>()
+      .mockRejectedValueOnce(new Error("Receipt lost"))
+      .mockResolvedValueOnce(tree({ pairedWorkers: [confirmed] }))
+      .mockResolvedValueOnce(tree({ pairedWorkers: [{ ...confirmed, state: "released", revision: 4n }] }));
+    const localCreate = vi.fn<AppController["createCollaborationWorker"]>();
+    await render(panel(controller({ listCollaborationExecutionTargets: load, managePairedWorker: manage, createCollaborationWorker: localCreate })));
+    await act(async () => { button("collaboration.readExecutionComputers").click(); await settle(); });
+    const section = required(host.querySelector<HTMLElement>('section[aria-label="collaboration.executionComputers"]'));
+    const pick = async (position: number, value: string) => {
+      const select = required(section.querySelectorAll("select")[position]);
+      await act(async () => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); await settle(); });
+    };
+    await pick(0, device.route.targetDeviceId);
+    await pick(1, project.targetId);
+    await pick(2, JSON.stringify(["native-provider", "allowed"]));
+    const form = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
+    const inputs = form.querySelectorAll("input");
+    await act(async () => { changeValue(required(inputs[0]), confirmed.label); changeValue(required(inputs[1]), confirmed.role); });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await act(async () => { button("collaboration.addPairedWorker", form).click(); await settle(); });
+      if (attempt === 0) expect(host.textContent).toContain("Receipt lost");
+    }
+    const original = manage.mock.calls[0]!;
+    expect(manage.mock.calls[1]!.slice(0, 3)).toEqual(original.slice(0, 3));
+    expect(original[2]).toEqual({ kind: "open", device: device.route, serverId: "build-service", project,
+      providerId: "native-provider", modelId: "allowed", label: confirmed.label, role: confirmed.role, initialTask: "" });
+    expect(localCreate).not.toHaveBeenCalled();
+    const row = required(host.querySelector<HTMLElement>('section[aria-label="Build reviewer"]'));
+    expect(row.textContent).toContain(confirmed.lastQueueItemId);
+    await act(async () => { button("collaboration.releaseBinding", row).click(); await settle(); });
+    expect(manage.mock.calls[2]![2]).toEqual({ kind: "release", worker: confirmed });
+    expect(row.textContent).toContain("collaboration.pairedState.released");
+  });
+
   it("submits the chosen project directory and source revision while retaining a failed worker draft", async () => {
     const createCollaborationWorker = vi.fn().mockRejectedValueOnce(new Error("Project source unavailable"));
     await render(panel(controller({ createCollaborationWorker })));

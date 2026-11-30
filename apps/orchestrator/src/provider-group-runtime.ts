@@ -55,6 +55,13 @@ export class ProviderGroupRuntime {
   readonly #remoteRunning = new Map<string, number>();
   readonly #options: ProviderGroupRuntimeOptions;
   nodeName(): string { return this.#options.nodeName(); }
+  allowsCollaborationMember(key: string, backendId: string, providerId: string, modelId: string): boolean {
+    const source = this.sources().find(row => row.key === key && row.backendId === backendId && row.providerId === providerId
+      && row.kind !== "share" && row.available && row.models.some(model => model.modelId === modelId));
+    if (!source) return false;
+    source.assertCurrent();
+    return true;
+  }
   async sharedQuota(key: ProviderGroupKey, signal: AbortSignal): Promise<readonly contract.ProviderSharingQuotaAccount[]> {
     signal.throwIfAborted(); const generation = this.#options.ownerGeneration(), snapshot = this.store.snapshot(key);
     const assertCurrent = () => {

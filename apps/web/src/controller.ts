@@ -4720,6 +4720,16 @@ export function useAppController(): AppController {
     createCollaborationGoal: (leadSessionId, expectedSessionGeneration, title, objective, maximumWorkers, signal) =>
       gateway().createCollaborationGoal(leadSessionId, expectedSessionGeneration, title, objective, maximumWorkers, signal),
     setCollaborationGoalStatus: (goal, status, signal) => gateway().setCollaborationGoalStatus(goal, status, signal),
+    listCollaborationExecutionTargets: (goal, device, signal) => {
+      const current = gateway();
+      if (!current.listCollaborationExecutionTargets) return Promise.reject(new Error("Worker execution computers are unavailable."));
+      return current.listCollaborationExecutionTargets(goal, device, signal);
+    },
+    managePairedWorker: (goal, operationId, action, signal) => {
+      const current = gateway();
+      if (!current.managePairedWorker) return Promise.reject(new Error("Paired Workers are unavailable."));
+      return current.managePairedWorker(goal, operationId, action, signal);
+    },
     createCollaborationWorker: (goal, draft, signal) => gateway().createCollaborationWorker(goal, draft, signal),
     updateCollaborationWorker: (goal, worker, patch, signal) =>
       gateway().updateCollaborationWorker(goal, worker, patch, signal),
