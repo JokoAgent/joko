@@ -186,6 +186,7 @@ const ColdTaskInboxPage = lazy(async () => ({ default: (await import("./componen
 const TaskSnoozeDialog = lazy(async () => ({ default: (await import("./components/TaskInboxPage.js")).TaskSnoozeDialog }));
 const PartnersPage = lazy(async () => ({ default: (await import("./components/PartnersPage.js")).PartnersPage }));
 const SettingsPage = lazy(async () => ({ default: (await import("./components/SettingsPage.js")).SettingsPage }));
+const FirstSetupPreview = lazy(async () => ({ default: (await import("./components/FirstSetupPreview.js")).FirstSetupPreview }));
 const StandaloneAboutPage = lazy(async () => ({ default: (await import("./components/SettingsPage.js")).StandaloneAboutPage }));
 const ToolsPage = lazy(async () => ({ default: (await import("./components/ToolsPage.js")).ToolsPage }));
 const EMPTY_TIMELINE: readonly TimelineItemView[] = [];
@@ -2139,6 +2140,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   );
   const shellOverlays = <>
     <VisionBridgeToasts t={t} />
+    {!auxiliaryApplicationWindow && state.route.kind !== "settings" && controller.setupMigration?.firstPreview &&
+      <Suspense fallback={null}><FirstSetupPreview key={controller.setupMigration.owner} api={controller.setupMigration} t={t} /></Suspense>}
     {state.extensionNotifications.length > 0 && (
       <div className="extension-notifications" aria-relevant="additions removals">
         {state.extensionNotifications.map((notification) => {

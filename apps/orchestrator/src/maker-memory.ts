@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { JokoError, redactSecrets } from "@joko/core";
+import { JokoError, redactSecrets, type BackendDescriptor } from "@joko/core";
 import { NotFoundError, OperationInProgressError, OperationPreviouslyFailedError } from "@joko/store";
 import { MEMORY_SAVE_REQUEST_PREFIXES } from "./i18n/orchestration-language.js";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
@@ -76,6 +76,7 @@ memory_write may return a shard-size-exceeded or index-size-exceeded warning wit
 export interface StoredMemorySettings {
   readonly format: 1;
   readonly makerEnabled: boolean;
+  readonly makerCustomized?: true;
   readonly backendEnabled: Readonly<Record<string, boolean>>;
 }
 
@@ -92,6 +93,12 @@ export interface MakerMemoryBackendRole {
   readonly backendId: string;
   readonly role: "compaction_digest" | "native_auto_memory";
   readonly defaultEnabled?: boolean;
+}
+
+export function backendMemoryRole(descriptor: BackendDescriptor): MakerMemoryBackendRole["role"] | undefined {
+  if (descriptor.capabilities.get("memory.native")?.supported === true) return "native_auto_memory";
+  if (descriptor.capabilities.get("memory.compaction_digest")?.supported === true) return "compaction_digest";
+  return undefined;
 }
 
 export interface MakerMemorySettingsPatch {
@@ -156,17 +163,17 @@ export class MakerMemoryController {
     return stored === undefined ? defaults() : validateStoredSettings(stored.value);
   }
 
-  patchedSettings(patch: MakerMemorySettingsPatch): StoredMemorySettings {
+  patchedSettings(patch: MakerMemorySettingsPatch, current = this.settings()): StoredMemorySettings {
     if (patch.makerEnabled === undefined && patch.backendEnabled === undefined) {
       throw new Error("Memory settings patch is empty.");
     }
     if (patch.backendEnabled !== undefined && !validId(patch.backendId)) {
       throw new Error("Backend memory settings require a valid Backend ID.");
     }
-    const current = this.settings();
     return {
       format: 1,
       makerEnabled: patch.makerEnabled ?? current.makerEnabled,
+      ...(patch.makerEnabled !== undefined || current.makerCustomized ? { makerCustomized: true } : {}),
       backendEnabled: patch.backendEnabled === undefined
         ? current.backendEnabled
         : { ...current.backendEnabled, [patch.backendId!]: patch.backendEnabled }
@@ -604,12 +611,18 @@ function validateStoredSettings(value: unknown): StoredMemorySettings {
   if (!isRecord(value) || value["format"] !== 1 || typeof value["makerEnabled"] !== "boolean" || !isRecord(value["backendEnabled"])) {
     throw new Error("Stored memory settings have an unsupported format.");
   }
+  if (value["makerCustomized"] !== undefined && value["makerCustomized"] !== true) {
+    throw new Error("Stored Maker Memory override is invalid.");
+  }
   const backendEnabled: Record<string, boolean> = {};
   for (const [id, enabled] of Object.entries(value["backendEnabled"])) {
     if (!validId(id) || typeof enabled !== "boolean") throw new Error("Stored memory Backend settings are invalid.");
     backendEnabled[id] = enabled;
   }
-  return { format: 1, makerEnabled: value["makerEnabled"], backendEnabled };
+  // Earlier v1 records always stored the effective Maker value, even on a
+  // Backend-only edit. Only a value different from the default proves an override.
+  return { format: 1, makerEnabled: value["makerEnabled"], backendEnabled,
+    ...(value["makerCustomized"] === true || !value["makerEnabled"] ? { makerCustomized: true } : {}) };
 }
 
 function publicEntry(entry: MakerMemoryEntry, includeBody = false): Readonly<Record<string, unknown>> {

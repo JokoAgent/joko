@@ -6044,6 +6044,7 @@ describe("Connect typed feature boundaries", () => {
     let stored: { readonly enabled: boolean } | undefined;
     const store = {
       findOperation: () => undefined,
+      findSetting: () => stored === undefined ? undefined : { value: stored },
       listBackends: () => [{ descriptor: {
         id: "responses-backend",
         capabilities: new Map([["context.silent_encrypted_retry", {

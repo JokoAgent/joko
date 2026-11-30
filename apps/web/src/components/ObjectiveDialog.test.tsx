@@ -22,13 +22,14 @@ afterEach(async () => {
 });
 
 describe("ObjectiveDialog", () => {
-  it("focuses the Objective, uses the fixed first-create limits, and preserves a failed draft", async () => {
+  it("shows node defaults, inherits the current defaults on submission, and preserves a failed draft", async () => {
     const onClose = vi.fn();
     const onSubmit = vi.fn()
       .mockRejectedValueOnce(new Error("Owner changed"))
       .mockResolvedValueOnce(undefined);
     await act(async () => root.render(<ObjectiveDialog
       open
+      defaults={{ maximumTurns: 20, noProgressTurnLimit: 7 }}
       ownerDocument={document}
       t={(key) => key}
       onClose={onClose}
@@ -40,10 +41,10 @@ describe("ObjectiveDialog", () => {
 
     await act(async () => { primaryButton().click(); await settle(); });
     expect(onSubmit).toHaveBeenCalledWith("Ship the complete feature", {
-      maximumTurns: null,
+      maximumTurns: 20,
       tokenBudget: null,
-      noProgressTurnLimit: 3
-    });
+      noProgressTurnLimit: 7
+    }, true);
     expect(textarea.value).toBe("Ship the complete feature");
     expect(document.querySelector("[role='alert']")?.textContent).toContain("Owner changed");
     expect(onClose).not.toHaveBeenCalled();

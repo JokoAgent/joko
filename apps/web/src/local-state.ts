@@ -3,6 +3,7 @@ import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type Image
 import { offlineInboxProfileKeyPrefix } from "@joko/contracts";
 import { normalizeEndpointTransport, rememberEndpointTransport, rememberEndpointTrust, retainIrohRelayRequest, selectEndpointTransport, trustedEndpointTransport, type RetainedIrohRelayRequest } from "@joko/connection-transport/trust";
 import { builtinSkillIntentForText } from "./builtin-skill-intent.js";
+import { setupGroupIds, type SetupGroupId, type SetupGroupOperation } from "./setup-migration.js";
 import { normalizeBrowserCommentStyleChanges, normalizeBrowserCommentTarget, sanitizeBrowserCommentPageUrl } from "./browser-comment-draft.js";
 import { normalizeExtensionRecommendation, sameExtensionRecommendation } from "./extension-suggestion-handoff.js";
 import { normalizeRecentProjects, publishRecentProjectsChange, withRecentProject, withoutRecentProject, type RecentProject } from "./recent-projects.js";
@@ -676,6 +677,44 @@ export class LocalState {
       return row as unknown as PendingTaskSharingAction;
     });
   }
+  async pendingSetupSettingsGroups(profile: ConnectionProfile): Promise<SetupGroupOperation[]> {
+    const pending: SetupGroupOperation[] = [];
+    for (const groupId of setupGroupIds) {
+      const saved = await this.get<unknown>(DRAFT_STORE, setupSettingsOperationKey(profile, groupId));
+      if (saved !== undefined) pending.push(readSetupGroupOperation(groupId, saved));
+    }
+    return pending;
+  }
+
+  async hasSeenSetupPreview(profile: ConnectionProfile): Promise<boolean> {
+    return await this.get<boolean>(DRAFT_STORE, "setup-first-preview\u0000" + extensionSettingsProfileKey(profile)) === true;
+  }
+
+  async claimSetupPreview(profile: ConnectionProfile, current: () => boolean): Promise<boolean> {
+    const tx = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(tx);
+    const store = tx.objectStore(DRAFT_STORE), key = "setup-first-preview\u0000" + extensionSettingsProfileKey(profile);
+    const saved: unknown = await requestResult(store.get(key));
+    const claimed = saved !== true && current();
+    if (claimed) store.put(true, key);
+    await done;
+    return claimed;
+  }
+
+  async claimSetupSettingsGroup(profile: ConnectionProfile, operation: SetupGroupOperation & { readonly intentDigest: string }): Promise<void> {
+    const transaction = this.#database.transaction(DRAFT_STORE, "readwrite");
+    const done = transactionDone(transaction);
+    transaction.objectStore(DRAFT_STORE).add({ operationId: operation.operationId, intentDigest: operation.intentDigest }, setupSettingsOperationKey(profile, operation.groupId));
+    await done;
+  }
+
+  async finishSetupSettingsGroup(profile: ConnectionProfile, operation: SetupGroupOperation): Promise<void> {
+    const transaction = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(transaction);
+    const store = transaction.objectStore(DRAFT_STORE), key = setupSettingsOperationKey(profile, operation.groupId);
+    const saved: unknown = await requestResult(store.get(key));
+    if (saved !== undefined && readSetupGroupOperation(operation.groupId, saved).operationId === operation.operationId) store.delete(key);
+    await done;
+  }
+
   async readExtensionSettingsOperation(profile: ConnectionProfile, extensionId: string): Promise<PendingExtensionSettingsOperation | undefined> {
     const value = await this.get<unknown>(DRAFT_STORE, extensionSettingsOperationKey(profile, extensionId));
     if (value === undefined) return;
@@ -2079,6 +2118,21 @@ function pendingExtensionSuggestionKey(scope: string): string {
 function recentExtensionSuggestionsKey(scope: string): string {
   if (scope.length === 0) throw new Error("A new-task draft scope is required.");
   return `${RECENT_EXTENSION_SUGGESTIONS_PREFIX}${scope}`;
+}
+
+function readSetupGroupOperation(groupId: SetupGroupId, saved: unknown): SetupGroupOperation {
+  const record = typeof saved === "object" && saved !== null ? saved : undefined;
+  const operationId = record && "operationId" in record ? record.operationId : saved;
+  if (typeof operationId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(operationId)) throw new Error("Invalid saved settings operation.");
+  if (typeof saved === "string") return { groupId, operationId };
+  if (!record || !("intentDigest" in record) || typeof record.intentDigest !== "string" || !/^[0-9a-f]{64}$/u.test(record.intentDigest)) {
+    throw new Error("Invalid saved settings operation.");
+  }
+  return { groupId, operationId, intentDigest: record.intentDigest };
+}
+
+function setupSettingsOperationKey(profile: ConnectionProfile, group: SetupGroupId): string {
+  return `setup-settings-group\u0000${extensionSettingsProfileKey(profile)}\u0000${group}`;
 }
 
 function extensionSettingsOperationKey(profile: ConnectionProfile, extensionId: string): string {

@@ -184,6 +184,11 @@ export class RemoteHostRegistry {
     return this.#store.listRemoteHosts(this.#ownerId, targetId);
   }
 
+  hasConfiguredHosts(): boolean {
+    this.assertOpen();
+    return this.#store.listRemoteHosts(this.#ownerId).length > 0;
+  }
+
   get(targetId: string, id: string): RemoteHostRecord {
     this.assertOpen();
     return this.#store.getRemoteHost(this.#ownerId, targetId, id);

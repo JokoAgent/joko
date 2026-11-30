@@ -31,7 +31,7 @@ import type { MobileNewTaskGroup } from "./new-task-draft-store";
 import { sameMobileModelSourceProject } from "./mobile-model-source-project";
 import { CreateRemoteTargetMutationSchema, CreateDevicePeerTargetMutationSchema } from "@joko/contracts";
 import { resolveMobileSharedContextControls } from "./mobile-context-controls";
-import { normalizeMobileObjectiveInput, type MobileObjectiveInput, type MobileObjectiveApi } from "./mobile-objective";
+import { normalizeMobileObjectiveInput, type MobileObjectiveInput, type MobileObjectiveApi, type MobileObjectiveLimits } from "./mobile-objective";
 import { MobileObjectiveRecovery, type MobileObjectiveRecoveryIdentity } from "./mobile-objective-recovery";
 import { mobileWorkerTargets, mobileWorkerLabel, mobileWorkerInitialTask, normalizeMobileWorkerForm,
   type MobileCollaborationApi, type MobileCollaborationView, type MobileWorkerForm } from "./mobile-collaboration";
@@ -10641,6 +10641,20 @@ export class MobileClient {
   newTaskObjectiveOwnerKey(targetId: string): string | undefined {
     const key = this.#newTaskAuthorityKey(targetId);
     return key && this.network.objectiveRpc ? `${key}\u001fobjective-create\u001f${this.#epoch}` : undefined;
+  }
+
+  async readObjectiveDefaults(ownerKey: string, targetId: string | undefined, signal: AbortSignal): Promise<MobileObjectiveLimits | undefined> {
+    const credential = this.#credential;
+    if (!credential) throw new Error("The objective owner changed.");
+    const current = () => {
+      signal.throwIfAborted();
+      const owner = targetId === undefined ? this.#objectiveOwnerKey() : this.newTaskObjectiveOwnerKey(targetId);
+      if (this.#credential !== credential || owner !== ownerKey) throw new Error("The objective owner changed.");
+    };
+    current();
+    const defaults = await this.network.getObjectiveDefaults?.(credential, signal);
+    current();
+    return defaults;
   }
 
   newTaskWorktreeOwnerKey(targetId: string): string | undefined {

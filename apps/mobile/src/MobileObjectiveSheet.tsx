@@ -5,13 +5,14 @@ import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyb
 import { MobileObjectiveView, type MobileObjectiveViewProps } from "./MobileObjectiveView";
 import { MobileObjectiveNativeSheet } from "./MobileObjectiveNativeSheet";
 import { mobileMessage } from "./mobile-messages";
-import type { MobileObjectiveApi, MobileObjectiveInput } from "./mobile-objective";
+import type { MobileObjectiveApi, MobileObjectiveInput, MobileObjectiveLimits } from "./mobile-objective";
 import { useMobileObjective } from "./use-mobile-objective";
 
 export interface MobileObjectiveSheetProps extends Pick<MobileObjectiveViewProps, "colors" | "locale" | "dark"> {
   readonly visible: boolean;
   readonly api?: MobileObjectiveApi;
   readonly initialText?: string;
+  readonly readDefaults?: (owner: string, signal: AbortSignal) => Promise<MobileObjectiveLimits | undefined>;
   readonly disabled: boolean;
   readonly onClose: () => void;
   readonly onCheck?: () => Promise<void>;
@@ -23,6 +24,22 @@ export function MobileObjectiveSheet(props: MobileObjectiveSheetProps) {
   const projection = useMobileObjective(props.api, props.visible);
   const [creating, setCreating] = useState(false), [error, setError] = useState<string>();
   const flight = useRef(false), owner = props.create?.ownerKey ?? props.api?.ownerKey;
+  const [defaults, setDefaults] = useState<{ owner: string; value?: MobileObjectiveLimits; error?: string }>();
+  const readDefaults = useRef(props.readDefaults); readDefaults.current = props.readDefaults;
+  const needsDefaults = Boolean(props.visible && owner && props.readDefaults && !projection.objective && !projection.initial?.limits
+    && (props.create || projection.loaded));
+  useEffect(() => {
+    setDefaults(undefined);
+    if (!needsDefaults || !owner || !readDefaults.current) return;
+    const request = new AbortController();
+    void readDefaults.current(owner, request.signal).then(value => {
+      if (!request.signal.aborted) setDefaults({ owner, value });
+    }).catch(reason => {
+      if (!request.signal.aborted) setDefaults({ owner, error: reason instanceof Error ? reason.message : String(reason) });
+    });
+    return () => request.abort();
+  }, [needsDefaults, owner]);
+  const currentDefaults = defaults?.owner === owner ? defaults : undefined;
   const context = useRef({ owner, visible: props.visible }); context.current = { owner, visible: props.visible };
   useEffect(() => { setCreating(false); setError(undefined); flight.current = false; }, [owner, props.visible]);
   const loading = props.create === undefined && !projection.loaded;
@@ -43,7 +60,8 @@ export function MobileObjectiveSheet(props: MobileObjectiveSheetProps) {
   };
   const view: MobileObjectiveViewProps = { colors: props.colors, locale: props.locale, dark: props.dark,
     objective: projection.objective, initial: projection.initial ?? { text: props.initialText ?? "" },
-    error: error ?? projection.error, disabled: props.disabled || loading || props.api?.writable === false, busy,
+    defaults: currentDefaults?.value, limitsUnavailable: needsDefaults && (!currentDefaults || currentDefaults.error !== undefined),
+    error: error ?? projection.error ?? currentDefaults?.error, disabled: props.disabled || loading || props.api?.writable === false, busy,
     onSet: input => void set(input), onPause: () => void projection.mutate("pause"),
     onResume: () => void projection.mutate("resume"), onClear: () => void projection.mutate("clear") };
   const retry = props.api === undefined ? undefined : () => {

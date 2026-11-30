@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
 import { LocalBackendRuntimeSetup } from "./LocalBackendRuntimeSetup.js";
+import { SetupMigrationSettings } from "./SetupMigrationSettings.js";
 import { UsageHistorySection } from "./UsageHistorySection.js";
 import { ProviderAccountBalance } from "./ProviderAccountBalance.js";
 import { ProviderAccountResets } from "./ProviderAccountResets.js";
@@ -351,6 +352,7 @@ export function SettingsPage({ controller, snapshot, activeTargetId, locale, t, 
                 <SettingsPageSection id="appearance"><SettingsSectionHeading title={t("settings.appearance")} body={t("settings.appearanceBody")} /><AppearanceSettings controller={controller} locale={locale} theme={controller.state.preferences.theme} onSuccess={showSuccess} onOpenPi={() => selectSubsection("pi")} showHeading={false} t={t} /></SettingsPageSection>
                 <SettingsPageSection id="general"><SettingsSectionHeading title={t("settings.applicationBehavior")} body={t("settings.applicationBehaviorBody")} /><GeneralSettings controller={controller} snapshot={snapshot} runAction={runAction} onSuccess={showSuccess} showHeading={false} t={t} /></SettingsPageSection>
                 <SettingsPageSection id="policy"><SettingsSectionHeading title={t("settings.policy")} body={t("settings.policyBody")} /><PolicySettings controller={controller} snapshot={snapshot} runAction={runAction} showHeading={false} t={t} /></SettingsPageSection>
+                {controller.setupMigration && <SetupMigrationSettings key={controller.setupMigration.owner} api={controller.setupMigration} t={t} />}
               </>)}
             {section === "personalization" && <SettingsPageSection id="personalization"><PersonalizationSettings controller={controller} snapshot={snapshot} runAction={personalizationRunAction} onSuccess={showSuccess} t={t} /></SettingsPageSection>}
             {section === "shortcuts" && <SettingsPageSection id="shortcuts"><AppShortcutsSettings controller={controller} overrides={controller.state.preferences.appShortcutOverrides} t={t} /><DedicatedHardwareSettings t={t} bridge={dedicatedHardwareBridge} listSkills={controller.listSkills} serverId={controller.state.activeProfile?.serverId} connected={controller.state.connectionState === "connected"} /><GamepadSettings t={t} listSkills={controller.listSkills} serverId={controller.state.activeProfile?.serverId} connected={controller.state.connectionState === "connected"} /></SettingsPageSection>}

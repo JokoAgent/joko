@@ -1105,6 +1105,10 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   serverAccess?(): import('@joko/connection-transport/server-access').ServerAccessClient;
   taskActivity?(): import('@joko/connection-transport').TaskActivityPort;
   taskCopyChannel?(signal?: AbortSignal): import("./task-copy-ui.js").TaskCopyChannel;
+  readSetupOverrides?(signal: AbortSignal, requireSetupItems?: boolean): Promise<import("@joko/contracts").SetupSettingsOverrides | undefined>;
+  inspectSetupDestination?(signal: AbortSignal): Promise<boolean>;
+  applySetupSettingsGroup?(group: import("./setup-migration.js").SetupGroupPreview, operationId: string, signal: AbortSignal): Promise<Operation>;
+  readSetupSettingsOperation?(operationId: string, signal: AbortSignal): Promise<Operation | undefined>;
   inputHandoffApi(openLive?: (peer: DevicePeerRouteIdentity, requestId: string, signal: AbortSignal) => Promise<void>): InputHandoffApi;
   providerSharingApi(): ProviderSharingApi;
   partnerNetworkApi(): PartnerNetworkApi;
@@ -6197,19 +6201,19 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     sessionId: string,
     expectedSessionGeneration: bigint,
     text: string,
-    limits: ObjectiveLimitsView = {},
+    limits?: ObjectiveLimitsView,
     signal?: AbortSignal
   ): Promise<ObjectiveView> {
     requireObjectiveSessionId(sessionId);
     if (expectedSessionGeneration < 1n) throw new GatewayError("An Objective requires a valid task generation.");
     const objectiveText = requireObjectiveText(text);
-    const normalizedLimits = normalizeObjectiveLimits(limits);
+    const normalizedLimits = limits === undefined ? undefined : normalizeObjectiveLimits(limits);
     const scope = this.captureActionScope(signal);
     const response = await createClient(ObjectiveService, scope.transport).setObjective({
       requestId: randomUuid(),
       sessionId,
       text: objectiveText,
-      limits: {
+      limits: normalizedLimits && {
         ...(normalizedLimits.tokenBudget === undefined ? {} : { tokenBudget: BigInt(normalizedLimits.tokenBudget) }),
         ...(normalizedLimits.maximumTurns === undefined ? {} : { maximumTurns: normalizedLimits.maximumTurns }),
         ...(normalizedLimits.noProgressTurnLimit === undefined ? {} : { noProgressTurnLimit: normalizedLimits.noProgressTurnLimit })
@@ -6219,7 +6223,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     scope.signal.throwIfAborted();
     const objective = mapObjectiveMutation(response.objective, sessionId);
     if (objective.text !== objectiveText || objective.sessionGeneration !== expectedSessionGeneration
-      || !objectiveLimitsEqual(objective, normalizedLimits)) {
+      || normalizedLimits !== undefined && !objectiveLimitsEqual(objective, normalizedLimits)) {
       throw new GatewayError("Orchestrator returned a mismatched Objective.");
     }
     return objective;
@@ -11887,6 +11891,40 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         }
       }
     }, true);
+  }
+
+  private readSetupSnapshot(inspectComputer: boolean, signal: AbortSignal) {
+    if (!this.#profile || !this.#authKey || this.#taskSharing) throw new GatewayError("Portable settings require an ordinary paired connection.");
+    const transport = this.#transportFactory(this.#profile.origin, this.#authKey);
+    return createClient(SettingsService, transport).getSetupSettingsOverrides({ inspectComputer }, { signal, timeoutMs: 15_000 });
+  }
+
+  async readSetupOverrides(signal: AbortSignal, requireSetupItems = false) {
+    const result = await this.readSetupSnapshot(requireSetupItems, signal);
+    if (requireSetupItems && result.hasSetupItems !== true) return undefined;
+    return result.overrides;
+  }
+
+  async inspectSetupDestination(signal: AbortSignal) {
+    return (await this.readSetupSnapshot(true, signal)).newComputer === true;
+  }
+
+  async applySetupSettingsGroup(group: import("./setup-migration.js").SetupGroupPreview, operationId: string, signal: AbortSignal) {
+    if (this.#taskSharing) throw new GatewayError("Portable settings require an ordinary paired connection.");
+    return this.submit({ case: "applySetupSettingsGroup", value: { group: group.mutation } }, true, [], signal, undefined, operationId, true);
+  }
+
+  async readSetupSettingsOperation(operationId: string, signal: AbortSignal) {
+    if (this.#taskSharing) throw new GatewayError("Portable settings require an ordinary paired connection.");
+    return (await createClient(OperationService, this.requireTransport()).getOperation({ operationId }, { signal, timeoutMs: 15_000 })).operation;
+  }
+
+  async updateGoalSettings(patch: Parameters<OperationApi["updateGoalSettings"]>[0]): Promise<void> {
+    const resetAll = "resetAll" in patch, values = "resetAll" in patch ? undefined : patch;
+    const limit = (value: number | null | undefined) => value === undefined ? undefined : value === null ? {} : { value: BigInt(value) };
+    await this.submit({ case: "updateGoalSettings", value: { resetAll, patch: values && {
+      maximumTurns: limit(values.maximumTurns), tokenBudget: limit(values.tokenBudget), noProgressTurnLimit: limit(values.noProgressTurnLimit)
+    } } }, true);
   }
 
   async updateAgentResourceSettings(
@@ -20861,6 +20899,11 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
     revision: settings?.revision?.value ?? 0n,
     taskModelGroupsAvailable: settings.taskModelGroupsAvailable,
     schedulePullRequestFollowAvailable: settings.schedulePullRequestFollowAvailable,
+    setupOverrides: settings.setupOverrides,
+    objectiveDefaults: settings.objectiveDefaults && {
+      maximumTurns: settings.objectiveDefaults.maximumTurns, noProgressTurnLimit: settings.objectiveDefaults.noProgressTurnLimit,
+      tokenBudget: settings.objectiveDefaults.tokenBudget === undefined ? undefined : Number(settings.objectiveDefaults.tokenBudget)
+    },
     providers: (settings?.providers ?? []).map(mapProviderConfiguration),
     credentials: (settings?.credentials ?? []).map(mapCredential),
     mcpServers: (settings?.mcpServers ?? []).map(mapMcpServer),

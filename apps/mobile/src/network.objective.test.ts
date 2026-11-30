@@ -1,6 +1,6 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { EntityVersionSchema, GetOperationResponseSchema, ObjectiveSchema, ObjectiveStatus,
+import { EntityVersionSchema, GetOperationResponseSchema, GetSettingsResponseSchema, ObjectiveSchema, ObjectiveStatus,
   SetObjectiveRequestSchema, SetObjectiveResponseSchema, OperationState } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mobileNetwork, type PairedCredential } from "./network";
@@ -18,6 +18,23 @@ const objective = () => create(ObjectiveSchema, { sessionId: "task", text: "Fini
   sessionGeneration: 7n, ownerGeneration: 2n, noProgressTurnLimit: 3, startedAt: { seconds: 10n }, version: { revision: { value: 9n }, generation: 2n } });
 afterEach(() => vi.restoreAllMocks());
 describe("mobile objective generated boundary", () => {
+  it("reads this node's three effective defaults and rejects unusable native limits", async () => {
+    let response = create(GetSettingsResponseSchema, { settings: { objectiveDefaults: { maximumTurns: 7, tokenBudget: 600_000n } } });
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      expect(String(url)).toBe(`${credential.origin}/joko.v1.SettingsService/GetSettings`);
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer private-auth");
+      return new Response(toBinary(GetSettingsResponseSchema, response), { headers: { "content-type": "application/proto" } });
+    });
+    const signal = new AbortController().signal;
+    await expect(mobileNetwork.getObjectiveDefaults!(credential, signal)).resolves.toEqual({ maximumTurns: 7, tokenBudget: 600_000, noProgressTurnLimit: null });
+    response.settings!.objectiveDefaults!.noProgressTurnLimit = 1_001;
+    await expect(mobileNetwork.getObjectiveDefaults!(credential, signal)).rejects.toThrow("objective limit");
+    response = create(GetSettingsResponseSchema, { settings: {} });
+    await expect(mobileNetwork.getObjectiveDefaults!(credential, signal)).resolves.toBeUndefined();
+    const retired = new AbortController(); retired.abort();
+    await expect(mobileNetwork.getObjectiveDefaults!(credential, retired.signal)).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
   it("omits untouched limits and preserves explicit unlimited values over the authenticated wire", async () => {
     const requests: ReturnType<typeof fromBinary<typeof SetObjectiveRequestSchema>>[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {

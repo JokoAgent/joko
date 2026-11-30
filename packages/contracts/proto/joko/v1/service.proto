@@ -286,6 +286,7 @@ service CredentialService {
 
 service SettingsService {
   rpc GetSettings(GetSettingsRequest) returns (GetSettingsResponse);
+  rpc GetSetupSettingsOverrides(GetSetupSettingsOverridesRequest) returns (GetSetupSettingsOverridesResponse);
   rpc PreviewProviderModels(PreviewProviderModelsRequest) returns (PreviewProviderModelsResponse);
 }
 
@@ -2586,6 +2587,16 @@ message GetSettingsRequest {}
 
 message GetSettingsResponse {
   SettingsSnapshot settings = 1;
+}
+
+message GetSetupSettingsOverridesRequest {
+  bool inspect_computer = 1;
+}
+
+message GetSetupSettingsOverridesResponse {
+  SetupSettingsOverrides overrides = 1;
+  optional bool new_computer = 2;
+  optional bool has_setup_items = 3;
 }
 
 message ProviderModelPreviewRoute {

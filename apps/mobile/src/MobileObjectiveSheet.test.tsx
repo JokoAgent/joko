@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MobileObjectiveApi, MobileObjective } from "./mobile-objective";
+import type { MobileObjectiveApi, MobileObjective, MobileObjectiveLimits } from "./mobile-objective";
 
 vi.mock("react-native", () => ({
   Platform: { OS: "android" }, StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 },
@@ -42,6 +42,31 @@ async function press(label: string) {
   expect(button, label).toBeDefined(); await act(async () => button!.click());
 }
 describe("mobile objective form and source ownership", () => {
+  it("keeps the active node's nonpreset and unlimited settings when a single limit is edited", async () => {
+    const first = api(), second = api("another-task");
+    let resolveOld!: (limits: MobileObjectiveLimits) => void;
+    const old = new Promise<MobileObjectiveLimits>(resolve => { resolveOld = resolve; });
+    const readDefaults = vi.fn(async (owner: string) => owner === "owner" ? old : { maximumTurns: 7, tokenBudget: 600_000, noProgressTurnLimit: null });
+    await render(first, { readDefaults });
+    await press("Advanced settings");
+    expect(host.querySelector('[aria-label="Maximum turns, Unlimited"]')).toBeNull();
+    await render(second, { readDefaults });
+    await act(async () => resolveOld({ maximumTurns: 98, tokenBudget: null, noProgressTurnLimit: 3 }));
+    await press("Advanced settings");
+    await press("Maximum turns, 7"); await press("20");
+    await press("Start objective");
+    expect(second.set).toHaveBeenCalledWith({ text: "Reach the result", limits: { maximumTurns: 20, tokenBudget: 600_000, noProgressTurnLimit: null } }, expect.any(AbortSignal));
+    expect(first.set).not.toHaveBeenCalled();
+  });
+  it("keeps an untouched creation request inheriting node defaults even when the preview cannot be read", async () => {
+    const value = api(), readDefaults = vi.fn(async () => { throw new Error("Cannot read the limits"); });
+    await render(value, { readDefaults });
+    await press("Advanced settings");
+    expect(host.textContent).toContain("Cannot read the limits");
+    expect(host.querySelector('[aria-label="Turns without progress, 3"]')).toBeNull();
+    await press("Start objective");
+    expect(value.set).toHaveBeenCalledWith({ text: "Reach the result" }, expect.any(AbortSignal));
+  });
   it("keeps edited limits and text after failure and starts once with explicit unlimited no-progress turns", async () => {
     const value = api(), closed = vi.fn(), saved = vi.fn();
     vi.mocked(value.set).mockRejectedValueOnce(new Error("Connection lost"));

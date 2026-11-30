@@ -26,6 +26,7 @@ export const DEFAULT_OBJECTIVE_DIALOG_LIMITS: ObjectiveDialogLimits = {
 export function ObjectiveDialog({
   open,
   objective,
+  defaults,
   initialText = "",
   ownerDocument,
   t,
@@ -35,11 +36,12 @@ export function ObjectiveDialog({
 }: {
   readonly open: boolean;
   readonly objective?: ObjectiveView;
+  readonly defaults?: ObjectiveLimitsView;
   readonly initialText?: string;
   readonly ownerDocument?: Document;
   readonly t: Translator;
   readonly onClose: () => void;
-  readonly onSubmit: (text: string, limits: ObjectiveDialogLimits) => Promise<void>;
+  readonly onSubmit: (text: string, limits: ObjectiveDialogLimits, inheritDefaults?: boolean) => Promise<void>;
   readonly onSaved?: () => void;
 }): JSX.Element {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -47,9 +49,11 @@ export function ObjectiveDialog({
   const [limits, setLimits] = useState<ObjectiveDialogLimits>(DEFAULT_OBJECTIVE_DIALOG_LIMITS);
   const [advanced, setAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [limitsEdited, setLimitsEdited] = useState(false);
   const [error, setError] = useState<string>();
 
   useEffect(() => {
+    setLimitsEdited(false);
     if (!open) {
       setText("");
       setLimits(DEFAULT_OBJECTIVE_DIALOG_LIMITS);
@@ -59,10 +63,11 @@ export function ObjectiveDialog({
       return;
     }
     setText(objective?.text ?? initialText);
-    setLimits(objective === undefined ? DEFAULT_OBJECTIVE_DIALOG_LIMITS : {
-      maximumTurns: objective.maximumTurns ?? null,
-      tokenBudget: objective.tokenBudget ?? null,
-      noProgressTurnLimit: objective.noProgressTurnLimit ?? null
+    const limits = objective ?? defaults;
+    setLimits(limits === undefined ? DEFAULT_OBJECTIVE_DIALOG_LIMITS : {
+      maximumTurns: limits.maximumTurns ?? null,
+      tokenBudget: limits.tokenBudget ?? null,
+      noProgressTurnLimit: limits.noProgressTurnLimit ?? null
     });
     setAdvanced(false);
     setError(undefined);
@@ -74,7 +79,8 @@ export function ObjectiveDialog({
     setSaving(true);
     setError(undefined);
     try {
-      await onSubmit(trimmed, limits);
+      if (!objective && !limitsEdited) await onSubmit(trimmed, limits, true);
+      else await onSubmit(trimmed, limits);
       onSaved?.();
       onClose();
     } catch (reason) {
@@ -118,7 +124,7 @@ export function ObjectiveDialog({
         {advanced ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
         {t("objective.advanced")}
       </button>
-      {advanced && <div className="objective-dialog__advanced">
+      {advanced && <div className="objective-dialog__advanced" onChange={() => setLimitsEdited(true)}>
         <small>{t("objective.advancedHint")}</small>
         <ObjectiveLimitRow label={t("objective.maximumTurns")} value={limits.maximumTurns} presets={MAXIMUM_TURN_PRESETS} disabled={saving} unlimitedLabel={t("objective.unlimited")} onChange={(maximumTurns) => setLimits((current) => ({ ...current, maximumTurns }))} />
         <ObjectiveLimitRow label={t("objective.tokenBudget")} value={limits.tokenBudget} presets={TOKEN_BUDGET_PRESETS} disabled={saving} unlimitedLabel={t("objective.unlimited")} format={formatTokens} onChange={(tokenBudget) => setLimits((current) => ({ ...current, tokenBudget }))} />

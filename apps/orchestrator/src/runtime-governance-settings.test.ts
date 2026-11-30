@@ -20,6 +20,23 @@ afterEach(() => {
 });
 
 describe("RuntimeGovernanceSettingsRepository", () => {
+  it("recovers explicit default choices and recognizes only observable overrides in pre-existing v1 rows", () => {
+    const directory = mkdtempSync(join(tmpdir(), "joko-portable-settings-"));
+    directories.push(directory);
+    const path = join(directory, "operations.sqlite");
+    let store = new OperationalStore(path);
+    try {
+      store.setSetting("service", "orchestrator", AGENT_RESOURCE_SETTING_KEY,
+        { format: 1, maxConcurrentCommands: 8, processPriority: "normal", capToolchainThreads: false });
+      let repository = new RuntimeGovernanceSettingsRepository({ store });
+      expect(repository.agentResourceSnapshot().overrides).toEqual({ maxConcurrentCommands: 8 });
+      repository.updateAgentResource({ capToolchainThreads: false });
+      store.close(); store = new OperationalStore(path);
+      repository = new RuntimeGovernanceSettingsRepository({ store });
+      expect(repository.agentResourceSnapshot().overrides).toEqual({ maxConcurrentCommands: 8, capToolchainThreads: false });
+      expect(repository.resetAgentResource().overrides).toEqual({});
+    } finally { store.close(); }
+  });
   it("uses existing-git by default and fences every explicit mode and reset by revision", () => {
     const store = new OperationalStore(":memory:");
     try {

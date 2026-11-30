@@ -2420,6 +2420,7 @@ export function VisualHarness(): JSX.Element {
         return { sessionId: id, generation: next.generation };
       },
       getSessionRuntimeControl: undefined,
+      setupMigration: undefined,
       hasPendingDeviceNameUpdate: () => false
     } satisfies Partial<AppController>;
     const fallbackMethods = new Map<PropertyKey, () => Promise<undefined>>();

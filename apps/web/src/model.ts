@@ -5316,6 +5316,8 @@ export type ModelFavoriteMutationView =
   | { readonly kind: "remove"; readonly favoriteId: string };
 
 export interface SettingsView {
+  readonly setupOverrides?: import("@joko/contracts").SetupSettingsOverrides;
+  readonly objectiveDefaults?: ObjectiveLimitsView;
   readonly revision: bigint;
   readonly taskModelGroupsAvailable?: boolean;
   readonly schedulePullRequestFollowAvailable?: boolean;
@@ -7192,6 +7194,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     targetId: string | undefined,
     patch: { readonly enabled: boolean } | { readonly reset: true }
   ): Promise<void>;
+  updateGoalSettings(patch: Partial<Record<keyof ObjectiveLimitsView, number | null>> | { readonly resetAll: true }): Promise<void>;
   updateAgentResourceSettings(patch: Partial<Pick<AgentResourceSettingsView,
     "maxConcurrentCommands" | "processPriority" | "capToolchainThreads">> | { readonly resetAll: true }): Promise<void>;
   updateCollaborationSettings(patch: Partial<Pick<CollaborationSettingsView,

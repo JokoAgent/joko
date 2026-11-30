@@ -8,6 +8,7 @@ import "joko/v1/capability.proto";
 import "joko/v1/common.proto";
 import "joko/v1/interaction.proto";
 import "joko/v1/model.proto";
+import "joko/v1/objective.proto";
 import "joko/v1/tool.proto";
 
 enum ThemePreference {
@@ -949,6 +950,138 @@ message SettingsSnapshot {
   ModelFavoriteSettings model_favorites = 32;
   bool task_model_groups_available = 33;
   bool schedule_pull_request_follow_available = 34;
+  // Present on nodes that can preview and apply portable settings groups.
+  SetupSettingsOverrides setup_overrides = 35;
+  ObjectiveLimits objective_defaults = 36;
+}
+
+// Only explicitly set values are populated. Reset flags are never portable.
+message SetupSettingsOverrides {
+  AgentResourceSettingsPatch agent_resource = 1;
+  CollaborationSettingsPatch collaboration = 2;
+  GitSafetySettingsPatch git_safety = 3;
+  SetupToggleSetting silent_encrypted_retry = 4;
+  SetupToggleSetting session_runtime_fallback = 5;
+  SetupMemorySettings memory = 6;
+  ModelRouteRefList auxiliary_models = 7;
+  SetupSubagentSettings subagent_models = 8;
+  SetupModelVisibility model_visibility = 9;
+  SetupModelPriceOverrides model_price_overrides = 10;
+  SetupGoalSettings goal = 11;
+  // An unreadable or oversized group was omitted from this snapshot.
+  bool partial = 64;
+}
+
+// An empty message advertises a supported toggle with no explicit choice.
+message SetupToggleSetting {
+  optional bool enabled = 1;
+}
+
+message SetupBackendMemorySetting {
+  string backend_id = 1;
+  BackendMemoryKind kind = 2;
+  optional bool enabled = 3;
+}
+
+// Only preferences move between computers. Backend entries identify the
+// corresponding local runtime on each node.
+message SetupMemorySettings {
+  optional bool maker_enabled = 1;
+  SetupBackendMemorySetting pi = 2;
+  SetupBackendMemorySetting codex = 3;
+  SetupBackendMemorySetting claude_code = 4;
+}
+
+message SetupSubagentSettings {
+  // IDs identify the node's unique corresponding native runtime. A mutation
+  // identifies only the destination runtimes for the supplied choices.
+  string claude_backend_id = 1;
+  ModelKey claude_model = 2;
+  string codex_backend_id = 3;
+  optional bool codex_smart_routing_enabled = 4;
+}
+
+message SetupDisabledProvider {
+  string backend_id = 1;
+  string provider_id = 2;
+}
+
+message SetupModelVisibility {
+  repeated SetupDisabledProvider disabled_providers = 1;
+  repeated ModelRouteRef disabled_models = 2;
+}
+
+// Historical reference costs retain their native precision, including a known
+// free price and the independent one-hour cache-write rate.
+message SetupTokenPrices {
+  optional double input = 1;
+  optional double output = 2;
+  optional double cache_read = 3;
+  optional double cache_write = 4;
+  optional double cache_write_1h = 5;
+}
+
+message SetupPriceLongContext {
+  uint64 input_token_threshold = 1;
+  optional uint64 fast_input_token_threshold = 2;
+  optional double fast_mode_multiplier = 3;
+  double input_multiplier = 4;
+  double output_multiplier = 5;
+  double cache_read_multiplier = 6;
+  double cache_write_multiplier = 7;
+}
+
+message SetupPriceTariff {
+  string currency_code = 1;
+  string variant = 2;
+  SetupTokenPrices cost = 3;
+  optional uint64 min_input_tokens = 4;
+  optional uint64 max_input_tokens = 5;
+  string effective_from = 6;
+  optional string effective_until = 7;
+  string source_url = 8;
+  string verified_at = 9;
+}
+
+message SetupPriceTariffs { repeated SetupPriceTariff values = 1; }
+
+message SetupReferencePricing {
+  ModelPriceSource source = 1;
+  string currency_code = 2;
+  google.protobuf.Timestamp updated_at = 3;
+  SetupPriceTariffs tariffs = 4;
+  optional bool cache_read_available = 5;
+  optional bool cache_write_available = 6;
+  optional double fast_mode_multiplier = 7;
+  SetupPriceLongContext long_context = 8;
+}
+
+message SetupPriceReference {
+  google.protobuf.Timestamp captured_at = 1;
+  SetupTokenPrices cost = 2;
+  SetupReferencePricing pricing = 3;
+}
+
+message SetupModelPriceEntry {
+  ModelRouteRef route = 1;
+  SetupTokenPrices values = 2;
+  optional ModelPriceCurrency currency = 3;
+  bool clear_cache_read = 4;
+  bool clear_cache_write = 5;
+  SetupPriceReference base_reference = 6;
+  google.protobuf.Timestamp updated_at = 7;
+}
+
+message SetupModelPriceOverrides { repeated SetupModelPriceEntry entries = 1; }
+
+// A present empty limit is an explicit choice of unlimited. An absent limit
+// leaves that field under its current owner.
+message SetupGoalLimit { optional uint64 value = 1; }
+
+message SetupGoalSettings {
+  SetupGoalLimit maximum_turns = 1;
+  SetupGoalLimit token_budget = 2;
+  SetupGoalLimit no_progress_turn_limit = 3;
 }
 
 message AppearanceSettingsPatch {

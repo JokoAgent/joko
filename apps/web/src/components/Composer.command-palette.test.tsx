@@ -459,7 +459,7 @@ it("sets, clears, and opens the application-owned /goal with fresh ownership and
     baseSession.id,
     baseSession.generation,
     "Ship the complete feature",
-    { noProgressTurnLimit: 3 },
+    undefined,
     expect.any(AbortSignal)
   );
   expect(setView.api.send).not.toHaveBeenCalled();

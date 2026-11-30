@@ -9,8 +9,8 @@ import { createConnectTransport } from "@connectrpc/connect-node";
 import { CreateTargetMutationSchema, OperationMutationSchema, OperationState, PermissionMode, PortableSessionService, PortableTaskCopyPartKind,
   RunState, SetWorkspaceTrustMutationSchema, WorkspaceKind } from "@joko/contracts";
 import { afterEach, expect, it } from "vitest";
-import { chromium, type Browser, type Page, type Request } from "playwright-core";
-import { routeFixtureDiscovery, waitFor } from "./fixture.js";
+import { chromium, type Browser, type Request } from "playwright-core";
+import { pairMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 import type { PairedClient } from "./connect-clients.js";
@@ -225,9 +225,9 @@ mountedIt("copies from the mounted task menu and opens the authoritative destina
   await routeFixtureDiscovery(context, source.baseUrl);
   const page = await context.newPage();
   await page.goto(`${source.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
-  await pairPage(page, destination, "Copy destination");
+  await pairMountedNode(page, destination, "Copy destination");
   await page.getByRole("button", { name: "Disconnect", exact: true }).click({ timeout: 20_000 });
-  await pairPage(page, source, "Copy source");
+  await pairMountedNode(page, source, "Copy source");
   await page.goto(`${source.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
   await page.locator('.session-header-menu summary[aria-label="Actions for Mounted task for direct copy"]')
     .click({ timeout: 25_000 });
@@ -298,17 +298,6 @@ afterEach(async () => {
   browser = undefined;
   await Promise.allSettled(fixtures.splice(0).map(fixture => fixture.close()));
 });
-
-async function pairPage(page: Page, fixture: RealPiSystemFixture, name: string): Promise<void> {
-  const { challenge } = await fixture.anonymous.connection.beginPairing({ deviceDisplayName: name });
-  await page.locator(".connection-tabs > button").nth(2).click({ timeout: 20_000 });
-  await page.locator("details.device-authorization__manual > summary").click();
-  await page.getByLabel("Joko node address").fill(fixture.baseUrl);
-  await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge!.challengeId));
-  await page.getByLabel("Device name").fill(name);
-  await page.locator("form.pair-form button[type=submit]").click();
-  await page.locator(".connection-card").waitFor({ state: "hidden", timeout: 25_000 });
-}
 
 async function trustWorkspace(owner: PairedClient, workspaceId: string): Promise<void> {
   const result = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, {

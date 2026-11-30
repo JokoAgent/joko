@@ -24,6 +24,7 @@ import {
   providerRateLimitSettingKey
 } from "./provider-rate-limit.js";
 import type { EnqueueResult, SessionHost } from "./session-host.js";
+import { DEFAULT_GOAL_SETTINGS, type GoalSettings } from "./runtime-governance-settings.js";
 
 const EVENT_PAGE_SIZE = 1_000;
 const DISPATCH_REJECTION_MAXIMUM = 4;
@@ -40,6 +41,7 @@ type ObjectiveSessionHost = Pick<
 >;
 
 export interface ObjectiveManagerOptions {
+  readonly readGoalDefaults?: () => GoalSettings;
   readonly store: OperationalStore;
   readonly sessionHost: ObjectiveSessionHost;
   readonly now?: () => number;
@@ -94,6 +96,7 @@ interface TurnEvidence {
 
 /** Single-Session autonomous Objective owner. Collaboration Goals are not part of this lifecycle. */
 export class ObjectiveManager {
+  readonly #readGoalDefaults: () => GoalSettings;
   readonly #store: OperationalStore;
   readonly #sessionHost: ObjectiveSessionHost;
   readonly #now: () => number;
@@ -105,6 +108,7 @@ export class ObjectiveManager {
   #closed = false;
 
   constructor(options: ObjectiveManagerOptions) {
+    this.#readGoalDefaults = options.readGoalDefaults ?? (() => DEFAULT_GOAL_SETTINGS);
     this.#store = options.store;
     this.#sessionHost = options.sessionHost;
     this.#now = options.now ?? Date.now;
@@ -148,6 +152,10 @@ export class ObjectiveManager {
     let abortRunId: string | undefined;
     await this.#withLock(input.sessionId, async () => {
       this.#assertOpen();
+      const inherit = input.tokenBudget === undefined && input.maximumTurns === undefined && input.noProgressTurnLimit === undefined;
+      const original = this.#store.findOperation(input.operationId);
+      const legacy = original?.kind === "set_objective" && original.body !== null && typeof original.body === "object"
+        && !Object.hasOwn(original.body, "inheritDefaultLimits");
       const execution = this.#store.runOperation(
         {
           id: input.operationId,
@@ -155,6 +163,7 @@ export class ObjectiveManager {
           body: {
             sessionId: input.sessionId,
             text: input.text,
+            ...(legacy ? {} : { inheritDefaultLimits: inherit }),
             tokenBudget: input.tokenBudget ?? null,
             maximumTurns: input.maximumTurns ?? null,
             noProgressTurnLimit: input.noProgressTurnLimit === undefined ? DEFAULT_NO_PROGRESS_TURN_LIMIT : input.noProgressTurnLimit,
@@ -167,14 +176,16 @@ export class ObjectiveManager {
           if (pending?.queue?.state === "accepted") {
             cancelAcceptedObjectivePending(store, pending, `objective:set:${input.operationId}`, this.#now());
           }
+          const limits = inherit ? this.#readGoalDefaults() : {
+            tokenBudget: input.tokenBudget, maximumTurns: input.maximumTurns,
+            noProgressTurnLimit: input.noProgressTurnLimit === undefined ? DEFAULT_NO_PROGRESS_TURN_LIMIT : input.noProgressTurnLimit
+          };
           let objective = store.putObjective({
             sessionId: input.sessionId,
             text: input.text,
-            ...(input.tokenBudget === undefined ? {} : { tokenBudget: input.tokenBudget }),
-            ...(input.maximumTurns === undefined ? {} : { maximumTurns: input.maximumTurns }),
-            ...(input.noProgressTurnLimit === null ? {} : {
-              noProgressTurnLimit: input.noProgressTurnLimit ?? DEFAULT_NO_PROGRESS_TURN_LIMIT
-            }),
+            ...(limits.tokenBudget == null ? {} : { tokenBudget: limits.tokenBudget }),
+            ...(limits.maximumTurns == null ? {} : { maximumTurns: limits.maximumTurns }),
+            ...(limits.noProgressTurnLimit == null ? {} : { noProgressTurnLimit: limits.noProgressTurnLimit }),
             ...(input.expectedSessionGeneration === undefined
               ? {}
               : { expectedSessionGeneration: input.expectedSessionGeneration }),

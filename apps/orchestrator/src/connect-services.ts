@@ -365,6 +365,10 @@ import {
   sessionRuntimeFallbackCustomized
 } from "./session-runtime-fallback.js";
 import {
+  reconcileSilentEncryptedRetry, SILENT_ENCRYPTED_RETRY_DEFAULT_ENABLED, SILENT_ENCRYPTED_RETRY_SETTING_KEY,
+  silentEncryptedRetryOverride, supportsSilentEncryptedRetry
+} from "./silent-encrypted-retry.js";
+import {
   materializedNativeStateObservation,
   nativeStateObservationIsCurrent,
   SESSION_NATIVE_STATE_OBSERVATION_SETTING_KEY,
@@ -458,10 +462,16 @@ import type { DiscoveredNodeRecord } from "./lan-discovery.js";
 import type { MessageSearchEmbeddingCoordinator, MessageSearchSemanticMode } from "./message-search-embedding.js";
 import { LANGUAGE_TOOL_SETTING_KEY, languageToolsEnabled } from "./lsp-tool-bridge.js";
 import {
+  backendMemoryRole,
   MAKER_MEMORY_SETTING_KEY,
   type MakerMemoryBackendRole,
   type MakerMemoryController
 } from "./maker-memory.js";
+import { applySetupMemorySettings, setupMemoryOverrides } from "./setup-memory-settings.js";
+import { applySetupAuxiliaryModels, applySetupSubagentSettings, setupSubagentOverrides, setupSubagentTargets } from "./setup-model-settings.js";
+import { applySetupModelVisibility, setupModelVisibility } from "./setup-model-visibility.js";
+import { applySetupModelPrices, setupModelPriceOverrides } from "./setup-model-prices.js";
+import { effectiveGoalLimits, readGoalPatch, setupGoalOverrides } from "./setup-goal-settings.js";
 import {
   createModelRouteCatalog,
   normalizePromptRecommendationSettings,
@@ -1080,6 +1090,8 @@ function jokoConnectCode(error: import("@joko/core").PublicError): Code {
 
 interface OperationOutcome {
   readonly accepted: boolean;
+  readonly setupSettingsGroup?: { readonly appliedFields: number; readonly retainedFields: number; readonly priorityChanged?: boolean;
+    readonly nativeMemoryChanges?: "all" | readonly string[]; readonly smartRoutingBackendId?: string; readonly refreshModelAccess?: boolean };
   readonly workspaceTextFileWriteJson?: string;
   readonly inputTraceparent?: string;
   readonly pickedDirectory?: PickedExtensionDirectory;
@@ -1251,8 +1263,6 @@ const EVENT_STREAM_PAGE_SIZE = 1_000;
 const STORE_QUERY_PAGE_SIZE = 100_000;
 const BROWSER_PROVIDER_ID = "browser";
 const MANAGED_PROVIDER_CATALOG_CAPABILITY = "provider.managed_catalog";
-const SILENT_ENCRYPTED_RETRY_SETTING_KEY = "settings.personalization.silent_encrypted_retry";
-const SILENT_ENCRYPTED_RETRY_DEFAULT_ENABLED = true;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const RUNTIME_GENERATION = BigInt(Date.now());
 
@@ -4870,6 +4880,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
       await refreshNativeMemoryStatuses(dependencies, context.signal);
       return { settings: settingsSnapshot(dependencies) };
     },
+    getSetupSettingsOverrides: (request, context) => {
+      authenticate(context);
+      return { overrides: setupSettingsOverrides(dependencies), ...(request.inspectComputer ? setupComputerFacts(dependencies) : {}) };
+    },
     previewProviderModels: async (request, context) => {
       const connection = authenticate(context);
       const { backend, api, endpoint, modelsEndpoint, purpose } = providerModelPreviewRoute(dependencies, request.route);
@@ -7253,6 +7267,11 @@ function operationResult(
   if (outcome.accepted && outcome.workspaceTextFileWriteJson !== undefined) return create(contract.OperationResultSchema, {
     payload: { case: "workspaceTextFileWrite", value: fromJsonString(contract.WriteWorkspaceTextFileResponseSchema, outcome.workspaceTextFileWriteJson) }
   });
+  if (outcome.accepted && outcome.setupSettingsGroup) return create(contract.OperationResultSchema, {
+    payload: { case: "setupSettingsGroup", value: create(contract.SetupSettingsGroupResultSchema, {
+      appliedFields: outcome.setupSettingsGroup.appliedFields, retainedFields: outcome.setupSettingsGroup.retainedFields
+    }) }
+  });
   if (outcome.accepted && outcome.providerAccountReset) return create(contract.OperationResultSchema, {
     payload: { case: "providerAccountReset", value: toProtoAccountResetResult(outcome.providerAccountReset) }
   });
@@ -7837,10 +7856,15 @@ export function outcomeFromRecord(record: OperationRecord<unknown>): OperationOu
     const commitHeadRevision = stringValue(gitCommit["headRevision"]);
     const gitPush = asRecord(response["workspaceGitPush"]);
     const scheduleDeletion = asRecord(response["scheduleDeletion"]);
+    const setup = asRecord(response["setupSettingsGroup"]);
+    const appliedFields = setup["appliedFields"], retainedFields = setup["retainedFields"];
     const memoryReset = response["memoryReset"];
     const withdrawal = asRecord(response["providerModelWithdrawalReview"]);
     return {
       accepted: response["accepted"],
+      ...(typeof appliedFields === "number" && Number.isSafeInteger(appliedFields) && appliedFields >= 0
+        && typeof retainedFields === "number" && Number.isSafeInteger(retainedFields) && retainedFields >= 0
+        ? { setupSettingsGroup: { appliedFields, retainedFields } } : {}),
       ...(typeof response["workspaceTextFileWriteJson"] === "string" ? { workspaceTextFileWriteJson: response["workspaceTextFileWriteJson"] } : {}),
       ...(response["providerAccountReset"] === undefined ? {} : { providerAccountReset: accountResetResultFromRecord(response["providerAccountReset"]) }),
       ...(typeof withdrawal["reviewId"] === "string" && typeof withdrawal["backendId"] === "string"
@@ -11353,6 +11377,16 @@ function backendProviderCredentialSurfaceAdvertised(
   });
 }
 
+function assertModelAccessRoute(backend: BackendDescriptor, catalog: readonly ProviderModel[], providerId: string, modelId: string | undefined) {
+  if (!backend.providers?.some(provider => provider.providerId === providerId) && !catalog.some(model => model.providerId === providerId)) {
+    throw new ConnectError("The selected Provider is not advertised by this Backend instance.", Code.NotFound);
+  }
+  if (modelId !== undefined && !catalog.some(model => model.providerId === providerId && model.modelId === modelId)
+    && !backendProviderCredentialSurfaceAdvertised(backend, providerId, modelId)) {
+    throw new ConnectError("The selected model is not advertised by this Backend instance.", Code.NotFound);
+  }
+}
+
 function withBackendProviderLoginLock<T>(
   dependencies: ConnectServiceDependencies,
   flowId: string,
@@ -11793,6 +11827,21 @@ function mapMcpServerDescriptor(item: NativeMcpServerDescriptor): contract.McpSe
     version: toProtoEntityVersion(item.version, item.runtimeGeneration, item.updatedAt),
     error: item.error === undefined ? undefined : provisioningError("mcp", item.error)
   });
+}
+
+function setupComputerFacts(dependencies: ConnectServiceDependencies) {
+  const configured = Boolean(dependencies.providers?.hasUserProviderConfiguration() || dependencies.mcpRouter?.list().length);
+  const catalog = dependencies.extensionCatalog?.snapshot();
+  const resources = dependencies.piResources?.list() ?? [];
+  const managed = new Set(resources.filter(resource => resource.scope === "managed").map(resource => resource.id));
+  const added = catalog?.entries.filter(entry => entry.installed && !(entry.owner.kind === "resource" && managed.has(entry.owner.resourceId))) ?? [];
+  return {
+    newComputer: !configured && !catalog?.recoveredFromCorruption && added.length === 0,
+    hasSetupItems: Boolean(configured || added.some(entry => entry.source === "market")
+      || resources.some(resource => resource.kind === "skill" && (resource.scope === "global" || resource.scope === "user")
+        && ["installed", "loaded", "disabled", "update_available"].includes(resource.state))
+      || dependencies.remoteHosts?.hasConfiguredHosts() || dependencies.providers?.hasConfiguredNativeApiKey())
+  };
 }
 
 function reconcileExtensionCatalog(dependencies: ConnectServiceDependencies): NativeExtensionCatalogSnapshot {
@@ -14584,12 +14633,6 @@ function nativeDiagnosticLevel(value: contract.DiagnosticLevel): "minimal" | "st
   }
 }
 
-function backendMemoryRole(descriptor: BackendDescriptor): MakerMemoryBackendRole["role"] | undefined {
-  if (descriptor.capabilities.get("memory.native")?.supported === true) return "native_auto_memory";
-  if (descriptor.capabilities.get("memory.compaction_digest")?.supported === true) return "compaction_digest";
-  return undefined;
-}
-
 function updatesActiveLocalMemorySessions(descriptor: BackendDescriptor): boolean {
   return descriptor.capabilities.get("memory.native")?.options?.includes(MEMORY_NATIVE_LIVE_LOCAL_OPTION) === true;
 }
@@ -14800,6 +14843,50 @@ async function reconcileNativeMemorySettings(
   }
 }
 
+function setupSettingsOverrides(
+  dependencies: ConnectServiceDependencies,
+  governance?: ReturnType<RuntimeGovernanceSettingsRepository["snapshot"]>,
+  backendRecords?: ReturnType<ConnectServiceDependencies["store"]["listBackends"]>,
+  subagentSettings?: ReturnType<SubagentModelSettings["snapshot"]>
+): contract.SetupSettingsOverrides | undefined {
+  const repository = dependencies.runtimeGovernance;
+  if (!repository) return undefined;
+  let partial = false;
+  function readGroup<T>(read: () => T) {
+    try { return read(); }
+    catch { partial = true; return undefined; }
+  }
+  const descriptors = readGroup(() => (backendRecords ?? dependencies.store.listBackends()).map(({ descriptor }) => descriptor));
+  return createProtoMessage(contract.SetupSettingsOverridesSchema, {
+    agentResource: readGroup(() => {
+      const { maxConcurrentCommands, capToolchainThreads, processPriority } = (governance?.agentResource ?? repository.agentResourceSnapshot()).overrides;
+      return { maxConcurrentCommands, capToolchainThreads, processPriority: processPriority === undefined ? undefined : toProtoManagedProcessPriority(processPriority) };
+    }),
+    collaboration: readGroup(() => (governance?.collaboration ?? repository.collaborationSnapshot()).overrides),
+    gitSafety: readGroup(() => {
+      const { mode } = (governance?.gitSafety ?? repository.gitSafetySnapshot()).overrides;
+      return { mode: mode === undefined ? undefined : toProtoGitSafetyMode(mode) };
+    }),
+    silentEncryptedRetry: readGroup(() => descriptors?.some(supportsSilentEncryptedRetry) ? { enabled: silentEncryptedRetryOverride(dependencies.store) } : undefined),
+    sessionRuntimeFallback: readGroup(() => ({ enabled: sessionRuntimeFallbackCustomized(dependencies.store)
+      ? configuredSessionRuntimeFallback(dependencies.store) : undefined })),
+    memory: readGroup(() => descriptors && dependencies.makerMemory && setupMemoryOverrides(dependencies.makerMemory.settings(), descriptors)),
+    auxiliaryModels: readGroup(() => {
+      const configured = dependencies.auxiliaryText?.configuredModels();
+      if (configured && !configured.models) { partial = true; return undefined; }
+      return configured?.models && { values: [...configured.models] };
+    }),
+    subagentModels: readGroup(() => {
+      const rows = subagentSettings ?? dependencies.subagentModels?.snapshot();
+      return rows && descriptors && setupSubagentOverrides(setupSubagentTargets(rows, descriptors));
+    }),
+    modelVisibility: readGroup(() => descriptors && setupModelVisibility(dependencies.store, descriptors)),
+    modelPriceOverrides: readGroup(() => setupModelPriceOverrides(dependencies.store, usageOwnerId(dependencies))),
+    goal: readGroup(() => setupGoalOverrides(repository.goalSnapshot().overrides)),
+    partial
+  });
+}
+
 function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.SettingsSnapshot {
   reserveAllProviderCredentialSurfaces(dependencies);
   const health = dependencies.store.health();
@@ -14807,7 +14894,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
   const appearance = read<contract.AppearanceSettings>("settings.appearance");
   const policy = read<contract.PolicySettings>("settings.policy");
   const diagnostics = read<contract.DiagnosticSettings>("settings.diagnostics");
-  const silentEncryptedRetry = read<{ readonly enabled?: boolean }>(SILENT_ENCRYPTED_RETRY_SETTING_KEY);
+  const silentEncryptedRetry = silentEncryptedRetryOverride(dependencies.store);
   const messageSearchStatus = dependencies.messageSearch?.status() ?? dependencies.store.messageEmbeddingStatus();
   const messageSearchOverride = read<{ readonly semanticIndexEnabled?: boolean }>("settings.message_search");
   const configuredMessageSearch = dependencies.messageSearch?.configuredEnabled?.()
@@ -14834,6 +14921,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
     unavailableReason: "Prompt recommendation is unavailable on this Orchestrator node."
   };
   const governance = dependencies.runtimeGovernance?.snapshot();
+  const goalDefaults = dependencies.runtimeGovernance?.goalSnapshot?.().value;
   const agentResource = governance?.agentResource;
   const collaboration = governance?.collaboration;
   const gitSafetySetting = governance?.gitSafety;
@@ -14844,6 +14932,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
     cleanupAvailable: false
   };
   const backendRecords = dependencies.store.listBackends();
+  const subagentSettings = dependencies.subagentModels?.snapshot();
   const memoryBackendRecords = backendRecords.flatMap((item) => {
     const role = backendMemoryRole(item.descriptor);
     return role === undefined ? [] : [{ item, role }];
@@ -14868,6 +14957,8 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
       : "No available Backend advertises memory.curated.";
   return create(contract.SettingsSnapshotSchema, {
     taskModelGroupsAvailable: dependencies.taskModelGroupsAvailable === true,
+    setupOverrides: setupSettingsOverrides(dependencies, governance, backendRecords, subagentSettings),
+    objectiveDefaults: goalDefaults && effectiveGoalLimits(goalDefaults),
     schedulePullRequestFollowAvailable: dependencies.scheduleCoordinator.pullRequestFollowAvailable?.() === true,
     appearance: appearance ?? create(contract.AppearanceSettingsSchema, {
       locale: "en",
@@ -15002,10 +15093,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
       ),
       capToolchainThreads: agentResource?.value.capToolchainThreads
         ?? DEFAULT_AGENT_RESOURCE_SETTINGS.capToolchainThreads,
-      customized: agentResource === undefined ? false : !sameAgentResourceSettings(
-        agentResource.value,
-        DEFAULT_AGENT_RESOURCE_SETTINGS
-      ),
+      customized: Object.keys(agentResource?.overrides ?? {}).length > 0,
       version: toProtoEntityVersion(
         agentResource?.revision ?? health.revision,
         0,
@@ -15019,10 +15107,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
         ?? DEFAULT_COLLABORATION_SETTINGS.workerHardLimit,
       workerIdleReleaseMinutes: collaboration?.value.workerIdleReleaseMinutes
         ?? DEFAULT_COLLABORATION_SETTINGS.workerIdleReleaseMinutes,
-      customized: collaboration === undefined ? false : !sameCollaborationSettings(
-        collaboration.value,
-        DEFAULT_COLLABORATION_SETTINGS
-      ),
+      customized: Object.keys(collaboration?.overrides ?? {}).length > 0,
       version: toProtoEntityVersion(
         collaboration?.revision ?? health.revision,
         0,
@@ -15035,8 +15120,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
       trackedSessions: gitSafetyStatus.trackedSessions,
       trackedRepositories: gitSafetyStatus.trackedRepositories,
       cleanupAvailable: gitSafetyStatus.cleanupAvailable,
-      customized: gitSafetySetting === undefined ? false :
-        gitSafetySetting.value.mode !== DEFAULT_GIT_SAFETY_SETTINGS.mode,
+      customized: gitSafetySetting?.overrides.mode !== undefined,
       version: toProtoEntityVersion(
         gitSafetySetting?.revision ?? health.revision,
         0,
@@ -15131,7 +15215,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
       revision: toProtoRevision(auxiliaryText.revision),
       runtimeRevision: auxiliaryText.runtimeRevision
     }),
-    subagentModels: (dependencies.subagentModels?.snapshot() ?? []).map((setting) => create(contract.SubagentModelSettingsSchema, {
+    subagentModels: (subagentSettings ?? []).map((setting) => create(contract.SubagentModelSettingsSchema, {
       backendId: setting.backendId,
       ...(setting.model === undefined ? {} : { model: create(contract.ModelKeySchema, setting.model) }),
       available: setting.available,
@@ -15173,10 +15257,8 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
       customized: promptRecommendationOverride.enabled !== undefined
     }),
     personalization: create(contract.PersonalizationSettingsSchema, {
-      silentEncryptedRetryEnabled: typeof silentEncryptedRetry?.enabled === "boolean"
-        ? silentEncryptedRetry.enabled
-        : SILENT_ENCRYPTED_RETRY_DEFAULT_ENABLED,
-      silentEncryptedRetryCustomized: typeof silentEncryptedRetry?.enabled === "boolean",
+      silentEncryptedRetryEnabled: silentEncryptedRetry ?? SILENT_ENCRYPTED_RETRY_DEFAULT_ENABLED,
+      silentEncryptedRetryCustomized: silentEncryptedRetry !== undefined,
       sessionRuntimeFallbackEnabled: configuredSessionRuntimeFallback(dependencies.store),
       sessionRuntimeFallbackCustomized: sessionRuntimeFallbackCustomized(dependencies.store)
     }),
@@ -15519,22 +15601,66 @@ function nativeManagedProcessPriority(value: contract.ManagedProcessPriority): M
   throw invalidArgument("patch.process_priority is required");
 }
 
-function sameAgentResourceSettings(
-  left: typeof DEFAULT_AGENT_RESOURCE_SETTINGS,
-  right: typeof DEFAULT_AGENT_RESOURCE_SETTINGS
-): boolean {
-  return left.maxConcurrentCommands === right.maxConcurrentCommands
-    && left.processPriority === right.processPriority
-    && left.capToolchainThreads === right.capToolchainThreads;
-}
-
-function sameCollaborationSettings(
-  left: typeof DEFAULT_COLLABORATION_SETTINGS,
-  right: typeof DEFAULT_COLLABORATION_SETTINGS
-): boolean {
-  return left.workerSoftLimit === right.workerSoftLimit
-    && left.workerHardLimit === right.workerHardLimit
-    && left.workerIdleReleaseMinutes === right.workerIdleReleaseMinutes;
+function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repository: RuntimeGovernanceSettingsRepository,
+  group: contract.ApplySetupSettingsGroupMutation["group"]): NonNullable<OperationOutcome["setupSettingsGroup"]> {
+  if (!group.case || ("resetAll" in group.value && group.value.resetAll)) throw invalidArgument("Choose a portable settings group with explicit values.");
+  function merge<T extends object>(fields: Partial<T>, local: Partial<T>, write: (patch: Partial<T>) => void) {
+    const keys = (Object.keys(fields) as (keyof T)[]).filter(key => fields[key] !== undefined);
+    if (!keys.length) throw invalidArgument("The portable settings group has no explicit fields.");
+    const patch: Partial<T> = {};
+    for (const key of keys) if (!Object.hasOwn(local, key)) patch[key] = fields[key];
+    const appliedFields = Object.keys(patch).length;
+    if (appliedFields > 0) write(patch);
+    return { appliedFields, retainedFields: keys.length - appliedFields, priorityChanged: Object.hasOwn(patch, "processPriority") };
+  }
+  switch (group.case) {
+    case "agentResource":
+      return merge({
+        maxConcurrentCommands: group.value.maxConcurrentCommands,
+        processPriority: group.value.processPriority === undefined ? undefined : nativeManagedProcessPriority(group.value.processPriority),
+        capToolchainThreads: group.value.capToolchainThreads
+      }, repository.agentResourceSnapshot().overrides, patch => repository.updateAgentResource(patch));
+    case "collaboration":
+      return merge({
+        workerSoftLimit: group.value.workerSoftLimit, workerHardLimit: group.value.workerHardLimit,
+        workerIdleReleaseMinutes: group.value.workerIdleReleaseMinutes
+      }, repository.collaborationSnapshot().overrides, patch => repository.updateCollaboration(patch));
+    case "gitSafety":
+      return merge({ mode: group.value.mode === undefined ? undefined : fromProtoGitSafetyMode(group.value.mode) },
+        repository.gitSafetySnapshot().overrides, patch => repository.updateGitSafety(patch));
+    case "silentEncryptedRetry":
+    case "sessionRuntimeFallback": {
+      if (group.case === "silentEncryptedRetry" && !dependencies.store.listBackends().some(({ descriptor }) => supportsSilentEncryptedRetry(descriptor))) {
+        throw new ConnectError("No configured Backend supports silent encrypted-reasoning recovery.", Code.FailedPrecondition);
+      }
+      const key = group.case === "silentEncryptedRetry" ? SILENT_ENCRYPTED_RETRY_SETTING_KEY : SESSION_RUNTIME_FALLBACK_SETTING_KEY;
+      const local = dependencies.store.findSetting<{ enabled?: boolean }>("service", "orchestrator", key)?.value;
+      return merge({ enabled: group.value.enabled }, local ?? {}, patch => dependencies.store.setSetting("service", "orchestrator", key, patch));
+    }
+    case "memory":
+      if (!dependencies.makerMemory) throw new ConnectError("Memory settings are unavailable on this node.", Code.FailedPrecondition);
+      return applySetupMemorySettings(dependencies.store, dependencies.makerMemory, group.value);
+    case "auxiliaryModels":
+      if (!dependencies.auxiliaryText) throw new ConnectError("Auxiliary text routing is unavailable on this node.", Code.FailedPrecondition);
+      return applySetupAuxiliaryModels(dependencies.auxiliaryText, group.value);
+    case "subagentModels":
+      if (!dependencies.subagentModels) throw new ConnectError("Subagent settings are unavailable on this node.", Code.FailedPrecondition);
+      return applySetupSubagentSettings(dependencies.subagentModels, dependencies.store.listBackends().map(({ descriptor }) => descriptor), group.value);
+    case "modelVisibility": {
+      const backends = dependencies.store.listBackends().map(row => row.descriptor);
+      const catalogs = new Map<string, readonly ProviderModel[]>();
+      return applySetupModelVisibility(dependencies.store, backends, group.value, (backendId, providerId, modelId) => {
+        const backend = backends.find(row => row.id === backendId);
+        if (!backend) throw new ConnectError("The receiving Backend is unavailable.", Code.FailedPrecondition);
+        const models = catalogs.get(backendId) ?? backendCatalogModels(dependencies, backend);
+        catalogs.set(backendId, models);
+        assertModelAccessRoute(backend, models, providerId, modelId);
+        return managedProviderCatalogApplies(dependencies, backendId) || backendProviderCredentialSurfaceAdvertised(backend, providerId, modelId);
+      });
+    }
+    case "modelPriceOverrides": return applySetupModelPrices(dependencies.store, usageOwnerId(dependencies), group.value);
+    case "goal": return merge(readGoalPatch(group.value), repository.goalSnapshot().overrides, patch => repository.updateGoal(patch));
+  }
 }
 
 export function nativeMessageSearchSemanticMode(
@@ -20570,6 +20696,58 @@ async function dispatchMutation(
       });
       return presented(execution);
     }
+    case "applySetupSettingsGroup": {
+      const repository = dependencies.runtimeGovernance;
+      if (!repository) return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case,
+        "Portable settings are unavailable on this Orchestrator node.");
+      const execution = await host.mutate({
+        operationId, connection, kind: payload.case, body: mutation,
+        commit: () => ({ accepted: true, setupSettingsGroup: applySetupSettingsGroup(dependencies, repository, payload.value.group) }),
+        afterCommit: committed => {
+          if (committed.replayed) return;
+          const { nativeMemoryChanges: changed, smartRoutingBackendId } = committed.value.setupSettingsGroup;
+          if (smartRoutingBackendId) dependencies.holdSubagentSmartRoutingDispatch?.(smartRoutingBackendId);
+          if (changed === "all") holdNativeMemorySettings(dependencies);
+          else for (const id of changed ?? []) holdNativeMemorySettings(dependencies, id);
+        }
+      });
+      if (!execution.replayed && execution.value.setupSettingsGroup.priorityChanged) {
+        await Promise.all([...new Set(dependencies.adapters().map(adapter => adapter.id))].map(backendId =>
+          host.invokeBackendAdapter(backendId, async adapter => {
+            await adapter.applyProcessPriorityToActive?.(repository.agentResource().processPriority);
+          }).catch(() => undefined)));
+      }
+      if (!execution.replayed && execution.value.setupSettingsGroup.appliedFields > 0) {
+        if (payload.value.group.case === "modelVisibility") {
+          if (execution.value.setupSettingsGroup.refreshModelAccess) await dependencies.refreshPiGeneration?.();
+          dependencies.messageSearch?.reconcileAvailability();
+        }
+        const smartRoutingBackendId = execution.value.setupSettingsGroup.smartRoutingBackendId;
+        if (smartRoutingBackendId) await dependencies.refreshSubagentSmartRouting?.(smartRoutingBackendId);
+        if (payload.value.group.case === "auxiliaryModels") dependencies.auxiliaryText!.invalidate();
+        if (payload.value.group.case === "silentEncryptedRetry") await reconcileSilentEncryptedRetry(dependencies);
+        if (payload.value.group.case === "memory") {
+          await dependencies.makerMemory!.reconcileSettingsChange();
+          const changed = execution.value.setupSettingsGroup.nativeMemoryChanges;
+          if (changed === "all") await reconcileNativeMemorySettings(dependencies);
+          else await Promise.all((changed ?? []).map(id => reconcileNativeMemorySettings(dependencies, id)));
+        }
+      }
+      return presented(execution);
+    }
+    case "updateGoalSettings": {
+      const owner = dependencies.runtimeGovernance;
+      if (!owner) return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "Goal defaults are unavailable on this node.");
+      const patch = payload.value.patch && readGoalPatch(payload.value.patch);
+      if (payload.value.resetAll ? payload.value.patch !== undefined : !patch || !Object.keys(patch).length) {
+        throw invalidArgument("Choose a goal default or reset the defaults.");
+      }
+      return presented(await host.mutate({ operationId, connection, kind: payload.case, body: mutation, commit: () => {
+        if (payload.value.resetAll) owner.resetGoal();
+        else owner.updateGoal(patch!);
+        return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
+      } }));
+    }
     case "updateAgentResourceSettings": {
       const repository = dependencies.runtimeGovernance;
       if (repository === undefined) {
@@ -20771,19 +20949,7 @@ async function dispatchMutation(
           ? currentAccess.disabledProviderIds.includes(providerId)
           : currentAccess.disabledModels.some((model) =>
             model.providerId === providerId && model.modelId === modelId);
-        const providerAdvertised = backend.providers?.some((provider) => provider.providerId === providerId) === true
-          || catalogModels.some((model) => model.providerId === providerId);
-        const supplementalModelAdvertised = modelId !== undefined
-          && backendProviderCredentialSurfaceAdvertised(backend, providerId, modelId);
-        if (!providerAdvertised && !(modelAccessUpdate.enabled && storedDisabled)) {
-          throw new ConnectError("The selected Provider is not advertised by this Backend instance.", Code.NotFound);
-        }
-        if (modelId !== undefined && !catalogModels.some((model) =>
-          model.providerId === providerId && model.modelId === modelId)
-          && !supplementalModelAdvertised
-          && !(modelAccessUpdate.enabled && storedDisabled)) {
-          throw new ConnectError("The selected model is not advertised by this Backend instance.", Code.NotFound);
-        }
+        if (!modelAccessUpdate.enabled || !storedDisabled) assertModelAccessRoute(backend, catalogModels, providerId, modelId);
         const execution = await host.mutate({
           operationId,
           connection,
@@ -21892,10 +22058,7 @@ async function dispatchMutation(
       const enabled = reset
         ? SILENT_ENCRYPTED_RETRY_DEFAULT_ENABLED
         : patch.silentEncryptedRetryEnabled as boolean;
-      const capableBackendIds = dependencies.store.listBackends()
-        .filter((item) => item.descriptor.capabilities.get("context.silent_encrypted_retry")?.supported === true)
-        .map((item) => item.descriptor.id);
-      if (capableBackendIds.length === 0) {
+      if (!dependencies.store.listBackends().some(({ descriptor }) => supportsSilentEncryptedRetry(descriptor))) {
         return unsupportedOperation(
           dependencies,
           operationId,
@@ -21917,48 +22080,7 @@ async function dispatchMutation(
         }
       });
 
-      // Reconcile even on replay: a prior service process may have committed
-      // the owner setting and exited before updating generation/runtime files.
-      const failures: string[] = [];
-      for (const backendId of capableBackendIds) {
-        try {
-          await host.invokeBackendAdapter(backendId, async (adapter) => {
-            if (adapter.configureSilentEncryptedRetry === undefined) {
-              failures.push(`future:${backendId}`);
-              return;
-            }
-            await adapter.configureSilentEncryptedRetry(enabled);
-          });
-        } catch {
-          failures.push(`future:${backendId}`);
-        }
-      }
-      for (const backendId of capableBackendIds) {
-        try {
-          await host.applyToActiveSessions({ backendId }, async (sessionId, adapter, adapterContext) => {
-            if (adapter.setSilentEncryptedRetry === undefined) {
-              failures.push(`unsupported:${sessionId}`);
-              return;
-            }
-            try {
-              await adapter.setSilentEncryptedRetry(enabled, adapterContext);
-            } catch {
-              failures.push(`runtime:${sessionId}`);
-            }
-          });
-        } catch {
-          failures.push(`backend:${backendId}`);
-        }
-      }
-      if (failures.length > 0) {
-        dependencies.store.appendDiagnostic({
-          severity: "warning",
-          component: "personalization",
-          code: "SILENT_ENCRYPTED_RETRY_RECONCILIATION_FAILED",
-          message: "The owner preference was committed, but one or more live Backend projections could not be refreshed.",
-          details: { failures }
-        });
-      }
+      await reconcileSilentEncryptedRetry(dependencies);
       return presented(execution);
     }
     case "upsertProvider": {

@@ -1,0 +1,19 @@
+import type { SetupMigrationApi, SetupMigrationPlan } from "./setup-migration.js";
+
+export interface FirstSetupPreview {
+  readonly sourceId: string;
+  readonly plan: SetupMigrationPlan;
+}
+
+export async function firstPortablePreview(api: Pick<SetupMigrationApi, "sources" | "preview">, signal: AbortSignal,
+  assertCurrent: () => void, isOffline: (id: string) => boolean): Promise<FirstSetupPreview | undefined> {
+  for (const source of api.sources.filter(profile => !isOffline(profile.id)).slice(0, 3)) {
+    signal.throwIfAborted(); assertCurrent();
+    let plan: SetupMigrationPlan;
+    try { plan = await api.preview(source.id, signal, true); }
+    catch { signal.throwIfAborted(); assertCurrent(); continue; }
+    signal.throwIfAborted(); assertCurrent();
+    if (plan.groups.some(group => group.fields.some(field => field.status === "ready"))) return { sourceId: source.id, plan };
+  }
+  return undefined;
+}
