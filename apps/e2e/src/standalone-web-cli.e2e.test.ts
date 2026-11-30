@@ -33,6 +33,210 @@ const secondPrompt = "Confirm this recovered task can accept a second input.";
 const controlledReply = "Controlled local Provider reply through the production Pi CLI.";
 
 const taskIt = process.env.JOKO_STANDALONE_WEB_CLI === "1" && process.platform === "linux" && process.arch === "x64" ? it : it.skip;
+taskIt("checks installed standalone profiles, runtime credentials and output readiness before any task", { timeout: 180_000 }, async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-standalone-profile-")));
+  const profile = join(root, "profile.json"), output = join(root, "result");
+  const staged = process.env.JOKO_STANDALONE_ORCHESTRATOR_ENTRY?.trim();
+  const loader = staged ? [] : ["--import", import.meta.resolve("tsx"), standaloneCliEntry];
+  const secret = "standalone-preflight-private-value";
+  const invoke = async (command: string[], flags: string[] = [], authenticated = false) => {
+    const { stdout, stderr } = await promisify(execFile)(staged || process.execPath, [...loader, ...command, "--profile", profile, ...flags], {
+      cwd: root, timeout: 45_000, encoding: "utf8", maxBuffer: 128 * 1024,
+      env: { PATH: process.env.PATH, JOKO_DATA_DIR: join(root, "service"), ...(authenticated ? { JOKO_STANDALONE_FIXTURE_KEY: secret } : {}) }
+    });
+    expect(stdout + stderr).not.toContain(secret);
+    return JSON.parse(stdout);
+  };
+  try {
+    const help = await promisify(execFile)(staged || process.execPath, [...loader, "--help"], {
+      cwd: root, timeout: 30_000, encoding: "utf8", env: { PATH: process.env.PATH, JOKO_DATA_DIR: join(root, "service") }
+    });
+    expect(help.stdout).toContain("profile validate");
+    expect(help.stdout).toContain("verify-agent");
+    const input = { providerId: "standalone-profile", displayName: "Standalone profile", runtimes: [{
+      backendId: "pi", apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: "http://127.0.0.1:1/v1",
+      apiKeyEnvironment: "JOKO_STANDALONE_FIXTURE_KEY", models: [{ modelId: "text-model" }, { modelId: "speech-model", mode: "audio_speech" }]
+    }] };
+    await writeFile(profile, JSON.stringify(input));
+    const validation = await invoke(["profile", "validate"], ["--model", "text-model"]);
+    expect(validation).toMatchObject({ ok: true, backendId: "pi", profileDigest: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+    await writeFile(profile, JSON.stringify(input, null, 2));
+    const capabilities = await invoke(["capabilities"]);
+    expect(capabilities).toMatchObject({ profileDigest: validation.profileDigest, supportedModelIds: ["text-model"], permissionMode: "ask", maxTurns: 64 });
+    const packageCommand = async (...args: string[]) => JSON.parse((await promisify(execFile)(staged || process.execPath, [...loader, ...args], {
+      cwd: root, timeout: 45_000, encoding: "utf8", env: { PATH: process.env.PATH }
+    })).stdout);
+    const packageManifest = join(dirname(staged || standaloneCliEntry), "standalone-manifest.json");
+    const installedManifest = JSON.parse(await readFile(packageManifest, "utf8"));
+    for (const command of Object.values(installedManifest.commands) as { path: string; sha256: string }[]) {
+      const binary = await readFile(resolve(dirname(packageManifest), "..", command.path));
+      expect(command.sha256).toBe(createHash("sha256").update(binary).digest("hex"));
+    }
+    const discovered = await packageCommand("capabilities", "--manifest", packageManifest);
+    expect(discovered.harnesses.map((item: { backend: string; status: string }) => [item.backend, item.status]))
+      .toEqual([["pi", "SUPPORTED"], ["codex", "SUPPORTED"], ["claude-code", "SUPPORTED"]]);
+    expect(discovered.features.attachments).toMatchObject({ supported: true, default: false });
+    const generated = join(root, "generated.json");
+    const route = ["--backend", "pi", "--provider", "standalone-profile", "--base-url", "http://127.0.0.1:1/v1", "--api", "openai-completions",
+      "--api-key-env-var", "JOKO_STANDALONE_FIXTURE_KEY", "--model", "custom", "--context-limit", "16384", "--max-output-tokens", "1024", "--output", generated];
+    expect(await packageCommand("profile", "generate", "--manifest", packageManifest, ...route, "--features", "attachments")).toMatchObject({ ok: true, backendId: "pi" });
+    expect(await packageCommand("capabilities", "--profile", generated)).toMatchObject({ supportedModelIds: ["custom"],
+      inputModalities: ["text", "file"], inputPolicy: { attachments: true } });
+    const original = await readFile(generated, "utf8");
+    const otherManifest = join(root, "future.json");
+    installedManifest.capabilityCatalog.features.futureTool = { type: "boolean", control: "profile", default: false };
+    installedManifest.capabilityCatalog.harnesses[0].features.push("futureTool");
+    await writeFile(otherManifest, JSON.stringify(installedManifest));
+    const future = await packageCommand("capabilities", "--manifest", otherManifest);
+    expect(future.harnesses[0].status).toBe("DETECTED_BUT_UNSUPPORTED");
+    expect(future.features.futureTool.supported).toBe(false);
+    await expect(packageCommand("profile", "generate", "--manifest", otherManifest, ...route)).rejects.toMatchObject({ code: 1 });
+    expect(await readFile(generated, "utf8")).toBe(original);
+    expect(await invoke(["compatibility-report"])).toMatchObject({ profileDigest: validation.profileDigest, transport: "pi-rpc",
+      providerProtocol: "openai-completions", platform: "linux-x64", artifacts: ["result.json", "trace.jsonl"] });
+    await expect(invoke(["doctor"])).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("API key environment value") });
+    const diagnostic = await invoke(["doctor"], ["--output-dir", output], true);
+    expect(diagnostic).toMatchObject({ ok: true, profileDigest: validation.profileDigest, checks: {
+      agentPackage: "@earendil-works/pi-coding-agent", agentVersion: expect.stringMatching(/^\d+\.\d+\.\d+/u), authEnvironment: true, outputDirectory: "available"
+    } });
+    expect(await invoke(["verify-agent"], ["--output-dir", output], true)).toEqual(diagnostic);
+    await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+    await mkdir(output);
+    await expect(invoke(["doctor"], ["--output-dir", output], true)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("new standalone output directory") });
+    await expect(stat(join(root, "service"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(invoke(["profile", "validate"], ["--model", "speech-model"])).rejects.toMatchObject({ code: 1 });
+    await writeFile(profile, JSON.stringify({ ...input, runtimes: [{ ...input.runtimes[0], endpoint: "https://user:private@example.invalid/v1" }] }));
+    await expect(invoke(["profile", "validate"])).rejects.toMatchObject({ code: 1, stderr: expect.not.stringContaining("user:private") });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+taskIt("plans and reports paired standalone trials from frozen inputs", { timeout: 180_000 }, async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-standalone-eval-")));
+  const staged = process.env.JOKO_STANDALONE_ORCHESTRATOR_ENTRY?.trim();
+  const loader = staged ? [] : ["--import", import.meta.resolve("tsx"), standaloneCliEntry];
+  const packageRoot = dirname(dirname(staged || standaloneCliEntry));
+  const { bin } = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8")) as { bin: Record<string, string> };
+  const evaluator = resolve(packageRoot, bin["joko-eval"]!);
+  const options = { cwd: root, timeout: 30_000, encoding: "utf8" as const, env: { PATH: process.env.PATH, JOKO_DATA_DIR: join(root, "service") } };
+  const invoke = async (...args: string[]) => JSON.parse((await promisify(execFile)(staged || process.execPath, [...loader, "eval", ...args], options)).stdout);
+  const evaluate = async (...args: string[]) => JSON.parse((await promisify(execFile)(evaluator, args, options)).stdout);
+  const save = (name: string, value: unknown) => writeFile(join(root, name), JSON.stringify(value));
+  const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  try {
+    const historical = Array.from({ length: 31 }, (_, i) => ({ taskId: "task-" + String(i).padStart(2, "0"), solveRate: i / 30 }));
+    await save("history.json", [...historical].reverse());
+    const frozen = await evaluate("freeze-hard-30", "--historical", "history.json");
+    const taskIds = historical.slice(0, 30).map(row => row.taskId);
+    expect(frozen).toMatchObject({ taskIds, taskListDigest: sha(taskIds) });
+    const dataset = { name: "suite", revision: "fixed", taskIds };
+    const manifest = { schemaVersion: 1, board: "same-model-harness", dataset, modelIds: ["m"], repetitions: 2,
+      variants: ["pi", "codex"].map(id => ({ id, supportedModelIds: ["m"] })), seed: 127, agentOrder: ["codex", "pi"] };
+    await save("manifest.json", manifest);
+    await save("oracle.json", taskIds.slice(0, 5).map(taskId => ({ taskId, reward: 1 })));
+    expect(await invoke("oracle-gate", "--manifest", "manifest.json", "--results", "oracle.json")).toEqual({ ok: true, taskIds: taskIds.slice(0, 5) });
+    await save("oracle.json", taskIds.slice(1, 5).map(taskId => ({ taskId, reward: 1 })));
+    await expect(invoke("oracle-gate", "--manifest", "manifest.json", "--results", "oracle.json")).rejects.toMatchObject({ code: 1 });
+    const plan = (...flags: string[]) => invoke("plan", "--manifest", "manifest.json", "--output", "plan.json", ...flags);
+    expect(await plan("--paired")).toMatchObject({ cellCount: 120, manifestDigest: sha(manifest) });
+    const { cells } = JSON.parse(await readFile(join(root, "plan.json"), "utf8"));
+    await evaluate("plan", "--manifest", "manifest.json", "--output", "independent-plan.json", "--paired");
+    expect(await readFile(join(root, "independent-plan.json"), "utf8")).toBe(await readFile(join(root, "plan.json"), "utf8"));
+    expect(cells.slice(0, 2)).toEqual(["pi", "codex"].map((variantId, armIndex) => ({
+      cellId: sha({ dataset, taskId: taskIds[0], variant: variantId, modelId: "m", repetition: 1 }),
+      variantId, armIndex, taskId: taskIds[0], modelId: "m", repetition: 1, pairId: JSON.stringify([taskIds[0], "m", 1])
+    })));
+    await plan("--scheduled");
+    const schedule = await readFile(join(root, "plan.json"), "utf8");
+    expect(JSON.parse(schedule).cells.slice(0, 2).map((cell: { variantId: string }) => cell.variantId)).toEqual(["codex", "pi"]);
+    await plan("--scheduled");
+    expect(await readFile(join(root, "plan.json"), "utf8")).toBe(schedule);
+    const rows = [
+      { ...cells[1], reward: 0, costUsd: null, usageStatus: "PARTIAL" },
+      { ...cells[0], reward: 1, costUsd: 0.125, outputTokens: 10, resultClass: "PASSED", benchmark: "__proto__" },
+      { ...cells[2], reward: 1 }
+    ];
+    await save("results.json", rows);
+    const report = () => invoke("report", "--manifest", "manifest.json", "--results", "results.json");
+    const counts = { pairCount: 2, completePairCount: 1, incompletePairCount: 1, firstArmOnlyPass: 1, secondArmOnlyPass: 0 };
+    expect(await report()).toMatchObject({ manifestDigest: sha(manifest), trialCount: 3, paired: counts,
+      resultClasses: { PASSED: 1 }, totals: { costUsd: null, knownCostUsd: 0.125, costMissingCount: 2, outputTokens: 10 },
+      usageCompleteness: { "lower-bound": 1, incomplete: 2 }, confidenceIntervals: { pi: { successes: 2, trials: 2 } } });
+    expect(await evaluate("paired-summary", "--results", "results.json")).toMatchObject(counts);
+    await save("results.json", [...rows, rows[0]]);
+    await expect(report()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("Duplicate") });
+    await expect(evaluate("report", "--manifest", "manifest.json", "--results", "results.json")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("Duplicate") });
+    await save("results.json", [{ ...rows[0], taskId: "outside" }]);
+    await expect(report()).rejects.toMatchObject({ code: 1 });
+    await expect(stat(join(root, "service"))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+for (const backendId of ["codex", "claude-code"] as const) {
+  const nativeIt = backendId === "codex" && !process.env.JOKO_CODEX_HOSTED_TEST_BINARY ? it.skip : taskIt;
+  nativeIt(`selects a standalone ${backendId} profile and sends a turn through its native runtime`, { timeout: 180_000 }, async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "joko-standalone-native-")));
+    const workspace = join(root, "work"), output = join(root, "result");
+    const installed = process.env.JOKO_STANDALONE_ORCHESTRATOR_ENTRY?.trim();
+    const loader = installed ? [] : ["--import", import.meta.resolve("tsx"), standaloneCliEntry];
+    const key = "standalone-native-private-key";
+    const env = { PATH: process.env.PATH, HOME: root, CODEX_HOME: join(root, "ordinary-codex"), JOKO_DATA_DIR: join(root, "unused-service"),
+      JOKO_CODEX_EXECUTABLE: process.env.JOKO_CODEX_HOSTED_TEST_BINARY, JOKO_NATIVE_FIXTURE_KEY: key };
+    const invoke = async (...args: string[]) => {
+      const { stdout, stderr } = await promisify(execFile)(installed || process.execPath, [...loader, ...args], {
+        encoding: "utf8", env, cwd: root, timeout: 90_000, maxBuffer: 1024 * 1024
+      });
+      expect(stdout + stderr).not.toContain(key);
+      return JSON.parse(stdout);
+    };
+    const requests: CapturedProviderRequest[] = [];
+    let server: Server | undefined;
+    try {
+      await mkdir(workspace);
+      const anthropic = backendId === "claude-code";
+      const text = "Native standalone " + backendId + " reply";
+      server = await startLocalProvider(requests, undefined, undefined, [], () => ({ kind: "text", text }),
+        anthropic ? "anthropic-messages" : "openai-completions");
+      const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+      const runtime = { backendId, endpoint: anthropic ? origin : origin + "/v1", apiKeyEnvironment: "JOKO_NATIVE_FIXTURE_KEY",
+        apiCompatibility: anthropic ? "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES" : "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS",
+        models: [{ modelId: REAL_PI_MODEL_ID }, { modelId: "other-model" }] };
+      await writeFile(join(root, "manifest.json"), JSON.stringify({ providerId: "standalone-local", displayName: "Standalone",
+        runtimes: [runtime, { ...runtime, backendId: "pi", apiKeyEnvironment: "UNSET_OTHER_KEY" }] }));
+      await expect(invoke("profile", "validate", "--profile", "manifest.json")).rejects.toMatchObject({ code: 1 });
+      expect(await invoke("profile", "generate", "--manifest", "manifest.json", "--backend", backendId, "--model", REAL_PI_MODEL_ID,
+        "--features", "attachments,projectContext", "--output", "profile.json")).toMatchObject({ ok: true, backendId });
+      expect(await invoke("capabilities", "--profile", "profile.json")).toMatchObject({ backendId, supportedModelIds: [REAL_PI_MODEL_ID],
+        inputModalities: ["text", "file"], projectContext: true, inputPolicy: { attachments: true, workspaceOnly: true },
+        transport: anthropic ? "claude-agent-sdk-stdio" : "codex-app-server", providerProtocol: anthropic ? "anthropic-messages" : "openai-completions" });
+      expect(await invoke("doctor", "--profile", "profile.json")).toMatchObject({ ok: true, backendId, checks: { authEnvironment: true } });
+      expect(requests).toHaveLength(0);
+      const knowledge = "Use the native workspace index for this experiment.";
+      await mkdir(join(workspace, ".joko", "project-knowledge"), { recursive: true });
+      await writeFile(join(workspace, ".joko", "project-knowledge", "TOC.md"), knowledge);
+      await writeFile(join(workspace, "native-note.md"), "A revision-fenced experiment attachment.");
+      const turn = { text: "Read this experiment prompt and respond.", attachments: [{ type: "file", path: "native-note.md" }] };
+      await writeFile(join(root, "turns.json"), JSON.stringify([turn]));
+      const flags = ["--backend", backendId, "--model", REAL_PI_MODEL_ID, "--working-dir", workspace, "--turns-file", "turns.json",
+        "--output-dir", output, "--timeout-ms", "45000"];
+      await expect(invoke("run-task", "--profile", "manifest.json", ...flags)).rejects.toMatchObject({ stderr: expect.stringContaining("Enable attachments") });
+      await expect(invoke("run-task", "--profile", "profile.json", ...flags)).rejects.toMatchObject({ stderr: expect.stringContaining("requires --trust-workspace") });
+      expect(requests).toHaveLength(0);
+      const result = await invoke("run-task", "--profile", "profile.json", ...flags, "--trust-workspace");
+      expect(result).toMatchObject({ backendId, status: "completed", modelId: REAL_PI_MODEL_ID, turns: [{ state: "completed", text }] });
+      expect(result.projectContext).toEqual({ status: "injected", digest: createHash("sha256").update(knowledge).digest("hex") });
+      expect(requests.some(req => req.body.model === REAL_PI_MODEL_ID && (req.headers["x-api-key"] === key || req.headers.authorization === "Bearer " + key)
+        && JSON.stringify(req.body).includes(knowledge) && JSON.stringify(req.body).includes("native-note.md"))).toBe(true);
+      expect(JSON.parse(await readFile(join(output, "result.json"), "utf8"))).toEqual(result);
+      expect(await readFile(join(output, "trace.jsonl"), "utf8")).not.toContain(key);
+      await expect(stat(env.CODEX_HOME)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(stat(env.JOKO_DATA_DIR)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      if (server) { server.closeAllConnections(); await new Promise<void>(resolve => server!.close(() => resolve())); }
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}
+
 taskIt("runs two sequential Pi BYOM turns and writes local receipts from the production task command", { timeout: 120_000 }, async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-standalone-task-e2e-")));
   const workspace = join(root, "work"), output = join(root, "result"), profile = join(root, "provider.json"), turns = join(root, "turns.json");
@@ -53,12 +257,16 @@ taskIt("runs two sequential Pi BYOM turns and writes local receipts from the pro
     execFileSync("git", ["init", "-b", "main"], { cwd: workspace, stdio: "ignore" });
     await writeFile(join(workspace, "config.local.json"), '{"ordinary":true}\n', { mode: 0o644 });
     const before = await stat(join(workspace, "config.local.json"));
-    await writeFile(turns, JSON.stringify(["First owned standalone prompt", "Second owned standalone prompt"]));
-    await writeFile(profile, JSON.stringify({ providerId: "standalone-fixture", displayName: "Standalone fixture", runtimes: [{
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aUpkAAAAASUVORK5CYII=";
+    await writeFile(join(workspace, "pixel.png"), Buffer.from(png, "base64"));
+    await writeFile(turns, JSON.stringify(["First owned standalone prompt",
+      { text: "Second owned standalone prompt", attachments: [{ type: "image", path: "pixel.png", mimeType: "image/png" }] }]));
+    await writeFile(profile, JSON.stringify({ schemaVersion: 1, inputPolicy: { attachments: true, workspaceOnly: true }, provider: {
+      providerId: "standalone-fixture", displayName: "Standalone fixture", runtimes: [{
       backendId: "pi", apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: `http://127.0.0.1:${address.port}/v1`,
       apiKeyEnvironment: "JOKO_STANDALONE_FIXTURE_KEY", models: [{ modelId: REAL_PI_MODEL_ID, displayName: "Fixture model",
-        contextWindowTokens: "16384", maximumOutputTokens: "1024" }]
-    }] }));
+        contextWindowTokens: "16384", maximumOutputTokens: "1024", inputModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"] }]
+    }] } }));
     const staged = process.env.JOKO_STANDALONE_ORCHESTRATOR_ENTRY?.trim();
     const args = [...(staged ? [] : ["--import", import.meta.resolve("tsx"), standaloneCliEntry]),
       "run-task", "--profile", profile, "--model", REAL_PI_MODEL_ID, "--working-dir", workspace,
@@ -78,10 +286,11 @@ taskIt("runs two sequential Pi BYOM turns and writes local receipts from the pro
     expect(JSON.stringify(requests[1]!.body["messages"])).toEqual(expect.stringContaining("First owned standalone prompt"));
     expect(JSON.stringify(requests[1]!.body["messages"])).toEqual(expect.stringContaining(firstText));
     expect(JSON.stringify(requests[1]!.body["messages"])).toEqual(expect.stringContaining("Second owned standalone prompt"));
+    expect(JSON.stringify(requests[1]!.body["messages"])).toContain("data:image/png;base64,");
     const resultText = await readFile(join(output, "result.json"), "utf8"), trace = await readFile(join(output, "trace.jsonl"), "utf8");
     const result = JSON.parse(resultText) as { sessionId: string; turns: { runId: string }[] };
     expect(JSON.parse(invocation.stdout)).toEqual(result);
-    expect(result).toMatchObject({ version: 1, status: "completed", traceTruncated: true, sessionId: expect.any(String), turns: [
+    expect(result).toMatchObject({ version: 1, status: "completed", timeoutOwner: "headless", timeoutMs: 20000, traceTruncated: true, sessionId: expect.any(String), turns: [
       { state: "completed", text: `${firstText} [REDACTED]` }, { state: "completed", text: secondText }
     ] });
     expect(new Set(result.turns.map(turn => turn.runId)).size).toBe(2);
@@ -96,6 +305,50 @@ taskIt("runs two sequential Pi BYOM turns and writes local receipts from the pro
     await expect(stat(join(workspace, "must-not-use"))).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     releaseFirst();
+    if (provider) { provider.closeAllConnections(); await new Promise<void>(resolve => provider!.close(() => resolve())); }
+    await completion;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+taskIt("records external SIGTERM against the original standalone turn and stops before the next input", { timeout: 120_000 }, async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-standalone-external-timeout-")));
+  const requests: CapturedProviderRequest[] = [];
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let provider: Server | undefined;
+  let stopChild: (() => void) | undefined;
+  let completion: Promise<unknown> | undefined;
+  try {
+    provider = await startLocalProvider(requests, undefined, undefined, [], async () => {
+      await held;
+      return { kind: "text", text: "Late result" };
+    });
+    const port = (provider.address() as AddressInfo).port;
+    await writeFile(join(root, "profile.json"), JSON.stringify({ providerId: "external-fixture", displayName: "Standalone",
+      runtimes: [{ backendId: "pi", apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: `http://127.0.0.1:${port}/v1`,
+        apiKeyEnvironment: "JOKO_FIXTURE_KEY", models: [{ modelId: REAL_PI_MODEL_ID, contextWindowTokens: "16384", maximumOutputTokens: "1024" }] }] }));
+    await writeFile(join(root, "turns.json"), JSON.stringify(["Hold the first turn", "Must remain unsent"]));
+    const staged = process.env.JOKO_STANDALONE_ORCHESTRATOR_ENTRY?.trim();
+    const args = [...(staged ? [] : ["--import", import.meta.resolve("tsx"), standaloneCliEntry]), "run-task", "--profile", "profile.json",
+      "--model", REAL_PI_MODEL_ID, "--working-dir", root, "--turns-file", "turns.json", "--output-dir", "result", "--timeout-owner", "external"];
+    const execution = promisify(execFile)(staged || process.execPath, args, { cwd: root, timeout: 100_000, encoding: "utf8",
+      env: { PATH: process.env.PATH, JOKO_FIXTURE_KEY: "standalone-private-test-key" } });
+    stopChild = () => { execution.child.kill("SIGTERM"); };
+    completion = execution.then(() => ({ code: 0 }), (error: unknown) => error);
+    await Promise.race([pollOwned(async () => requests.length, count => count === 1, "the admitted turn's Provider request", 55_000),
+      completion.then(error => { throw error; })]);
+    stopChild();
+    const result = await completion;
+    expect(result).toMatchObject({ code: 1 });
+    const receipt = JSON.parse(await readFile(join(root, "result", "result.json"), "utf8"));
+    expect(receipt).toMatchObject({ status: "interrupted", timeoutOwner: "external", timeoutMs: null, terminationSignal: "SIGTERM",
+      turns: [{ runId: expect.any(String), state: "interrupted" }] });
+    expect(await readFile(join(root, "result", "trace.jsonl"), "utf8")).toContain(receipt.turns[0].runId);
+    expect(requests).toHaveLength(1);
+  } finally {
+    release();
+    stopChild?.();
     if (provider) { provider.closeAllConnections(); await new Promise<void>(resolve => provider!.close(() => resolve())); }
     await completion;
     await rm(root, { recursive: true, force: true });

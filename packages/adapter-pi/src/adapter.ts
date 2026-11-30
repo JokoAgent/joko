@@ -60,6 +60,7 @@ import {
   type StoredPortableNativeSessionInput,
   type PromptInput,
   type ProviderModel,
+  type ProviderRuntimeSupport,
   type ResourceUsageEventPayload,
   type RuntimeCommand,
   type RuntimeProcessUsageSnapshot,
@@ -205,6 +206,12 @@ const execFileAsync = promisify(execFile);
 type PiCompatibilityOutcome =
   | { readonly status: "compatible"; readonly report: PiCompatibilityReport }
   | { readonly status: "incompatible" | "unavailable"; readonly diagnostic: string; readonly cause: PiAdapterError };
+export const PI_MANAGED_PROVIDER_SUPPORT: ProviderRuntimeSupport = Object.freeze({
+  protocols: Object.freeze(["anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai"] as const),
+  fields: Object.freeze(["models_endpoint", "headers", "keyless", "auth_header", "model_limits", "model_costs",
+    "model_input_modalities", "model_thinking_levels", "model_sampling", "model_compatibility", "model_fast_mode", "model_endpoint"] as const)
+});
+
 const DEFAULT_EXECUTABLE_COMPATIBILITY_CACHE = new Map<string, Promise<PiCompatibilityReport>>();
 const PI_INCOMPATIBLE_PROBE_RESULTS = new Set([
   "PI_COMPATIBILITY_STATE_INVALID",
@@ -949,11 +956,7 @@ export class PiBackendAdapter implements
       installationState: installed ? "installed" : "not_installed",
       authenticationState: authenticated ? "authenticated" : "signed_out",
       capabilities: this.#capabilities(compatibility),
-      providerRuntimeSupport: {
-        protocols: ["anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai"],
-        fields: ["models_endpoint", "headers", "keyless", "auth_header", "model_limits", "model_costs",
-          "model_input_modalities", "model_thinking_levels", "model_sampling", "model_compatibility", "model_fast_mode", "model_endpoint"]
-      },
+      providerRuntimeSupport: PI_MANAGED_PROVIDER_SUPPORT,
       models: mergeProviderModels(catalog.models, this.#options.nativeModels ?? []),
       providers: [{
         providerId: "gemini", displayName: "Google Gemini", accessKind: "apiKey", api: "google-generative-ai",

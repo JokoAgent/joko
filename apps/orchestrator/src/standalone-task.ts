@@ -6,17 +6,19 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { create, fromJsonString, toJson, type JsonValue, type MessageInitShape } from "@bufbuild/protobuf";
+import { toJson, type JsonValue, type MessageInitShape } from "@bufbuild/protobuf";
 import { createClient, createRouterTransport, type CallOptions } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { redactSecrets } from "@joko/core";
-import { isManagedChatModel } from "@joko/adapter-pi";
+import { readTaskInput, requireStandalonePlatform } from "./standalone-files.js";
+import { readStandaloneProfile, standaloneApiKey, standaloneDefaultTimeoutMs, verifyStandaloneRuntime } from "./standalone-profile.js";
+import { inspectStandaloneTurns, readStandaloneTurns, standaloneInputParts, standaloneProjectContext } from "./standalone-input.js";
 import { createOrchestratorApplication, type OrchestratorApplication } from "./application.js";
-import { isLoopbackHost, loadConfig } from "./config.js";
+import { loadConfig } from "./config.js";
 import { registerConnectServices } from "./connect-services.js";
 import { createInternalServer } from "./server.js";
 
-const usage = "joko-orchestrator run-task --profile <provider.json> --model <id> --working-dir <directory> --turns-file <texts.json> --output-dir <new-directory> [--timeout-ms N] [--trust-workspace]";
+const usage = "joko-orchestrator run-task --profile <profile.json> [--backend <id>] --model <id> --working-dir <directory> --turns-file <turns.json> --output-dir <new-directory> [--timeout-owner headless|external] [--timeout-ms N] [--trust-workspace]";
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const stoppedRunStates = new Set([contract.RunState.SUCCEEDED, contract.RunState.FAILED, contract.RunState.ABORTED, contract.RunState.CANCELLED]);
 const maxTraceEvents = 2_048;
@@ -28,53 +30,44 @@ interface StandaloneTurn {
   errorCode?: string;
 }
 
+export function standaloneTimeout(owner = "headless", milliseconds?: string) {
+  if (owner !== "headless" && owner !== "external") throw new Error("Choose headless or external for --timeout-owner.");
+  if (owner === "external") {
+    if (milliseconds !== undefined) throw new Error("--timeout-ms cannot be used with an external timeout owner.");
+    return { timeoutOwner: owner, timeoutMs: null } as const;
+  }
+  const timeoutMs = Number(milliseconds ?? standaloneDefaultTimeoutMs);
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 86_400_000) throw new Error("The per-turn timeout must be between 1000 and 86400000 ms.");
+  return { timeoutOwner: owner, timeoutMs } as const;
+}
+
 export async function runStandaloneTask(args: string[]): Promise<number> {
-  const { values } = parseArgs({ args, options: { profile: { type: "string" }, model: { type: "string" }, "working-dir": { type: "string" },
-    "turns-file": { type: "string" }, "output-dir": { type: "string" }, "timeout-ms": { type: "string" }, "trust-workspace": { type: "boolean" }, help: { type: "boolean" } } });
+  const { values } = parseArgs({ args, options: { profile: { type: "string" }, backend: { type: "string" }, model: { type: "string" }, "working-dir": { type: "string" },
+    "turns-file": { type: "string" }, "output-dir": { type: "string" }, "timeout-owner": { type: "string" }, "timeout-ms": { type: "string" }, "trust-workspace": { type: "boolean" }, help: { type: "boolean" } } });
   if (values.help) {
-    process.stdout.write(`${usage}\nLinux x64. The profile is a v1 ProviderConfiguration with one Pi OpenAI-compatible runtime and an API key environment name. Turns are a JSON array of text strings. Each turn has a 30-minute default deadline.\n`);
+    process.stdout.write(`${usage}\nLinux x64. Configure a Pi, Codex or Claude Code runtime and supply its API key by environment. Turns accept text strings or {text, attachments: [{type: "file" | "image", path}]} with workspace-relative paths. Generate a profile with --features attachments,projectContext to enable either feature. Project context reads .joko/project-knowledge/TOC.md in a trusted workspace. Each turn has a 30-minute default deadline.\n`);
     return 0;
   }
-  if (process.platform !== "linux" || process.arch !== "x64") throw new Error("Standalone tasks are available on Linux x64.");
+  requireStandalonePlatform();
   const { profile: profileFile, model, "working-dir": workdir, "turns-file": turnsFile, "output-dir": output } = values;
   if (!profileFile || !model || !workdir || !turnsFile || !output) throw new Error(usage);
-  const timeout = Number(values["timeout-ms"] ?? "1800000");
-  if (!Number.isInteger(timeout) || timeout < 1000 || timeout > 86_400_000) throw new Error("The per-turn timeout must be between 1000 and 86400000 ms.");
+  const timeout = standaloneTimeout(values["timeout-owner"], values["timeout-ms"]);
   const workspace = await realpath(workdir);
   if (!(await stat(workspace)).isDirectory()) throw new Error("Choose an existing working directory.");
-  let turns: unknown;
-  try { turns = JSON.parse(await readTaskInput(turnsFile)); }
-  catch { throw new Error("The turns file must be a JSON array of text strings."); }
-  if (!Array.isArray(turns) || turns.length < 1 || turns.length > 64
-    || turns.some(text => typeof text !== "string" || text.trim() === "" || text.length > 60_000)) {
-    throw new Error("The turns file must contain one to 64 nonempty text strings, each at most 60000 characters.");
-  }
-  let profile: contract.ProviderConfiguration;
-  try { profile = fromJsonString(contract.ProviderConfigurationSchema, await readTaskInput(profileFile)); }
-  catch { throw new Error("The provider profile must be a v1 ProviderConfiguration JSON object."); }
-  const runtime = profile.runtimes[0];
-  if (profile.runtimes.length !== 1 || runtime?.backendId !== "pi" || runtime.apiCompatibility !== contract.ProviderApiCompatibility.OPENAI_COMPLETIONS
-    || runtime.headers.length > 0 || runtime.credentialReferenceId !== "" || runtime.keyless
-    || !runtime.models.some(candidate => candidate.modelId === model && isManagedChatModel({ id: candidate.modelId, mode: candidate.mode }))
-    || !/^[A-Z_][A-Z0-9_]{0,127}$/u.test(runtime.apiKeyEnvironment)) {
-    throw new Error("Choose an OpenAI-compatible Pi provider profile with the selected model and a private API key environment name.");
-  }
-  const endpoint = new URL(runtime.endpoint);
-  if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash
-    || (endpoint.protocol !== "https:" && (endpoint.protocol !== "http:" || !isLoopbackHost(endpoint.hostname)))) {
-    throw new Error("The profile endpoint must use HTTPS or loopback HTTP, with credentials supplied by the environment.");
-  }
-  const key = process.env[runtime.apiKeyEnvironment];
-  if (!key?.trim() || Buffer.byteLength(key) > 4096) throw new Error("The profile's API key environment value is unavailable or too large.");
+  const { profile, backendId, profileDigest, features } = await readStandaloneProfile(profileFile, model, `cred_${randomUUID()}`, values.backend);
+  const turns = readStandaloneTurns(await readTaskInput(turnsFile), features.inputPolicy);
+  if (features.projectContext && !values["trust-workspace"]) throw new Error("Project context requires --trust-workspace.");
+  const key = standaloneApiKey(profile);
+  const nativeExecutable = backendId === "pi" ? undefined : (await verifyStandaloneRuntime(backendId)).executable;
   const redact = (value: string) => redactSecrets(value.replaceAll(key, "[REDACTED]"));
   const encode = (value: unknown, indentation?: number) => redactSecrets(JSON.stringify(value,
     (_name, item: unknown) => typeof item === "string" ? item.replaceAll(key, "[REDACTED]") : item, indentation));
 
-  const outputDirectory = await createOutputDirectory(output);
+  let outputDirectory: FileHandle | undefined;
   const stop = new AbortController();
-  const interrupt = () => stop.abort();
-  process.once("SIGINT", interrupt);
-  process.once("SIGTERM", interrupt);
+  const sigint = () => stop.abort("SIGINT"), sigterm = () => stop.abort("SIGTERM");
+  process.once("SIGINT", sigint);
+  process.once("SIGTERM", sigterm);
   let dataDirectory: string | undefined;
   let dataIdentity: Awaited<ReturnType<typeof lstat>> | undefined;
   let application: OrchestratorApplication | undefined;
@@ -82,32 +75,43 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
   try {
     dataDirectory = await mkdtemp(join(await realpath(tmpdir()), "joko-task-run-"));
     dataIdentity = await lstat(dataDirectory);
+    const runtimeHome = join(dataDirectory, "native-home");
+    await mkdir(join(runtimeHome, ".codex"), { recursive: true, mode: 0o700 });
     const internalPort = await privatePort();
     const config = loadConfig({ JOKO_HOST: "127.0.0.1", JOKO_PORT: "1", JOKO_INTERNAL_PORT: String(internalPort),
       JOKO_ALLOW_INSECURE_LOOPBACK: "1", JOKO_DATA_DIR: dataDirectory, JOKO_WORKSPACE_ROOT: workspace, JOKO_WORKSPACE_ID: "standalone-task-workspace",
+      ...(backendId === "codex" ? { JOKO_CODEX_EXECUTABLE: nativeExecutable } : {}),
+      ...(backendId === "claude-code" ? { JOKO_CLAUDE_CODE_EXECUTABLE: nativeExecutable } : {}),
       JOKO_WORKSPACE_TRUSTED: values["trust-workspace"] ? "1" : "0", JOKO_LAN_DISCOVERY: "0", JOKO_VOICE_DICTIONARY_LAN_DISCOVERY: "0", JOKO_BROWSER_ENABLED: "0" });
-    application = await createOrchestratorApplication(config, { agentImportSources: { home: dataDirectory, environment: {} } });
+    application = await createOrchestratorApplication(config, { standaloneRuntimeHome: runtimeHome, agentImportSources: { home: runtimeHome, environment: {} } });
     stop.signal.throwIfAborted();
+    const supportsImages = profile.runtimes[0]!.models.find(candidate => candidate.modelId === model)!.inputModalities.includes(contract.ModelInputModality.IMAGE);
+    const maximumBytes = Math.min(application.artifacts.maximumBlobBytes, features.inputPolicy.maxFileBytes);
+    const observed = await inspectStandaloneTurns(application.workspaces, config.workspace.id, turns, maximumBytes, supportsImages, stop.signal);
+    const { prompt, ...projectContext } = await standaloneProjectContext(application.workspaces, config.workspace, features.projectContext, stop.signal);
+    outputDirectory = await createOutputDirectory(output);
     internal = await createInternalServer(application);
     internal.log.level = "silent";
     await internal.listen({ host: "127.0.0.1", port: config.internalPort });
-    const outcome = await executeTask(application, config.workspace.id, profile, model, key, turns, timeout, stop.signal, encode);
+    const targetId = backendId === "pi" ? config.workspace.id : config.workspace.id + ":" + backendId;
+    const outcome = await executeTask(application, targetId, profile, model, key, { turns: observed, maximumBytes, prompt }, timeout.timeoutMs, stop.signal, encode);
     const directory = `/proc/self/fd/${outputDirectory.fd}`;
     await writeFile(join(directory, "trace.jsonl"), outcome.trace, { flag: "wx", mode: 0o600 });
-    const result = encode(outcome.result, 2) + "\n";
+    const result = encode({ ...outcome.result, profileDigest, projectContext, inputPolicy: features.inputPolicy, ...timeout,
+      ...(stop.signal.aborted ? { terminationSignal: stop.signal.reason } : {}) }, 2) + "\n";
     await writeFile(join(directory, "result.json"), result, { flag: "wx", mode: 0o600 });
     process.stdout.write(result);
     return outcome.result.status === "completed" ? 0 : 1;
   } catch (error) {
     throw new Error(stop.signal.aborted ? "The standalone task was interrupted." : redact(error instanceof Error ? error.message : String(error)));
   } finally {
-    process.off("SIGINT", interrupt);
-    process.off("SIGTERM", interrupt);
+    process.off("SIGINT", sigint);
+    process.off("SIGTERM", sigterm);
     try { await application?.close(); }
     finally {
       try { await internal?.close(); }
       finally {
-        await outputDirectory.close();
+        await outputDirectory?.close();
         if (dataDirectory !== undefined && dataIdentity !== undefined) {
           const current = await lstat(dataDirectory);
           if (current.isDirectory() && current.dev === dataIdentity.dev && current.ino === dataIdentity.ino) await rm(dataDirectory, { recursive: true });
@@ -117,13 +121,15 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
   }
 }
 
-async function executeTask(application: OrchestratorApplication, targetId: string, profile: contract.ProviderConfiguration, modelId: string,
-  key: string, turns: readonly string[], timeout: number, signal: AbortSignal, encode: (value: unknown) => string) {
+async function executeTask(application: OrchestratorApplication, targetId: string, profile: contract.ProviderConfiguration, modelId: string, key: string,
+  input: { turns: Awaited<ReturnType<typeof inspectStandaloneTurns>>; maximumBytes: number; prompt: string | undefined },
+  timeout: number | null, signal: AbortSignal, encode: (value: unknown) => string) {
   const challenge = application.connections.issuePairing("Standalone task");
   const paired = application.connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Standalone task" });
   const transport = createRouterTransport(router => registerConnectServices(router, application));
   const operations = createClient(contract.OperationService, transport), sessions = createClient(contract.SessionService, transport);
   const runs = createClient(contract.RunService, transport), credentials = createClient(contract.CredentialService, transport);
+  const workspace = createClient(contract.WorkspaceService, transport);
   const options: CallOptions = { headers: { authorization: `Bearer ${paired.authKey}` }, timeoutMs: 120_000 };
   const submit = async (mutation: MessageInitShape<typeof contract.OperationMutationSchema>, callSignal: AbortSignal | undefined = signal) => {
     const { operation } = await operations.submitOperation({ operationId: randomUUID(), connectionId: paired.connection.id, mutation },
@@ -134,26 +140,27 @@ async function executeTask(application: OrchestratorApplication, targetId: strin
   const ticket = (await credentials.beginCredentialUpload({ kind: contract.CredentialKind.API_KEY, providerId: profile.providerId }, { ...options, signal })).ticket;
   if (!ticket || !application.credentials) throw new Error("The standalone credential channel is unavailable.");
   application.credentials.upload(ticket.ticketId, key, paired.connection.id);
-  const reference = `cred_${randomUUID()}`;
+  const reference = profile.runtimes[0]!.credentialReferenceId;
   await submit({ payload: { case: "commitCredential", value: { credentialUploadTicketId: ticket.ticketId,
     credentialReferenceId: reference, providerId: profile.providerId, displayName: "Standalone task API key", kind: contract.CredentialKind.API_KEY } } });
-  const runtime = profile.runtimes[0]!;
-  await submit({ payload: { case: "upsertProvider", value: { provider: { ...profile, kind: contract.ProviderKind.API_KEY, enabled: true,
-    version: create(contract.EntityVersionSchema, { revision: { value: 0n } }),
-    runtimes: [{ ...runtime, credentialReferenceId: reference, credentialOrigin: new URL(runtime.endpoint).origin }] } } } });
-  const created = await submit({ payload: { case: "createSession", value: { backendId: "pi", targetId, displayName: "Standalone task",
-    permissionMode: contract.PermissionMode.ASK, model: { model: { providerId: profile.providerId, modelId }, effortId: "off" } } } });
+  await submit({ payload: { case: "upsertProvider", value: { provider: profile } } });
+  const backendId = profile.runtimes[0]!.backendId;
+  const created = await submit({ payload: { case: "createSession", value: { backendId, targetId, displayName: "Standalone task",
+    ...(input.prompt ? { appendSystemPrompt: input.prompt } : {}), permissionMode: contract.PermissionMode.ASK,
+    model: { model: { providerId: profile.providerId, modelId }, ...(backendId === "pi" ? { effortId: "off" } : {}) } } } });
   if (created?.case !== "session" || created.value.nativeBinding === undefined) throw new Error("The standalone task session could not be confirmed.");
   const { sessionId } = created.value, generation = created.value.nativeBinding.runtimeGeneration;
   const outcomes: StandaloneTurn[] = [];
   let status = "completed";
-  for (const text of turns) {
+  for (const turn of input.turns) {
+    if (signal.aborted) { status = "interrupted"; break; }
+    const parts = await standaloneInputParts(workspace, application.config.workspace.id, turn, input.maximumBytes, { ...options, signal });
     const receipt = await submit({ preconditions: [{ entity: { kind: contract.EntityKind.SESSION, id: sessionId }, expectedGeneration: generation }],
       payload: { case: "sendInput", value: { sessionId, deliveryMode: contract.QueueDeliveryMode.PROMPT,
-        input: { parts: [{ content: { case: "text", value: text } }] } } } });
+        input: { parts } } } });
     if (receipt?.case !== "queueItem") throw new Error("The standalone input receipt could not be confirmed.");
     const { runId } = receipt.value;
-    const deadline = AbortSignal.timeout(timeout), wait = AbortSignal.any([signal, deadline]);
+    const wait = timeout === null ? signal : AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
     let terminal: contract.Run | undefined;
     try {
       for (;;) {
@@ -178,7 +185,7 @@ async function executeTask(application: OrchestratorApplication, targetId: strin
   }
   const { turns: results, traceTruncated, trace } = await exportStandaloneTimeline(outcomes,
     beforeCursor => sessions.listSessionTimeline({ sessionId, limit: 64, beforeCursor }, options), encode);
-  return { result: { version: 1, status, sessionId, providerId: profile.providerId, modelId, traceTruncated, turns: results }, trace };
+  return { result: { version: 1, status, sessionId, backendId, providerId: profile.providerId, modelId, traceTruncated, turns: results }, trace };
 }
 
 export async function exportStandaloneTimeline(outcomes: readonly StandaloneTurn[],
@@ -216,23 +223,6 @@ export async function exportStandaloneTimeline(outcomes: readonly StandaloneTurn
   }
   return { traceTruncated: truncated, turns: outcomes.map(turn => ({ ...turn, text: textByRun.get(turn.runId) })),
     trace: trace.length === 0 ? "" : trace.join("\n") + "\n" };
-}
-
-async function readTaskInput(path: string): Promise<string> {
-  const handle = await open(await realpath(path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const info = await handle.stat();
-    if (!info.isFile() || info.size > 4 * 1024 * 1024) throw new Error("The standalone input must be a regular file of at most 4 MiB.");
-    const bytes = Buffer.alloc(info.size + 1);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, null);
-      if (bytesRead === 0) break;
-      offset += bytesRead;
-    }
-    if (offset !== info.size) throw new Error("The standalone input changed while it was read.");
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, offset));
-  } finally { await handle.close(); }
 }
 
 async function createOutputDirectory(path: string): Promise<FileHandle> {

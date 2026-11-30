@@ -34,7 +34,41 @@ import { OrchestratorServiceLifecycle, OrchestratorStartupInterruptedError } fro
 import { startServiceDevicePeerAgent } from "./service-device-peer-agent.js";
 
 async function main(): Promise<void> {
-  if (process.argv[2] === "run-task") {
+  const command = process.argv[2];
+  if (command === "--help" || command === "-h") {
+    process.stdout.write([
+      "joko-orchestrator [command | service option]",
+      "",
+      "Start the node service by running joko-orchestrator without arguments.",
+      "Standalone task commands on Linux x64 (use --help with a command for its arguments)",
+      "  profile validate       Validate a v1 Provider configuration and optional chat model.",
+      "  profile generate       Select a Backend and models from a v1 Provider configuration.",
+      "  capabilities           List supported task inputs, models and limits.",
+      "  compatibility-report   Show the task contract and runtime requirements.",
+      "  doctor, verify-agent   Verify the selected runtime, key environment and output location.",
+      "  run-task               Run the supplied turns and write task results.",
+      "  eval                   Plan trials, freeze tasks, verify oracle scores and report paired results.",
+      "",
+      "Service management options",
+      "  --issue-pairing",
+      "  --recover-endpoint-identity",
+      "  --linkspan-resource <create|status|delete|adopt> --linkspan-entry <id>",
+      "  --issue-iroh-relay-lease --linkspan-entry <id> --linkspan-client-key <public-key>",
+      ""
+    ].join("\n"));
+    return;
+  }
+  if (command === "profile" || command === "doctor" || command === "verify-agent" || command === "capabilities" || command === "compatibility-report") {
+    const { runStandaloneProfileCommand } = await import("./standalone-profile.js");
+    await runStandaloneProfileCommand(command, process.argv.slice(3));
+    return;
+  }
+  if (command === "eval") {
+    const { runStandaloneEvaluation } = await import("./standalone-evaluation-cli.js");
+    await runStandaloneEvaluation(process.argv.slice(3));
+    return;
+  }
+  if (command === "run-task") {
     const { runStandaloneTask } = await import("./standalone-task.js");
     process.exitCode = await runStandaloneTask(process.argv.slice(3));
     return;

@@ -1,8 +1,64 @@
+import { createHash } from "node:crypto";
+import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { create, toJson } from "@bufbuild/protobuf";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
 import { EventSchema, MessageRole, SessionService, type Event } from "@joko/contracts";
 import { expect, it } from "vitest";
-import { exportStandaloneTimeline } from "./standalone-task.js";
+import { exportStandaloneTimeline, standaloneTimeout } from "./standalone-task.js";
+import { defaultInputPolicy } from "./standalone-deployment.js";
+import { inspectStandaloneTurns, readStandaloneTurns, standaloneProjectContext } from "./standalone-input.js";
+import { WorkspaceService } from "./workspace-service.js";
+import { mkdtemp } from "./test-paths.js";
+
+it("preserves the headless per-turn deadline and gives external deadlines to the caller", () => {
+  expect(standaloneTimeout()).toEqual({ timeoutOwner: "headless", timeoutMs: 1_800_000 });
+  expect(standaloneTimeout("headless", "1750")).toEqual({ timeoutOwner: "headless", timeoutMs: 1750 });
+  expect(standaloneTimeout("external")).toEqual({ timeoutOwner: "external", timeoutMs: null });
+  expect(() => standaloneTimeout("external", "1000")).toThrow("--timeout-ms");
+  expect(() => standaloneTimeout("headless", "0")).toThrow("per-turn");
+  expect(() => standaloneTimeout("unknown")).toThrow("--timeout-owner");
+});
+
+it("fences standalone attachments to the selected workspace, policy and declared image model before dispatch", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-standalone-input-"));
+  const workspaces = new WorkspaceService();
+  const workspace = { id: "work", root: join(root, "work"), trusted: true, displayName: "work" };
+  const signal = new AbortController().signal;
+  const policy = { ...defaultInputPolicy, attachments: true, maxFiles: 1, maxFileBytes: 16 };
+  const inspect = (path: string, type = "file", mimeType?: string) => inspectStandaloneTurns(workspaces, workspace.id,
+    readStandaloneTurns(JSON.stringify([{ text: "read", attachments: [{ type, path, mimeType }] }]), policy), policy.maxFileBytes, false, signal);
+  try {
+    await mkdir(workspace.root);
+    await workspaces.register(workspace);
+    await writeFile(join(workspace.root, "note.txt"), "first");
+    const observed = (await inspect("note.txt"))[0]!.attachments[0]!;
+    await writeFile(join(workspace.root, "note.txt"), "other");
+    await expect(workspaces.materializeFile(workspace.id, observed.path, observed.revision, async (handle, options) => {
+      const current = await handle.readFile();
+      await options.beforeFinalize({ sha256: createHash("sha256").update(current).digest("hex"), byteLength: current.byteLength });
+    })).rejects.toMatchObject({ kind: "stale" });
+    await expect(inspect("note.txt", "file", "application/pdf")).rejects.toThrow("MIME");
+    await writeFile(join(workspace.root, "image.png"), Buffer.alloc(8));
+    await expect(inspect("image.png", "image")).rejects.toThrow("model");
+    await writeFile(join(workspace.root, "large.bin"), Buffer.alloc(17));
+    await expect(inspect("large.bin")).rejects.toThrow("budget");
+    await expect(inspect("../other/note.txt")).rejects.toThrow("canonical");
+    await mkdir(join(root, "other"));
+    await writeFile(join(root, "other", "private.txt"), "private");
+    await symlink(join(root, "other"), join(workspace.root, "linked"), "junction");
+    await expect(inspect("linked/private.txt")).rejects.toThrow("symbolic links");
+    const files = Array.from({ length: 2 }, () => ({ type: "file", path: "note.txt" }));
+    expect(() => readStandaloneTurns(JSON.stringify([{ text: "read", attachments: files }]), policy)).toThrow("count limit");
+    expect(() => readStandaloneTurns(JSON.stringify([{ text: "read", attachments: files }]), defaultInputPolicy)).toThrow("Enable attachments");
+    expect(await standaloneProjectContext(workspaces, workspace, true, signal)).toEqual({ status: "missing" });
+    await mkdir(join(workspace.root, ".joko", "project-knowledge"), { recursive: true });
+    await writeFile(join(workspace.root, ".joko", "project-knowledge", "TOC.md"), "  ");
+    expect(await standaloneProjectContext(workspaces, workspace, true, signal)).toMatchObject({ status: "empty" });
+    expect(await standaloneProjectContext(workspaces, workspace, false, signal)).toEqual({ status: "disabled" });
+  } finally { await workspaces.close(); await rm(root, { recursive: true, force: true }); }
+});
 
 function reply(runId: string, text: string): Event {
   return create(EventSchema, { eventId: text, identity: { runId, sessionId: "session" },

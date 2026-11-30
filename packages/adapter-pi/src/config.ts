@@ -272,7 +272,7 @@ export async function provisionManagedCatalog(
   const secretEnvironmentOwners = new Map<string, string>();
 
   for (const provider of providers) {
-    validateProvider(provider);
+    validatePiManagedProvider(provider);
     if (providerIds.has(provider.id)) throw piError("PI_MODEL_DUPLICATE_PROVIDER", `Duplicate provider '${provider.id}'`, "provision");
     providerIds.add(provider.id);
     const chatModels = provider.models.filter(isManagedChatModel);
@@ -504,7 +504,7 @@ export function validateMcpEndpoint(endpoint: string): void {
   }
 }
 
-function validateProvider(provider: PiManagedProvider): void {
+export function validatePiManagedProvider(provider: PiManagedProvider): void {
   if (!hasPlainObjectPrototype(provider)) throw piError("PI_MODEL_INVALID_PROVIDER", "Managed provider must be a plain object", "provision");
   if (!PROVIDER_ID.test(provider.id)) throw piError("PI_MODEL_INVALID_PROVIDER", `Invalid provider id '${provider.id}'`, "provision");
   if (provider.api !== undefined && !["anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai"].includes(provider.api)) {
