@@ -44,6 +44,7 @@ describe("shared task controller authority", () => {
   });
   it("keeps a same-id Home task outside the closed facade and isolates drafts by complete source", async () => {
     const f = fixture();
+    expect(f.controller.inputRecovery).toBeUndefined();
     await expect(f.controller.deleteSession("same-task", false)).rejects.toThrow("unavailable");
     expect(f.home.deleteSession).not.toHaveBeenCalled();
     await f.controller.send("same-task", { text: "Guest input" } as never, { expectedGeneration: 1n });

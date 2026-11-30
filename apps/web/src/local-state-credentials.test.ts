@@ -131,7 +131,10 @@ describe("credentials in a restricted LAN HTTP Web page", () => {
     const profiles = new Map<IDBValidKey, unknown>();
     const secrets = new Map<IDBValidKey, unknown>([[profile.id, { ciphertext: "old encrypted value" }]]);
     const keys = new Map<IDBValidKey, unknown>();
-    const stores = new Map<string, Map<IDBValidKey, unknown>>([["profiles", profiles], ["secrets", secrets], ["keys", keys]]);
+    const machineCaches = new Map<IDBValidKey, unknown>([[profile.id, { serverId: profile.serverId }], ["another-page", {}]]);
+    const stores = new Map<string, Map<IDBValidKey, unknown>>([
+      ["profiles", profiles], ["secrets", secrets], ["keys", keys], ["machine-caches", machineCaches]
+    ]);
     const encrypt = vi.fn(), decrypt = vi.fn(), generateKey = vi.fn();
     vi.stubGlobal("isSecureContext", false);
     // Even a present subtle implementation cannot make an HTTP page trusted.
@@ -164,5 +167,6 @@ describe("credentials in a restricted LAN HTTP Web page", () => {
     expect(generateKey).not.toHaveBeenCalled();
     await page.deleteAuthKey(profile.id);
     expect(await page.readAuthKey(profile)).toBeUndefined();
+    expect([...machineCaches.keys()]).toEqual(["another-page"]);
   });
 });

@@ -1253,6 +1253,9 @@ export function VisualHarness(): JSX.Element {
       setComposerSendShortcut: async (composerSendShortcut: ComposerSendShortcutPreference): Promise<void> => {
         setState((current) => ({ ...current, preferences: { ...current.preferences, composerSendShortcut } }));
       },
+      setComposerFollowUpBehavior: async (composerFollowUpBehavior: ControllerState["preferences"]["composerFollowUpBehavior"]): Promise<void> => {
+        setState(current => ({ ...current, preferences: { ...current.preferences, composerFollowUpBehavior } }));
+      },
       setMessageSearchSort: async (messageSearchSort: ControllerState["preferences"]["messageSearchSort"]): Promise<void> => {
         setState((current) => ({ ...current, preferences: { ...current.preferences, messageSearchSort } }));
       },
@@ -2420,6 +2423,7 @@ export function VisualHarness(): JSX.Element {
         return { sessionId: id, generation: next.generation };
       },
       getSessionRuntimeControl: undefined,
+      inputRecovery: undefined,
       setupMigration: undefined,
       hasPendingDeviceNameUpdate: () => false
     } satisfies Partial<AppController>;

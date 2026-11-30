@@ -1364,6 +1364,17 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
           </SelectControl>
         </div>
       </div>
+      <div className="setting-row">
+        <div><strong>{t("settings.composerFollowUp")}</strong><span>{t("settings.composerFollowUpBody")}</span></div>
+        <SelectControl value={controller.state.preferences.composerFollowUpBehavior}
+          aria-label={t("settings.composerFollowUp")} onChange={event => {
+            const behavior = event.target.value === "steer" ? "steer" : "queue";
+            runAction("composer-follow-up-default", () => controller.setComposerFollowUpBehavior(behavior));
+          }}>
+          <option value="queue">{t("composer.followUp")}</option>
+          <option value="steer">{t("composer.steer")}</option>
+        </SelectControl>
+      </div>
     </section>
     <RuntimeGovernanceSettings controller={controller} snapshot={snapshot} runAction={runAction} t={t} />
     <LanguageToolSettings controller={controller} snapshot={snapshot} runAction={runAction} onSuccess={onSuccess} t={t} />

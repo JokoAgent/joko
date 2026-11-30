@@ -3,6 +3,8 @@ import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type Image
 import { offlineInboxProfileKeyPrefix } from "@joko/contracts";
 import { normalizeEndpointTransport, rememberEndpointTransport, rememberEndpointTrust, retainIrohRelayRequest, selectEndpointTransport, trustedEndpointTransport, type RetainedIrohRelayRequest } from "@joko/connection-transport/trust";
 import { builtinSkillIntentForText } from "./builtin-skill-intent.js";
+import { savedTaskDeletion, type PendingTaskDeletion } from "./task-deletion-receipt.js";
+import { validTaskInput, type PendingTaskInput, type TaskInputRecovery } from "./task-input-admission.js";
 import { setupGroupIds, type SetupGroupId, type SetupGroupOperation } from "./setup-migration.js";
 import { normalizeBrowserCommentStyleChanges, normalizeBrowserCommentTarget, sanitizeBrowserCommentPageUrl } from "./browser-comment-draft.js";
 import { normalizeExtensionRecommendation, sameExtensionRecommendation } from "./extension-suggestion-handoff.js";
@@ -118,6 +120,7 @@ export interface UiPreferences extends AppearancePreferences {
   readonly navigationMode: NavigationMode;
   readonly navigationWidth: number;
   readonly composerSendShortcut: ComposerSendShortcutPreference;
+  readonly composerFollowUpBehavior: ComposerFollowUpBehavior;
   readonly messageSearchSort: MessageSearchSortPreference;
   /** Local product preference for displaying the message navigation rail. */
   readonly messageNavRailEnabled: boolean;
@@ -151,6 +154,7 @@ export type AutomaticConnectionTarget =
   | { readonly kind: "profile"; readonly profileId: string };
 
 export type ComposerSendShortcutPreference = "enter" | "modifier-enter";
+export type ComposerFollowUpBehavior = "queue" | "steer";
 export type MessageSearchSortPreference = "relevance" | "activityDesc" | "activityAsc";
 export type LinkOpenPreference = "sidebar" | "external";
 export type LinkOpenKind = "web" | "local";
@@ -173,6 +177,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   navigationMode: "expanded",
   navigationWidth: NAVIGATION_DEFAULT_WIDTH,
   composerSendShortcut: "enter",
+  composerFollowUpBehavior: "queue",
   messageSearchSort: "relevance",
   messageNavRailEnabled: true,
   personalizationPrompts: {},
@@ -195,6 +200,7 @@ const UI_PREFERENCE_KEYS = [
   "codeFamily",
   "codeSize",
   "composerSendShortcut",
+  "composerFollowUpBehavior",
   "inspectorOpen",
   "webLinkOpenPreference",
   "localLinkOpenPreference",
@@ -261,6 +267,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     || record["navigationOpen"] !== (record["navigationMode"] !== "hidden")
     || normalizeNavigationWidth(record["navigationWidth"]) !== record["navigationWidth"]
     || (record["composerSendShortcut"] !== "enter" && record["composerSendShortcut"] !== "modifier-enter")
+    || (record["composerFollowUpBehavior"] !== "queue" && record["composerFollowUpBehavior"] !== "steer")
     || (record["messageSearchSort"] !== "relevance" && record["messageSearchSort"] !== "activityDesc" && record["messageSearchSort"] !== "activityAsc")
     || typeof record["messageNavRailEnabled"] !== "boolean"
     || !samePersistedValue(personalizationPrompts, record["personalizationPrompts"])
@@ -286,6 +293,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     navigationMode: record["navigationMode"],
     navigationWidth: record["navigationWidth"] as number,
     composerSendShortcut: record["composerSendShortcut"],
+    composerFollowUpBehavior: record["composerFollowUpBehavior"],
     messageSearchSort: record["messageSearchSort"],
     messageNavRailEnabled: record["messageNavRailEnabled"],
     personalizationPrompts,
@@ -425,6 +433,7 @@ function persistedUiPreferences(value: UiPreferences): { -readonly [Key in keyof
   const persisted: { -readonly [Key in keyof UiPreferences]?: UiPreferences[Key] } = { ...value };
   if (value.locale === DEFAULT_UI_PREFERENCES.locale) delete persisted.locale;
   if (value.composerSendShortcut === DEFAULT_UI_PREFERENCES.composerSendShortcut) delete persisted.composerSendShortcut;
+  if (value.composerFollowUpBehavior === DEFAULT_UI_PREFERENCES.composerFollowUpBehavior) delete persisted.composerFollowUpBehavior;
   if (value.messageNavRailEnabled) delete persisted.messageNavRailEnabled;
   if (value.webLinkOpenPreference === LINK_OPEN_DEFAULTS.web) delete persisted.webLinkOpenPreference;
   if (value.localLinkOpenPreference === LINK_OPEN_DEFAULTS.local) delete persisted.localLinkOpenPreference;
@@ -522,11 +531,54 @@ function readMessageFork(value: unknown, sessionId: string, eventId: string): Pe
 }
 
 function sessionDraftKey(serverId: string, profileId: string, sessionId: string, surface: SessionDraftSurface): string {
-  if (!validConnectionIdentity(serverId, 512) || !validConnectionIdentity(profileId, 512)
-    || !validConnectionIdentity(sessionId, 512) || !validSessionDraftSurface(surface)) {
+  if (!validSessionDraftSurface(surface)) throw new Error("A task draft requires a valid server, profile and session identity.");
+  return JSON.stringify([...sessionDraftOwner(serverId, profileId, sessionId), surface]);
+}
+
+function sessionDraftOwner(serverId: string, profileId: string, sessionId: string): readonly [string, string, string] {
+  if (!validConnectionIdentity(serverId, 512) || !validConnectionIdentity(profileId, 512) || !validConnectionIdentity(sessionId, 512)) {
     throw new Error("A task draft requires a valid server, profile and session identity.");
   }
-  return JSON.stringify([serverId, profileId, sessionId, surface]);
+  return [serverId, profileId, sessionId];
+}
+
+function readDraftRetirement(store: IDBObjectStore, serverId: string, profileId: string, sessionId: string): Promise<unknown> {
+  const owner = JSON.stringify(sessionDraftOwner(serverId, profileId, sessionId));
+  return requestResult(store.get(`deleted-task-draft-v1:${owner}`));
+}
+
+function discardSessionDraftRows(store: IDBObjectStore, serverId: string, profileId: string, ids: readonly string[], profile?: ConnectionProfile): void {
+  const owners = new Set(ids.map(id => JSON.stringify(sessionDraftOwner(serverId, profileId, id))));
+  for (const owner of owners) {
+    const prefix = `${owner.slice(0, -1)},`;
+    store.delete(owner); // Older clients saved one draft per task.
+    const starts = [prefix, `message-edit-v1:${prefix}`];
+    if (profile) starts.push(taskInputProfilePrefix(profile) + prefix);
+    for (const start of starts) store.delete(IDBKeyRange.bound(start, `${start}\uffff`));
+    store.put(true, `deleted-task-draft-v1:${owner}`);
+  }
+}
+
+function taskDeletionPrefix(profile: ConnectionProfile): string {
+  return `task-deletion-v1\u0000${extensionSettingsProfileKey(profile)}\u0000`;
+}
+
+function taskInputProfilePrefix(profile: ConnectionProfile): string {
+  return `input-admission-v1:${extensionSettingsProfileKey(profile)}\u0000`;
+}
+
+function taskInputPrefix(profile: ConnectionProfile, id: string, surface: SessionDraftSurface): string {
+  return taskInputProfilePrefix(profile) + sessionDraftKey(profile.serverId, profile.id, id, surface);
+}
+
+function storedTaskInput(value: unknown, id: string): { record: PendingTaskInput; draft: PersistedComposerDraft; sourceRevision?: number; position: number } | undefined {
+  if (value === undefined) return;
+  const saved = value as { record?: PendingTaskInput; draft?: PersistedComposerDraft; sourceRevision?: number; position?: number } | null;
+  const record = validTaskInput(saved?.record);
+  if (record.sessionId !== id || !saved?.draft || typeof saved.draft.text !== "string" || !Array.isArray(saved.draft.attachments)
+    || saved.sourceRevision !== undefined && (!Number.isSafeInteger(saved.sourceRevision) || saved.sourceRevision < 0)
+    || typeof saved.position !== "number" || !Number.isSafeInteger(saved.position) || saved.position < 1) throw new Error("The original input draft is invalid.");
+  return { record, draft: saved.draft, sourceRevision: saved.sourceRevision, position: saved.position };
 }
 function validSessionDraftSurface(surface: string): surface is SessionDraftSurface {
   if (surface === "application" || surface === "partner-window") return true;
@@ -967,32 +1019,56 @@ export class LocalState {
     return this.writeDraft(serverId, profileId, sessionId, draft, expectedRevision, surface);
   }
 
+  /** A terminal host deletion retires every window of this task, including windows that have never saved. */
+  async discardDeletedSessionDrafts(serverId: string, profileId: string, sessionIds: readonly string[]): Promise<void> {
+    if (!sessionIds.length) return;
+    const transaction = this.#database.transaction(DRAFT_STORE, "readwrite");
+    discardSessionDraftRows(transaction.objectStore(DRAFT_STORE), serverId, profileId, sessionIds);
+    await transactionDone(transaction);
+  }
+
+  async listTaskDeletions(profile: ConnectionProfile): Promise<readonly PendingTaskDeletion[]> {
+    const prefix = taskDeletionPrefix(profile), tx = this.#database.transaction(DRAFT_STORE, "readonly"), done = transactionDone(tx);
+    const rows: unknown[] = await requestResult(tx.objectStore(DRAFT_STORE).getAll(IDBKeyRange.bound(prefix, `${prefix}\uffff`)));
+    await done;
+    return rows.map(savedTaskDeletion);
+  }
+
+  async claimTaskDeletion(profile: ConnectionProfile, input: PendingTaskDeletion): Promise<PendingTaskDeletion> {
+    const record = savedTaskDeletion(input), key = taskDeletionPrefix(profile) + JSON.stringify([record.kind, record.id]);
+    const tx = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const previous: unknown = await requestResult(store.get(key));
+    const claimed = previous === undefined ? record : savedTaskDeletion(previous);
+    if (claimed.kind !== record.kind || claimed.id !== record.id) throw new Error("The original task deletion owner is invalid.");
+    if (previous === undefined) store.add(record, key);
+    await done;
+    return claimed;
+  }
+
+  /** Retire the draft rows and the exact operation together, so a failed local commit can be recovered. */
+  async finishTaskDeletion(profile: ConnectionProfile, input: PendingTaskDeletion, deletedIds: readonly string[]): Promise<void> {
+    const record = savedTaskDeletion(input), key = taskDeletionPrefix(profile) + JSON.stringify([record.kind, record.id]);
+    const tx = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const previous: unknown = await requestResult(store.get(key));
+    if (previous !== undefined && JSON.stringify(savedTaskDeletion(previous)) === JSON.stringify(record)) {
+      discardSessionDraftRows(store, profile.serverId, profile.id, deletedIds, profile);
+      store.delete(key);
+    }
+    await done;
+  }
+
   private async writeDraft(serverId: string, profileId: string, sessionId: string, draft: ComposerDraft, expectedRevision: number | undefined, surface: SessionDraftSurface): Promise<number | undefined> {
     const persisted = persistComposerDraft(draft);
     const key = sessionDraftKey(serverId, profileId, sessionId, surface);
     const transaction = this.#database.transaction(DRAFT_STORE, "readwrite");
-    const objectStore = transaction.objectStore(DRAFT_STORE);
-    return new Promise((resolve, reject) => {
-      let writtenRevision: number | undefined;
-      transaction.oncomplete = () => resolve(writtenRevision);
-      transaction.onabort = () => reject(transaction.error ?? new Error("Task draft write aborted."));
-      transaction.onerror = () => reject(transaction.error ?? new Error("Task draft write failed."));
-      const request = objectStore.get(key);
-      request.onerror = () => reject(request.error ?? new Error("Task draft read failed."));
-      request.onsuccess = () => {
-        try {
-          const record = currentDraftRecord(request.result);
-          const revision = record?.revision ?? 0;
-          if (expectedRevision !== undefined && expectedRevision !== revision) return;
-          if (revision >= Number.MAX_SAFE_INTEGER) throw new Error("The task draft revision is exhausted.");
-          writtenRevision = revision + 1;
-          objectStore.put({ revision: writtenRevision, draft: persisted }, key);
-        } catch (error) {
-          reject(error);
-          transaction.abort();
-        }
-      };
-    });
+    const store = transaction.objectStore(DRAFT_STORE), done = transactionDone(transaction);
+    const [existing, retired] = await Promise.all([requestResult(store.get(key)), readDraftRetirement(store, serverId, profileId, sessionId)]);
+    const revision = currentDraftRecord(existing)?.revision ?? 0;
+    if (retired || expectedRevision !== undefined && expectedRevision !== revision) { await done; return undefined; }
+    if (revision >= Number.MAX_SAFE_INTEGER) throw new Error("The task draft revision is exhausted.");
+    store.put({ revision: revision + 1, draft: persisted }, key);
+    await done;
+    return revision + 1;
   }
 
   async readDraft(serverId: string, profileId: string, sessionId: string, surface: SessionDraftSurface = "application"): Promise<ComposerDraft | undefined> {
@@ -1010,6 +1086,67 @@ export class LocalState {
     return edit === undefined ? undefined : { ...edit, draft: restoreComposerDraft(edit.draft) };
   }
 
+  async listTaskInputs(profile: ConnectionProfile, id: string, surface: SessionDraftSurface): Promise<readonly PendingTaskInput[]> {
+    const start = taskInputPrefix(profile, id, surface) + "\u0000";
+    const tx = this.#database.transaction(DRAFT_STORE, "readonly"), done = transactionDone(tx);
+    const rows = await requestResult<unknown[]>(tx.objectStore(DRAFT_STORE).getAll(IDBKeyRange.bound(start, start + "\uffff")));
+    await done;
+    return rows.map(row => storedTaskInput(row, id)!).sort((left, right) => right.position - left.position).map(row => row.record);
+  }
+
+  async readTaskInput(profile: ConnectionProfile, id: string, surface: SessionDraftSurface, operationId: string): Promise<PendingTaskInput | undefined> {
+    const key = taskInputPrefix(profile, id, surface) + "\u0000" + operationId;
+    return storedTaskInput(await this.get<unknown>(DRAFT_STORE, key), id)?.record;
+  }
+
+  async stageTaskInput(profile: ConnectionProfile, surface: SessionDraftSurface, input: PendingTaskInput, draft: ComposerDraft, consumesComposer = false): Promise<boolean> {
+    const record = validTaskInput(input);
+    if (record.mutationDigest !== undefined) throw new Error("An input must be prepared before admission.");
+    const prefix = taskInputPrefix(profile, record.sessionId, surface), key = prefix + "\u0000" + record.operationId, saved = persistComposerDraft(draft);
+    const tx = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const [existing, previousPosition, retired, prior] = await Promise.all([requestResult(store.get(key)), requestResult(store.get(prefix)), readDraftRetirement(store, profile.serverId, profile.id, record.sessionId),
+      consumesComposer ? requestResult(store.get(sessionDraftKey(profile.serverId, profile.id, record.sessionId, surface))) : undefined]);
+    const staged = existing === undefined && !retired;
+    if (staged) {
+      const position = (previousPosition ?? 0) + 1;
+      if (!Number.isSafeInteger(position) || position < 1) throw new Error("The task input position is invalid.");
+      store.put(position, prefix);
+      store.add({ record, draft: saved, position, ...(consumesComposer ? { sourceRevision: currentDraftRecord(prior)?.revision ?? 0 } : {}) }, key);
+    }
+    await done;
+    return staged;
+  }
+
+  async markTaskInputIssued(profile: ConnectionProfile, surface: SessionDraftSurface, record: PendingTaskInput, digest: string): Promise<void> {
+    const key = taskInputPrefix(profile, record.sessionId, surface) + "\u0000" + record.operationId, next = validTaskInput({ ...record, mutationDigest: digest });
+    const tx = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const saved = storedTaskInput(await requestResult(store.get(key)), record.sessionId);
+    if (saved?.record.operationId !== record.operationId || saved.record.generation !== record.generation
+      || saved.record.mutationDigest !== undefined && saved.record.mutationDigest !== digest) throw new Error("The original input preparation changed before admission.");
+    if (saved.record.mutationDigest === undefined) store.put({ ...saved, record: next }, key);
+    await done;
+  }
+
+  async finishTaskInput(profile: ConnectionProfile, surface: SessionDraftSurface, record: PendingTaskInput, restore: boolean): Promise<TaskInputRecovery | undefined> {
+    const key = taskInputPrefix(profile, record.sessionId, surface) + "\u0000" + record.operationId, draftKey = sessionDraftKey(profile.serverId, profile.id, record.sessionId, surface);
+    const tx = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const saved = storedTaskInput(await requestResult(store.get(key)), record.sessionId);
+    let restored: TaskInputRecovery | undefined;
+    if (saved?.record.operationId === record.operationId && saved.record.generation === record.generation && saved.record.mutationDigest === record.mutationDigest) {
+      if (restore) {
+        const previous = currentDraftRecord(await requestResult(store.get(draftKey))), revision = (previous?.revision ?? 0) + 1;
+        if (!Number.isSafeInteger(revision)) throw new Error("The task draft revision is exhausted.");
+        const input = restoreComposerDraft(saved.draft);
+        const draft = previous && previous.revision !== saved.sourceRevision ? mergeRejectedComposerDraft(input, restoreComposerDraft(previous.draft)) : input;
+        store.put({ revision, draft: persistComposerDraft(draft) }, draftKey);
+        restored = { input, draft, revision };
+      }
+      store.delete(key);
+    }
+    await done;
+    return restored;
+  }
+
   async stagePendingMessageEdit(serverId: string, profileId: string, sessionId: string, surface: SessionDraftSurface,
     edit: PendingMessageEdit, expectedDraftRevision: number): Promise<boolean> {
     const record = currentPendingMessageEdit({ ...edit, draft: persistComposerDraft(edit.draft) });
@@ -1018,8 +1155,9 @@ export class LocalState {
     const transaction = this.#database.transaction(DRAFT_STORE, "readwrite");
     const store = transaction.objectStore(DRAFT_STORE);
     const done = transactionDone(transaction);
-    const [pending, draft] = await Promise.all([requestResult(store.get(key)), requestResult(store.get(draftKey))]);
-    const staged = pending === undefined && (currentDraftRecord(draft)?.revision ?? 0) === expectedDraftRevision;
+    const [pending, draft, retired] = await Promise.all([requestResult(store.get(key)), requestResult(store.get(draftKey)),
+      readDraftRetirement(store, serverId, profileId, sessionId)]);
+    const staged = !retired && pending === undefined && (currentDraftRecord(draft)?.revision ?? 0) === expectedDraftRevision;
     if (staged) store.add(record, key);
     await done;
     return staged;
@@ -1083,8 +1221,10 @@ export class LocalState {
     const transaction = this.#database.transaction(DRAFT_STORE, "readwrite"), store = transaction.objectStore(DRAFT_STORE), done = transactionDone(transaction);
     const current = normalizePendingSideChatDraft(await requestResult<unknown>(store.get(pendingKey)));
     if (JSON.stringify(current) !== JSON.stringify(record)) { await done; return "stale"; }
-    const child = currentDraftRecord(await requestResult<unknown>(store.get(childKey)));
+    const [childValue, retired] = await Promise.all([requestResult<unknown>(store.get(childKey)), readDraftRetirement(store, serverId, profileId, childSessionId)]);
+    const child = currentDraftRecord(childValue);
     if (!isCurrent()) { await done; return "stale"; }
+    if (retired) { store.delete(pendingKey); await done; return "stale"; }
     if (child && !appendToExisting && record.quote !== undefined) { await done; return "existing"; }
     if (record.quote !== undefined) {
       const previous = child?.draft, editorDocument = appendQuoteToComposerDocument(previous?.editorDocument ?? normalizeComposerDocument(undefined, previous?.text), record.quote);
@@ -1122,10 +1262,11 @@ export class LocalState {
     const done = transactionDone(transaction);
     const current = readMessageFork(await requestResult<unknown>(store.get(key)), record.sourceSessionId, record.eventId);
     if (current?.operationId !== record.operationId || JSON.stringify(current) !== JSON.stringify(record) || !isCurrent()) { await done; return false; }
-    if (childKey !== undefined && current.draft !== undefined) {
-      const previous = currentDraftRecord(await requestResult<unknown>(store.get(childKey)));
+    if (childKey !== undefined && current.draft !== undefined && child !== undefined) {
+      const [previous, retired] = await Promise.all([requestResult<unknown>(store.get(childKey)), readDraftRetirement(store, serverId, profileId, child.sessionId)]);
       if (!isCurrent()) { await done; return false; }
-      if (previous === undefined) store.put({ revision: 1, draft: persistComposerDraft({
+      if (retired) { store.delete(key); await done; return false; }
+      if (currentDraftRecord(previous) === undefined) store.put({ revision: 1, draft: persistComposerDraft({
         text: current.draft.text, editorDocument: current.draft.editorDocument, deliveryMode: "prompt", attachments: [], mentions: []
       }) }, childKey);
     }

@@ -21,7 +21,10 @@ async function mount(sessions: readonly SessionView[] = []) {
   window.history.replaceState(null, "", "/?sessionWindow=1&bootSession=session#/tasks/session");
   const readDraft = vi.fn(async (): Promise<ComposerDraft | undefined> => undefined), saveDraft = vi.fn(async () => undefined);
   const readDraftSnapshot = vi.fn(async () => ({ revision: 0 })), saveDraftIfRevision = vi.fn(async () => 1);
-  vi.spyOn(LocalState, "open").mockResolvedValue({ readDraft, saveDraft, readDraftSnapshot, saveDraftIfRevision,
+  const discardDeletedSessionDrafts = vi.fn<LocalState["discardDeletedSessionDrafts"]>(async () => undefined);
+  const deleteSession = vi.fn<OrchestratorGateway["deleteSession"]>(), deleteSchedule = vi.fn<OrchestratorGateway["deleteSchedule"]>();
+  const archiveSession = vi.fn<OrchestratorGateway["archiveSession"]>();
+  vi.spyOn(LocalState, "open").mockResolvedValue({ readDraft, saveDraft, readDraftSnapshot, saveDraftIfRevision, discardDeletedSessionDrafts,
     listProfiles: async () => [], listMachineCaches: async () => [], readPreferences: async () => DEFAULT_UI_PREFERENCES,
     readAuthKey: async () => "credential", saveProfile: async () => undefined, saveMachineCache: async () => undefined,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport,
@@ -35,6 +38,7 @@ async function mount(sessions: readonly SessionView[] = []) {
     return {
     connect: async () => { callbacks.onState?.("connected"); publish(sessions); },
     disconnect: () => undefined, taskSharingApi: () => undefined,
+    deleteSession, deleteSchedule, archiveSession,
     inputHandoffApi: () => undefined, providerSharingApi: () => undefined, partnerNetworkApi: () => undefined, partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined
   } as unknown as OrchestratorGateway; });
   let current!: AppController;
@@ -43,8 +47,40 @@ async function mount(sessions: readonly SessionView[] = []) {
   await act(async () => root!.render(<Probe />)); await act(async () => current.connect(PROFILE));
   const getOwner = vi.fn(async () => ({ profileId: PROFILE.id, sessionId: "session", draftSlot: 1 }));
   vi.stubGlobal("jokoDesktop", { sessionWindows: { getOwner }, window: { setZoomFactor: async () => undefined }, discovery: { scan: async () => [] }, capabilities: [] });
-  return { current: () => current, getOwner, readDraft, saveDraft, readDraftSnapshot, saveDraftIfRevision, project };
+  return { current: () => current, getOwner, readDraft, saveDraft, readDraftSnapshot, saveDraftIfRevision, project,
+    discardDeletedSessionDrafts, deleteSession, deleteSchedule, archiveSession };
 }
+
+it("discards drafts only after the original host confirms deletion and preserves them on archive or a refused deletion", async () => {
+  const view = await mount();
+  await view.current().archiveSession("session", true);
+  view.deleteSession.mockRejectedValueOnce(new Error("Native cleanup failed"));
+  await expect(view.current().deleteSession("session", true)).rejects.toThrow("Native cleanup failed");
+  expect(view.discardDeletedSessionDrafts).not.toHaveBeenCalled();
+  let release!: () => void;
+  view.deleteSession.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const deleting = view.current().deleteSession("session", false);
+  expect(view.deleteSession).toHaveBeenLastCalledWith("session", false);
+  expect(view.discardDeletedSessionDrafts).not.toHaveBeenCalled();
+  release(); await deleting;
+  expect(view.discardDeletedSessionDrafts).toHaveBeenCalledExactlyOnceWith("server", "profile", ["session"]);
+});
+
+it("discards only confirmed deleted generated tasks of the original Schedule", async () => {
+  const view = await mount();
+  const result = { scheduleId: "schedule", disposition: "delete" as const, generatedSessionIds: ["removed", "failed", "in-flight"],
+    completedSessionIds: ["removed", "failed", "foreign"], failures: [{ sessionId: "failed", message: "Failed" }], inflightCount: 1 };
+  for (const disposition of ["keep", "archive"] as const) {
+    view.deleteSchedule.mockResolvedValueOnce({ ...result, disposition });
+    await view.current().deleteSchedule("schedule", disposition);
+  }
+  view.deleteSchedule.mockResolvedValueOnce({ ...result, scheduleId: "other" });
+  await view.current().deleteSchedule("schedule", "delete");
+  expect(view.discardDeletedSessionDrafts).not.toHaveBeenCalled();
+  view.deleteSchedule.mockResolvedValueOnce(result);
+  await view.current().deleteSchedule("schedule", "delete");
+  expect(view.discardDeletedSessionDrafts).toHaveBeenCalledExactlyOnceWith("server", "profile", ["removed"]);
+});
 
 it("uses a proven Side Chat child's own draft key with its boot source's stable native slot", async () => {
   const child: SessionView = { id: "child", backendId: "native", targetId: "target", name: "Side Chat", state: "idle", generation: 1n,

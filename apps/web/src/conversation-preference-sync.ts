@@ -40,6 +40,7 @@ export function subscribeConversationPreferencesChange(onChange: () => void): ()
 
 export function sameConversationPreferences(left: UiPreferences, right: UiPreferences): boolean {
   return left.composerSendShortcut === right.composerSendShortcut
+    && left.composerFollowUpBehavior === right.composerFollowUpBehavior
     && left.messageNavRailEnabled === right.messageNavRailEnabled
     && left.streamFadeEnabled === right.streamFadeEnabled
     && left.webLinkOpenPreference === right.webLinkOpenPreference
@@ -53,6 +54,7 @@ export function withConversationPreferences(current: UiPreferences, source: UiPr
   return {
     ...current,
     composerSendShortcut: source.composerSendShortcut,
+    composerFollowUpBehavior: source.composerFollowUpBehavior,
     messageNavRailEnabled: source.messageNavRailEnabled,
     streamFadeEnabled: source.streamFadeEnabled,
     webLinkOpenPreference: source.webLinkOpenPreference,

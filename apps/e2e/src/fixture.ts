@@ -781,16 +781,18 @@ export class OrchestratorE2eFixture {
   /** Browser contexts do not reliably put a SharedWorker offline. Cut the
    * original authenticated client at the server, including snapshot retries,
    * while the independent manager can continue producing durable events. */
-  suspendPublicClientConnection(connectionId: string): (() => void) & { readonly blockedRequests: number } {
+  suspendPublicClientConnection(connectionId: string, rpcPath?: string): (() => void) & { readonly blockedRequests: number } {
     this.application.store.getConnection(connectionId);
     let blockedRequests = 0;
     const rejectClient = (request: IncomingMessage): void => {
+      if (rpcPath !== undefined && request.url?.split("?", 1)[0] !== rpcPath) return;
       try {
         if (this.#connections.authenticate(request.headers.authorization).id !== connectionId) return;
       } catch { return; }
       blockedRequests++; request.socket.destroy();
     };
-    this.#server.server.prependListener("request", rejectClient); this.dropPublicConnections();
+    this.#server.server.prependListener("request", rejectClient);
+    if (rpcPath === undefined) this.dropPublicConnections();
     return Object.defineProperty(() => { this.#server.server.removeListener("request", rejectClient); }, "blockedRequests", { get: () => blockedRequests }) as (() => void) & { readonly blockedRequests: number };
   }
 

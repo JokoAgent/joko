@@ -20,6 +20,7 @@ import {
   isAllowedPrimaryWindowNavigation,
   isAllowedRuntimeProcessMonitorNavigation,
   isAllowedSessionWindowNavigation,
+  isAllowedSessionWindowMetadata,
   partnerWindowEntryUrl,
   runtimeProcessMonitorEntryUrl
 } from "../src/security.js";
@@ -89,6 +90,22 @@ describe("trusted auxiliary window entries", () => {
       "joko://app/index.html?sessionWindow=1&bootSession=task%2Fone#/tasks/task%2Ftwo",
       policy
     )).toBe(false);
+  });
+
+  it("reads only the original task window metadata after navigating within the same profile", () => {
+    const policy = createNavigationPolicy(resolve("dist/web/index.html"));
+    const base = "joko://app/index.html?sessionWindow=1&bootSession=boot";
+    const owner = { sessionId: "boot", profileId: "device" };
+    for (const hash of ["#/settings/personalization", "#/tasks/new", "#/tasks/created?profile=device"]) {
+      expect(isAllowedSessionWindowMetadata(base + hash, owner, policy)).toBe(true);
+      expect(isAllowedSessionWindowNavigation(base + hash, owner.sessionId, policy)).toBe(false);
+    }
+    for (const hash of ["#/tasks/created?profile=other", "#/tasks/created?profile=device&profile=other",
+      "#/tasks/created?partner=other", "#/shared-tasks/guest?profile=device", "#/extensions/another"]) {
+      expect(isAllowedSessionWindowMetadata(base + hash, owner, policy)).toBe(false);
+    }
+    expect(isAllowedSessionWindowMetadata(base.replace("bootSession=boot", "bootSession=other") + "#/tasks/created", owner, policy)).toBe(false);
+    expect(isAllowedSessionWindowMetadata(base.replace("joko://app", "https://example.test") + "#/tasks/created", owner, policy)).toBe(false);
   });
 
   it("binds a Partner window to its own node and conversation without admitting another route", () => {

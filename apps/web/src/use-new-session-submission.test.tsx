@@ -187,6 +187,24 @@ it("retires a pending Objective before dispatch when the exact connection owner 
   expect(shellAccepted).not.toHaveBeenCalled();
 });
 
+it("waits for the new task route in a detached window before staging its first input", async () => {
+  const previous = location.href;
+  history.replaceState(null, "", "/?sessionWindow=1&bootSession=earlier#/tasks/new");
+  try {
+    const original = api(), probe = await mount(original);
+    let settle!: () => void, pending!: Promise<void>;
+    vi.mocked(original.navigate).mockImplementation((route, options) => {
+      expect(route).toEqual({ kind: "session", sessionId: "created" });
+      settle = options!.onSettled!;
+    });
+    await act(async () => { pending = probe.submit(draft, input, { ownerDocument: document, signal: new AbortController().signal, isCurrent: () => true }); });
+    expect(original.send).not.toHaveBeenCalled();
+    await act(async () => { settle(); await pending; });
+    expect(original.send).toHaveBeenCalledExactlyOnceWith("created", input, { expectedGeneration: 4n });
+    expect(original.restoreFirstInputDraft).not.toHaveBeenCalled();
+  } finally { history.replaceState(null, "", previous); }
+});
+
 it.each(["draft", "route", "pagehide"] as const)("keeps accepted creation on its original API while retiring %s presentation", async (cause) => {
   const original = api();
   const creation = deferred<{ sessionId: string; generation: bigint }>();

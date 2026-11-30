@@ -1022,6 +1022,8 @@ import { normalizeResourceDraft } from "./resource-draft.js";
 import { isInsecureLanOrigin, isLoopbackHostname, normalizeOrchestratorOrigin } from "./connection-origin.js";
 import { scheduleEpochFromLocalDateTime } from "./schedule-time.js";
 import { randomUuid, sha256Hex, sha256HexSync } from "./web-crypto.js";
+import type { PendingTaskDeletion, TaskDeletionReceipt } from "./task-deletion-receipt.js";
+import { inputAdmissionUnknown, taskInputOutcome, type PendingTaskInput, type TaskInputOutcome, type TaskInputSubmission } from "./task-input-admission.js";
 import type { ModelWorkingContextView as ProtoModelWorkingContextView } from "@joko/contracts";
 import type { ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView } from "./model.js";
 import { compareExtensionStateOrder } from "./extension-ui-presentation.js";
@@ -1109,6 +1111,11 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   inspectSetupDestination?(signal: AbortSignal): Promise<boolean>;
   applySetupSettingsGroup?(group: import("./setup-migration.js").SetupGroupPreview, operationId: string, signal: AbortSignal): Promise<Operation>;
   readSetupSettingsOperation?(operationId: string, signal: AbortSignal): Promise<Operation | undefined>;
+  readTaskDeletion?(record: PendingTaskDeletion, signal?: AbortSignal): Promise<TaskDeletionReceipt>;
+  readTaskInput?(record: PendingTaskInput, signal?: AbortSignal): Promise<TaskInputOutcome>;
+  send(sessionId: string, draft: ComposerDraft, admission: Parameters<OperationApi["send"]>[2] & { readonly original?: TaskInputSubmission }): Promise<void>;
+  deleteSession(sessionId: string, deleteNative: boolean, originalOperationId?: string): Promise<void>;
+  deleteSchedule(scheduleId: string, disposition: ScheduleGeneratedSessionDispositionView, originalOperationId?: string): Promise<ScheduleDeletionResultView>;
   readMemoryTidyStatus?(signal: AbortSignal): Promise<import("@joko/contracts").GlobalMemoryTidyStatus | undefined>;
   setMemoryTidyCadence?(cadence: import("@joko/contracts").MemoryTidyCadence | undefined): Promise<void>;
   runGlobalMemoryTidy?(id: string, signal: AbortSignal): Promise<Operation>;
@@ -2454,7 +2461,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return source;
   }
 
-  async send(sessionId: string, draft: ComposerDraft, admission: Parameters<OperationApi["send"]>[2]): Promise<void> {
+  async send(sessionId: string, draft: ComposerDraft, admission: Parameters<OrchestratorGateway["send"]>[2]): Promise<void> {
     const scope = this.captureActionScope();
     const expectedGeneration = admission.expectedGeneration;
     const steerRunId = draft.deliveryMode === "steer"
@@ -2614,8 +2621,33 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const preconditions: MutationPrecondition[] = [{ entity: { kind: EntityKind.SESSION, id: sessionId }, expectedGeneration }];
     if (steerRunId !== undefined) preconditions.push({ entity: { kind: EntityKind.RUN, id: steerRunId } });
     if (edit === undefined) {
-      await this.submit(payload, false, preconditions, scope.signal);
-      return;
+      if (this.#taskSharing) { await this.submit(payload, false, preconditions, scope.signal); return; }
+      const operationId = admission.original?.operationId ?? randomUuid();
+      const mutation = create(OperationMutationSchema, { payload, preconditions: [...preconditions] });
+      const record = { operationId, sessionId, generation: expectedGeneration, mutationDigest: sha256HexSync(toBinary(OperationMutationSchema, mutation)) };
+      let issued = false, retrying = false, observed: Operation | undefined;
+      try {
+        const result = await this.submit(payload, admission.original !== undefined, preconditions, scope.signal, async (_id, receipt) => {
+          if (receipt !== undefined) { observed = receipt; return; }
+          retrying = issued;
+          await admission.original?.beforeDispatch(record.mutationDigest);
+          scope.signal.throwIfAborted(); issued = true;
+        }, operationId);
+        if (admission.original && (!this.#profile || taskInputOutcome(result, this.#profile, record, result.mutation && sha256HexSync(toBinary(OperationMutationSchema, result.mutation))) !== "accepted")) {
+          throw new GatewayError("The original queue item was not confirmed.", { code: inputAdmissionUnknown });
+        }
+        return;
+      } catch (error) {
+        if (!issued) throw error;
+        if (!admission.original && observed && TERMINAL_OPERATION_STATES.has(observed.state)) throw error;
+        if (observed && this.#profile && taskInputOutcome(observed, this.#profile, record, observed.mutation && sha256HexSync(toBinary(OperationMutationSchema, observed.mutation))) === "rejected") throw error;
+        if (!observed && !retrying && !scope.signal.aborted && !isUncertainOperationSubmissionError(error)
+          && !(error instanceof ConnectError && [Code.Unknown, Code.Internal, Code.Canceled, Code.DataLoss].includes(error.code))) throw error;
+        const outcome = !scope.signal.aborted ? await this.readTaskInput(record, scope.signal).catch(() => "unconfirmed" as const) : "unconfirmed";
+        if (outcome === "accepted") return;
+        if (outcome === "rejected") throw new GatewayError("The original input was rejected before admission.", { code: "INPUT_ADMISSION_REJECTED", cause: error });
+        throw new GatewayError("The input delivery is unconfirmed. Check the original operation before sending it again.", { code: inputAdmissionUnknown, cause: error });
+      }
     }
     let dispatched = false;
     let observed: Operation | undefined;
@@ -2637,6 +2669,16 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }
     if (await this.confirmMessageEdit(sessionId, expectedGeneration, edit, scope)) return;
     throw new GatewayError("The edit result is unknown. Check the original edit before submitting again.", { code: "MESSAGE_EDIT_RESULT_UNKNOWN" });
+  }
+
+  async readTaskInput(record: PendingTaskInput, signal?: AbortSignal): Promise<TaskInputOutcome> {
+    if (this.#taskSharing || !this.#profile) throw new GatewayError("Input recovery requires the original paired connection.");
+    const scope = this.captureActionScope(signal);
+    try {
+      const { operation } = await createClient(OperationService, scope.transport).getOperation({ operationId: record.operationId }, { signal: scope.signal, timeoutMs: 15_000 });
+      scope.signal.throwIfAborted();
+      return taskInputOutcome(operation, this.#profile, record, operation?.mutation && sha256HexSync(toBinary(OperationMutationSchema, operation.mutation)));
+    } catch (error) { if (ConnectError.from(error).code === Code.NotFound) return "unconfirmed"; throw error; }
   }
 
   async confirmMessageEdit(sessionId: string, expectedGeneration: bigint, edit: import("./model.js").MessageEditRequest,
@@ -3106,11 +3148,47 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     });
   }
 
-  async deleteSession(sessionId: string, deleteNative: boolean): Promise<void> {
-    await this.submit({
+  async deleteSession(sessionId: string, deleteNative: boolean, operationId = randomUuid()): Promise<void> {
+    const operation = await this.submit({
       case: "deleteSession",
       value: { sessionId, deleteNativeSession: deleteNative, deleteArtifacts: false }
-    });
+    }, true, [], undefined, undefined, operationId, true);
+    const result = operation.result?.payload;
+    if (operation.operationId !== operationId || operation.connectionId !== this.#profile?.id || operation.state !== OperationState.SUCCEEDED
+      || result?.case !== "session" || result.value.sessionId !== sessionId || result.value.state !== SessionState.CLOSED) {
+      throw new GatewayError("The original task deletion has not been confirmed.");
+    }
+  }
+
+  async readTaskDeletion(record: PendingTaskDeletion, signal?: AbortSignal): Promise<TaskDeletionReceipt> {
+    if (this.#taskSharing) throw new GatewayError("Task deletion receipts require their original paired connection.");
+    const scope = this.captureActionScope(signal);
+    let operation: Operation | undefined;
+    try { operation = (await createClient(OperationService, scope.transport).getOperation({ operationId: record.operationId }, { signal: scope.signal, timeoutMs: 15_000 })).operation; }
+    catch (error) { if (ConnectError.from(error).code === Code.NotFound) return { state: "missing" }; throw error; }
+    scope.signal.throwIfAborted();
+    if (!operation) return { state: "missing" };
+    const input = operation.mutation?.payload;
+    const matches = record.kind === "session"
+      ? input?.case === "deleteSession" && input.value.sessionId === record.id && input.value.deleteNativeSession === record.deleteNative
+        && !input.value.deleteArtifacts && !input.value.provisionalDraftId
+      : input?.case === "deleteSchedule" && input.value.scheduleId === record.id && input.value.generatedSessionDisposition === ScheduleGeneratedSessionDisposition.DELETE;
+    if (!matches || operation.connectionId !== this.#profile?.id || operation.operationId !== record.operationId) throw new GatewayError("The original task deletion identity changed.");
+    if (!TERMINAL_OPERATION_STATES.has(operation.state)) return { state: "pending" };
+    if (operation.state !== OperationState.SUCCEEDED) {
+      return { state: "failed", message: operation.error?.message || "The original task deletion failed.", stateMayHaveChanged: !operation.error
+        || [operation.error.nativeSessionImpact, operation.error.queueImpact, operation.error.workspaceImpact].some(value => value !== StateImpact.UNCHANGED) };
+    }
+    if (record.kind === "schedule") {
+      const schedule = scheduleDeletionResult(operation);
+      if (schedule.scheduleId !== record.id || schedule.disposition !== "delete") throw new GatewayError("The original Schedule deletion has not been confirmed.");
+      return { state: "succeeded", schedule };
+    }
+    const result = operation.result?.payload;
+    if (result?.case !== "session" || result.value.sessionId !== record.id || result.value.state !== SessionState.CLOSED) {
+      throw new GatewayError("The original task deletion has not been confirmed.");
+    }
+    return { state: "succeeded" };
   }
 
   async createTarget(draft: TargetDraft, request?: { readonly operationId: string; readonly signal: AbortSignal }): Promise<string> {
@@ -4508,9 +4586,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
 
   async deleteSchedule(
     scheduleId: string,
-    disposition: ScheduleGeneratedSessionDispositionView
+    disposition: ScheduleGeneratedSessionDispositionView,
+    operationId = randomUuid()
   ): Promise<ScheduleDeletionResultView> {
-    return scheduleDeletionResult(await this.submit({
+    const operation = await this.submit({
       case: "deleteSchedule",
       value: {
         scheduleId,
@@ -4520,7 +4599,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
             ? ScheduleGeneratedSessionDisposition.ARCHIVE
             : ScheduleGeneratedSessionDisposition.DELETE
       }
-    }, true));
+    }, true, [], undefined, undefined, operationId, disposition === "delete");
+    if (operation.state !== OperationState.SUCCEEDED || operation.operationId !== operationId || operation.connectionId !== this.#profile?.id) {
+      throw new GatewayError("The original Schedule deletion has not been confirmed.");
+    }
+    const result = scheduleDeletionResult(operation);
+    if (result.scheduleId !== scheduleId || result.disposition !== disposition) throw new GatewayError("The original Schedule deletion has not been confirmed.");
+    return result;
   }
 
   async markScheduleRunRead(scheduleId: string, triggerId: string): Promise<void> {

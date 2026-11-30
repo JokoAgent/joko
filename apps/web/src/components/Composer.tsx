@@ -30,13 +30,16 @@ import { usePartnerConversation } from "./PartnerConversation.js";
 import type { ArtifactReferenceCatalogItemView, AttachmentDraft, BackendView, BrowserCommentDraftItem, ComposerDraft, ComposerMentionDraft, ComposerMessageMentionDraft, ComposerSelectionQuoteDraft, DeliveryMode, ExtraDirectoryView, QueueControlView, QueueItemView, RuntimeCommandView, SessionResourceView, SessionView, UsageTokensView, WorkspaceView } from "../model.js";
 import { browserCommentPreviewTag, removeBrowserCommentAndRepairChains } from "../browser-comment-draft.js";
 import { mergeRejectedComposerDraft } from "../composer-draft-recovery.js";
-import { appendQuoteToComposerDocument, appendTextToComposerDocument, composerDirectoryReferencesAllowed, composerDocumentEndsWithWhitespace, composerDocumentIsEmpty, composerDocumentKeepingQuotes, composerDocumentPlainText, composerDocumentQuotes, emptyComposerDocument, joinComposerDocuments, normalizeComposerDocument, plainTextToComposerDocument } from "../composer-quote-document.js";
+import { appendQuoteToComposerDocument, appendTextToComposerDocument, composerDirectoryReferencesAllowed, composerDocumentEndsWithWhitespace, composerDocumentIsEmpty, composerDocumentKeepingQuotes, composerDocumentPlainText, composerDocumentQuotes, emptyComposerDocument, normalizeComposerDocument, plainTextToComposerDocument } from "../composer-quote-document.js";
 import { advertisedQueueDeliveryModes } from "./backend-control-capabilities.js";
 import { upsertComposerMention } from "../message-reference.js";
 import { normalizeSelectionQuoteDrafts } from "../selection-quote.js";
 import { randomUuid } from "../web-crypto.js";
+import { pendingInputError } from "../task-input-admission.js";
+import { TaskInputDelivery } from "./TaskInputDelivery.js";
 import { promptRecommendationStore } from "../prompt-recommendation-store.js";
-import { ComposerOperationGuard, hasComposerModifier, currentComposerPlatform, getComposerSendShortcutLabel, resolveComposerAttachmentPolicy, resolveComposerEnterIntent, resolveComposerEscapeIntent, resolveComposerHistoryKey, resolveComposerPaletteKey, resolveUserShellDraft, type ComposerOwnershipToken, type ComposerSubmissionKind } from "./composer-behavior.js";
+import { ComposerOperationGuard, hasComposerModifier, currentComposerPlatform, getComposerSendShortcutLabel, preferredComposerDeliveryMode, resolveComposerAttachmentPolicy, resolveComposerEnterIntent, resolveComposerEscapeIntent, resolveComposerHistoryKey, resolveComposerPaletteKey, resolveUserShellDraft, type ComposerOwnershipToken, type ComposerSubmissionKind } from "./composer-behavior.js";
+import { ComposerRunningSendButton } from "./ComposerRunningSendButton.js";
 import { QueueStrip, deliveryLabel, type QueueStripActions } from "./QueueStrip.js";
 import { composerBuiltInCommand, composerCommandItems, detectComposerCommandActivation, filterComposerPaletteItems, replaceComposerCommandRun, runtimeCommandOwnsApplicationCommand, type ComposerCommandActivation, type ComposerPaletteItem } from "./composer-palette.js";
 import { ComposerInlineMentionPanel } from "./composer-inline-mention-panel.js";
@@ -184,7 +187,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   const [extraDirectoryIds, setExtraDirectoryIds] = useState<readonly string[] | undefined>();
   const builtinSkillIntentRef = useRef<ComposerDraft["builtinSkillIntent"]>(undefined);
   const [attachmentError, setAttachmentError] = useState<string>();
-  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("prompt");
+  const [draftDeliveryMode, setDeliveryMode] = useState<DeliveryMode>();
   const [hydratedSession, setHydratedSession] = useState<string>();
   const [saved, setSaved] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -331,6 +334,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     () => modelRouteUnavailable ? [] : deliveryModesFor(session, queueDispositions),
     [modelRouteUnavailable, queueDispositions, session]
   );
+  const followUpDefault = controller.state.preferences.composerFollowUpBehavior ?? "queue";
+  const deliveryMode = preferredComposerDeliveryMode(supportedModes, followUpDefault, draftDeliveryMode) ?? "prompt";
   const taskModel = session.model;
   const subscriptionProvider = !guest && !readOnly && controller.state.connectionState === "connected"
     && typeof controller.refreshProviderAccountUsage === "function"
@@ -399,6 +404,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
 
   const sendShortcut = controller.state.preferences.composerSendShortcut;
   const composerPlatform = currentComposerPlatform();
+  const enterOptions = { platform: composerPlatform, turnRunning, followUpBehavior: deliveryMode === "steer" ? "steer" : "queue",
+    alternateOnModifier: supportedModes.includes("followUp") && supportedModes.includes("steer") } as const;
 
   const resetHistoryNavigation = (): void => {
     setHistoryIndex(-1);
@@ -617,7 +624,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     && directoryReferencesAllowed && composerMentionsAllowed(composerMentionsFromRanges(mentions, inlineMentionRanges), mentionPolicy, resources);
   const finishVoiceAndSend = (event?: KeyboardEvent): void => {
     if (!canFinishVoiceSend || voiceSendFlight.current !== undefined) return;
-    const intent = event === undefined ? null : resolveComposerEnterIntent({ key: event.key, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey, isComposing: event.isComposing, repeat: event.repeat }, sendShortcut, { platform: composerPlatform, turnRunning });
+    const intent = event === undefined ? null : resolveComposerEnterIntent(event, sendShortcut, enterOptions);
     const mode = intent === "steer" ? "steer" : intent === "queue" ? queueDeliveryMode(turnRunning, supportedModes) : deliveryMode;
     const flight = {}; voiceSendFlight.current = flight;
     const owner = sendOwner; const route = sendRouteKey;
@@ -636,7 +643,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     isActive: voice.isActive, start: voice.start, finish: voice.finish, cancel: voice.cancel, onSend: finishVoiceAndSend,
     isSendKey: (event) => {
       if (palette !== undefined) return false;
-      const intent = resolveComposerEnterIntent({ key: event.key, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey, isComposing: event.isComposing, repeat: event.repeat }, sendShortcut, { platform: composerPlatform, turnRunning });
+      const intent = resolveComposerEnterIntent(event, sendShortcut, enterOptions);
       return intent === "queue" || intent === "steer";
     }
   });
@@ -653,7 +660,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     textRef.current = "";
     setText("");
     setEditorDocument(emptyComposerDocument());
-    setDeliveryMode(supportedModes[0] ?? "prompt");
+    setDeliveryMode(undefined);
     setMentions([]);
     replaceInlineMentionRanges([]);
     setExtraDirectoryIds(undefined);
@@ -705,7 +712,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
           : draft.extraDirectoryIds.filter((id) => selectableExtraDirectories.some((directory) => directory.id === id)));
         setAttachments((draft?.attachments ?? []).map(withAttachmentPreview));
         setBrowserComments((draft?.browserComments ?? []).map(withBrowserCommentPreview));
-        setDeliveryMode(draft !== undefined && supportedModes.includes(draft.deliveryMode) ? draft.deliveryMode : supportedModes[0] ?? "prompt");
+        setDeliveryMode(draft?.deliveryMode);
       }
       if (failure !== undefined) setAttachmentError(messageOf(failure));
       hydratedDraftOwnerRef.current = voiceDictionaryOwnerKey;
@@ -778,6 +785,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     if (hydratedDraftRevisionRef.current >= rejectedFirstInputRecovery.revision) return;
     const current: ComposerDraft = {
       text: textRef.current,
+      builtinSkillIntent: builtinSkillIntentRef.current,
       editorDocument: editorDocumentRef.current,
       deliveryMode,
       mentions: mentionsRef.current,
@@ -817,7 +825,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     setExtraDirectoryIds(restored.extraDirectoryIds === undefined
       ? undefined
       : restored.extraDirectoryIds.filter((id) => selectableExtraDirectories.some((directory) => directory.id === id)));
-    setDeliveryMode(supportedModes.includes(restored.deliveryMode) ? restored.deliveryMode : supportedModes[0] ?? "prompt");
+    setDeliveryMode(restored.deliveryMode);
     setAttachmentError(undefined);
     setAttachments((existing) => {
       revokeAttachments(existing);
@@ -977,10 +985,6 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     };
   });
 
-  useEffect(() => {
-    if (!supportedModes.includes(deliveryMode)) setDeliveryMode(supportedModes[0] ?? "prompt");
-  }, [deliveryMode, supportedModes]);
-
   useLayoutEffect(() => {
     const ownerKey = voiceDictionaryOwnerKey;
     const ownerWindow = composerStackRef.current?.ownerDocument.defaultView;
@@ -1014,7 +1018,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       text,
       builtinSkillIntent: builtinSkillIntentForText(text, builtinSkillIntentRef.current),
       editorDocument,
-      deliveryMode,
+      deliveryMode: draftDeliveryMode ?? deliveryMode,
       mentions,
       inlineMentionRanges,
       attachments,
@@ -1048,7 +1052,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     return () => {
       ownerWindow.clearTimeout(timer);
     };
-  }, [controller.saveDraft, attachments, browserComments, deliveryMode, editorDocument, extraDirectoriesSupported, extraDirectoryIds, hydratedSession, mentions, inlineMentionRanges, readOnly, rewindDraftContinuation, session.id, session.generation, submissionKind, text, voiceDictionaryOwnerKey]);
+  }, [controller.saveDraft, attachments, browserComments, deliveryMode, draftDeliveryMode, editorDocument, extraDirectoriesSupported, extraDirectoryIds, hydratedSession, mentions, inlineMentionRanges, readOnly, rewindDraftContinuation, session.id, session.generation, submissionKind, text, voiceDictionaryOwnerKey]);
 
   useEffect(() => {
     const continuation = rewindDraftContinuation;
@@ -1123,7 +1127,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
           setMentions(restoredMentions);
           replaceInlineMentionRanges(restoreComposerInlineMentionRanges(restoredText, restoredMentions, handoff.expectedDraft.inlineMentionRanges));
           setExtraDirectoryIds(handoff.expectedDraft.extraDirectoryIds);
-          setDeliveryMode(supportedModes.includes(handoff.expectedDraft.deliveryMode) ? handoff.expectedDraft.deliveryMode : supportedModes[0] ?? "prompt");
+          setDeliveryMode(handoff.expectedDraft.deliveryMode);
           setAttachments((current) => {
             revokeAttachments(current);
             return handoff.expectedDraft.attachments.map(withAttachmentPreview);
@@ -2101,6 +2105,18 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     const sourceBrowserComments = [...browserComments];
     const sourceExtraDirectoryIds = extraDirectoriesSupported ? extraDirectoryIds : undefined;
     const sourceBuiltinSkillIntent = builtinSkillIntentForText(sourceText, builtinSkillIntentRef.current);
+    const sourceInput: ComposerDraft = { text: sourceText,
+      ...(sourceReplyQuote ? { replyQuote: sourceReplyQuote } : {}),
+      ...(sourceTodoQuote ? { todoQuote: { partnerId: sourceTodoQuote.partnerId, todoId: sourceTodoQuote.todoId, revision: sourceTodoQuote.revision, title: sourceTodoQuote.title } } : {}),
+      builtinSkillIntent: sourceBuiltinSkillIntent, editorDocument: sourceEditorDocument, attachments: sourceAttachments,
+      browserComments: sourceBrowserComments, mentions: sourceMentions, inlineMentionRanges: sourceMentionRanges, deliveryMode: sourceDeliveryMode,
+      ...(sourceExtraDirectoryIds === undefined ? {} : { extraDirectoryIds: sourceExtraDirectoryIds }) };
+    const admission = { expectedGeneration: sourceGeneration, ...(expectedSteerRunId === undefined ? {} : { expectedSteerRunId }),
+      ...(quotaChoice ? { providerGroupRebalance: quotaChoice } : {}) };
+    const inputRecovery = sourceController.inputRecovery;
+    const profile = sourceController.state.activeProfile;
+    const preparation = inputRecovery && Promise.all([draftSaveChainRef.current, pendingComposerDraftSave(profile?.serverId, profile?.id, sourceSessionId)])
+      .then(() => inputRecovery.prepare(sourceSessionId, sourceInput, admission, true));
     builtinSkillIntentRef.current = undefined;
     const clearedDocument = emptyComposerDocument();
     const clearedOwner = operationGuardRef.current.capture(sourceSessionId);
@@ -2116,6 +2132,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     mentionsRef.current = [];
     setEditorDocument(clearedDocument);
     setText("");
+    setDeliveryMode(undefined);
     setMentions([]);
     replaceInlineMentionRanges([]);
     setExtraDirectoryIds(undefined);
@@ -2131,13 +2148,14 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       attachments: [],
       browserComments: []
     } satisfies ComposerDraft;
-    const clearSave = enqueueDraftSave(draftSaveChainRef, sourceControllerRef, sourceSessionId, clearedDraft);
+    const clearSave = enqueueDraftSave(draftSaveChainRef, sourceControllerRef, sourceSessionId, clearedDraft, undefined, preparation);
 
     const restoreRejectedDraft = async (): Promise<void> => {
       const ownsLiveComposer = operationGuardRef.current === sourceGuard && sourceGuard.ownsActivation(clearedOwner) && sourceEpoch !== undefined && sendEpochRef.current === sourceEpoch;
       const current: ComposerDraft = ownsLiveComposer
         ? {
             text: textRef.current,
+            builtinSkillIntent: builtinSkillIntentRef.current,
             editorDocument: editorDocumentRef.current,
             deliveryMode,
             mentions: mentionsRef.current,
@@ -2146,48 +2164,28 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             browserComments: browserCommentsRef.current
           } satisfies ComposerDraft
         : await sourceController.readDraft(sourceSessionId) ?? clearedDraft;
-      const currentDocument = normalizeComposerDocument(current.editorDocument, current.text);
-      const currentText = composerDocumentPlainText(currentDocument);
-      const restoredDocument = joinComposerDocuments(sourceEditorDocument, currentDocument);
-      const restoredText = composerDocumentPlainText(restoredDocument);
-      const restoredMentions = mergeDraftItemsById(sourceMentions, current.mentions);
-      const currentRanges = restoreComposerInlineMentionRanges(currentText, current.mentions, current.inlineMentionRanges);
-      const currentOffset = restoredText.length - currentText.length;
-      const restoredRanges = restoreComposerInlineMentionRanges(restoredText, restoredMentions, [
-        ...sourceMentionRanges,
-        ...currentRanges.map((range) => ({ ...range, from: range.from + currentOffset, to: range.to + currentOffset }))
-      ]);
-      const restoredAttachments = mergeDraftItemsById(sourceAttachments, current.attachments);
-      const restoredBrowserComments = mergeDraftItemsById(sourceBrowserComments, current.browserComments ?? []);
-      const restoredDraft = {
-        text: restoredText,
+      const restoredDraft = mergeRejectedComposerDraft({
+        text: sourceText,
         builtinSkillIntent: sourceBuiltinSkillIntent,
-        editorDocument: restoredDocument,
-        deliveryMode: current.deliveryMode,
-        mentions: restoredMentions,
-        inlineMentionRanges: restoredRanges,
-        attachments: restoredAttachments,
-        browserComments: restoredBrowserComments,
-        ...((current.extraDirectoryIds ?? sourceExtraDirectoryIds) === undefined
-          ? {}
-          : { extraDirectoryIds: current.extraDirectoryIds ?? sourceExtraDirectoryIds })
-      } satisfies ComposerDraft;
+        editorDocument: sourceEditorDocument, deliveryMode: sourceDeliveryMode, mentions: sourceMentions, inlineMentionRanges: sourceMentionRanges,
+        attachments: sourceAttachments, browserComments: sourceBrowserComments, extraDirectoryIds: sourceExtraDirectoryIds
+      }, current);
       if (ownsLiveComposer) {
-        builtinSkillIntentRef.current = sourceBuiltinSkillIntent;
+        builtinSkillIntentRef.current = restoredDraft.builtinSkillIntent;
         markDraftEdited(sourceSessionId);
         editorRevisionRef.current += 1;
-        editorDocumentRef.current = restoredDocument;
-        textRef.current = restoredText;
-        mentionsRef.current = restoredMentions;
-        attachmentsRef.current = restoredAttachments;
-        browserCommentsRef.current = restoredBrowserComments;
-        setEditorDocument(restoredDocument);
-        setText(restoredText);
-        setMentions(restoredMentions);
-        replaceInlineMentionRanges(restoredRanges);
-        setExtraDirectoryIds(current.extraDirectoryIds ?? sourceExtraDirectoryIds);
-        setAttachments(restoredAttachments);
-        setBrowserComments(restoredBrowserComments);
+        editorDocumentRef.current = restoredDraft.editorDocument;
+        textRef.current = restoredDraft.text;
+        mentionsRef.current = restoredDraft.mentions;
+        attachmentsRef.current = restoredDraft.attachments;
+        browserCommentsRef.current = restoredDraft.browserComments;
+        setEditorDocument(restoredDraft.editorDocument);
+        setText(restoredDraft.text);
+        setMentions(restoredDraft.mentions);
+        replaceInlineMentionRanges(restoredDraft.inlineMentionRanges);
+        setExtraDirectoryIds(restoredDraft.extraDirectoryIds);
+        setAttachments(restoredDraft.attachments);
+        setBrowserComments(restoredDraft.browserComments);
         requestComposerFrame(() => richEditorRef.current?.focus("end"));
       }
       await enqueueDraftSave(draftSaveChainRef, sourceControllerRef, sourceSessionId, restoredDraft);
@@ -2199,27 +2197,16 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         const current = sendStateRef.current;
         if (sourceEpoch === undefined || sendEpochRef.current !== sourceEpoch || current.owner !== sourceSendOwner || current.readOnly || !current.connected || current.route !== sourceRoute || !current.supportedModes.includes(sourceDeliveryMode) || !attachmentsAllowed(draftMedia, current.attachmentPolicy) || !composerMentionsAllowed(sourceMentions, current.mentionPolicy, current.resources)
           || !composerDirectoryReferencesAllowed(sourceEditorDocument, current.mentionPolicy.directories, current.workspaceId)) throw new Error(t("composer.inputUnavailable"));
-        await sourceSend(sourceSessionId, {
-          text: sourceText,
-          ...(sourceReplyQuote ? { replyQuote: sourceReplyQuote } : {}),
-          ...(sourceTodoQuote ? { todoQuote: { partnerId: sourceTodoQuote.partnerId, todoId: sourceTodoQuote.todoId, revision: sourceTodoQuote.revision, title: sourceTodoQuote.title } } : {}),
-          builtinSkillIntent: sourceBuiltinSkillIntent,
-          editorDocument: sourceEditorDocument,
-          attachments: sourceAttachments,
-          browserComments: sourceBrowserComments,
-          mentions: sourceMentions,
-          inlineMentionRanges: sourceMentionRanges,
-          deliveryMode: sourceDeliveryMode,
-          ...(sourceExtraDirectoryIds === undefined ? {} : { extraDirectoryIds: sourceExtraDirectoryIds })
-        }, { expectedGeneration: sourceGeneration,
-          ...(expectedSteerRunId === undefined ? {} : { expectedSteerRunId }),
-          ...(quotaChoice ? { providerGroupRebalance: quotaChoice } : {}) });
+        if (preparation) await (await preparation).dispatch();
+        else await sourceSend(sourceSessionId, sourceInput, admission);
         if (sourceReplyQuote) clearSentReplyQuote?.(sourceReplyQuote);
         if (sourceTodoQuote) clearSentTodoQuote?.(sourceTodoQuote);
         revokeAttachments(sourceAttachments);
         revokeBrowserCommentPreviews(sourceBrowserComments);
       } catch (error) {
-        await restoreRejectedDraft();
+        await preparation?.then(value => value.cancel(), () => undefined);
+        if (!pendingInputError(error)) await restoreRejectedDraft();
+        else { revokeAttachments(sourceAttachments); revokeBrowserCommentPreviews(sourceBrowserComments); }
         throw error;
       } finally {
         if (operationGuardRef.current === sourceGuard) finishSubmission(sourceSessionId, "send");
@@ -2757,6 +2744,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     && directoryReferencesAllowed && composerMentionsAllowed(composerMentionsFromRanges(mentions, inlineMentionRanges), mentionPolicy, resources);
   const mainSlotIsStop = canStop && !voiceActive && (!draftCanSend || submissionKind === "send");
   const showSecondaryStop = canStop && draftCanSend && submissionKind !== "send";
+  const showRunningDelivery = turnRunning && enterOptions.alternateOnModifier && draftCanSend && !personalDraft && !composerLocked && !effectiveBashMode
+    && !mainSlotIsStop && controller.state.connectionState === "connected" && canSend(text, draftMedia, mentions, selectionQuotes, supportedModes, deliveryMode);
 
   useEffect(() => {
     if (!recommendationEligible) return;
@@ -2874,6 +2863,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
           }
         }}
       >
+      {!guest && !readOnly && controller.inputRecovery && <TaskInputDelivery recovery={controller.inputRecovery} sessionId={session.id} t={t} />}
       {showQueue && <QueueStrip sessionId={session.id} items={sessionQueue} control={queueControl} supportedDispositions={queueDispositions}
         steerSupported={supportedModes.includes("steer")} attachmentPolicy={attachmentPolicy} controller={controller} runAction={runAction} t={t}
         directoryWorkspace={trustedLocalWorkspace && !partnerPresentation && session.automationOrigin === undefined
@@ -3031,7 +3021,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
                 return true;
               }
               if (handleHistoryNavigation(event, activeDocument)) return true;
-              return handleComposerKey(event, sendShortcut, turnRunning, composerPlatform, (intent) => {
+              return handleComposerKey(event, sendShortcut, enterOptions, (intent) => {
                 if (hasComposerModifier(event, composerPlatform) && event.keyCode !== 229
                   && !voiceActive && composerDocumentIsEmpty(activeDocument)
                   && attachments.length === 0 && mentions.length === 0 && browserComments.length === 0
@@ -3170,7 +3160,16 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             {!effectiveBashMode && supportedModes.length === 1 && <Pill tone={deliveryMode === "steer" ? "accent" : "neutral"}>{deliveryLabel(deliveryMode, t)}</Pill>}
             {effectiveBashMode && submissionKind === "bash" && <IconButton className="send-button send-button--stop" label={t("composer.shellAbort")} onClick={() => runAction(`user-shell-abort:${session.id}`, () => controller.abortUserShell(session.id))}><CircleStop aria-hidden="true" /></IconButton>}
             {!effectiveBashMode && mainSlotIsStop && <ComposerStopButton label={t("common.stop")} disabled={stopInFlight} onStop={onStop} />}
-            {((!effectiveBashMode && !mainSlotIsStop) || (effectiveBashMode && submissionKind !== "bash")) && <IconButton
+            {showRunningDelivery && <ComposerRunningSendButton mode={deliveryMode === "steer" ? "steer" : "followUp"}
+              preference={followUpDefault} shortcut={sendShortcut} platform={composerPlatform} t={t} sendRef={bindVoiceSend}
+              onSend={mode => sendDraft(mode)} onChangeDefault={next => {
+                const guard = operationGuardRef.current, owner = guard.capture(session.id);
+                runAction("composer-follow-up-default", async () => {
+                  await controller.setComposerFollowUpBehavior(next);
+                  if (operationGuardRef.current === guard && guard.draftUnchanged(owner)) setDeliveryMode(undefined);
+                });
+              }} />}
+            {!showRunningDelivery && ((!effectiveBashMode && !mainSlotIsStop) || (effectiveBashMode && submissionKind !== "bash")) && <IconButton
               buttonRef={bindVoiceSend}
               className={cx("send-button", heldVoice.sendTargetActive && "is-voice-target")}
               tooltipOpen={heldVoice.sendTargetActive ? true : undefined}
@@ -3409,15 +3408,6 @@ function attachmentsAllowed(attachments: readonly AttachmentDraft[], policy: { r
   });
 }
 
-function mergeDraftItemsById<T extends { readonly id: string }>(
-  first: readonly T[],
-  second: readonly T[]
-): readonly T[] {
-  const merged = new Map<string, T>();
-  for (const item of [...first, ...second]) merged.set(item.id, item);
-  return [...merged.values()];
-}
-
 function queueDeliveryMode(turnRunning: boolean, supportedModes: readonly DeliveryMode[]): DeliveryMode | undefined {
   const mode: DeliveryMode = turnRunning ? "followUp" : "prompt";
   return supportedModes.includes(mode) ? mode : undefined;
@@ -3426,8 +3416,7 @@ function queueDeliveryMode(turnRunning: boolean, supportedModes: readonly Delive
 function handleComposerKey(
   event: KeyboardEvent,
   preference: ComposerSendShortcutPreference,
-  turnRunning: boolean,
-  platform: string | undefined,
+  options: Parameters<typeof resolveComposerEnterIntent>[2],
   dispatch: (intent: "queue" | "steer") => void
 ): boolean {
   const intent = resolveComposerEnterIntent({
@@ -3438,7 +3427,7 @@ function handleComposerKey(
     ctrlKey: event.ctrlKey,
     repeat: event.repeat,
     isComposing: event.isComposing
-  }, preference, { turnRunning, platform });
+  }, preference, options);
   if (intent === null || intent === "native") return false;
   event.preventDefault();
   if (intent !== "ignore") dispatch(intent);
@@ -3477,13 +3466,14 @@ function enqueueDraftSave(
   controllerRef: { current: AppController },
   sessionId: string,
   draft: ComposerDraft,
-  onFailure?: (error: unknown) => void
+  onFailure?: (error: unknown) => void,
+  beforeWrite?: Promise<unknown>
 ): Promise<void> {
   const saveDraft = controllerRef.current.saveDraft;
   const serverId = controllerRef.current.state.activeProfile?.serverId;
   const profileId = controllerRef.current.state.activeProfile?.id;
   const key = composerDraftSaveKey(serverId, profileId, sessionId);
-  const operation = Promise.all([chainRef.current, pendingComposerDraftSave(serverId, profileId, sessionId)])
+  const operation = Promise.all([chainRef.current, pendingComposerDraftSave(serverId, profileId, sessionId), beforeWrite])
     .then(() => saveDraft(sessionId, draft))
     .then(() => { failedComposerDraftSaves.delete(key); });
   const recorded = operation.catch((error: unknown) => {

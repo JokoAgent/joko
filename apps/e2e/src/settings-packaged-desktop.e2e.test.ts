@@ -358,6 +358,14 @@ packagedIt("converges conversation settings across real application windows and 
   }
   const [first, second] = taskPages;
   if (first === undefined || second === undefined) throw new Error("Settings Desktop did not open both Task windows.");
+  const secondWindowOwner = () => second.evaluate(() => {
+    const bridge = (window as Window & { jokoDesktop?: { sessionWindows?: {
+      getOwner(): Promise<{ profileId: string; sessionId: string; draftSlot: number }> } } }).jokoDesktop?.sessionWindows;
+    if (!bridge) throw new Error("The packaged task window has no native owner bridge.");
+    return bridge.getOwner();
+  });
+  const originalOwner = await secondWindowOwner();
+  expect(originalOwner.sessionId).toBe(new URL(second.url()).searchParams.get("bootSession"));
   expect(new Set(await Promise.all([main, first, second].map(async (page) =>
     (await application.browserWindow(page)).evaluate((window) => window.id)))).size).toBe(3);
   const origins = await Promise.all([main, first, second].map((page) => page.evaluate(() => location.origin)));
@@ -393,8 +401,19 @@ packagedIt("converges conversation settings across real application windows and 
   const prompt = "Create from the other window with its confirmed preferences.";
   await second.locator(".new-task-page [data-composer-editor='true'] .composer-rich-editor__content").fill(prompt);
   await second.getByRole("button", { name: "Send", exact: true }).click();
-  await waitFor(async () => activeFixture.adapter().sendCalls, (calls) => calls.length === 1,
-    "packaged fresh creation dispatched", 30_000);
+  try {
+    await waitFor(async () => activeFixture.adapter().sendCalls, (calls) => calls.length === 1,
+      "packaged fresh creation dispatched", 30_000);
+  } catch (cause) {
+    const store = activeFixture.application.store;
+    const created = store.listSessions().filter(row => !sessionIds.includes(row.descriptor.id));
+    const attempts = created.map(({ descriptor }) => ({
+      sessionId: descriptor.id, worktree: descriptor.worktree?.state,
+      queue: store.listQueueItems({ sessionId: descriptor.id }).map(item => ({ state: item.state, disposition: item.disposition, error: item.error?.code }))
+    }));
+    const controls = await second.locator('[role="alert"],.new-task-warning,.error-banner').allTextContents();
+    throw new Error(`Packaged fresh task did not dispatch. ${JSON.stringify({ attempts, controls, pageErrors, requests: workspaceRequests.get(second) })}`, { cause });
+  }
   const sent = activeFixture.adapter().sendCalls[0];
   expect(sent?.text).toBe(prompt);
   const created = activeFixture.application.store.listSessions().find((session) => !sessionIds.includes(session.descriptor.id));
@@ -404,6 +423,9 @@ packagedIt("converges conversation settings across real application windows and 
   expect(created.descriptor.worktree?.path).not.toBe(projectDirectory);
   await second.locator('.timeline[data-timeline-session-id="' + created.descriptor.id + '"]')
     .waitFor({ state: "visible", timeout: 30_000 });
+  expect(await secondWindowOwner()).toEqual(originalOwner);
+  expect(created.descriptor.id).not.toBe(originalOwner.sessionId);
+  expect(activeFixture.application.store.listQueueItems({ sessionId: created.descriptor.id })).toHaveLength(1);
   console.info("Packaged settings: fresh task consumed the instruction and real worktree.");
 
   await settings(main, "personalization");

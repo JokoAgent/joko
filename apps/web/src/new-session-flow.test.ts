@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ComposerDraft, NewSessionDraft, ObjectiveView, SkillLearningRunView } from "./model.js";
 import { createDelayedSessionFromFirstInput, createSessionFromFirstInput } from "./new-session-flow.js";
+import { inputAdmissionPending } from "./task-input-admission.js";
 
 const session: NewSessionDraft = {
   targetId: "target-1",
@@ -553,6 +554,16 @@ describe("lazy new-session dispatch", () => {
     const result = createSessionFromFirstInput(api, session, input, vi.fn());
     await expect(result).rejects.toThrow("The first input was not accepted and could not be restored to the created task draft.");
     await expect(result).rejects.toMatchObject({ errors: [dispatchFailure, recoveryFailure] });
+  });
+
+  it("keeps an unconfirmed first input in its original admission without restoring a second sendable draft", async () => {
+    const api = { createSession: vi.fn(async () => ({ sessionId: "created", generation: 8n })),
+      send: vi.fn(async () => { throw Object.assign(new Error("Check original delivery"), { code: inputAdmissionPending }); }),
+      restoreFirstInputDraft: vi.fn(async () => undefined) };
+    const reveal = vi.fn();
+    await expect(createSessionFromFirstInput(api, session, input, reveal)).rejects.toMatchObject({ code: inputAdmissionPending });
+    expect(reveal).toHaveBeenCalledExactlyOnceWith("created"); expect(api.send).toHaveBeenCalledOnce();
+    expect(api.restoreFirstInputDraft).not.toHaveBeenCalled();
   });
 
   it("does not navigate or send when session creation itself fails", async () => {

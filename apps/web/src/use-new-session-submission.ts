@@ -10,6 +10,7 @@ import {
 } from "./new-session-flow.js";
 import { recentProjectForTarget } from "./recent-projects.js";
 import { contactsDraftOwnerMatches } from "./contacts-draft.js";
+import { isSessionApplicationWindow } from "./session-window-navigation.js";
 
 interface SubmissionView {
   observe(controller: AppController): void;
@@ -138,7 +139,11 @@ export function useNewSessionSubmission(
         }
         if (!isCurrent()) return;
         expectedSession = sessionId;
-        original.navigate({ kind: "session", sessionId });
+        const destination = { kind: "session" as const, sessionId };
+        if (isSessionApplicationWindow(win.location)) {
+          // The new task's draft slot is owned by this window's committed route.
+          await new Promise<void>(resolve => original.navigate(destination, { signal: effectLifetime.signal, onSettled: resolve }));
+        } else original.navigate(destination);
       }, undefined, {
         beforeFirstInput: owner.beforeFirstInput,
         disposition: owner.firstInputDisposition,

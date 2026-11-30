@@ -525,6 +525,22 @@ it("opens a fenced Home /goal handoff after hydration and consumes only its unch
   expect(raced.drafts.get(baseSession.id)?.attachments).toEqual([attachment]);
 });
 
+it("keeps the current Skill on the task when an attachment-only first input is returned to the editor", async () => {
+  const file = { id: "failed-upload", file: new File(["evidence"], "evidence.txt", { type: "text/plain" }), kind: "file" as const };
+  const current = { ...draft("/joko-plugin-creator Make a timer"), builtinSkillIntent: "plugin_creator" as const };
+  const input = { ...draft(""), attachments: [file] }, recovered = { ...current, attachments: [file] };
+  const view = await mount(current);
+  await view.render(baseSession, { ...view.api, state: { ...view.api.state, rejectedFirstInputRecovery: {
+    eventId: 1, sessionId: baseSession.id, input, draft: recovered, revision: 2
+  } } });
+  await vi.waitFor(() => expect(view.drafts.get(baseSession.id)).toMatchObject({ text: current.text, builtinSkillIntent: "plugin_creator", attachments: [file] }));
+  expect(view.api.send).not.toHaveBeenCalled();
+  await act(async () => view.send().click());
+  await settleActions(view.actions);
+  expect(view.api.send).toHaveBeenCalledExactlyOnceWith(baseSession.id, expect.objectContaining({ text: current.text, builtinSkillIntent: "plugin_creator", attachments: [file] }),
+    { expectedGeneration: baseSession.generation });
+});
+
 it("waits for the matching rejected first-input recovery before opening a Home /goal handoff", async () => {
   const attachment = { id: "restored-home-goal-file", file: new File(["evidence"], "evidence.txt", { type: "text/plain" }), kind: "file" as const };
   const expectedDraft = { ...draft("/goal"), attachments: [attachment] };
