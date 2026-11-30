@@ -10941,25 +10941,30 @@ function assertProviderRuntimeSupport(dependencies: ConnectServiceDependencies, 
         || backend.models.some((model) => model.providerId === entry.providerId))) {
       throw invalidArgument("Provider identity is already owned by the native runtime.");
     }
-    const requireField = (field: import("@joko/core").ProviderConfigurationField, configured: boolean) => {
-      if (configured && !support.fields.includes(field)) throw invalidArgument(`Provider runtime does not support ${field}.`);
-    };
-    requireField("request_path", runtime.requestPath !== undefined);
-    requireField("models_endpoint", runtime.modelsEndpoint !== undefined);
-    requireField("headers", Object.keys(runtime.provider.headers ?? {}).length > 0);
-    requireField("keyless", runtime.provider.keyless === true);
-    requireField("auth_header", runtime.provider.authHeader === true);
-    for (const model of runtime.provider.models) {
-      if (!support.protocols.includes(model.api ?? runtime.provider.api)) throw invalidArgument("Provider model protocol is not supported by this runtime.");
-      requireField("model_limits", model.contextWindow !== undefined || model.maxTokens !== undefined);
-      requireField("model_costs", model.cost !== undefined);
-      requireField("model_input_modalities", model.input?.some((value) => value !== "text") === true);
-      requireField("model_thinking_levels", model.reasoning === true || model.defaultEffort !== undefined || Object.keys(model.thinkingLevelMap ?? {}).length > 0);
-      requireField("model_sampling", Object.keys(model.samplingParams ?? {}).length > 0);
-      requireField("model_compatibility", Object.keys(model.compat ?? {}).length > 0);
-      requireField("model_fast_mode", model.supportsFastMode === true);
-      requireField("model_endpoint", model.baseUrl !== undefined);
-    }
+    assertProviderRuntimeFields(runtime, support);
+  }
+}
+
+export function assertProviderRuntimeFields(runtime: ManagedProviderRuntimeInput, support: import("@joko/core").ProviderRuntimeSupport): void {
+  const requireField = (field: import("@joko/core").ProviderConfigurationField, configured: boolean) => {
+    if (configured && !support.fields.includes(field)) throw invalidArgument(`Provider runtime does not support ${field}.`);
+  };
+  requireField("request_path", runtime.requestPath !== undefined);
+  requireField("models_endpoint", runtime.modelsEndpoint !== undefined);
+  requireField("headers", Object.keys(runtime.provider.headers ?? {}).length > 0);
+  requireField("keyless", runtime.provider.keyless === true);
+  requireField("auth_header", runtime.provider.authHeader === true);
+  for (const model of runtime.provider.models) {
+    const api = model.api ?? runtime.provider.api;
+    if (api === undefined || !support.protocols.includes(api)) throw invalidArgument("Provider model protocol is not supported by this runtime.");
+    requireField("model_limits", model.contextWindow !== undefined || model.maxTokens !== undefined);
+    requireField("model_costs", model.cost !== undefined);
+    requireField("model_input_modalities", model.input?.some((value) => value !== "text") === true);
+    requireField("model_thinking_levels", model.reasoning === true || model.defaultEffort !== undefined || Object.keys(model.thinkingLevelMap ?? {}).length > 0);
+    requireField("model_sampling", Object.keys(model.samplingParams ?? {}).length > 0);
+    requireField("model_compatibility", Object.keys(model.compat ?? {}).length > 0);
+    requireField("model_fast_mode", model.supportsFastMode === true);
+    requireField("model_endpoint", model.baseUrl !== undefined);
   }
 }
 
@@ -10975,7 +10980,7 @@ async function refreshManagedProviderBackends(dependencies: ConnectServiceDepend
   }
 }
 
-function providerEntryFromProto(input: contract.ProviderConfiguration): Parameters<ProviderCatalogManager["upsertConfiguration"]>[0] {
+export function providerEntryFromProto(input: contract.ProviderConfiguration): Parameters<ProviderCatalogManager["upsertConfiguration"]>[0] {
   if (input.providerId.trim() === "") throw invalidArgument("provider.provider_id is required");
   if (input.version?.revision === undefined) throw invalidArgument("provider.version.revision is required");
   return {

@@ -1,0 +1,251 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+
+const id = z.string().refine(value => value.trim().length > 0);
+const ids = z.array(id).refine(values => new Set(values).size === values.length);
+const positiveInt = z.int().positive();
+const score = z.number().min(0).max(1);
+const manifestSchema = z.object({
+  schemaVersion: z.literal(1),
+  board: z.enum(["same-model-harness", "default-model-product"]),
+  dataset: z.object({ name: id, revision: id, taskIds: ids.min(1) }),
+  variants: z.array(z.object({ id, supportedModelIds: ids })).min(1),
+  modelIds: ids.min(1),
+  repetitions: positiveInt,
+  seed: z.int(),
+  agentOrder: ids.optional(),
+  concurrency: positiveInt.optional(),
+  retry: z.object({ agent: z.literal(0), infra: z.union([z.literal(0), z.literal(1)]) }).optional(),
+  budget: z.object({ maxCostUsd: z.number().positive().optional(), stopAfterFailures: positiveInt.optional() }).optional(),
+  throughputCap: z.object({ enabled: z.boolean(), outputTokensPerSecond: z.number().positive() }).optional()
+});
+
+const resultSchema = z.object({
+  variantId: id, modelId: id, taskId: id, repetition: positiveInt,
+  armIndex: z.int().nonnegative().optional(), reward: score,
+  costUsd: z.number().nonnegative().nullish(), durationMs: z.number().nonnegative().nullish(),
+  inputTokens: z.int().nonnegative().nullish(), cacheTokens: z.int().nonnegative().nullish(), outputTokens: z.int().nonnegative().nullish(),
+  benchmark: z.string().nullish(), upstreamProvider: z.string().nullish(),
+  resultClass: z.enum(["PASSED", "FAILED_AGENT", "ERRORED_INFRA", "INVALID_TASK"]).optional(),
+  usageStatus: z.enum(["COMPLETE", "PARTIAL", "MISSING"]).optional(),
+  usageCompleteness: z.enum(["exact", "lower-bound", "incomplete"]).optional()
+});
+type Trial = z.infer<typeof resultSchema>;
+type Manifest = ReturnType<typeof readManifest>;
+
+function digest(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function readManifest(input: unknown) {
+  const parsed = manifestSchema.safeParse(input);
+  if (!parsed.success) throw new Error("Invalid evaluation manifest at " + parsed.error.issues[0]?.path.join("."));
+  const manifest = parsed.data;
+  const arms = new Map(manifest.variants.map((variant, index) => [variant.id, { index, models: new Set(variant.supportedModelIds) }]));
+  if (arms.size !== manifest.variants.length || manifest.agentOrder?.some(agent => !arms.has(agent))) {
+    throw new Error("Variants must have unique IDs and agentOrder must refer to declared variants.");
+  }
+  const combinations = arms.size * manifest.modelIds.length;
+  if (combinations * manifest.dataset.taskIds.length * manifest.repetitions > 100_000) {
+    throw new Error("The evaluation plan exceeds 100000 cells.");
+  }
+  const unsupported = [];
+  for (const [variantId, arm] of arms) {
+    for (const modelId of manifest.modelIds) {
+      if (arm.models.has(modelId)) continue;
+      if (manifest.board === "same-model-harness") throw new Error("Every variant must support every model on a same-model board.");
+      unsupported.push({ variantId, modelId, reason: "variant does not declare support for exact model" });
+    }
+  }
+  // Keep the experiment's serialized dataset in the cell hash, including its revision metadata.
+  const datasetIdentity = JSON.stringify((input as { dataset: unknown }).dataset);
+  return { ...manifest, arms, unsupported, datasetIdentity, manifestDigest: digest(input) };
+}
+
+function pairId(row: Pick<Trial, "taskId" | "modelId" | "repetition">): string {
+  return JSON.stringify([row.taskId, row.modelId, row.repetition]);
+}
+
+interface Cell {
+  taskId: string; modelId: string; variantId: string; repetition: number; cellId: string;
+  pairId?: string; armIndex?: number;
+}
+
+export function evaluationPlan(input: unknown, order: "plain" | "paired" | "scheduled") {
+  const manifest = readManifest(input);
+  if (order === "paired" && (manifest.arms.size !== 2 || manifest.board !== "same-model-harness")) {
+    throw new Error("Paired plans require two variants on a same-model board.");
+  }
+  const preferred = new Set([...(manifest.agentOrder ?? []), ...manifest.arms.keys()]);
+  const variants = order === "scheduled" ? [...preferred] : [...manifest.arms.keys()];
+  const groups: Cell[][] = [];
+  // Hash the frozen dataset once, then extend that identity with each trial.
+  const datasetHash = createHash("sha256").update('{"dataset":' + manifest.datasetIdentity);
+  let outputBytes = 0;
+  for (const taskId of manifest.dataset.taskIds) {
+    for (const modelId of manifest.modelIds) {
+      for (let repetition = 1; repetition <= manifest.repetitions; repetition++) {
+        const cells: Cell[] = [];
+        for (const variantId of variants) {
+          const arm = manifest.arms.get(variantId)!;
+          if (!arm.models.has(modelId)) continue;
+          const fields = JSON.stringify({ taskId, variant: variantId, modelId, repetition });
+          const cellId = datasetHash.copy().update("," + fields.slice(1)).digest("hex");
+          const cell: Cell = { cellId, variantId, modelId, taskId, repetition };
+          if (order === "paired") {
+            cell.pairId = pairId(cell);
+            cell.armIndex = arm.index;
+          }
+          outputBytes += Buffer.byteLength(JSON.stringify(cell));
+          if (outputBytes > 32 * 1024 * 1024) throw new Error("The expanded evaluation plan exceeds 32 MiB.");
+          cells.push(cell);
+        }
+        if (cells.length) groups.push(cells);
+      }
+    }
+  }
+  if (order === "scheduled") {
+    let state = manifest.seed >>> 0;
+    for (let i = groups.length - 1; i > 0; i--) {
+      state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+      const j = state % (i + 1);
+      [groups[i], groups[j]] = [groups[j]!, groups[i]!];
+    }
+  }
+  return { schemaVersion: 1, manifestDigest: manifest.manifestDigest, cells: groups.flat() };
+}
+
+type Stats = { trials: number; passed: number; passRate: number };
+function countTrial(stats: Record<string, Stats>, key: string, passed: boolean) {
+  const group = stats[key] ??= { trials: 0, passed: 0, passRate: 0 };
+  group.trials++;
+  if (passed) group.passed++;
+  group.passRate = group.passed / group.trials;
+}
+
+function wilson95(group: Stats) {
+  const { trials, passed: successes, passRate: p } = group;
+  const z = 1.96, denominator = 1 + z * z / trials;
+  const center = p + z * z / (2 * trials);
+  const spread = z * Math.sqrt((p * (1 - p) + z * z / (4 * trials)) / trials);
+  return { trials, successes, lower95: Math.max(0, (center - spread) / denominator), upper95: Math.min(1, (center + spread) / denominator) };
+}
+
+function readTrials(input: unknown, manifest?: Manifest) {
+  const parsed = z.array(resultSchema).safeParse(input);
+  if (!parsed.success) throw new Error("Invalid evaluation result at " + parsed.error.issues[0]?.path.join("."));
+  const results = parsed.data;
+  const seen = new Set<string>(), variants = new Set<string>();
+  const assigned = new Map<string, number>(), armOwners = new Map<number, string>();
+  const tasks = new Set(manifest?.dataset.taskIds), models = new Set(manifest?.modelIds);
+  for (const row of results) {
+    const key = JSON.stringify([row.variantId, row.taskId, row.modelId, row.repetition]);
+    if (seen.has(key)) throw new Error("Duplicate evaluation result cell.");
+    seen.add(key);
+    variants.add(row.variantId);
+    const arm = manifest?.arms.get(row.variantId);
+    if (manifest && (!tasks.has(row.taskId) || !models.has(row.modelId) || !arm?.models.has(row.modelId)
+      || row.repetition > manifest.repetitions || (row.armIndex !== undefined && arm.index !== row.armIndex))) {
+      throw new Error("The result cell or arm does not belong to this manifest.");
+    }
+    const index = arm?.index ?? row.armIndex;
+    if (index === undefined) continue;
+    if ((!manifest && index > 1) || (assigned.has(row.variantId) && assigned.get(row.variantId) !== index)
+      || (armOwners.has(index) && armOwners.get(index) !== row.variantId)) throw new Error("Conflicting evaluation arm assignments.");
+    armOwners.set(index, row.variantId);
+    assigned.set(row.variantId, index);
+  }
+  if (!manifest && variants.size > 2) throw new Error("Paired summaries accept at most two variants.");
+  for (const variant of [...variants].sort()) {
+    if (assigned.has(variant)) continue;
+    const index = armOwners.has(0) ? 1 : 0;
+    assigned.set(variant, index);
+    armOwners.set(index, variant);
+  }
+  return { results, assigned };
+}
+
+function summarize(input: unknown, manifest?: Manifest) {
+  const { results, assigned } = readTrials(input, manifest);
+  const pairs = new Map<string, Map<number, boolean>>();
+  const byBenchmark: Record<string, Stats> = Object.create(null), byAgent: Record<string, Stats> = Object.create(null);
+  const upstreamProviders: Record<string, number> = Object.create(null);
+  const resultClasses = { PASSED: 0, FAILED_AGENT: 0, ERRORED_INFRA: 0, INVALID_TASK: 0 };
+  const usageCompleteness = { exact: 0, "lower-bound": 0, incomplete: 0 };
+  let knownCostUsd = 0, costKnownCount = 0, totalDurationMs = 0;
+  let totalInputTokens = 0, totalCacheTokens = 0, totalOutputTokens = 0;
+  for (const row of results) {
+    const passed = row.reward === 1;
+    if (!manifest || manifest.arms.size === 2) {
+      const key = pairId(row), pair = pairs.get(key) ?? new Map<number, boolean>();
+      pair.set(assigned.get(row.variantId)!, passed);
+      pairs.set(key, pair);
+    }
+    countTrial(byAgent, row.variantId, passed);
+    countTrial(byBenchmark, row.benchmark ?? "unknown", passed);
+    if (row.resultClass) resultClasses[row.resultClass]++;
+    if (row.upstreamProvider) upstreamProviders[row.upstreamProvider] = (upstreamProviders[row.upstreamProvider] ?? 0) + 1;
+    const completeness = row.usageCompleteness ?? (row.usageStatus === "COMPLETE" ? "exact" : row.usageStatus === "PARTIAL" ? "lower-bound" : "incomplete");
+    usageCompleteness[completeness]++;
+    if (row.costUsd != null) {
+      costKnownCount++;
+      knownCostUsd += row.costUsd;
+    }
+    totalDurationMs += row.durationMs ?? 0;
+    totalInputTokens += row.inputTokens ?? 0;
+    totalOutputTokens += row.outputTokens ?? 0;
+    totalCacheTokens += row.cacheTokens ?? 0;
+  }
+  let completePairCount = 0, bothPass = 0, bothFail = 0, firstArmOnlyPass = 0, secondArmOnlyPass = 0;
+  for (const pair of pairs.values()) {
+    if (pair.size !== 2) continue;
+    completePairCount++;
+    if (pair.get(0) && pair.get(1)) bothPass++;
+    else if (pair.get(0)) firstArmOnlyPass++;
+    else if (pair.get(1)) secondArmOnlyPass++;
+    else bothFail++;
+  }
+  const costMissingCount = results.length - costKnownCount;
+  return {
+    trialCount: results.length,
+    paired: { pairCount: pairs.size, completePairCount, incompletePairCount: pairs.size - completePairCount,
+      bothPass, bothFail, firstArmOnlyPass, secondArmOnlyPass },
+    totals: { costUsd: costMissingCount ? null : knownCostUsd, knownCostUsd, costKnownCount, costMissingCount,
+      durationMs: totalDurationMs, inputTokens: totalInputTokens, cacheTokens: totalCacheTokens, outputTokens: totalOutputTokens },
+    byAgent, byBenchmark, resultClasses, usageCompleteness, upstreamProviders,
+    confidenceIntervals: Object.fromEntries(Object.entries(byAgent).map(([agent, stats]) => [agent, wilson95(stats)]))
+  };
+}
+
+export function evaluationReport(manifestInput: unknown, results: unknown) {
+  const manifest = readManifest(manifestInput);
+  return { schemaVersion: 1, manifestDigest: manifest.manifestDigest, unsupported: manifest.unsupported, ...summarize(results, manifest) };
+}
+
+export function pairedSummary(results: unknown) {
+  const { paired, totals, trialCount: _trialCount, ...stats } = summarize(results);
+  return { ...paired, ...stats, totalCostUsd: totals.costUsd, knownCostUsd: totals.knownCostUsd, costKnownCount: totals.costKnownCount,
+    costMissingCount: totals.costMissingCount, totalDurationMs: totals.durationMs, totalInputTokens: totals.inputTokens,
+    totalCacheTokens: totals.cacheTokens, totalOutputTokens: totals.outputTokens };
+}
+
+export function freezeHardTasks(input: unknown) {
+  const parsed = z.array(z.object({ taskId: id, solveRate: score })).min(30).safeParse(input);
+  if (!parsed.success || new Set(parsed.data.map(row => row.taskId)).size !== parsed.data.length) {
+    throw new Error("Freezing a hard set requires at least 30 distinct historical tasks with solve rates.");
+  }
+  const ordered = parsed.data.sort((a, b) => a.solveRate - b.solveRate || a.taskId.localeCompare(b.taskId, "en"));
+  const taskIds = ordered.slice(0, 30).map(row => row.taskId);
+  return { schemaVersion: 1, source: "independent-historical-data", taskIds, taskListDigest: digest(taskIds) };
+}
+
+export function oracleGate(manifestInput: unknown, input: unknown) {
+  const taskIds = [...readManifest(manifestInput).dataset.taskIds].sort().slice(0, 5);
+  const parsed = z.array(z.object({ taskId: id, reward: score })).safeParse(input);
+  if (!parsed.success || taskIds.length < 5) throw new Error("The oracle gate requires five frozen tasks and valid scores.");
+  const scores = new Map(parsed.data.map(row => [row.taskId, row.reward]));
+  if (scores.size !== parsed.data.length) throw new Error("Duplicate oracle task.");
+  const failed = taskIds.filter(task => scores.get(task) !== 1);
+  if (failed.length) throw new Error("Missing or failed oracle tasks: " + failed.join(", "));
+  return { ok: true, taskIds };
+}

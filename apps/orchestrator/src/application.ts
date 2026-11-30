@@ -669,6 +669,8 @@ export interface OrchestratorApplicationDependencies {
   /** Only an ephemeral Desktop-managed service accepts the native owner's live locale. */
   readonly desktopManagedExtensionContext?: boolean;
   readonly agentImportSources?: { readonly home: string; readonly environment: NodeJS.ProcessEnv };
+  /** Private native profile root for a one-shot standalone task. */
+  readonly standaloneRuntimeHome?: string;
   /** Retention clock for isolated Artifact storage tests. */
   readonly artifactClock?: () => number;
   /** Private host capability; proxy credentials remain outside durable Orchestrator state. */
@@ -1669,7 +1671,8 @@ export async function createOrchestratorApplication(
       displayName: "Codex",
       create: async ({ instanceId, generation }) => {
         const managedProviders = managedRuntime(instanceId, generation, CODEX_MANAGED_PROVIDER_SUPPORT);
-        const codexHome = resolve(process.env["CODEX_HOME"] ?? join(userInfo().homedir, ".codex"));
+        const standaloneHome = dependencies.standaloneRuntimeHome;
+        const codexHome = standaloneHome === undefined ? resolve(process.env["CODEX_HOME"] ?? join(userInfo().homedir, ".codex")) : join(standaloneHome, ".codex");
         let smartRouting: Awaited<ReturnType<typeof prepareCodexSmartRouting>> | undefined;
         let mcpBridge: CodexMcpBridgeManager | undefined;
         try {
@@ -1710,6 +1713,7 @@ export async function createOrchestratorApplication(
             appServer: {
               transport: {
                 command: codexExecutable,
+                ...(standaloneHome === undefined ? {} : { env: { PATH: process.env.PATH, HOME: standaloneHome, CODEX_HOME: codexHome } }),
                 processOwner: {
                   rootDirectory: join(config.dataDirectory, "backend-runtime", instanceId, "processes"),
                   instanceId,
@@ -1754,6 +1758,10 @@ export async function createOrchestratorApplication(
       adapterKind: "claude-agent-sdk-stdio",
       displayName: "Claude Code",
       create: ({ instanceId, generation }) => createClaudeCodeAdapter({
+        ...(dependencies.standaloneRuntimeHome === undefined ? {} : { environment: {
+          HOME: dependencies.standaloneRuntimeHome, SSH_AUTH_SOCK: undefined, XDG_CONFIG_HOME: undefined, XDG_DATA_HOME: undefined,
+          XDG_STATE_HOME: undefined, XDG_CACHE_HOME: undefined
+        } }),
         taskShellEnv: context => inputHandoff?.envFor(context) ?? {},
         id: instanceId,
         instanceGeneration: generation,

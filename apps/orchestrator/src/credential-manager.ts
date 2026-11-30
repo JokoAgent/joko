@@ -1413,14 +1413,7 @@ export class ProviderCatalogManager {
     readonly geminiImageBackendId?: string;
   }, options: { readonly stillActive?: () => boolean } = {}): Promise<void> {
     this.#assertInitialized();
-    if (input.runtimes.length === 0 || new Set(input.runtimes.map((runtime) => runtime.backendId)).size !== input.runtimes.length) {
-      throw new Error("Provider configuration requires unique runtime identities.");
-    }
-    for (const runtime of input.runtimes) {
-      if (runtime.provider.id !== input.providerId) throw new Error("Provider runtime identity differs from its configuration.");
-      validateProviderEntry({ ...runtime, displayName: input.displayName, kind: input.kind, enabled: input.enabled,
-        version: 1n, updatedAt: this.#now(), supportsLogin: false, supportsLogout: false, supportsRefresh: false });
-    }
+    validateProviderConfiguration(input, this.#now());
     await this.#mutate(async () => {
       if (options.stillActive?.() === false) throw new Error("Provider mutation owner changed.");
       const existing = [...this.#entries].filter(([, entry]) => entry.provider.id === input.providerId);
@@ -3008,6 +3001,17 @@ function automaticOpenCodeGoResponsesModel(entry: ManagedProviderEntry): PiManag
     provider.modelOverrides?.["gpt-5.6-luna"] !== undefined ||
     !provider.models.some(model => model.id === "deepseek-v4-flash" && (model.api === undefined || model.api === "openai-completions"))) return undefined;
   return provider.models.find(model => model.id === "gpt-5.6-luna" && model.api === undefined);
+}
+
+export function validateProviderConfiguration(input: Parameters<ProviderCatalogManager["upsertConfiguration"]>[0], updatedAt = Date.now()): void {
+  if (input.runtimes.length === 0 || new Set(input.runtimes.map((runtime) => runtime.backendId)).size !== input.runtimes.length) {
+    throw new Error("Provider configuration requires unique runtime identities.");
+  }
+  for (const runtime of input.runtimes) {
+    if (runtime.provider.id !== input.providerId) throw new Error("Provider runtime identity differs from its configuration.");
+    validateProviderEntry({ ...runtime, displayName: input.displayName, kind: input.kind, enabled: input.enabled,
+      version: 1n, updatedAt, supportsLogin: false, supportsLogout: false, supportsRefresh: false });
+  }
 }
 
 function validateProviderEntry(entry: ManagedProviderEntry): void {
