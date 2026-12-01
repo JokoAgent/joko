@@ -253,6 +253,29 @@ describe("custom form controls", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.body.classList.contains("modal-open")).toBe(false);
   });
+
+  it("ignores hidden controls in Modal focus trapping and wraps Shift+Tab from the dialog container", async () => {
+    const root = mountedRoot();
+    await act(async () => root.render(
+      <Modal open title="Trap" onClose={() => undefined}>
+        <button type="button" hidden>Hidden first</button>
+        <button type="button" id="visible-first">Visible first</button>
+        <div style={{ display: "none" }}><button type="button">Hidden middle</button></div>
+        <button type="button" id="visible-last">Visible last</button>
+        <details><summary style={{ display: "none" }}>Closed</summary><button type="button">Inside closed details</button></details>
+      </Modal>
+    ));
+    const dialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
+    const visibleFirst = required(document.querySelector<HTMLButtonElement>("#visible-first"));
+    const visibleLast = required(document.querySelector<HTMLButtonElement>("#visible-last"));
+    expect(document.activeElement).toBe(visibleFirst);
+    await act(async () => dialog.focus());
+    expect(document.activeElement).toBe(dialog);
+    await act(async () => dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true })));
+    expect(document.activeElement).toBe(visibleLast);
+    await act(async () => visibleLast.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })));
+    expect(document.activeElement).toBe(visibleFirst);
+  });
 });
 
 function mountedRoot(): Root {

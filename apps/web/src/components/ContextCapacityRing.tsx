@@ -27,7 +27,7 @@ export function ContextCapacityRing({ context, modelContextWindow, onCompact, t 
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference - (circumference * percent) / 100;
-  const fillColor = percent > 90 ? "#EF4444" : percent > 70 ? "#F59E0B" : "var(--text-soft)";
+  const fillColor = percent > 90 ? "var(--red)" : percent > 70 ? "var(--amber)" : "var(--text-soft)";
   const usage = contextKnown
     ? t("context.capacityUsage", { used: formatTokenCount(usedTokens), total: formatTokenCount(contextWindow), percent })
     : t("context.noData");

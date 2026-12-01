@@ -5,8 +5,12 @@ import type { Theme } from "../model.js";
 import viewerUrl from "../vendor/drawio/viewer-static.min.js?url";
 import { Button, Spinner } from "./ui.js";
 
+interface DrawioGraphInstance {
+  destroy?(): void;
+}
+
 interface DrawioGraphViewer {
-  createViewerForElement(element: HTMLElement): unknown;
+  createViewerForElement(element: HTMLElement, callback?: (viewer: DrawioGraphInstance) => void): unknown;
 }
 
 declare global {
@@ -63,6 +67,18 @@ export function WorkspaceDrawioPreview({
     const container = containerRef.current;
     if (container === null) return;
     let cancelled = false;
+    let instance: DrawioGraphInstance | undefined;
+    const destroyInstance = (candidate: DrawioGraphInstance | undefined): void => {
+      try { candidate?.destroy?.(); } catch { /* Best-effort viewer teardown. */ }
+    };
+    const blockDiagramLinks = (event: MouseEvent): void => {
+      const target = event.target instanceof Element ? event.target.closest("a[href], [xlink\\:href]") : null;
+      if (target !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    container.addEventListener("click", blockDiagramLinks, true);
     container.replaceChildren();
     setState("loading");
     void loadDrawioViewer().then((viewer) => {
@@ -72,20 +88,35 @@ export function WorkspaceDrawioPreview({
       host.style.maxWidth = "100%";
       host.setAttribute("data-mxgraph", JSON.stringify({
         xml,
-        highlight: "#0000ff",
+        highlight: "#ff9800",
+        lightbox: false,
+        editable: false,
         nav: true,
         resize: true,
         "dark-mode": theme === "system" ? "auto" : theme,
         "check-visible-state": false
       }));
       container.append(host);
-      viewer.createViewerForElement(host);
+      const returned = viewer.createViewerForElement(host, (created) => {
+        if (cancelled) {
+          destroyInstance(created);
+          return;
+        }
+        instance = created;
+      });
+      if (instance === undefined && returned !== null && typeof returned === "object" && "destroy" in returned) {
+        instance = returned as DrawioGraphInstance;
+        if (cancelled) destroyInstance(instance);
+      }
       if (!cancelled) setState("rendered");
     }).catch(() => {
       if (!cancelled) setState("error");
     });
     return () => {
       cancelled = true;
+      container.removeEventListener("click", blockDiagramLinks, true);
+      destroyInstance(instance);
+      instance = undefined;
       container.replaceChildren();
     };
   }, [renderAttempt, sourceKey, theme, xml]);

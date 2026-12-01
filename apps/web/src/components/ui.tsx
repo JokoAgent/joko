@@ -932,14 +932,26 @@ export function Modal({ open, title, description, children, onClose, closeLabel,
       ? null
       : dialog?.querySelector<HTMLElement>(".modal__actions .button:not(.button--danger):not([disabled])");
     const headerBack = dialog?.querySelector<HTMLElement>(".modal__header-leading button:not([disabled])");
-    const eligible = (element: HTMLElement): boolean => !element.matches(":disabled") && element.tabIndex !== -1;
+    const eligible = (element: HTMLElement): boolean => {
+      if (element.matches(":disabled") || element.tabIndex === -1) return false;
+      if (element.closest("[inert], [hidden], [aria-hidden='true']") !== null) return false;
+      const details = element.closest("details");
+      if (details !== null && !details.open && element.closest("summary") === null) return false;
+      const hasLayout = dialog !== null && dialog.getClientRects().length > 0;
+      if (hasLayout && element.getClientRects().length === 0) return false;
+      for (let current: HTMLElement | null = element; current !== null && current !== dialog; current = current.parentElement) {
+        const style = ownerWindow.getComputedStyle(current);
+        if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return false;
+      }
+      return true;
+    };
     const firstFocusable = (root: HTMLElement | null | undefined): HTMLElement | undefined =>
       [...(root?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].find(eligible);
     const focusable = preferred !== undefined && preferred !== null && dialog?.contains(preferred) === true && eligible(preferred)
       ? preferred
-      : destructiveCancel !== null
+      : destructiveCancel !== null && eligible(destructiveCancel)
         ? destructiveCancel
-        : headerBack !== null
+        : headerBack !== null && eligible(headerBack)
           ? headerBack
           : active !== null && dialog?.contains(active) === true && active.matches(FOCUSABLE) && eligible(active)
             ? active
@@ -963,10 +975,14 @@ export function Modal({ open, title, description, children, onClose, closeLabel,
       const first = elements[0];
       const last = elements.at(-1);
       if (first === undefined || last === undefined) return;
-      if (event.shiftKey && ownerDocument.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && ownerDocument.activeElement === last) {
+      const activeElement = ownerDocument.activeElement;
+      const insideDialog = activeElement !== null && dialog.contains(activeElement);
+      if (event.shiftKey) {
+        if (!insideDialog || activeElement === dialog || activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!insideDialog || activeElement === last) {
         event.preventDefault();
         first.focus();
       }
