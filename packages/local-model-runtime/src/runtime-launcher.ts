@@ -137,6 +137,7 @@ export class OllamaRuntimeLauncher {
     if (input.signal?.aborted) throw new LocalRuntimeError("OPERATION_CANCELLED", "The operation was cancelled.");
     input.assertCurrent?.();
     try {
+      let spawnError: Error | undefined;
       if (target.source === "application") {
         await (this.options.openApplication ?? openMacApplication)();
       } else {
@@ -151,6 +152,10 @@ export class OllamaRuntimeLauncher {
         };
         const child = this.spawnProcess(binary, ["serve"], { stdio: "ignore", windowsHide: true, env: environment });
         this.child = child;
+        child.on("error", (error) => {
+          spawnError = error;
+          if (this.child === child) this.child = undefined;
+        });
         child.once("exit", () => {
           if (this.child === child) this.child = undefined;
         });
@@ -159,7 +164,9 @@ export class OllamaRuntimeLauncher {
       const deadline = this.now() + START_TIMEOUT_MS;
       while (this.now() < deadline) {
         if (input.signal?.aborted) throw new LocalRuntimeError("OPERATION_CANCELLED", "The operation was cancelled.");
+        if (spawnError !== undefined) throw new LocalRuntimeError("START_FAILED", "The local runtime could not be started.");
         await this.sleep(START_POLL_MS);
+        if (spawnError !== undefined) throw new LocalRuntimeError("START_FAILED", "The local runtime could not be started.");
         assertActiveOwner(input.owner, input.currentOwner);
         const status = await this.status(input.owner);
         if (status.state === "ready" || status.state === "port_conflict") return status;

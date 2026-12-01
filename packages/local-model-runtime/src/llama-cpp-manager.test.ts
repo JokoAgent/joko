@@ -179,4 +179,16 @@ describe("managed GGUF owner", () => {
     vi.mocked(value.spawnProcess).mockImplementation(() => child2 as unknown as ChildProcess); await value.manager.start(owner, { restart: true });
     expect(value.spawnProcess).toHaveBeenCalledTimes(2); expect(await readFile(join(value.root, "llamacpp-runtime", "models.ini"), "utf8")).toContain("ctx-size = 500000");
   });
+  it("completes Windows retirement cleanly when llama-server.exe crashes unexpectedly instead of deadlocking", async () => {
+    const value = await fixture({ platform: "win32" });
+    await value.manager.install(owner);
+    await value.manager.start(owner);
+    value.child.exit();
+    await vi.waitFor(async () => {
+      const snap = await value.manager.snapshot(owner);
+      expect(snap.running).toBe(false);
+      expect(snap.blockedReason).toBeUndefined();
+    });
+    await expect(value.manager.stop(owner)).resolves.toBeUndefined();
+  });
 });
