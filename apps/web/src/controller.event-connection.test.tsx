@@ -121,13 +121,14 @@ it("keeps the prepared backup when a preferred entrance probe finishes after ret
   } finally { directory.mockRestore(); resolve.mockRestore(); verify.mockRestore(); }
 });
 
-it.each(["matching owner", "mismatched owner", "main window", "delayed managed node", "replaced managed node"] as const)("chooses the Desktop startup node from the correct authority (%s)", async input => {
+it.each(["matching owner", "mismatched owner", "main window", "delayed saved node", "delayed managed node", "replaced managed node"] as const)("chooses the Desktop startup node from the correct authority (%s)", async input => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   localStorage.clear();
   const mainWindow = input === "main window";
   const managed = input === "delayed managed node" || input === "replaced managed node";
-  if (managed) {
+  const slowIdentity = managed || input === "delayed saved node";
+  if (slowIdentity) {
     vi.useFakeTimers();
     vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
       const controller = new AbortController();
@@ -140,7 +141,7 @@ it.each(["matching owner", "mismatched owner", "main window", "delayed managed n
   let completeOwner!: (owner: WindowOwner) => void;
   const getOwner = vi.fn(() => new Promise<WindowOwner>(resolve => { completeOwner = resolve; }));
   const source: ConnectionProfile = { id: "source", serverId: "source-node", deviceId: "source-device", name: "Source",
-    origin: managed ? "http://127.0.0.1:4391" : "https://task-source.example" };
+    origin: slowIdentity ? "http://127.0.0.1:4391" : "https://task-source.example" };
   vi.stubGlobal("jokoDesktop", { sessionWindows: { getOwner }, appInfo: { get: async () => ({ persistentCredentialStorage: true }) },
     ...(managed ? { managedOrchestrator: { getStatus: async () => ({ state: "ready", connection: { ...source, profileId: source.id } }) } } : {}),
     window: { setZoomFactor: async () => undefined }, discovery: { scan: async () => [] }, capabilities: [] });
@@ -153,7 +154,7 @@ it.each(["matching owner", "mismatched owner", "main window", "delayed managed n
   } as unknown as LocalState);
   vi.mocked(probeOrchestratorOrigin).mockImplementation(async (origin, signal = AbortSignal.timeout(2_000)) => {
     const profile = profiles.find(candidate => candidate.origin === origin)!;
-    if (managed && origin === source.origin) {
+    if (slowIdentity && origin === source.origin) {
       await new Promise(resolve => setTimeout(resolve, 2_500));
       signal.throwIfAborted();
     }
@@ -177,12 +178,12 @@ it.each(["matching owner", "mismatched owner", "main window", "delayed managed n
     expect(app.state.ready).toBe(false);
     expect(activeProfiles).toEqual([]);
     await act(async () => completeOwner({ profileId: source.id, sessionId: input === "mismatched owner" ? "another-task" : "source-task", draftSlot: 0 }));
-    if (managed) {
+    if (slowIdentity) {
       expect(activeProfiles).toEqual([]);
       await act(async () => vi.advanceTimersByTimeAsync(2_500));
     }
   } else expect(getOwner).not.toHaveBeenCalled();
-  const expected = mainWindow ? automatic.id : input === "matching owner" || input === "delayed managed node" ? source.id : undefined;
+  const expected = mainWindow ? automatic.id : input === "matching owner" || input === "delayed saved node" || input === "delayed managed node" ? source.id : undefined;
   await vi.waitFor(() => {
     expect(app.state.ready).toBe(true);
     expect(app.state.connectionState).toBe(expected === undefined ? "disconnected" : "connected");

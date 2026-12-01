@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
-import { closeCompactNavigationDrawer, OrchestratorE2eFixture } from "./fixture.js";
+import { closeCompactNavigationDrawer, OrchestratorE2eFixture, routeFixtureDiscovery } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 import { conditionTimeoutMs } from "./test-deadlines.js";
 
@@ -27,14 +27,6 @@ mountedIt("tracks real task panes across shared-owner tabs and revokes only the 
   };
   const route = async (page: Page, hash: string) => { await page.evaluate(value => { location.hash = value; }, hash); };
   const pair = async (page: Page, name: string) => {
-    const challenge = fixture.application.connections.issuePairing(name);
-    await page.goto(fixture.baseUrl);
-    await page.locator(".connection-tabs > button").nth(2).click();
-    await page.locator("details.device-authorization__manual > summary").click();
-    await page.getByLabel("Joko node address", { exact: true }).fill(fixture.baseUrl);
-    const key = page.locator(".pair-form textarea"); if (await key.count()) await key.fill(fixture.application.linkspanIdentity!.publicKey);
-    await page.getByLabel("Pairing code", { exact: true }).fill(challenge.code);
-    await page.getByLabel("Device name", { exact: true }).fill(name);
     const deviceIds: string[] = [];
     const connections = fixture.application.connections;
     const completePairing = connections.completePairing.bind(connections);
@@ -44,6 +36,16 @@ mountedIt("tracks real task panes across shared-owner tabs and revokes only the 
       return receipt;
     });
     try {
+      await routeFixtureDiscovery(page.context(), fixture.baseUrl);
+      await page.bringToFront();
+      const challenge = connections.issuePairing(name);
+      await page.goto(fixture.baseUrl);
+      await page.locator(".connection-tabs > button").nth(2).click();
+      await page.locator("details.device-authorization__manual > summary").click();
+      await page.getByLabel("Joko node address", { exact: true }).fill(fixture.baseUrl);
+      const key = page.locator(".pair-form textarea"); if (await key.count()) await key.fill(fixture.application.linkspanIdentity!.publicKey);
+      await page.getByLabel("Pairing code", { exact: true }).fill(challenge.code);
+      await page.getByLabel("Device name", { exact: true }).fill(name);
       await page.locator("form.pair-form button[type=submit]").click();
       await page.locator(".app").waitFor({ timeout: 30_000 });
       const device = fixture.application.store.listDevices().find(candidate => candidate.name === name && candidate.state === "active");
@@ -52,8 +54,9 @@ mountedIt("tracks real task panes across shared-owner tabs and revokes only the 
     } catch (cause) {
       await capture("pairing-failure", page).catch(() => undefined);
       const persistedDevice = fixture.application.store.listDevices().some(device => device.name === name);
-      const alerts = (await page.getByRole("alert").allTextContents()).slice(0, 4).map(text => text.slice(0, 240));
-      throw new Error(`The activity fixture could not open the paired browser. ${JSON.stringify({ receipts: deviceIds.length, persistedDevice, alerts })}`, { cause });
+      const alerts = (await page.getByRole("alert").allTextContents().catch(() => [])).slice(0, 4).map(text => text.slice(0, 240));
+      const pageErrors = errors.slice(-4).map(text => text.slice(0, 240));
+      throw new Error(`The activity fixture could not open the paired browser. ${JSON.stringify({ receipts: deviceIds.length, persistedDevice, alerts, pageErrors })}`, { cause });
     } finally { pairingReceipt.mockRestore(); }
     await route(page, "#/settings/general"); await page.locator(".theme-picker").waitFor();
     return fixture.application.store.listDevices().find(device => device.name === name)!.id;

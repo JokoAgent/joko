@@ -875,6 +875,15 @@ export async function pairMountedNode(page: Page, fixture: Pick<OrchestratorE2eF
   await page.locator(".connection-card").waitFor({ state: "hidden", timeout: 25_000 });
 }
 
+export async function waitForMountedConnection(page: Page): Promise<void> {
+  try {
+    await page.locator(".app").waitFor({ timeout: 30_000 });
+  } catch (cause) {
+    const alerts = await page.getByRole("alert").allTextContents().catch(() => []);
+    throw new Error(`The mounted browser did not rejoin its saved node. ${JSON.stringify(alerts.slice(0, 4).map(text => text.slice(0, 240)))}`, { cause });
+  }
+}
+
 export async function selectSystemTheme(page: Page): Promise<void> {
   const previousRoute = await page.evaluate(() => {
     const previous = location.hash;
