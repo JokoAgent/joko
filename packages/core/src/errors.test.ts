@@ -63,6 +63,12 @@ describe("redactSecrets", () => {
       "Bearer [REDACTED]": "denied"
     });
     expect(redactSecrets("private_key='abc\\'def'")).toBe("private_key='[REDACTED]'");
+    expect(redactSecrets("https://alice@corp.com:p@ssword@git.example.com/repo?a=1"))
+      .toBe("https://[REDACTED]@git.example.com/repo?a=1");
+    expect(redactSecrets("https://example.com?email=alice@example.com"))
+      .toBe("https://example.com?email=alice@example.com");
+    expect(redactSecrets("https://example.com#contact@team"))
+      .toBe("https://example.com#contact@team");
     expect(redactSecrets("ordinary task output")).toBe("ordinary task output");
   });
 
