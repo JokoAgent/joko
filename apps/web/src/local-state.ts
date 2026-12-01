@@ -686,6 +686,17 @@ export class LocalState {
     return pending;
   }
 
+  async memoryTidyOperation(profile: ConnectionProfile, action: "read" | "claim" | "finish", id?: string): Promise<string | undefined> {
+    const tx = this.#database.transaction(DRAFT_STORE, action === "read" ? "readonly" : "readwrite"), done = transactionDone(tx);
+    const store = tx.objectStore(DRAFT_STORE), key = "memory-tidy\u0000" + extensionSettingsProfileKey(profile);
+    const saved: unknown = await requestResult(store.get(key));
+    if (saved !== undefined && typeof saved !== "string") throw new Error("The original memory tidy operation is invalid.");
+    if (action === "claim" && !saved && id) store.put(id, key);
+    if (action === "finish" && id && saved === id) store.delete(key);
+    await done;
+    return action === "claim" ? saved ?? id : saved;
+  }
+
   async hasSeenSetupPreview(profile: ConnectionProfile): Promise<boolean> {
     return await this.get<boolean>(DRAFT_STORE, "setup-first-preview\u0000" + extensionSettingsProfileKey(profile)) === true;
   }

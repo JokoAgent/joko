@@ -289,14 +289,19 @@ it("runs the host's Nightly timer, preserves an observation, and reverses the ex
   expect(manager.list(partnerId).some(item => item.id === rule.id)).toBe(false);
   now = manager.engine.nextRunAt(rule.id)!;
   await manager.engine.tick();
-  await vi.waitFor(() => expect(current().history[0]?.status).toBe("skipped"));
+  const waitForFinishedReview = (status: "skipped" | "success") => vi.waitFor(() => {
+    const view = current();
+    expect(view.history[0]?.status).toBe(status);
+    expect(view.running).toBe(false);
+  });
+  await waitForFinishedReview("skipped");
   expect(infer).not.toHaveBeenCalled();
   const reply = f.reply("nightly-owned-reply"); f.finish(reply.id); await f.learning.drain();
   expect(current().pending).toBe(1);
   await action({ kind: "schedule", enabled: false, frequency: "weekly" });
   expect(current()).toMatchObject({ enabled: false, frequency: "weekly" });
   await action({ kind: "run", requestId: "original-manual-nightly" });
-  await vi.waitFor(() => expect(current().history[0]?.status).toBe("success"));
+  await waitForFinishedReview("success");
   const run = current().history[0]!;
   expect(run.conversations).toBe(1);
   expect(current().pending).toBe(0);

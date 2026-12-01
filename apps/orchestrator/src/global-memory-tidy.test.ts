@@ -1,0 +1,86 @@
+import { OperationalStore } from "@joko/store";
+import { afterEach, expect, it, vi } from "vitest";
+import { GlobalMemoryTidy, type TidyHome } from "./global-memory-tidy.js";
+
+const stores: OperationalStore[] = [];
+afterEach(() => { for (const store of stores.splice(0)) store.close(); });
+const day = 86_400_000;
+function setup() {
+  const store = new OperationalStore(":memory:"); stores.push(store);
+  const owner = store.createConnection({ id: "desktop", name: "Desktop", authKeyDigest: "private-digest" });
+  let time = 30 * day;
+  const inputs: TidyHome[] = [], prepare = vi.fn(async () => ({ input: {}, apply: vi.fn(async () => 1) }));
+  const home = (id: string, patch: Partial<TidyHome> = {}): TidyHome => ({ id, name: id, targetId: "home-" + id, outline: "", humanMessages: 0,
+    changedMemory: 0, changedSkills: 0, coreBytes: 0, memoryEnabled: true, assertCurrent() {}, prepare, concurrentActivity: () => false, ...patch });
+  const infer = vi.fn(async (_prompt: string, _signal: AbortSignal, _check: () => void, _timeout: number): Promise<string> => "NO_CHANGES");
+  const homes = vi.fn(async (_baseline: number, _marks: unknown) => inputs);
+  const options = { store, now: () => time, homes, globalSkills: async () => [{ name: "global", description: "read only", updatedAt: 1 }], infer };
+  const runtime = new GlobalMemoryTidy(options);
+  return { runtime, store, owner, home, inputs, homes, infer, prepare, options, advance: (ms: number) => { time += ms; }, now: () => time };
+}
+it("keeps a stable starting watermark, checks real backlog without inference, and selects at most four local Homes in one call", async () => {
+  const s = setup();
+  s.inputs.push(s.home("a", { humanMessages: 29 }), s.home("off", { memoryEnabled: false, humanMessages: 30, coreBytes: 3000 }));
+  expect(s.runtime.status()).toMatchObject({ cadence: "weekly", customized: false, running: false });
+  expect(await s.runtime.automatic()).toMatchObject({ outcome: "skipped" }); expect(s.prepare).not.toHaveBeenCalled(); expect(s.infer).not.toHaveBeenCalled();
+  s.advance(day);
+  s.inputs.splice(0, 2, s.home("less", { changedSkills: 1 }), s.home("messages", { humanMessages: 30 }), s.home("large", { coreBytes: 2049 }),
+    s.home("memory", { changedMemory: 7 }), s.home("skills-only", { memoryEnabled: false, changedSkills: 4 }));
+  expect(await s.runtime.automatic()).toMatchObject({ outcome: "idle" });
+  const prompt = JSON.parse(s.infer.mock.calls[0]![0]);
+  expect(prompt.candidates.map((entry: { id: string }) => entry.id)).toEqual(["messages", "large", "memory", "skills-only"]);
+  expect(prompt.globalSkills).toHaveLength(1); expect(prompt.changedGlobalSkills).toEqual(["global"]);
+  expect(s.prepare).toHaveBeenCalledTimes(4); expect(s.infer).toHaveBeenCalledTimes(1);
+  expect(s.homes.mock.calls[1]![0]).toBe(s.homes.mock.calls[0]![0]);
+  const reopened = new GlobalMemoryTidy(s.options);
+  expect((await reopened.automatic()).summary).toBe("cadence-not-due");
+  s.advance(7 * day); s.inputs.splice(0, 5, s.home("memory", { changedMemory: 1 }));
+  expect((await reopened.automatic()).summary).toBe("no-backlog");
+  s.advance(7 * day); expect((await reopened.automatic()).outcome).toBe("idle");
+  expect(JSON.parse(s.infer.mock.calls.at(-1)![0]).changedGlobalSkills).toEqual([]);
+});
+it("allows manual review while off, keeps concurrent cadence edits, and returns the original authenticated result after reopening", async () => {
+  const s = setup(), home = s.home("local", { changedMemory: 1 }); s.inputs.push(home);
+  s.runtime.setCadence("off");
+  expect((await s.runtime.automatic()).summary).toBe("cadence-off");
+  let resolve!: (value: string) => void; s.infer.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  const pending = s.runtime.manual("tidy-original", s.owner, { requested: true });
+  await vi.waitFor(() => expect(s.infer).toHaveBeenCalledTimes(1));
+  expect(s.runtime.status().running).toBe(true);
+  expect((await s.runtime.manual("tidy-concurrent", s.owner, {})).value.globalMemoryTidy).toMatchObject({ outcome: "skipped", summary: "already-running" });
+  s.runtime.setCadence("biweekly"); s.advance(20);
+  resolve(JSON.stringify({ summary: "Trimmed one duplicate.", partners: [{ id: "local", memories: [{ action: "remove", id: "entry", reason: "Duplicate" }], skills: [] }] }));
+  const finished = await pending;
+  expect(finished.value.globalMemoryTidy).toEqual({ outcome: "updated", summary: "Trimmed one duplicate.", touchedPartners: ["local"] });
+  const reopened = new GlobalMemoryTidy(s.options);
+  expect(reopened.status()).toMatchObject({ cadence: "biweekly", customized: true, lastRunAt: s.now(), nextEligibleAt: s.now() + 14 * day });
+  expect((await reopened.manual("tidy-original", s.owner, { requested: true })).value).toEqual(finished.value);
+  expect(s.infer).toHaveBeenCalledTimes(1);
+  reopened.setCadence(undefined); expect(reopened.status()).toMatchObject({ cadence: "weekly", customized: false });
+});
+it("retains concurrent changes behind separate file and conversation watermarks, and leaves failed or interrupted runs recoverable", async () => {
+  const s = setup(); s.inputs.push(s.home("home", { humanMessages: 30, concurrentActivity: () => true }));
+  s.infer.mockImplementationOnce(async () => { s.advance(30); return "garbled"; });
+  expect((await s.runtime.automatic()).outcome).toBe("error"); expect(s.runtime.status().lastRunAt).toBeUndefined();
+  s.advance(day / 4 - 1); expect((await s.runtime.automatic()).summary).toBe("error-backoff");
+  s.advance(1); const started = s.now();
+  s.infer.mockImplementationOnce(async () => { s.advance(40); return "NO_CHANGES"; });
+  expect((await s.runtime.automatic()).outcome).toBe("idle");
+  await s.runtime.manual("inspect-watermarks", s.owner, {});
+  expect(s.homes.mock.calls.at(-1)![1]).toMatchObject({ home: { reviewedAt: started, filesSince: started, targetId: "home-home" } });
+  const previous = s.store.findSetting<object>("service", "orchestrator", "partner.global-memory-tidy.v1")!.value;
+  s.store.claimAuthorizedDeferredEffectOperation(s.owner.id, s.owner.authKeyDigest, { id: "interrupted", kind: "runGlobalMemoryTidy", body: {} });
+  s.store.setSetting("service", "orchestrator", "partner.global-memory-tidy.v1", { ...previous, active: { id: "interrupted", manual: true } });
+  const restarted = new GlobalMemoryTidy(s.options);
+  expect(restarted.status()).toMatchObject({ running: false, lastResult: { outcome: "error" } });
+  expect(s.store.getOperation("interrupted").status).toBe("failed");
+  expect(restarted.status().lastRunAt).toBe(s.now());
+});
+it("fences an in-flight manual request when the original paired connection is revoked", async () => {
+  const s = setup(); const apply = vi.fn(async () => 1);
+  s.inputs.push(s.home("local", { prepare: async () => ({ input: {}, apply }) }));
+  s.infer.mockImplementationOnce(async () => { s.store.revokeConnection(s.owner.id);
+    return JSON.stringify({ summary: "Changed", partners: [{ id: "local", memories: [{ action: "remove", id: "entry", reason: "Duplicate" }], skills: [] }] }); });
+  await expect(s.runtime.manual("original-grant", s.owner, {})).rejects.toThrow();
+  expect(apply).not.toHaveBeenCalled(); expect(s.store.getOperation("original-grant").status).toBe("failed");
+});

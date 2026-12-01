@@ -100,7 +100,7 @@ function toProtoNightly(value: ReturnType<PartnerRoutineManager["nightlyLearning
     pendingConversations: value.pending, memoryEnabled: value.memoryEnabled,
     candidates: value.candidates.map(candidate => ({ ...candidate, firstSeenAt: toProtoTimestamp(candidate.firstSeenAt) })),
     history: value.history.map(run => ({ id: run.id, startedAt: toProtoTimestamp(run.startedAt), status: runStatus(run.status),
-      manual: run.manual, conversationCount: run.conversations, changes: run.changes.map(change => ({ ...change,
+      manual: run.manual, globalTidy: run.globalTidy, conversationCount: run.conversations, changes: run.changes.map(change => ({ ...change,
         kind: change.kind === "memory" ? contract.NightlyLearningChangeKind.MEMORY : contract.NightlyLearningChangeKind.SKILL,
         action: actions[change.action] })) }))
   });

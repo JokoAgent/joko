@@ -169,6 +169,8 @@ message NightlyLearningRun {
   bool manual = 4;
   uint32 conversation_count = 5;
   repeated NightlyLearningChange changes = 6;
+  // This Home's changes from a global maintenance run use the same undo authority.
+  bool global_tidy = 7;
 }
 message NightlyLearningCandidate {
   string id = 1;

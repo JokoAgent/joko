@@ -18,6 +18,7 @@ import { readDesktopMenuBarUsage, type DesktopMenuBarSource, type DesktopMenuBar
 import { bindPortableSessionImportApi } from "./portable-session-import-connection.js";
 import { copyPortableTask, taskCopyDestination, taskCopySourceSupported, type TaskCopyApi, type TaskCopyChannel, type TaskCopySelection } from "./task-copy-ui.js";
 import { createSetupMigrationPlan, setupGroupReceipt, type SetupGroupOperation, type SetupMigrationApi } from "./setup-migration.js";
+import { memoryTidyReceipt, type MemoryTidyApi } from "./memory-tidy.js";
 import { firstPortablePreview } from "./setup-first-preview.js";
 import { bindExtensionSettingsOperationJournal, extensionSettingsProfileKey } from "./extension-settings-operation.js";
 import type { AppDefaultModelUiPort } from "./app-default-model-ui.js";
@@ -318,6 +319,7 @@ export interface AppController extends OperationApi {
   openMachineSession(profileId: string, sessionId: string, messageTarget?: MachineSessionMessageTarget): Promise<void>;
   readonly taskCopy?: TaskCopyApi;
   readonly setupMigration?: SetupMigrationApi;
+  readonly memoryTidy?: MemoryTidyApi;
   refreshPartnerSource?(sourceKey: string): Promise<void>;
   openSourcePartner?(sourceKey: string, partnerId: string, destination: "session" | "settings" | "preparation"): Promise<void>;
   readSourcePartnerAvatar?(sourceKey: string, partnerId: string, revision: bigint, image: import("./partner-avatar.js").PartnerAvatarImageView, signal: AbortSignal): Promise<string>;
@@ -3203,6 +3205,38 @@ export function useAppController(): AppController {
     }
     return artifactGateway;
   }, [artifactGateway, linkGatewayGeneration]);
+  const memoryTidy = useMemo<MemoryTidyApi | undefined>(() => {
+    const profile = state.activeProfile, client = artifactGateway;
+    if (!profile || state.connectionState !== "connected" || !client?.readMemoryTidyStatus || !client.setMemoryTidyCadence || !client.runGlobalMemoryTidy
+      || !client.readSetupSettingsOperation || !localRef.current) return;
+    const local = localRef.current, owner = remoteMachineProfileKey(profile);
+    const current = () => {
+      catalogGateway();
+      if (!activeProfileRef.current || remoteMachineProfileKey(activeProfileRef.current) !== owner) throw new Error("The original memory tidy node changed.");
+    };
+    return { owner: JSON.stringify([owner, linkGatewayGeneration]),
+      pending: async () => { current(); const saved = await local.memoryTidyOperation(profile, "read"); current(); return saved; },
+      set: async cadence => { current(); await client.setMemoryTidyCadence!(cadence); current(); },
+      status: async signal => { current(); const value = await client.readMemoryTidyStatus!(signal); current(); return value; },
+      run: async (checkOnly, signal) => {
+        current();
+        const id = await local.memoryTidyOperation(profile, checkOnly ? "read" : "claim", checkOnly ? undefined : randomUuid());
+        current();
+        if (!id) return { state: "missing" };
+        let operation;
+        try { operation = await client.readSetupSettingsOperation!(id, signal); }
+        catch (error) { if (ConnectError.from(error).code !== Code.NotFound) throw error; }
+        current(); signal.throwIfAborted();
+        if (!operation && !checkOnly) operation = await client.runGlobalMemoryTidy!(id, signal);
+        current(); signal.throwIfAborted();
+        if (!operation) return { state: "missing" };
+        const receipt = memoryTidyReceipt(id, profile.id, operation);
+        if (receipt.state !== "running") await local.memoryTidyOperation(profile, "finish", id);
+        current();
+        if (receipt.state === "failed") throw new Error(receipt.error || "Memory tidy could not finish.");
+        return receipt;
+      } };
+  }, [artifactGateway, catalogGateway, linkGatewayGeneration, state.activeProfile, state.connectionState]);
   const setupMigration = useMemo<SetupMigrationApi | undefined>(() => {
     const destination = state.activeProfile;
     if (!destination || state.sessionAccess || state.connectionState !== "connected" || !state.snapshot.settings.setupOverrides
@@ -4257,6 +4291,7 @@ export function useAppController(): AppController {
     openMachineSession,
     taskCopy,
     setupMigration,
+    memoryTidy,
     openSourcePartner,
     refreshPartnerSource: (sourceKey) => partnerDirectoryRef.current!.refresh(sourceKey),
     readSourcePartnerAvatar: (sourceKey, partnerId, revision, image, signal) => partnerDirectoryRef.current!.readAvatar(sourceKey, partnerId, revision, image, signal),
@@ -5123,7 +5158,7 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [portableImportApi, taskCopy, setupMigration, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [portableImportApi, taskCopy, setupMigration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function upsertMachineCache(caches: readonly MachineCacheView[], cache: MachineCacheView): readonly MachineCacheView[] {

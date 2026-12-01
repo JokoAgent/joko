@@ -146,6 +146,55 @@ export class PartnerLearningManager {
     return this.nightlyTurnCurrent(turn, homeTargetId) ? messages : [];
   }
 
+  async globalTidyConversations(partnerId: string, targetId: string, since: number, through: number, assertOwner: () => void) {
+    const { store, partners, profiles } = this.options;
+    const records: { event: PersistedEvent; message: PartnerLearningReviewMessage }[] = [];
+    const source = (event: PersistedEvent): PartnerLearningReviewMessage | undefined => {
+      if (!event.sessionId || !event.runId || event.targetId !== targetId || event.payload.type !== "message_complete" || event.payload.role !== "user") return;
+      const link = profiles.getSessionLink(event.sessionId);
+      if (link?.partnerId !== partnerId || !["canonical", "history", "topic", "channel"].includes(link.role)) return;
+      const session = store.getSession(event.sessionId).descriptor;
+      if (session.targetId !== targetId || session.remoteWorkspace || session.deletedAt !== undefined || store.findRun(event.runId)?.descriptor.source !== "user") return;
+      const queue = store.findQueueItemByRunId(event.sessionId, event.runId);
+      if (!queue) return;
+      const origin = queue.body.messagingOrigin;
+      if (origin && (!origin.isOwner || origin.partnerId !== partnerId || !this.options.assertMessagingSource)) return;
+      if (origin) {
+        try { this.options.assertMessagingSource!(queue); } catch { return; }
+      }
+      if (!store.findVisibleSessionMessageOrigin({ sessionId: event.sessionId, eventId: event.id, role: "user" })) return;
+      return this.#reviewMessage(event)?.message;
+    };
+    // Admission evidence stays on each original active history. The automatic
+    // eligibility threshold and the amount of private text sent are bounded.
+    for (const { session, link, available } of partners.listSessions(partnerId, true)) {
+      if (!available || !session || session.targetId !== targetId || session.remoteWorkspace || !["canonical", "history", "topic", "channel"].includes(link.role)) continue;
+      let before: bigint | undefined;
+      while (records.length < 30) {
+        assertOwner();
+        const page = store.listEvents({ sessionId: session.id, emittedFrom: since + 1, emittedBefore: through + 1, beforeCursor: before,
+          order: "desc", limit: 128, messageCompleteOnly: true, activeNativeTimeline: true });
+        for (const event of page) {
+          const message = source(event);
+          if (message?.text.trim()) records.push({ event, message });
+          if (records.length === 30) break;
+        }
+        if (page.length < 128) break;
+        before = page.at(-1)!.globalCursor;
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      if (records.length === 30) break;
+    }
+    return {
+      count: records.length,
+      messages: partnerLearningSnapshotBudget(records.map(record => record.message), 12_000),
+      assertCurrent: () => {
+        assertOwner();
+        if (records.some(({ event, message }) => source(event)?.text !== message.text)) throw new Error("An original conversation is no longer available for memory tidy.");
+      }
+    };
+  }
+
   nightlyTurnCurrent(turn: PartnerLearningTurnRecord, homeTargetId: string): boolean {
     const { store, profiles } = this.options, source = turn.source;
     try {

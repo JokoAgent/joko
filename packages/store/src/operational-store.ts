@@ -19433,6 +19433,19 @@ export class OperationalStore {
     ) as Row[]).map(makerMemoryEntryFromRow);
   }
 
+  /** The maintenance precheck needs the curated index and modification times, never the private bodies or native digests. */
+  listMakerMemoryTidyIndex(targetId: string): Pick<MakerMemoryEntry, "id" | "kind" | "title" | "description" | "updatedAt" | "revision">[] {
+    this.assertOpen();
+    const query = this.database.prepare(`SELECT id, kind, title, description, updated_at, revision FROM maker_memory_entries
+      WHERE target_id = ? AND kind <> 'digest' ORDER BY updated_at DESC, id LIMIT 1500`);
+    query.setReadBigInts(true);
+    return (query
+      .all(nonBlank(targetId, "Memory Target ID")) as Row[]).map(row => ({
+        id: String(row["id"]), kind: makerMemoryKind(row["kind"]), title: String(row["title"]),
+        description: String(row["description"]), updatedAt: Number(row["updated_at"]), revision: toBigInt(row["revision"])
+      }));
+  }
+
   countMakerMemoryEntries(kind?: MakerMemoryKind, backendId?: string): number {
     this.assertOpen();
     if (backendId !== undefined && kind !== "digest") {

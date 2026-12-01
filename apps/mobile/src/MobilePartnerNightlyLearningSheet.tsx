@@ -71,7 +71,7 @@ export function MobilePartnerNightlyLearningSheet({ editor, locale, colors, onli
           {heading(m.history)}
           {value.history.length === 0 && <Text style={{ color: colors.muted }}>{m.emptyHistory}</Text>}
           {value.history.map(run => <View key={run.id} style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-            <Text style={{ color: colors.ink }}>{routine.states[run.status] ?? routine.states[0]} · {new Date(routineTime(run.startedAt)).toLocaleString(locale)} · {run.conversationCount}</Text>
+            <Text style={{ color: colors.ink }}>{routine.states[run.status] ?? routine.states[0]} · {run.globalTidy && `${m.globalTidy} · `}{new Date(routineTime(run.startedAt)).toLocaleString(locale)} · {run.conversationCount}</Text>
             {run.changes.map(change => <View key={change.id} style={styles.change}>
               <Text style={{ color: colors.ink }}>{m.kinds[change.kind]} · {m.actions[change.action]} · {change.title}</Text>
               <Text style={{ color: colors.muted }}>{change.reason}</Text>

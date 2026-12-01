@@ -637,7 +637,7 @@ function publicEntry(entry: MakerMemoryEntry, includeBody = false): Readonly<Rec
   };
 }
 
-function curatedMemoryIndex(entries: readonly MakerMemoryEntry[]): string {
+export function curatedMemoryIndex(entries: readonly Pick<MakerMemoryEntry, "kind" | "title" | "description" | "id">[]): string {
   const curated = entries.filter(entry => entry.kind !== "digest");
   const index = curated.length === 0 ? "(No curated memory has been saved for this workspace.)"
     : curated.map(entry => `- [${entry.kind}] ${entry.title} — ${entry.description} (id: ${entry.id})`).join("\n");

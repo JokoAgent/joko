@@ -37,6 +37,7 @@ interface ReviewRun {
   readonly id: string;
   readonly startedAt: number;
   readonly manual: boolean;
+  readonly globalTidy?: boolean;
   readonly status: RoutineStatus;
   readonly conversations: number;
   readonly changes: readonly EntryChange[];
@@ -154,21 +155,7 @@ export class PartnerNightlyLearning {
       // Claim the accepted conversation batch before adopting its effects. An
       // interrupted occurrence keeps any committed changes and is never replayed.
       this.#updateRun(owner, run.id, "running", cursor);
-      for (const change of plan.memories) {
-        owner.assertCurrent();
-        try { this.#applyMemoryPlan(owner, run.id, memories, change, messages); } catch { /* An invalid or stale item cannot write. */ }
-      }
-      for (const change of plan.skills) {
-        owner.assertCurrent();
-        const before = skillBodies.find(item => item.slug === change.slug && item.enabled);
-        if (!before) continue;
-        const after = change.action === "disable" ? { ...before, enabled: false } : {
-          title: change.title, description: change.description, body: change.body, enabled: true
-        };
-        try {
-          await this.#changeSkill(owner, run.id, change.slug, before, after, change.action === "disable" ? "disabled" : "updated", change.reason, signal);
-        } catch { /* Scope, file versions and invalid replacements stay closed. */ }
-      }
+      await this.#adoptExisting(owner, run.id, memories, skillBodies, plan, messages, signal);
       for (const proposal of plan.promotions) {
         owner.assertCurrent();
         const existing = original.candidates.find(item => item.id === proposal.id);
@@ -195,6 +182,59 @@ export class PartnerNightlyLearning {
       this.#active.delete(owner.partnerId);
       if (recorded && this.#read(owner.partnerId, owner.targetId).journal.history.find(run => run.id === occurrence.id)
         ?.changes.some(change => change.kind === "memory")) memory.requestEntriesRefresh();
+    }
+  }
+
+  async captureGlobalTidy(owner: NightlyLearningOwner, messages: readonly PartnerLearningReviewMessage[], signal: AbortSignal) {
+    const { memory, skills } = this.options;
+    owner.assertCurrent();
+    const memories = memory.enabledForTarget(owner.targetId)
+      ? partnerLearningSnapshotBudget(memory.list(owner.targetId).flatMap(entry => entry.kind === "digest" ? [] : [memorySnapshot(entry)]), 12_000) : [];
+    const snapshot = await skills.readLearningSnapshot(owner.partnerId, signal, owner.assertCurrent);
+    if (!snapshot) throw new Error("The Partner Skill catalog is unavailable.");
+    const bodies = partnerLearningSnapshotBudget(snapshot.bodies.map(skillSnapshotRecord), 12_000);
+    owner.assertCurrent();
+    return {
+      input: { messages, memories: memories.map(({ id, kind, slug, title, description, body }) => ({ id, kind, slug, title, description, body })),
+        skills: bodies.map(({ slug, title, description, body }) => ({ slug, title, description, body })) },
+      apply: async (runId: string, manual: boolean, plan: Pick<PartnerNightlyPlan, "memories" | "skills">): Promise<number> => {
+        owner.assertCurrent();
+        if (!plan.memories.length && !plan.skills.length) return 0;
+        if (this.#active.has(owner.partnerId)) throw new Error("This Partner is already running maintenance.");
+        this.#active.set(owner.partnerId, runId);
+        try {
+          this.#write(owner, journal => ({ ...journal, history: [{ id: runId, startedAt: this.#now(), manual, globalTidy: true,
+            status: "running" as const, conversations: messages.length, changes: [] }, ...journal.history].slice(0, maxHistory) }));
+          await this.#adoptExisting(owner, runId, memories, bodies, plan, messages, signal);
+          owner.assertCurrent();
+          this.#updateRun(owner, runId, "success");
+        } finally {
+          this.#active.delete(owner.partnerId);
+          if (this.#read(owner.partnerId, owner.targetId).journal.history.find(item => item.id === runId)?.changes.some(change => change.kind === "memory")) {
+            memory.requestEntriesRefresh();
+          }
+        }
+        return this.#read(owner.partnerId, owner.targetId).journal.history.find(item => item.id === runId)?.changes.length ?? 0;
+      }
+    };
+  }
+
+  async #adoptExisting(owner: NightlyLearningOwner, runId: string, memories: readonly Memory[], skillBodies: readonly Skill[],
+    plan: Pick<PartnerNightlyPlan, "memories" | "skills">, messages: readonly PartnerLearningReviewMessage[], signal: AbortSignal): Promise<void> {
+    for (const change of plan.memories) {
+      owner.assertCurrent();
+      try { this.#applyMemoryPlan(owner, runId, memories, change, messages); } catch { /* An invalid or stale item cannot write. */ }
+    }
+    for (const change of plan.skills) {
+      owner.assertCurrent();
+      const before = skillBodies.find(item => item.slug === change.slug && item.enabled);
+      if (!before) continue;
+      const after = change.action === "disable" ? { ...before, enabled: false } : {
+        title: change.title, description: change.description, body: change.body, enabled: true
+      };
+      try {
+        await this.#changeSkill(owner, runId, change.slug, before, after, change.action === "disable" ? "disabled" : "updated", change.reason, signal);
+      } catch { /* Scope, file versions and invalid replacements stay closed. */ }
     }
   }
 

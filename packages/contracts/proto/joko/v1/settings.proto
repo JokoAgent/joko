@@ -1193,6 +1193,38 @@ message MemorySettings {
   bool customized = 4;
   uint64 entry_count = 5;
   repeated BackendMemorySettings backends = 6;
+  GlobalMemoryTidyStatus global_tidy = 7;
+}
+
+enum MemoryTidyCadence {
+  MEMORY_TIDY_CADENCE_UNSPECIFIED = 0;
+  MEMORY_TIDY_CADENCE_WEEKLY = 1;
+  MEMORY_TIDY_CADENCE_BIWEEKLY = 2;
+  MEMORY_TIDY_CADENCE_MONTHLY = 3;
+  MEMORY_TIDY_CADENCE_OFF = 4;
+}
+
+enum MemoryTidyOutcome {
+  MEMORY_TIDY_OUTCOME_UNSPECIFIED = 0;
+  MEMORY_TIDY_OUTCOME_IDLE = 1;
+  MEMORY_TIDY_OUTCOME_UPDATED = 2;
+  MEMORY_TIDY_OUTCOME_SKIPPED = 3;
+  MEMORY_TIDY_OUTCOME_ERROR = 4;
+}
+
+message GlobalMemoryTidyResult {
+  MemoryTidyOutcome outcome = 1;
+  string summary = 2;
+  repeated string touched_partners = 3;
+}
+
+message GlobalMemoryTidyStatus {
+  MemoryTidyCadence cadence = 1;
+  bool customized = 2;
+  bool running = 3;
+  google.protobuf.Timestamp last_run_at = 4;
+  GlobalMemoryTidyResult last_result = 5;
+  google.protobuf.Timestamp next_eligible_at = 6;
 }
 
 message MemorySettingsPatch {
