@@ -278,11 +278,13 @@ function isSafeGitDiffCommand(
   // Only admit literal arguments with known read-only semantics. Shell quoting,
   // expansion, unknown options and Git's long-option abbreviations need review.
   const args = command.split(/\s+/u).slice(2);
-  // Git can invoke configured diff/text conversion programs without an
-  // explicit enabling option, so a literal read must disable both mechanisms.
-  if (!args.includes("--no-ext-diff") || !args.includes("--no-textconv")) return false;
   const roots = [context.workspaceRoot, ...context.extraReadOnlyRoots];
   let pathsOnly = false;
+  // Git can invoke configured diff/text conversion programs without an
+  // explicit enabling option, so a literal read must disable both mechanisms
+  // before the `--` pathspec separator.
+  let seenNoExtDiff = false;
+  let seenNoTextconv = false;
   for (const argument of args) {
     if (!/^[\w./@:=+-]+$/u.test(argument)) return false;
     if (!pathsOnly && argument === "--") {
@@ -290,12 +292,14 @@ function isSafeGitDiffCommand(
       continue;
     }
     if (!pathsOnly && argument.startsWith("-")) {
+      if (argument === "--no-ext-diff") seenNoExtDiff = true;
+      if (argument === "--no-textconv") seenNoTextconv = true;
       if (SAFE_GIT_DIFF_FLAGS.has(argument) || /^(?:-U\d+|--unified=\d+|--color=(?:always|never|auto))$/u.test(argument)) continue;
       return false;
     }
     if (!isWithinAny(argument, roots, context.pathStyle)) return false;
   }
-  return true;
+  return seenNoExtDiff && seenNoTextconv;
 }
 
 function extractPath(args: Readonly<Record<string, unknown>>): string | undefined {
