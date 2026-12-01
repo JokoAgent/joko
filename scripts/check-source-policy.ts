@@ -1,22 +1,15 @@
 import { existsSync, globSync, readFileSync, statSync } from "node:fs";
-import { extname, relative, resolve, sep } from "node:path";
+import { extname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SCOPES = ["apps", "packages", "scripts", "proto"] as const;
-const ROOT_FILES = [
-  "package.json",
-  "pnpm-workspace.yaml",
-  "buf.gen.yaml",
-  "buf.work.yaml",
-  "tsconfig.json"
-] as const;
+const SCOPES = ["apps/web/src", "apps/mobile/src", "apps/desktop/src"] as const;
 const CHECKED_EXTENSIONS = new Set([
-  ".bat", ".c", ".cc", ".cjs", ".cmd", ".cpp", ".cs", ".css", ".cts", ".go", ".h", ".hpp",
-  ".html", ".java", ".js", ".json", ".json5", ".kt", ".kts", ".mjs", ".mts", ".ps1", ".py",
-  ".rb", ".rs", ".sh", ".swift", ".proto", ".scss", ".svg", ".toml", ".ts", ".tsx", ".yaml", ".yml", ".zig"
+  ".cjs", ".cts", ".js", ".mjs", ".mts", ".ts", ".tsx"
 ]);
 const GENERATED_DIRECTORIES = new Set(["build", "coverage", "dist", "node_modules", "out", "release"]);
-const IMPORT_SPECIFIER_PATTERN = /\b(?:from\s*|import\s*(?:type\s*)?\(\s*|import\s*)["']([^"']+)["']/gu;
+const IMPORT_SPECIFIER_PATTERN = /(?:(?:\bfrom\s*|\bimport\s*(?:type\s*)?\(\s*|\bimport\s*|(?<!\.)\brequire\s*\(\s*)["']([^"']+)["'])/gu;
+const BACKEND_RELATIVE_ESCAPE_PATTERN = /(?:^|\/)(?:packages\/(?:store|adapter-[^/]+)|apps\/orchestrator)(?:\/|$)/u;
+const FORBIDDEN_CLIENT_BACKEND_PACKAGE_PATTERN = /^@joko\/(?:store|orchestrator|adapter-[^/]+)(?:\/|$)/u;
 
 export interface SourcePolicyCheckOptions {
   readonly workspaceRoot: string;
@@ -29,9 +22,11 @@ export function checkSourcePolicy(options: SourcePolicyCheckOptions): readonly s
 
   for (const path of files) {
     const displayed = displayPath(workspaceRoot, path);
-    const source = readFileSync(path, "utf8");
-    if (displayed.startsWith(`apps${sep}web${sep}src${sep}`)) {
-      errors.push(...webImportErrors(displayed, source));
+    const normalized = displayed.replaceAll("\\", "/");
+    if (normalized.startsWith("apps/web/src/")) {
+      errors.push(...webImportErrors(displayed, readFileSync(path, "utf8")));
+    } else if (normalized.startsWith("apps/mobile/src/") || normalized.startsWith("apps/desktop/src/")) {
+      errors.push(...clientBackendImportErrors(displayed, readFileSync(path, "utf8")));
     }
   }
 
@@ -49,10 +44,6 @@ function discoverCheckedFiles(workspaceRoot: string): readonly string[] {
       if (CHECKED_EXTENSIONS.has(extname(path).toLocaleLowerCase("en-US"))) selected.add(path);
     }
   }
-  for (const file of ROOT_FILES) {
-    const path = resolve(workspaceRoot, file);
-    if (existsSync(path) && statSync(path).isFile()) selected.add(path);
-  }
   return [...selected].sort((left, right) => left.localeCompare(right, "en"));
 }
 
@@ -64,7 +55,8 @@ function webImportErrors(displayedPath: string, source: string): readonly string
   const errors: string[] = [];
   for (const match of source.matchAll(IMPORT_SPECIFIER_PATTERN)) {
     const specifier = match[1];
-    if (specifier?.startsWith("@joko/") === true
+    if (specifier === undefined) continue;
+    if (specifier.startsWith("@joko/")
       && specifier !== "@joko/contracts"
       && specifier !== "@joko/contracts/server-access"
       && specifier !== "@joko/connection-transport"
@@ -74,6 +66,22 @@ function webImportErrors(displayedPath: string, source: string): readonly string
       && specifier !== "@joko/connection-transport/server-access"
       && !specifier.startsWith("@joko/brand-assets/")) {
       errors.push(`${displayedPath}: Web UI may import only generated contracts or inert brand assets from workspace packages (found ${specifier})`);
+    } else if (specifier.startsWith(".") && BACKEND_RELATIVE_ESCAPE_PATTERN.test(specifier.replaceAll("\\", "/"))) {
+      errors.push(`${displayedPath}: Web UI must not import backend implementation files via relative path (found ${specifier})`);
+    }
+  }
+  return errors;
+}
+
+function clientBackendImportErrors(displayedPath: string, source: string): readonly string[] {
+  const errors: string[] = [];
+  for (const match of source.matchAll(IMPORT_SPECIFIER_PATTERN)) {
+    const specifier = match[1];
+    if (specifier === undefined) continue;
+    if (FORBIDDEN_CLIENT_BACKEND_PACKAGE_PATTERN.test(specifier)) {
+      errors.push(`${displayedPath}: Client UI/host source must not directly import backend package ${specifier}`);
+    } else if (specifier.startsWith(".") && BACKEND_RELATIVE_ESCAPE_PATTERN.test(specifier.replaceAll("\\", "/"))) {
+      errors.push(`${displayedPath}: Client UI/host source must not import backend implementation files via relative path (found ${specifier})`);
     }
   }
   return errors;

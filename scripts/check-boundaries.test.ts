@@ -92,6 +92,26 @@ describe("workspace dependency boundary discovery", () => {
       allowlist: { "@joko/source": new Set(["@joko/not-in-workspace"]) }
     })).toContain("@joko/source declares unknown workspace dependency @joko/not-in-workspace in dependencies");
   });
+
+  it("rejects backend-only third-party runtimes declared by client packages", () => {
+    const root = fixture();
+    packageJson(root, "apps/web", {
+      name: "@joko/web",
+      dependencies: { "better-sqlite3": "12.0.0" }
+    });
+    packageJson(root, "apps/desktop", {
+      name: "@joko/desktop",
+      devDependencies: { "@openai/codex-sdk": "0.1.0" }
+    });
+
+    expect(checkWorkspaceBoundaries({
+      workspaceRoot: root,
+      allowlist: { "@joko/web": new Set(), "@joko/desktop": new Set() }
+    })).toEqual(expect.arrayContaining([
+      "@joko/web must not depend on backend runtime package better-sqlite3 in dependencies",
+      "@joko/desktop must not depend on backend runtime package @openai/codex-sdk in devDependencies"
+    ]));
+  });
 });
 
 function fixture(patterns: readonly string[] = ["apps/*", "packages/*"]): string {

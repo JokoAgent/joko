@@ -4,7 +4,7 @@ import { delimiter, isAbsolute, resolve } from 'node:path';
 const exists = async path => { try { return (await stat(path)).isFile(); } catch (error) { if (error.code === 'ENOENT') return false; throw error; } };
 export async function pnpmInvocation() {
   const active = process.env.npm_execpath;
-  if (typeof active === 'string' && isAbsolute(active) && await exists(active)) {
+  if (typeof active === 'string' && isAbsolute(active) && !/\.(?:cmd|bat)$/i.test(active) && await exists(active)) {
     return /\.[cm]?js$/i.test(active) ? { executable: process.execPath, arguments: [active] } : { executable: active, arguments: [] };
   }
   if (process.platform !== 'win32') return { executable: 'pnpm', arguments: [] };

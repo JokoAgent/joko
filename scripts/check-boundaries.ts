@@ -66,6 +66,14 @@ export interface BoundaryCheckOptions {
   readonly allowlist?: Readonly<Record<string, ReadonlySet<string>>>;
 }
 
+const CLIENT_PACKAGES = new Set(["@joko/web", "@joko/mobile", "@joko/desktop"]);
+const BACKEND_ONLY_THIRD_PARTY_DEPENDENCIES = new Set([
+  "better-sqlite3",
+  "@earendil-works/pi-coding-agent",
+  "@openai/codex-sdk",
+  "@anthropic-ai/claude-agent-sdk"
+]);
+
 export function checkWorkspaceBoundaries(options: BoundaryCheckOptions): readonly string[] {
   const workspaceRoot = resolve(options.workspaceRoot);
   const allowlist = options.allowlist ?? WORKSPACE_DEPENDENCY_ALLOWLIST;
@@ -105,7 +113,12 @@ export function checkWorkspaceBoundaries(options: BoundaryCheckOptions): readonl
     }
     for (const section of DEPENDENCY_SECTIONS) {
       for (const dependency of Object.keys(entry.value[section] ?? {})) {
-        if (!dependency.startsWith("@joko/")) continue;
+        if (!dependency.startsWith("@joko/")) {
+          if (CLIENT_PACKAGES.has(name) && BACKEND_ONLY_THIRD_PARTY_DEPENDENCIES.has(dependency)) {
+            errors.push(`${name} must not depend on backend runtime package ${dependency} in ${section}`);
+          }
+          continue;
+        }
         if (!manifests.has(dependency)) {
           errors.push(`${name} declares unknown workspace dependency ${dependency} in ${section}`);
         } else if (!allowed.has(dependency)) {
