@@ -24,6 +24,7 @@ import {
   NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD,
   snapshotNativeSkills,
   nativeTextInferenceImages,
+  validNativeTextInferenceTimeout,
   modelAutoCompactionThreshold,
   modelImageInputOverride,
   type ApprovedSkillResolver,
@@ -3743,7 +3744,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
   async inferNativeText(input: NativeTextInferenceInput): Promise<string> {
     this.#assertUsable();
     if (input.backendInstanceGeneration !== this.#instanceGeneration || input.providerId !== PROVIDER_ID || !input.modelId
-      || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1000 || input.timeoutMs > 90_000
+      || !validNativeTextInferenceTimeout(input)
       || input.maxTokens !== undefined && (!Number.isSafeInteger(input.maxTokens) || input.maxTokens < 1)
       || input.system.length > 80_000 || input.user.length > 300_000) throw new Error("Native text inference scope is invalid.");
     const owner = new AbortController(); this.#nativeTextFlights.add(owner);

@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { fromJson, toJson, type JsonValue } from "@bufbuild/protobuf";
 import { createClient, Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { CAPABILITIES, JokoError, type AdapterContext, type BackendDescriptor, type Capability, type ProviderModel, type ToolCall, type NativeToolAuthorizationDecision,
+import { CAPABILITIES, JokoError, NATIVE_TEXT_INFERENCE_STANDARD_MAX_TIMEOUT_MS, type AdapterContext, type BackendDescriptor, type Capability, type ProviderModel, type ToolCall, type NativeToolAuthorizationDecision,
   type ApprovedSkillSeed, type NativeSkillPolicyResolver, type ArtifactMentionResolver, type ProviderAccountUsageSnapshot } from "@joko/core";
 import { HostedAgentSourceAdapter, HostedAgentConnectionPool, type HostedAgentDeviceSource } from "@joko/adapter-hosted";
 import { HostedAgentSettings } from "./hosted-agent-settings.js";
@@ -395,8 +395,10 @@ export class HostedAgentSources {
           const owner = new AbortController(), signal = AbortSignal.any([owner.signal, input.signal]);
           const timer = setInterval(() => { try { assertCurrent(); captured.assertCurrent(); } catch (error) { owner.abort(error); } }, 100); timer.unref();
           try {
+            // A paired Source continues to enforce its own v1 per-request deadline.
+            const timeoutMs = input.purpose === "memory_tidy" ? Math.min(input.timeoutMs, NATIVE_TEXT_INFERENCE_STANDARD_MAX_TIMEOUT_MS) : input.timeoutMs;
             const result = await captured.client.infer({ requestId, backendId: entry.record.source.backendId,
-              backendInstanceGeneration: nativeGeneration, providerId: providerId!, modelId: modelId!, system: input.system, user: input.user, timeoutMs: input.timeoutMs,
+              backendInstanceGeneration: nativeGeneration, providerId: providerId!, modelId: modelId!, system: input.system, user: input.user, timeoutMs,
               ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
               ...(images.length ? { images: images.map(image => ({ data: Buffer.from(image.data).toString("base64"), mimeType: image.mimeType })) } : {}) }, signal);
             assertCurrent(); captured.assertCurrent(); return result;

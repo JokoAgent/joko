@@ -475,7 +475,7 @@ it("publishes actual paired native sources, retains paused and offline choices, 
       expect(authority.controllerDeviceId).toBe(controller.deviceId);
       if (method === contract.HostedAgentPeerMethod.CALL) {
         const request = fromBinary(contract.CallHostedAgentRequestSchema, bytes), command = decodeHostedAgentInvocation(request.commandJson);
-        expect(command).toMatchObject({ kind: "infer", request: { backendId: "native-sdk", backendInstanceGeneration: 1, providerId: "provider", modelId: "native-model", system: "Private reply", user: "Hello", maxTokens: 256 } });
+        expect(command).toMatchObject({ kind: "infer", request: { backendId: "native-sdk", backendInstanceGeneration: 1, providerId: "provider", modelId: "native-model", system: "Private reply", user: "Hello", maxTokens: 256, timeoutMs: 90_000 } });
         inferred++;
         return toBinary(contract.CallHostedAgentResponseSchema, create(contract.CallHostedAgentResponseSchema, { format: 1, resultJson: encodeHostedAgentValue("Source isolated reply") }));
       }
@@ -531,7 +531,7 @@ it("publishes actual paired native sources, retains paused and offline choices, 
       contextWindow: 32768, contextWindowMax: 262144, declaredSupportsFastMode: false, cost: { input: 2.5 }, pricing: { source: "upstream", currencyCode: "USD" } });
     expect(host.currentAdapter(id)?.id).toBe(id); expect(sources.modelAvailable(id, "provider", "native-model")).toBe(true);
     expect(await host.currentAdapter(id)!.inferNativeText!({ backendInstanceGeneration: descriptor.instanceGeneration, providerId: "provider", modelId: "native-model",
-      system: "Private reply", user: "Hello", maxTokens: 256, timeoutMs: 10_000, signal: new AbortController().signal,
+      system: "Private reply", user: "Hello", maxTokens: 256, purpose: "memory_tidy", timeoutMs: 12 * 60_000, signal: new AbortController().signal,
       assertCurrent() {}, assertModelAllowed(providerId, modelId) { expect([providerId, modelId]).toEqual(["provider", "native-model"]); } })).toBe("Source isolated reply");
     expect(inferred).toBe(1); expect(store.listSessions()).toEqual([]);
     remoteEnabled = false; await sources.refresh(controller);

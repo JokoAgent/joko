@@ -204,7 +204,7 @@ export class PartnerNightlyLearning {
         this.#active.set(owner.partnerId, runId);
         try {
           this.#write(owner, journal => ({ ...journal, history: [{ id: runId, startedAt: this.#now(), manual, globalTidy: true,
-            status: "running" as const, conversations: messages.length, changes: [] }, ...journal.history].slice(0, maxHistory) }));
+            status: "running" as const, conversations: messages.filter(message => message.role === "user").length, changes: [] }, ...journal.history].slice(0, maxHistory) }));
           await this.#adoptExisting(owner, runId, memories, bodies, plan, messages, signal);
           owner.assertCurrent();
           this.#updateRun(owner, runId, "success");

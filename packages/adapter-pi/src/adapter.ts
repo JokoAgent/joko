@@ -20,6 +20,7 @@ import {
   redactSecrets,
   snapshotNativeSkills,
   nativeTextInferenceImages,
+  validNativeTextInferenceTimeout,
   assertHostedExecution,
   type ApprovedSkillResolver,
   type NativeSkillPolicyResolver,
@@ -4130,7 +4131,7 @@ export class PiBackendAdapter implements
     const images = nativeTextInferenceImages(input);
     const selected = this.#managedGeneration, options = selected.options, providerId = input.providerId, modelId = input.modelId;
     if (!providerId || !modelId || !options.nativeAuthProviderIds?.includes(providerId) || !options.loadNativeAuth || !options.nativeModels?.some(value => value.providerId === providerId && value.modelId === modelId)
-      || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1000 || input.timeoutMs > 90_000 || input.system.length > 80_000 || input.user.length > 300_000) throw new Error("The selected native text route is unavailable.");
+      || !validNativeTextInferenceTimeout(input) || input.system.length > 80_000 || input.user.length > 300_000) throw new Error("The selected native text route is unavailable.");
     const owner = new AbortController(); this.#nativeTextFlights.add(owner);
     const signal = AbortSignal.any([owner.signal, input.signal, AbortSignal.timeout(input.timeoutMs)]);
     const current = () => { signal.throwIfAborted(); this.#assertNotDisposed(); input.assertCurrent(); input.assertModelAllowed(providerId, modelId);

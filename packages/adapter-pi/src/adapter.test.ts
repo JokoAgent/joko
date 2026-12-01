@@ -612,7 +612,9 @@ describe("PiBackendAdapter", () => {
     } finally { await adapter.dispose(); await rm(directory, { recursive: true, force: true }); }
   });
 
-  it.each([[false, false], [true, false], [false, true]])("uses the exact native account model without tools or durable credential files (revoked=%s, images=%s)", async (revoked, withImage) => {
+  it.each([{ revoked: false, withImage: false, tidy: false }, { revoked: true, withImage: false, tidy: false },
+    { revoked: false, withImage: true, tidy: false }, { revoked: false, withImage: false, tidy: true }])
+    ("uses the exact native account model without tools or durable credential files (revoked=$revoked, images=$withImage, tidy=$tidy)", async ({ revoked, withImage, tidy }) => {
     const home = await mkdtemp(join(tmpdir(), "joko-native-review-")); let current = true;
     const initial = { type: "oauth" as const, access: "private-access", refresh: "private-refresh", expires: Date.now() + 60_000 };
     const refreshed = { ...initial, access: "refreshed-access" }, persisted = vi.fn(async () => ({ catalogGeneration: 2, credentialReferenceId: "native" }));
@@ -631,7 +633,8 @@ describe("PiBackendAdapter", () => {
       loadNativeAuth: () => ({ catalogGeneration: 1, credentials: { "openai-codex": initial } }), persistNativeAuth: persisted });
     try {
       const images = withImage ? [{ data: new Uint8Array([1, 2, 3]), mimeType: "image/png" }] : [];
-      const result = adapter.inferNativeText({ providerId: "openai-codex", modelId: "exact-native", backendInstanceGeneration: 0, system: "Review", user: "Action", images, timeoutMs: 10_000,
+      const result = adapter.inferNativeText({ providerId: "openai-codex", modelId: "exact-native", backendInstanceGeneration: 0, system: "Review", user: "Action", images,
+        ...(tidy ? { purpose: "memory_tidy", timeoutMs: 12 * 60_000 } : { timeoutMs: 10_000 }),
         signal: new AbortController().signal, assertCurrent: () => { if (!current) throw new Error("Revoked"); }, assertModelAllowed: (provider, id) => { expect([provider, id]).toEqual(["openai-codex", "exact-native"]); } });
       if (revoked) await expect(result).rejects.toThrow("Revoked"); else await expect(result).resolves.toBe("approved");
       expect(captured).toMatchObject({ modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });

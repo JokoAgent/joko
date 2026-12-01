@@ -21,6 +21,24 @@ async function runningThread(fake: FakeCodexAppServer): Promise<string> {
 }
 
 describe("native tool-free text inference", () => {
+  it.each(["completed", "failed"])("requires the original terminal turn before releasing memory tidy output (%s)", async status => {
+    const { fake, adapter, input } = setup();
+    await adapter.listModels();
+    const selection = { ...input, providerId: "openai", modelId: "gpt-test", timeoutMs: 12 * 60_000 };
+    await expect(adapter.inferNativeText(selection)).rejects.toThrow("input is invalid");
+    const pending = adapter.inferNativeText({ ...selection, purpose: "memory_tidy" });
+    const settled = vi.fn(); void pending.then(settled, settled);
+    const threadId = await runningThread(fake), turnId = String(fake.threads.get(threadId)!.turns[0]!["id"]);
+    for (const [id, phase] of [["progress", "commentary"], ["answer", "final_answer"]] as const) {
+      await fake.transport!.emitNotification("item/completed", { threadId, turnId, item: { type: "agentMessage", id, phase, text: id } });
+    }
+    await fake.transport!.emitNotification("turn/completed", { threadId, turn: { id: "another-turn", status: "completed", items: [] } });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(settled).not.toHaveBeenCalled();
+    await fake.transport!.emitNotification("turn/completed", { threadId, turn: { id: turnId, status, items: [] } });
+    if (status === "completed") await expect(pending).resolves.toBe("answer");
+    else await expect(pending).rejects.toThrow("no answer");
+  });
   it("uses an ephemeral isolated thread with tools, MCP and skills disabled, then interrupts and releases it", async () => {
     const { fake, adapter, input } = setup();
     fake.reviewSkills.push({ name: "local", path: "/private/SKILL.md", enabled: true });
