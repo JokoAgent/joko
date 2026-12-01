@@ -90,12 +90,14 @@ export interface PiResourceDescriptor {
   readonly error?: string;
   /** Exact package identity read from the installed package manifest. */
   readonly packageIdentity?: string;
+  readonly packageNameDeclared?: boolean;
   /** Provenance for packages adopted from the independent Extension Source owner. */
   readonly extensionSource?: {
     readonly sourceId: string;
     readonly sourceRevision: bigint;
     readonly packageRelativePath: string;
     readonly packageContentRevision: string;
+    readonly gitMarketName?: string;
   };
   /** Path-free provenance for a standalone Skill installed from a user-added market. */
   readonly skillMarket?: {
@@ -119,6 +121,7 @@ interface StoredExtensionSourcePackage {
   readonly sourceDisplay: string;
   readonly packageRelativePath: string;
   readonly packageContentRevision: string;
+  readonly gitMarketName?: string;
 }
 
 interface StoredSkillMarketSource {
@@ -392,6 +395,7 @@ export interface PiExtensionSourcePackageInput {
   readonly sourceDisplay: string;
   readonly packageRelativePath: string;
   readonly packageContentRevision: string;
+  readonly gitMarketName?: string;
   readonly packageName: string;
   readonly version?: string;
   readonly bindingName: string;
@@ -1443,6 +1447,7 @@ export class PiResourceManager {
       sourceRevision: normalizedDecimalRevision(input.sourceRevision, "Extension source revision"),
       sourceIdentity: nonBlank(input.sourceIdentity, "Extension source identity"),
       sourceDisplay: nonBlank(input.sourceDisplay, "Extension source display"),
+      ...(input.gitMarketName === undefined ? {} : { gitMarketName: nonBlank(input.gitMarketName, "Extension Git market name") }),
       packageRelativePath: normalizeExtensionPackagePath(input.packageRelativePath),
       packageContentRevision: normalizedContentRevision(input.packageContentRevision, "Extension source package revision")
     };
@@ -4965,13 +4970,15 @@ function publicResource(record: StoredResource): PiResourceDescriptor {
     updatedAt: record.updatedAt,
     ...(record.error === undefined ? {} : { error: record.error }),
     ...(record.packageIdentity === undefined ? {} : { packageIdentity: record.packageIdentity }),
+    ...(record.packageNameDeclared === undefined ? {} : { packageNameDeclared: record.packageNameDeclared }),
     ...(record.source.kind === "extension_source"
       ? {
           extensionSource: {
             sourceId: record.source.sourceId,
             sourceRevision: BigInt(record.source.sourceRevision),
             packageRelativePath: record.source.packageRelativePath,
-            packageContentRevision: record.source.packageContentRevision
+            packageContentRevision: record.source.packageContentRevision,
+            ...(record.source.gitMarketName === undefined ? {} : { gitMarketName: record.source.gitMarketName })
           }
         }
       : record.source.kind === "skill_market"
@@ -5098,6 +5105,7 @@ function storedUpdateIntentIdentity(intent: StoredResourceUpdateIntent): string 
 type StoredCompatibilityFields = Pick<
   StoredResource,
   | "resourceDetails"
+  | "packageNameDeclared"
   | "runtimeRequirements"
   | "warnings"
   | "disabledLifecycleScripts"
@@ -5109,6 +5117,7 @@ type StoredCompatibilityFields = Pick<
 
 function compatibilityFields(inspection: PiPackageInspection, requiresExtensionApproval: boolean): StoredCompatibilityFields {
   return {
+    ...(inspection.packageNameDeclared === undefined ? {} : { packageNameDeclared: inspection.packageNameDeclared }),
     resourceDetails: inspection.resources.map(copyResourceDetail),
     runtimeRequirements: inspection.runtimeRequirements.map((requirement) => ({ ...requirement })),
     warnings: [...inspection.warnings],
@@ -5140,6 +5149,7 @@ function inspectionFromRecord(record: StoredResource): PiPackageInspection {
     || record.runtimeRequirements.some((requirement) => requirement.compatible !== true);
   return {
     name: record.name,
+    ...(record.packageNameDeclared === undefined ? {} : { packageNameDeclared: record.packageNameDeclared }),
     ...(record.version === undefined ? {} : { version: record.version }),
     resources: record.resourceDetails.map(copyResourceDetail),
     runtimeRequirements: record.runtimeRequirements.map((requirement) => ({ ...requirement })),
@@ -5200,7 +5210,8 @@ function resourceCompatibilityIdentity(record: StoredResource): string {
     extensionContentFingerprint: record.extensionContentFingerprint,
     extensionApprovedRevision: record.extensionApprovedRevision,
     postMutationNotice: record.postMutationNotice,
-    packageIdentity: record.packageIdentity
+    packageIdentity: record.packageIdentity,
+    packageNameDeclared: record.packageNameDeclared
   });
 }
 
@@ -5211,6 +5222,7 @@ function validateStoredCompatibility(value: StoredResource): StoredCompatibility
   const disabledLifecycleScripts = validateStoredLifecycleScripts(value.disabledLifecycleScripts);
   if (
     typeof value.canToggle !== "boolean"
+    || value.packageNameDeclared !== undefined && typeof value.packageNameDeclared !== "boolean"
     || typeof value.requiresExtensionApproval !== "boolean"
     || typeof value.postMutationNotice !== "boolean"
   ) {
@@ -5226,6 +5238,7 @@ function validateStoredCompatibility(value: StoredResource): StoredCompatibility
     warnings,
     disabledLifecycleScripts,
     canToggle: value.canToggle,
+    ...(value.packageNameDeclared === undefined ? {} : { packageNameDeclared: value.packageNameDeclared }),
     requiresExtensionApproval: value.requiresExtensionApproval,
     ...(extensionContentFingerprint === undefined ? {} : { extensionContentFingerprint }),
     postMutationNotice: value.postMutationNotice
@@ -5546,6 +5559,7 @@ function validateStoredExtensionSourcePackage(value: StoredExtensionSourcePackag
     sourceRevision,
     sourceIdentity: nonBlank(value.sourceIdentity, "Stored Extension source identity"),
     sourceDisplay: nonBlank(value.sourceDisplay, "Stored Extension source display"),
+    ...(value.gitMarketName === undefined ? {} : { gitMarketName: nonBlank(value.gitMarketName, "Stored Extension Git market name") }),
     packageRelativePath: normalizeExtensionPackagePath(value.packageRelativePath),
     packageContentRevision: normalizedContentRevision(value.packageContentRevision, "Stored Extension source package revision")
   };

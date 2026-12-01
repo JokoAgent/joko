@@ -13,7 +13,7 @@ import {
 } from "node:crypto";
 
 export type NodeSyncPurpose = "contacts" | "voice-dictionary";
-export type NodeSyncEncryptionPurpose = NodeSyncPurpose | "plugin-data";
+export type NodeSyncEncryptionPurpose = NodeSyncPurpose | "plugin-data" | "setup-mcp-credentials";
 
 export function nodeSyncDomain(purpose: NodeSyncPurpose): { readonly encryption: string; readonly lanAuth: string; readonly magic: string; readonly multicastPort: number } {
   if (purpose !== "contacts" && purpose !== "voice-dictionary") throw new TypeError("Node sync purpose is invalid.");
@@ -201,7 +201,9 @@ function deriveSharedKey(ownPrivateKey: string, peerPublicKey: string, info: str
 }
 
 function encryptionDomain(purpose: NodeSyncEncryptionPurpose): string {
-  return purpose === "plugin-data" ? "joko:plugin-device-sync:v1" : nodeSyncDomain(purpose).encryption;
+  if (purpose === "plugin-data") return "joko:plugin-device-sync:v1";
+  if (purpose === "setup-mcp-credentials") return "joko:setup-mcp-credentials:v1";
+  return nodeSyncDomain(purpose).encryption;
 }
 function buildEncryptionAad(purpose: NodeSyncEncryptionPurpose, context: NodeSyncEncryptionContext): Buffer {
   return Buffer.from([

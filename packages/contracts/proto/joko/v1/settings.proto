@@ -992,8 +992,166 @@ message SetupSettingsOverrides {
   SetupDesktopWindowBehaviorSetting window_behavior = 19;
   SetupDesktopAppearanceSetting appearance = 20;
   SetupRendererPreferences renderer_preferences = 21;
+  SetupBuiltinToolSettings builtin_tools = 22;
+  SetupMcpServers mcp_servers = 23;
+  SetupProviders custom_providers = 24;
+  SetupDesktopToggleSetting keep_awake = 25;
+  SetupDesktopToggleSetting remote_control = 26;
+  SetupSshHosts ssh_hosts = 27;
+  SetupCredentialHints credential_hints = 28;
+  // Read-only setup hints. System permissions are configured at their original settings.
+  optional bool computer_automation_enabled = 29;
+  optional bool remote_desktop_enabled = 30;
   // An unreadable or oversized group was omitted from this snapshot.
   bool partial = 64;
+}
+
+enum SetupBuiltinTool {
+  SETUP_BUILTIN_TOOL_UNSPECIFIED = 0;
+  SETUP_BUILTIN_TOOL_DOCUMENTS = 1;
+  SETUP_BUILTIN_TOOL_SSH = 2;
+  SETUP_BUILTIN_TOOL_COLLABORATION = 3;
+}
+
+message SetupBuiltinToolSetting {
+  SetupBuiltinTool tool = 1;
+  // An explicit choice on the exporting node, or the selected value when applying.
+  optional bool enabled = 2;
+  // Receiving-node capability and default only.
+  optional bool product_default_enabled = 3;
+}
+
+message SetupBuiltinToolSettings {
+  repeated SetupBuiltinToolSetting entries = 1;
+}
+
+message SetupMcpServer {
+  string mcp_server_id = 1;
+  string display_name = 2;
+  McpTransport transport = 3;
+  string endpoint = 4;
+  bool enabled = 5;
+  bool credentials_required = 6;
+  // Present for a source that supports a separate exact credential transfer.
+  Revision credential_transfer_revision = 7;
+}
+
+message SetupMcpServers {
+  repeated SetupMcpServer entries = 1;
+}
+
+message SetupMcpCredentialOffer {
+  string transfer_id = 1;
+  string source_server_id = 2;
+  string destination_server_id = 3;
+  string destination_public_key = 4;
+  SetupMcpServer server = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+enum SetupMcpCredentialTransferState {
+  SETUP_MCP_CREDENTIAL_TRANSFER_STATE_UNSPECIFIED = 0;
+  SETUP_MCP_CREDENTIAL_TRANSFER_STATE_PENDING = 1;
+  SETUP_MCP_CREDENTIAL_TRANSFER_STATE_APPROVED = 2;
+  SETUP_MCP_CREDENTIAL_TRANSFER_STATE_DECLINED = 3;
+  SETUP_MCP_CREDENTIAL_TRANSFER_STATE_EXPIRED = 4;
+}
+
+message SetupMcpCredentialTransferReview {
+  string transfer_id = 1;
+  SetupMcpServer server = 2;
+  string requester_device_name = 3;
+  string confirmation_code = 4;
+  SetupMcpCredentialTransferState state = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+// Only the receiving service holds the corresponding private key.
+message SetupMcpCredentialCiphertext {
+  string source_public_key = 1;
+  string iv = 2;
+  string authentication_tag = 3;
+  bytes ciphertext = 4;
+}
+
+message PrepareSetupMcpCredentialTransferRequest {
+  string transfer_id = 1;
+  string source_server_id = 2;
+  SetupMcpServer server = 3;
+}
+message PrepareSetupMcpCredentialTransferResponse {
+  SetupMcpCredentialOffer offer = 1;
+  bool applied = 2;
+}
+
+message RequestSetupMcpCredentialTransferRequest { SetupMcpCredentialOffer offer = 1; }
+message RequestSetupMcpCredentialTransferResponse {
+  SetupMcpCredentialTransferReview review = 1;
+  SetupMcpCredentialCiphertext sealed = 2;
+}
+
+message ListSetupMcpCredentialTransfersRequest {}
+message ListSetupMcpCredentialTransfersResponse { repeated SetupMcpCredentialTransferReview reviews = 1; }
+
+message ResolveSetupMcpCredentialTransferRequest {
+  string transfer_id = 1;
+  bool approve = 2;
+}
+message ResolveSetupMcpCredentialTransferResponse { SetupMcpCredentialTransferReview review = 1; }
+
+message ApplySetupMcpCredentialTransferRequest {
+  string transfer_id = 1;
+  SetupMcpCredentialCiphertext sealed = 2;
+}
+message ApplySetupMcpCredentialTransferResponse {
+  string transfer_id = 1;
+  string mcp_server_id = 2;
+}
+
+message SetupProvider {
+  // User-owned configuration without credential references or request headers.
+  // Local and native sign-in configurations only include logical identity.
+  ProviderConfiguration configuration = 1;
+  bool credentials_required = 2;
+  bool local_only = 3;
+  bool address_changed = 4;
+  bool native_sign_in_required = 5;
+}
+
+message SetupProviders {
+  repeated SetupProvider entries = 1;
+}
+
+message SetupSshHost {
+  // Source Target identity and alias are retained for review and authorization.
+  // The receiving node chooses its own Target.
+  string source_target_id = 1;
+  string backend_id = 2;
+  string source_target_name = 3;
+  string host_id = 4;
+  string hostname = 5;
+  uint32 port = 6;
+  string user = 7;
+  string host_key_algorithm = 8;
+  string host_key_fingerprint = 9;
+  Revision source_host_revision = 10;
+}
+
+message SetupSshHosts {
+  repeated SetupSshHost entries = 1;
+}
+
+message SetupNativeProviderCredentialHint {
+  string backend_id = 1;
+  string provider_id = 2;
+  string display_name = 3;
+  ProviderKind kind = 4;
+}
+
+message SetupCredentialHints {
+  repeated SetupNativeProviderCredentialHint native_providers = 1;
+  // Stable channel names. Account identifiers, credentials and routes stay local.
+  repeated string messaging_channels = 2;
 }
 
 // An empty message advertises a supported toggle with no explicit choice.

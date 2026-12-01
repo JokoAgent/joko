@@ -250,6 +250,37 @@ async function fixture(options: FixtureOptions = {}) {
 }
 
 describe("McpRouter", () => {
+  it("exports only portable remote MCP settings and rolls back an uncommitted catalog update", async () => {
+    const { router, store, root } = await fixture();
+    try {
+      const entries = [
+        { id: "portable", transport: "sse", endpoint: "https://example.test/events", displayName: "Remote events",
+          enabled: true, credentialBindings: [{ target: "header", name: "X-Test-Header", credentialReferenceId: "cred_mcp_header" }] },
+        { id: "private-url", transport: "streamable_http", endpoint: "https://example.test/%6Dcp-header-secret-value", displayName: "Private URL",
+          enabled: false, credentialBindings: [] },
+        { id: "stdio", transport: "stdio", displayName: "Local command", command: "local-command",
+          enabled: false, credentialBindings: [] }
+      ] as const;
+      for (const entry of entries) await router.upsert(entry, 0n);
+      const portable = router.portableSetupServers();
+      expect(portable).toEqual([{ id: "portable", transport: "sse", endpoint: "https://example.test/events",
+        displayName: "Remote events", enabled: true, credentialsRequired: true, credentialTransferRevision: expect.any(BigInt) }]);
+      expect(portable[0]!.credentialTransferRevision).toBeGreaterThan(0n);
+      const before = router.get("portable");
+      const catalog = () => store.findSetting("service", "orchestrator", "mcp_catalog")?.value;
+      const saved = catalog();
+      await expect(router.upsert({ ...entries[0], displayName: "Failed edit", enabled: false }, before.version, undefined, persist => {
+        store.transaction(() => { persist(); throw new Error("Original operation could not be saved"); });
+      })).rejects.toThrow("Original operation could not be saved");
+      expect(catalog()).toEqual(saved);
+      expect(router.get("portable")).toEqual(before);
+      await expect(router.upsert({ ...entries[0], id: "uncommitted" }, 0n, undefined, () => undefined))
+        .rejects.toThrow("The MCP catalog transaction did not apply the change.");
+      expect(() => router.get("uncommitted")).toThrow("MCP server does not exist.");
+      expect(catalog()).toEqual(saved);
+    } finally { await router.dispose(); store.close(); await rm(root, { force: true, recursive: true }); }
+  });
+
   it("fences an already-open remote model channel at the HTTP request after its Vault header is deleted", async () => {
     const f = await fixture({ clientFactory: new SdkMcpClientFactory(2_000) });
     const requests: Array<{ method: string; authorization: string | undefined }> = [];

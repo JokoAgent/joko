@@ -23,6 +23,10 @@ import { desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanc
 import type { PendingTaskSharingAction } from "./task-sharing.js";
 import { extensionSettingsProfileKey, parsePendingExtensionSettingsOperation, sameExtensionSettingsOperation, type PendingExtensionSettingsOperation } from "./extension-settings-operation.js";
 import { validSetupSkillOperation, type SetupSkillOperation } from "./setup-skill-migration.js";
+import { validSetupExtensionOperation, type SetupExtensionOperation } from "./setup-extension-migration.js";
+import { validSetupGitOperation, type SetupGitOperation } from "./setup-extension-git.js";
+import { validSetupMcpOperation, type SetupMcpOperation } from "./setup-mcp-migration.js";
+import { validSetupProviderOperation, type SetupProviderOperation } from "./setup-provider-migration.js";
 import { composerDocumentPlainText, normalizeComposerDocument } from "./composer-quote-document.js";
 import { normalizeComposerInlineMentionRanges } from "./composer-mention-ranges.js";
 import { normalizeSelectionQuoteDrafts } from "./selection-quote.js";
@@ -796,23 +800,64 @@ export class LocalState {
   }
 
   async pendingSetupSkills(profile: ConnectionProfile): Promise<SetupSkillOperation[]> {
-    const prefix = "setup-skill\u0000" + extensionSettingsProfileKey(profile) + "\u0000";
+    return this.pendingSetupMarketOperations(profile, "setup-skill", validSetupSkillOperation);
+  }
+
+  async pendingSetupExtensions(profile: ConnectionProfile): Promise<SetupExtensionOperation[]> {
+    return this.pendingSetupMarketOperations(profile, "setup-extension", validSetupExtensionOperation);
+  }
+
+  async pendingSetupGitSources(profile: ConnectionProfile): Promise<SetupGitOperation[]> {
+    return this.pendingSetupMarketOperations(profile, "setup-git-catalog", validSetupGitOperation);
+  }
+
+  async pendingSetupMcpServers(profile: ConnectionProfile): Promise<SetupMcpOperation[]> {
+    return this.pendingSetupMarketOperations(profile, "setup-mcp", validSetupMcpOperation);
+  }
+
+  async pendingSetupProviders(profile: ConnectionProfile): Promise<SetupProviderOperation[]> {
+    return this.pendingSetupMarketOperations(profile, "setup-provider", validSetupProviderOperation);
+  }
+
+  private async pendingSetupMarketOperations<T>(profile: ConnectionProfile, kind: string, valid: (row: unknown) => row is T): Promise<T[]> {
+    const prefix = kind + "\u0000" + extensionSettingsProfileKey(profile) + "\u0000";
     const tx = this.#database.transaction(DRAFT_STORE), done = transactionDone(tx);
     const rows: unknown[] = await requestResult(tx.objectStore(DRAFT_STORE).getAll(IDBKeyRange.bound(prefix, prefix + "\uffff")));
     await done;
-    if (!rows.every(validSetupSkillOperation)) throw new Error("The saved Skill operation is invalid.");
+    if (!rows.every(valid)) throw new Error("The saved setup operation is invalid.");
     return rows;
   }
 
   async writeSetupSkillOperation(profile: ConnectionProfile, record: SetupSkillOperation, action: "claim" | "finish") {
-    if (!validSetupSkillOperation(record)) throw new Error("The Skill operation is invalid.");
-    const key = "setup-skill\u0000" + extensionSettingsProfileKey(profile) + "\u0000" + JSON.stringify([record.backendId, record.name]);
+    return this.writeSetupMarketOperation(profile, "setup-skill", JSON.stringify([record.backendId, record.name]), record, action, validSetupSkillOperation);
+  }
+
+  async writeSetupExtensionOperation(profile: ConnectionProfile, record: SetupExtensionOperation, action: "claim" | "finish") {
+    return this.writeSetupMarketOperation(profile, "setup-extension", JSON.stringify([record.backendId, record.name]), record, action, validSetupExtensionOperation);
+  }
+
+  async writeSetupGitSource(profile: ConnectionProfile, record: SetupGitOperation, action: "claim" | "finish") {
+    return this.writeSetupMarketOperation(profile, "setup-git-catalog", record.name, record, action, validSetupGitOperation);
+  }
+
+  async writeSetupMcpServer(profile: ConnectionProfile, record: SetupMcpOperation, action: "claim" | "finish") {
+    return this.writeSetupMarketOperation(profile, "setup-mcp", record.server.mcpServerId, record, action, validSetupMcpOperation);
+  }
+
+  async writeSetupProvider(profile: ConnectionProfile, record: SetupProviderOperation, action: "claim" | "finish") {
+    return this.writeSetupMarketOperation(profile, "setup-provider", record.itemKey, record, action, validSetupProviderOperation);
+  }
+
+  private async writeSetupMarketOperation<T extends { operationId: string }>(profile: ConnectionProfile,
+    kind: string, identity: string, record: T, action: "claim" | "finish", valid: (row: unknown) => row is T) {
+    if (!valid(record)) throw new Error("The setup operation is invalid.");
+    const key = kind + "\u0000" + extensionSettingsProfileKey(profile) + "\u0000" + identity;
     const tx = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
     const saved: unknown = await requestResult(store.get(key));
     if (action === "claim" && saved === undefined) store.add(record, key);
-    if (action === "finish" && validSetupSkillOperation(saved) && saved.operationId === record.operationId) store.delete(key);
+    if (action === "finish" && valid(saved) && saved.operationId === record.operationId) store.delete(key);
     await done;
-    if (action === "claim" && saved !== undefined) throw new Error("Check the original Skill operation before starting another.");
+    if (action === "claim" && saved !== undefined) throw new Error("Check the original setup operation before starting another.");
   }
 
   async memoryTidyOperation(profile: ConnectionProfile, action: "read" | "claim" | "finish", id?: string): Promise<string | undefined> {

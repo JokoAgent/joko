@@ -1,7 +1,7 @@
 import { deletePrivateFile } from "@joko/device-peer/private-files";
 import { desktopSetupKey, desktopSetupReceiptPath, readDesktopSettingsJson as readJson, writeDesktopSettingsJson as writeJson } from "./desktop-setup-files.js";
 
-type Field = "autoRelaunchOnIdle" | "enableBeta";
+type Field = "autoRelaunchOnIdle" | "enableBeta" | "enabled";
 interface Receipt { key: string; field: Field; requested: boolean; copied: boolean }
 interface Choice { enabled?: boolean; receipt?: Receipt }
 
@@ -9,7 +9,7 @@ export interface PortableUpdateSetting<T> {
   initialize(): Promise<T>;
   get(): T;
   readPortable(): Promise<{ enabled?: boolean } | undefined>;
-  applySetup(scope: readonly string[], enabled: boolean, assertCurrent: () => void): Promise<boolean>;
+  applySetup(scope: readonly string[], enabled: boolean, assertCurrent: () => void, prepareChange?: () => void): Promise<boolean>;
   reset(): Promise<T>;
 }
 
@@ -19,7 +19,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function receipt(value: unknown): Receipt {
   if (!isRecord(value) || Object.keys(value).length !== 4 || typeof value.key !== "string" || !/^[0-9a-f]{64}$/.test(value.key)
-    || value.field !== "autoRelaunchOnIdle" && value.field !== "enableBeta"
+    || value.field !== "autoRelaunchOnIdle" && value.field !== "enableBeta" && value.field !== "enabled"
     || typeof value.requested !== "boolean" || typeof value.copied !== "boolean") {
     throw new Error("The Desktop setup receipt is invalid.");
   }
@@ -29,7 +29,8 @@ function receipt(value: unknown): Receipt {
 /** The native preference and its most recent receipt commit in a single rename.
  * Every subsequent native write archives that receipt before replacing the preference. */
 export function createPortableUpdateSetting<T>(path: string, field: Field, invalidInput: string,
-  wire: (enabled: boolean, customized: boolean) => T): PortableUpdateSetting<T> & { set(enabled: boolean): Promise<T> } {
+  wire: (enabled: boolean, customized: boolean) => T,
+  shouldCopy: (existing: boolean | undefined) => boolean = existing => existing === undefined): PortableUpdateSetting<T> & { set(enabled: boolean): Promise<T> } {
   let value = wire(false, false);
   let initialized: Promise<T> | undefined;
   let tail = Promise.resolve();
@@ -81,7 +82,7 @@ export function createPortableUpdateSetting<T>(path: string, field: Field, inval
       await deletePrivateFile(path);
       return value = wire(false, false);
     }),
-    applySetup: (scope, enabled, assertCurrent) => serialize(async () => {
+    applySetup: (scope, enabled, assertCurrent, prepareChange) => serialize(async () => {
       assertCurrent();
       const key = desktopSetupKey(scope);
       const choice = await readChoice();
@@ -93,12 +94,19 @@ export function createPortableUpdateSetting<T>(path: string, field: Field, inval
         return saved.copied;
       }
       if (!choice) throw new Error("The Desktop setting cannot be read safely.");
-      if (choice.enabled !== undefined) {
+      if (!shouldCopy(choice.enabled)) {
         await writeJson(receiptPath(key), { key, field, requested: enabled, copied: false } satisfies Receipt, assertCurrent);
         return false;
       }
+      await archive(choice);
       const pending: Receipt = { key, field, requested: enabled, copied: true };
-      await writeJson(path, { [field]: enabled, setupReceipt: pending }, assertCurrent);
+      try {
+        await writeJson(path, { [field]: enabled, setupReceipt: pending }, () => { assertCurrent(); prepareChange?.(); });
+      } catch (error) {
+        const committed = await readChoice().catch(() => undefined);
+        if (committed?.receipt?.key === key) value = wire(enabled, true);
+        throw error;
+      }
       value = wire(enabled, true);
       await writeJson(receiptPath(key), pending);
       return true;

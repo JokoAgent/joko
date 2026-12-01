@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { create, fromBinary, type MessageInitShape } from "@bufbuild/protobuf";
+import { create, fromBinary, toJsonString, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
-import { BackendMemoryKind, BlobDisposition, GitSafetyMode, InputPartSchema, ManagedProcessPriority, ModelPriceCurrency, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderKind, RunState, SubmitOperationRequestSchema } from "@joko/contracts";
+import { BackendMemoryKind, BlobDisposition, CompletePairingResponseSchema, GitSafetyMode, InputPartSchema, ManagedProcessPriority, McpCredentialTarget, McpServerState, McpTransport, ModelPriceCurrency, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderKind, RemoteHostAuthenticationMode, RunState, SetupBuiltinTool, SetupProvidersSchema, SetupSshHostsSchema, SubmitOperationRequestSchema, type SubmitOperationRequest } from "@joko/contracts";
 import { RuntimeGovernanceSettingsRepository, SubagentModelSettings } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium, type Browser } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, routeFixtureDiscovery, type PairedClient } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, routeFixtureDiscovery, waitFor, type PairedClient } from "./fixture.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -330,7 +330,10 @@ it("merges portable settings at admission, preserves explicit defaults, and reco
   const settings = () => actor.clients.settings.getSettings({}).then(response => response.settings!);
   await expect(node.anonymous.settings.getSetupSettingsOverrides({})).rejects.toMatchObject({ code: Code.Unauthenticated });
   const portable = await actor.clients.settings.getSetupSettingsOverrides({});
-  expect(portable.overrides).toEqual((await settings()).setupOverrides);
+  expect(portable.overrides?.agentResource).toEqual((await settings()).setupOverrides?.agentResource);
+  expect(portable.overrides?.builtinTools?.entries).toEqual([]);
+  expect((await settings()).setupOverrides?.builtinTools?.entries.filter(row => row.productDefaultEnabled === true).map(row => row.tool))
+    .toEqual([SetupBuiltinTool.DOCUMENTS, SetupBuiltinTool.SSH, SetupBuiltinTool.COLLABORATION]);
   expect(portable).not.toHaveProperty("settings");
   expect((await settings()).setupOverrides?.agentResource).toMatchObject({ maxConcurrentCommands: 4, processPriority: ManagedProcessPriority.NORMAL, capToolchainThreads: false });
   await change(actor, { case: "updateAgentResourceSettings", value: { patch: { maxConcurrentCommands: 7 } } });
@@ -456,6 +459,406 @@ it("revalidates subagent selections, rolls back a stale second Backend and recon
 }, 90_000);
 
 const mounted = process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR ? it : it.skip;
+
+mounted("opens the receiving messaging settings only for source configured channel types that still need credentials", { timeout: 90_000 }, async () => {
+  const destination = await RealPiSystemFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR }); fixtures.push(destination);
+  const source = await RealPiSystemFixture.start({ corsOrigins: [destination.baseUrl] }); fixtures.push(source);
+  const [owner, receiver] = await Promise.all([source.pair("Source messaging owner"), destination.pair("Receiving messaging owner")]);
+  const secret = "setup-fixture-bot-secret", privateAccount = "source-private-account";
+  const configure = async (node: RealPiSystemFixture, channel: "discord" | "slack") => {
+    const vault = node.application.credentials!, store = node.application.store;
+    const ticket = vault.createUploadTicket({ kind: "api_key" });
+    vault.upload(ticket.credentialUploadTicketId, secret);
+    const credential = await vault.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId,
+      credentialReferenceId: "source-private-reference-" + channel, displayName: "Private credential", kind: "api_key" });
+    const original = store.createMessagingConnection({ channel, configuration: {}, ownerProviderUserId: privateAccount });
+    store.replaceMessagingCredential({ connectionId: original.id, expectedRevision: original.revision, expectedGeneration: original.generation,
+      credentialReferenceId: credential.credentialReferenceId, credentialGeneration: credential.generation, enable: false });
+  };
+  await configure(source, "discord"); await configure(source, "slack"); await configure(destination, "slack");
+  source.application.store.createMessagingConnection({ channel: "telegram", configuration: {} });
+  const facts = (await owner.clients.settings.getSetupSettingsOverrides({ inspectComputer: true }));
+  expect(facts.hasSetupItems).toBe(true);
+  expect(facts.overrides!.credentialHints).toMatchObject({ messagingChannels: ["discord", "slack"] });
+  const body = JSON.stringify(facts.overrides!.credentialHints);
+  for (const hidden of [secret, privateAccount, "source-private-reference"]) expect(body).not.toContain(hidden);
+  expect((await receiver.clients.settings.getSettings({})).settings?.setupOverrides?.credentialHints).toBeUndefined();
+  browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
+  await routeFixtureDiscovery(context, destination.baseUrl);
+  const page = await context.newPage(); await page.goto(destination.baseUrl + "/#/tasks");
+  await pairMountedNode(page, source, "Source for messaging setup");
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await pairMountedNode(page, destination, "Receiving messaging setup");
+  await page.goto(destination.baseUrl + "/#/settings/general");
+  const settings = page.locator("section.settings-card").filter({ has: page.getByRole("heading", { name: "Migrate settings", exact: true }) });
+  await settings.getByRole("combobox").selectOption({ index: 1 });
+  await settings.getByRole("button", { name: "Preview source settings" }).click();
+  const checklist = settings.getByRole("region", { name: "Credentials to set up" });
+  await checklist.getByText("Discord · Connect the messaging channel", { exact: true }).waitFor();
+  expect(await checklist.getByText(/Slack|Telegram/u).count()).toBe(0);
+  await checklist.getByRole("button", { name: "Open Messaging", exact: true }).click();
+  await expect.poll(() => new URL(page.url()).hash).toBe("#/settings/messaging");
+  expect(destination.application.store.listMessagingConnections().map(row => row.channel)).toEqual(["slack"]);
+});
+
+mounted("previews public SSH host identity from a paired source and opens the receiving Remote Hosts settings", { timeout: 90_000 }, async () => {
+  const destination = await RealPiSystemFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR }); fixtures.push(destination);
+  const source = await RealPiSystemFixture.start({ corsOrigins: [destination.baseUrl] }); fixtures.push(source);
+  const [from, to] = await Promise.all([source.pair("Source SSH owner"), destination.pair("Receiving SSH owner")]);
+  const targetId = "workspace-real-pi", savedKeyId = "private-source-key";
+  const hostFingerprint = "SHA256:" + "A".repeat(43), clientFingerprint = "SHA256:" + "B".repeat(43);
+  const hostname = "build.example.test", user = "builder", port = 2222, hostId = "verified-host";
+  const add = (id: string, address: string, nodeKey?: { id: string; expectedFingerprint: string }) =>
+    from.clients.remoteHost.createRemoteHost({ targetId, hostId: id, hostname: address, user, port, requestId: randomUUID(),
+      authenticationMode: nodeKey ? RemoteHostAuthenticationMode.NODE_KEY : RemoteHostAuthenticationMode.SYSTEM_AGENT, nodeKey });
+  const saved = (await add(hostId, hostname, { id: savedKeyId, expectedFingerprint: clientFingerprint })).host!;
+  const trusted = source.application.store.pinRemoteHostTrust({ ownerId: source.application.serverId, targetId, id: hostId,
+    expectedRevision: saved.revision!.value, algorithm: "ssh-ed25519", fingerprint: hostFingerprint });
+  await add("unverified-host", "unverified.example.test");
+  await add("local-machine", "127.0.0.2");
+  await add("mapped-loopback", "::ffff:127.0.0.1");
+  const sourceOverrides = (await from.clients.settings.getSetupSettingsOverrides({ inspectComputer: true }));
+  expect(sourceOverrides.hasSetupItems).toBe(true);
+  const hosts = sourceOverrides.overrides!.sshHosts!;
+  expect(hosts.entries).toHaveLength(2);
+  expect(hosts.entries.find(entry => entry.hostId === hostId)).toMatchObject({ sourceTargetId: targetId, backendId: "pi",
+    hostname, user, port, hostKeyAlgorithm: "ssh-ed25519", hostKeyFingerprint: hostFingerprint, sourceHostRevision: { value: trusted.revision } });
+  expect(hosts.entries.find(entry => entry.hostId === "unverified-host")?.hostKeyFingerprint).toBe("");
+  const projection = toJsonString(SetupSshHostsSchema, hosts);
+  for (const hidden of [savedKeyId, clientFingerprint, "127.0.0.2", "mapped-loopback", source.workspaceDirectory]) expect(projection).not.toContain(hidden);
+  expect((await from.clients.settings.getSettings({})).settings?.setupOverrides?.sshHosts).toBeUndefined();
+  await expect(source.anonymous.settings.getSetupSettingsOverrides({})).rejects.toMatchObject({ code: Code.Unauthenticated });
+
+  browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
+  await routeFixtureDiscovery(context, destination.baseUrl);
+  const page = await context.newPage(); await page.goto(destination.baseUrl + "/#/tasks");
+  await pairMountedNode(page, source, "Source for SSH setup");
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await pairMountedNode(page, destination, "Receiving SSH setup");
+  await page.goto(destination.baseUrl + "/#/settings/general");
+  const settings = page.locator("section.settings-card").filter({ has: page.getByRole("heading", { name: "Migrate settings", exact: true }) });
+  await settings.getByRole("combobox").selectOption({ index: 1 });
+  await settings.getByRole("button", { name: "Preview source settings" }).click();
+  const preview = settings.getByRole("region", { name: "SSH hosts" });
+  await preview.getByText(/^verified-host ·/).click();
+  await preview.getByText("builder@build.example.test", { exact: true }).waitFor();
+  await preview.getByText(hostFingerprint, { exact: false }).waitFor();
+  await preview.getByText(/^unverified-host ·/).click();
+  await preview.getByText("Confirm the host fingerprint before connecting.").waitFor();
+  await preview.getByRole("button", { name: "Use this host in Remote Hosts" }).click();
+  await page.getByRole("heading", { name: "Remote Hosts", exact: true }).waitFor();
+  expect(new URL(page.url()).hash).toBe("#/settings/connections/remoteHosts");
+  await page.getByRole("button", { name: "Review receiving connection" }).click();
+  const editor = page.getByRole("dialog");
+  expect(await editor.getByLabel("Hostname", { exact: true }).inputValue()).toBe(hostname);
+  expect(await editor.getByLabel("Hostname", { exact: true }).getAttribute("readonly")).not.toBeNull();
+  await editor.getByText(hostFingerprint, { exact: false }).waitFor();
+  expect(await editor.getByRole("button", { name: "Trust fingerprint and save host" }).isDisabled()).toBe(true);
+  expect((await to.clients.remoteHost.listRemoteHosts({ targetId })).hosts).toHaveLength(0);
+});
+
+mounted("imports a reviewed custom Provider through normal creation, preserving local identities and its account-free receipt", { timeout: 180_000 }, async () => {
+  const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR!;
+  let destination = await RealPiSystemFixture.start({ webDirectory }); fixtures.push(destination);
+  const source = await RealPiSystemFixture.start({ corsOrigins: [destination.baseUrl] }); fixtures.push(source);
+  const [from, to] = await Promise.all([source.pair("Source Provider owner"), destination.pair("Receiving Provider owner")]);
+  const credentials = source.application.credentials!;
+  const secret = "setup-fixture-value-source-only", referenceId = "setup-owner-credential";
+  const ticket = credentials.createUploadTicket({ kind: "api_key" });
+  credentials.upload(ticket.credentialUploadTicketId, secret);
+  await credentials.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId, credentialReferenceId: referenceId, displayName: "Original credential", kind: "api_key" });
+  type Configuration = NonNullable<Extract<Payload, { case: "upsertProvider" }>["value"]["provider"]>;
+  const configuration = (providerId: string, displayName: string, endpoint: string): Configuration => ({
+    providerId, displayName, enabled: false, kind: ProviderKind.CUSTOM_ENDPOINT, version: { revision: { value: 0n } },
+    runtimes: [{ backendId: "pi", apiCompatibility: ProviderApiCompatibility.OPENAI_COMPLETIONS, endpoint,
+      models: [{ modelId: "reviewed-model", displayName: "Reviewed model", contextWindowTokens: 32_000n, maximumOutputTokens: 4_096n }] }]
+  });
+  const endpoint = "https://provider.example.test/v1", runtimeCatalog = "https://provider.example.test/catalog";
+  const original = configuration("reviewed-provider", "Reviewed remote model provider", endpoint + "?tenant=source-only-tenant");
+  original.enabled = true;
+  Object.assign(original.runtimes![0]!, { apiKeyEnvironment: "JOKO_SOURCE_ONLY_KEY", credentialOrigin: new URL(endpoint).origin,
+    credentialReferenceId: referenceId, modelsEndpoint: runtimeCatalog,
+    headers: [{ headerName: "X-Original-Header", environmentName: "JOKO_SOURCE_ONLY_HEADER", credentialReferenceId: referenceId }] });
+  Object.assign(original.runtimes![0]!.models![0]!, { endpoint: "https://provider.example.test/particular-model" });
+  const set = (actor: PairedClient, provider: Configuration, createOnly = false) => change(actor, { case: "upsertProvider", value: { provider, createOnly } });
+  expect((await set(from, original)).state).toBe(OperationState.SUCCEEDED);
+  const headerOnly = configuration("header-only-provider", "Remote model with custom headers", endpoint);
+  headerOnly.enabled = true;
+  Object.assign(headerOnly.runtimes![0]!, { keyless: true,
+    headers: [{ headerName: "X-Original-Header", environmentName: "JOKO_SOURCE_ONLY_HEADER" }] });
+  expect((await set(from, headerOnly)).state).toBe(OperationState.SUCCEEDED);
+  expect((await set(from, configuration("retained-provider", "Source copy of local choice", "https://source.example.test/v1"))).state).toBe(OperationState.SUCCEEDED);
+  expect((await set(to, configuration("retained-provider", "Original receiving provider", "https://receiver.example.test/v1"))).state).toBe(OperationState.SUCCEEDED);
+  expect((await set(from, configuration("source-workstation-model", "Source workstation model", "http://127.0.0.1:65300/v1"))).state).toBe(OperationState.SUCCEEDED);
+  const snapshot = (await from.clients.settings.getSetupSettingsOverrides({})).overrides?.customProviders!;
+  expect(snapshot.entries.find(row => row.configuration?.providerId === original.providerId)).toMatchObject({
+    credentialsRequired: true, addressChanged: true, configuration: { enabled: true, runtimes: [{ endpoint, modelsEndpoint: runtimeCatalog,
+      apiKeyEnvironment: "", credentialReferenceId: "", credentialOrigin: "", headers: [], models: original.runtimes![0]!.models }] }
+  });
+  expect(snapshot.entries.find(row => row.configuration?.providerId === "source-workstation-model")).toMatchObject({ localOnly: true, configuration: { runtimes: [] } });
+  expect(snapshot.entries.find(row => row.configuration?.providerId === headerOnly.providerId)).toMatchObject({
+    credentialsRequired: true, addressChanged: false,
+    configuration: { enabled: true, runtimes: [{ keyless: true, headers: [] }] }
+  });
+  const projected = toJsonString(SetupProvidersSchema, snapshot);
+  for (const hidden of [referenceId, secret, "source-only-tenant", "X-Original-Header", "JOKO_SOURCE_ONLY_KEY", "65300"]) expect(projected).not.toContain(hidden);
+
+  browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
+  await routeFixtureDiscovery(context, destination.baseUrl);
+  const page = await context.newPage(); await page.goto(destination.baseUrl + "/#/tasks");
+  await pairMountedNode(page, source, "Source for Provider setup");
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  const paired = page.waitForResponse(reply => reply.url() === destination.baseUrl + "/joko.v1.ConnectionService/CompletePairing"
+    && reply.request().method() === "POST");
+  await pairMountedNode(page, destination, "Receiving Provider setup");
+  const browserPair = fromBinary(CompletePairingResponseSchema, await (await paired).body()).result!;
+  const seen: SubmitOperationRequest[] = [], submitPath = destination.baseUrl + "/joko.v1.OperationService/SubmitOperation",
+    readPath = destination.baseUrl + "/joko.v1.OperationService/GetOperation";
+  await page.route(submitPath, async route => {
+    const bytes = route.request().postDataBuffer();
+    if (!bytes) return route.continue();
+    const operation = fromBinary(SubmitOperationRequestSchema, bytes);
+    if (operation.mutation?.payload.case !== "upsertProvider") return route.continue();
+    seen.push(operation); await route.fetch(); await route.abort("failed");
+  });
+  await page.route(readPath, route => route.abort("failed"));
+  await page.goto(destination.baseUrl + "/#/settings/general");
+  const settings = page.locator("section.settings-card").filter({ has: page.getByRole("heading", { name: "Migrate settings", exact: true }) });
+  await settings.getByRole("combobox").selectOption({ index: 1 });
+  await settings.getByRole("button", { name: "Preview source settings" }).click();
+  const providers = settings.getByRole("region", { name: "Custom providers" });
+  await providers.locator("article").filter({ hasText: "Source copy of local choice" }).getByText("Already configured on this node.").waitFor();
+  await providers.locator("article").filter({ hasText: "Source workstation model" }).getByText(/Configure this local model/).waitFor();
+  await providers.locator("article").filter({ hasText: headerOnly.displayName }).getByRole("button", { name: "Review provider" }).click();
+  await providers.locator("fieldset").getByText(/will stay off until you enter credentials/).waitFor();
+  await providers.locator("fieldset").getByRole("button", { name: "Cancel", exact: true }).click();
+  await providers.locator("article").filter({ hasText: original.displayName }).getByRole("button", { name: "Review provider" }).click();
+  const review = providers.locator("fieldset");
+  await review.getByText(endpoint, { exact: true }).waitFor();
+  await review.getByText("https://provider.example.test/particular-model", { exact: true }).waitFor();
+  await review.getByText(/will stay off until you enter credentials/).waitFor();
+  expect(seen).toHaveLength(0);
+  await review.getByRole("button", { name: "Add provider" }).click();
+  await providers.getByRole("button", { name: "Check original receipt" }).waitFor();
+  await expect.poll(() => seen.length, { timeout: 15_000 }).toBe(1);
+  await expect.poll(() => destination.application.store.findOperation(seen[0]!.operationId)?.status, { timeout: 20_000 }).toBe("completed");
+  const recorded = (await destination.clients(browserPair.authKey).operation.getOperation({ operationId: seen[0]!.operationId })).operation!;
+  expect(recorded.state, recorded.error?.message).toBe(OperationState.SUCCEEDED);
+  expect(recorded.mutation?.payload).toMatchObject({ case: "upsertProvider", value: { createOnly: true, provider: { providerId: original.providerId,
+    enabled: false, version: { revision: { value: 0n } }, runtimes: [{ backendId: "pi", endpoint, credentialReferenceId: "", headers: [] }] } } });
+  expect(recorded.result?.payload).toMatchObject({ case: "acknowledgement", value: { accepted: true } });
+  expect((await set(to, configuration("retained-provider", "Unwanted replacement", "https://wrong.example.test/v1"), true)).state).toBe(OperationState.FAILED);
+
+  await page.unroute(submitPath); await page.unroute(readPath); await page.goto("about:blank");
+  const rootDirectory = destination.rootDirectory, port = Number(new URL(destination.baseUrl).port);
+  await destination.close({ removeRoot: false });
+  destination = await RealPiSystemFixture.start({ rootDirectory, port, webDirectory }); fixtures.push(destination);
+  await page.goto(destination.baseUrl + "/#/settings/general");
+  const connected = page.getByRole("button", { name: "Disconnect", exact: true });
+  const connect = page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true });
+  if (await Promise.race([connect.waitFor().then(() => true), connected.waitFor().then(() => false)])) {
+    await connect.click(); await page.locator(".connection-card").waitFor({ state: "hidden" });
+  }
+  await page.evaluate(() => { location.hash = "#/settings/general"; });
+  await providers.getByRole("button", { name: "Check original receipt" }).click();
+  await providers.getByText(original.displayName + " · Provider added", { exact: true }).waitFor();
+  expect(seen).toHaveLength(1);
+  const read = (await destination.clients(to.authKey).settings.getSettings({})).settings!.providers;
+  expect(read.find(row => row.providerId === original.providerId)).toMatchObject({ enabled: false, runtimes: [{ endpoint, modelsEndpoint: runtimeCatalog,
+    credentialOrigin: "", credentialReferenceId: "", apiKeyEnvironment: "", headers: [], models: original.runtimes![0]!.models }] });
+  expect(read.find(row => row.providerId === "retained-provider")?.displayName).toBe("Original receiving provider");
+  expect(read.some(row => row.providerId === "source-workstation-model")).toBe(false);
+  const replay = (await destination.clients(browserPair.authKey).operation.getOperation({ operationId: recorded.operationId })).operation;
+  expect(replay).toMatchObject({ mutation: recorded.mutation, requestSha256Hex: recorded.requestSha256Hex, result: recorded.result });
+});
+
+mounted("reviews remote MCP entries on two paired nodes, keeps local configuration, and checks the original receipt after restart", { timeout: 180_000 }, async () => {
+  const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR!;
+  let destination = await RealPiSystemFixture.start({ webDirectory }); fixtures.push(destination);
+  const source = await RealPiSystemFixture.start({ corsOrigins: [destination.baseUrl] }); fixtures.push(source);
+  const [from, to] = await Promise.all([source.pair("Source MCP owner"), destination.pair("Receiving MCP owner")]);
+  const endpoint = "https://portable.example.test/events", privateReference = "credential-owner-private", privateHeader = "X-Owner-Specific";
+  const set = (actor: PairedClient, id: string, revision: bigint, server: NonNullable<Extract<Payload, { case: "upsertMcpServer" }>["value"]["server"]>) =>
+    change(actor, { case: "upsertMcpServer", value: { mcpServerId: id, expectedRevision: { value: revision }, server } });
+  const sse = { transport: McpTransport.HTTP_SSE, enabled: false, displayName: "Remote events",
+    transportConfig: { case: "sse", value: { endpoint } } } as const;
+  const streamable = (displayName: string, endpoint: string) => ({ transport: McpTransport.HTTPS_STREAMABLE_HTTP, enabled: false,
+    displayName, transportConfig: { case: "streamableHttp", value: { endpoint } } } as const);
+  expect((await set(from, "portable-events", 0n, { ...sse, credentialBindings: [{
+    credentialReferenceId: privateReference, target: McpCredentialTarget.HEADER, targetName: privateHeader
+  }] })).state).toBe(OperationState.SUCCEEDED);
+  expect((await set(from, "existing", 0n, streamable("Source duplicate", "https://source.example.test/mcp"))).state).toBe(OperationState.SUCCEEDED);
+  expect((await set(to, "existing", 0n, streamable("Receiver's own duplicate", "https://receiver.example.test/mcp"))).state).toBe(OperationState.SUCCEEDED);
+  expect((await set(from, "local-only", 0n, { transport: McpTransport.STDIO, enabled: false, displayName: "Source command",
+    transportConfig: { case: "stdio", value: { command: "local-command", arguments: ["source-only-argument"] } }
+  })).state).toBe(OperationState.SUCCEEDED);
+  const sourceRead = async () => (await from.clients.settings.getSetupSettingsOverrides({})).overrides?.mcpServers?.entries;
+  const expected = { mcpServerId: "portable-events", displayName: "Remote events", transport: McpTransport.HTTP_SSE,
+    endpoint, enabled: false, credentialsRequired: true };
+  expect(await sourceRead()).toMatchObject([{ mcpServerId: "existing", credentialsRequired: false }, expected]);
+  const projection = JSON.stringify(await sourceRead());
+  for (const hidden of [privateReference, privateHeader, "local-command", "source-only-argument"]) expect(projection).not.toContain(hidden);
+  await expect(source.anonymous.settings.getSetupSettingsOverrides({})).rejects.toMatchObject({ code: Code.Unauthenticated });
+
+  browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
+  await routeFixtureDiscovery(context, destination.baseUrl);
+  const page = await context.newPage(); await page.goto(destination.baseUrl + "/#/tasks");
+  await pairMountedNode(page, source, "Source for MCP setup");
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  const paired = page.waitForResponse(reply => reply.url() === destination.baseUrl + "/joko.v1.ConnectionService/CompletePairing"
+    && reply.request().method() === "POST");
+  await pairMountedNode(page, destination, "Receiving MCP setup");
+  const browserPair = fromBinary(CompletePairingResponseSchema, await (await paired).body()).result!;
+  const requests: SubmitOperationRequest[] = [], submitPath = destination.baseUrl + "/joko.v1.OperationService/SubmitOperation",
+    readPath = destination.baseUrl + "/joko.v1.OperationService/GetOperation";
+  await page.route(submitPath, async route => {
+    const bytes = route.request().postDataBuffer();
+    if (!bytes) return route.continue();
+    const operation = fromBinary(SubmitOperationRequestSchema, bytes);
+    if (operation.mutation?.payload.case !== "upsertMcpServer") return route.continue();
+    requests.push(operation); await route.fetch(); await route.abort("failed");
+  });
+  await page.route(readPath, route => route.abort("failed"));
+  await page.goto(destination.baseUrl + "/#/settings/general");
+  const settings = page.locator("section.settings-card").filter({ has: page.getByRole("heading", { name: "Migrate settings", exact: true }) });
+  const preview = async () => {
+    await settings.getByRole("combobox").selectOption({ index: 1 });
+    await settings.getByRole("button", { name: "Preview source settings" }).click();
+  };
+  const servers = settings.getByRole("region", { name: "MCP servers" });
+  const review = servers.locator("fieldset"), target = servers.locator("article").filter({ hasText: "Remote events" });
+  await preview();
+  await servers.locator("article").filter({ hasText: "Source duplicate" }).getByText("Already configured on this node.").waitFor();
+  expect(await servers.getByText("Source command").count()).toBe(0);
+  expect(await servers.innerText()).not.toContain(endpoint);
+  await target.getByRole("button", { name: "Review MCP server" }).click();
+  await review.getByText(endpoint, { exact: true }).waitFor();
+  await review.getByText(/off until you enter its credentials/u).waitFor();
+  expect(requests).toHaveLength(0);
+  expect((await set(from, "portable-events", 1n, { ...sse, displayName: "Remote events updated",
+    credentialBindings: [{ credentialReferenceId: privateReference, target: McpCredentialTarget.HEADER, targetName: privateHeader }]
+  })).state).toBe(OperationState.SUCCEEDED);
+  await review.getByRole("button", { name: "Add MCP server" }).click();
+  await servers.getByRole("alert").getByText(/configuration changed/u).waitFor();
+  expect(requests).toHaveLength(0);
+  await preview();
+  await servers.locator("article").filter({ hasText: "Remote events updated" }).getByRole("button", { name: "Review MCP server" }).click();
+  await review.getByRole("button", { name: "Add MCP server" }).click();
+  await servers.getByRole("button", { name: "Check original receipt" }).waitFor();
+  expect(requests).toHaveLength(1);
+  const recorded = (await destination.clients(browserPair.authKey).operation.getOperation({ operationId: requests[0]!.operationId })).operation!;
+  expect(recorded).toMatchObject({ connectionId: browserPair.connection!.connectionId, state: OperationState.SUCCEEDED,
+    mutation: requests[0]!.mutation, result: { payload: { case: "mcpServer", value: { mcpServerId: "portable-events", enabled: false,
+      state: McpServerState.DISABLED, credentialBindings: [] } } } });
+  expect(recorded.mutation?.payload).toMatchObject({ case: "upsertMcpServer", value: { mcpServerId: "portable-events",
+    expectedRevision: { value: 0n }, server: { ...sse, displayName: "Remote events updated", credentialBindings: [] } } });
+
+  await page.unroute(submitPath); await page.unroute(readPath); await page.goto("about:blank");
+  const rootDirectory = destination.rootDirectory, port = Number(new URL(destination.baseUrl).port);
+  await destination.close({ removeRoot: false });
+  destination = await RealPiSystemFixture.start({ rootDirectory, port, webDirectory }); fixtures.push(destination);
+  await page.goto(destination.baseUrl + "/#/settings/general");
+  const connected = page.getByRole("button", { name: "Disconnect", exact: true });
+  const connect = page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true });
+  if (await Promise.race([connect.waitFor().then(() => true), connected.waitFor().then(() => false)])) {
+    await connect.click(); await page.locator(".connection-card").waitFor({ state: "hidden" });
+  }
+  await page.evaluate(() => { location.hash = "#/settings/general"; });
+  await servers.getByRole("button", { name: "Check original receipt" }).click();
+  await servers.getByText("Remote events updated · MCP server added", { exact: true }).waitFor();
+  expect(requests).toHaveLength(1);
+  const owner = destination.clients(to.authKey);
+  const refreshed = (await owner.tool.listMcpServers({})).servers;
+  expect(refreshed.find(server => server.mcpServerId === "existing")).toMatchObject({ displayName: "Receiver's own duplicate",
+    transportConfig: { case: "streamableHttp", value: { endpoint: "https://receiver.example.test/mcp" } } });
+  expect(refreshed.find(server => server.mcpServerId === "portable-events")).toEqual(recorded.result?.payload.value);
+  const originalClient = destination.clients(browserPair.authKey);
+  const again = (await originalClient.operation.getOperation({ operationId: recorded.operationId })).operation!;
+  expect(again).toMatchObject({ mutation: recorded.mutation, requestSha256Hex: recorded.requestSha256Hex, result: recorded.result });
+  expect((await change({ ...to, clients: owner }, { case: "deleteMcpServer", value: { mcpServerId: "portable-events" } })).state).toBe(OperationState.SUCCEEDED);
+  expect((await originalClient.operation.getOperation({ operationId: recorded.operationId })).operation).toMatchObject({
+    state: OperationState.SUCCEEDED, mutation: recorded.mutation, requestSha256Hex: recorded.requestSha256Hex,
+    result: { payload: { case: "acknowledgement", value: { accepted: true } } }
+  });
+});
+
+mounted("imports only a selected built-in tool into new native tasks and preserves a later explicit choice and the original receipt", { timeout: 180_000 }, async () => {
+  const targetId = "workspace-real-pi";
+  const receiver = await RealPiSystemFixture.start({ enableInternalServer: true, webDirectory: process.env.JOKO_MOUNTED_WEB_DIR });
+  fixtures.push(receiver);
+  const source = await RealPiSystemFixture.start({ corsOrigins: [receiver.baseUrl] }); fixtures.push(source);
+  const originalOwner = await source.pair("Source tool owner"), targetOwner = await receiver.pair("Target tool owner");
+  const documentPolicy = "joko-document-tools-policy", hostPolicy = "joko-remote-host-policy", collabPolicy = "joko-collaboration-tools";
+  const set = (actor: PairedClient, toolProviderId: string, enabled: boolean, targetId = "") =>
+    change(actor, { case: "updateToolPolicySettings", value: { patch: { toolProviderId, enabled, targetId } } });
+  expect((await set(originalOwner, documentPolicy, false)).state).toBe(OperationState.SUCCEEDED);
+  expect((await set(originalOwner, hostPolicy, false)).state).toBe(OperationState.SUCCEEDED);
+  expect((await set(originalOwner, collabPolicy, false, targetId)).state).toBe(OperationState.SUCCEEDED);
+  const { overrides } = await originalOwner.clients.settings.getSetupSettingsOverrides({ inspectComputer: true });
+  expect(overrides?.builtinTools?.entries).toMatchObject([{ tool: SetupBuiltinTool.DOCUMENTS, enabled: false }, { tool: SetupBuiltinTool.SSH, enabled: false }]);
+  expect(overrides?.builtinTools?.entries.every(row => row.productDefaultEnabled === undefined)).toBe(true);
+
+  expect((await change(targetOwner, { case: "setWorkspaceTrust", value: { workspaceId: targetId, trusted: true } })).state).toBe(OperationState.SUCCEEDED);
+  const newTask = async (label: string) => {
+    const id = sessionIdFrom(await submit(targetOwner.clients.operation, targetOwner.connectionId,
+      createSessionMutation({ backendId: "pi", targetId, displayName: label,
+        providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effortId: "off" })));
+    const generation = (await targetOwner.clients.session.getSession({ sessionId: id })).session!.nativeBinding!.runtimeGeneration;
+    return { id, generation };
+  };
+  const before = await newTask("Before built-in tool migration");
+  browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  const context = await browser.newContext();
+  await routeFixtureDiscovery(context, receiver.baseUrl);
+  const page = await context.newPage();
+  await page.goto(`${receiver.baseUrl}/#/tasks`);
+  await pairMountedNode(page, source, "Source settings");
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click({ timeout: 20_000 });
+  await pairMountedNode(page, receiver, "Receiving settings");
+  await page.goto(`${receiver.baseUrl}/#/settings/general`);
+  const section = page.locator("section.settings-card").filter({ has: page.getByRole("heading", { name: "Migrate settings", exact: true }) });
+  await section.getByRole("combobox").selectOption({ index: 1 });
+  await section.getByRole("button", { name: "Preview source settings" }).click();
+  await section.getByRole("checkbox", { name: "Document tools", exact: true }).check();
+  expect(await section.getByRole("checkbox", { name: "Remote Host", exact: true }).isChecked()).toBe(false);
+  const attempts: SubmitOperationRequest[] = [];
+  await page.route("**/joko.v1.OperationService/SubmitOperation", async route => {
+    const body = route.request().postDataBuffer();
+    const request = body && fromBinary(SubmitOperationRequestSchema, body);
+    if (request && request.mutation?.payload.case === "applySetupSettingsGroup") attempts.push(request);
+    await route.continue();
+  });
+  await section.getByRole("button", { name: "Apply selected groups" }).click();
+  await section.getByText(/Built-in tools.*1 copied.*0 kept/u).waitFor();
+  expect(attempts[0]?.mutation?.payload).toMatchObject({ case: "applySetupSettingsGroup", value: { group: {
+    case: "builtinTools", value: { entries: [{ tool: SetupBuiltinTool.DOCUMENTS, enabled: false }] }
+  } } });
+  const choices = async () => (await targetOwner.clients.settings.getSetupSettingsOverrides({ includeBuiltinToolDefaults: true })).overrides!.builtinTools!.entries;
+  expect(await choices()).toMatchObject([{ tool: SetupBuiltinTool.DOCUMENTS, enabled: false },
+    { tool: SetupBuiltinTool.SSH, productDefaultEnabled: true }, { tool: SetupBuiltinTool.COLLABORATION, productDefaultEnabled: true }]);
+  expect((await choices()).filter(row => row.tool !== SetupBuiltinTool.DOCUMENTS).every(row => row.enabled === undefined)).toBe(true);
+
+  const after = await newTask("After built-in tool migration");
+  for (const [task, hasDocumentTools] of [[before, true], [after, false]] as const) {
+    const marker = `Read the tool availability for ${task.id}.`;
+    const operation = await submit(targetOwner.clients.operation, targetOwner.connectionId, sendInputMutation(task.id, task.generation, marker));
+    const runId = queueRunIdFrom(operation);
+    await waitFor(async () => receiver.application.store.getRun(runId).descriptor.state, state => state === "completed", "the native task");
+    const request = receiver.providerRequests.find(call => JSON.stringify(call.body["messages"]).includes(marker))!;
+    expect((JSON.stringify(request.body["tools"]) ?? "").includes("make_docx")).toBe(hasDocumentTools);
+  }
+  const body: Payload = { case: "applySetupSettingsGroup", value: { group: { case: "builtinTools",
+    value: { entries: [{ tool: SetupBuiltinTool.SSH, enabled: false }] } } } };
+  expect((await set(targetOwner, hostPolicy, true)).state).toBe(OperationState.SUCCEEDED);
+  const id = randomUUID(), kept = await change(targetOwner, body, id);
+  expect(kept.result?.payload).toMatchObject({ case: "setupSettingsGroup", value: { appliedFields: 0, retainedFields: 1 } });
+  expect((await set(targetOwner, hostPolicy, false)).state).toBe(OperationState.SUCCEEDED);
+  expect((await change(targetOwner, body, id)).result).toEqual(kept.result);
+});
 
 it("applies explicit objective defaults at creation and retains each original objective and settings receipt", async () => {
   const node = await RealPiSystemFixture.start(); fixtures.push(node);

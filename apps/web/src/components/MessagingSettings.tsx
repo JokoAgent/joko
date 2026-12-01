@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type JSX } from "react";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
 import { PartnerMessagingPanel } from './PartnerMessagingPanel.js';
+import { channelLabel } from "../messaging-channel-label.js";
 import { resolveModelSpeed } from "../model-speed.js";
 import { Code, ConnectError } from "@connectrpc/connect";
 import {
@@ -1681,20 +1682,6 @@ function MessagingRouteDialog({ open, connectionId, existing, fallback, snapshot
       <div className="modal__actions messaging-form__wide"><Button onClick={onClose}>{t("common.cancel")}</Button><Button tone="primary" type="submit" disabled={target === undefined || busy}>{busy ? <Spinner /> : null}{t("common.save")}</Button></div>
     </form>
   </Modal>;
-}
-
-function channelLabel(channel: MessagingChannelView): string {
-  switch (channel) {
-    case "telegram": return "Telegram";
-    case "discord": return "Discord";
-    case "dingtalk": return "DingTalk";
-    case "feishu": return "Feishu";
-    case "lark": return "Lark";
-    case "wecom": return "WeCom";
-    case "wechat": return "WeChat";
-    case "slack": return "Slack";
-    case "imessage": return "iMessage";
-  }
 }
 
 function permissionLabel(value: PermissionMode, t: Translator): string {

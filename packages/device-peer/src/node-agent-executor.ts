@@ -2035,6 +2035,8 @@ function validateCommandInput(command: DevicePeerCommand): void {
       requireResourceId(command.action.value.connectionId);
       requireResourceId(command.action.value.operationId);
       if (!command.action.value.group.case) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+      if (command.action.value.group.case === "keepAwake" && (command.controllerDeviceId !== command.action.value.ownerDeviceId
+        || command.action.value.group.value !== true)) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
       if (command.action.value.group.case === "rendererPreferences") {
         if (command.controllerDeviceId !== command.action.value.ownerDeviceId || command.action.value.group.value.ownerDeviceId !== command.controllerDeviceId) {
           throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);

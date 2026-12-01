@@ -28,6 +28,7 @@ import {
   ProviderGroupService,
   ProviderSharingService,
   QueueService,
+  RemoteHostService,
   RunService,
   SchedulerService,
   SessionService,
@@ -67,6 +68,7 @@ export interface E2eClients {
   readonly skill: Client<typeof SkillService>;
   readonly run: Client<typeof RunService>;
   readonly queue: Client<typeof QueueService>;
+  readonly remoteHost: Client<typeof RemoteHostService>;
   readonly scheduler: Client<typeof SchedulerService>;
   readonly interaction: Client<typeof InteractionService>;
   readonly managedModelRuntime: Client<typeof ManagedModelRuntimeService>;
@@ -130,6 +132,7 @@ export function createE2eClients(baseUrl: string, authKey?: string, timeoutMs = 
     skill: createClient(SkillService, transport),
     run: createClient(RunService, transport),
     queue: createClient(QueueService, transport),
+    remoteHost: createClient(RemoteHostService, transport),
     scheduler: createClient(SchedulerService, transport),
     interaction: createClient(InteractionService, transport),
     managedModelRuntime: createClient(ManagedModelRuntimeService, transport),

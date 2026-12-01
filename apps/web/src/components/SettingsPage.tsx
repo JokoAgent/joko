@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
 import { LocalBackendRuntimeSetup } from "./LocalBackendRuntimeSetup.js";
 import { SetupMigrationSettings } from "./SetupMigrationSettings.js";
+import { ReviewSetupMcpCredentials } from "./SetupMcpCredentialTransfer.js";
 import { UsageHistorySection } from "./UsageHistorySection.js";
 import { ProviderAccountBalance } from "./ProviderAccountBalance.js";
 import { ProviderAccountResets } from "./ProviderAccountResets.js";
@@ -4826,6 +4827,8 @@ export function McpSettings({ controller, snapshot, runAction, showHeading = tru
       {snapshot.settings.mcpServers.length === 0 && <p className="muted">{t("settings.noMcp")}</p>}
     </section>
     <section className="security-callout"><Shield aria-hidden="true" /><div><h3>{t("settings.credentialReferences")}</h3><p>{t("settings.credentialReferencesBody")}</p></div></section>
+    {controller.setupMigration?.mcpCredentialReviews && <ReviewSetupMcpCredentials key={controller.setupMigration.owner}
+      api={controller.setupMigration.mcpCredentialReviews} t={t} />}
     {editor !== null && editor.save === controller.saveMcpServer && <McpServerEditor
       key={editor.id}
       returnFocus={editor.returnFocus}

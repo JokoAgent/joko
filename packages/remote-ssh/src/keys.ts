@@ -404,15 +404,19 @@ export class SshKeyManager {
 }
 
 export function sshKeyInstallCommand(publicKey: string, host: { hostname: string; user: string; port: number }, shell: "posix" | "powershell"): string {
-  const key = parsePublic(publicKey);
   // Install the public identity without its display comment. This also keeps
   // the recipe portable across native argument handling in PowerShell versions.
-  const identity = `${key.type} ${key.getPublicSSH().toString("base64")}`;
+  const { identity } = sshPublicKeyIdentity(publicKey);
   if (!host.hostname || !host.user || host.hostname.length > 1024 || host.user.length > 256 || /[\x00-\x20\x7f@'"\\]/u.test(host.hostname + host.user)
     || host.hostname.startsWith("-") || host.user.startsWith("-") || !Number.isInteger(host.port) || host.port < 1 || host.port > 65535) throw new SshKeyError("invalid_name");
   const install = `umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && { grep -qxF -- ${posixQuote(identity)} ~/.ssh/authorized_keys || printf '%s\\n' ${posixQuote(identity)} >> ~/.ssh/authorized_keys; }`;
   const quote = shell === "posix" ? posixQuote : (value: string): string => `'${value.replaceAll("'", "''")}'`;
   return `ssh -p ${host.port} -- ${quote(`${host.user}@${host.hostname}`)} ${quote(install)}`;
+}
+
+export function sshPublicKeyIdentity(publicKey: string): { readonly identity: string; readonly fingerprint: string } {
+  const key = parsePublic(publicKey);
+  return { identity: `${key.type} ${key.getPublicSSH().toString("base64")}`, fingerprint: fingerprint(key) };
 }
 
 function validateName(value: string): string {

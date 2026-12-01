@@ -246,7 +246,7 @@ import {
 } from "./dedicated-hardware/index.js";
 import {
   createDesktopKeepAwakeSettingsStore,
-  type DesktopKeepAwakeSettingsStore
+  type PortableKeepAwakeSettingsStore
 } from "./keep-awake-settings.js";
 import {
   broadcastDesktopKeepAwakeSettings,
@@ -1021,7 +1021,7 @@ let currentWindowZoomFactor = 1;
 let desktopUpdateService: DesktopUpdateService | undefined;
 let desktopUpdateAutoSettings: DesktopUpdateAutoSettingsStore | undefined;
 let desktopUpdateChannelSettings: DesktopUpdateChannelSettingsStore | undefined;
-let desktopKeepAwakeSettings: DesktopKeepAwakeSettingsStore | undefined;
+let desktopKeepAwakeSettings: PortableKeepAwakeSettingsStore | undefined;
 let desktopKeepAwakeController: DesktopKeepAwakeController | undefined;
 let desktopKeepAwakeCoordinator: DesktopKeepAwakeSettingsCoordinator | undefined;
 let desktopWindowInteractionSettings: DesktopWindowInteractionSettingsStore | undefined;
@@ -8413,6 +8413,8 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
       return new DesktopDevicePeerAgentExecutor({
         desktopSetup: createDesktopSetupUpdatePort({ connection, current: () => isDesktopDevicePeerAgentAuthorityCurrent(connection),
           auto: requireDesktopUpdateAutoSettings, channel: requireDesktopUpdateChannelSettings, menu: () => desktopMenuBar,
+          keepAwake: requireDesktopKeepAwakeCoordinator,
+          remoteDesktopEnabled: () => desktopRemoteDesktopSettings?.get().enabled,
           appearance: desktopSetupAppearance,
           window: createDesktopWindowSetupPort({ platform: process.platform, interaction: requireDesktopWindowInteractionSettings,
             receiptDirectory: join(app.getPath("userData"), "setup-settings-receipts"),

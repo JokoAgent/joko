@@ -220,6 +220,7 @@ import { LocalCodexRuntime } from "./local-codex-runtime.js";
 import { createNativeCodexExecution } from "./native-codex-execution.js";
 import { ManagedChildWorktreeOwner } from "./managed-child-worktree-owner.js";
 import { McpRouter, type McpClientFactory, type PiMcpBridgeSnapshot } from "./mcp-router.js";
+import { SetupMcpCredentialTransferOwner } from "./setup-mcp-credential-transfer.js";
 import { NativeAuthRecoveryStore } from "./native-auth-recovery.js";
 import { ProviderCredentialSurfaceResolver } from "./provider-credential-surface.js";
 import { MessageSearchEmbeddingCoordinator } from "./message-search-embedding.js";
@@ -560,6 +561,7 @@ export interface OrchestratorApplication {
   readonly modelCatalogImageInput?: ModelCatalogImageInput;
   readonly removeManagedModelProvider?: (providerId: string) => Promise<boolean | undefined>;
   readonly mcpRouter?: McpRouter;
+  readonly setupMcpCredentials?: SetupMcpCredentialTransferOwner;
   readonly mcpApps?: McpAppsManager;
   readonly mcpAppSurfaces?: McpAppSurfaces;
   readonly piResources?: PiResourceManager;
@@ -1214,6 +1216,8 @@ export async function createOrchestratorApplication(
   });
   const providerAccountBalance = new ProviderAccountBalanceProvider(providers, dependencies.providerAccountBalanceFetch);
   await mcpRouter.initialize();
+  const setupMcpCredentials = new SetupMcpCredentialTransferOwner({ serverId, store, vault: credentialVault, credentials, router: mcpRouter });
+  await setupMcpCredentials.initialize();
   const extensionSources = new ExtensionSourceManager({
     store,
     cacheRoot: join(config.dataDirectory, "extension-sources")
@@ -4012,6 +4016,7 @@ export async function createOrchestratorApplication(
     modelCatalogImageInput,
     removeManagedModelProvider: providerId => managedModelRuntimeSystem.removeProvider(providerId),
     mcpRouter,
+    setupMcpCredentials,
     piResources,
     mcpApps,
     mcpAppSurfaces,

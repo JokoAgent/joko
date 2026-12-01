@@ -14,7 +14,14 @@ export async function firstPortablePreview(api: Pick<SetupMigrationApi, "sources
     catch { signal.throwIfAborted(); assertCurrent(); continue; }
     signal.throwIfAborted(); assertCurrent();
     if (plan.groups.some(group => group.fields.some(field => field.status === "ready"))
-      || plan.skills?.items.some(skill => skill.status === "toggle" || skill.status === "install")) return { sourceId: source.id, plan };
+      || plan.skills?.items.some(skill => skill.status === "toggle" || skill.status === "install")
+      || plan.extensions?.items.some(plugin => plugin.status === "toggle" || plugin.status === "install" || plugin.pendingSetup?.length)
+      || plan.mcpServers?.items.some(server => server.ready)
+      || plan.providers?.items.some(provider => provider.status === "ready")
+      || plan.sshHosts?.length
+      || plan.credentialChecklist
+      || plan.localPermissionChecklist?.length
+      || plan.gitSources?.items.length) return { sourceId: source.id, plan };
   }
   return undefined;
 }

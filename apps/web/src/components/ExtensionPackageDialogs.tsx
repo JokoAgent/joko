@@ -160,7 +160,7 @@ export function ExtensionPackageDialog({
   </Modal>;
 }
 
-function ExtensionPackagePreview({ preview, t }: { readonly preview: ExtensionPackagePreviewView; readonly t: Translator }): JSX.Element {
+export function ExtensionPackagePreview({ preview, t }: { readonly preview: ExtensionPackagePreviewView; readonly t: Translator }): JSX.Element {
   return <div className="extension-package-preview">
     <dl className="extension-package-preview__identity">
       <div><dt>{t("extensions.package.packageName")}</dt><dd><code>{preview.packageName}</code></dd></div>

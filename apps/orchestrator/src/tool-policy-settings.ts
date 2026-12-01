@@ -9,6 +9,12 @@ const USER_SCOPE_ID = "orchestrator";
 const POLICY_SETTING_PREFIX = "settings.tool_policy.";
 const SESSION_SNAPSHOT_KEY = "runtime.tool_policy.snapshot";
 
+const setupToolPolicies = new Map<contract.SetupBuiltinTool, string>([
+  [contract.SetupBuiltinTool.DOCUMENTS, "joko-document-tools-policy"],
+  [contract.SetupBuiltinTool.SSH, "joko-remote-host-policy"],
+  [contract.SetupBuiltinTool.COLLABORATION, "joko-collaboration-tools"]
+]);
+
 interface StoredPolicyOverride {
   readonly format: 1;
   readonly enabled: boolean;
@@ -114,6 +120,37 @@ export class ToolPolicySettingsRepository {
     this.#store.setSetting<StoredPolicyOverride>("target", input.targetId, key, encodeOverride(input.enabled!), this.#now());
   }
 
+  portable(includeDefaults: boolean): contract.SetupBuiltinToolSettings {
+    const declarations = new Map(this.#declarations().map(declaration => [declaration.id, declaration]));
+    const entries = [];
+    for (const [tool, id] of setupToolPolicies) {
+      const declaration = declarations.get(id);
+      if (!declaration) continue;
+      const explicit = this.#userOverride(id);
+      if (includeDefaults || explicit !== undefined) entries.push({ tool, enabled: explicit?.enabled,
+        ...(includeDefaults && { productDefaultEnabled: declaration.productDefaultEnabled }) });
+    }
+    return create(contract.SetupBuiltinToolSettingsSchema, { entries });
+  }
+
+  applyPortable(input: contract.SetupBuiltinToolSettings): { appliedFields: number; retainedFields: number } {
+    return this.#store.transaction(() => {
+      const allowed = new Map(this.portable(true).entries.map(entry => [entry.tool, entry]));
+      if (!input.entries.length || input.entries.length > allowed.size || new Set(input.entries.map(row => row.tool)).size !== input.entries.length
+        || input.entries.some(row => row.enabled === undefined || row.productDefaultEnabled !== undefined || !allowed.has(row.tool))) {
+        throw new Error("Choose explicit settings for supported portable tools.");
+      }
+      let appliedFields = 0;
+      for (const row of input.entries) {
+        const current = allowed.get(row.tool)!;
+        if (current.enabled !== undefined || current.productDefaultEnabled === row.enabled) continue;
+        this.apply({ toolProviderId: setupToolPolicies.get(row.tool)!, enabled: row.enabled, reset: false });
+        appliedFields++;
+      }
+      return { appliedFields, retainedFields: input.entries.length - appliedFields };
+    });
+  }
+
   /** Capture ordinary Tool availability once; later settings changes affect only new Sessions. */
   freezeSession(sessionId: string, targetId: string): Readonly<Record<string, boolean>> {
     const existing = this.#store.findSetting<unknown>("session", sessionId, SESSION_SNAPSHOT_KEY);
@@ -141,8 +178,12 @@ export class ToolPolicySettingsRepository {
     const key = policySettingKey(declaration.id);
     const projectOverride = optionalOverride(this.#store.findSetting<unknown>("target", targetId, key));
     if (projectOverride !== undefined) return projectOverride.enabled;
-    const userOverride = optionalOverride(this.#store.findSetting<unknown>("service", USER_SCOPE_ID, key));
+    const userOverride = this.#userOverride(declaration.id);
     return userOverride?.enabled ?? declaration.productDefaultEnabled;
+  }
+
+  #userOverride(id: string): StoredPolicyOverride | undefined {
+    return optionalOverride(this.#store.findSetting<unknown>("service", USER_SCOPE_ID, policySettingKey(id)));
   }
 
   #declarations(): readonly BridgeToolPolicyDeclaration[] {

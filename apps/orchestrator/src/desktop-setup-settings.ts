@@ -4,13 +4,13 @@ import * as contract from "@joko/contracts";
 import type { ConnectionRecord, OperationalStore } from "@joko/store";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 
-type DesktopGroup = Extract<contract.ApplySetupSettingsGroupMutation["group"], { case: "autoUpdate" | "updateChannel" | "menubar" | "windowBehavior" | "appearance" | "rendererPreferences" }>;
+type DesktopGroup = Extract<contract.ApplySetupSettingsGroupMutation["group"], { case: "autoUpdate" | "updateChannel" | "menubar" | "windowBehavior" | "appearance" | "rendererPreferences" | "keepAwake" }>;
 export function isDesktopSetupGroup(group: contract.ApplySetupSettingsGroupMutation["group"]): group is DesktopGroup {
-  return group.case === "autoUpdate" || group.case === "updateChannel" || group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences";
+  return group.case === "autoUpdate" || group.case === "updateChannel" || group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences" || group.case === "keepAwake";
 }
 
 export async function desktopSetupSnapshot(peers: DevicePeerOwner, controller: ConnectionRecord, signal: AbortSignal,
-  owner = peers.captureDesktopSetup(controller)): Promise<Partial<Pick<contract.SetupSettingsOverrides, "partial" | DesktopGroup["case"]>>> {
+  owner = peers.captureDesktopSetup(controller)): Promise<Partial<Pick<contract.SetupSettingsOverrides, "partial" | "remoteDesktopEnabled" | DesktopGroup["case"]>>> {
   if (!owner) return {};
   const capability = contract.DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS;
   try {
@@ -19,17 +19,18 @@ export async function desktopSetupSnapshot(peers: DevicePeerOwner, controller: C
         capability, effect: contract.DevicePeerEffectKind.READ_ONLY, action: { case: "readDesktopSetupSettings", value: {} } }) });
     const result = response.outcome === "completed" ? response.value as contract.DevicePeerAgentResult["payload"] : undefined;
     if (result?.case !== "desktopSetupSettings" || !isMessage(result.value, contract.DevicePeerDesktopSetupSettingsResultSchema)) return { partial: true };
-    const { autoUpdate, updateChannel, menubar, windowBehavior, appearance, rendererPreferences, partial } = result.value, id = owner.identity.targetDeviceId;
-    if ([autoUpdate, updateChannel, menubar, windowBehavior, appearance, rendererPreferences].some(group => group && group.ownerDeviceId !== id)
-      || appearance && !contract.isDesktopAppearanceStoreId(appearance.clientStoreId)) return { partial: true };
+    const { autoUpdate, updateChannel, menubar, windowBehavior, appearance, rendererPreferences, keepAwake, remoteDesktopEnabled, partial } = result.value, id = owner.identity.targetDeviceId;
+    if ([autoUpdate, updateChannel, menubar, windowBehavior, appearance, rendererPreferences, keepAwake].some(group => group && group.ownerDeviceId !== id)
+      || keepAwake?.enabled === false || appearance && !contract.isDesktopAppearanceStoreId(appearance.clientStoreId)) return { partial: true };
     owner.assertCurrent(); signal.throwIfAborted();
+    const observed = { autoUpdate, updateChannel, menubar, windowBehavior, keepAwake, remoteDesktopEnabled };
     if (appearance && contract.desktopAppearanceFields.some(key => appearance[key] !== undefined && !contract.isDesktopAppearanceValue(key, appearance[key]))) {
-      return { autoUpdate, updateChannel, menubar, windowBehavior, partial: true };
+      return { ...observed, partial: true };
     }
     if (rendererPreferences) {
-      try { contract.decodeRendererPreferences(rendererPreferences); } catch { return { autoUpdate, updateChannel, menubar, windowBehavior, appearance, partial: true }; }
+      try { contract.decodeRendererPreferences(rendererPreferences); } catch { return { ...observed, appearance, partial: true }; }
     }
-    return { autoUpdate, updateChannel, menubar, windowBehavior, appearance, rendererPreferences, ...(partial || !autoUpdate || !updateChannel ? { partial: true } : {}) };
+    return { ...observed, appearance, rendererPreferences, ...(partial || !autoUpdate || !updateChannel ? { partial: true } : {}) };
   } catch { signal.throwIfAborted(); return { partial: true }; }
 }
 
@@ -42,7 +43,7 @@ export async function applyDesktopSetup(options: { peers: DevicePeerOwner; store
   }
   let fieldCount = 1;
   let actionGroup: contract.DevicePeerApplyDesktopSetupSettingAction["group"];
-  if (group.case === "rendererPreferences" && controller.deviceId !== ownerDeviceId) {
+  if ((group.case === "rendererPreferences" || group.case === "keepAwake") && controller.deviceId !== ownerDeviceId) {
     throw new ConnectError("Review these application preferences on their receiving Desktop.", Code.PermissionDenied);
   }
   if (group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences") {
@@ -52,7 +53,7 @@ export async function applyDesktopSetup(options: { peers: DevicePeerOwner; store
     catch { throw new ConnectError("Choose supported native preferences for one destination.", Code.InvalidArgument); }
     actionGroup = group;
   } else {
-    if (group.value.enabled === undefined) throw new ConnectError("Choose an explicit Desktop setting.", Code.InvalidArgument);
+    if (group.value.enabled === undefined || group.case === "keepAwake" && group.value.enabled !== true) throw new ConnectError("Choose an explicit Desktop setting.", Code.InvalidArgument);
     actionGroup = { case: group.case, value: group.value.enabled };
   }
   const owner = peers.captureDesktopSetup(controller, ownerDeviceId);
@@ -60,7 +61,7 @@ export async function applyDesktopSetup(options: { peers: DevicePeerOwner; store
   const check = () => { options.fence(); owner.assertCurrent(); signal.throwIfAborted(); };
   check();
   let bodyHash = options.startedBodyHash;
-  if (!bodyHash && (group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences")) {
+  if (!bodyHash && (group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences" || group.case === "keepAwake")) {
     const current = await desktopSetupSnapshot(peers, controller, signal, owner);
     check();
     if (current[group.case]?.ownerDeviceId !== ownerDeviceId || group.case === "windowBehavior" &&

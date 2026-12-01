@@ -298,6 +298,9 @@ message ApplySetupSettingsGroupMutation {
     SetupDesktopWindowBehaviorSetting window_behavior = 19;
     SetupDesktopAppearanceSetting appearance = 20;
     SetupRendererPreferences renderer_preferences = 21;
+    SetupBuiltinToolSettings builtin_tools = 22;
+    SetupDesktopToggleSetting keep_awake = 23;
+    SetupDesktopToggleSetting remote_control = 24;
   }
 }
 
@@ -1361,6 +1364,9 @@ message UpsertProviderMutation {
   // Omission preserves the image source. An empty string explicitly releases
   // this Provider's bound chat credential. Otherwise select its exact Backend.
   optional string gemini_image_backend_id = 2;
+  // Compare the identity against the entire receiving catalog before creating.
+  // Takes zero as the expected revision and never replaces an existing record.
+  bool create_only = 3;
 }
 
 message DeleteProviderMutation {

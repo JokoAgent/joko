@@ -24,6 +24,7 @@ import {
 } from "@joko/remote-ssh";
 import {
   NotFoundError,
+  isTargetDeleted,
   RevisionConflictError,
   StoreError,
   type CreateRemoteHostInput,
@@ -189,6 +190,30 @@ export class RemoteHostRegistry {
     return this.#store.listRemoteHosts(this.#ownerId).length > 0;
   }
 
+  portableSetupHosts() {
+    this.assertOpen();
+    return this.#store.listRemoteHosts(this.#ownerId).flatMap(host => {
+      try {
+        const address = host.hostname.replace(/^\[|\]$/gu, "").replace(/\.$/u, "").toLowerCase();
+        const literal = address.includes(":") ? `[${address}]` : address;
+        const url = new URL(`https://${literal}`);
+        if (url.pathname !== "/" || url.search || url.hash || url.port || url.username || url.password) return [];
+        const canonical = url.hostname;
+        if (canonical === "localhost" || canonical.endsWith(".localhost") || canonical === "0.0.0.0"
+          || /^127\./u.test(canonical) || /^\[(?:::1?|::ffff:7f[\da-f]{2}:)/u.test(canonical)) return [];
+        const target = this.#store.getTarget(host.targetId);
+        const metadata = target.metadata;
+        if (isTargetDeleted(target) || typeof metadata === "object" && metadata !== null && "state" in metadata && metadata.state === "archived") return [];
+        return [{ sourceTargetId: target.descriptor.id, backendId: target.descriptor.backendId, sourceTargetName: target.descriptor.displayName,
+          hostId: host.id, hostname: host.hostname, port: host.port, user: host.user,
+          hostKeyAlgorithm: host.trust?.algorithm ?? "", hostKeyFingerprint: host.trust?.fingerprint ?? "",
+          sourceHostRevision: { value: host.revision } }];
+      } catch {
+        return [];
+      }
+    }).slice(0, 64);
+  }
+
   get(targetId: string, id: string): RemoteHostRecord {
     this.assertOpen();
     return this.#store.getRemoteHost(this.#ownerId, targetId, id);
@@ -243,6 +268,28 @@ export class RemoteHostRegistry {
     const host = this.#store.createRemoteHost({ ...input, ownerId: this.#ownerId });
     this.publish({ kind: "upserted", host });
     return host;
+  }
+
+  createWithReviewedTrust(input: RemoteHostCreate & { readonly authenticationMode: "node_key" }, expectedTargetRevision: bigint,
+    trust: RemoteHostKeyIdentity, receipt: { readonly requestId: string; readonly connectionId: string; readonly authKeyDigest: string }): RemoteHostRecord {
+    this.assertOpen();
+    const execution = this.#store.runAuthorizedOperation(receipt.connectionId, receipt.authKeyDigest,
+      { id: receipt.requestId, kind: "createReviewedRemoteHost", body: { input: { ...input, createdAt: undefined }, expectedTargetRevision, trust } }, store => {
+        const target = store.getTarget(input.targetId);
+        if (target.revision !== expectedTargetRevision) throw new RevisionConflictError("Target", input.targetId, expectedTargetRevision, target.revision);
+        const meta = target.metadata;
+        if (isTargetDeleted(target) || typeof meta === "object" && meta !== null && "state" in meta && meta.state === "archived") {
+          throw new StoreError("Choose an active project for this Remote Host.");
+        }
+        const host = store.createRemoteHost({ ...input, ownerId: this.#ownerId });
+        if (trustedEndpointHosts(store, host).some(candidate => !sameHostKey(trust, candidate.trust))) {
+          throw new RemoteSshError("HOST_KEY_CHANGED", "The receiving node already trusts a different fingerprint for this endpoint.", false);
+        }
+        return store.pinRemoteHostTrust({ ownerId: this.#ownerId, targetId: host.targetId, id: host.id,
+          expectedRevision: host.revision, algorithm: trust.algorithm, fingerprint: trust.fingerprint });
+      });
+    if (!execution.replayed) this.publish({ kind: "upserted", host: execution.value });
+    return execution.value;
   }
 
   update(input: RemoteHostUpdate): RemoteHostRecord {

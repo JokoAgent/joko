@@ -1,6 +1,6 @@
 import type { DesktopKeepAwakeSettings } from "./channels.js";
 import type { DesktopKeepAwakeController } from "./keep-awake-controller.js";
-import type { DesktopKeepAwakeSettingsStore } from "./keep-awake-settings.js";
+import type { DesktopKeepAwakeSettingsStore, PortableKeepAwakeSettingsStore } from "./keep-awake-settings.js";
 
 export interface DesktopKeepAwakeMutationResult {
   readonly settings: DesktopKeepAwakeSettings;
@@ -11,6 +11,8 @@ export interface DesktopKeepAwakeSettingsCoordinator {
   readonly initialize: () => Promise<DesktopKeepAwakeSettings>;
   readonly get: () => Promise<DesktopKeepAwakeSettings>;
   readonly setEnabled: (enabled: boolean) => Promise<DesktopKeepAwakeMutationResult>;
+  readonly readPortable: () => Promise<{ enabled?: boolean } | undefined>;
+  readonly applySetup: (scope: readonly string[], assertCurrent: () => void) => Promise<boolean>;
 }
 
 export interface DesktopKeepAwakeBroadcastWindow {
@@ -43,7 +45,7 @@ export function broadcastDesktopKeepAwakeSettings(
  * applied or compensated.
  */
 export function createDesktopKeepAwakeSettingsCoordinator(
-  store: DesktopKeepAwakeSettingsStore,
+  store: DesktopKeepAwakeSettingsStore & Partial<PortableKeepAwakeSettingsStore>,
   controller: DesktopKeepAwakeController,
   onChanged: (settings: DesktopKeepAwakeSettings) => void = () => undefined
 ): DesktopKeepAwakeSettingsCoordinator {
@@ -137,5 +139,30 @@ export function createDesktopKeepAwakeSettingsCoordinator(
     });
   };
 
-  return Object.freeze({ initialize, get, setEnabled });
+  const readPortable = () => enqueue(async () => {
+    const choice = await store.readPortable?.();
+    return choice && { enabled: choice.enabled === true ? true : undefined };
+  });
+
+  const applySetup = (scope: readonly string[], assertCurrent: () => void) => enqueue(async () => {
+    if (!store.applySetup) throw new Error("Desktop keep-awake setup is unavailable.");
+    await store.initialize();
+    const previous = store.get();
+    controller.apply(previous.enabled);
+    assertNativeProjection(previous.enabled);
+    try {
+      return await store.applySetup(scope, true, assertCurrent, () => {
+        controller.apply(true); assertNativeProjection(true);
+      });
+    } finally {
+      const current = store.get();
+      controller.apply(current.enabled);
+      assertNativeProjection(current.enabled);
+      if (current.enabled !== previous.enabled) {
+        try { onChanged(current); } catch { /* The preference remains committed. */ }
+      }
+    }
+  });
+
+  return Object.freeze({ initialize, get, setEnabled, readPortable, applySetup });
 }

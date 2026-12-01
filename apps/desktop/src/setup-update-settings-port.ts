@@ -6,6 +6,7 @@ import type { DevicePeerDesktopSetupPort } from "@joko/device-peer";
 import type { DesktopManagedOrchestratorConnection, DesktopUpdateAutoRelaunchSettings } from "./channels.js";
 import type { DesktopUpdateAutoSettingsStore } from "./update-auto-settings.js";
 import type { DesktopMenuBar } from "./menu-bar.js";
+import type { DesktopKeepAwakeSettingsCoordinator } from "./keep-awake-settings-coordinator.js";
 import type { createDesktopWindowSetupPort } from "./setup-window-behavior-port.js";
 import type { DesktopSetupAppearanceHost } from "./setup-appearance-host.js";
 import { desktopSetupKey } from "./desktop-setup-files.js";
@@ -16,6 +17,8 @@ export function createDesktopSetupUpdatePort(options: {
   current: () => boolean;
   auto: () => DesktopUpdateAutoSettingsStore;
   channel: () => DesktopUpdateChannelSettingsStore;
+  keepAwake?: () => Pick<DesktopKeepAwakeSettingsCoordinator, "readPortable" | "applySetup">;
+  remoteDesktopEnabled?: () => boolean | undefined;
   menu?: () => Pick<DesktopMenuBar, "state" | "readSetup" | "applySetup"> | undefined;
   window?: ReturnType<typeof createDesktopWindowSetupPort>;
   appearance?: Pick<DesktopSetupAppearanceHost, "read" | "apply"> & Partial<Pick<DesktopSetupAppearanceHost, "readPreferences" | "applyPreferences">>;
@@ -31,9 +34,10 @@ export function createDesktopSetupUpdatePort(options: {
     async read(check) {
       fence(check);
       const menu = options.menu?.(), supported = menu?.state().available === true;
-      const [auto, channel, menubar, window, appearance, preferences] = await Promise.all([options.auto().readPortable(), options.channel().readPortable(),
+      const [auto, channel, menubar, window, appearance, preferences, keepAwake] = await Promise.all([options.auto().readPortable(), options.channel().readPortable(),
         supported ? menu.readSetup(deviceId) : undefined, options.window?.read(deviceId), options.appearance?.read(() => fence(check)),
-        options.appearance?.readPreferences?.(() => fence(check))]);
+        options.appearance?.readPreferences?.(() => fence(check)), options.keepAwake?.().readPortable()]);
+      const remoteDesktopEnabled = options.remoteDesktopEnabled?.();
       fence(check);
       return create(DevicePeerDesktopSetupSettingsResultSchema, {
         ...(auto ? { autoUpdate: { ownerDeviceId: deviceId, ...auto } } : {}),
@@ -41,7 +45,10 @@ export function createDesktopSetupUpdatePort(options: {
         menubar, windowBehavior: window?.windowBehavior,
         appearance: appearance && { ownerDeviceId: deviceId, clientStoreId: appearance.clientStoreId, ...appearance.values },
         rendererPreferences: preferences && { ownerDeviceId: deviceId, clientStoreId: preferences.clientStoreId, ...encodeRendererPreferences(preferences.values) },
-        partial: supported && !menubar || window?.partial === true || Boolean(options.appearance && !appearance || options.appearance?.readPreferences && !preferences)
+        keepAwake: keepAwake && { ownerDeviceId: deviceId, ...keepAwake },
+        remoteDesktopEnabled,
+        partial: supported && !menubar || window?.partial === true || Boolean(options.appearance && !appearance
+          || options.appearance?.readPreferences && !preferences || options.keepAwake && !keepAwake)
       });
     },
     async apply(action, controllerDeviceId, check) {
@@ -49,6 +56,12 @@ export function createDesktopSetupUpdatePort(options: {
       current();
       if (action.ownerDeviceId !== deviceId || !action.group.case) throw new Error("The selected Desktop settings owner changed.");
       const scope = [serverId, deviceId, controllerDeviceId, action.connectionId, action.operationId];
+      if (action.group.case === "keepAwake") {
+        if (controllerDeviceId !== deviceId || action.group.value !== true || !options.keepAwake) {
+          throw new Error("Choose keep-awake on its receiving Desktop.");
+        }
+        return options.keepAwake().applySetup([...scope, "keepAwake"], current);
+      }
       if (action.group.case === "rendererPreferences") {
         const group = action.group.value;
         if (group.ownerDeviceId !== deviceId || controllerDeviceId !== deviceId || !options.appearance?.applyPreferences) {

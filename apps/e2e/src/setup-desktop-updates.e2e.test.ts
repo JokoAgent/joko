@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { create, fromBinary, type MessageInitShape } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePeerDesktopSetupPort } from "@joko/device-peer";
@@ -31,6 +31,30 @@ interface NativeWindowPort {
   read(owner: string): Promise<{ windowBehavior?: contract.SetupDesktopWindowBehaviorSetting; partial?: boolean }>;
   apply(scope: readonly string[], group: contract.SetupDesktopWindowBehaviorSetting, check: () => void): Promise<{ appliedFields: number; retainedFields: number }>;
 }
+interface NativeKeepAwake {
+  initialize(): Promise<{ enabled: boolean }>;
+  get(): Promise<{ enabled: boolean }>;
+  setEnabled(enabled: boolean): Promise<unknown>;
+  readPortable(): Promise<{ enabled?: boolean } | undefined>;
+  applySetup(scope: readonly string[], check: () => void): Promise<boolean>;
+}
+async function keepAwakeFixture(directory: string) {
+  type Blocker = { start(kind: "prevent-app-suspension"): number; stop(id: number): void; isStarted(id: number): boolean };
+  type Controller = { apply(enabled: boolean): void; isActive(): boolean };
+  const { createDesktopKeepAwakeController } = await vi.importActual<{ createDesktopKeepAwakeController(blocker: Blocker): Controller }>(
+    "../../desktop/src/keep-awake-controller.js");
+  const { createDesktopKeepAwakeSettingsStore } = await vi.importActual<{ createDesktopKeepAwakeSettingsStore(path: string): unknown }>(
+    "../../desktop/src/keep-awake-settings.js");
+  const { createDesktopKeepAwakeSettingsCoordinator } = await vi.importActual<{
+    createDesktopKeepAwakeSettingsCoordinator(store: unknown, controller: Controller): NativeKeepAwake;
+  }>("../../desktop/src/keep-awake-settings-coordinator.js");
+  let active = false;
+  const start = vi.fn((_kind: "prevent-app-suspension") => { active = true; return 1; });
+  const controller = createDesktopKeepAwakeController({ start, stop: () => { active = false; }, isStarted: () => active });
+  const port = createDesktopKeepAwakeSettingsCoordinator(createDesktopKeepAwakeSettingsStore(join(directory, "desktop-prefs", "keep-awake.json")), controller);
+  await port.initialize();
+  return { port, controller, start };
+}
 async function windowFixture(directory: string, platform: string, onInteraction: () => void) {
   const { createDesktopWindowInteractionSettingsStore } = await vi.importActual<{ createDesktopWindowInteractionSettingsStore(path: string): NativeClick }>(
     "../../desktop/src/window-interaction-settings.js");
@@ -47,8 +71,9 @@ async function windowFixture(directory: string, platform: string, onInteraction:
     interaction: () => click, close: () => close, canChangeClose: () => true, notifyInteraction, notifyClose });
   return { port, click, close, notifyInteraction, notifyClose };
 }
-async function attach(node: RealPiSystemFixture, owner: PairedClient, hostKey: string, loseReceipt: boolean | "menubar" | "appearance" | "rendererPreferences", supportedMenuFixture = false,
-  windowOptions?: { platform: string; interruptAfterClick?: boolean }, appearance?: AppearancePort) {
+async function attach(node: RealPiSystemFixture, owner: PairedClient, hostKey: string, loseReceipt: boolean | "menubar" | "appearance" | "rendererPreferences" | "keepAwake", supportedMenuFixture = false,
+  windowOptions?: { platform: string; interruptAfterClick?: boolean }, appearance?: AppearancePort, keepAwake?: NativeKeepAwake,
+  remoteDesktopEnabled?: () => boolean) {
   const { createDesktopUpdateAutoSettingsStore } = await vi.importActual<{
     createDesktopUpdateAutoSettingsStore(path: string): Native & { setAutoRelaunchOnIdle(enabled: boolean): Promise<Choice> }
   }>("../../desktop/src/update-auto-settings.js");
@@ -57,7 +82,8 @@ async function attach(node: RealPiSystemFixture, owner: PairedClient, hostKey: s
   }>("../../desktop/src/update-channel-settings.js");
   const { createDesktopSetupUpdatePort } = await vi.importActual<{ createDesktopSetupUpdatePort(options: {
     connection: { serverId: string; deviceId: string }; current(): boolean; auto(): Native; channel(): Native;
-    notifyAuto(settings: Choice): void; notifyChannel(settings: Choice): void; menu(): NativeMenu | undefined; window?: NativeWindowPort; appearance?: AppearancePort
+    notifyAuto(settings: Choice): void; notifyChannel(settings: Choice): void; menu(): NativeMenu | undefined; window?: NativeWindowPort;
+    appearance?: AppearancePort; keepAwake?(): NativeKeepAwake; remoteDesktopEnabled?(): boolean
   }): DevicePeerDesktopSetupPort }>("../../desktop/src/setup-update-settings-port.js");
   const auto = createDesktopUpdateAutoSettingsStore(join(node.rootDirectory, "desktop-prefs", "updates.json"));
   const channel = createDesktopUpdateChannelSettingsStore(join(node.rootDirectory, "desktop-prefs", "channel.json"));
@@ -79,7 +105,8 @@ async function attach(node: RealPiSystemFixture, owner: PairedClient, hostKey: s
   const abort = new AbortController(), notifyAuto = vi.fn(), notifyChannel = vi.fn();
   const window = windowOptions && await windowFixture(node.rootDirectory, windowOptions.platform, () => { if (windowOptions.interruptAfterClick) abort.abort(); });
   const port = createDesktopSetupUpdatePort({ connection: { serverId: node.application.serverId, deviceId: owner.deviceId },
-    current: () => !abort.signal.aborted, auto: () => auto, channel: () => channel, menu: () => menu, window: window?.port, appearance, notifyAuto, notifyChannel });
+    current: () => !abort.signal.aborted, auto: () => auto, channel: () => channel, menu: () => menu, window: window?.port,
+    appearance, keepAwake: keepAwake && (() => keepAwake), remoteDesktopEnabled, notifyAuto, notifyChannel });
   const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(node.rootDirectory, "recent.json"), desktopSetup: {
     read: port.read, async apply(action, controller, check) {
       const copied = await port.apply(action, controller, check);
@@ -110,6 +137,99 @@ const submit = (actor: PairedClient, payload: Payload, operationId: string = ran
 const read = async (actor: PairedClient) => (await actor.clients.settings.getSetupSettingsOverrides({})).overrides!;
 const patch = (id: "autoUpdate" | "updateChannel", ownerDeviceId: string, enabled: boolean): Payload => ({
   case: "applySetupSettingsGroup", value: { group: { case: id, value: { ownerDeviceId, enabled } } }
+});
+
+async function seedTransferableMcp(node: RealPiSystemFixture, owner: PairedClient) {
+  const credentials = node.application.credentials!;
+  const secret = "setup-https-mcp-fixture-header-value";
+  const ticket = credentials.createUploadTicket({ kind: "header_secret" });
+  credentials.upload(ticket.credentialUploadTicketId, secret);
+  const stored = await credentials.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId, displayName: "Original managed header",
+    kind: "header_secret", expiresAt: Date.now() + 60 * 60_000 });
+  const id = "portable-https-mcp", endpoint = "https://mcp-setup.test/stream";
+  const result = await submit(owner, { case: "upsertMcpServer", value: { mcpServerId: id, expectedRevision: { value: 0n },
+    server: { displayName: "Original approved service", enabled: false, transport: contract.McpTransport.HTTP_SSE,
+      transportConfig: { case: "sse", value: { endpoint } },
+      credentialBindings: [{ target: contract.McpCredentialTarget.HEADER, targetName: "Authorization", credentialReferenceId: stored.credentialReferenceId }] } } });
+  expect(result.operation?.state, result.operation?.error?.message).toBe(contract.OperationState.SUCCEEDED);
+  return { secret, stored, id, endpoint };
+}
+
+it("copies only an approved sealed HTTPS MCP header and restores the original receipt across both service restarts", { timeout: 150_000 }, async () => {
+  let source = await RealPiSystemFixture.start(), destination = await RealPiSystemFixture.start();
+  try {
+    const sourceDesktop = managed(source).owner, receiver = managed(destination).owner;
+    const requester = await source.pair("Receiving computer for MCP");
+    const unrelated = await source.pair("Other paired connection");
+    const destinationVisitor = await destination.pair("Other receiving connection");
+    const { secret, stored, id, endpoint } = await seedTransferableMcp(source, sourceDesktop);
+    const server = (await read(requester)).mcpServers?.entries.find(row => row.mcpServerId === id);
+    expect(server).toMatchObject({ endpoint, credentialsRequired: true });
+    expect(server?.credentialTransferRevision?.value).toBeGreaterThan(0n);
+    expect(Buffer.from(toBinary(contract.SetupMcpServerSchema, server!)).includes(secret)).toBe(false);
+    const transferId = randomUUID();
+    const begin = { transferId, sourceServerId: source.application.serverId, server };
+    await expect(destinationVisitor.clients.settings.prepareSetupMcpCredentialTransfer(begin)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const prepared = await receiver.clients.settings.prepareSetupMcpCredentialTransfer(begin);
+    expect(prepared.applied).toBe(false);
+    const offer = prepared.offer!;
+    expect(offer.transferId).toBe(transferId);
+    expect((await receiver.clients.settings.prepareSetupMcpCredentialTransfer({ ...begin, transferId: randomUUID() })).offer?.transferId).toBe(transferId);
+
+    const requested = await requester.clients.settings.requestSetupMcpCredentialTransfer({ offer });
+    expect(requested.review).toMatchObject({ requesterDeviceName: "Receiving computer for MCP", state: contract.SetupMcpCredentialTransferState.PENDING });
+    expect(requested.sealed).toBeUndefined();
+    expect(destination.application.mcpRouter!.list().find(row => row.id === id)).toBeUndefined();
+    await expect(unrelated.clients.settings.requestSetupMcpCredentialTransfer({ offer })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(requester.clients.settings.resolveSetupMcpCredentialTransfer({ transferId, approve: true })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const reviews = (await sourceDesktop.clients.settings.listSetupMcpCredentialTransfers({})).reviews;
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]).toMatchObject({ transferId, confirmationCode: requested.review!.confirmationCode, server: { endpoint } });
+    expect((await sourceDesktop.clients.settings.resolveSetupMcpCredentialTransfer({ transferId, approve: true })).review?.state)
+      .toBe(contract.SetupMcpCredentialTransferState.APPROVED);
+    const sealed = (await requester.clients.settings.requestSetupMcpCredentialTransfer({ offer })).sealed!;
+    expect(sealed?.ciphertext.byteLength).toBeGreaterThan(0);
+    expect(Buffer.from(sealed.ciphertext).includes(secret)).toBe(false);
+    const sourceRoot = source.rootDirectory, destinationRoot = destination.rootDirectory;
+    await Promise.all([source.close({ removeRoot: false }), destination.close({ removeRoot: false })]);
+    [source, destination] = await Promise.all([RealPiSystemFixture.start({ rootDirectory: sourceRoot }), RealPiSystemFixture.start({ rootDirectory: destinationRoot })]);
+    const reopenedRequester = source.clients(requester.authKey), reopenedReceiver = destination.clients(receiver.authKey);
+    expect((await reopenedRequester.settings.requestSetupMcpCredentialTransfer({ offer })).sealed).toEqual(sealed);
+    const tampered = Uint8Array.from(sealed.ciphertext);
+    tampered[0] = tampered[0]! ^ 1;
+    await expect(reopenedReceiver.settings.applySetupMcpCredentialTransfer({ transferId, sealed: { ...sealed, ciphertext: tampered } }))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(destination.application.mcpRouter!.list().find(row => row.id === id)).toBeUndefined();
+    const receipt = await reopenedReceiver.settings.applySetupMcpCredentialTransfer({ transferId, sealed });
+    expect(receipt).toMatchObject({ transferId, mcpServerId: id });
+    const imported = destination.application.mcpRouter!.get(id);
+    expect(imported).toMatchObject({ enabled: false, state: "disabled", version: 1n, credentialBindings: [{ name: "Authorization", configured: true }] });
+    const importedReference = imported.credentialBindings[0]!.credentialReferenceId;
+    expect(importedReference).not.toBe(stored.credentialReferenceId);
+    expect(destination.application.credentials!.resolve(importedReference)).toBe(secret);
+    expect(destination.application.credentials!.find(importedReference)?.expiresAt).toBe(stored.expiresAt);
+    expect(destination.application.credentials!.list().some(row => row.credentialReferenceId === importedReference)).toBe(true);
+    expect(await reopenedReceiver.settings.applySetupMcpCredentialTransfer({ transferId, sealed })).toEqual(receipt);
+
+    const deletion = await submit({ ...receiver, clients: reopenedReceiver }, { case: "deleteMcpServer", value: { mcpServerId: id } });
+    expect(deletion.operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    await source.application.credentials!.replaceSecret(stored.credentialReferenceId, "rotated-setup-https-mcp-fixture");
+    await expect(reopenedRequester.settings.requestSetupMcpCredentialTransfer({ offer })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const changed = (await reopenedRequester.settings.getSetupSettingsOverrides({})).overrides?.mcpServers?.entries.find(row => row.mcpServerId === id);
+    expect(changed?.credentialTransferRevision?.value).not.toBe(server?.credentialTransferRevision?.value);
+    const next = await reopenedReceiver.settings.prepareSetupMcpCredentialTransfer({ ...begin, server: changed, transferId: randomUUID() });
+    expect(next.offer?.transferId).not.toBe(transferId);
+    expect((await reopenedRequester.settings.requestSetupMcpCredentialTransfer({ offer: next.offer })).sealed).toBeUndefined();
+    const decline = await source.clients(sourceDesktop.authKey).settings.resolveSetupMcpCredentialTransfer({ transferId: next.offer!.transferId, approve: false });
+    expect(decline.review?.state).toBe(contract.SetupMcpCredentialTransferState.DECLINED);
+    expect((await reopenedRequester.settings.requestSetupMcpCredentialTransfer({ offer: next.offer })).sealed).toBeUndefined();
+    await destination.close({ removeRoot: false });
+    destination = await RealPiSystemFixture.start({ rootDirectory: destinationRoot });
+    const originalReceipt = destination.clients(receiver.authKey).settings;
+    expect((await originalReceipt.prepareSetupMcpCredentialTransfer(begin)).applied).toBe(true);
+    expect(await originalReceipt.applySetupMcpCredentialTransfer({ transferId, sealed })).toEqual(receipt);
+    expect(destination.application.mcpRouter!.list().find(row => row.id === id)).toBeUndefined();
+  } finally { await Promise.allSettled([source.close({ removeRoot: true }), destination.close({ removeRoot: true })]); }
 });
 
 async function pairBrowserWithDesktop(page: Page, node: RealPiSystemFixture, owner: PairedClient, name: string) {
@@ -190,6 +310,128 @@ it("uses the managed Desktop route, retains a late native setting and resumes th
     expect(targetHost.auto.get()).toMatchObject({ autoRelaunchOnIdle: false, isCustomized: false });
     expect(targetHost.notifyAuto).not.toHaveBeenCalled();
     expect((await submit(resumed, body, original)).operation?.result).toEqual(completed.result);
+  } finally {
+    await Promise.allSettled([sourceHost?.close(), targetHost?.close()]);
+    await Promise.allSettled([source.close({ removeRoot: true }), destination?.close({ removeRoot: true })]);
+  }
+});
+
+it("routes keep-awake through the receiving Desktop and recovers its native receipt after a newer local power choice", { timeout: 120_000 }, async () => {
+  const source = await RealPiSystemFixture.start();
+  let destination: RealPiSystemFixture | undefined, sourceHost: Awaited<ReturnType<typeof attach>> | undefined;
+  let targetHost: Awaited<ReturnType<typeof attach>> | undefined;
+  try {
+    destination = await RealPiSystemFixture.start();
+    const from = managed(source), to = managed(destination);
+    const [original, receiving] = await Promise.all([keepAwakeFixture(source.rootDirectory), keepAwakeFixture(destination.rootDirectory)]);
+    await original.port.setEnabled(true);
+    sourceHost = await attach(source, from.owner, from.hostKey, false, false, undefined, undefined, original.port);
+    targetHost = await attach(destination, to.owner, to.hostKey, "keepAwake", false, undefined, undefined, receiving.port);
+    const ready = await waitFor(() => read(from.owner), value => value.keepAwake?.enabled === true, "source keep-awake owner", 20_000);
+    expect(ready.keepAwake?.ownerDeviceId).toBe(from.owner.deviceId);
+    const target = await waitFor(() => read(to.owner), value => value.keepAwake?.ownerDeviceId === to.owner.deviceId, "receiving keep-awake owner", 20_000);
+    expect(target.keepAwake?.enabled).toBeUndefined();
+    const body: Payload = { case: "applySetupSettingsGroup", value: { group: {
+      case: "keepAwake", value: { ownerDeviceId: to.owner.deviceId, enabled: ready.keepAwake!.enabled }
+    } } };
+    const other = await destination.pair("Other authenticated device");
+    const skipped = randomUUID();
+    await expect(submit(other, body, skipped)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(destination.application.store.findOperation(skipped)).toBeUndefined();
+    const originalId = randomUUID();
+    await expect(submit(to.owner, body, originalId)).rejects.toBeDefined();
+    expect(receiving.controller.isActive()).toBe(true);
+    expect(receiving.start).toHaveBeenCalledOnce();
+    const pending = (await to.owner.clients.operation.getOperation({ operationId: originalId })).operation!;
+    expect(pending).toMatchObject({ state: contract.OperationState.RUNNING, mutation: { payload: body } });
+    await targetHost.close(); targetHost = undefined;
+    const directory = destination.rootDirectory;
+    await destination.close({ removeRoot: false });
+    destination = await RealPiSystemFixture.start({ rootDirectory: directory });
+    const reopened = { ...to.owner, clients: destination.clients(to.owner.authKey) };
+    const restarted = await keepAwakeFixture(directory);
+    expect(restarted.controller.isActive()).toBe(true);
+    expect(restarted.start).toHaveBeenCalledOnce();
+    await restarted.port.setEnabled(false);
+    targetHost = await attach(destination, reopened, to.hostKey, false, false, undefined, undefined, restarted.port);
+    await waitFor(() => read(reopened), value => value.keepAwake?.ownerDeviceId === to.owner.deviceId, "reopened receiving keep-awake owner", 20_000);
+    const recovered = (await submit(reopened, body, originalId)).operation!;
+    expect(recovered).toMatchObject({ state: contract.OperationState.SUCCEEDED, requestSha256Hex: pending.requestSha256Hex,
+      result: { payload: { case: "setupSettingsGroup", value: { appliedFields: 1, retainedFields: 0 } } } });
+    expect((await submit(reopened, body, originalId)).operation?.result).toEqual(recovered.result);
+    expect(await restarted.port.get()).toEqual({ enabled: false });
+    expect(restarted.controller.isActive()).toBe(false);
+    expect(restarted.start).toHaveBeenCalledOnce();
+    expect(original.controller.isActive()).toBe(true);
+  } finally {
+    await Promise.allSettled([sourceHost?.close(), targetHost?.close()]);
+    await Promise.allSettled([source.close({ removeRoot: true }), destination?.close({ removeRoot: true })]);
+  }
+});
+
+it("copies the managed Desktop remote-control switch through the original Device owner without assigning a controller", { timeout: 90_000 }, async () => {
+  const source = await RealPiSystemFixture.start();
+  let destination: RealPiSystemFixture | undefined, sourceHost: Awaited<ReturnType<typeof attach>> | undefined;
+  let targetHost: Awaited<ReturnType<typeof attach>> | undefined;
+  try {
+    destination = await RealPiSystemFixture.start();
+    const from = managed(source), to = managed(destination);
+    type RemoteDesktopStore = {
+      initialize(): Promise<{ enabled: boolean }>; get(): { enabled: boolean }; setEnabled(enabled: boolean): Promise<unknown>;
+    };
+    const { createDesktopRemoteDesktopSettingsStore } = await vi.importActual<{
+      createDesktopRemoteDesktopSettingsStore(path: string): RemoteDesktopStore;
+    }>("../../desktop/src/remote-desktop-settings.js");
+    const originalRemoteDesktop = createDesktopRemoteDesktopSettingsStore(join(source.rootDirectory, "desktop-prefs", "remote-desktop.json"));
+    const receivingRemoteDesktop = createDesktopRemoteDesktopSettingsStore(join(destination.rootDirectory, "desktop-prefs", "remote-desktop.json"));
+    await originalRemoteDesktop.setEnabled(true);
+    await receivingRemoteDesktop.initialize();
+    source.application.store.setSetting("service", "orchestrator", "settings.automation.computer", { format: 1, enabled: true });
+    sourceHost = await attach(source, from.owner, from.hostKey, false, false, undefined, undefined, undefined, () => originalRemoteDesktop.get().enabled);
+    targetHost = await attach(destination, to.owner, to.hostKey, false, false, undefined, undefined, undefined, () => receivingRemoteDesktop.get().enabled);
+    const sourcePermissionHints = await waitFor(() => read(from.owner), value => value.remoteDesktopEnabled === true, "source Desktop permission hint", 20_000);
+    expect(sourcePermissionHints.computerAutomationEnabled).toBe(true);
+    expect((await from.owner.clients.settings.getSetupSettingsOverrides({ inspectComputer: true })).hasSetupItems).toBe(true);
+    const originalToggle: Payload = { case: "setDeviceRemoteControlEnabled", value: { enabled: true } };
+    expect((await submit(from.owner, originalToggle)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    const ready = await waitFor(() => read(from.owner), value => value.remoteControl?.enabled === true, "source Desktop remote control", 20_000);
+    expect(ready.remoteControl?.ownerDeviceId).toBe(from.owner.deviceId);
+    const existing = await waitFor(() => read(to.owner), value => value.remoteControl?.ownerDeviceId === to.owner.deviceId, "receiving Desktop remote control", 20_000);
+    expect(existing.remoteControl?.enabled).toBeUndefined();
+    expect(existing.remoteDesktopEnabled).toBe(false);
+    expect(existing.computerAutomationEnabled).toBe(false);
+    const body: Payload = { case: "applySetupSettingsGroup", value: { group: {
+      case: "remoteControl", value: { ownerDeviceId: to.owner.deviceId, enabled: ready.remoteControl!.enabled }
+    } } };
+    const outside = await destination.pair("Other authenticated device");
+    const block = await submit(to.owner, { case: "setDeviceControllerAllowed", value: { controllerDeviceId: outside.deviceId, allowed: false } });
+    expect(block.operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    const relation = destination.application.store.getDeviceControlRelation(outside.deviceId, to.owner.deviceId);
+    const id = randomUUID();
+    await expect(submit(outside, body, id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(destination.application.store.findOperation(id)).toBeUndefined();
+    const result = (await submit(to.owner, body, id)).operation!;
+    expect(result).toMatchObject({ state: contract.OperationState.SUCCEEDED, connectionId: to.owner.connectionId,
+      result: { payload: { case: "setupSettingsGroup", value: { appliedFields: 1, retainedFields: 0 } } } });
+    expect(destination.application.store.getDevice(to.owner.deviceId).remoteControlEnabled).toBe(true);
+    expect(destination.application.store.getDeviceControlRelation(outside.deviceId, to.owner.deviceId)).toEqual(relation);
+    expect((await read(outside)).remoteControl).toBeUndefined();
+    expect((await read(outside)).remoteDesktopEnabled).toBeUndefined();
+    expect((await to.owner.clients.settings.getSettings({})).settings?.setupOverrides?.remoteDesktopEnabled).toBeUndefined();
+    expect(receivingRemoteDesktop.get().enabled).toBe(false);
+    expect(destination.application.computerAutomation!.enabled()).toBe(false);
+    expect((await submit(to.owner, body)).operation?.result?.payload).toMatchObject({ case: "setupSettingsGroup", value: { appliedFields: 0, retainedFields: 1 } });
+    expect((await submit(to.owner, { case: "setDeviceRemoteControlEnabled", value: { enabled: false } })).operation?.state)
+      .toBe(contract.OperationState.SUCCEEDED);
+    await targetHost.close(); targetHost = undefined;
+    const directory = destination.rootDirectory;
+    await destination.close({ removeRoot: false });
+    destination = await RealPiSystemFixture.start({ rootDirectory: directory });
+    const reopened = { ...to.owner, clients: destination.clients(to.owner.authKey) };
+    expect((await submit(reopened, body, id)).operation?.result).toEqual(result.result);
+    expect((await reopened.clients.operation.getOperation({ operationId: id })).operation?.requestSha256Hex).toBe(result.requestSha256Hex);
+    expect(destination.application.store.getDevice(to.owner.deviceId).remoteControlEnabled).toBe(false);
+    expect(source.application.store.getDevice(from.owner.deviceId).remoteControlEnabled).toBe(true);
   } finally {
     await Promise.allSettled([sourceHost?.close(), targetHost?.close()]);
     await Promise.allSettled([source.close({ removeRoot: true }), destination?.close({ removeRoot: true })]);
@@ -304,6 +546,56 @@ it("resumes the original Windows settings group across two services after the ac
 });
 
 const mounted = process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR ? it : it.skip;
+mounted("reviews the same code in two managed Desktop settings and saves the MCP server through the real browser route", { timeout: 180_000 }, async () => {
+  const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR!;
+  const destination = await RealPiSystemFixture.start({ webDirectory });
+  const source = await RealPiSystemFixture.start({ webDirectory, corsOrigins: [destination.baseUrl] });
+  const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  try {
+    const from = managed(source), to = managed(destination);
+    const { id, secret } = await seedTransferableMcp(source, from.owner);
+    const open = async (fixture: RealPiSystemFixture, actor: PairedClient, name: string) => {
+      const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 960 } });
+      await routeFixtureDiscovery(context, fixture.baseUrl);
+      return (await mountAppearanceRenderer(context, fixture.baseUrl, { connection: {
+        profileId: actor.connectionId, deviceId: actor.deviceId, serverId: fixture.application.serverId, name, origin: fixture.baseUrl
+      }, credentials: new Map([[actor.connectionId, actor.authKey]]) })).page;
+    };
+    const [sourcePage, receiverPage] = await Promise.all([open(source, from.owner, "MCP source Desktop"), open(destination, to.owner, "MCP receiver Desktop")]);
+    await sourcePage.getByRole("button", { name: "Connect locally", exact: true }).click();
+    await pairMountedNode(receiverPage, source, "MCP receiver requesting setup");
+    await receiverPage.getByRole("button", { name: "Disconnect", exact: true }).click();
+    await receiverPage.getByRole("button", { name: "Connect locally", exact: true }).click();
+    await receiverPage.locator(".connection-card").waitFor({ state: "hidden" });
+    await receiverPage.evaluate(() => { location.hash = "#/settings/general"; });
+    const migration = receiverPage.locator("section.settings-card").filter({ has: receiverPage.getByRole("heading", { name: "Migrate settings", exact: true }) });
+    await migration.getByRole("combobox").selectOption({ index: 1 });
+    await migration.getByRole("button", { name: "Preview source settings" }).click();
+    await migration.getByRole("button", { name: "Review MCP server" }).click();
+    await migration.getByRole("button", { name: "Request credential transfer" }).click();
+    const pending = migration.getByText(/Confirm that its approval request shows/u);
+    await pending.waitFor();
+    const code = (await pending.innerText()).match(/\b[A-F\d]{8}\b/u)?.[0];
+    expect(code).toBeTruthy();
+    expect(destination.application.mcpRouter!.list().find(row => row.id === id)).toBeUndefined();
+    await sourcePage.evaluate(() => { location.hash = "#/settings/tools/mcp"; });
+    const approvals = sourcePage.getByRole("region", { name: "MCP credential transfer requests" });
+    await approvals.getByText(code!, { exact: false }).waitFor();
+    await approvals.getByRole("button", { name: "Approve transfer", exact: true }).click();
+    await approvals.getByRole("button", { name: "Approve transfer", exact: true }).waitFor({ state: "hidden" });
+    const send = receiverPage.waitForRequest(request => request.url().endsWith("/joko.v1.SettingsService/ApplySetupMcpCredentialTransfer"));
+    await migration.getByRole("button", { name: "Check source approval", exact: true }).click();
+    await migration.getByText(/The MCP server and its credentials are saved/u).waitFor();
+    expect((await send).postDataBuffer()?.includes(secret)).toBe(false);
+    const transferred = destination.application.mcpRouter!.get(id);
+    expect(transferred).toMatchObject({ enabled: false, credentialBindings: [{ name: "Authorization", configured: true }] });
+    expect(destination.application.credentials!.resolve(transferred.credentialBindings[0]!.credentialReferenceId)).toBe(secret);
+  } finally {
+    await browser.close();
+    await Promise.allSettled([source.close({ removeRoot: true }), destination.close({ removeRoot: true })]);
+  }
+});
+
 mounted("imports application preferences only from the reviewing managed document and recovers its original database receipt", { timeout: 180_000 }, async () => {
   const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR!;
   let destination = await RealPiSystemFixture.start({ webDirectory });

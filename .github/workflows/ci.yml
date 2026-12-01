@@ -18,6 +18,7 @@ on:
           - browser-regressions
           - device-authorization
           - orchestrator-regressions
+          - portable-settings
       platform:
         description: Platform for manual verification
         type: choice
@@ -33,7 +34,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.scope == 'windows-native' && '-windows-native' || inputs.scope == 'windows-runtime-diagnostics' && '-windows-runtime-diagnostics' || inputs.scope == 'desktop-product' && format('-desktop-product-{0}', github.sha) || inputs.scope == 'browser-regressions' && format('-browser-regressions-{0}', github.sha) || inputs.scope == 'device-authorization' && format('-device-authorization-{0}', github.sha) || inputs.scope == 'orchestrator-regressions' && format('-orchestrator-regressions-{0}', github.sha) || inputs.scope == 'full' && github.event_name == 'workflow_dispatch' && format('-full-{0}', github.sha) || '' }}${{ github.event_name == 'workflow_dispatch' && format('-platform-{0}', inputs.platform || 'all') || '' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.scope == 'windows-native' && '-windows-native' || inputs.scope == 'windows-runtime-diagnostics' && '-windows-runtime-diagnostics' || inputs.scope == 'desktop-product' && format('-desktop-product-{0}', github.sha) || inputs.scope == 'browser-regressions' && format('-browser-regressions-{0}', github.sha) || inputs.scope == 'device-authorization' && format('-device-authorization-{0}', github.sha) || inputs.scope == 'orchestrator-regressions' && format('-orchestrator-regressions-{0}', github.sha) || inputs.scope == 'portable-settings' && format('-portable-settings-{0}', github.sha) || inputs.scope == 'full' && github.event_name == 'workflow_dispatch' && format('-full-{0}', github.sha) || '' }}${{ github.event_name == 'workflow_dispatch' && format('-platform-{0}', inputs.platform || 'all') || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -97,7 +98,7 @@ jobs:
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/standalone-claude-rejection.e2e.test.ts src/standalone-keyless.e2e.test.ts src/standalone-compaction.e2e.test.ts src/standalone-plan.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/standalone-web-cli.e2e.test.ts -t 'checks installed standalone profiles|plans and reports paired standalone trials|selects a standalone|uses the selected Pi MCP deadline|fences an external standalone MCP|runs two sequential Pi BYOM turns|records external SIGTERM|attributes the standalone Pi timeout'
   portable-settings:
-    if: ${{ inputs.scope == 'orchestrator-regressions' }}
+    if: ${{ inputs.scope == 'orchestrator-regressions' || inputs.scope == 'portable-settings' }}
     name: Portable settings and original receipts
     runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: ${{ inputs.platform == 'windows' && 45 || 30 }}
@@ -123,7 +124,7 @@ jobs:
           test -f apps/web/dist/index.html || pnpm --filter @joko/web build
           echo "browser=$browser" >> "$GITHUB_OUTPUT"
           node -e "require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, 'web='+require('node:path').resolve('apps/web/dist')+'\n')"
-      - name: Verify portable group settings and original receipts on two paired nodes
+      - name: Check portable settings owners and previews
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
         env: &mounted_env
           JOKO_BROWSER_EXECUTABLE: ${{ steps.portable_browser.outputs.browser }}
@@ -131,18 +132,35 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/runtime-governance-settings.test.ts src/setup-silent-stop-auto-resume.test.ts src/model-catalog-image-input.test.ts src/model-catalog-base-display.test.ts src/model-source-catalog.test.ts src/local-model-catalog-settings.test.ts src/local-model-catalog-validation.test.ts src/managed-model-runtime-controller.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/mcp-router.test.ts -t 'exports only portable remote MCP settings'
           pnpm --filter @joko/local-model-runtime exec vitest run --reporter=verbose src/manager.test.ts src/curated-catalog.test.ts src/local-catalog-overrides.test.ts src/llama-cpp-manager.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ProviderSettings.model-advanced.test.tsx src/components/ManagedModelRuntimeSettings.test.tsx
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'carries the full original two-frame GIF'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'uses the bound Claude model catalog image correction'
           pnpm --filter @joko/web exec vitest run src/components/ObjectiveIndicator.test.tsx src/components/NewSessionPage.command-palette.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-migration.test.ts src/setup-first-preview.test.ts src/desktop-menu-bar.test.tsx src/dev/VisualHarness.personalization.test.tsx src/dev/VisualHarness.tool-policy.test.tsx
-          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/menu-bar.test.ts test/native-menu-bar-build.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-skill-migration.test.ts src/components/SkillMarketTools.test.tsx src/gateway.skill.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.partner-source.test.tsx -t 'Partner directory read from a retained view'
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-migration.e2e.test.ts src/setup-first-preview.e2e.test.ts src/setup-media-model-display.e2e.test.ts
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-desktop-updates.e2e.test.ts
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-skills.e2e.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/menu-bar.test.ts test/native-menu-bar-build.test.ts test/device-boolean-settings.test.ts test/keep-awake-settings-coordinator.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-skill-migration.test.ts src/setup-extension-migration.test.ts src/setup-extension-git.test.ts src/components/SkillMarketTools.test.tsx src/gateway.skill.test.ts
+      - name: Verify settings and configuration receipts on two paired nodes
+        if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
+        env: *mounted_env
+        shell: bash
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-migration.e2e.test.ts src/setup-first-preview.e2e.test.ts src/setup-media-model-display.e2e.test.ts
+      - name: Verify original Desktop settings through their native owner
+        if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
+        env: *mounted_env
+        shell: bash
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-desktop-updates.e2e.test.ts
+      - name: Verify reviewed SSH host creation and its original key and trust receipt
+        if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/ssh-keys.e2e.test.ts
+      - name: Verify reviewed skills and plugin installation receipts
+        if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
+        env: *mounted_env
+        shell: bash
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-skills.e2e.test.ts src/setup-extensions.e2e.test.ts
   portable-collaboration:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Native workspaces, task inputs and collaboration
@@ -577,7 +595,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
   verify:
-    if: ${{ inputs.scope != 'windows-runtime-diagnostics' && inputs.scope != 'orchestrator-regressions' }}
+    if: ${{ inputs.scope != 'windows-runtime-diagnostics' && inputs.scope != 'orchestrator-regressions' && inputs.scope != 'portable-settings' }}
     name: ${{ matrix.os }} / Node 24.19 / ${{ matrix.workload }}${{ inputs.scope == 'windows-native' && ' / native regressions' || '' }}
     runs-on: ${{ matrix.os }}
     # Windows product jobs have hit the job deadline after packaging and before full smoke could finish.
