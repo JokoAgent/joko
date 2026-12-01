@@ -6,6 +6,9 @@ import type { ExtensionOAuthAuthorization } from "@joko/contracts";
 const RESULT_STYLE = `:root{color-scheme:light;--bg:#f2f2f2;--surface:#fafafa;--text:#0d0d0d;--accent:#ff9800}@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0d0d0d;--surface:#151515;--text:#f2f2f2}}body{margin:24px;font:16px/1.5 system-ui;color:var(--text);background:var(--bg)}main{max-width:480px;margin:48px auto;padding:24px;border-radius:16px;background:var(--surface)}h1{margin:0 0 16px;font-size:24px;color:var(--accent)}p{margin:0 0 12px}`;
 
 export function validateExtensionOAuthOffer(offer: ExtensionOAuthAuthorization): void {
+  if (/[\u0000-\u001f\u007f]/u.test(offer.callbackUrl) || /[\u0000-\u001f\u007f]/u.test(offer.authorizeUrl)) {
+    throw new Error("Invalid plugin authorization offer.");
+  }
   const callback = new URL(offer.callbackUrl), authorize = new URL(offer.authorizeUrl);
   if (callback.protocol !== "http:" || callback.hostname !== "127.0.0.1" || !callback.port || Number(callback.port) < 1024
     || callback.username || callback.password || callback.search || callback.hash || callback.pathname !== "/callback"

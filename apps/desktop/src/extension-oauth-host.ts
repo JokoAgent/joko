@@ -65,7 +65,7 @@ export class DesktopExtensionOAuthHost {
               await client.completeCallback({ flowId, credentialUploadTicketId: ticket.ticketId }, { signal: abort.signal }); assertCurrent();
               } finally { input.fill(0); }
             }, assertCurrent);
-            assertCurrent(); await this.deps.openExternal(flow.authorization.authorizeUrl); assertCurrent();
+            assertCurrent(); await this.deps.openExternal(new URL(flow.authorization.authorizeUrl).href); assertCurrent();
           }
           await delay(500, undefined, { signal: abort.signal });
         }

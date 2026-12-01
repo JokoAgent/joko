@@ -101,13 +101,30 @@ export function createDedicatedHardwareMainController<Owner>(options: {
   readonly onPreviewInput?: (owner: Owner, input: DedicatedHardwarePreviewInput) => void;
 }): DedicatedHardwareMainController<Owner> {
   const ownersEqual = options.ownersEqual ?? Object.is;
+  const customOwnersEqual = options.ownersEqual !== undefined;
   const reads = new Map<DedicatedHardwareModelId, DedicatedHardwareSettingsRead>();
   const connections = new Map<DedicatedHardwareModelId, DedicatedHardwareConnectionSnapshot>();
   const selections = new Map<DedicatedHardwareModelId, DedicatedHardwareTaskSlotSelection>();
   let catalog = EMPTY_CATALOG;
   let catalogCursor = EMPTY_CATALOG;
   let primary: { readonly owner: Owner; readonly visible: boolean } | undefined;
-  const retiredOwners: Owner[] = [];
+  const retiredObjectOwners = new WeakSet<object>();
+  const retiredFallbackOwners: Owner[] = [];
+  const isOwnerRetired = (owner: Owner): boolean => {
+    if (!customOwnersEqual && owner !== null && typeof owner === "object") {
+      return retiredObjectOwners.has(owner);
+    }
+    return retiredFallbackOwners.some((retired) => ownersEqual(retired, owner));
+  };
+  const markOwnerRetired = (owner: Owner): void => {
+    if (!customOwnersEqual && owner !== null && typeof owner === "object") {
+      retiredObjectOwners.add(owner);
+      return;
+    }
+    if (!retiredFallbackOwners.some((retired) => ownersEqual(retired, owner))) {
+      retiredFallbackOwners.push(owner);
+    }
+  };
   let revealOccurrence = 0n;
   let preview: { readonly model: DedicatedHardwareModelId; readonly owner: Owner } | undefined;
   let initialized = false;
@@ -271,7 +288,7 @@ export function createDedicatedHardwareMainController<Owner>(options: {
       const parsed = parseDedicatedHardwareTaskCatalog(value);
       if (parsed === undefined) throw new TypeError("Invalid dedicated hardware task catalog.");
       if (primary === undefined || !ownersEqual(primary.owner, owner) ||
-        retiredOwners.some((retired) => ownersEqual(retired, owner))) return projectState();
+        isOwnerRetired(owner)) return projectState();
       if (!catalogMayAdvance(catalogCursor, parsed)) return projectState();
       if (JSON.stringify(parsed) === JSON.stringify(catalog)) return projectState();
       catalog = parsed;
@@ -282,13 +299,13 @@ export function createDedicatedHardwareMainController<Owner>(options: {
     setPrimaryWindowVisible: (owner, visible) => {
       assertReady();
       if (typeof visible !== "boolean") throw new TypeError("Primary window visibility must be explicit.");
-      if (retiredOwners.some((retired) => ownersEqual(retired, owner))) return;
+      if (isOwnerRetired(owner)) return;
       const current = primary;
       if (current !== undefined && ownersEqual(current.owner, owner) && current.visible === visible) return;
       const ownerChanged = current === undefined || !ownersEqual(current.owner, owner);
       if (ownerChanged) {
         if (current !== undefined) {
-          retiredOwners.push(current.owner);
+          markOwnerRetired(current.owner);
           if (preview !== undefined && ownersEqual(preview.owner, current.owner)) retireModelPreview(preview.model);
         }
         catalogCursor = EMPTY_CATALOG;
@@ -300,14 +317,14 @@ export function createDedicatedHardwareMainController<Owner>(options: {
     playWindowReveal: (owner) => {
       assertReady();
       if (primary?.visible !== true || !ownersEqual(primary.owner, owner) ||
-        retiredOwners.some((retired) => ownersEqual(retired, owner))) return;
+        isOwnerRetired(owner)) return;
       if (revealOccurrence >= MAX_REVEAL_OCCURRENCE) return;
       revealOccurrence += 1n;
       for (const model of DEDICATED_HARDWARE_MODEL_IDS) publishLightingState(model);
     },
     setPreview: (model, owner, enabled) => {
       assertReady();
-      if (retiredOwners.some((retired) => ownersEqual(retired, owner))) {
+      if (isOwnerRetired(owner)) {
         throw new Error("Dedicated hardware preview owner is retired.");
       }
       const read = reads.get(model)!;
@@ -335,7 +352,7 @@ export function createDedicatedHardwareMainController<Owner>(options: {
     },
     retireOwner: (owner) => {
       if (disposed || !initialized) return;
-      if (!retiredOwners.some((retired) => ownersEqual(retired, owner))) retiredOwners.push(owner);
+      markOwnerRetired(owner);
       if (primary !== undefined && ownersEqual(primary.owner, owner)) {
         primary = undefined;
         catalogCursor = EMPTY_CATALOG;
