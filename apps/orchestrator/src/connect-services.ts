@@ -472,6 +472,8 @@ import { applySetupAuxiliaryModels, applySetupSubagentSettings, setupSubagentOve
 import { applySetupModelVisibility, setupModelVisibility } from "./setup-model-visibility.js";
 import { applySetupModelPrices, setupModelPriceOverrides } from "./setup-model-prices.js";
 import { effectiveGoalLimits, readGoalPatch, setupGoalOverrides } from "./setup-goal-settings.js";
+import { readTidyCadence, restoreTidyResult, tidyResult, tidyStatus } from "./global-memory-tidy-contract.js";
+import type { GlobalMemoryTidy, TidyResult } from "./global-memory-tidy.js";
 import {
   createModelRouteCatalog,
   normalizePromptRecommendationSettings,
@@ -646,6 +648,7 @@ export interface ConnectServiceDependencies {
   readonly sessionContextBudget?: SessionContextBudgetCoordinator;
   readonly messageSearch?: MessageSearchEmbeddingCoordinator;
   readonly makerMemory?: MakerMemoryController;
+  readonly globalMemoryTidy?: GlobalMemoryTidy;
   readonly partnerGroupRuntime?: OrchestratorApplication["partnerGroupRuntime"];
   readonly visionBridge?: VisionBridgeCoordinator;
   readonly promptPrediction?: PromptPredictionService;
@@ -1090,6 +1093,7 @@ function jokoConnectCode(error: import("@joko/core").PublicError): Code {
 
 interface OperationOutcome {
   readonly accepted: boolean;
+  readonly globalMemoryTidy?: TidyResult;
   readonly setupSettingsGroup?: { readonly appliedFields: number; readonly retainedFields: number; readonly priorityChanged?: boolean;
     readonly nativeMemoryChanges?: "all" | readonly string[]; readonly smartRoutingBackendId?: string; readonly refreshModelAccess?: boolean };
   readonly workspaceTextFileWriteJson?: string;
@@ -1491,6 +1495,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     ...(application.sessionContextBudget === undefined ? {} : { sessionContextBudget: application.sessionContextBudget }),
     ...(application.messageSearch === undefined ? {} : { messageSearch: application.messageSearch }),
     ...(application.makerMemory === undefined ? {} : { makerMemory: application.makerMemory }),
+    ...(application.globalMemoryTidy === undefined ? {} : { globalMemoryTidy: application.globalMemoryTidy }),
     ...(application.partnerGroupRuntime === undefined ? {} : { partnerGroupRuntime: application.partnerGroupRuntime }),
     ...(application.visionBridge === undefined ? {} : { visionBridge: application.visionBridge }),
     ...(application.promptPrediction === undefined ? {} : { promptPrediction: application.promptPrediction }),
@@ -7267,6 +7272,9 @@ function operationResult(
   if (outcome.accepted && outcome.workspaceTextFileWriteJson !== undefined) return create(contract.OperationResultSchema, {
     payload: { case: "workspaceTextFileWrite", value: fromJsonString(contract.WriteWorkspaceTextFileResponseSchema, outcome.workspaceTextFileWriteJson) }
   });
+  if (outcome.accepted && outcome.globalMemoryTidy) return create(contract.OperationResultSchema, {
+    payload: { case: "globalMemoryTidy", value: tidyResult(outcome.globalMemoryTidy) }
+  });
   if (outcome.accepted && outcome.setupSettingsGroup) return create(contract.OperationResultSchema, {
     payload: { case: "setupSettingsGroup", value: create(contract.SetupSettingsGroupResultSchema, {
       appliedFields: outcome.setupSettingsGroup.appliedFields, retainedFields: outcome.setupSettingsGroup.retainedFields
@@ -7857,6 +7865,7 @@ export function outcomeFromRecord(record: OperationRecord<unknown>): OperationOu
     const gitPush = asRecord(response["workspaceGitPush"]);
     const scheduleDeletion = asRecord(response["scheduleDeletion"]);
     const setup = asRecord(response["setupSettingsGroup"]);
+    const maintenance = restoreTidyResult(response["globalMemoryTidy"]);
     const appliedFields = setup["appliedFields"], retainedFields = setup["retainedFields"];
     const memoryReset = response["memoryReset"];
     const withdrawal = asRecord(response["providerModelWithdrawalReview"]);
@@ -7865,6 +7874,7 @@ export function outcomeFromRecord(record: OperationRecord<unknown>): OperationOu
       ...(typeof appliedFields === "number" && Number.isSafeInteger(appliedFields) && appliedFields >= 0
         && typeof retainedFields === "number" && Number.isSafeInteger(retainedFields) && retainedFields >= 0
         ? { setupSettingsGroup: { appliedFields, retainedFields } } : {}),
+      ...(maintenance ? { globalMemoryTidy: maintenance } : {}),
       ...(typeof response["workspaceTextFileWriteJson"] === "string" ? { workspaceTextFileWriteJson: response["workspaceTextFileWriteJson"] } : {}),
       ...(response["providerAccountReset"] === undefined ? {} : { providerAccountReset: accountResetResultFromRecord(response["providerAccountReset"]) }),
       ...(typeof withdrawal["reviewId"] === "string" && typeof withdrawal["backendId"] === "string"
@@ -15263,6 +15273,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
       sessionRuntimeFallbackCustomized: sessionRuntimeFallbackCustomized(dependencies.store)
     }),
     memory: create(contract.MemorySettingsSchema, {
+      globalTidy: dependencies.globalMemoryTidy && tidyStatus(dependencies.globalMemoryTidy),
       makerEnabled: memoryState?.makerEnabled ?? false,
       makerSupport,
       makerReason,
@@ -20734,6 +20745,20 @@ async function dispatchMutation(
         }
       }
       return presented(execution);
+    }
+    case "setGlobalMemoryTidyCadence": {
+      const owner = dependencies.globalMemoryTidy;
+      if (!owner) return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "Memory tidy is unavailable on this node.");
+      const cadence = readTidyCadence(payload.value);
+      return presented(await host.mutate({ operationId, connection, body: mutation, kind: payload.case, commit: () => {
+        owner.setCadence(cadence);
+        return { accepted: true, resultCase: "settings" as const, entityId: "settings" };
+      } }));
+    }
+    case "runGlobalMemoryTidy": {
+      const owner = dependencies.globalMemoryTidy;
+      if (!owner) return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "Memory tidy is unavailable on this node.");
+      return presented(await owner.manual(operationId, connection, mutation));
     }
     case "updateGoalSettings": {
       const owner = dependencies.runtimeGovernance;

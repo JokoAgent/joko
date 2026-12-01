@@ -293,6 +293,8 @@ import { PartnerSessionTaskTools } from "./partner-session-task-tools.js";
 import { PartnerRoutineStore } from "@joko/store";
 import { PartnerRoutineManager } from "./partner-routine-manager.js";
 import { PartnerNightlyLearning } from "./partner-nightly-learning.js";
+import { createGlobalMemoryTidy } from "./global-memory-tidy-runtime.js";
+import type { GlobalMemoryTidy } from "./global-memory-tidy.js";
 import { canSendFollowUpTaskMessage, PartnerAutonomyManager } from "./partner-autonomy.js";
 import { PartnerTodoManager } from "./partner-todos.js";
 import { PartnerMessagingRuntime, PartnerMessagingTools } from './partner-messaging.js';
@@ -619,6 +621,7 @@ export interface OrchestratorApplication {
   readonly sessionContextBudget?: SessionContextBudgetCoordinator;
   readonly messageSearch?: MessageSearchEmbeddingCoordinator;
   readonly makerMemory?: MakerMemoryController;
+  readonly globalMemoryTidy?: GlobalMemoryTidy;
   readonly partnerMemoryPreferences?: PartnerMemoryPreferences;
   readonly partnerConnections?: PartnerConnectionsManager;
   readonly partnerSkills?: PartnerSkillsManager;
@@ -1853,6 +1856,7 @@ export async function createOrchestratorApplication(
   let startupHistoryMaintenance: HistoryMaintenance | undefined;
   let startupCleanupHandled = false;
   let startupRoutineRuntime: ExtensionRoutineRuntime | undefined;
+  let globalMemoryTidy: GlobalMemoryTidy | undefined;
   let startupCardRuntime: ExtensionCardRuntime | undefined;
   let startupHostedAgents: HostedAgentRuntime | undefined;
   let startupExtensionCards: ExtensionCardsManager | undefined;
@@ -3097,8 +3101,8 @@ export async function createOrchestratorApplication(
   partnerLearning = new PartnerLearningManager({ store, profiles: partnerStore, partners, memory: makerMemory,
     assertMessagingSource: item => partnerMessaging!.assertQueueCurrent(item),
     skills: partnerSkills, auxiliary: auxiliaryText });
-  partnerRoutines.setNightlyLearning(new PartnerNightlyLearning({ store, memory: makerMemory, skills: partnerSkills,
-    learning: partnerLearning, auxiliary: auxiliaryText }));
+  const nightly = new PartnerNightlyLearning({ store, memory: makerMemory, skills: partnerSkills, learning: partnerLearning, auxiliary: auxiliaryText });
+  partnerRoutines.setNightlyLearning(nightly);
   const unregisterPartnerSkillTools = mcpRouter.registerBridgeToolProvider(new PartnerSkillsToolProvider(partnerSkills));
   const unregisterPartnerCapabilityTools = mcpRouter.registerBridgeToolProvider(new PartnerCapabilityTools(partnerConnections,
     sessionId => sessionHost.requestServiceRuntimeRefresh(sessionId)));
@@ -3107,6 +3111,8 @@ export async function createOrchestratorApplication(
   const unregisterPartnerRoutineTools = mcpRouter.registerBridgeToolProvider(new PartnerRoutineTools(
     partnerRoutines, partnerProfileTools, scheduleHookScripts, scheduleRunNotifications));
   appDefaultModels = new AppDefaultModelCoordinator(store, () => sessionHost.appDefaultModelChoices(), () => partners.followAppDefaultModel());
+  globalMemoryTidy = createGlobalMemoryTidy({ store, partners, memory: makerMemory, skills: partnerSkills, learning: partnerLearning, nightly,
+    appDefaults: appDefaultModels, registry: backendInstances, routes: modelRoutes });
   const unregisterAppDefaultModelTools = mcpRouter.registerBridgeToolProvider(new AppDefaultModelTools(appDefaultModels, partnerProfileTools));
   const partnerWorkingStatus = new PartnerWorkingStatusManager({ store, partners, auxiliary: auxiliaryText });
   partnerGroupWorkspaces = new PartnerGroupWorkspaces(store, config.dataDirectory);
@@ -3754,6 +3760,7 @@ export async function createOrchestratorApplication(
     await partnerRoutines.start();
     await partnerHomes.recover();
     await partnerImports.recover();
+    globalMemoryTidy.start();
     await extensionRoutineRuntime.start();
     await extensionCardRuntime.start();
     armMaintenance();
@@ -3795,6 +3802,7 @@ export async function createOrchestratorApplication(
     await attempt(() => extensionLibraries.close());
     await attempt(() => extensionMainViews.close());
     await attempt(() => extensionPackagePublisher.close());
+    await attempt(() => globalMemoryTidy?.close());
     await attempt(() => partnerRoutines?.stop());
     await attempt(() => scheduler.stop());
     await attempt(() => mobilePush.close());
@@ -4019,6 +4027,7 @@ export async function createOrchestratorApplication(
     sessionContextBudget,
     messageSearch,
     makerMemory,
+    globalMemoryTidy,
     partnerMemoryPreferences,
     partnerConnections,
     partnerSkills,
@@ -4113,6 +4122,7 @@ export async function createOrchestratorApplication(
         await attempt(() => extensionMainViews.close());
         await attempt(() => extensionPackagePublisher.close());
         if (maintenanceTimer !== undefined) clearInterval(maintenanceTimer);
+        await attempt(() => globalMemoryTidy?.close());
         await attempt(() => partnerRoutines?.stop());
         await attempt(() => scheduler.stop());
         // Drain ACP receipts while the task and messaging authorities can still validate their owners.
@@ -4250,6 +4260,7 @@ export async function createOrchestratorApplication(
     await attempt(() => extensionNetwork.dispose());
     await attempt(() => extensionOAuth.dispose());
     await attempt(() => extensionOAuthAccounts.dispose());
+    await attempt(() => globalMemoryTidy?.close());
     await attempt(() => startupRoutineRuntime?.stop());
     await attempt(() => extensionLibraries.close());
     await attempt(() => extensionMainViews.close());

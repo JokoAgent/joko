@@ -259,6 +259,8 @@ message OperationMutation {
     ApplyOfflineInboxIntentMutation apply_offline_inbox_intent = 237;
     ApplySetupSettingsGroupMutation apply_setup_settings_group = 238;
     UpdateGoalSettingsMutation update_goal_settings = 239;
+    SetGlobalMemoryTidyCadenceMutation set_global_memory_tidy_cadence = 240;
+    RunGlobalMemoryTidyMutation run_global_memory_tidy = 241;
   }
 }
 
@@ -291,6 +293,15 @@ message UpdateGoalSettingsMutation {
   SetupGoalSettings patch = 1;
   bool reset_all = 2;
 }
+
+message SetGlobalMemoryTidyCadenceMutation {
+  oneof choice {
+    MemoryTidyCadence cadence = 1;
+    bool restore_default = 2;
+  }
+}
+
+message RunGlobalMemoryTidyMutation {}
 
 message UpdateProviderAccountResetSettingsMutation {
   string backend_id = 1;
@@ -1820,6 +1831,7 @@ message OperationResult {
     ProviderModelWithdrawalReview provider_model_withdrawal_review = 39;
     WriteWorkspaceTextFileResponse workspace_text_file_write = 40;
     SetupSettingsGroupResult setup_settings_group = 41;
+    GlobalMemoryTidyResult global_memory_tidy = 42;
   }
 }
 

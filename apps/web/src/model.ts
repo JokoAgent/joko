@@ -5359,6 +5359,7 @@ export interface SettingsView {
     readonly customized: boolean;
   };
   readonly memory: {
+    readonly globalTidy?: import("@joko/contracts").GlobalMemoryTidyStatus;
     readonly makerEnabled: boolean;
     readonly makerSupported: boolean;
     readonly makerReason: string;

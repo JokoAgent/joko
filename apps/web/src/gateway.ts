@@ -1109,6 +1109,9 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   inspectSetupDestination?(signal: AbortSignal): Promise<boolean>;
   applySetupSettingsGroup?(group: import("./setup-migration.js").SetupGroupPreview, operationId: string, signal: AbortSignal): Promise<Operation>;
   readSetupSettingsOperation?(operationId: string, signal: AbortSignal): Promise<Operation | undefined>;
+  readMemoryTidyStatus?(signal: AbortSignal): Promise<import("@joko/contracts").GlobalMemoryTidyStatus | undefined>;
+  setMemoryTidyCadence?(cadence: import("@joko/contracts").MemoryTidyCadence | undefined): Promise<void>;
+  runGlobalMemoryTidy?(id: string, signal: AbortSignal): Promise<Operation>;
   inputHandoffApi(openLive?: (peer: DevicePeerRouteIdentity, requestId: string, signal: AbortSignal) => Promise<void>): InputHandoffApi;
   providerSharingApi(): ProviderSharingApi;
   partnerNetworkApi(): PartnerNetworkApi;
@@ -11919,6 +11922,19 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return (await createClient(OperationService, this.requireTransport()).getOperation({ operationId }, { signal, timeoutMs: 15_000 })).operation;
   }
 
+  async readMemoryTidyStatus(signal: AbortSignal) {
+    if (this.#taskSharing) throw new GatewayError("Memory tidy requires an ordinary paired connection.");
+    return (await createClient(SettingsService, this.requireTransport()).getSettings({}, { signal, timeoutMs: 15_000 })).settings?.memory?.globalTidy;
+  }
+  async setMemoryTidyCadence(cadence: import("@joko/contracts").MemoryTidyCadence | undefined): Promise<void> {
+    if (this.#taskSharing) throw new GatewayError("Memory tidy requires an ordinary paired connection.");
+    await this.submit({ case: "setGlobalMemoryTidyCadence", value: { choice: cadence === undefined
+      ? { case: "restoreDefault", value: true } : { case: "cadence", value: cadence } } }, true);
+  }
+  async runGlobalMemoryTidy(id: string, signal: AbortSignal): Promise<Operation> {
+    if (this.#taskSharing) throw new GatewayError("Memory tidy requires an ordinary paired connection.");
+    return this.submit({ case: "runGlobalMemoryTidy", value: {} }, true, [], signal, undefined, id, true);
+  }
   async updateGoalSettings(patch: Parameters<OperationApi["updateGoalSettings"]>[0]): Promise<void> {
     const resetAll = "resetAll" in patch, values = "resetAll" in patch ? undefined : patch;
     const limit = (value: number | null | undefined) => value === undefined ? undefined : value === null ? {} : { value: BigInt(value) };
@@ -21116,6 +21132,7 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
       customized: settings?.messageSearch?.customized ?? false
     },
     memory: {
+      globalTidy: settings?.memory?.globalTidy,
       makerEnabled: settings?.memory?.makerEnabled ?? true,
       makerSupported: settings?.memory?.makerSupport === CapabilitySupport.SUPPORTED,
       makerReason: settings?.memory?.makerReason ?? "Maker Memory is unavailable.",

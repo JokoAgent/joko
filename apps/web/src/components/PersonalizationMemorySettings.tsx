@@ -8,6 +8,7 @@ import type { RunAction, Translator } from "./types.js";
 import { Button, IconButton, Modal, ModalBackButton, CheckboxControl, SwitchControl } from "./ui.js";
 
 import "./PersonalizationMemorySettings.css";
+import { GlobalMemoryTidySettings } from "./GlobalMemoryTidySettings.js";
 
 type ResetTarget =
   | { readonly kind: "ordinary_local" }
@@ -231,6 +232,8 @@ export function PersonalizationMemorySettings({ controller, snapshot, runAction,
         })}
       </div>
       {settings.backends.length === 0 && settings.makerSupported && <p className="memory-settings__empty">{t("settings.memory.noBackends")}</p>}
+      {settings.globalTidy && controller.memoryTidy && <GlobalMemoryTidySettings key={controller.memoryTidy.owner}
+        api={controller.memoryTidy} initial={settings.globalTidy} t={t} />}
       <Modal
         open={resetTarget !== undefined}
         title={resetTitle}

@@ -5,6 +5,19 @@ import { recoverSideChatDraft } from "./side-chat-draft-recovery.js";
 import { bindExtensionSettingsOperationJournal, extensionSettingsProfilePin, parsePendingExtensionSettingsOperation, type ExtensionSettingsOperationReceipt } from "./extension-settings-operation.js";
 
 describe("durable composer draft surfaces", () => {
+  it("retains the original memory tidy operation only for its paired node and clears only a matching receipt", async () => {
+    const database = draftDatabase(), before = local(database.value);
+    const profile: ConnectionProfile = { id: "c", deviceId: "phone", serverId: "n", name: "Desktop", origin: "https://node.example",
+      endpointPublicKey: "a".repeat(64), lastConnectedAt: 1 };
+    expect(await before.memoryTidyOperation(profile, "claim", "first")).toBe("first");
+    const restarted = local(database.value);
+    expect(await restarted.memoryTidyOperation(profile, "claim", "second")).toBe("first");
+    expect(await restarted.memoryTidyOperation({ ...profile, serverId: "other" }, "read")).toBeUndefined();
+    await restarted.memoryTidyOperation(profile, "finish", "second");
+    expect(await restarted.memoryTidyOperation(profile, "read")).toBe("first");
+    await restarted.memoryTidyOperation(profile, "finish", "first");
+    expect(await restarted.memoryTidyOperation(profile, "read")).toBeUndefined();
+  });
   it("restores the exact navigated task slot without sharing a direct task window or another boot owner", async () => {
     const database = draftDatabase();
     const before = local(database.value);

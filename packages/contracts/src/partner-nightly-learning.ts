@@ -91,13 +91,13 @@ export class PartnerNightlyLearningEditor {
 export function nightlyLearningMessages(locale: string) {
   return locale === "zh-CN" ? {
     title: "夜间学习", pending: "待整理对话", daily: "每天", weekly: "每周一", automatic: "自动整理", frequency: "整理频率", run: "现在整理",
-    time: "当地 03:30", history: "学习记录", observations: "观察中的做法", approve: "采纳", dismiss: "移除观察",
+    time: "当地 03:30", history: "学习记录", globalTidy: "全局整理", observations: "观察中的做法", approve: "采纳", dismiss: "移除观察",
     undo: "撤回", redo: "恢复", busy: "正在整理", failed: "无法读取或更改夜间学习。请刷新后重试。",
     emptyHistory: "还没有整理记录。", emptyObservations: "没有观察中的做法。", memoryOff: "此伙伴的记忆已关闭。",
     refresh: "刷新", kinds: ["", "记忆", "技能"], actions: ["", "新增", "更新", "移除", "停用"]
   } : {
     title: "Nightly learning", pending: "Conversations to review", daily: "Daily", weekly: "Mondays", automatic: "Automatic review", frequency: "Review frequency", run: "Review now",
-    time: "03:30 local time", history: "Learning history", observations: "Observed methods", approve: "Adopt", dismiss: "Dismiss observation",
+    time: "03:30 local time", history: "Learning history", globalTidy: "Global tidy", observations: "Observed methods", approve: "Adopt", dismiss: "Dismiss observation",
     undo: "Undo", redo: "Restore", busy: "Reviewing", failed: "Nightly learning could not be read or changed. Refresh and try again.",
     emptyHistory: "No reviews yet.", emptyObservations: "No observed methods.", memoryOff: "Memory is off for this Partner.",
     refresh: "Refresh", kinds: ["", "Memory", "Skill"], actions: ["", "Created", "Updated", "Removed", "Disabled"]

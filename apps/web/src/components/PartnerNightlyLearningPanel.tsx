@@ -56,7 +56,7 @@ export function PartnerNightlyLearningPanel({ editor, online, ownerDocument, loc
       </details>
       <details><summary>{m.history}</summary>
         {value.history.length === 0 ? <p>{m.emptyHistory}</p> : <ol className="resource-list">{value.history.map(run => <li key={run.id}>
-          <strong>{states[run.status] ?? states[0]}</strong>{" · "}{new Date(routineTime(run.startedAt)).toLocaleString(locale)}{" · "}{run.conversationCount}
+          <strong>{states[run.status] ?? states[0]}</strong>{" · "}{run.globalTidy && `${m.globalTidy} · `}{new Date(routineTime(run.startedAt)).toLocaleString(locale)}{" · "}{run.conversationCount}
           {run.changes.length > 0 && <ul>{run.changes.map(change => <li key={change.id}>
             <p>{m.kinds[change.kind]} · {m.actions[change.action]} · {change.title}</p><p>{change.reason}</p>
             <Button disabled={applying || change.kind === NightlyLearningChangeKind.MEMORY && !value.memoryEnabled} onClick={() => void editor.apply({ case: "change",

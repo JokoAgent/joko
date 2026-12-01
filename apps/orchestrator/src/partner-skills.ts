@@ -99,6 +99,25 @@ export class PartnerSkillsManager {
     };
     assertCurrent(); return { owner, assertCurrent };
   }
+  captureTidyHome(partnerId: string, revision: bigint, signal: AbortSignal, assertCaller: () => void) {
+    const scope = this.#capture(partnerId, revision, true, signal, assertCaller);
+    if (this.store.getSession(scope.owner.canonicalSessionId).descriptor.remoteWorkspace
+      || this.store.getTarget(scope.owner.homeTargetId).descriptor.remoteWorkspace) return fail("The original local Home is unavailable.");
+    return scope;
+  }
+  async globalTidySkillOutlines(signal: AbortSignal) {
+    const installed = this.resources.list({ kind: "skill" }).filter(resource => resource.scope === "global" && resource.enabled
+      && ["approved", "installed", "loaded"].includes(resource.state)).slice(0, 100);
+    const outlines: { name: string; description: string; updatedAt: number }[] = [];
+    for (const resource of installed) {
+      signal.throwIfAborted();
+      try {
+        const file = await this.#file({ resource, slug: resource.name, relativeFilePath: "SKILL.md" }, signal, "metadata");
+        outlines.push({ name: preview(file.name, 96), description: preview(file.description, 200), updatedAt: resource.updatedAt });
+      } catch { signal.throwIfAborted(); }
+    }
+    return outlines;
+  }
   #item(owner: contract.PartnerSkillsOwner, id: string): PersonalSkill {
     return this.resources.listPartnerSkills(owner.partnerId, owner.homeTargetId).find(item => item.resource.id === id)
       ?? fail("Skill not found.", Code.NotFound);
