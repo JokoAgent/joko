@@ -305,7 +305,7 @@ export class TaskSharingHost {
       if (change.expectedRuntimeGeneration < 0n || change.expectedRuntimeGeneration > BigInt(Number.MAX_SAFE_INTEGER)
         || [change.backendId, change.providerId, change.modelId].some(field => field !== undefined && (!field || field.length > 256 || /[\u0000-\u001f\u007f]/u.test(field)))
         || change.effort !== undefined && (change.effort.length > 128 || /[\u0000-\u001f\u007f]/u.test(change.effort))
-        || ![change.backendId, change.providerId, change.modelId, change.effort, change.fastMode].some(field => field !== undefined)) throw denied("The task runtime change is invalid.");
+        || ![change.backendId, change.providerId, change.modelId, change.effort, change.fastMode, change.ultrafastMode].some(field => field !== undefined)) throw denied("The task runtime change is invalid.");
     }
     if (payload.case === "sendInput" || payload.case === "editQueueItem") {
       const prompt = fromProtoInputContent(payload.value.input);
