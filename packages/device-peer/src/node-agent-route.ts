@@ -232,6 +232,8 @@ export async function runNodeDevicePeerAgentRoute(
       intervalMs: heartbeatIntervalMs,
       queue,
       requestIds,
+      commandRequestIds,
+      helloRequestId,
       commands,
       signal: routeController.signal,
       failRoute
@@ -248,9 +250,8 @@ export async function runNodeDevicePeerAgentRoute(
         case "command": {
           if (response.payload.value.capability === DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS
               && !negotiatedCapabilities.includes(DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS) || requestIds.has(response.requestId)
-            || requestIds.size >= MAXIMUM_ROUTE_REQUEST_IDS
             || commands.size >= MAXIMUM_ACTIVE_COMMANDS) throw routeFailure();
-          requestIds.add(response.requestId);
+          rememberRequestId(requestIds, commandRequestIds, helloRequestId, commands, response.requestId);
           commandRequestIds.add(response.requestId);
           const commandController = new AbortController();
           commands.set(response.requestId, commandController);
@@ -355,6 +356,8 @@ interface HeartbeatOptions {
   readonly intervalMs: number;
   readonly queue: BoundedAsyncQueue<OpenDevicePeerAgentRouteRequest>;
   readonly requestIds: Set<string>;
+  readonly commandRequestIds: Set<string>;
+  readonly helloRequestId: string;
   readonly commands: ReadonlyMap<string, AbortController>;
   readonly signal: AbortSignal;
   readonly failRoute: () => void;
@@ -366,7 +369,7 @@ async function pumpHeartbeats(input: HeartbeatOptions): Promise<void> {
       await abortableDelay(input.intervalMs, input.signal);
       if (input.signal.aborted || input.commands.size > 0 || input.queue.size > 0) continue;
       await assertAuthority(input.options, input.signal);
-      const requestId = freshRequestId(input.requestIds);
+      const requestId = freshRequestId(input.requestIds, input.commandRequestIds, input.helloRequestId, input.commands);
       input.queue.push(create(OpenDevicePeerAgentRouteRequestSchema, {
         targetDeviceId: input.options.connection.deviceId,
         routeGeneration: input.generation,
@@ -442,11 +445,41 @@ function sameCapabilities(
   return left.length === right.length && left.every((value) => right.includes(value));
 }
 
-function freshRequestId(requestIds: Set<string>): string {
-  if (requestIds.size >= MAXIMUM_ROUTE_REQUEST_IDS) throw routeFailure();
+function rememberRequestId(
+  requestIds: Set<string>,
+  commandRequestIds: Set<string>,
+  helloRequestId: string,
+  commands: ReadonlyMap<string, AbortController>,
+  requestId: string
+): void {
+  while (requestIds.size >= MAXIMUM_ROUTE_REQUEST_IDS) {
+    let evicted = false;
+    for (const existing of requestIds) {
+      if (existing === helloRequestId || commands.has(existing)) continue;
+      requestIds.delete(existing);
+      commandRequestIds.delete(existing);
+      evicted = true;
+      break;
+    }
+    if (!evicted) throw routeFailure();
+  }
+  requestIds.add(requestId);
+}
+
+function freshRequestId(
+  requestIds: Set<string>,
+  commandRequestIds?: Set<string>,
+  helloRequestId?: string,
+  commands?: ReadonlyMap<string, AbortController>
+): string {
   let requestId = randomUUID();
   while (requestIds.has(requestId)) requestId = randomUUID();
-  requestIds.add(requestId);
+  if (commandRequestIds !== undefined && helloRequestId !== undefined && commands !== undefined) {
+    rememberRequestId(requestIds, commandRequestIds, helloRequestId, commands, requestId);
+  } else {
+    if (requestIds.size >= MAXIMUM_ROUTE_REQUEST_IDS) throw routeFailure();
+    requestIds.add(requestId);
+  }
   return requestId;
 }
 

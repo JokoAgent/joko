@@ -55,10 +55,20 @@ export class ServerAccessMedia {
     if (kind === 'turn' && this.options.config.remoteDesktopIce) return accessError('external_ice_config');
     if (this.#preparing.has(kind)) return accessError('media_singleton');
     this.#preparing.add(kind);
-    try { return await this.#activate(record, material); }
+    try { return await this.#activate(record, material, false); }
     finally { this.#preparing.delete(kind); }
   }
-  async #activate(record: AccessRecord, material: AccessMaterial): Promise<AccessHandle> {
+  async reconcile(record: AccessRecord, material: AccessMaterial): Promise<void> {
+    const kind = record.mode === 'turn' ? 'turn' : 'udp';
+    if (kind === 'turn' && this.options.config.remoteDesktopIce) return accessError('external_ice_config');
+    if (this.#preparing.has(kind)) return accessError('media_singleton');
+    this.#preparing.add(kind);
+    try {
+      const handle = await this.#activate(record, material, true);
+      await handle.close();
+    } finally { this.#preparing.delete(kind); }
+  }
+  async #activate(record: AccessRecord, material: AccessMaterial, ephemeral: boolean): Promise<AccessHandle> {
     let selected: { close(): Promise<void> };
     let retire: () => Promise<void>;
     if (record.mode === 'turn') {
@@ -67,9 +77,16 @@ export class ServerAccessMedia {
       const turn = new LinkspanRemoteDesktopTurnConfiguration({ store: this.options.store, credentials: this.options.credentials, fetch: this.options.fetch,
         configuration: { provider: record.provider as 'cloudflare' | 'twilio' | 'coturn', keyId: fields['keyId']!, tokenPath: '', ttlSeconds: Number(fields['ttlSeconds'] ?? 3600),
           ...(fields['urls'] ? { urls: fields['urls'].split(/[\r\n]+/u).filter(Boolean) } : {}) }, readToken: async (_path, signal) => { signal.throwIfAborted(); return fields['apiToken']!; } });
-      await turn.initialize(); this.#turn = turn; selected = turn;
+      await turn.initialize();
+      if (!ephemeral) this.#turn = turn;
+      selected = turn;
       retire = async () => {
-        await turn.close(); await turn.initialize();
+        try {
+          await turn.close();
+        } finally {
+          if (this.#turn === selected) this.#turn = undefined;
+        }
+        await turn.initialize();
         if (this.options.store.listSettingsByKeyPrefix('service', 'orchestrator', 'runtime.linkspan.turn.').some(({ value }) => {
           const journal = value as { provider?: string; keyId: string; state: string };
           return (journal.provider ?? 'cloudflare') === record.provider && journal.keyId === fields['keyId'] && journal.state !== 'closed';
@@ -80,9 +97,16 @@ export class ServerAccessMedia {
       const entry = await accessDeployment(this.options.config, record.entryId, record.provider, record.mode, material);
       if (!entry.mediaUdp) return accessError('invalid_configuration');
       const udp = new LinkspanRemoteDesktopUdpMapping({ ...this.options, config: { ...this.options.config, remoteDesktopUdp: { entryId: entry.id } }, configuration: entry.mediaUdp });
-      await udp.initialize(); this.#udp = udp; selected = udp;
+      await udp.initialize();
+      if (!ephemeral) this.#udp = udp;
+      selected = udp;
       retire = async () => {
-        await udp.close(); await udp.initialize();
+        try {
+          await udp.close();
+        } finally {
+          if (this.#udp === selected) this.#udp = undefined;
+        }
+        await udp.initialize();
         if (this.options.store.listSettingsByKeyPrefix('service', 'orchestrator', 'runtime.linkspan.media_udp.').some(({ value }) => {
           const journal = value as { entryId: string; state: string }; return journal.entryId === entry.id && journal.state !== 'closed';
         })) throw Object.assign(new Error('Original UDP cleanup is unconfirmed.'), { code: 'cleanup_failed' });
@@ -90,9 +114,13 @@ export class ServerAccessMedia {
     }
     let active = true;
     return { isActive: () => active, close: async () => {
-      await retire(); active = false;
-      if (this.#turn === selected) this.#turn = undefined;
-      if (this.#udp === selected) this.#udp = undefined;
+      try {
+        await retire();
+      } finally {
+        active = false;
+        if (this.#turn === selected) this.#turn = undefined;
+        if (this.#udp === selected) this.#udp = undefined;
+      }
     } };
   }
 }
@@ -177,7 +205,7 @@ export function createServerAccessRuntime(application: OrchestratorApplication, 
     async reconcile(record, material, signal) {
       if (record.mode === 'turn' || record.mode === 'udp' || record.mode.startsWith('udp-') || record.mode === 'sdk-udp') {
         signal.throwIfAborted(); if (!application.serverAccessMedia) return accessError('media_unavailable');
-        const handle = await application.serverAccessMedia.start(record, material); await handle.close(); return;
+        await application.serverAccessMedia.reconcile(record, material); return;
       }
       const sdk = ['iroh', 'tailcat'].includes(record.provider), quick = record.provider === 'cloudflare' && record.mode === 'quick';
       const key = quick ? 'runtime.linkspan.quick' : `runtime.linkspan.${sdk ? 'sdk' : 'connector'}.${record.entryId}`;

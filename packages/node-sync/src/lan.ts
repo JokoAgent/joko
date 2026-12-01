@@ -72,6 +72,7 @@ export class NodeSyncLanTransport {
     "connectTimeoutMilliseconds" | "multicastLoopback">> & NodeSyncLanTransportOptions;
   readonly #tcp: NodeSyncTcpTransport;
   readonly #endpoints = new Map<string, PeerEndpoint>();
+  readonly #candidates = new Map<string, PeerEndpoint>();
   readonly #retryAfter = new Map<string, { readonly until: number; readonly endpoint: PeerEndpoint }>();
   readonly #authentication = new Map<string, object>();
   #udpSocket?: DgramSocket;
@@ -126,6 +127,7 @@ export class NodeSyncLanTransport {
     this.#udpSocket = undefined;
     this.#tcp.stop();
     this.#endpoints.clear();
+    this.#candidates.clear();
     this.#retryAfter.clear();
     this.#authentication.clear();
     this.#options.onPresenceChanged?.();
@@ -134,7 +136,9 @@ export class NodeSyncLanTransport {
   listenerPort(): number | undefined { return this.#tcp.listenerPort(); }
   candidates(now = Date.now()): readonly NodeSyncLanCandidate[] {
     this.#prune(now);
-    return [...this.#endpoints.entries()].map(([nodeId, endpoint]) => ({ nodeId, displayName: endpoint.displayName,
+    const merged = new Map<string, PeerEndpoint>(this.#candidates);
+    for (const [nodeId, endpoint] of this.#endpoints) merged.set(nodeId, endpoint);
+    return [...merged.entries()].map(([nodeId, endpoint]) => ({ nodeId, displayName: endpoint.displayName,
       publicKey: endpoint.publicKey, fingerprint: fingerprint(endpoint.publicKey), address: endpoint.address,
       port: endpoint.port, seenAt: endpoint.seenAt }))
       .sort((left, right) => left.displayName.localeCompare(right.displayName, "en-US") || left.nodeId.localeCompare(right.nodeId, "en-US"));
@@ -241,17 +245,27 @@ export class NodeSyncLanTransport {
     if (!isBeacon(parsed, this.#options.purpose)) return;
     const self = this.#options.getSelf();
     if (self === undefined || parsed.nodeId === self.nodeId) return;
-    this.#prune(Date.now());
-    if (!this.#endpoints.has(parsed.nodeId) && this.#endpoints.size >= MAX_PEER_ENDPOINTS) return;
+    const now = Date.now();
+    this.#prune(now);
     const endpoint: PeerEndpoint = { address: normalizeAddress(remote.address), port: parsed.port,
-      publicKey: parsed.publicKey, displayName: parsed.displayName, seenAt: Date.now() };
-    const previous = this.#endpoints.get(parsed.nodeId) ?? this.#retryAfter.get(parsed.nodeId)?.endpoint;
-    if (previous?.publicKey !== endpoint.publicKey) this.#authentication.delete(parsed.nodeId);
-    this.#endpoints.set(parsed.nodeId, endpoint);
-    const retryAfter = this.#retryAfter.get(parsed.nodeId);
-    if (retryAfter !== undefined && (retryAfter.until <= endpoint.seenAt ||
-      (retryAfter.endpoint.publicKey === endpoint.publicKey && !sameRoute(retryAfter.endpoint, endpoint) &&
-        this.#options.isPeerAllowed(parsed.nodeId, endpoint.publicKey)))) this.#retryAfter.delete(parsed.nodeId);
+      publicKey: parsed.publicKey, displayName: parsed.displayName, seenAt: now };
+    const allowed = this.#options.isPeerAllowed(parsed.nodeId, endpoint.publicKey);
+    if (allowed) {
+      if (!this.#endpoints.has(parsed.nodeId) && this.#endpoints.size >= MAX_PEER_ENDPOINTS) return;
+      this.#candidates.delete(parsed.nodeId);
+      const previous = this.#endpoints.get(parsed.nodeId) ?? this.#retryAfter.get(parsed.nodeId)?.endpoint;
+      if (previous?.publicKey !== endpoint.publicKey) this.#authentication.delete(parsed.nodeId);
+      this.#endpoints.set(parsed.nodeId, endpoint);
+      const retryAfter = this.#retryAfter.get(parsed.nodeId);
+      if (retryAfter !== undefined && (retryAfter.until <= endpoint.seenAt ||
+        (retryAfter.endpoint.publicKey === endpoint.publicKey && !sameRoute(retryAfter.endpoint, endpoint)))) this.#retryAfter.delete(parsed.nodeId);
+    } else {
+      if (!this.#candidates.has(parsed.nodeId) && this.#candidates.size >= MAX_PEER_ENDPOINTS) return;
+      const activeAllowed = this.#endpoints.get(parsed.nodeId);
+      // An unauthenticated beacon with a mismatched key cannot overwrite or evict an active allowed peer route.
+      if (activeAllowed !== undefined && this.#options.isPeerAllowed(parsed.nodeId, activeAllowed.publicKey)) return;
+      this.#candidates.set(parsed.nodeId, endpoint);
+    }
     this.#options.onCandidate({ nodeId: parsed.nodeId, displayName: parsed.displayName, publicKey: parsed.publicKey,
       fingerprint: fingerprint(parsed.publicKey), address: endpoint.address, port: endpoint.port, seenAt: endpoint.seenAt });
     this.#options.onPresenceChanged?.();
@@ -260,6 +274,9 @@ export class NodeSyncLanTransport {
     let changed = false;
     for (const [nodeId, endpoint] of this.#endpoints) if (now - endpoint.seenAt > this.#options.endpointTtlMilliseconds) {
       this.#endpoints.delete(nodeId); changed = true;
+    }
+    for (const [nodeId, endpoint] of this.#candidates) if (now - endpoint.seenAt > this.#options.endpointTtlMilliseconds) {
+      this.#candidates.delete(nodeId); changed = true;
     }
     for (const [nodeId, retry] of this.#retryAfter) if (retry.until <= now) { this.#retryAfter.delete(nodeId); changed = true; }
     for (const nodeId of this.#authentication.keys()) if (!this.#endpoints.has(nodeId) && !this.#retryAfter.has(nodeId)) this.#authentication.delete(nodeId);

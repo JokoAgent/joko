@@ -677,7 +677,7 @@ describe("DevicePeerService Connect boundary", () => {
     await expect(downlink.next()).resolves.toMatchObject({ done: true });
   });
 
-  it("routes display-mode list as read-only and display-mode set as an acknowledged side effect", async () => {
+  it("routes display-mode list as read-only and independently acknowledges and returns the changed display lease", async () => {
     const fixture = setup();
     const request = remoteDesktopHello(fixture.target.deviceId, "hello-display-modes");
     const downlink = openCommandRoute(fixture.service, request, context(fixture.targetKey));
@@ -793,11 +793,15 @@ describe("DevicePeerService Connect boundary", () => {
     uplink.push(publishAgentResult(fixture.target.deviceId, 1n, "display-mode-set", {
       phase: contract.DevicePeerResponsePhase.COMPLETED,
       sequence: 2n,
-      payload: { case: "acknowledgement", value: create(contract.DevicePeerAcknowledgementSchema) }
+      payload: { case: "remoteDesktopDisplayMode", value: create(contract.RemoteDesktopDisplayModeResultSchema, {
+        lease: { leaseId: "lease-1", controlling: false, controlGeneration: 8n,
+          display: { displayId: "primary", width: 1920, height: 1080 } }
+      }) }
     }));
     await expect(changed).resolves.toMatchObject({
       outcome: "completed",
-      value: { case: "acknowledgement" }
+      value: { case: "remoteDesktopDisplayMode", value: { lease: { leaseId: "lease-1", controlGeneration: 8n,
+        display: { displayId: "primary", width: 1920, height: 1080 } } } }
     });
 
     uplink.close();

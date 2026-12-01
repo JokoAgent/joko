@@ -895,8 +895,17 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
   }
 
   #rememberRequestId(requestId: string): void {
-    if (this.#requestIds.size >= MAXIMUM_ROUTE_REQUEST_IDS) {
-      throw protocolViolation("The Device peer route request identity budget is exhausted.");
+    while (this.#requestIds.size >= MAXIMUM_ROUTE_REQUEST_IDS) {
+      let evicted = false;
+      for (const existing of this.#requestIds) {
+        if (existing === this.#helloRequestId || this.#requests.has(existing)) continue;
+        this.#requestIds.delete(existing);
+        evicted = true;
+        break;
+      }
+      if (!evicted) {
+        throw protocolViolation("The Device peer route request identity budget is exhausted.");
+      }
     }
     this.#requestIds.add(requestId);
   }
@@ -1114,7 +1123,7 @@ function completedPayloadCase(
     case "closeRemoteDesktopCredentials":
     case "stopRemoteDesktop":
     case "sendRemoteDesktopInput": return "acknowledgement";
-    case "setRemoteDesktopDisplayMode": return "acknowledgement";
+    case "setRemoteDesktopDisplayMode": return "remoteDesktopDisplayMode";
     case undefined: throw protocolViolation("The Device peer command action is required.");
   }
 }
