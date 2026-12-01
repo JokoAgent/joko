@@ -622,9 +622,13 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     };
   }, [richAnswerSendScope]);
   const sendRichAnswer = async (text: string, receiptKey: string, partnerStarterEventId?: string): Promise<boolean> => {
+    const route = controllerRef.current.state.route;
+    const paneOwnsRoute = sessionRouteIsCurrent(route, session.id)
+      || allowSplitMessageDelete && route.kind === "session";
     if (!canSendRichAnswer || richAnswerSendScopeRef.current !== richAnswerSendScope || richAnswerSendScope.abort.signal.aborted
-      || paneRef.current?.ownerDocument !== artifactCatalogDocumentOwner?.document || paneRef.current?.ownerDocument.hidden
-      || !sessionRouteIsCurrent(controllerRef.current.state.route, session.id)
+      || paneRef.current?.isConnected !== true
+      || paneRef.current.ownerDocument !== artifactCatalogDocumentOwner?.document || paneRef.current.ownerDocument.hidden
+      || !paneOwnsRoute
       || partnerStarterEventId !== undefined && !partnerStarterAllowed.current) return false;
     return partnerStarterEventId === undefined
       ? controller.sendRichAnswer(session.id, session.generation, receiptKey, text, richAnswerSendScope.abort.signal)

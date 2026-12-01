@@ -50,15 +50,18 @@ describe("settings search", () => {
   it("keeps platform entries out of the catalog and accepts only an exact visible navigation identity", () => {
     const documents = buildSettingsSearchDocuments(t, context);
     expect(documents.some(({ entry }) => entry.section === "taskStatus" || entry.capability !== undefined)).toBe(false);
+    expect(documents.some(({ entry }) => entry.titleKey === "settings.aboutAutoUpdateLabel" || entry.titleKey === "settings.betaChannel.title")).toBe(false);
     const language = required(documents.find(({ entry }) => entry.titleKey === "settings.locale")).entry;
     const hash = settingsSearchHash(language);
     expect(settingsSearchEntryFromHash(hash, "general", "appearance", documents)).toBe(language);
     expect(settingsSearchEntryFromHash(hash, "voice", undefined, documents)).toBeUndefined();
     expect(settingsSearchEntryFromHash(hash + "&search=" + encodeURIComponent(language.id), "general", "appearance", documents)).toBeUndefined();
     expect(settingsSearchEntryFromHash("#/settings/general/appearance?search=locale", "general", "appearance", documents)).toBeUndefined();
-    const native = buildSettingsSearchDocuments(t, { visibleSections: SETTINGS_NAV_SECTION_IDS, desktopCapabilities: ["native.taskStatus", "appearance.wallpaper"] });
+    const native = buildSettingsSearchDocuments(t, { visibleSections: SETTINGS_NAV_SECTION_IDS, desktopCapabilities: ["native.taskStatus", "appearance.wallpaper", "app.update"] });
     expect(native.some(({ entry }) => entry.section === "taskStatus")).toBe(true);
     expect(native.some(({ entry }) => entry.titleKey === "settings.wallpaper.title")).toBe(true);
+    expect(native.some(({ entry }) => entry.titleKey === "settings.aboutAutoUpdateLabel")).toBe(true);
+    expect(native.some(({ entry }) => entry.titleKey === "settings.betaChannel.title")).toBe(true);
   });
 
   it("supports keyboard wrapping, IME, explicit selection, empty results and Escape without losing input focus", async () => {

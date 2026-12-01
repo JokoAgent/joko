@@ -127,7 +127,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     "settings.allowUploads", "settings.allowDownloads", "settings.automationComputer", "settings.automationAccessibility",
     "settings.automationScreenRecording", "settings.automationAndroid", "settings.automationAndroidDevice", "settings.automationAndroidAdb"
   ], { aliases: ["browser", "computer", "android", "automation", "浏览器", "电脑", "安卓", "自动化"] }),
-  ...group("about", "settings.about", ["settings.aboutAutoUpdateLabel", "settings.betaChannel.title"], { aliases: ["update", "beta", "version", "更新", "版本"] }),
+  ...group("about", "settings.about", ["settings.aboutAutoUpdateLabel", "settings.betaChannel.title"], { capability: "app.update", aliases: ["update", "beta", "version", "更新", "版本"] }),
   ...group("about", "settings.backends", ["settings.backends", "settings.defaultPermission", "settings.planMode"], { subsection: "backends", aliases: ["backend", "runtime", "permission", "执行器", "权限"] }),
   ...group("about", "settings.diagnostics", [
     "settings.diagnostics", "settings.diagnosticLevel", "settings.retention", "settings.performanceMetrics",

@@ -73,7 +73,8 @@ function VideoSitePreview({ site, label, actions }: {
     return () => { window.removeEventListener("pagehide", release); document.removeEventListener("visibilitychange", visibility); };
   }, []);
   return <div className="rich-answer__video-site">
-    {active ? <iframe title={label} src={site.embed} allow="encrypted-media; fullscreen; picture-in-picture" allowFullScreen
+    {active ? <iframe title={label} src={site.embed} sandbox="allow-scripts allow-same-origin allow-presentation"
+      allow="encrypted-media; fullscreen; picture-in-picture" allowFullScreen
       referrerPolicy="strict-origin-when-cross-origin" onError={() => setActive(false)} />
       : <button type="button" aria-label={actions.t("media.openVideo", { name: label })} onClick={() => setActive(true)}>
         <img src={site.poster} alt="" loading="lazy" referrerPolicy="no-referrer" /><span>▶ {label}</span></button>}

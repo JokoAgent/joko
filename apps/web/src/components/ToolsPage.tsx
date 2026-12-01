@@ -1798,14 +1798,14 @@ export function browserCommentTargetFromCanvas(
 function drawBrowserCommentAnnotation(context: CanvasRenderingContext2D, placement: BrowserCommentPlacementView, scale: number): void {
   const markerRadius = 11 * scale;
   context.save();
-  context.strokeStyle = "#3b82f6";
-  context.fillStyle = "rgba(59, 130, 246, 0.08)";
+  context.strokeStyle = "#ff9800";
+  context.fillStyle = "rgba(255, 152, 0, 0.12)";
   context.lineWidth = 2 * scale;
   if (placement.pending && placement.region !== undefined) {
     context.fillRect(placement.region.x, placement.region.y, placement.region.width, placement.region.height);
     context.strokeRect(placement.region.x, placement.region.y, placement.region.width, placement.region.height);
   } else if (placement.pending && placement.textRegions !== undefined) {
-    context.fillStyle = "rgba(59, 130, 246, 0.28)";
+    context.fillStyle = "rgba(255, 152, 0, 0.28)";
     for (const region of placement.textRegions) {
       context.fillRect(region.x, region.y, region.width, region.height);
     }
@@ -1822,9 +1822,9 @@ function drawBrowserCommentAnnotation(context: CanvasRenderingContext2D, placeme
   context.shadowColor = "transparent";
   context.beginPath();
   context.arc(x, y, markerRadius, 0, Math.PI * 2);
-  context.fillStyle = "#3b82f6";
+  context.fillStyle = "#ff9800";
   context.fill();
-  context.fillStyle = "#ffffff";
+  context.fillStyle = "#0d0d0d";
   context.font = `600 ${12 * scale}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
   context.textAlign = "center";
   context.textBaseline = "middle";
