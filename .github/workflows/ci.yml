@@ -38,10 +38,10 @@ concurrency:
 
 jobs:
   portable-workflows:
-    if: ${{ inputs.scope == 'orchestrator-regressions' }}
-    name: Standalone tasks, paired settings and collaboration
-    runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
-    timeout-minutes: ${{ inputs.platform == 'windows' && 45 || 30 }}
+    if: ${{ inputs.scope == 'orchestrator-regressions' && inputs.platform != 'windows' && inputs.platform != 'macos' }}
+    name: Standalone tasks and native preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - &regression_checkout
         uses: actions/checkout@v4
@@ -94,15 +94,103 @@ jobs:
           JOKO_STANDALONE_WEB_CLI: "1"
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/standalone-task.test.ts
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/standalone-web-cli.e2e.test.ts -t 'checks installed standalone profiles|plans and reports paired standalone trials|selects a standalone|runs two sequential Pi BYOM turns|records external SIGTERM'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/standalone-claude-rejection.e2e.test.ts src/standalone-keyless.e2e.test.ts src/standalone-compaction.e2e.test.ts src/standalone-plan.e2e.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/standalone-web-cli.e2e.test.ts -t 'checks installed standalone profiles|plans and reports paired standalone trials|selects a standalone|uses the selected Pi MCP deadline|fences an external standalone MCP|runs two sequential Pi BYOM turns|records external SIGTERM|attributes the standalone Pi timeout'
+  portable-settings:
+    if: ${{ inputs.scope == 'orchestrator-regressions' }}
+    name: Portable settings and original receipts
+    runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ inputs.platform == 'windows' && 45 || 30 }}
+    steps:
+      - *regression_checkout
+      - *regression_pnpm
+      - *regression_node
+      - *regression_go
+      - *regression_temp
+      - *regression_linkspan
+      - *regression_build
+      - name: Verify portable group settings and original receipts on two paired nodes
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/runtime-governance-settings.test.ts src/setup-silent-stop-auto-resume.test.ts src/model-catalog-image-input.test.ts src/model-catalog-base-display.test.ts src/model-source-catalog.test.ts src/local-model-catalog-settings.test.ts src/local-model-catalog-validation.test.ts src/managed-model-runtime-controller.test.ts
+          pnpm --filter @joko/local-model-runtime exec vitest run --reporter=verbose src/manager.test.ts src/curated-catalog.test.ts src/local-catalog-overrides.test.ts src/llama-cpp-manager.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ProviderSettings.model-advanced.test.tsx src/components/ManagedModelRuntimeSettings.test.tsx
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'carries the full original two-frame GIF'
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'uses the bound Claude model catalog image correction'
+          pnpm --filter @joko/web exec vitest run src/components/ObjectiveIndicator.test.tsx src/components/NewSessionPage.command-palette.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-migration.test.ts src/setup-first-preview.test.ts src/desktop-menu-bar.test.tsx src/dev/VisualHarness.personalization.test.tsx src/dev/VisualHarness.tool-policy.test.tsx
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/menu-bar.test.ts test/native-menu-bar-build.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-skill-migration.test.ts src/components/SkillMarketTools.test.tsx src/gateway.skill.test.ts
+          export JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
+          case "$RUNNER_OS" in
+            Windows) export JOKO_BROWSER_EXECUTABLE="$(cygpath -m '/c/Program Files/Google/Chrome/Application/chrome.exe')" ;;
+            macOS) export JOKO_BROWSER_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' ;;
+            Linux) export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" ;;
+          esac
+          test -f "$JOKO_BROWSER_EXECUTABLE"
+          test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-migration.e2e.test.ts src/setup-first-preview.e2e.test.ts src/setup-media-model-display.e2e.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-desktop-updates.e2e.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-skills.e2e.test.ts
+  portable-collaboration:
+    if: ${{ inputs.scope == 'orchestrator-regressions' }}
+    name: Native workspaces, task inputs and collaboration
+    runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ inputs.platform == 'windows' && 45 || 30 }}
+    steps:
+      - *regression_checkout
+      - *regression_pnpm
+      - *regression_node
+      - *regression_go
+      - *regression_temp
+      - *regression_linkspan
+      - *regression_build
+      - name: Verify supplier compaction thresholds on the three native Backends
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && steps.native_prerequisites.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          test -x "$JOKO_CODEX_HOSTED_TEST_BINARY"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/model-working-context.test.ts src/model-working-context-system.test.ts
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'uses a process-private working context'
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'applies working context only at a safe turn'
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'applies working context to same UUID Query replacements'
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/managed-provider.real.test.ts -t 'uses fixed-SDK per-model effort and context leases'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/model-compaction-native.e2e.test.ts
+      - name: Verify foreground plugin forms and original Desktop document ownership
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run src/extension-form-host.test.ts src/extension-view-lifecycle.test.ts
+          pnpm --filter @joko/web exec vitest run src/components/DesktopExtensionFormHost.test.tsx
+          export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
+          test -x "$JOKO_BROWSER_EXECUTABLE"
+          test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
+          pnpm --filter @joko/orchestrator exec vitest run src/extension-cards/runtime.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/extension-library-mounted-browser.e2e.test.ts -t 'delivers an installed plugin form'
+      - name: Verify the original task deletion receipt and staged files after a browser restart
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/web exec vitest run src/gateway.task-deletion.test.ts src/local-state.drafts.test.ts src/controller.draft-surface.test.tsx
+          export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
+          test -x "$JOKO_BROWSER_EXECUTABLE"
+          test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-inbox-mounted-browser.e2e.test.ts -t 'cold-confirms the original deletion'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-input-recovery-mounted-browser.e2e.test.ts
       - name: Verify scoped Worker reads and reports to the owning Lead
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-tool-provider.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-goal-manager.test.ts src/collaboration-peer-catalog.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-worker-workspace.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-sharing-host.test.ts -t 'private Lead origin'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/paired-worker.e2e.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/collaboration.e2e.test.ts -t 'uses the installed native (Worker|Lead)'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.organizer.test.tsx src/components/SessionPane.objective-handoff.test.tsx -t 'original Worker|originating Lead'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx -t 'remote Worker'
   orchestrator-regressions:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Orchestrator reproduced regressions
@@ -160,7 +248,7 @@ jobs:
           if [ "$RUNNER_OS" = "Linux" ]; then
             export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
             test -x "$JOKO_BROWSER_EXECUTABLE"
-            pnpm --filter @joko/web build
+            if [ ! -s "$JOKO_MOUNTED_WEB_DIR/index.html" ]; then pnpm --filter @joko/web build; fi
             pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-inbox-mounted-browser.e2e.test.ts
           fi
       - name: Verify diverged worktree observations and confirmed branch operations
@@ -244,6 +332,13 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/history-maintenance.test.ts src/partner-workbench-manager.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/history.log"
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/maintenance.e2e.test.ts -t 'prunes archived and explicitly included active task history' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/history-http.log"
+      - name: Check global memory and skill tidy across local Partner Homes
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/global-memory-tidy.test.ts src/partner-learning.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/global-memory-tidy.log"
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/GlobalMemoryTidySettings.test.tsx src/components/PersonalizationMemorySettings.test.tsx src/local-state.drafts.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/global-memory-tidy-settings.log"
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/global-memory-tidy.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/global-memory-tidy-native.log"
       - name: Check listener shutdown, busy SessionHost cleanup and Pi snapshot model identity
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -255,6 +350,8 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-reporter.test.ts src/provider-group-scheduler.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/provider-reports.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'keeps precise computer group policies|shares smooth Provider group weights|keeps a bound OpenAI subscription|continues a settled local account'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ProviderGroupSettings.test.tsx
           pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/gitlab-provider.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/gitlab.log"
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/recovery-scheduler.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/scheduler.log"
       - name: Check Mobile update rollback and Worker model selection
@@ -262,6 +359,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-update-runtime.test.ts src/mobile-update-controller.test.ts src/mobile-collaboration.test.ts src/MobileCollaborationSheet.test.tsx src/mobile-history-disk-storage.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile.log"
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'cold-reads only the original paired execution receipt' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-worker-receipt.log"
       - name: Check edited file bytes, sheet column windows and refreshed usage periods
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -329,6 +427,17 @@ jobs:
       - *regression_ripgrep
       - *regression_linkspan
       - *regression_build
+      - name: Check native output limits, empty replies and owner continuations
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/translator.test.ts -t 'settles the final Pi output limit|classifies the empty final reply'
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/native-history.test.ts -t 'immediate omission'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'reconciles protocol-valid native history after service recovery'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-silent-stop.test.ts
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'classifies the final Claude reply'
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/native-query-usage.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/real-pi-system.e2e.test.ts -t 'retains a truncated native Pi reply|continues an empty published Pi reply|yields an empty published Pi reply'
       - name: Check account-bound reference prices in the catalog and native model bindings
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
@@ -639,14 +748,14 @@ jobs:
 
       - name: Prepare the pinned complete Codex package for native integration tests
         id: codex_native
-        if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full') }}
+        if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || (inputs.scope == 'desktop-product' && runner.os == 'Linux')) }}
         timeout-minutes: 20
         shell: bash
         run: node --import tsx scripts/ci/prepare-codex-native.mjs 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/codex-native-prepare.log"
 
       - name: Prepare Ubuntu user namespaces for native Backend tests
         id: codex_sandbox
-        if: ${{ !cancelled() && runner.os == 'Linux' && steps.source_check.outcome == 'success' && (steps.codex_native.outcome == 'success' || startsWith(matrix.workload, 'e2e-')) }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.source_check.outcome == 'success' && (steps.codex_native.outcome == 'success' || (inputs.scope == 'desktop-product' && matrix.workload == 'product') || startsWith(matrix.workload, 'e2e-')) }}
         timeout-minutes: 5
         shell: bash
         run: |
@@ -803,7 +912,7 @@ jobs:
       - name: Check complete native task identities through the real preload
         if: ${{ matrix.workload == 'product' && inputs.scope == 'desktop-product' && !cancelled() && steps.source_check.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/desktop exec vitest run test/preload-deep-link.test.ts test/packaged-smoke-task.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/native-task-preload.log"
+        run: pnpm --filter @joko/desktop exec vitest run test/preload-deep-link.test.ts test/setup-appearance-host.test.ts test/packaged-smoke-task.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/native-task-preload.log"
 
       - name: Run Connect end-to-end tests and Browser chains (Linux)
         id: workspace_e2e_linux
@@ -879,10 +988,10 @@ jobs:
           XDG_SESSION_TYPE: x11
           WAYLAND_DISPLAY: ""
 
-      - name: Verify native checkout filters in the mounted worktree panel
+      - name: Verify mounted worktree filters and Files directory inputs
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && runner.os != 'Linux' }}
         shell: bash
-        run: pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/worktree-branch-sync-mounted-browser.e2e.test.ts
+        run: pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/worktree-branch-sync-mounted-browser.e2e.test.ts src/workspace-file-tree-mounted-browser.e2e.test.ts
 
       - name: Verify native sessions, history and Backend routes (Windows/macOS)
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && runner.os != 'Linux' }}
@@ -1063,19 +1172,33 @@ jobs:
           XDG_SESSION_TYPE: x11
           WAYLAND_DISPLAY: ""
         run: |
+          args=(--config vitest.config.ts --reporter=verbose src/standalone-web-cli.e2e.test.ts -t 'pairs the production Web with an independent CLI')
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts src/standalone-web-cli.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/web-standalone.log"
+            xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/web-standalone.log"
           else
-            pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts src/standalone-web-cli.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/web-standalone.log"
+            pnpm --filter @joko/e2e exec vitest run "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/web-standalone.log"
           fi
 
-      - name: Upload a failed standalone Web chain before Desktop packaging
-        if: ${{ matrix.workload == 'product' && !cancelled() && steps.standalone_web.outcome == 'failure' }}
+      - name: Verify standalone profiles and native trial receipts
+        id: standalone_cli
+        if: ${{ matrix.workload == 'product' && !cancelled() && steps.desktop_runtime.outcome == 'success' && (runner.os != 'Linux' || steps.codex_sandbox.outcome == 'success') }}
+        timeout-minutes: 18
+        shell: bash
+        env:
+          JOKO_STANDALONE_WEB_CLI: "1"
+          JOKO_STANDALONE_ORCHESTRATOR_ENTRY: ${{ github.workspace }}/apps/desktop/dist/orchestrator-runtime/dist/main.js
+        run: |
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/standalone-web-cli.e2e.test.ts \
+            -t '^(?!.*pairs the production Web with an independent CLI)' 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/standalone-cli.log"
+
+      - name: Upload a failed standalone check before Desktop packaging
+        if: ${{ matrix.workload == 'product' && !cancelled() && (steps.standalone_web.outcome == 'failure' || steps.standalone_cli.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: ci-standalone-failure-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/joko-ci-logs/web-standalone.log
+            ${{ runner.temp }}/joko-ci-logs/standalone-cli.log
             ${{ runner.temp }}/joko-standalone-web-evidence/
           if-no-files-found: error
           retention-days: 3
