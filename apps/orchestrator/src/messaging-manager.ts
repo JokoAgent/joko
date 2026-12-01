@@ -1108,9 +1108,6 @@ export class MessagingManager {
             this.#appendCredentialJournal(reference);
           }
         });
-        if (current.channel === "slack") {
-          parseSlackCredentialUpload(this.#credentials.resolve(credential.credentialReferenceId));
-        }
         const latest = this.#store.getMessagingConnection(current.id);
         assertConnectionFence(latest, input.expectedRevision, input.expectedGeneration);
         const updated = this.#store.replaceMessagingCredential({
@@ -1197,6 +1194,9 @@ export class MessagingManager {
             this.#appendCredentialJournal(reference);
           }
         });
+        if (current.channel === "slack") {
+          parseSlackCredentialUpload(this.#credentials.resolve(credential.credentialReferenceId));
+        }
         const latest = this.#store.getMessagingConnection(current.id);
         assertConnectionFence(latest, binding.expectedRevision, binding.expectedGeneration);
         const updated = this.#store.replaceMessagingCredential({
