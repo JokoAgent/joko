@@ -11,8 +11,8 @@ export function realtimeDial(resolveProxy?: (url: string, signal: AbortSignal) =
   return async (binding, signal, assertCurrent, handshakeStatus) => {
     const target = new URL(binding.url); target.protocol = target.protocol === "wss:" ? "https:" : "http:";
     const proxy = await resolveProxy?.(target.href, signal); signal.throwIfAborted(); assertCurrent();
-    const webSocket = { maxPayloadSize: 2 * 1024 * 1024 };
-    const dispatcher = !proxy ? new Agent({ webSocket }) : /^socks5h?:/.test(proxy) ? createSocks5Dispatcher(proxy) : new ProxyAgent({ uri: proxy, webSocket });
+    const webSocket = { maxFragments: 131_072, maxPayloadSize: 2 * 1024 * 1024 };
+    const dispatcher = !proxy ? new Agent({ webSocket }) : /^socks5h?:/.test(proxy) ? createSocks5Dispatcher(proxy, { webSocket }) : new ProxyAgent({ uri: proxy, webSocket });
     try {
       const observed = handshakeStatus ? dispatcher.compose(dispatch => (options, handler) => dispatch(options, {
         ...handler, onHeaders(status, headers, resume, statusText) {
@@ -20,6 +20,8 @@ export function realtimeDial(resolveProxy?: (url: string, signal: AbortSignal) =
           return handler.onHeaders?.(status, headers, resume, statusText) ?? true;
         }
       })) : dispatcher;
+      // Preserve the 2 MiB WebSocket payload limit across ProxyAgent and ComposedDispatcher.
+      Object.defineProperty(observed, "webSocketOptions", { value: webSocket, enumerable: true, configurable: true });
       const socket = new WebSocket(binding.url, { headers: { ...binding.headers }, dispatcher: observed });
       socket.addEventListener("close", () => { void dispatcher.destroy().catch(() => {}); }, { once: true });
       return socket;

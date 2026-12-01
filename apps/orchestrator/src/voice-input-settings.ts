@@ -289,7 +289,8 @@ export class VoiceInputSettingsController implements VoiceInputProviderFactory {
           maxTokens,
           signal,
           timeoutMs: 30_000,
-          ...(this.#fetch === undefined ? {} : { fetch: this.#fetch })
+          ...(this.#fetch === undefined ? {} : { fetch: this.#fetch }),
+          ...(signal === undefined ? {} : { signal })
         })
       })];
     });
@@ -364,7 +365,7 @@ export class VoiceInputSettingsController implements VoiceInputProviderFactory {
             endpoint: settings.endpoint,
             model: settings.model,
             ...(apiKey === undefined ? {} : { apiKey })
-          })
+          }, signal === undefined ? {} : { signal })
         : settings.protocol === "volcengineSauc"
           ? probeSaucTranscriptionRoute({
               endpoint: settings.endpoint, resourceId: settings.resourceId, mode: settings.sauc!.mode,
@@ -376,7 +377,7 @@ export class VoiceInputSettingsController implements VoiceInputProviderFactory {
           endpoint: settings.endpoint,
           model: settings.model,
           ...(apiKey === undefined ? {} : { apiKey })
-        });
+        }, signal === undefined ? {} : { signal });
     const promise: Promise<VoiceInputConnectionTestResult> = task.then((result) =>
       isCurrent()
         ? result : { ok: false, reason: "serviceError" });

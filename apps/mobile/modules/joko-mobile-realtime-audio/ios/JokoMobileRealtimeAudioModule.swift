@@ -7,9 +7,12 @@ private let onAudioError = "onAudioError"
 public class JokoMobileRealtimeAudioModule: Module {
   private let engine = AVAudioEngine()
   private let sessionStateQueue = DispatchQueue(label: "app.joko.realtime-audio.session-state")
+  private let captureLock = NSLock()
   private let sessionKeepAliveSeconds: TimeInterval = 10
   private var isCapturing = false
+  private var tapInstalled = false
   private var targetSampleRate = 16_000.0
+  private var activeTargetSampleRate = 16_000.0
   private var chunkIndex = 0
   private var interruptionObserver: NSObjectProtocol?
   private var routeChangeObserver: NSObjectProtocol?
@@ -36,10 +39,16 @@ public class JokoMobileRealtimeAudioModule: Module {
     }
   }
 
+  private func isCurrentlyCapturing() -> Bool {
+    captureLock.lock()
+    defer { captureLock.unlock() }
+    return isCapturing
+  }
+
   private func prewarmAudioSession() {
     sessionStateQueue.sync {
       self.cancelScheduledDeactivateLocked()
-      guard !self.isCapturing else { return }
+      guard !self.isCurrentlyCapturing() else { return }
       defer { self.scheduleDeactivateLocked() }
       let session = AVAudioSession.sharedInstance()
       guard session.recordPermission != .denied else { return }
@@ -55,10 +64,11 @@ public class JokoMobileRealtimeAudioModule: Module {
   private func startCapture(options: [String: Any]?) throws {
     try sessionStateQueue.sync {
       self.cancelScheduledDeactivateLocked()
-      if self.isCapturing { return }
-      if let sampleRate = numericOption(options, key: "sampleRate"), sampleRate > 0 {
+      if self.isCurrentlyCapturing() { return }
+      if let sampleRate = numericOption(options, key: "sampleRate"), sampleRate > 0, sampleRate.isFinite {
         self.targetSampleRate = sampleRate
       }
+      let requestedSampleRate = self.targetSampleRate
       let bufferSize = AVAudioFrameCount(integerOption(options, key: "bufferSize") ?? 2_048)
       let session = AVAudioSession.sharedInstance()
       guard session.recordPermission != .denied else {
@@ -76,18 +86,36 @@ public class JokoMobileRealtimeAudioModule: Module {
       self.installAudioSessionObservers()
       let inputNode = self.engine.inputNode
       let inputFormat = inputNode.inputFormat(forBus: 0)
+      guard inputFormat.channelCount > 0, inputFormat.sampleRate > 0, inputFormat.sampleRate.isFinite else {
+        self.removeAudioSessionObservers()
+        self.scheduleDeactivateLocked()
+        throw Exception(name: "ERR_AUDIO_INPUT_FORMAT", description: "Voice input microphone format is unavailable.")
+      }
+      if self.tapInstalled {
+        inputNode.removeTap(onBus: 0)
+        self.tapInstalled = false
+      }
+      self.captureLock.lock()
+      self.activeTargetSampleRate = requestedSampleRate
       self.chunkIndex = 0
-      inputNode.removeTap(onBus: 0)
+      self.isCapturing = true
+      self.captureLock.unlock()
       inputNode.installTap(onBus: 0, bufferSize: bufferSize, format: inputFormat) { [weak self] buffer, time in
         self?.handleInputBuffer(buffer, time: time)
       }
+      self.tapInstalled = true
       do {
         self.engine.prepare()
         try self.engine.start()
-        self.isCapturing = true
       } catch {
+        self.captureLock.lock()
+        self.isCapturing = false
+        self.captureLock.unlock()
         self.removeAudioSessionObservers()
-        inputNode.removeTap(onBus: 0)
+        if self.tapInstalled {
+          inputNode.removeTap(onBus: 0)
+          self.tapInstalled = false
+        }
         self.scheduleDeactivateLocked()
         throw Exception(name: "ERR_AUDIO_ENGINE_START", description: "Failed to start voice capture.")
       }
@@ -96,12 +124,17 @@ public class JokoMobileRealtimeAudioModule: Module {
 
   private func stopCapture(deactivateImmediately: Bool = false) {
     sessionStateQueue.sync {
+      self.captureLock.lock()
+      self.isCapturing = false
+      self.captureLock.unlock()
       self.removeAudioSessionObservers()
-      if self.engine.isRunning {
+      if self.tapInstalled {
         self.engine.inputNode.removeTap(onBus: 0)
+        self.tapInstalled = false
+      }
+      if self.engine.isRunning {
         self.engine.stop()
       }
-      self.isCapturing = false
       if deactivateImmediately {
         self.cancelScheduledDeactivateLocked()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -112,17 +145,32 @@ public class JokoMobileRealtimeAudioModule: Module {
   }
 
   private func handleInputBuffer(_ buffer: AVAudioPCMBuffer, time: AVAudioTime) {
+    let targetRate: Double
+    let currentChunkIndex: Int
+    captureLock.lock()
+    guard isCapturing else {
+      captureLock.unlock()
+      return
+    }
+    targetRate = activeTargetSampleRate
+    let frameCount = Int(buffer.frameLength)
+    let inputSampleRate = buffer.format.sampleRate
+    let channelCount = Int(buffer.format.channelCount)
+    guard frameCount > 0, inputSampleRate > 0, inputSampleRate.isFinite, targetRate > 0, targetRate.isFinite, channelCount > 0 else {
+      captureLock.unlock()
+      return
+    }
+    currentChunkIndex = chunkIndex
+    chunkIndex += 1
+    captureLock.unlock()
+
     guard let channelData = buffer.floatChannelData else {
       emitError("Voice input did not provide PCM samples.")
       return
     }
-    let frameCount = Int(buffer.frameLength)
-    guard frameCount > 0 else { return }
-    let inputSampleRate = buffer.format.sampleRate
-    let channelCount = max(1, Int(buffer.format.channelCount))
-    let targetFrameCount = max(1, Int((Double(frameCount) * targetSampleRate / inputSampleRate).rounded(.down)))
+    let targetFrameCount = max(1, Int((Double(frameCount) * targetRate / inputSampleRate).rounded(.down)))
     var pcm = Data(capacity: targetFrameCount * 2)
-    let scale = inputSampleRate / targetSampleRate
+    let scale = inputSampleRate / targetRate
     for targetIndex in 0..<targetFrameCount {
       let sourceIndex = min(frameCount - 1, Int(Double(targetIndex) * scale))
       var mono: Float = 0
@@ -137,11 +185,10 @@ public class JokoMobileRealtimeAudioModule: Module {
     let payload: [String: Any] = [
       "base64Pcm16": pcm.base64EncodedString(),
       "capturedAt": Date().timeIntervalSince1970 * 1_000,
-      "chunkIndex": chunkIndex,
-      "sampleRate": Int(targetSampleRate),
-      "durationMs": Double(targetFrameCount) / targetSampleRate * 1_000
+      "chunkIndex": currentChunkIndex,
+      "sampleRate": Int(targetRate),
+      "durationMs": Double(targetFrameCount) / targetRate * 1_000
     ]
-    chunkIndex += 1
     DispatchQueue.main.async { [weak self] in self?.sendEvent(onAudioChunk, payload) }
   }
 
@@ -154,7 +201,7 @@ public class JokoMobileRealtimeAudioModule: Module {
       object: session,
       queue: .main
     ) { [weak self] notification in
-      guard let self, self.isCapturing else { return }
+      guard let self, self.isCurrentlyCapturing() else { return }
       let rawType = unsignedIntegerValue(notification.userInfo?[AVAudioSessionInterruptionTypeKey])
       guard rawType == AVAudioSession.InterruptionType.began.rawValue else { return }
       self.emitError("Voice input was interrupted by the system.")
@@ -165,7 +212,7 @@ public class JokoMobileRealtimeAudioModule: Module {
       object: session,
       queue: .main
     ) { [weak self] notification in
-      guard let self, self.isCapturing else { return }
+      guard let self, self.isCurrentlyCapturing() else { return }
       let rawReason = unsignedIntegerValue(notification.userInfo?[AVAudioSessionRouteChangeReasonKey])
       guard rawReason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
       self.emitError("The voice input microphone route became unavailable.")
@@ -184,7 +231,7 @@ public class JokoMobileRealtimeAudioModule: Module {
     let workItem = DispatchWorkItem { [weak self] in
       guard let self else { return }
       self.deactivateWorkItem = nil
-      guard !self.isCapturing else { return }
+      guard !self.isCurrentlyCapturing() else { return }
       try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
     deactivateWorkItem = workItem

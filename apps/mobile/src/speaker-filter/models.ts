@@ -71,13 +71,13 @@ async function downloadModels(signal: AbortSignal, onProgress: (bytes: number) =
         transfer.signal.throwIfAborted();
         verified.create();
         verified.write(bytes);
-      } else received.move(verified);
+      } else await received.move(verified);
       if (verified.size !== asset.size || await sha256File(verified.uri) !== asset.sha) {
         throw new Error("The speaker model failed integrity verification.");
       }
       transfer.signal.throwIfAborted();
       if (file.exists) file.delete();
-      verified.move(file);
+      await verified.move(file);
       loaded = undefined;
       completed += size;
       onProgress(completed);

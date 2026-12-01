@@ -11,6 +11,7 @@ export class FallbackAsrProvider implements AsrProvider {
   readonly #factories: readonly AsrProviderRouteFactory[];
   readonly #listeners = new Set<(event: AsrEvent) => void>();
   #active: AsrProvider | undefined;
+  #starting: AsrProvider | undefined;
   #unsubscribe: (() => void) | undefined;
   #state: "idle" | "starting" | "started" | "stopped" = "idle";
 
@@ -32,6 +33,11 @@ export class FallbackAsrProvider implements AsrProvider {
       let unsubscribe: (() => void) | undefined;
       try {
         provider = await factory();
+        if ((this.#state as string) === "stopped") {
+          await provider.stop().catch(() => undefined);
+          throw new Error("The ASR route chain was stopped.");
+        }
+        this.#starting = provider;
         unsubscribe = provider.onEvent((event) => {
           if (this.#active === provider && this.#state === "started") this.#emit(event);
           else pendingEvents.push(event);
@@ -51,6 +57,8 @@ export class FallbackAsrProvider implements AsrProvider {
         lastFailure = error;
         unsubscribe?.();
         await provider?.stop().catch(() => undefined);
+      } finally {
+        if (this.#starting === provider) this.#starting = undefined;
       }
     }
     this.#state = "stopped";
@@ -72,8 +80,13 @@ export class FallbackAsrProvider implements AsrProvider {
     this.#unsubscribe?.();
     this.#unsubscribe = undefined;
     const active = this.#active;
+    const starting = this.#starting;
     this.#active = undefined;
-    await active?.stop();
+    this.#starting = undefined;
+    await Promise.all([
+      active?.stop(),
+      starting !== undefined && starting !== active ? starting.stop().catch(() => undefined) : Promise.resolve()
+    ]);
     this.#listeners.clear();
   }
 

@@ -77,7 +77,8 @@ export class DesktopVoiceConversationHost {
       const response = await client.controlDesktopVoiceConversation(request, { signal }); await assertCurrent();
       if (previous && this.#windows.get(windowId) === previous && request.sessionId === previous.sessionId
         && request.sessionGeneration === previous.sessionGeneration) {
-        if (request.action === DesktopVoiceConversationAction.SNAPSHOT && !response.call && !previousWasPending
+        if (request.action === DesktopVoiceConversationAction.SNAPSHOT
+          && (!response.call || response.call.endedAtMs !== undefined) && !previousWasPending
           && (!request.callId || request.callId === previous.callId)) this.#windows.delete(windowId);
         if (request.action === DesktopVoiceConversationAction.END && previous.callId === request.callId) this.#windows.delete(windowId);
       }

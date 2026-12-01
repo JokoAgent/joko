@@ -522,6 +522,10 @@ export class VoiceInputCoordinator {
             delete record.disposeOwner;
             record.outcome = outcome;
             record.draft = undefined;
+            if (outcome === "cancelled") {
+              record.result = undefined;
+              record.submittedText = undefined;
+            }
             if (this.activeByOwner.get(record.ownerConnectionId) === record.id) {
               this.activeByOwner.delete(record.ownerConnectionId);
             }

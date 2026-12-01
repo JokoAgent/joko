@@ -63,12 +63,30 @@ class JokoSpeakerOnnxModule : Module() {
         try {
           var offset = 0
           names.forEachIndexed { index, name ->
-            val shape = dims[index].map { it.toLong() }.toLongArray()
-            val count = shape.fold(1L) { acc, value -> acc * value }.toInt()
-            val byteCount = count * 4
-            if (count < 0 || offset + byteCount > packed.size) {
+            if (inputs.containsKey(name)) throw SpeakerOnnxException("duplicate input $name")
+            val rawDims = dims[index]
+            if (rawDims.isEmpty()) throw SpeakerOnnxException("input $name has an empty shape")
+            val shape = LongArray(rawDims.size)
+            var countLong = 1L
+            for (dimIndex in rawDims.indices) {
+              val dim = rawDims[dimIndex]
+              if (dim <= 0) throw SpeakerOnnxException("input $name has a non-positive dimension")
+              shape[dimIndex] = dim.toLong()
+              countLong = try {
+                Math.multiplyExact(countLong, dim.toLong())
+              } catch (_: ArithmeticException) {
+                throw SpeakerOnnxException("input $name dimensions overflow")
+              }
+            }
+            val byteCountLong = try {
+              Math.multiplyExact(countLong, 4L)
+            } catch (_: ArithmeticException) {
+              throw SpeakerOnnxException("input $name byte size overflows")
+            }
+            if (byteCountLong > (packed.size - offset).toLong()) {
               throw SpeakerOnnxException("input $name exceeds the packed data")
             }
+            val byteCount = byteCountLong.toInt()
             val buffer = ByteBuffer.wrap(packed, offset, byteCount).slice().order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
             inputs[name] = OnnxTensor.createTensor(env, buffer, shape)
             offset += byteCount

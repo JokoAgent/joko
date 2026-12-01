@@ -18,6 +18,7 @@ export type OpenAiTranscriptionProbeResult =
 export interface OpenAiTranscriptionProbeOptions extends OpenAiTranscriptionRoute {
   readonly fetch?: typeof globalThis.fetch;
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -33,10 +34,13 @@ export async function probeOpenAiTranscriptionRoute(
     ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }),
     timeoutMs: options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS
   });
+  if (options.signal?.aborted) return { ok: false, reason: "network" };
   const fetch = options.fetch ?? globalThis.fetch;
   if (typeof fetch !== "function") return { ok: false, reason: "network" };
   const controller = new AbortController();
   let timedOut = false;
+  const onAbort = (): void => controller.abort();
+  options.signal?.addEventListener("abort", onAbort, { once: true });
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -54,6 +58,7 @@ export async function probeOpenAiTranscriptionRoute(
       method: "POST",
       headers,
       body: form,
+      redirect: "error",
       signal: controller.signal
     });
     await response.body?.cancel().catch(() => undefined);
@@ -66,6 +71,7 @@ export async function probeOpenAiTranscriptionRoute(
     return { ok: false, reason: timedOut ? "timeout" : "network" };
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
   }
 }
 

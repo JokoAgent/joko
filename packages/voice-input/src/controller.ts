@@ -103,6 +103,7 @@ export class VoiceInputController {
   private stallWarned = false;
   private stallTimer: unknown;
 
+  private stableSequence = 0;
   private stableWaiters = new Set<StableWaiter>();
   private stopPromise: Promise<void> | undefined;
   private cancelPromise: Promise<void> | undefined;
@@ -145,6 +146,7 @@ export class VoiceInputController {
     this.locale = locale;
     this.latestPartial = "";
     this.latestStable = undefined;
+    this.stableSequence = 0;
     this.latestTranscript = "";
     this.latestTranscriptSource = "partial";
     this.speechActivitySeen = false;
@@ -222,6 +224,9 @@ export class VoiceInputController {
       this.discardRefinement(this.activeRefinement, "cancelled");
     }
 
+    this.latestPartial = "";
+    this.latestStable = undefined;
+    this.latestTranscript = "";
     // Intentional disconnect events must observe the terminal outcome.
     this.finishTerminal("done", "cancelled");
     this.cancelPromise = this.closeProviderOnce().catch(() => undefined);
@@ -232,11 +237,15 @@ export class VoiceInputController {
   detach(): void {
     this.stopStallWatchdog();
     this.unsubscribeProvider();
+    this.latestPartial = "";
+    this.latestStable = undefined;
+    this.latestTranscript = "";
   }
 
   private async finishStop(generation: number, runId: string): Promise<void> {
     this.stopStallWatchdog();
     this.setActiveState("submitting");
+    const stableBeforeFlush = this.stableSequence;
 
     try {
       await this.provider.flushAudio();
@@ -253,9 +262,17 @@ export class VoiceInputController {
       return;
     }
 
-    const stable = await this.waitForStable(this.stableWaitMs);
-    const confirmed = stable ?? this.latestStable;
-    const text = normalizeTranscript(confirmed ?? this.latestPartial);
+    let confirmed: string | undefined;
+    if (this.latestTranscriptSource === "stable" && this.latestStable !== undefined) {
+      confirmed = this.latestStable;
+    } else if (this.stableSequence > stableBeforeFlush && this.latestStable !== undefined) {
+      confirmed = this.latestStable;
+    } else {
+      const awaited = await this.waitForStableAfter(stableBeforeFlush, this.stableWaitMs);
+      if (awaited !== undefined) confirmed = awaited;
+      else if (this.latestTranscriptSource === "stable" && this.latestStable !== undefined) confirmed = this.latestStable;
+    }
+    const text = normalizeTranscript(confirmed ?? this.latestTranscript ?? this.latestPartial);
     const source: VoiceInputDraftSource = confirmed !== undefined ? "stable" : "partial";
 
     try {
@@ -437,7 +454,10 @@ export class VoiceInputController {
         if (this.state !== "listening" && this.state !== "submitting") return;
         const text = boundedTranscript(event.text);
         if (event.type === "partial") this.latestPartial = text;
-        else this.latestStable = text;
+        else {
+          this.latestStable = text;
+          this.stableSequence += 1;
+        }
         this.latestTranscript = text;
         this.latestTranscriptSource = event.type;
         if (normalizeTranscript(text) !== "") this.speechActivitySeen = true;
@@ -578,8 +598,8 @@ export class VoiceInputController {
     }
   }
 
-  private waitForStable(timeoutMs: number): Promise<string | undefined> {
-    if (this.latestStable !== undefined) return Promise.resolve(this.latestStable);
+  private waitForStableAfter(previousSequence: number, timeoutMs: number): Promise<string | undefined> {
+    if (this.stableSequence > previousSequence && this.latestStable !== undefined) return Promise.resolve(this.latestStable);
     return new Promise((resolve) => {
       let waiter: StableWaiter;
       const finish = (text: string | undefined): void => {
