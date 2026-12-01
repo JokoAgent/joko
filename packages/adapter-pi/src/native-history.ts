@@ -8,6 +8,7 @@ import {
   type ToolResultContentPart
 } from "@joko/core";
 import { createHash } from "node:crypto";
+import { PI_OUTPUT_LIMIT } from "./errors.js";
 import { projectMessageGenerationTiming, projectMessageUsage } from "./message-usage.js";
 
 /** Raw Pi JSONL is private to this package. */
@@ -31,7 +32,7 @@ export function projectPiNativeHistory(
 ): NativeHistoryProjection {
   const entries = activeHistoryEntries(history.entries, history.leafId);
   let lastEmittedAt: number | undefined;
-  const events = entries.flatMap((entry) => {
+  const events = entries.flatMap((entry, index) => {
     const fields: Record<string, string | number | boolean> = {
       nativeHydration: true,
       entryId: entry.id,
@@ -39,6 +40,7 @@ export function projectPiNativeHistory(
     };
     if (entry.parentId !== undefined) fields["parentEntryId"] = entry.parentId;
     return projectEntries(entry).map((projection, order) => {
+      let terminalFailure: NativeHistoryProjection["events"][number]["terminalFailure"];
       if (projection.payload.type === "message_complete" && projection.payload.role === "user") {
         const message = record(entry.data["message"]);
         if (message !== undefined) {
@@ -52,6 +54,12 @@ export function projectPiNativeHistory(
         if (stopReason === "stop") fields["nativeTerminalOutcome"] = "completed";
         else if (stopReason === "aborted") fields["nativeTerminalOutcome"] = "aborted";
         else if (stopReason === "error") fields["nativeTerminalOutcome"] = "failed";
+        else if (stopReason === "length") {
+          const next = entries[index + 1];
+          const omission = next?.type === "context_edit" && next.parentId === entry.id
+            && next.data["targetId"] === entry.id && next.data["replacement"] === null;
+          terminalFailure = { error: PI_OUTPUT_LIMIT, ...(omission ? { omissionEntryId: next.id } : {}) };
+        }
       }
       const emittedAt = entry.timestamp === undefined
         ? undefined
@@ -59,6 +67,7 @@ export function projectPiNativeHistory(
       if (emittedAt !== undefined) lastEmittedAt = emittedAt;
       return {
         nativeEntryId: entry.id,
+        ...(terminalFailure ? { terminalFailure } : {}),
         ...(entry.parentId === undefined ? {} : { nativeParentEntryId: entry.parentId }),
         ...(projection.payload.type !== "message_complete" || projection.payload.role !== "user"
           ? {} : { nativeRewindBefore: entry.parentId === undefined

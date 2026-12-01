@@ -140,16 +140,16 @@ it("carries native run accounting into frozen receipts including zero USD, parti
     .toMatchObject({ costUsd: null, inputTokens: 7, usageStatus: "PARTIAL" });
 });
 
-it("keeps the original trial and exports the last service-owned reply after recovery", async () => {
+it.each([RunState.FAILED, RunState.SUCCEEDED])("keeps the original trial and exports the last service-owned reply after settlement %s", async sourceState => {
   const original = { queueItemId: "source-queue", runId: "original" };
   const aborted: string[] = [];
   const turn = await waitForStandaloneTurn("session", original, new AbortController().signal, null, {
     readRun: async runId => create(RunSchema, { sessionId: "session", runId, activeAttemptId: runId + "-attempt",
-      state: runId === original.runId ? RunState.FAILED : RunState.SUCCEEDED }),
-    continuation: () => ({ pending: false, child: { id: "child-queue", runId: "child" } }),
+      state: runId === original.runId ? sourceState : RunState.SUCCEEDED }),
+    continuation: runId => runId === original.runId ? { pending: false, child: { id: "child-queue", runId: "child" } } : { pending: false },
     abortRun: async id => { aborted.push(id); }
   });
-  expect(turn).toMatchObject({ ...original, state: "completed", sourceState: "failed", attemptId: "original-attempt",
+  expect(turn).toMatchObject({ ...original, state: "completed", sourceState: sourceState === RunState.FAILED ? "failed" : "completed", attemptId: "original-attempt",
     continuations: [{ queueItemId: "child-queue", runId: "child", state: "completed", attemptId: "child-attempt" }] });
   const events = [reply("original", "partial"), reply("child", "recovered answer"), reply("user-retry", "unrelated")];
   const result = await exportStandaloneTimeline([turn], async () => create(ListSessionTimelineResponseSchema, { events }), JSON.stringify);

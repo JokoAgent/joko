@@ -2556,7 +2556,8 @@ export class PiBackendAdapter implements
   #modelAutoCompactionThreshold(context: AdapterContext, providerId: string | undefined, modelId: string | undefined): number | undefined {
     if (providerId === undefined || modelId === undefined || context.target.remoteWorkspace !== undefined
       || context.runtimePolicy === "review_read_only" || context.hostedExecution !== undefined) return undefined;
-    const percent = this.#options.resolveModelAutoCompactionThreshold?.(context, { providerId, modelId });
+    const percent = context.resolveModelAutoCompactionThreshold ? context.resolveModelAutoCompactionThreshold({ providerId, modelId })
+      : this.#options.resolveModelAutoCompactionThreshold?.(context, { providerId, modelId });
     if (percent !== undefined) assertAutoCompactionThresholdPercent(percent);
     return percent;
   }

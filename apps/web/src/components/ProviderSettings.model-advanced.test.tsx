@@ -126,7 +126,7 @@ describe("ProviderSettings model advanced journey", () => {
     expect(document.body.textContent).toContain("Routes have different overrides");
   });
 
-  it("saves and restores the ratio on the exact Pi route of a mounted model drawer", async () => {
+  it.each(["pi", "other"] as const)("saves and restores the ratio on the exact %s route of a mounted model drawer", async kind => {
     let current = context({ defaultAutoCompactionThresholdPercent: 90, limitTokens: 100_000 });
     const setThreshold = vi.fn(async (_route: unknown, _observed: unknown, percent: number | null) => {
       current = { ...current, autoCompactionThresholdPercent: percent ?? undefined, revision: current.revision + 1n };
@@ -137,19 +137,19 @@ describe("ProviderSettings model advanced journey", () => {
       return current;
     });
     await mount({ getModelWorkingContext: vi.fn(async () => current),
-      setModelAutoCompactionThreshold: setThreshold, setModelWorkingContext: setWindow }, undefined, {}, true);
+      setModelAutoCompactionThreshold: setThreshold, setModelWorkingContext: setWindow }, undefined, {}, kind === "pi", kind === "other");
     await open();
-    const picker = required(document.querySelector<HTMLButtonElement>('[aria-label="Pi auto-compaction threshold"]'));
-    await selectProtocol(picker, "50%");
-    expect(setThreshold).toHaveBeenCalledWith({ backendId: "a", providerId: "provider", modelId: "model-primary" },
-      expect.objectContaining({ revision: 7n, limitTokens: 100_000 }), 50, expect.any(AbortSignal));
-    expect(picker.textContent).toContain("50%");
+    const picker = required(document.querySelector<HTMLButtonElement>('[aria-label="Model auto-compaction threshold"]'));
+    const pct = kind === "pi" ? 50 : 93;
+    await selectProtocol(picker, `${pct}%`);
+    const route = { backendId: kind === "pi" ? "a" : "b", providerId: "provider", modelId: kind === "pi" ? "model-primary" : "model-secondary" };
+    expect(setThreshold).toHaveBeenCalledWith(route, expect.objectContaining({ revision: 7n, limitTokens: 100_000 }), pct, expect.any(AbortSignal));
+    expect(picker.textContent).toContain(`${pct}%`);
     await edit(contextInput(), "120");
     await clickText("Save", ".model-working-context");
     expect(setWindow).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({ revision: 8n }), 120_000, expect.any(AbortSignal));
     await selectProtocol(picker, "Use Backend setting (90%)");
-    expect(setThreshold).toHaveBeenLastCalledWith({ backendId: "a", providerId: "provider", modelId: "model-primary" },
-      expect.objectContaining({ revision: 9n, autoCompactionThresholdPercent: 50, limitTokens: 120_000 }), null, expect.any(AbortSignal));
+    expect(setThreshold).toHaveBeenLastCalledWith(route, expect.objectContaining({ revision: 9n, autoCompactionThresholdPercent: pct, limitTokens: 120_000 }), null, expect.any(AbortSignal));
     expect(picker.textContent).toContain("Use Backend setting (90%)");
   });
 
@@ -242,10 +242,12 @@ describe("ProviderSettings model advanced journey", () => {
   });
 });
 
-async function mount(overrides: Record<string, unknown> = {}, managed?: ManagedModelRuntimeView, modelOverrides: Partial<ModelView> = {}, includePi = false) {
+async function mount(overrides: Record<string, unknown> = {}, managed?: ManagedModelRuntimeView, modelOverrides: Partial<ModelView> = {}, includePi = false, secondaryWorkingContext = false) {
   const config = configuration();
   const snapshot: AppSnapshot = { ...emptySnapshot(), models: [model("a", "model-primary", modelOverrides), model("b", "model-secondary", { efforts: ["low", "medium"], metadata: { defaultEffort: "medium", outboundProtocol: "anthropic-messages", protocolMode: "compatibility" } })],
-    backends: ["a", "b"].map(id => ({ id, name: `Runtime ${id}`, version: "1", health: "healthy", capabilities: new Map(), providerRuntimeSupport: { protocols: ["openaiChat", "anthropic"], fields: ["modelCompatibility"] } })),
+    backends: ["a", "b"].map(id => ({ id, name: `Runtime ${id}`, version: "1", health: "healthy",
+      capabilities: new Map(id === "b" && secondaryWorkingContext ? [["model.working_context", { name: "model.working_context", supported: true, options: [] }]] : []),
+      providerRuntimeSupport: { protocols: ["openaiChat", "anthropic"], fields: ["modelCompatibility"] } })),
     providers: ["a", "b"].map(backendId => ({ backendId, id: "provider", name: "Provider", kind: "customEndpoint", compatibility: "openaiChat", authenticationState: "notRequired", endpoint: "https://provider.invalid/v1", ownerManaged: true, supportsLogin: false, supportsLogout: false, supportsRefresh: false, supportsModelRefresh: false, capabilities: new Set(), credentialSurfaces: [], loginMethods: [], routingEnabled: true })),
     ...(managed === undefined ? {} : { managedModelRuntimes: [managed] }), settings: { ...emptySnapshot().settings, providers: [config],
       pi: includePi ? [{ backendId: "a", autoCompaction: true, autoCompactionThresholdPercent: 90, autoCompactionThresholdCustomized: true,

@@ -7,6 +7,7 @@ import {
   AddResourceMutationSchema,
   ApproveResourceMutationSchema,
   ArtifactStorageCleanupStatus,
+  AttemptState,
   BackendHealth,
   BlobDisposition,
   BlobRefSchema,
@@ -266,6 +267,100 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
     const usage = (await reconnected.run.getRun({ runId })).run?.usage;
     expect(usage?.completionEventId).toBe(completion?.eventId);
     expect(usage?.usage?.totalTokens).toBe(10n);
+  });
+
+  it("continues an empty published Pi reply on the same task and preserves the original Run receipts", { timeout: 90_000 }, async () => {
+    const prompt = "Read the current state and finish this request.";
+    fixture = await RealPiSystemFixture.start({ providerResponder: ({ requestNumber }) =>
+      ({ kind: "text", text: requestNumber === 1 ? "" : "Finished on the same native task." }) });
+    const { clients, connectionId, authKey } = await fixture.pair("Pi silent-stop owner");
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({
+      backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID
+    })));
+    const before = (await clients.session.getSession({ sessionId })).session!.nativeBinding!;
+    const nativeSessionId = fixture.application.store.getSession(sessionId).descriptor.binding.nativeSessionId;
+    expect(nativeSessionId).toBeTruthy();
+    const source = queueItemFrom(await submit(clients.operation, connectionId, sendInputMutation(sessionId, before.runtimeGeneration, prompt)));
+    const host = fixture.application.sessionHost;
+    const successor = await waitForRealSystem(async () => host.readAutomaticRunContinuation(sessionId, source.runId).child,
+      item => item !== undefined, "a service-owned continuation of the empty native reply", 30_000);
+    expect(successor!.body).toMatchObject({ text: "继续", disposition: "prompt", files: [], images: [], mentions: [],
+      automaticContinuation: { sourceRunId: source.runId, attempt: 1, maximumAttempts: 2, sessionTotal: 1 } });
+    const joined = fixture.clients(authKey);
+    const receipt = () => ({ run: fixture!.application.store.getRun(successor!.runId).descriptor.state,
+      queue: fixture!.application.store.getQueueItem(successor!.id).state, requests: fixture!.providerRequests.length,
+      error: fixture!.application.store.getRun(successor!.runId).descriptor.error?.code,
+      paused: fixture!.application.store.getQueueControl(sessionId).paused });
+    const { run } = await waitForRealSystem(() => joined.run.getRun({ runId: successor!.runId }),
+      result => result.run?.endedAt !== undefined || result.run?.state === RunState.DISPATCH_UNKNOWN,
+      "the native reply to the continuation", 30_000).catch((cause: unknown) => { throw new Error(JSON.stringify(receipt()), { cause }); });
+    expect(run?.state, JSON.stringify(receipt())).toBe(RunState.SUCCEEDED);
+    expect(run?.usage?.usage?.totalTokens).toBe(10n);
+    expect((await joined.run.getRun({ runId: source.runId })).run).toMatchObject({ state: RunState.SUCCEEDED, usage: { usage: { totalTokens: 10n } } });
+    expect((await joined.session.getSession({ sessionId })).session?.nativeBinding?.opaqueReference).toBe(before.opaqueReference);
+    expect(fixture.application.store.getSession(sessionId).descriptor.binding.nativeSessionId).toBe(nativeSessionId);
+    expect(fixture.providerRequests).toHaveLength(2);
+    const messages = fixture.providerRequests[1]!.body["messages"] as Array<{ role: string; content: unknown }>;
+    expect(messages.filter(message => message.role === "user" && JSON.stringify(message.content).includes(prompt))).toHaveLength(1);
+    expect(JSON.stringify(messages.at(-1)?.content)).toContain("继续");
+    const { events } = await joined.session.listSessionTimeline({ sessionId });
+    expect(events.some(event => event.identity?.runId === successor!.runId && event.payload?.kind.case === "messageCompleted"
+      && event.payload.kind.value.blocks.some(block => block.content.case === "text" && block.content.value === "Finished on the same native task."))).toBe(true);
+    expect(fixture.application.store.listQueueItems({ sessionId })).toHaveLength(2);
+  });
+
+  it.each(["owner stop", "new user input", "disabled"] as const)("yields an empty published Pi reply to %s", { timeout: 90_000 }, async action => {
+    fixture = await RealPiSystemFixture.start({ providerResponder: ({ requestNumber }) =>
+      ({ kind: "text", text: requestNumber === 1 ? "" : "Handled the new input." }) });
+    const { clients, connectionId } = await fixture.pair("Pi silent-stop owner");
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({
+      backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID
+    })));
+    if (action === "disabled") await writeFile(join(fixture.application.config.dataDirectory, "silent-stop-auto-resume-settings.json"), '{"enabled":false}');
+    const generation = (await clients.session.getSession({ sessionId })).session!.nativeBinding!.runtimeGeneration;
+    const send = async (text: string) => queueItemFrom(await submit(clients.operation, connectionId, sendInputMutation(sessionId, generation, text)));
+    const source = await send("Finish the original task.");
+    const store = fixture.application.store;
+    await waitForRealSystem(async () => store.listEvents({ sessionId }).some(event => event.runId === source.runId
+      && event.payload.type === "done" && event.metadata?.fields["nativeReply"] === "empty"), Boolean, "the native empty reply", 30_000);
+    if (action === "owner stop") expect((await submit(clients.operation, connectionId, abortRunMutation(source.runId))).state).toBe(OperationState.SUCCEEDED);
+    const next = action === "new user input" ? await send("Take this new instruction instead.") : undefined;
+    const settled = await waitForRealSystem(() => clients.run.getRun({ runId: source.runId }), result => result.run?.endedAt !== undefined,
+      "the source to settle after its owner decision", 25_000);
+    expect(settled.run?.state).toBe(action === "owner stop" ? RunState.ABORTED : RunState.SUCCEEDED);
+    if (next) await waitForRealSystem(() => clients.run.getRun({ runId: next.runId }), result => result.run?.state === RunState.SUCCEEDED,
+      "the new user input on its own Run", 25_000);
+    expect(fixture.application.sessionHost.readAutomaticRunContinuation(sessionId, source.runId)).toEqual({ pending: false });
+    expect(store.listQueueItems({ sessionId }).map(item => item.runId)).toEqual(next ? [source.runId, next.runId] : [source.runId]);
+    expect(fixture.providerRequests).toHaveLength(next ? 2 : 1);
+    expect(fixture.providerRequests.some(request => JSON.stringify(request.body["messages"]).includes('"继续"'))).toBe(false);
+  });
+
+  it("retains a truncated native Pi reply and its usage on the failed original Run", { timeout: 90_000 }, async () => {
+    const partial = "This is the unfinished native reply";
+    fixture = await RealPiSystemFixture.start({ providerResponder: () => ({ kind: "text", text: partial, outputLimited: true }) });
+    const { clients, connectionId, authKey } = await fixture.pair("Pi output limit owner");
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({
+      backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID
+    })));
+    const generation = (await clients.session.getSession({ sessionId })).session!.nativeBinding!.runtimeGeneration;
+    const sent = await submit(clients.operation, connectionId, sendInputMutation(sessionId, generation, "Return the whole answer."));
+    const runId = queueRunIdFrom(sent);
+    const reconnected = fixture.clients(authKey);
+    const { run } = await waitForRealSystem(() => reconnected.run.getRun({ runId }),
+      result => result.run?.state === RunState.FAILED || result.run?.state === RunState.SUCCEEDED, "the native output limit", 30_000);
+    expect(run).toMatchObject({ runId, sourceQueueItemId: queueItemFrom(sent).queueItemId, state: RunState.FAILED,
+      error: { code: "OUTPUT_LIMIT", retryable: false, nativeSessionImpact: StateImpact.MAY_HAVE_CHANGED },
+      attempts: [{ runId, state: AttemptState.FAILED }], usage: { usage: { totalTokens: 10n } } });
+    const { events } = await reconnected.session.listSessionTimeline({ sessionId });
+    const completion = events.find(event => event.identity?.runId === runId && event.payload?.kind.case === "messageCompleted"
+      && event.payload.kind.value.role === MessageRole.ASSISTANT);
+    expect(completion?.identity).toMatchObject({ operationId: sent.operationId, attemptId: run?.attempts[0]?.attemptId });
+    expect(completion?.eventId).toBe(run?.usage?.completionEventId);
+    expect(completion?.payload?.kind.value).toMatchObject({ blocks: [{ content: { case: "text", value: partial } }],
+      turnUsage: { completionEventId: completion?.eventId, usage: { totalTokens: 10n } } });
+    expect(fixture.providerRequests).toHaveLength(1);
+    expect(fixture.application.store.listQueueItems({ sessionId }).map(item => item.runId)).toEqual([runId]);
   });
 
   it("labels the next native Pi charge as an estimate when the custom API only returns token counts", { timeout: 120_000 }, async () => {

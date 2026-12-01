@@ -14,6 +14,7 @@ import type {
   NativeSessionStart,
   PermissionMode,
   PromptInput,
+  PublicError,
   QueueItemId,
   ArtifactReferenceSnapshot,
   ProviderModel,
@@ -67,6 +68,8 @@ export interface AdapterContext {
   readonly modelSelection?: { readonly providerId: string; readonly modelId: string };
   /** Private route-aware working budget; declared model capacity remains separate. */
   readonly resolveModelWorkingContext?: (selection: { readonly providerId: string; readonly modelId: string }) => number | undefined;
+  /** Supplier/model override captured with the same original turn as the working budget. */
+  readonly resolveModelAutoCompactionThreshold?: (selection: { readonly providerId: string; readonly modelId: string }) => number | undefined;
   /** Stable host operation identity for idempotent Backend mutations. */
   readonly operationId?: string;
   /** Original durable input owner, minted by SessionHost rather than native callers. */
@@ -253,6 +256,8 @@ export interface NativeHistoryProjectedEvent {
   readonly emittedAt?: number;
   readonly payload: EventPayload;
   readonly metadata?: AdapterEventMetadata;
+  /** A failed native assistant reply and, when observed, its immediate omission from model context. */
+  readonly terminalFailure?: { readonly error: PublicError; readonly omissionEntryId?: string };
   /** Observations that may advance on replay; retain their first recorded values. */
   readonly observedMetadataFields?: readonly string[];
 }
@@ -591,6 +596,13 @@ export interface NativeTextInferenceInput {
   readonly maxTokens?: number;
   /** Immutable message attachments; no filesystem reference or tool authority. */
   readonly images?: readonly { readonly data: Uint8Array; readonly mimeType: string }[];
+}
+
+export function modelAutoCompactionThreshold(context: AdapterContext, providerId?: string, modelId?: string): number | undefined {
+  if (!providerId || !modelId || context.runtimePolicy === "review_read_only" || context.hostedExecution) return undefined;
+  const pct = context.resolveModelAutoCompactionThreshold?.({ providerId, modelId });
+  if (pct !== undefined && (!Number.isInteger(pct) || pct < 50 || pct > 95)) throw new RangeError("Invalid model auto-compaction percentage.");
+  return pct;
 }
 
 export function nativeTextInferenceImages(input: NativeTextInferenceInput): NonNullable<NativeTextInferenceInput["images"]> {

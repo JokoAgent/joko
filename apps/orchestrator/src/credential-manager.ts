@@ -1091,6 +1091,7 @@ export interface ProviderCatalogManagerOptions {
   readonly nativeAuth?: ProviderNativeAuthSupervisor;
   readonly providerEnabled?: (backendId: string, providerId: string) => boolean;
   readonly modelEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
+  readonly clearModelCompaction?: (providerId: string) => void;
 }
 
 export interface ProviderConfigurationDescriptor {
@@ -1169,6 +1170,7 @@ interface ProviderInferenceOptions {
 
 /** Public provider catalog plus an in-memory credential join for Pi spawning. */
 export class ProviderCatalogManager {
+  readonly #clearModelCompaction: ProviderCatalogManagerOptions["clearModelCompaction"];
   readonly #realtimeDial?: RealtimeDial;
   readonly #store: OperationalStore;
   readonly #credentials: CredentialManager;
@@ -1189,6 +1191,7 @@ export class ProviderCatalogManager {
   #tail: Promise<void> = Promise.resolve();
 
   constructor(options: ProviderCatalogManagerOptions) {
+    this.#clearModelCompaction = options.clearModelCompaction;
     this.#realtimeDial = options.realtimeDial;
     this.#store = options.store;
     this.#credentials = options.credentials;
@@ -1941,11 +1944,12 @@ export class ProviderCatalogManager {
       if (existing.length === 0) return false;
       const previousImageConnection = this.#geminiImageConnection;
       if (previousImageConnection?.providerId === providerId) this.#geminiImageConnection = null;
-      for (const [key] of existing) { this.#entries.delete(key); this.#modelDiscoveries.delete(key); }
+      for (const [key] of existing) this.#entries.delete(key);
       await this.#bumpAndPersist(() => {
         for (const [key, entry] of existing) this.#entries.set(key, entry);
         this.#geminiImageConnection = previousImageConnection;
-      });
+      }, () => this.#clearModelCompaction?.(providerId));
+      for (const [key] of existing) this.#modelDiscoveries.delete(key);
       return true;
     });
   }
@@ -2648,18 +2652,21 @@ export class ProviderCatalogManager {
     if (expected !== this.#generation) throw new ProviderAuthGenerationConflictError(expected, this.#generation);
   }
 
-  async #bumpAndPersist(rollback?: () => void): Promise<void> {
+  async #bumpAndPersist(rollback?: () => void, persistWithCatalog?: () => void): Promise<void> {
     const previousGeneration = this.#generation;
     const previousEntries = new Map(this.#entries);
     this.#generation += 1;
     try {
       this.#synchronizeConfigurationMetadata();
-      this.#store.setSetting("service", this.#scopeId, "provider_catalog", {
-        format: 1,
-        generation: this.#generation,
-        configurations: providerConfigurationsForStorage([...this.#entries.values()]),
-        ...(this.#geminiImageConnection === undefined ? {} : { geminiImageConnection: this.#geminiImageConnection })
-      } satisfies StoredProviderCatalog);
+      this.#store.transaction(() => {
+        this.#store.setSetting("service", this.#scopeId, "provider_catalog", {
+          format: 1,
+          generation: this.#generation,
+          configurations: providerConfigurationsForStorage([...this.#entries.values()]),
+          ...(this.#geminiImageConnection === undefined ? {} : { geminiImageConnection: this.#geminiImageConnection })
+        } satisfies StoredProviderCatalog);
+        persistWithCatalog?.();
+      });
     } catch (error) {
       this.#generation = previousGeneration;
       this.#entries.clear();

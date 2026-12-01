@@ -9,6 +9,23 @@ const assistant = (id: string, name: string, input: number, output: number) => (
 } });
 
 describe("native Query accounting", () => {
+  it.each([undefined, {}, { root: model(0, 0, 0) }])("preserves the prior cumulative totals across an empty gateway result (%j)", modelUsage => {
+    const query = new NativeQueryUsage(true);
+    expect(query.observeResult({ modelUsage: { root: model(80, 20, 1) }, total_cost_usd: 1 }))
+      .toMatchObject({ totalTokens: 100, cost: 1 });
+    expect(query.observeResult({ usage: { input_tokens: 0, output_tokens: 0 }, modelUsage, total_cost_usd: 0 }, true)).toBeUndefined();
+    expect(query.observeResult({ modelUsage: { root: model(100, 30, 1.3) }, total_cost_usd: 1.3 }))
+      .toMatchObject({ totalTokens: 130, cost: 1.3, nativeAccounting: { models: [{ modelId: "root", totalTokens: 130, cost: 1.3 }] } });
+  });
+
+  it("keeps an independently observed child request when the empty parent reports zeros", () => {
+    const query = new NativeQueryUsage(true);
+    query.observeResult({ modelUsage: { root: model(80, 20, 1) }, total_cost_usd: 1 });
+    query.observeAssistant(assistant("child-request", "child", 3, 4));
+    expect(query.observeResult({ usage: { input_tokens: 0, output_tokens: 0 }, modelUsage: {}, total_cost_usd: 0 }, true))
+      .toMatchObject({ totalTokens: 107, nativeAccounting: { tokensComplete: false } });
+  });
+
   it("counts cache reads and writes once in the closed request, model partition and Query total", () => {
     const query = new NativeQueryUsage(true);
     const context = { fastMode: false, requestedAt: () => 100 };

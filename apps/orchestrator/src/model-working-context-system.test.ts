@@ -25,17 +25,20 @@ const targets = ["route-a", "route-b", "route-c"].map((backendId, index) => ({
 const secondPiModel = { ...targets[0]!, modelId: "compaction-other-model" };
 const capacities = [32_000, 64_000, 128_000];
 
-async function openNode(root: string, generation: number) {
+async function openNode(root: string, generation: number, sharedCompaction = false) {
   const store = new OperationalStore(join(root, "node.db"));
   const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath: join(root, "credentials.json") });
   await credentials.initialize();
-  const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: targets[0]!.backendId });
+  let contexts: ModelWorkingContextCoordinator | undefined, budgets: SessionContextBudgetCoordinator | undefined;
+  const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: targets[0]!.backendId,
+    clearModelCompaction: providerId => contexts?.clearProviderCompaction(providerId) });
   providers.initialize();
   const adapters = targets.map((target, index) => new FakeBackendAdapter({
     ...PI_LIKE_PROFILE, id: target.backendId,
     capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "model.working_context", supported: true }],
     models: [target, ...(index === 0 ? [secondPiModel] : [])].map(model => ({
-      ...PI_LIKE_PROFILE.models[0]!, providerId: model.providerId, modelId: model.modelId, contextWindow: capacities[index]!
+      ...PI_LIKE_PROFILE.models[0]!, providerId: model.providerId, modelId: model.modelId, contextWindow: capacities[index]!,
+      ...(sharedCompaction && model !== secondPiModel ? { logicalId: "supplier-original" } : {})
     }))
   }));
   for (const adapter of adapters) {
@@ -43,12 +46,12 @@ async function openNode(root: string, generation: number) {
   }
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
   await artifacts.initialize();
-  let contexts: ModelWorkingContextCoordinator | undefined, budgets: SessionContextBudgetCoordinator | undefined;
-  const host = new SessionHost(store, artifacts, adapters, { resolveModelWorkingContext: target => target.sessionId && budgets ? budgets.resolve(target.sessionId, target) : contexts?.resolve(target) }); await host.initialize();
+  const host = new SessionHost(store, artifacts, adapters, { resolveModelWorkingContext: target => target.sessionId && budgets ? budgets.resolve(target.sessionId, target) : contexts?.resolve(target),
+    resolveModelAutoCompactionThreshold: target => contexts?.configuredAutoCompactionThreshold(target) }); await host.initialize();
   let active = true;
   contexts = composeModelWorkingContext({ store, providers, sessionHost: host,
     currentOwner: () => active ? { ownerId: "node-context-owner", generation } : undefined,
-    defaultAutoCompactionThreshold: backendId => backendId === targets[0]!.backendId ? 90 : undefined });
+    defaultAutoCompactionThreshold: backendId => sharedCompaction ? (backendId === targets[0]!.backendId ? 75 : 90) : backendId === targets[0]!.backendId ? 90 : undefined });
   budgets = new SessionContextBudgetCoordinator(store, contexts, (sessionId, target, check) => host.refreshModelWorkingContexts([target], check, undefined, sessionId), () => false);
   const connections = new ConnectionManager(store), challenge = connections.issuePairing("Model settings observer");
   const paired = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Model settings observer" });
@@ -63,10 +66,90 @@ async function openNode(root: string, generation: number) {
   const transport = createConnectTransport({ baseUrl, httpVersion: "1.1",
     interceptors: [next => request => { request.header.set("authorization", `Bearer ${paired.authKey}`); return next(request); }] });
   const client = createClient(contract.BackendService, transport), operations = createClient(contract.OperationService, transport);
-  return { store, contexts, budgets, host, adapters, paired, operations, client, baseUrl, async close() { active = false; await server.close(); await host.dispose(); store.close(); } };
+  return { store, contexts, providers, budgets, host, adapters, paired, operations, client, baseUrl, async close() { active = false; await server.close(); await host.dispose(); store.close(); } };
 }
 
 describe("node model working-context composition", () => {
+  it("deletes the supplier compaction policy with the Provider operation and rolls both back on a failed commit", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-compaction-delete-"));
+    let node = await openNode(root, 1, true);
+    const target = targets[0]!, other = targets[2]!;
+    const saveProvider = () => node.providers.upsert({ backendId: target.backendId, credentialOrigin: "",
+      provider: { id: target.providerId, baseUrl: "http://127.0.0.1:12345/v1", api: "openai-completions",
+        keyless: true, models: [{ id: target.modelId, name: "Original model" }] }, displayName: "Original Provider", kind: "local_keyless",
+      credentialBindings: {}, enabled: true, supportsLogin: false, supportsLogout: false, supportsRefresh: false });
+    const remove = (operationId: string) => node.operations.submitOperation({ operationId, connectionId: node.paired.connection.id,
+      mutation: { payload: { case: "deleteProvider", value: { providerId: target.providerId } } } });
+    const read = async () => (await node.client.getModelWorkingContext({ target: other })).context!;
+    try {
+      await saveProvider();
+      node.store.setSetting("service", "node-context-owner", "settings.model_working_context", { format: 1,
+        entries: [{ target, overrideTokens: 25_000, autoCompactionThresholdPercent: 72, lastEditId: "old-installed" }] });
+      const current = await read();
+      await node.client.setModelWorkingContext({ operationId: "customize-supplier", target: other, expectedRevision: current.revision,
+        expectedSourceRevision: current.sourceRevision, autoCompactionThresholdChange: { case: "autoCompactionThresholdPercent", value: 83 } });
+      const clear = node.contexts.clearProviderCompaction.bind(node.contexts);
+      vi.spyOn(node.contexts, "clearProviderCompaction").mockImplementationOnce(id => { clear(id); throw new Error("Injected catalog commit failure"); });
+      expect((await remove("failed-delete")).operation?.state).toBe(contract.OperationState.FAILED);
+      expect(node.providers.listConfigurations().some(item => item.providerId === target.providerId)).toBe(true);
+      expect((await read()).autoCompactionThresholdPercent).toBe(83);
+    } finally { await node.close(); }
+    node = await openNode(root, 2, true);
+    try {
+      expect(node.providers.listConfigurations().some(item => item.providerId === target.providerId)).toBe(true);
+      expect((await read()).autoCompactionThresholdPercent).toBe(83);
+      expect((await remove("committed-delete")).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      expect(node.providers.listConfigurations().some(item => item.providerId === target.providerId)).toBe(false);
+      await saveProvider();
+      expect((await read()).autoCompactionThresholdPercent).toBeUndefined();
+      expect((await node.client.getModelWorkingContext({ target })).context?.limitTokens).toBe(25_000n);
+    } finally { await node.close(); }
+  });
+  it("applies one supplier policy to three wire routes through v1 and resumes an existing task with the committed threshold", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-supplier-compaction-"));
+    let node = await openNode(root, 1, true);
+    const [pi, codex, claude] = targets as [typeof secondPiModel, typeof secondPiModel, typeof secondPiModel];
+    const read = async (target: typeof pi) => (await node.client.getModelWorkingContext({ target })).context!;
+    const set = async (target: typeof pi, pct: number | null) => {
+      const state = await read(target);
+      return (await node.client.setModelWorkingContext({ operationId: `supplier-${target.backendId}-${pct}`, target,
+        expectedRevision: state.revision, expectedSourceRevision: state.sourceRevision, autoCompactionThresholdChange: pct === null
+          ? { case: "restoreAutoCompactionThreshold", value: true } : { case: "autoCompactionThresholdPercent", value: pct } })).context!;
+    };
+    let taskId = "";
+    try {
+      node.store.setSetting("service", "node-context-owner", "settings.model_working_context", { format: 1,
+        entries: [{ target: pi, overrideTokens: 25_000, autoCompactionThresholdPercent: 72, lastEditId: "old-installed-pi" }] });
+      for (const route of targets) expect((await read(route)).autoCompactionThresholdPercent).toBe(72);
+      expect((await read(codex)).limitTokens).toBeUndefined();
+      expect((await read(secondPiModel)).autoCompactionThresholdPercent).toBeUndefined();
+      await node.host.registerTarget({ id: "original-compaction-target", backendId: codex.backendId, displayName: "Original target", workspaceRoot: root, managed: false, trusted: true });
+      taskId = (await node.host.createSession({ operationId: "original-compaction-task", connection: node.paired.connection, targetId: "original-compaction-target",
+        title: "Original task", providerId: codex.providerId, modelId: codex.modelId, permissionMode: "ask", planMode: false, fastMode: false })).value.sessionId;
+      const send = vi.spyOn(node.adapters[1]!, "send");
+      const queued = node.host.enqueueInput({ operationId: "first-original-input", connection: node.paired.connection, sessionId: taskId,
+        prompt: { text: "First threshold", disposition: "prompt", images: [], files: [], mentions: [] } });
+      await vi.waitFor(() => expect(node.store.getRun(queued.value.runId).descriptor.state).toBe("completed"));
+      const originalTurn = send.mock.calls[0]![1];
+      expect(originalTurn.resolveModelAutoCompactionThreshold?.(codex)).toBe(72);
+      expect((await set(claude, 93)).autoCompactionThresholdPercent).toBe(93);
+      // The completed input retains the route captured at admission.
+      expect(originalTurn.resolveModelAutoCompactionThreshold?.(codex)).toBe(72);
+      expect(await read(pi)).toMatchObject({ autoCompactionThresholdPercent: 93, defaultAutoCompactionThresholdPercent: 75, limitTokens: 25_000n });
+    } finally { await node.close(); }
+    node = await openNode(root, 2, true);
+    try {
+      const send = vi.spyOn(node.adapters[1]!, "send");
+      const queued = node.host.enqueueInput({ operationId: "resumed-original-input", connection: node.paired.connection, sessionId: taskId,
+        prompt: { text: "Reopened threshold", disposition: "prompt", images: [], files: [], mentions: [] } });
+      await vi.waitFor(() => expect(node.store.getRun(queued.value.runId).descriptor.state).toBe("completed"));
+      expect(send.mock.calls[0]?.[1].resolveModelAutoCompactionThreshold?.(codex)).toBe(93);
+      await set(codex, null);
+      for (const route of targets) expect((await read(route)).autoCompactionThresholdPercent).toBeUndefined();
+      expect(await read(claude)).toMatchObject({ defaultAutoCompactionThresholdPercent: 90 });
+      expect(await read(pi)).toMatchObject({ defaultAutoCompactionThresholdPercent: 75, limitTokens: 25_000n });
+    } finally { await node.close(); }
+  });
   it("keeps the advertised model capacity and applies the route working default through v1", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-working-default-node-"));
     const node = await openNode(root, 1);

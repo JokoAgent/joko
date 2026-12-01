@@ -577,6 +577,52 @@ describe("PiEventTranslator", () => {
     expect(events.filter((event) => event.type === "done")).toEqual([{ type: "done", outcome: "failed" }]);
   });
 
+  it.each(["queued", "wrong call", "read tool", "rejected", "visible"] as const)(
+    "classifies the empty final reply using the matching Worker dispatch receipt (%s)", async mode => {
+      const events: EventPayload[] = [], metadata: AdapterEventMetadata[] = [];
+      const translator = new PiEventTranslator({ context: context(tmpdir(), events, [], metadata),
+        artifactDirectory: tmpdir(), wasAbortRequested: () => false });
+      const translate = (event: unknown) => translator.translate(event as PiRpcEvent);
+      const toolName = "mcp__joko_collaboration__call_tool";
+      await translate({ type: "agent_start" });
+      await translate({ type: "tool_execution_start", toolCallId: "send", toolName,
+        args: { name: mode === "read tool" ? "worker_status" : "send_to_worker", args: { worker_id: "member" } } });
+      await translate({ type: "tool_execution_end", toolCallId: mode === "wrong call" ? "other" : "send", toolName, isError: mode === "rejected",
+        result: { content: [{ type: "text", text: JSON.stringify({ dispatch: { id: "original-dispatch", status: "queued" } }) }] } });
+      await translate({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [
+        { type: "text", text: mode === "visible" ? "The worker has its task." : "" }
+      ] } });
+      await translate({ type: "agent_end" });
+      expect(events.some(event => event.type === "done")).toBe(false);
+      await translate({ type: "agent_settled" });
+      expect(events.at(-1)).toEqual({ type: "done", outcome: "completed" });
+      expect(metadata.at(-1)?.fields["nativeReply"]).toBe(mode === "visible" ? "visible" : mode === "queued" ? undefined : "empty");
+    });
+
+  it.each(["limit", "recovered", "aborted"] as const)("settles the final Pi output limit after the native lifecycle (%s)", async outcome => {
+    const events: EventPayload[] = [];
+    const directory = await mkdtemp(join(tmpdir(), "joko-pi-output-limit-"));
+    const translator = new PiEventTranslator({ context: context(directory, events, []), artifactDirectory: directory,
+      wasAbortRequested: () => outcome === "aborted" });
+    await translator.translate({ type: "agent_start" } as PiRpcEvent);
+    await translator.translate({ type: "message_end", message: { role: "assistant", stopReason: "length",
+      content: [{ type: "text", text: "partial reply" }], usage: { input: 5, output: 2, totalTokens: 7 }
+    } } as unknown as PiRpcEvent);
+    await translator.translate({ type: "agent_end" } as unknown as PiRpcEvent);
+    expect(events).toContainEqual(expect.objectContaining({ type: "message_complete", blocks: [{ kind: "text", text: "partial reply" }],
+      usage: expect.objectContaining({ outputTokens: 2, totalTokens: 7 }) }));
+    expect(events.some(event => event.type === "error" || event.type === "done")).toBe(false);
+    if (outcome === "recovered") {
+      await translator.translate({ type: "message_end", message: { role: "assistant", stopReason: "stop",
+        content: [{ type: "text", text: "subsequent complete reply" }] } } as unknown as PiRpcEvent);
+    }
+    await translator.translate({ type: "agent_settled" } as PiRpcEvent);
+    expect(events.filter(event => event.type === "error")).toEqual(outcome === "limit" ? [
+      { type: "error", terminal: true, error: expect.objectContaining({ code: "OUTPUT_LIMIT", retryable: false, stateMayHaveChanged: true }) }
+    ] : []);
+    expect(events.at(-1)).toEqual({ type: "done", outcome: outcome === "limit" ? "failed" : outcome === "aborted" ? "aborted" : "completed" });
+  });
+
   it("settles a non-retried provider failure exactly once at agent_settled", async () => {
     const events: EventPayload[] = [];
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-direct-failure-workspace-"));

@@ -463,15 +463,15 @@ describe("CodexBackendAdapter", () => {
     expect(models).toHaveLength(2);
   });
   it("applies working context only at a safe turn through confirmed cold resume of the same thread", async () => {
-    const setup = await createSetup(); let budget: number | undefined = 10_000;
+    const setup = await createSetup(); let budget: number | undefined = 10_000, pct: number | undefined;
     const base = { ...context(setup.target, [], { backendInstanceGeneration: 7 }),
-      resolveModelWorkingContext: () => budget };
+      resolveModelWorkingContext: () => budget, resolveModelAutoCompactionThreshold: () => pct };
     const binding = await setup.adapter.createSession(sessionInput(setup.target), base);
     const bound = { ...base, binding, operationId: "budget-first" };
     expect(setup.fake.transport!.requests.find(request => request.method === "thread/start")!.params)
       .toMatchObject({ config: { model_context_window: 10_000, model_auto_compact_token_limit: 9_000 } });
     await setup.adapter.send(prompt("first"), bound);
-    budget = 100_000_000;
+    budget = 100_000_000; pct = 78;
     await expect(setup.adapter.refreshModelWorkingContext(bound)).rejects.toMatchObject({ publicError: { code: "CODEX_WORKING_CONTEXT_BUSY" } });
     await setup.adapter.send({ ...prompt("steer"), disposition: "steer" }, { ...bound, operationId: "budget-steer" });
     expect(setup.fake.transport!.requests.filter(request => request.method === "thread/resume")).toHaveLength(0);
@@ -480,11 +480,15 @@ describe("CodexBackendAdapter", () => {
     const requests = setup.fake.transport!.requests;
     const resume = requests.findLastIndex(request => request.method === "thread/resume");
     expect(requests[resume - 1]).toMatchObject({ method: "thread/unsubscribe", params: { threadId: binding.nativeSessionId } });
-    expect(requests[resume]!.params).toMatchObject({ threadId: binding.nativeSessionId, config: { model_context_window: 100_000_000, model_auto_compact_token_limit: 90_000_000 } });
+    expect(requests[resume]!.params).toMatchObject({ threadId: binding.nativeSessionId, config: { model_context_window: 100_000_000, model_auto_compact_token_limit: 78_000_000 } });
     await setup.fake.completeTurn(binding.nativeSessionId!);
+    pct = 61; await setup.adapter.refreshModelWorkingContext(bound);
+    expect(requests.findLast(request => request.method === "thread/resume")?.params).toMatchObject({ threadId: binding.nativeSessionId,
+      config: { model_context_window: 100_000_000, model_auto_compact_token_limit: 61_000_000 } });
     budget = undefined; await setup.adapter.refreshModelWorkingContext(bound);
     const reset = requests.findLast(request => request.method === "thread/resume")!.params as JsonObject;
     expect((reset["config"] as JsonObject)["model_context_window"]).toBeUndefined();
+    expect((reset["config"] as JsonObject)["model_auto_compact_token_limit"]).toBeUndefined();
     expect(requests.filter(request => request.method === "thread/start")).toHaveLength(1);
     expect(await setup.adapter.inspectSession(binding, bound)).toMatchObject({ binding, modelId: "gpt-test" });
   });

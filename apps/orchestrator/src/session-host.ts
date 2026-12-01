@@ -225,6 +225,7 @@ import {
   SESSION_RUNTIME_RECOVERY_MAX_EPISODE_ATTEMPTS,
   sessionRuntimeRecoveryDelayMs
 } from "./session-runtime-recovery.js";
+import { SessionSilentStop, SILENT_STOP_ATTEMPTS, type SilentStopObservation } from "./session-silent-stop.js";
 
 const MAXIMUM_APPEND_SYSTEM_PROMPT_CHARACTERS = 8_000;
 const MAXIMUM_SESSION_REFERENCES = 8;
@@ -365,6 +366,7 @@ interface RunSilenceWatchdog {
 
 interface PendingDispatchAcceptance {
   settlement?: "completed" | "aborted" | "failed";
+  nativeReply?: SilentStopObservation | "visible";
   learningSettlement?: PartnerLearningTurnRecord;
   openPlanReview?: () => void;
 }
@@ -413,6 +415,7 @@ interface NativeDispatchRecoveryJournal {
 interface NativeDispatchHistoryOwnership {
   readonly baseline: NativeDispatchRecoveryBaseline;
   readonly outcome: AcceptedNativeTurnOutcome;
+  readonly error?: PublicError;
   readonly nativeEntryIds: ReadonlySet<string>;
   readonly codexTurnId?: string;
 }
@@ -501,6 +504,9 @@ interface TrackedBackgroundTask {
   readonly attemptId?: string;
   readonly operationId?: string;
 }
+
+type ModelContextLookup = (target: { readonly backendId: string; readonly providerId: string; readonly modelId: string; readonly sessionId?: string }) => number | undefined;
+interface CapturedModelBudget { readonly tokens: number | undefined; readonly compactionPct: number | undefined }
 
 interface TurnOverrideLease {
   readonly runId: string;
@@ -885,6 +891,7 @@ export interface EnqueueServiceInput {
   readonly overrides?: TurnExecutionOverrides;
   /** The service owner will wake dispatch after its enclosing transaction commits. */
   readonly deferDispatch?: true;
+  readonly silentStopAuthority?: { readonly rootRunId: string; readonly backendId: string; readonly targetId: string; readonly bindingFingerprint: string };
   /** Runs inside the same Store transaction after Queue admission and before
    * dispatch can start. Trusted service owners use this to bind their durable
    * projection to the exact Queue identity. */
@@ -1102,7 +1109,7 @@ export class SessionHost {
     readonly generation: number;
     readonly backendInstanceGeneration: number;
     readonly runIds: Set<string>;
-    readonly budgets: ReadonlyMap<string, number | undefined>;
+    readonly budgets: ReadonlyMap<string, CapturedModelBudget>;
   }>();
   readonly #sessionRuntimeControl = new SessionRuntimeControlRegistry();
   readonly #runtimeUsageReadings = new Map<string, {
@@ -1189,7 +1196,8 @@ export class SessionHost {
   }>();
   readonly #resolveServiceRuntimeConfiguration: ((session: SessionDescriptor) => string | undefined) | undefined;
   readonly #prepareManagedProviderRuntime: ((context: AdapterContext) => Promise<void>) | undefined;
-  readonly #resolveModelWorkingContext: ((target: { readonly backendId: string; readonly providerId: string; readonly modelId: string; readonly sessionId?: string }) => number | undefined) | undefined;
+  readonly #resolveModelWorkingContext: ModelContextLookup | undefined;
+  readonly #resolveModelAutoCompactionThreshold: ModelContextLookup | undefined;
   readonly #serviceRuntimeConfigurations = new Map<string, string>();
   readonly #serviceSessionRuntimeFallback: (input: {
     readonly sessionId: string;
@@ -1207,6 +1215,7 @@ export class SessionHost {
   };
   readonly #sessionRuntimeFallbackContextOwnsAvailability: boolean;
   readonly #sessionRuntimeRecoveryDelayMs: (attempt: number) => number;
+  readonly #silentStop: SessionSilentStop;
   readonly #backendDispatchBlocked: (backendId: string) => boolean;
   readonly #onBackendMayBeIdle: ((backendId: string) => void) | undefined;
   readonly #onUserInputAdmitted: ((store: OperationalStore, result: EnqueueResult) => void) | undefined;
@@ -1365,7 +1374,8 @@ export class SessionHost {
       readonly resolveServiceRuntimeConfiguration?: (session: SessionDescriptor) => string | undefined;
       /** Node-owned local inference readiness, after durable Queue admission and before sending. */
       readonly prepareManagedProviderRuntime?: (context: AdapterContext) => Promise<void>;
-      readonly resolveModelWorkingContext?: (target: { readonly backendId: string; readonly providerId: string; readonly modelId: string; readonly sessionId?: string }) => number | undefined;
+      readonly resolveModelWorkingContext?: ModelContextLookup;
+      readonly resolveModelAutoCompactionThreshold?: ModelContextLookup;
       readonly resolveMcpAppModelContext?: (sessionId: string) => Promise<McpAppModelContext>;
       /** Service-owned fallback order, independent of the ordinary task preference. */
       readonly serviceSessionRuntimeFallback?: (input: {
@@ -1388,6 +1398,7 @@ export class SessionHost {
         readonly explicitDefault?: { readonly providerId: string; readonly modelId: string };
       };
       readonly sessionRuntimeRecoveryDelayMs?: (attempt: number) => number;
+      readonly silentStopAutoResumeEnabled?: () => boolean;
       /** Desired spawn-time changes hold accepted work before durable claim. */
       readonly backendDispatchBlocked?: (backendId: string) => boolean;
       /** Content-free settle signal for an external deferred replacement owner. */
@@ -1455,6 +1466,7 @@ export class SessionHost {
     this.#resolveServiceRuntimeConfiguration = options.resolveServiceRuntimeConfiguration;
     this.#prepareManagedProviderRuntime = options.prepareManagedProviderRuntime;
     this.#resolveModelWorkingContext = options.resolveModelWorkingContext;
+    this.#resolveModelAutoCompactionThreshold = options.resolveModelAutoCompactionThreshold;
     this.#resolveMcpAppModelContext = options.resolveMcpAppModelContext;
     this.#serviceSessionRuntimeFallback = options.serviceSessionRuntimeFallback ?? (() => ({ owned: false }));
     this.#backendEnabled = options.backendEnabled ?? (() => true);
@@ -1466,6 +1478,7 @@ export class SessionHost {
     this.#sessionRuntimeFallbackContextOwnsAvailability = options.sessionRuntimeFallbackContext !== undefined;
     this.#sessionRuntimeRecoveryDelayMs = options.sessionRuntimeRecoveryDelayMs
       ?? sessionRuntimeRecoveryDelayMs;
+    this.#silentStop = new SessionSilentStop(options.silentStopAutoResumeEnabled ?? (() => true));
     this.#backendDispatchBlocked = options.backendDispatchBlocked ?? (() => false);
     this.#onBackendMayBeIdle = options.onBackendMayBeIdle;
     this.#onUserInputAdmitted = options.onUserInputAdmitted;
@@ -4253,7 +4266,10 @@ export class SessionHost {
 
   /** Start runtime work only after admission and the public operation result have committed. */
   drainQueuedInput(sessionId: string, source: QueuedInput["source"] = "user"): void {
-    if (source === "user") this.#clearSessionRuntimeRecovery(sessionId);
+    if (source === "user") {
+      this.#clearSessionRuntimeRecovery(sessionId);
+      this.#silentStop.userInput(sessionId);
+    }
     void this.drain(sessionId);
   }
 
@@ -4363,6 +4379,7 @@ export class SessionHost {
           ...(protectedRequestId === undefined ? {} : { protectedMessagingRequestId: protectedRequestId }),
           ...(input.parentRunId === undefined ? {} : { parentRunId: input.parentRunId }),
           ...(input.originSessionId === undefined ? {} : { originSessionId: input.originSessionId }),
+          ...(input.silentStopAuthority === undefined ? {} : { silentStopAuthority: input.silentStopAuthority }),
           ...(input.partnerPrivateOrigin === undefined ? {} : { partnerPrivateOrigin: input.partnerPrivateOrigin }),
           ...(input.collaborationReportOrigin === undefined ? {} : { collaborationReportOrigin: input.collaborationReportOrigin }),
           ...(input.pairedWorkerReport === undefined ? {} : { pairedWorkerReport: input.pairedWorkerReport }),
@@ -4412,6 +4429,9 @@ export class SessionHost {
         const expiry = setTimeout(() => this.#forgetProtectedMessagingPrompt(queueItemId), PROTECTED_MESSAGE_QUEUE_TTL_MS);
         expiry.unref();
         this.#protectedMessagingPrompts.set(queueItemId, { prompt: acceptedPrompt, expiry });
+      }
+      if (!input.parentRunId && acceptedPrompt.messagingOrigin && this.#trustedMessageInput(this.#store.getQueueItem(queueItemId))) {
+        this.#silentStop.userInput(input.sessionId);
       }
       if (input.deferDispatch !== true) void this.drain(input.sessionId);
     }
@@ -5286,6 +5306,10 @@ export class SessionHost {
     assertRun();
     const stored = this.#store.getSession(sessionId);
     if (action === "abort") {
+      if (this.#silentStop.stopObserved(sessionId, runId, options !== undefined && "beforeAbort" in options ? options.beforeAbort : undefined)) {
+        this.#clearSessionRuntimeRecovery(sessionId);
+        return;
+      }
       this.#clearSessionRuntimeRecovery(sessionId);
       if (options !== undefined && "ownerStop" in options && options.completeBeforeDispatch !== undefined
         && this.stopCodexBeforeDispatch(stored, original, originalQueue, assertRun, options.completeBeforeDispatch)) {
@@ -7663,6 +7687,7 @@ export class SessionHost {
     terminalError?: PublicError
   ): void {
     if (terminalState === "cancelled") {
+      this.#silentStop.cancel(sessionId);
       this.#providerGroups?.service.noteUserAction(sessionId);
       this.#providerGroups?.guestSwitch.drop(sessionId);
       const group = this.#providerGroupRecoveries.get(sessionId);
@@ -7838,15 +7863,18 @@ export class SessionHost {
     return { claimed: true, child };
   }
 
-  /** Observe the Host's settlement of this failed Run without requesting a retry. */
+  /** Observe an admitted Host continuation of this exact Run without requesting another. */
   readAutomaticRunContinuation(sessionId: string, runId: string): { pending: boolean; child?: QueueItemRecord } {
     const source = this.#store.findQueueItemByRunId(sessionId, runId, { includeCleared: true });
-    if (source === undefined || this.#store.getRun(runId).descriptor.state !== "failed") return { pending: false };
+    if (source === undefined) return { pending: false };
+    const state = this.#store.getRun(runId).descriptor.state;
+    if (state !== "failed" && state !== "completed") return { pending: false };
     const next = this.#store.findRunByParentId(runId)?.descriptor;
     if (next?.source === "system" && next.sessionId === sessionId) {
       const child = this.#store.findQueueItemByRunId(sessionId, next.id, { includeCleared: true });
       const operation = child && this.#store.findOperation(child.operationId);
-      if (child && operation?.status === "completed" && operation.connectionId === undefined
+      if (child && (state === "failed" || child.operationId === stableId("silent-stop", runId))
+        && operation?.status === "completed" && operation.connectionId === undefined
         && isRecord(operation.body) && operation.body["sessionId"] === sessionId) {
         const body = operation.body;
         if (operation.kind === "context_overflow_replay" && body["sourceRunId"] === runId && body["sourceQueueItemId"] === source.id
@@ -7857,7 +7885,9 @@ export class SessionHost {
         }
       }
     }
-    // The failed Run is durable before workspace capture and Host recovery admission finish.
+    // A silent-stop successor commits together with its completed source.
+    if (state === "completed") return { pending: false };
+    // A failed Run can be durable before workspace capture and recovery admission finish.
     const held = this.#heldProviderGroupRecovery(sessionId, runId);
     return { pending: this.#drainSettlements.has(sessionId) || (this.#inflightEmissions.get(sessionId)?.size ?? 0) > 0
       || this.#sessionRuntimeRecoveries.get(sessionId)?.current?.sourceRunId === runId
@@ -9366,7 +9396,7 @@ export class SessionHost {
     active: ActiveSession,
     stored: StoredSession
   ): Promise<AdapterContext> {
-    if (this.#resolveModelWorkingContext !== undefined) {
+    if (this.#resolveModelWorkingContext || this.#resolveModelAutoCompactionThreshold) {
       const existing = this.#workingContextTurns.get(stored.descriptor.id);
       const continuation = item.disposition !== "prompt" || item.body.automaticContinuation !== undefined;
       if (!continuation || existing === undefined || existing.generation !== stored.descriptor.binding.generation
@@ -12970,6 +13000,7 @@ export class SessionHost {
       if (recovery.timer !== undefined) clearTimeout(recovery.timer);
     }
     this.#sessionRuntimeRecoveries.clear();
+    this.#silentStop.dispose();
     this.#backgroundTasks.clear();
     this.#messageDeletionLocks.clear();
     this.#sessionResetLocks.clear();
@@ -16454,6 +16485,8 @@ export class SessionHost {
         )) return;
         if (!bypassesCompaction && this.compactionBlocksDispatch(sessionId)) return;
         const claimSession = this.#store.getSession(sessionId);
+        const silentStopError = this.silentStopDispatchError(pending, claimSession.descriptor);
+        if (silentStopError) { this.#failExpiredApplicationInput(pending, silentStopError); continue; }
         const scheduled = this.#store.getRun(pending.runId).descriptor.source === "schedule";
         const scheduleAdmission = scheduled ? this.#store.findOperation(pending.operationId) : undefined;
         if (scheduleAdmission?.kind === "schedule_dispatch" && isRecord(scheduleAdmission.body)
@@ -16945,7 +16978,7 @@ export class SessionHost {
               );
             } else {
               await this.finishSettledSession(sessionId, pendingAcceptance.settlement, run.descriptor.id,
-                pendingAcceptance.learningSettlement, pendingAcceptance.openPlanReview);
+                pendingAcceptance.learningSettlement, pendingAcceptance.openPlanReview, pendingAcceptance.nativeReply);
             }
           }
         } catch (error) {
@@ -17163,11 +17196,13 @@ export class SessionHost {
       && this.#store.getBackend(target.backendId).descriptor.adapterKind === "hosted";
   }
 
-  private captureModelWorkingContexts(backendId: string, sessionId: string): ReadonlyMap<string, number | undefined> {
-    const budgets = new Map<string, number | undefined>();
-    if (this.#resolveModelWorkingContext !== undefined) {
+  private captureModelWorkingContexts(backendId: string, sessionId: string): ReadonlyMap<string, CapturedModelBudget> {
+    const budgets = new Map<string, CapturedModelBudget>();
+    if (this.#resolveModelWorkingContext || this.#resolveModelAutoCompactionThreshold) {
       for (const model of this.#store.getBackend(backendId).descriptor.models) {
-        budgets.set(JSON.stringify([model.providerId, model.modelId]), this.#resolveModelWorkingContext({ backendId, providerId: model.providerId, modelId: model.modelId, sessionId }));
+        const target = { backendId, providerId: model.providerId, modelId: model.modelId, sessionId };
+        budgets.set(JSON.stringify([model.providerId, model.modelId]), {
+          tokens: this.#resolveModelWorkingContext?.(target), compactionPct: this.#resolveModelAutoCompactionThreshold?.(target) });
       }
     }
     return budgets;
@@ -17334,6 +17369,10 @@ export class SessionHost {
       && (runId !== undefined && turnBudget.runIds.has(runId)
         || this.#sessionRuntimeMutationMustDefer(sessionId))
       ? turnBudget.budgets : this.captureModelWorkingContexts(target.backendId, sessionId);
+    const capturedBudget = (selection: { readonly providerId: string; readonly modelId: string }) => {
+      if (this.#disposed || this.#store.getBackend(target.backendId).descriptor.instanceGeneration !== backendInstanceGeneration) throw staleBackendInstanceContextError();
+      return workingBudgets.get(JSON.stringify([selection.providerId, selection.modelId]));
+    };
     const context: AdapterContext = {
       nativeToolAuthorization: {
         required: this.#extensionNativeToolAuthorization?.(sessionId)?.required === true
@@ -17422,13 +17461,8 @@ export class SessionHost {
       generation,
       backendInstanceGeneration,
       target,
-      ...(this.#resolveModelWorkingContext === undefined ? {} : {
-        resolveModelWorkingContext: (selection: { readonly providerId: string; readonly modelId: string }): number | undefined => {
-          if (this.#disposed || this.#store.getBackend(target.backendId).descriptor.instanceGeneration !== backendInstanceGeneration) throw staleBackendInstanceContextError();
-          const key = JSON.stringify([selection.providerId, selection.modelId]);
-          return workingBudgets.get(key);
-        }
-      }),
+      ...(this.#resolveModelWorkingContext ? { resolveModelWorkingContext: selection => capturedBudget(selection)?.tokens } : {}),
+      ...(this.#resolveModelAutoCompactionThreshold ? { resolveModelAutoCompactionThreshold: selection => capturedBudget(selection)?.compactionPct } : {}),
       policySnapshot: policySnapshotFor(this.#store, target),
       ...(runtimePolicy === undefined ? {} : { runtimePolicy }),
       ...(persistentReadOnly ? { persistentReadOnly } : {}),
@@ -17719,14 +17753,20 @@ export class SessionHost {
             void this.drain(sessionId);
           }
           if (payload.type === "done") {
+            const nativeReply = metadata?.fields["nativeReply"];
+            const kind = this.#store.getBackend(target.backendId).descriptor.adapterKind;
+            const supported = kind === "pi" && metadata?.namespace === "pi" || kind === "claude-agent-sdk-stdio" && metadata?.namespace === "claude-code";
+            const reply = !supported || payload.outcome !== "completed" ? undefined : nativeReply === "visible" ? "visible"
+              : nativeReply === "empty" && runId !== undefined ? this.#silentStop.observe(sessionId, runId) : undefined;
             this.clearRunSilenceWatchdog(sessionId);
             const openPlanReview = payload.outcome === "completed" ? openCompletedPlanReview : undefined;
             openCompletedPlanReview = undefined;
             const pendingAcceptance = runId === undefined ? undefined : this.#pendingDispatchAcceptances.get(runId);
             if (pendingAcceptance === undefined) {
-              await this.finishSettledSession(sessionId, payload.outcome, runId, learningTurn, openPlanReview);
+              await this.finishSettledSession(sessionId, payload.outcome, runId, learningTurn, openPlanReview, reply);
             } else {
               pendingAcceptance.settlement ??= payload.outcome;
+              pendingAcceptance.nativeReply ??= reply;
               pendingAcceptance.learningSettlement ??= learningTurn;
               pendingAcceptance.openPlanReview ??= openPlanReview;
             }
@@ -18572,7 +18612,9 @@ export class SessionHost {
     const pending = this.#store.findPendingContextRebuild(sessionId);
     const originalRequest = queue?.body.messagingOrigin ? this.#store.findMessagingInboundRequestByRunId(runId) : undefined;
     const heldGroupRecovery = this.#heldProviderGroupRecovery(sessionId, runId);
-    const recovering = outcome === 'failed' && originalRequest !== undefined && (
+    const silentChild = outcome === "completed" && originalRequest !== undefined ? this.readAutomaticRunContinuation(sessionId, runId).child : undefined;
+    const recovering = (silentChild !== undefined && this.#store.findMessagingInboundRequestByRunId(silentChild.runId)?.id === originalRequest?.id)
+      || outcome === 'failed' && originalRequest !== undefined && (
       pending?.reason === 'context_overflow' && pending.replaySafe && pending.sourceRunId === runId
       || this.#providerGroupRecoveries.get(sessionId)?.runId === runId
       || heldGroupRecovery?.kind === "active-turn" && this.#providerGroupRecoverySourceCurrent(heldGroupRecovery)
@@ -18640,12 +18682,92 @@ export class SessionHost {
     }
   }
 
+  private async prepareSilentStop(sessionId: string, observation: SilentStopObservation, attemptId: string): Promise<{
+    failure?: string; suppressAttention?: boolean; admit?: (settleSource: (store: OperationalStore) => void) => void;
+  } | undefined> {
+    const runId = observation.runId;
+    const source = this.#store.findQueueItemByRunId(sessionId, runId);
+    if (!source || source.attemptId !== attemptId) return;
+    let root = source;
+    for (let depth = 0; root.body.automaticContinuation; depth++) {
+      const parent = root.body.automaticContinuation.sourceRunId;
+      if (depth >= SILENT_STOP_ATTEMPTS || root.operationId !== stableId("silent-stop", parent)) return;
+      const previous = this.#store.findQueueItemByRunId(sessionId, parent, { includeCleared: true });
+      if (!previous || this.#store.getRun(root.runId).descriptor.parentRunId !== parent) return;
+      root = previous;
+    }
+    const message = this.#trustedMessageInput(root);
+    if (!message && !this.isOwnerRunInput(root)) return;
+    const owner = this.#store.findOperation(root.operationId)?.connectionId;
+    const original = this.#store.getSession(sessionId).descriptor, generation = original.binding.generation;
+    const current = () => {
+      if (observation.superseded || this.#disposed || this.#store.getQueueControl(sessionId).paused
+        || this.#store.getRun(runId).descriptor.activeAttemptId !== attemptId) return false;
+      const session = this.#store.getSession(sessionId).descriptor;
+      if (session.archived || session.deletedAt !== undefined || session.binding.generation !== generation
+        || session.binding.opaqueRef !== original.binding.opaqueRef || session.targetId !== original.targetId
+        || this.#store.getBackend(session.backendId).descriptor.instanceGeneration !== source.backendInstanceGeneration
+        || owner !== undefined && this.#store.getConnection(owner).state !== "active" || message && !this.#trustedMessageInput(root)) return false;
+      return this.#store.getQueueItem(source.id).state === "backend_accepted"
+        && !listAllRuns(this.#store, { sessionId, activeOnly: true }).some(row => row.descriptor.id !== runId);
+    };
+    const decision = await this.#silentStop.decide(sessionId, runId, current);
+    if (decision.action === "skip" || !current()) return;
+    if (decision.action === "exhausted") {
+      const cause = { budget: "This input used both automatic continuations.", interval: "The next empty reply arrived within five seconds.",
+        session: "Six automatic continuations ended without a visible reply." }[decision.cause];
+      return { failure: cause, suppressAttention: decision.alreadyReported };
+    }
+    return { admit: settleSource => {
+      if (!current()) throw new StoreError("The original empty reply lost its task lease.");
+      const operationId = stableId("silent-stop", runId);
+      this.enqueueServiceInput({ sessionId, operationId, source: "system", parentRunId: runId, deferDispatch: true,
+        silentStopAuthority: { rootRunId: root.runId, backendId: original.backendId, targetId: original.targetId,
+          bindingFingerprint: nativeBindingFingerprint(original.binding.opaqueRef) },
+        ...(source.executionOverrides === undefined ? {} : { overrides: source.executionOverrides }),
+        prompt: { text: "继续", disposition: "prompt", images: [], files: [], mentions: [],
+          ...(message ? { messagingOrigin: root.body.messagingOrigin } : {}),
+          automaticContinuation: { recoveryId: operationId, sourceRunId: runId, attempt: decision.attempt,
+            maximumAttempts: SILENT_STOP_ATTEMPTS, sessionTotal: decision.total } },
+        onAdmitted: settleSource });
+    } };
+  }
+
+  private recordSilentStopFailure(sessionId: string, runId: string, attemptId: string, message: string): void {
+    const session = this.#store.getSession(sessionId).descriptor;
+    this.#store.appendEvent({ id: stableId("silent-stop-error", attemptId), sessionId, runId, attemptId,
+      backendId: session.backendId, targetId: session.targetId, generation: session.binding.generation, emittedAt: Date.now(),
+      traceId: `silent-stop:${attemptId}`, payload: { type: "error", terminal: true, error: {
+        code: "SILENT_STOP_EXHAUSTED", phase: "stream", message, retryable: false, stateMayHaveChanged: true,
+        recovery: "Review the completed work and send another input to continue." } } });
+  }
+
+  private silentStopDispatchError(item: QueueItemRecord, session: SessionDescriptor): PublicError | undefined {
+    const parent = item.body.automaticContinuation?.sourceRunId;
+    if (!parent || item.operationId !== stableId("silent-stop", parent)) return;
+    const operation = this.#store.getOperation(item.operationId);
+    const authority = isRecord(operation.body) && operation.body["silentStopAuthority"];
+    if (operation.kind === "service_send_input" && !operation.connectionId && isRecord(authority)
+      && authority["targetId"] === session.targetId && authority["backendId"] === session.backendId
+      && authority["bindingFingerprint"] === nativeBindingFingerprint(session.binding.opaqueRef)
+      && typeof authority["rootRunId"] === "string") {
+      const root = this.#store.findQueueItemByRunId(item.sessionId, authority["rootRunId"], { includeCleared: true });
+      if (root && !session.archived && session.deletedAt === undefined) {
+        const owner = this.#store.findOperation(root.operationId)?.connectionId;
+        if (this.#trustedMessageInput(root) || this.isOwnerRunInput(root) && owner && this.#store.getConnection(owner).state === "active") return;
+      }
+    }
+    return { code: "SILENT_STOP_OWNER_CHANGED", message: "The original task or input owner changed before the automatic continuation.",
+      phase: "dispatch", retryable: false, stateMayHaveChanged: false, recovery: "Open the current task and send a new input." };
+  }
+
   private async finishSettledSession(
     sessionId: string,
     outcome: "completed" | "aborted" | "failed",
     settledRunId?: string,
     learningTurn?: PartnerLearningTurnRecord,
-    openPlanReview?: () => void
+    openPlanReview?: () => void,
+    nativeReply?: SilentStopObservation | "visible"
   ): Promise<void> {
     this.clearRunSilenceWatchdog(sessionId);
     this.#providerGroups?.service.turnSettled(sessionId, outcome === "completed");
@@ -18674,6 +18796,21 @@ export class SessionHost {
     const runtimeRecoveryFailures: Array<{ readonly runId: string; readonly error: PublicError }> = [];
     const messageSettlements: string[] = [];
     for (const run of runs) {
+      if (outcome === "completed" && this.#silentStop.isPending(sessionId, run.descriptor.id)) return;
+      if (outcome === "completed" && nativeReply === "visible") this.#silentStop.visibleReply(sessionId);
+      const empty = typeof nativeReply === "object" ? nativeReply : undefined;
+      const silent = outcome === "completed" && empty && openPlanReview === undefined
+        && run.descriptor.id === settledRunId && run.descriptor.activeAttemptId
+        ? await this.prepareSilentStop(sessionId, empty, run.descriptor.activeAttemptId) : undefined;
+      if (empty) {
+        this.#silentStop.forget(sessionId, empty);
+        if (this.#disposed || this.#store.getRun(run.descriptor.id).descriptor.endedAt !== undefined) continue;
+        if (empty.stopped) outcome = "aborted";
+      }
+      if (silent?.failure && run.descriptor.activeAttemptId) {
+        this.recordSilentStopFailure(sessionId, run.descriptor.id, run.descriptor.activeAttemptId, silent.failure);
+        outcome = "failed";
+      }
       const state = outcome === "completed" ? "completed" : outcome === "aborted" ? "aborted" : "failed";
       const error: PublicError | undefined = state === "failed"
         ? this.#terminalRunError(sessionId, run.descriptor.id) ?? {
@@ -18693,7 +18830,7 @@ export class SessionHost {
         runId: run.descriptor.id,
         state,
         ...(error === undefined ? {} : { error }),
-        ...(scheduleAttention?.suppressAttention === true ? { suppressTerminalAttention: true } : {}),
+        ...(scheduleAttention?.suppressAttention === true || silent?.suppressAttention === true ? { suppressTerminalAttention: true } : {}),
         ...(groupRecovery ? { holdTerminalAttention: true } : {}),
         ...(scheduleAttention?.markHistoryRead === true ? { markScheduleRunRead: true } : {}),
         ...(scheduleAttention?.notifyMobile === true ? { notifyScheduleRunMobile: true } : {}),
@@ -18710,7 +18847,15 @@ export class SessionHost {
         removeNativeDispatchRecoveryEntry(store, sessionId, run.descriptor.id);
       };
       const planReviewSettlesWithRun = state === "completed" && openPlanReview !== undefined && run.descriptor.id === settledRunId;
-      if (planReviewSettlesWithRun) {
+      if (silent?.admit) {
+        try {
+          silent.admit(store => { store.updateRunState(runUpdate); settleInput(store); });
+        } catch (reason) {
+          this.recordFailure("silent-stop-admission", reason);
+          this.recordSilentStopFailure(sessionId, run.descriptor.id, run.descriptor.activeAttemptId!, "The automatic continuation could not be admitted.");
+          return this.finishSettledSession(sessionId, "failed", run.descriptor.id, learningTurn);
+        }
+      } else if (planReviewSettlesWithRun) {
         // Subscribers see the completed source and its pending review together.
         // The original Run continues to hold the Queue during native settling.
         this.#store.transaction((store) => {
@@ -18731,7 +18876,7 @@ export class SessionHost {
         this.#store.deleteSetting("session", sessionId, `provider.group-error:${run.descriptor.id}`);
         if (this.#providerGroupWaits.get(sessionId)?.runId === run.descriptor.id) this.#cancelProviderGroupWait(sessionId);
       }
-      if (!planReviewSettlesWithRun) settleInput(this.#store);
+      if (!silent?.admit && !planReviewSettlesWithRun) settleInput(this.#store);
       await this.restoreTurnOverrideLease(run.descriptor.id);
       if (this.#workspaceCapture !== undefined) {
         const session = this.#store.getSession(sessionId);
@@ -19556,6 +19701,8 @@ export class SessionHost {
           historyOwner?.baseline.operationId,
           historyOwner === undefined ? undefined : {
             runId: historyOwner.baseline.runId,
+            ...(historyOwner.baseline.generation === current.descriptor.binding.generation
+              ? { attemptId: historyOwner.baseline.attemptId } : {}),
             nativeEntryIds: historyOwner.nativeEntryIds
           }
         );
@@ -19564,7 +19711,7 @@ export class SessionHost {
         const state = recovered.outcome === "completed"
           ? "completed"
           : recovered.outcome === "aborted" ? "aborted" : "failed";
-        const error: PublicError | undefined = state === "failed" ? {
+        const error: PublicError | undefined = state === "failed" ? recovered.error ?? this.#terminalRunError(sessionId, recovered.baseline.runId) ?? {
           code: "BACKEND_RUN_FAILED",
           message: "The Backend reported a terminal run failure before service recovery.",
           phase: "stream",
@@ -19659,6 +19806,7 @@ export class SessionHost {
     operationId?: string,
     recoveryOwnership?: {
       readonly runId: string;
+      readonly attemptId?: string;
       readonly nativeEntryIds: ReadonlySet<string>;
     }
   ): void {
@@ -19898,7 +20046,8 @@ export class SessionHost {
               ...(operationId === undefined || (recoveryOwnership !== undefined && !recoveredProjection)
                 ? {}
                 : { operationId }),
-              ...(recoveredProjection ? { runId: recoveryOwnership.runId } : {})
+              ...(recoveredProjection ? { runId: recoveryOwnership.runId,
+                ...(recoveryOwnership.attemptId === undefined ? {} : { attemptId: recoveryOwnership.attemptId }) } : {})
             }),
         generation: session.binding.generation,
         traceId: `native-history:${projection.id}`,
@@ -20332,6 +20481,8 @@ export class SessionHost {
       });
     }
     this.assertInputCapabilities(admitted.sessionId, current.body);
+    const silentStopError = this.silentStopDispatchError(current, session.descriptor);
+    if (silentStopError) throw new JokoError(silentStopError);
   }
 
   private assertUserShellAvailable(stored: StoredSession, adapter: BackendAdapter): void {
@@ -21807,6 +21958,13 @@ function nativeDispatchHistoryOwnership(
       terminalIndex -= 1;
     }
   }
+  const tail = suffixLineage[terminalIndex]!;
+  if (tail.parentEntryId !== undefined && terminalIndex > firstInputIndex
+    && eventsByEntry.get(tail.parentEntryId)?.some(event => event.payload.type === "message_complete"
+      && event.payload.role === "assistant" && event.terminalFailure?.omissionEntryId === tail.entryId)) {
+    suffixIds.delete(tail.entryId);
+    terminalIndex--;
+  }
   const terminalEvents = eventsByEntry.get(suffixLineage[terminalIndex]!.entryId) ?? [];
   const terminalAssistantMessages = terminalEvents.filter((event) =>
     event.payload.type === "message_complete" && event.payload.role === "assistant");
@@ -21837,13 +21995,15 @@ function nativeDispatchHistoryOwnership(
   }
   if (terminalIndex <= firstInputIndex || terminalAssistantMessages.length !== 1) return undefined;
   if (terminalIndex < suffixLineage.length - 1 && terminalAssistantMessages[0]!.metadata?.namespace !== "pi.native_history") return undefined;
-  const terminalOutcome = terminalAssistantMessages[0]!.metadata?.fields["nativeTerminalOutcome"];
+  const terminal = terminalAssistantMessages[0]!;
+  const terminalOutcome = terminal.terminalFailure === undefined ? terminal.metadata?.fields["nativeTerminalOutcome"] : "failed";
   if (terminalOutcome !== "completed" && terminalOutcome !== "aborted" && terminalOutcome !== "failed") {
     return undefined;
   }
   return {
     baseline,
     outcome: terminalOutcome,
+    ...(terminal.terminalFailure === undefined ? {} : { error: terminal.terminalFailure.error }),
     nativeEntryIds: suffixIds,
     ...(typeof turnId === "string" && terminalOutcome === "completed" && codexTurnStatus("native_turn_completed", "completed") ? { codexTurnId: turnId } : {})
   };

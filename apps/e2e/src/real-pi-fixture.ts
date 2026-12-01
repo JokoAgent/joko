@@ -34,7 +34,7 @@ export interface CapturedProviderRequest {
 }
 
 export type RealPiProviderReply =
-  | { readonly kind: "text"; readonly text: string; readonly thinking?: string; readonly holdAfterThinking?: Promise<void> }
+  | { readonly kind: "text"; readonly text: string; readonly outputLimited?: boolean; readonly thinking?: string; readonly holdAfterThinking?: Promise<void> }
   | { readonly kind: "contextOverflow" }
   | { readonly kind: "rateLimit"; readonly resetAt: number }
   | {
@@ -494,6 +494,7 @@ export async function startLocalProvider(
         return;
       }
       const id = `joko-real-pi-${requests.length}`;
+      const outputLimited = reply.kind === "text" && reply.outputLimited === true;
       if (api === "anthropic-messages") {
         response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", connection: "keep-alive" });
         const emit = (type: string, fields: Record<string, unknown>) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
@@ -517,15 +518,16 @@ export async function startLocalProvider(
           emit("content_block_delta", { index, delta: { type: "text_delta", text: reply.text } });
         }
         emit("content_block_stop", { index });
-        emit("message_delta", { delta: { stop_reason: reply.kind === "tool" ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: usage.completionTokens } });
+        emit("message_delta", { delta: { stop_reason: reply.kind === "tool" ? "tool_use" : outputLimited ? "max_tokens" : "end_turn", stop_sequence: null }, usage: { output_tokens: usage.completionTokens } });
         emit("message_stop", {}); response.end(); return;
       }
+      const finishReason = reply.kind === "tool" ? "tool_calls" : outputLimited ? "length" : "stop";
       if (body["stream"] === false) {
         const message = reply.kind === "text" ? { role: "assistant", content: reply.text } : { role: "assistant", content: null,
           tool_calls: [{ id: reply.callId ?? `call-${requests.length}`, type: "function", function: { name: reply.name, arguments: JSON.stringify(reply.arguments) } }] };
         response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
         response.end(JSON.stringify({ id, object: "chat.completion", created: 1, model: REAL_PI_MODEL_ID,
-          choices: [{ index: 0, message: { ...message, ...(reply.thinking === undefined ? {} : { reasoning_content: reply.thinking }) }, finish_reason: reply.kind === "tool" ? "tool_calls" : "stop" }],
+          choices: [{ index: 0, message: { ...message, ...(reply.thinking === undefined ? {} : { reasoning_content: reply.thinking }) }, finish_reason: finishReason }],
           usage: { prompt_tokens: usage.promptTokens, completion_tokens: usage.completionTokens, total_tokens: usage.promptTokens + usage.completionTokens } }));
         return;
       }
@@ -560,7 +562,7 @@ export async function startLocalProvider(
         object: "chat.completion.chunk",
         created: 1,
         model: REAL_PI_MODEL_ID,
-        choices: [{ index: 0, delta: {}, finish_reason: reply.kind === "tool" ? "tool_calls" : "stop" }],
+        choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
         usage: {
           prompt_tokens: usage.promptTokens,
           completion_tokens: usage.completionTokens,

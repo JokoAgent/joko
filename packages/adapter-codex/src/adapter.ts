@@ -18,6 +18,7 @@ import {
   SESSION_REWIND_SERVICE_NODE_ONLY_OPTION,
   snapshotNativeSkills,
   nativeTextInferenceImages,
+  modelAutoCompactionThreshold,
   assertHostedExecution,
   type ApprovedSkillResolver,
   type ApprovedSkillSeed,
@@ -4721,7 +4722,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       throw adapterError({ code: "CODEX_WORKING_CONTEXT_BUSY", message: "Model context refresh requires an idle native thread.", phase: "dispatch", retryable: true, recovery: "Wait for the current native work to finish." });
     }
     const desired = resolveWorkingContext(context, runtime.providerId, runtime.modelId);
-    if (desired === runtime.workingContextWindow && !runtime.routeUnknown) return;
+    const compactLimit = codexCompactionLimit(context, runtime.providerId, runtime.modelId, desired);
+    if (desired === runtime.workingContextWindow && compactLimit === runtime.nativeConfiguration?.["model_auto_compact_token_limit"] && !runtime.routeUnknown) return;
     await this.#withNativeMutation(context, () => this.#switchNativeRoute(runtime, runtime.providerId!, runtime.modelId!, context));
   }
 
@@ -9573,9 +9575,13 @@ function workingContextConfiguration(configuration: JsonObject | undefined, cont
   const tokens = resolveWorkingContext(context, providerId, modelId);
   if (tokens !== undefined) {
     result["model_context_window"] = tokens;
-    result["model_auto_compact_token_limit"] = Math.floor(tokens * 0.9);
+    result["model_auto_compact_token_limit"] = codexCompactionLimit(context, providerId, modelId, tokens)!;
   }
   return result;
+}
+
+function codexCompactionLimit(context: AdapterContext, providerId: string | undefined, modelId: string | undefined, tokens: number | undefined) {
+  return tokens === undefined ? undefined : Math.floor(tokens * (modelAutoCompactionThreshold(context, providerId, modelId) ?? 90) / 100);
 }
 
 function isFastServiceTier(value: JsonValue | undefined): boolean | "ultrafast" {

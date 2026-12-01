@@ -64,6 +64,20 @@ async function fixture(prepareInput?: HostedAgentSourceAdapterOptions["prepareIn
   } };
 }
 
+it("registers an untrusted local project and requires its owner's trust before any native open", async () => {
+  const f = await fixture();
+  try {
+    const target = { ...f.context.target, trusted: false };
+    const input = { target, providerId: "provider", modelId: "model", permissionMode: "ask" as const, fastMode: false as const };
+    await expect(f.adapter.validateTarget(target)).resolves.toBeUndefined();
+    await expect(f.adapter.createSession(input, { ...f.context, target })).rejects.toThrow("authority");
+    await expect(f.adapter.createSession(input, f.context)).rejects.toThrow("trusted Source workspace");
+    expect(f.open).not.toHaveBeenCalled();
+    await f.adapter.createSession({ ...input, target: f.context.target }, f.context);
+    expect(f.open).toHaveBeenCalledOnce();
+  } finally { await f.cleanup(); }
+});
+
 it("exposes a positive capacity rejection only after the exact failed native owner has closed", async () => {
   const capacity = new Error("Native capacity rejected"), pool = { beforeOpen: vi.fn(async () => {}), releaseForRetry: vi.fn(async () => false), register: vi.fn() } as unknown as HostedAgentConnectionPool;
   const f = await fixture(undefined, undefined, { isCapacityError: error => error === capacity, connectionPool: pool });

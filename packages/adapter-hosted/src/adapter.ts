@@ -161,11 +161,13 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
       }
       if (target.trusted) { await this.#options.validateRemoteTarget(target); return; }
     }
-    if (target.backendId !== this.id || target.remoteWorkspace || !target.trusted || !isAbsolute(target.workspaceRoot)
-      || await realpath(target.workspaceRoot) !== target.workspaceRoot) throw new Error("Hosted native task workspace is unavailable.");
+    // Local project registration precedes the owner's trust decision. Native execution checks that decision in #check.
+    if (target.backendId !== this.id || target.remoteWorkspace || !isAbsolute(target.workspaceRoot)
+      || !(await lstat(target.workspaceRoot)).isDirectory() || await realpath(target.workspaceRoot) !== target.workspaceRoot) throw new Error("Hosted native task workspace is unavailable.");
   }
   async createSession(input: CreateNativeSessionInput, context: AdapterContext): Promise<NativeSessionBinding> {
     this.#check(context); await this.validateTarget(input.target);
+    if (!input.target.trusted || input.target.id !== context.target.id || input.target.workspaceRoot !== context.target.workspaceRoot) throw new Error("The new native task has no trusted Source workspace.");
     if (input.nativeStart && (input.nativeStart.kind !== "new" || input.nativeStart.parentNativeReference)) throw new Error("Hosted native attachment is unavailable.");
     if (!input.providerId || !input.modelId) throw new Error("Hosted native creation requires an explicit model and source.");
     const nativeSessionId = createHash("sha256").update(JSON.stringify([this.id, context.sessionId, context.target.id,
@@ -502,7 +504,7 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
   }
   #check(context: AdapterContext): void {
     this.#assertOpen(); context.signal.throwIfAborted(); this.#options.assertContext(context);
-    if (context.hostedExecution || context.target.backendId !== this.id || !Number.isSafeInteger(context.generation) || context.generation < 0) throw new Error("Hosted native source authority is invalid.");
+    if (context.hostedExecution || !context.target.trusted || context.target.backendId !== this.id || !Number.isSafeInteger(context.generation) || context.generation < 0) throw new Error("Hosted native source authority is invalid.");
   }
   #assertOpen(): void { if (this.#closed) throw new Error("Hosted native Adapter is closed."); }
 }

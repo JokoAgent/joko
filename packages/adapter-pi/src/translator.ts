@@ -14,7 +14,7 @@ import {
   type PublicError,
   type ToolResultContentPart
 } from "@joko/core";
-import { PiAdapterError, piError, redactManagedSecrets, redactedDiagnostic } from "./errors.js";
+import { PI_OUTPUT_LIMIT, PiAdapterError, piError, redactManagedSecrets, redactedDiagnostic } from "./errors.js";
 import { isPiCompactionNoopEvent } from "./compaction.js";
 import type { PiNativeHistoryEntry } from "./native-history.js";
 import { isRecord, type PiRpcEvent } from "./protocol.js";
@@ -75,6 +75,10 @@ export class PiEventTranslator {
   #latestSummarizationRetryAttempt: number | undefined;
   readonly #privateMemoryToolCalls = new Set<string>();
   #lastOutcome: "completed" | "aborted" | "failed" = "completed";
+  #finalOutputLimit: AdapterEventMetadata | undefined;
+  #finalReply: "empty" | "visible" | undefined;
+  #workerDispatched = false;
+  readonly #workerDispatchCalls = new Set<string>();
   #pendingAssistantError: {
     readonly message: string;
     readonly metadata: AdapterEventMetadata;
@@ -206,6 +210,7 @@ export class PiEventTranslator {
         const failures: unknown[] = [];
         if (abortRequested) {
           this.#pendingAssistantError = undefined;
+          this.#finalOutputLimit = undefined;
           this.#lastOutcome = "aborted";
         } else {
           try {
@@ -228,7 +233,11 @@ export class PiEventTranslator {
             failures.push(error);
           }
           try {
-            await this.#emitTo(context, { type: "done", outcome }, metadata);
+            const reply = contexts.length === 1 && outcome === "completed" && !(this.#workerDispatched && this.#finalReply === "empty")
+              ? this.#finalReply : undefined;
+            await this.#emitTo(context, { type: "done", outcome }, reply === undefined ? metadata : {
+              ...metadata, fields: { ...metadata.fields, nativeReply: reply }
+            });
           } catch (error) {
             failures.push(error);
           }
@@ -272,6 +281,8 @@ export class PiEventTranslator {
           this.#privateMemoryToolCalls.add(stringValue(record.toolCallId, "unknown-tool-call"));
         }
         const toolName = stringValue(record.toolName, "unknown");
+        if (toolName === "mcp__joko_collaboration__call_tool" && typeof record.toolCallId === "string"
+          && isRecord(record.args) && record.args.name === "send_to_worker") this.#workerDispatchCalls.add(record.toolCallId);
         await this.#emit(
           {
             type: "tool_start",
@@ -293,6 +304,14 @@ export class PiEventTranslator {
         await this.#translateToolOutput(record, "partialResult", false, metadata);
         return;
       case "tool_execution_end":
+        if (typeof record.toolCallId === "string" && this.#workerDispatchCalls.delete(record.toolCallId)
+          && record.toolName === "mcp__joko_collaboration__call_tool" && record.isError !== true && isRecord(record.result)) {
+          try {
+            const receipt: unknown = JSON.parse(extractToolText(record.result));
+            if (isRecord(receipt) && isRecord(receipt.dispatch) && receipt.dispatch.status === "queued"
+              && typeof receipt.dispatch.id === "string" && receipt.dispatch.id.length > 0) this.#workerDispatched = true;
+          } catch { /* An incomplete tool result cannot confirm dispatch. */ }
+        }
         await this.#translateSubagentActivity(record.result, metadata);
         await this.#translateToolOutput(record, "result", record.isError === true, metadata);
         this.#privateMemoryToolCalls.delete(stringValue(record.toolCallId, "unknown-tool-call"));
@@ -568,6 +587,7 @@ export class PiEventTranslator {
     }
     if (role !== "user" && role !== "assistant") return;
     if (role === "assistant") {
+      this.#finalOutputLimit = record.message.stopReason === "length" ? metadata : undefined;
       if (record.message.stopReason === "aborted") {
         this.#pendingAssistantError = undefined;
         this.#lastOutcome = "aborted";
@@ -591,6 +611,10 @@ export class PiEventTranslator {
       }
     }
     const blocks = await this.#messageBlocks(record.message, role === "assistant");
+    if (role === "assistant") {
+      this.#finalReply = record.message.stopReason !== "stop" ? undefined
+        : blocks.some(block => block.kind === "text" && block.text.trim() !== "") ? "visible" : "empty";
+    }
     const usage = role === "assistant"
       ? projectMessageUsage(record.message.usage, this.#isFastMode?.(), record.message.timestamp)
       : undefined;
@@ -962,6 +986,10 @@ export class PiEventTranslator {
 
   #resetRunOutcome(): void {
     this.#thinkingBlocks.clear();
+    this.#finalReply = undefined;
+    this.#workerDispatched = false;
+    this.#workerDispatchCalls.clear();
+    this.#finalOutputLimit = undefined;
     this.#pendingAssistantError = undefined;
     this.#activeCompactionId = undefined;
     this.#activeCompactionReason = undefined;
@@ -979,8 +1007,16 @@ export class PiEventTranslator {
 
   async #settlePendingAssistantError(): Promise<void> {
     const pending = this.#pendingAssistantError;
+    const outputLimit = this.#finalOutputLimit;
     this.#pendingAssistantError = undefined;
-    if (pending === undefined) return;
+    this.#finalOutputLimit = undefined;
+    if (pending === undefined) {
+      if (outputLimit !== undefined && this.#lastOutcome === "completed") {
+        this.#lastOutcome = "failed";
+        await this.#emit({ type: "error", error: PI_OUTPUT_LIMIT, terminal: true }, outputLimit);
+      }
+      return;
+    }
     this.#lastOutcome = "failed";
     if (pending.kind === "context_overflow") {
       await this.#emit(
