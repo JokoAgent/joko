@@ -2563,7 +2563,8 @@ export class McpRouter {
         || provider.generation !== expectedGeneration) {
         throw new Error("Bridge Tool Provider generation is unavailable or fenced.");
       }
-      if (!provider.tools.some((tool) => tool.name === toolName)) {
+      const currentTools = provider.toolsForSession?.(context.sessionId) ?? provider.tools;
+      if (!currentTools.some(tool => tool.serverId === provider.id && tool.name === toolName)) {
         throw new Error("Bridge Tool is not part of the fenced discovery snapshot.");
       }
     };
