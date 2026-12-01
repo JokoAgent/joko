@@ -17,7 +17,7 @@ index f453e4a10e2b9e0388e1959bdc7df2e6de7fa3c1..b0a5f0afc67281d4a0f898268d4f9fe4
 +    val avifFrameCount = (resource as? AVIFDrawable)?.frameSeqDecoder?.frameCount
 +    if (avifFrameCount != null && avifFrameCount < 1) {
 +      imageWrapper.onError.invoke(ImageErrorEvent("The AVIF decoder returned no frames"))
-+      return false
++      return true
 +    }
 +    val isAnimated = avifFrameCount?.let { it > 1 } ?: (resource is Animatable)
      val appContext = imageWrapper.appContext

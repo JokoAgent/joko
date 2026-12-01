@@ -43,7 +43,7 @@ patchedDependencies:
   '@modelcontextprotocol/ext-apps@1.7.5': 879f4f19f91ff762306d33ebf4974ab86cbe86b5fdcc542d54959fff3977cc76
   expo-file-system@57.0.6: b88dabc3fd863664607536b5436e378b94f763d13ca692953bd974b2d91d2eef
   expo-image-manipulator@57.0.14: b915dc53eb3865a506a79d570a57400e9fc5c334fcd01936c1de12c92c8d3c50
-  expo-image@57.0.3: 1bf15c6ffcc41b386bf5ef471bd7952141a01d05cc647d7dc8fe1f904db6ef9c
+  expo-image@57.0.3: 0a78ef19f719a81124c530d8eb7aa23ae3b85eb9e71649ae3f0536bc3cd187b0
   node-pty@1.1.0: 71094ec4b6fc187c311576d26f24fa7dac0507816dcf94e5e9ac00913c6992c3
   react-native-webview@13.16.1: b66100b45acea6a0de3b5f5670e05c8ef47a3688e4e3a4da135f7b30295fa05f
   ssh2@1.17.0: d822de9433bc445e690e3260f4d3a348325fd1a1e530e8b758cb66f63ac8b220
@@ -347,7 +347,7 @@ importers:
         version: 57.0.1(expo@57.0.17)(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.2.2)(bufferutil@4.1.0)(react@19.2.3)(supports-color@8.1.1)(utf-8-validate@5.0.10))(react@19.2.3)
       expo-image:
         specifier: 57.0.3
-        version: 57.0.3(patch_hash=1bf15c6ffcc41b386bf5ef471bd7952141a01d05cc647d7dc8fe1f904db6ef9c)(expo@57.0.17)(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.2.2)(bufferutil@4.1.0)(react@19.2.3)(supports-color@8.1.1)(utf-8-validate@5.0.10))(react@19.2.3)
+        version: 57.0.3(patch_hash=0a78ef19f719a81124c530d8eb7aa23ae3b85eb9e71649ae3f0536bc3cd187b0)(expo@57.0.17)(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.2.2)(bufferutil@4.1.0)(react@19.2.3)(supports-color@8.1.1)(utf-8-validate@5.0.10))(react@19.2.3)
       expo-image-manipulator:
         specifier: 57.0.14
         version: 57.0.14(patch_hash=b915dc53eb3865a506a79d570a57400e9fc5c334fcd01936c1de12c92c8d3c50)(expo@57.0.17)
@@ -14162,7 +14162,7 @@ snapshots:
       expo: 57.0.17(@babel/core@7.29.7(supports-color@8.1.1))(@expo/dom-webview@57.0.1)(bufferutil@4.1.0)(react-dom@19.2.3(react@19.2.3))(react-native-webview@13.16.1(patch_hash=b66100b45acea6a0de3b5f5670e05c8ef47a3688e4e3a4da135f7b30295fa05f)(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.2.2)(bufferutil@4.1.0)(react@19.2.3)(supports-color@8.1.1)(utf-8-validate@5.0.10))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.2.2)(bufferutil@4.1.0)(react@19.2.3)(supports-color@8.1.1)(utf-8-validate@5.0.10))(react@19.2.3)(supports-color@8.1.1)(typescript@5.9.3)(utf-8-validate@5.0.10)
       expo-image-loader: 57.0.1(expo@57.0.17)
 
-  expo-image@57.0.3(patch_hash=1bf15c6ffcc41b386bf5ef471bd7952141a01d05cc647d7dc8fe1f904db6ef9c)(expo@57.0.17)(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.2.2)(bufferutil@4.1.0)(react@19.2.3)(supports-color@8.1.1)(utf-8-validate@5.0.10))(react@19.2.3):
+  expo-image@57.0.3(patch_hash=0a78ef19f719a81124c530d8eb7aa23ae3b85eb9e71649ae3f0536bc3cd187b0)(expo@57.0.17)(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.2.2)(bufferutil@4.1.0)(react@19.2.3)(supports-color@8.1.1)(utf-8-validate@5.0.10))(react@19.2.3):
     dependencies:
       expo: 57.0.17(@babel/core@7.29.7(supports-color@8.1.1))(@expo/dom-webview@57.0.1)(bufferutil@4.1.0)(react-dom@19.2.3(react@19.2.3))(react-native-webview@13.16.1(patch_hash=b66100b45acea6a0de3b5f5670e05c8ef47a3688e4e3a4da135f7b30295fa05f)(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.2.2)(bufferutil@4.1.0)(react@19.2.3)(supports-color@8.1.1)(utf-8-validate@5.0.10))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@19.2.2)(bufferutil@4.1.0)(react@19.2.3)(supports-color@8.1.1)(utf-8-validate@5.0.10))(react@19.2.3)(supports-color@8.1.1)(typescript@5.9.3)(utf-8-validate@5.0.10)
       react: 19.2.3
