@@ -17,16 +17,23 @@ import { ACCOUNT_ENGINE_WORKER, exerciseEngineAccounts } from "./extension-engin
 import { originalLoginWorker, exerciseOriginalLoginUsage } from "./extension-engine-original-usage-fixture.js";
 import { exercisePairedAcp, pairedAcpEngine } from "./extension-acp-paired-fixture.js";
 import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js";
+import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
-it.each(["native resume", "service shutdown", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota"] as const)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, async scenario => {
+const scenarios = ["native resume", "service shutdown", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota"] as const;
+it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
+it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
+  "propagates original account and native task changes between two mounted ACP windows", { timeout: 120_000 }, () => exerciseAcp("account windows"));
+
+async function exerciseAcp(scenario: typeof scenarios[number] | "account windows") {
   const shared = scenario === "shared account quota", remote = scenario === "paired workspace" || shared;
-  const fixture = await RealPiSystemFixture.start({ enableInternalServer: scenario === "paired workspace", taskSharing: shared });
+  const fixture = await RealPiSystemFixture.start({ enableInternalServer: scenario === "paired workspace", taskSharing: shared,
+    webDirectory: scenario === "account windows" ? process.env.JOKO_MOUNTED_WEB_DIR : undefined });
   try {
     const owner = await fixture.pair("Approve plugin execution"), { clients, connectionId, authKey } = owner;
     const { store, sessionHost } = fixture.application;
     const sourceRoot = join(fixture.rootDirectory, "task-engines");
     const packageRoot = join(sourceRoot, "engine");
-    const hasAccounts = scenario === "engine accounts" || scenario === "original login quota" || remote;
+    const hasAccounts = scenario === "engine accounts" || scenario === "account windows" || scenario === "original login quota" || remote;
     const originalLogin = join(fixture.rootDirectory, "native-login.json");
     await mkdir(join(sourceRoot, ".agents", "plugins"), { recursive: true });
     await mkdir(join(packageRoot, "extensions"), { recursive: true });
@@ -104,6 +111,12 @@ it.each(["native resume", "service shutdown", "prompt receipts", "engine account
       expect((await clients.backend.getProvider({ backendId, providerId: backendId })).provider?.capabilities?.capabilities.map(item => item.name))
         .not.toContain("provider.engine_account_usage");
       await expect(clients.backend.getPluginEngineAccounts({ backendId })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      if (scenario === "engine accounts") {
+        await expect(clients.backend.watchPluginEngineAccounts({ backendId })[Symbol.asyncIterator]().next())
+          .rejects.toMatchObject({ code: Code.FailedPrecondition });
+        await expect(fixture.anonymous.backend.watchPluginEngineAccounts({ backendId })[Symbol.asyncIterator]().next())
+          .rejects.toMatchObject({ code: Code.Unauthenticated });
+      }
       await mutate({ case: "beginExtensionSetup", value: { extensionId, expectedRevision: (await extension()).revision } });
       const currentAttempt = (await extension()).setup!.attemptId;
       for (const fieldId of ["task-engine:fixture", "task-engine-accounts:fixture"]) {
@@ -113,6 +126,7 @@ it.each(["native resume", "service shutdown", "prompt receipts", "engine account
       expect((await mutate({ case: "completeExtensionSetup", value: { extensionId, attemptId: currentAttempt, expectedRevision: (await extension()).revision } })).state)
         .toBe(OperationState.SUCCEEDED);
       if (shared) await exerciseSharedAcpQuota(fixture, owner, backendId, targetId);
+      else if (scenario === "account windows") await exerciseMountedEngineAccounts(fixture, owner, backendId, targetId);
       else if (scenario === "paired workspace") await exercisePairedAcp(fixture, owner, backendId, targetId);
       else if (scenario === "original login quota") await exerciseOriginalLoginUsage(originalLogin, clients, backendId);
       else await exerciseEngineAccounts(fixture, { clients, connectionId, authKey }, backendId, targetId);
@@ -360,7 +374,7 @@ it.each(["native resume", "service shutdown", "prompt receipts", "engine account
     throw error;
   }
   await fixture.close();
-});
+}
 
 const ENGINE_SOURCE = `
 import { appendFileSync, existsSync, readFileSync } from "node:fs";

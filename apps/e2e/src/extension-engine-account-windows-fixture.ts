@@ -1,0 +1,109 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fromBinary } from "@bufbuild/protobuf";
+import { chromium } from "playwright-core";
+import { expect } from "vitest";
+import { GetPluginEngineAccountsRequestSchema, OperationState } from "@joko/contracts";
+import { pairMountedNode, routeFixtureDiscovery } from "./fixture.js";
+import { abortRunMutation, createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import type { RealPiSystemFixture } from "./real-pi-fixture.js";
+
+export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture, owner: Awaited<ReturnType<RealPiSystemFixture["pair"]>>, backendId: string, targetId: string) {
+  const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  try {
+    const open = async (label: string) => {
+      const context = await browser.newContext({ viewport: { width: 1680, height: 980 }, locale: "en-US" });
+      await routeFixtureDiscovery(context, fixture.baseUrl);
+      const page = await context.newPage(), requests = { reads: 0, watches: 0 };
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (path === "/joko.v1.BackendService/GetPluginEngineAccounts") requests.reads++;
+        if (path === "/joko.v1.BackendService/WatchPluginEngineAccounts") requests.watches++;
+      });
+      await page.goto(fixture.baseUrl + "/#/settings/providers", { waitUntil: "domcontentloaded" });
+      await pairMountedNode(page, fixture, label);
+      await page.locator(".provider-master-row", { hasText: "ACP fixture" }).click();
+      const settings = page.locator("section.provider-detail-section").filter({ has: page.getByRole("heading", { name: "Engine accounts" }) });
+      await settings.getByRole("group", { name: "Original", exact: true }).waitFor();
+      return { page, settings, requests };
+    };
+    const editor = await open("Account editor"), observer = await open("Account observer");
+    const initialReads = observer.requests.reads;
+    expect(observer.requests.watches).toBeGreaterThan(0);
+    await editor.settings.getByRole("button", { name: "Add account", exact: true }).click();
+    const login = editor.page.getByRole("dialog", { name: "Add account" });
+    await login.getByLabel("Key", { exact: true }).fill("private-fixture-input");
+    await login.getByRole("button", { name: "Start sign-in" }).click();
+    const account = editor.settings.getByRole("group", { name: "Independent identity", exact: true });
+    await observer.settings.getByRole("group", { name: "Independent identity", exact: true }).getByText(/63\.5/).waitFor({ timeout: 12_000 });
+    expect(observer.requests.reads).toBe(initialReads);
+    await editor.settings.getByText("Account change saved.", { exact: true }).waitFor();
+
+    const { clients, connectionId } = owner;
+    const readAccounts = async () => (await clients.backend.getPluginEngineAccounts({ backendId })).pool!.accounts;
+    const accountId = (await readAccounts()).find(row => row.identity === "Independent identity")!.id;
+    const browserState = join(fixture.rootDirectory, "data", "extension-acp", "accounts", backendId, accountId, "browser-state");
+    const refresh = editor.settings.getByRole("button", { name: "Refresh", exact: true });
+    await writeFile(browserState, "status-unavailable");
+    await refresh.click();
+    const retry = account.getByRole("button", { name: "Retry", exact: true });
+    await retry.waitFor();
+    expect(await editor.settings.getByRole("group", { name: "Original", exact: true }).getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
+    const beforeRetry = await readAccounts();
+    expect(beforeRetry.find(row => row.id === accountId)?.statusUnavailable).toBe(true);
+    const refreshed: Array<string | undefined> = [];
+    editor.page.on("request", request => {
+      const body = request.postDataBuffer();
+      if (!body || !request.url().endsWith("/joko.v1.BackendService/GetPluginEngineAccounts")) return;
+      const { refresh, refreshAccountId } = fromBinary(GetPluginEngineAccountsRequestSchema, body);
+      if (refresh || refreshAccountId !== undefined) refreshed.push(refreshAccountId);
+    });
+    await retry.click();
+    await account.getByRole("alert").getByText("Could not read this account's status.", { exact: true }).waitFor();
+    await writeFile(browserState, "available");
+    await retry.click();
+    await retry.waitFor({ state: "hidden" });
+    await account.getByText(/Authenticated/).waitFor();
+    const afterRetry = await readAccounts();
+    expect(afterRetry.find(row => row.id === accountId)).toMatchObject({ state: "signed-in", statusUnavailable: false });
+    expect(refreshed).toEqual([accountId, accountId]);
+    expect(afterRetry.find(row => row.original)?.quota).toEqual(beforeRetry.find(row => row.original)?.quota);
+    expect(observer.requests.reads).toBe(initialReads);
+
+    const result = await submit(clients.operation, connectionId, createSessionMutation({ backendId, targetId, providerId: backendId, modelId: "default", displayName: "Observed ACP account" }));
+    expect(result.state, result.error?.message).toBe(OperationState.SUCCEEDED);
+    const sessionId = sessionIdFrom(result);
+    await observer.page.evaluate(id => { location.hash = "#/tasks/" + id; }, sessionId);
+    await observer.page.getByRole("button", { name: "Task account", exact: true }).click();
+    const task = observer.page.getByRole("dialog", { name: "Task account" });
+    await task.getByText("Independent identity", { exact: true }).waitFor();
+    await task.getByText(/0 active/).waitFor();
+    expect(await task.textContent()).not.toContain("Original");
+    const taskReads = observer.requests.reads;
+    const { session } = await clients.session.getSession({ sessionId });
+    const runId = queueRunIdFrom(await submit(clients.operation, connectionId, sendInputMutation(sessionId, session!.version!.generation, "cancel-check")));
+    await Promise.all([account, task].map(panel => panel.getByText(/1 active/).waitFor({ timeout: 10_000 })));
+    expect((await submit(clients.operation, connectionId, abortRunMutation(runId))).state).toBe(OperationState.SUCCEEDED);
+    await Promise.all([account, task].map(panel => panel.getByText(/0 active/).waitFor({ timeout: 10_000 })));
+    const bound = (await clients.backend.getPluginEngineAccounts({ backendId, sessionId })).pool!;
+    expect(bound.accounts.map(row => row.id)).toEqual([bound.boundAccountId]);
+    expect(bound.boundAccountId).toBe(accountId);
+    await writeFile(browserState, "signed-out");
+    await refresh.click();
+    await task.getByText(/Signed out/).waitFor({ timeout: 10_000 });
+    expect(await task.getByText(/63\.5/).count()).toBe(0);
+    expect(observer.requests.reads).toBe(taskReads);
+    await observer.page.reload({ waitUntil: "domcontentloaded" });
+    const savedNodes = observer.page.getByRole("button", { name: "Saved nodes", exact: true });
+    const taskAccount = observer.page.getByRole("button", { name: "Task account", exact: true });
+    if (await Promise.race([savedNodes.waitFor().then(() => true), taskAccount.waitFor().then(() => false)])) {
+      await savedNodes.click();
+      await observer.page.locator(".connection-card .profile-card").filter({ hasText: fixture.baseUrl })
+        .getByRole("button", { name: "Connect", exact: true }).click();
+    }
+    await taskAccount.click();
+    await task.getByText(/Signed out/).waitFor();
+    expect(await task.getByText("Independent identity", { exact: true }).count()).toBe(1);
+    expect(await task.getByText(/63\.5/).count()).toBe(0);
+  } finally { await browser.close(); }
+}

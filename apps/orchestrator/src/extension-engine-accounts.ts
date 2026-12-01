@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { AcpAccountFailure } from "@joko/adapter-codex";
 import type { HostedEngineAccountState } from "@joko/adapter-hosted";
@@ -82,13 +83,28 @@ export class ExtensionEngineAccountPool {
   private readonly quotaReads = new Map<string, Promise<QuotaRead>>();
   private readonly active = new Map<string, Set<symbol>>();
   private readonly routing = new EngineAccountRouting();
+  private readonly changeListeners = new Set<() => void>();
 
   constructor(readonly options: AccountOptions) { this.identities = new EngineAccountIdentities(options.store, options.backendId); }
 
   assertCurrent(): void { this.lifetime.signal.throwIfAborted(); this.options.assertCurrent(); }
 
+  onChanged(listener: () => void): () => void {
+    this.assertCurrent();
+    this.changeListeners.add(listener);
+    return () => { this.changeListeners.delete(listener); };
+  }
+
+  private changed(): void {
+    for (const listener of this.changeListeners) {
+      try { listener(); } catch { /* An observer cannot invalidate a native account operation. */ }
+    }
+  }
+
   async close(): Promise<void> {
     this.lifetime.abort();
+    this.changed();
+    this.changeListeners.clear();
     for (const login of this.logins.values()) login.controller.abort();
     await this.options.worker.close();
     await Promise.allSettled([...this.logins.values()].map(login => login.done));
@@ -113,6 +129,7 @@ export class ExtensionEngineAccountPool {
         ...(weight === undefined ? {} : { weight }), ...(providerId === undefined ? {} : { providerId }),
         ...(limit === undefined ? {} : { limit }), ...(identity === undefined ? {} : { identity }) })) }));
     queueMicrotask(this.options.onProvidersChanged);
+    this.changed();
   }
 
   providers() {
@@ -158,7 +175,7 @@ export class ExtensionEngineAccountPool {
   }
 
   clearCooling(id: string): void {
-    this.options.store.deleteSetting("backend", this.options.backendId, coolingKey(id));
+    if (this.options.store.deleteSetting("backend", this.options.backendId, coolingKey(id))) this.changed();
   }
 
   private cooling(id: string, now: number) {
@@ -174,6 +191,7 @@ export class ExtensionEngineAccountPool {
     const next = [...scopes.filter(row => row !== previous), { model, until: Math.max(previous?.until ?? 0, until) }].slice(-32);
     this.options.store.setSetting("backend", this.options.backendId, coolingKey(id), coolingScopes.parse(next));
     if (failure.kind === "auth-required") this.invalidate(id);
+    else this.changed();
   }
 
   async directory(id: string, create = false): Promise<string | undefined> {
@@ -198,7 +216,10 @@ export class ExtensionEngineAccountPool {
     if (directory) await rm(directory, { recursive: true, force: true });
   }
 
-  invalidate(id: string): void { this.observations.delete(id); this.reads.delete(id); this.quotaReads.delete(id); }
+  invalidate(id: string): void {
+    this.observations.delete(id); this.reads.delete(id); this.quotaReads.delete(id);
+    this.changed();
+  }
 
   async observe(id: string, refresh = false, secret?: string, caller?: AbortSignal): Promise<Observation> {
     this.assertCurrent();
@@ -246,6 +267,7 @@ export class ExtensionEngineAccountPool {
         if (account?.identity && !this.identities.read(id).confirmed) this.identities.expectRelogin(id, account.identity);
         if (account && status?.signedIn && status.identity) this.identities.confirm(id, status.identity, !!login);
       }
+      if (!isDeepStrictEqual(known?.status, status) || !isDeepStrictEqual(known?.quota, quota)) this.changed();
       return observation;
     }).finally(() => { if (this.reads.get(id) === read) this.reads.delete(id); });
     this.reads.set(id, read);
@@ -275,7 +297,7 @@ export class ExtensionEngineAccountPool {
     return status.verificationUrl ? "verification-required" : "signed-in";
   }
 
-  async view(refresh: boolean, sessionId: string | undefined, signal: AbortSignal, requestedProvider?: string) {
+  async view(refresh: boolean, sessionId: string | undefined, signal: AbortSignal, requestedProvider?: string, refreshAccountId?: string) {
     this.assertCurrent();
     const { store, backendId, authority, declaration } = this.options;
     const session = sessionId ? store.getSession(sessionId).descriptor : undefined;
@@ -289,13 +311,15 @@ export class ExtensionEngineAccountPool {
     const boundAccountId = sessionId ? taskEngineAccountBinding(store, backendId, sessionId) ?? (session?.binding.nativeSessionId ? "default" : undefined) : undefined;
     if (!declaration.methods?.length && boundAccountId && boundAccountId !== "default") throw new EngineAccountUnavailable();
     const selected = original.accounts.filter(account => session ? account.id === boundAccountId : (account.providerId ?? backendId) === providerId);
+    if (refreshAccountId !== undefined && !selected.some(account => account.id === refreshAccountId)) throw new Error("The selected engine account changed.");
     const accounts = await Promise.all(selected.map(async account => {
-      const observation = await this.observe(account.id, refresh, undefined, signal).catch(() => undefined);
+      const observation = await this.observe(account.id, refreshAccountId === undefined ? refresh : account.id === refreshAccountId, undefined, signal).catch(() => undefined);
       const { status, quota } = observation ?? {};
       const state = this.state(account, observation);
       const limited = this.cooling(account.id, Date.now()).some(row => !row.model) || quota?.windows?.some(window =>
         !window.models && window.remainingPercent === 0 && (window.resetsAt === undefined || window.resetsAt > Date.now()));
       return { id: account.id, original: account.id === "default", state: state === "signed-in" && limited ? "limited" : state,
+        statusUnavailable: declaration.methods !== undefined && state === "unknown",
         identity: state === "identity-mismatch" ? this.identities.read(account.id).relogin : status?.identity ?? this.identities.read(account.id).confirmed ?? account.identity ?? "",
         signedInIdentity: state === "identity-mismatch" ? status?.identity : undefined,
         plan: status?.plan, verificationUrl: state === "verification-required" ? status?.verificationUrl : undefined,
@@ -345,7 +369,10 @@ export class ExtensionEngineAccountPool {
     const facts = this.observations.get(account.id), status = facts?.status;
     const fingerprint = status?.signedIn ? status.fingerprint : undefined;
     const group = accounts.filter(item => item.providerId === account.providerId);
-    const aliases = fingerprint ? group.filter(item => this.observations.get(item.id)?.status?.fingerprint === fingerprint) : [account];
+    const aliases = fingerprint ? group.filter(item => {
+      const observed = this.observations.get(item.id)?.status;
+      return observed?.signedIn && observed.fingerprint === fingerprint;
+    }) : [account];
     const running = aliases.reduce((total, item) => total + (this.active.get(item.id)?.size ?? 0), 0);
     const { limited, ...schedule } = engineAccountQuota(facts?.quota, modelId, now, running);
     const state = this.state(account, facts);
@@ -440,6 +467,7 @@ export class ExtensionEngineAccountPool {
     this.assertHandoff(sessionId, move);
     this.options.store.setSetting("session", sessionId, bindingKey, { backendId: move.backendId, accountId: move.to, providerId: move.route });
     finishEngineAccountHandoff(this.options.store, sessionId);
+    this.changed();
   }
 
   async acquire(sessionId: string, modelId: string | undefined, resuming: boolean, signal: AbortSignal, requestedProvider?: string,
@@ -479,10 +507,13 @@ export class ExtensionEngineAccountPool {
     const occupy = () => {
       const active = this.active.get(id) ?? new Set<symbol>();
       this.active.set(id, active); active.add(token);
+      this.changed();
     };
     const idle = () => {
       const active = this.active.get(id);
-      if (active?.delete(token) && active.size === 0) this.active.delete(id);
+      if (!active?.delete(token)) return;
+      if (active.size === 0) this.active.delete(id);
+      this.changed();
     };
     const release = () => { released = true; idle(); };
     const assertCurrent = () => {
@@ -503,11 +534,14 @@ export class ExtensionEngineAccountPool {
       const directory = await this.directory(id);
       assertCurrent(); signal.throwIfAborted();
       const tentative = !binding && !move ? store.setSetting("session", sessionId, bindingKey, { backendId, accountId: id, providerId }) : undefined;
+      if (tentative) this.changed();
       return { directory, id, providerId, assertCurrent, assertDispatchable, idle, release,
         clearRefusedStart: () => {
           this.assertCurrent();
           if (resuming || !tentative || store.findSetting("session", sessionId, bindingKey)?.revision !== tentative.revision) return false;
-          return store.deleteSetting("session", sessionId, bindingKey);
+          const removed = store.deleteSetting("session", sessionId, bindingKey);
+          if (removed) this.changed();
+          return removed;
         },
         startPrompt: async (model, caller) => {
           await this.probeAccounts([id], caller);

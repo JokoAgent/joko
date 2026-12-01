@@ -39,13 +39,90 @@ function fixture() {
     return create(PluginEngineAccountReceiptSchema, { operationId, state: "pending" });
   });
   const api = { ownerKey: "original-connection", read, receipt, manage };
-  const controller = { state: { connectionGeneration: 1, effectiveLocale: "en" }, pluginEngineAccounts: () => api } as unknown as AppController;
+  const openHttpLink = vi.fn(async () => undefined);
+  const controller = { state: { connectionGeneration: 1, effectiveLocale: "en" }, pluginEngineAccounts: () => api, openHttpLink } as unknown as AppController;
   const runtime = { backendId: pool.backendId, capabilities: new Set(["provider.engine_accounts"]) } as unknown as ProviderRuntimeView;
   const render = async (target = runtime, sessionId?: string) => {
     await act(async () => root.render(<PluginEngineAccounts controller={controller} t={t} runtime={target} sessionId={sessionId} />));
   };
-  return { api, manage, pool, read, receipt, render, runtime };
+  return { api, manage, pool, read, receipt, render, runtime, openHttpLink };
 }
+
+it.each([undefined, "task-one"])("refreshes only the account sent to browser verification and observes later sign-out for %s", async sessionId => {
+  vi.useFakeTimers();
+  const f = fixture(), verifyUrl = "https://verify.example/identity", row = f.pool.accounts[1]!;
+  const waiting = create(PluginEngineAccountPoolSchema, { ...f.pool, accounts: [f.pool.accounts[0]!, { ...row, state: "verification-required", verificationUrl: verifyUrl, quota: undefined }] });
+  f.read.mockResolvedValue(waiting);
+  await f.render(f.runtime, sessionId);
+  if (sessionId) await click(t("engineAccounts.task"));
+  await click(t("engineAccounts.verify"));
+  expect(f.openHttpLink).toHaveBeenCalledWith(verifyUrl, { forceExternal: true });
+  let finish!: (pool: typeof waiting) => void;
+  f.read.mockClear().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(f.read).toHaveBeenCalledWith("engine", false, expect.any(AbortSignal), sessionId, "engine", row.id);
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(f.read).toHaveBeenCalledOnce();
+  await act(async () => finish(f.pool));
+  expect(document.body.textContent).toContain("63.5"); expect(document.body.textContent).not.toContain(t("engineAccounts.verify"));
+  f.read.mockResolvedValue(create(PluginEngineAccountPoolSchema, { ...f.pool, accounts: [{ ...row, state: "signed-out", quota: undefined }] }));
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(f.read).toHaveBeenLastCalledWith("engine", false, expect.any(AbortSignal), sessionId, "engine", undefined);
+  expect(document.body.textContent).toContain(t("providerAuth.signedOut")); expect(document.body.textContent).not.toContain("63.5");
+  await act(async () => root.render(null)); const count = f.read.mock.calls.length;
+  await act(async () => { window.dispatchEvent(new Event("focus")); await vi.advanceTimersByTimeAsync(60_000); });
+  expect(f.read).toHaveBeenCalledTimes(count); expect(f.manage).not.toHaveBeenCalled();
+});
+
+it("shows only the current historical assignment strategy with its translated label", async () => {
+  const f = fixture();
+  f.read.mockResolvedValue(create(PluginEngineAccountPoolSchema, { ...f.pool, strategy: "weighted" }));
+  await f.render();
+  const select = [...host.querySelectorAll("select")].find(item => item.value === "weighted")!;
+  expect([...select.options].map(option => option.value)).toEqual(["expiring", "order", "weighted"]);
+  expect(select.selectedOptions[0]!.textContent).toBe(t("settings.providerGroups.weighted"));
+  expect(select.querySelector("optgroup")?.label).toBe(t("settings.providerGroups.retiredStrategies"));
+  f.read.mockResolvedValue(f.pool); await click(t("common.refresh"));
+  expect(host.querySelector('option[value="weighted"]')).toBeNull();
+  expect(f.manage).not.toHaveBeenCalled();
+});
+
+it("keeps a newer streamed account over an old read and discards a late frame after the view closes", async () => {
+  const f = fixture(), live = create(PluginEngineAccountPoolSchema, { ...f.pool, accounts: [create(PluginEngineAccountSchema, { id: "default", identity: "Live identity", running: 2 })] });
+  let releaseRead!: (value: typeof f.pool) => void, releaseFrame!: () => void;
+  f.read.mockImplementationOnce(() => new Promise(resolve => { releaseRead = resolve; }));
+  const watch = vi.fn<NonNullable<PluginEngineAccountsApi["watch"]>>(async function* () {
+    yield live;
+    await new Promise<void>(resolve => { releaseFrame = resolve; });
+    yield f.pool;
+  });
+  Object.assign(f.api, { watch });
+  await f.render();
+  expect(watch).toHaveBeenCalledWith("engine", expect.any(AbortSignal), undefined, "engine");
+  expect(host.textContent).toContain("Live identity");
+  await act(async () => releaseRead(f.pool));
+  expect(host.textContent).toContain("2 active"); expect(host.textContent).not.toContain("Bound user");
+  await act(async () => root.render(null));
+  expect(watch.mock.calls[0]![1].aborted).toBe(true);
+  await act(async () => releaseFrame());
+  expect(host.textContent).toBe("");
+});
+
+it("reads accounts from an older service and retries an interrupted stream on the next focus", async () => {
+  const f = fixture();
+  const watch = vi.fn<NonNullable<PluginEngineAccountsApi["watch"]>>(async function* () {});
+  watch.mockImplementationOnce(async function* () { throw new Error("Connection interrupted"); });
+  Object.assign(f.api, { watch });
+  await f.render();
+  expect(host.textContent).toContain("Bound user");
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(watch).toHaveBeenCalledTimes(2);
+  const changed = create(PluginEngineAccountPoolSchema, { ...f.pool, accounts: [create(PluginEngineAccountSchema, { id: "default", identity: "Original after sign-in" })] });
+  f.read.mockResolvedValue(changed);
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(host.textContent).toContain("Original after sign-in"); expect(watch).toHaveBeenCalledTimes(2);
+  expect(f.manage).not.toHaveBeenCalled();
+});
 
 it.each([
   [undefined, "engineAccounts.unassigned"],
@@ -106,7 +183,7 @@ it("shows only the current task's bound account and retires a stale connection r
   f.pool.accounts[1]!.state = "identity-mismatch";
   f.pool.accounts[1]!.signedInIdentity = "Other login";
   expect(f.read).not.toHaveBeenCalled();
-  await click(t("engineAccounts.task")); expect(f.read).toHaveBeenCalledWith("engine", true, expect.any(AbortSignal), "task-one", "engine");
+  await click(t("engineAccounts.task")); expect(f.read).toHaveBeenCalledWith("engine", true, expect.any(AbortSignal), "task-one", "engine", undefined);
   const dialog = document.querySelector('[role="dialog"]')!;
   expect(dialog.textContent).toContain("Bound user"); expect(dialog.textContent).not.toContain("Original user");
   expect(dialog.textContent).toContain(t("engineAccounts.signedInAs", { identity: "Other login" }));

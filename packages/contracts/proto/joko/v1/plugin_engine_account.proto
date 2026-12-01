@@ -49,6 +49,8 @@ message PluginEngineAccount {
   uint32 weight = 12;
   // The other public identity observed during an unconfirmed re-login.
   optional string signed_in_identity = 13;
+  // The declared account-status worker could not confirm this account. The selected account can be retried.
+  bool status_unavailable = 14;
 }
 
 message PluginEngineAccountProvider {
@@ -82,11 +84,24 @@ message GetPluginEngineAccountsRequest {
   optional string session_id = 3;
   optional string operation_id = 4;
   optional string provider_id = 5;
+  // Recheck this account after browser verification or when its status is unavailable.
+  // Other accounts in the same selection use their usual cached observations.
+  optional string refresh_account_id = 6;
 }
 
 message GetPluginEngineAccountsResponse {
   PluginEngineAccountPool pool = 1;
   PluginEngineAccountReceipt receipt = 2;
+}
+
+message WatchPluginEngineAccountsRequest {
+  string backend_id = 1;
+  optional string provider_id = 2;
+  optional string session_id = 3;
+}
+
+message WatchPluginEngineAccountsResponse {
+  PluginEngineAccountPool pool = 1;
 }
 
 message PluginEngineAccountSelection {

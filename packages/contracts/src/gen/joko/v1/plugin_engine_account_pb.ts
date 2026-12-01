@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/plugin_engine_account.proto.
  */
 export const file_joko_v1_plugin_engine_account: GenFile = /*@__PURE__*/
-  fileDesc("CiNqb2tvL3YxL3BsdWdpbl9lbmdpbmVfYWNjb3VudC5wcm90bxIHam9rby52MSJwChdQbHVnaW5FbmdpbmVMb2dpbk1ldGhvZBIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIOCgZzZWNyZXQYAyABKAgSGQoMc2VjcmV0X2xhYmVsGAQgASgJSACIAQFCDwoNX3NlY3JldF9sYWJlbCIoChlQbHVnaW5FbmdpbmVBY2NvdW50TW9kZWxzEgsKA2lkcxgBIAMoCSLWAQoXUGx1Z2luRW5naW5lUXVvdGFXaW5kb3cSDQoFbGFiZWwYASABKAkSGQoRcmVtYWluaW5nX3BlcmNlbnQYAiABKAESLQoJcmVzZXRzX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIbCg53aW5kb3dfbWludXRlcxgEIAEoDUgAiAEBEjIKBm1vZGVscxgFIAEoCzIiLmpva28udjEuUGx1Z2luRW5naW5lQWNjb3VudE1vZGVsc0IRCg9fd2luZG93X21pbnV0ZXMiNwoTUGx1Z2luRW5naW5lQmFsYW5jZRIQCghjdXJyZW5jeRgBIAEoCRIOCgZhbW91bnQYAiABKAkipwEKEVBsdWdpbkVuZ2luZVF1b3RhEi8KC29ic2VydmVkX2F0GAEgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIxCgd3aW5kb3dzGAIgAygLMiAuam9rby52MS5QbHVnaW5FbmdpbmVRdW90YVdpbmRvdxIuCghiYWxhbmNlcxgDIAMoCzIcLmpva28udjEuUGx1Z2luRW5naW5lQmFsYW5jZSL6AgoTUGx1Z2luRW5naW5lQWNjb3VudBIKCgJpZBgBIAEoCRIQCghvcmlnaW5hbBgCIAEoCBINCgVzdGF0ZRgDIAEoCRIQCghpZGVudGl0eRgEIAEoCRIMCgRwbGFuGAUgASgJEhgKEHZlcmlmaWNhdGlvbl91cmwYBiABKAkSKQoFcXVvdGEYByABKAsyGi5qb2tvLnYxLlBsdWdpbkVuZ2luZVF1b3RhEg4KBnBhdXNlZBgIIAEoCBIeChFjb25jdXJyZW5jeV9saW1pdBgJIAEoDUgAiAEBEg8KB3J1bm5pbmcYCiABKA0SMgoGbW9kZWxzGAsgASgLMiIuam9rby52MS5QbHVnaW5FbmdpbmVBY2NvdW50TW9kZWxzEg4KBndlaWdodBgMIAEoDRIfChJzaWduZWRfaW5faWRlbnRpdHkYDSABKAlIAYgBAUIUChJfY29uY3VycmVuY3lfbGltaXRCFQoTX3NpZ25lZF9pbl9pZGVudGl0eSI4ChtQbHVnaW5FbmdpbmVBY2NvdW50UHJvdmlkZXISCgoCaWQYASABKAkSDQoFbGFiZWwYAiABKAkiyQIKF1BsdWdpbkVuZ2luZUFjY291bnRQb29sEhIKCmJhY2tlbmRfaWQYASABKAkSEQoJYXV0aG9yaXR5GAIgASgJEhAKCHJldmlzaW9uGAMgASgEEjEKB21ldGhvZHMYBCADKAsyIC5qb2tvLnYxLlBsdWdpbkVuZ2luZUxvZ2luTWV0aG9kEi4KCGFjY291bnRzGAUgAygLMhwuam9rby52MS5QbHVnaW5FbmdpbmVBY2NvdW50Eh0KEGJvdW5kX2FjY291bnRfaWQYBiABKAlIAIgBARITCgtwcm92aWRlcl9pZBgHIAEoCRIQCghzdHJhdGVneRgIIAEoCRI3Cglwcm92aWRlcnMYCSADKAsyJC5qb2tvLnYxLlBsdWdpbkVuZ2luZUFjY291bnRQcm92aWRlckITChFfYm91bmRfYWNjb3VudF9pZCJlChpQbHVnaW5FbmdpbmVBY2NvdW50UmVjZWlwdBIUCgxvcGVyYXRpb25faWQYASABKAkSDQoFc3RhdGUYAiABKAkSEgoKYWNjb3VudF9pZBgDIAEoCRIOCgZyZWFzb24YBCABKAkiwwEKHkdldFBsdWdpbkVuZ2luZUFjY291bnRzUmVxdWVzdBISCgpiYWNrZW5kX2lkGAEgASgJEg8KB3JlZnJlc2gYAiABKAgSFwoKc2Vzc2lvbl9pZBgDIAEoCUgAiAEBEhkKDG9wZXJhdGlvbl9pZBgEIAEoCUgBiAEBEhgKC3Byb3ZpZGVyX2lkGAUgASgJSAKIAQFCDQoLX3Nlc3Npb25faWRCDwoNX29wZXJhdGlvbl9pZEIOCgxfcHJvdmlkZXJfaWQihwEKH0dldFBsdWdpbkVuZ2luZUFjY291bnRzUmVzcG9uc2USLgoEcG9vbBgBIAEoCzIgLmpva28udjEuUGx1Z2luRW5naW5lQWNjb3VudFBvb2wSNAoHcmVjZWlwdBgCIAEoCzIjLmpva28udjEuUGx1Z2luRW5naW5lQWNjb3VudFJlY2VpcHQiqQEKHFBsdWdpbkVuZ2luZUFjY291bnRTZWxlY3Rpb24SEgoKYmFja2VuZF9pZBgBIAEoCRIaChJleHBlY3RlZF9hdXRob3JpdHkYAiABKAkSGQoRZXhwZWN0ZWRfcmV2aXNpb24YAyABKAQSFAoMb3BlcmF0aW9uX2lkGAQgASgJEhgKC3Byb3ZpZGVyX2lkGAUgASgJSACIAQFCDgoMX3Byb3ZpZGVyX2lkIlUKGFBsdWdpbkVuZ2luZUFjY291bnRMb2dpbhIXCgphY2NvdW50X2lkGAEgASgJSACIAQESEQoJbWV0aG9kX2lkGAIgASgJQg0KC19hY2NvdW50X2lkIpABCiJCZWdpblBsdWdpbkVuZ2luZUxvZ2luSW5wdXRSZXF1ZXN0EjgKCXNlbGVjdGlvbhgBIAEoCzIlLmpva28udjEuUGx1Z2luRW5naW5lQWNjb3VudFNlbGVjdGlvbhIwCgVsb2dpbhgCIAEoCzIhLmpva28udjEuUGx1Z2luRW5naW5lQWNjb3VudExvZ2luIlYKI0JlZ2luUGx1Z2luRW5naW5lTG9naW5JbnB1dFJlc3BvbnNlEi8KBnRpY2tldBgBIAEoCzIfLmpva28udjEuQ3JlZGVudGlhbFVwbG9hZFRpY2tldCKYAQocQ29uZmlndXJlUGx1Z2luRW5naW5lQWNjb3VudBISCgphY2NvdW50X2lkGAEgASgJEg4KBnBhdXNlZBgCIAEoCBIeChFjb25jdXJyZW5jeV9saW1pdBgDIAEoDUgAiAEBEhMKBndlaWdodBgEIAEoDUgBiAEBQhQKEl9jb25jdXJyZW5jeV9saW1pdEIJCgdfd2VpZ2h0IioKG1Jlb3JkZXJQbHVnaW5FbmdpbmVBY2NvdW50cxILCgNpZHMYASADKAkiZgoYUGxhY2VQbHVnaW5FbmdpbmVBY2NvdW50EhIKCmFjY291bnRfaWQYASABKAkSHwoSdGFyZ2V0X3Byb3ZpZGVyX2lkGAIgASgJSACIAQFCFQoTX3RhcmdldF9wcm92aWRlcl9pZCKZBAogTWFuYWdlUGx1Z2luRW5naW5lQWNjb3VudFJlcXVlc3QSOAoJc2VsZWN0aW9uGAEgASgLMiUuam9rby52MS5QbHVnaW5FbmdpbmVBY2NvdW50U2VsZWN0aW9uEjIKBWxvZ2luGAIgASgLMiEuam9rby52MS5QbHVnaW5FbmdpbmVBY2NvdW50TG9naW5IABIZCg9jYW5jZWxfbG9naW5faWQYAyABKAlIABIbChFyZW1vdmVfYWNjb3VudF9pZBgEIAEoCUgAEjoKCWNvbmZpZ3VyZRgFIAEoCzIlLmpva28udjEuQ29uZmlndXJlUGx1Z2luRW5naW5lQWNjb3VudEgAEjcKB3Jlb3JkZXIYBiABKAsyJC5qb2tvLnYxLlJlb3JkZXJQbHVnaW5FbmdpbmVBY2NvdW50c0gAEhIKCHN0cmF0ZWd5GAggASgJSAASMgoFcGxhY2UYCSABKAsyIS5qb2tvLnYxLlBsYWNlUGx1Z2luRW5naW5lQWNjb3VudEgAEiAKFm1lcmdlX2ludG9fcHJvdmlkZXJfaWQYCiABKAlIABIcChJyZW1vdmVfcHJvdmlkZXJfaWQYCyABKAlIABIoChtjcmVkZW50aWFsX3VwbG9hZF90aWNrZXRfaWQYByABKAlIAYgBAUIICgZhY3Rpb25CHgocX2NyZWRlbnRpYWxfdXBsb2FkX3RpY2tldF9pZCJZCiFNYW5hZ2VQbHVnaW5FbmdpbmVBY2NvdW50UmVzcG9uc2USNAoHcmVjZWlwdBgBIAEoCzIjLmpva28udjEuUGx1Z2luRW5naW5lQWNjb3VudFJlY2VpcHRiBnByb3RvMw", [file_google_protobuf_timestamp, file_joko_v1_operation]);
+  fileDesc("CiNqb2tvL3YxL3BsdWdpbl9lbmdpbmVfYWNjb3VudC5wcm90bxIHam9rby52MSJwChdQbHVnaW5FbmdpbmVMb2dpbk1ldGhvZBIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIOCgZzZWNyZXQYAyABKAgSGQoMc2VjcmV0X2xhYmVsGAQgASgJSACIAQFCDwoNX3NlY3JldF9sYWJlbCIoChlQbHVnaW5FbmdpbmVBY2NvdW50TW9kZWxzEgsKA2lkcxgBIAMoCSLWAQoXUGx1Z2luRW5naW5lUXVvdGFXaW5kb3cSDQoFbGFiZWwYASABKAkSGQoRcmVtYWluaW5nX3BlcmNlbnQYAiABKAESLQoJcmVzZXRzX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIbCg53aW5kb3dfbWludXRlcxgEIAEoDUgAiAEBEjIKBm1vZGVscxgFIAEoCzIiLmpva28udjEuUGx1Z2luRW5naW5lQWNjb3VudE1vZGVsc0IRCg9fd2luZG93X21pbnV0ZXMiNwoTUGx1Z2luRW5naW5lQmFsYW5jZRIQCghjdXJyZW5jeRgBIAEoCRIOCgZhbW91bnQYAiABKAkipwEKEVBsdWdpbkVuZ2luZVF1b3RhEi8KC29ic2VydmVkX2F0GAEgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIxCgd3aW5kb3dzGAIgAygLMiAuam9rby52MS5QbHVnaW5FbmdpbmVRdW90YVdpbmRvdxIuCghiYWxhbmNlcxgDIAMoCzIcLmpva28udjEuUGx1Z2luRW5naW5lQmFsYW5jZSKWAwoTUGx1Z2luRW5naW5lQWNjb3VudBIKCgJpZBgBIAEoCRIQCghvcmlnaW5hbBgCIAEoCBINCgVzdGF0ZRgDIAEoCRIQCghpZGVudGl0eRgEIAEoCRIMCgRwbGFuGAUgASgJEhgKEHZlcmlmaWNhdGlvbl91cmwYBiABKAkSKQoFcXVvdGEYByABKAsyGi5qb2tvLnYxLlBsdWdpbkVuZ2luZVF1b3RhEg4KBnBhdXNlZBgIIAEoCBIeChFjb25jdXJyZW5jeV9saW1pdBgJIAEoDUgAiAEBEg8KB3J1bm5pbmcYCiABKA0SMgoGbW9kZWxzGAsgASgLMiIuam9rby52MS5QbHVnaW5FbmdpbmVBY2NvdW50TW9kZWxzEg4KBndlaWdodBgMIAEoDRIfChJzaWduZWRfaW5faWRlbnRpdHkYDSABKAlIAYgBARIaChJzdGF0dXNfdW5hdmFpbGFibGUYDiABKAhCFAoSX2NvbmN1cnJlbmN5X2xpbWl0QhUKE19zaWduZWRfaW5faWRlbnRpdHkiOAobUGx1Z2luRW5naW5lQWNjb3VudFByb3ZpZGVyEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJIskCChdQbHVnaW5FbmdpbmVBY2NvdW50UG9vbBISCgpiYWNrZW5kX2lkGAEgASgJEhEKCWF1dGhvcml0eRgCIAEoCRIQCghyZXZpc2lvbhgDIAEoBBIxCgdtZXRob2RzGAQgAygLMiAuam9rby52MS5QbHVnaW5FbmdpbmVMb2dpbk1ldGhvZBIuCghhY2NvdW50cxgFIAMoCzIcLmpva28udjEuUGx1Z2luRW5naW5lQWNjb3VudBIdChBib3VuZF9hY2NvdW50X2lkGAYgASgJSACIAQESEwoLcHJvdmlkZXJfaWQYByABKAkSEAoIc3RyYXRlZ3kYCCABKAkSNwoJcHJvdmlkZXJzGAkgAygLMiQuam9rby52MS5QbHVnaW5FbmdpbmVBY2NvdW50UHJvdmlkZXJCEwoRX2JvdW5kX2FjY291bnRfaWQiZQoaUGx1Z2luRW5naW5lQWNjb3VudFJlY2VpcHQSFAoMb3BlcmF0aW9uX2lkGAEgASgJEg0KBXN0YXRlGAIgASgJEhIKCmFjY291bnRfaWQYAyABKAkSDgoGcmVhc29uGAQgASgJIvsBCh5HZXRQbHVnaW5FbmdpbmVBY2NvdW50c1JlcXVlc3QSEgoKYmFja2VuZF9pZBgBIAEoCRIPCgdyZWZyZXNoGAIgASgIEhcKCnNlc3Npb25faWQYAyABKAlIAIgBARIZCgxvcGVyYXRpb25faWQYBCABKAlIAYgBARIYCgtwcm92aWRlcl9pZBgFIAEoCUgCiAEBEh8KEnJlZnJlc2hfYWNjb3VudF9pZBgGIAEoCUgDiAEBQg0KC19zZXNzaW9uX2lkQg8KDV9vcGVyYXRpb25faWRCDgoMX3Byb3ZpZGVyX2lkQhUKE19yZWZyZXNoX2FjY291bnRfaWQihwEKH0dldFBsdWdpbkVuZ2luZUFjY291bnRzUmVzcG9uc2USLgoEcG9vbBgBIAEoCzIgLmpva28udjEuUGx1Z2luRW5naW5lQWNjb3VudFBvb2wSNAoHcmVjZWlwdBgCIAEoCzIjLmpva28udjEuUGx1Z2luRW5naW5lQWNjb3VudFJlY2VpcHQiiAEKIFdhdGNoUGx1Z2luRW5naW5lQWNjb3VudHNSZXF1ZXN0EhIKCmJhY2tlbmRfaWQYASABKAkSGAoLcHJvdmlkZXJfaWQYAiABKAlIAIgBARIXCgpzZXNzaW9uX2lkGAMgASgJSAGIAQFCDgoMX3Byb3ZpZGVyX2lkQg0KC19zZXNzaW9uX2lkIlMKIVdhdGNoUGx1Z2luRW5naW5lQWNjb3VudHNSZXNwb25zZRIuCgRwb29sGAEgASgLMiAuam9rby52MS5QbHVnaW5FbmdpbmVBY2NvdW50UG9vbCKpAQocUGx1Z2luRW5naW5lQWNjb3VudFNlbGVjdGlvbhISCgpiYWNrZW5kX2lkGAEgASgJEhoKEmV4cGVjdGVkX2F1dGhvcml0eRgCIAEoCRIZChFleHBlY3RlZF9yZXZpc2lvbhgDIAEoBBIUCgxvcGVyYXRpb25faWQYBCABKAkSGAoLcHJvdmlkZXJfaWQYBSABKAlIAIgBAUIOCgxfcHJvdmlkZXJfaWQiVQoYUGx1Z2luRW5naW5lQWNjb3VudExvZ2luEhcKCmFjY291bnRfaWQYASABKAlIAIgBARIRCgltZXRob2RfaWQYAiABKAlCDQoLX2FjY291bnRfaWQikAEKIkJlZ2luUGx1Z2luRW5naW5lTG9naW5JbnB1dFJlcXVlc3QSOAoJc2VsZWN0aW9uGAEgASgLMiUuam9rby52MS5QbHVnaW5FbmdpbmVBY2NvdW50U2VsZWN0aW9uEjAKBWxvZ2luGAIgASgLMiEuam9rby52MS5QbHVnaW5FbmdpbmVBY2NvdW50TG9naW4iVgojQmVnaW5QbHVnaW5FbmdpbmVMb2dpbklucHV0UmVzcG9uc2USLwoGdGlja2V0GAEgASgLMh8uam9rby52MS5DcmVkZW50aWFsVXBsb2FkVGlja2V0IpgBChxDb25maWd1cmVQbHVnaW5FbmdpbmVBY2NvdW50EhIKCmFjY291bnRfaWQYASABKAkSDgoGcGF1c2VkGAIgASgIEh4KEWNvbmN1cnJlbmN5X2xpbWl0GAMgASgNSACIAQESEwoGd2VpZ2h0GAQgASgNSAGIAQFCFAoSX2NvbmN1cnJlbmN5X2xpbWl0QgkKB193ZWlnaHQiKgobUmVvcmRlclBsdWdpbkVuZ2luZUFjY291bnRzEgsKA2lkcxgBIAMoCSJmChhQbGFjZVBsdWdpbkVuZ2luZUFjY291bnQSEgoKYWNjb3VudF9pZBgBIAEoCRIfChJ0YXJnZXRfcHJvdmlkZXJfaWQYAiABKAlIAIgBAUIVChNfdGFyZ2V0X3Byb3ZpZGVyX2lkIpkECiBNYW5hZ2VQbHVnaW5FbmdpbmVBY2NvdW50UmVxdWVzdBI4CglzZWxlY3Rpb24YASABKAsyJS5qb2tvLnYxLlBsdWdpbkVuZ2luZUFjY291bnRTZWxlY3Rpb24SMgoFbG9naW4YAiABKAsyIS5qb2tvLnYxLlBsdWdpbkVuZ2luZUFjY291bnRMb2dpbkgAEhkKD2NhbmNlbF9sb2dpbl9pZBgDIAEoCUgAEhsKEXJlbW92ZV9hY2NvdW50X2lkGAQgASgJSAASOgoJY29uZmlndXJlGAUgASgLMiUuam9rby52MS5Db25maWd1cmVQbHVnaW5FbmdpbmVBY2NvdW50SAASNwoHcmVvcmRlchgGIAEoCzIkLmpva28udjEuUmVvcmRlclBsdWdpbkVuZ2luZUFjY291bnRzSAASEgoIc3RyYXRlZ3kYCCABKAlIABIyCgVwbGFjZRgJIAEoCzIhLmpva28udjEuUGxhY2VQbHVnaW5FbmdpbmVBY2NvdW50SAASIAoWbWVyZ2VfaW50b19wcm92aWRlcl9pZBgKIAEoCUgAEhwKEnJlbW92ZV9wcm92aWRlcl9pZBgLIAEoCUgAEigKG2NyZWRlbnRpYWxfdXBsb2FkX3RpY2tldF9pZBgHIAEoCUgBiAEBQggKBmFjdGlvbkIeChxfY3JlZGVudGlhbF91cGxvYWRfdGlja2V0X2lkIlkKIU1hbmFnZVBsdWdpbkVuZ2luZUFjY291bnRSZXNwb25zZRI0CgdyZWNlaXB0GAEgASgLMiMuam9rby52MS5QbHVnaW5FbmdpbmVBY2NvdW50UmVjZWlwdGIGcHJvdG8z", [file_google_protobuf_timestamp, file_joko_v1_operation]);
 
 /**
  * @generated from message joko.v1.PluginEngineLoginMethod
@@ -223,6 +223,13 @@ export type PluginEngineAccount = Message<"joko.v1.PluginEngineAccount"> & {
    * @generated from field: optional string signed_in_identity = 13;
    */
   signedInIdentity?: string | undefined;
+
+  /**
+   * The declared account-status worker could not confirm this account. The selected account can be retried.
+   *
+   * @generated from field: bool status_unavailable = 14;
+   */
+  statusUnavailable: boolean;
 };
 
 /**
@@ -373,6 +380,14 @@ export type GetPluginEngineAccountsRequest = Message<"joko.v1.GetPluginEngineAcc
    * @generated from field: optional string provider_id = 5;
    */
   providerId?: string | undefined;
+
+  /**
+   * Recheck this account after browser verification or when its status is unavailable.
+   * Other accounts in the same selection use their usual cached observations.
+   *
+   * @generated from field: optional string refresh_account_id = 6;
+   */
+  refreshAccountId?: string | undefined;
 };
 
 /**
@@ -403,6 +418,50 @@ export type GetPluginEngineAccountsResponse = Message<"joko.v1.GetPluginEngineAc
  */
 export const GetPluginEngineAccountsResponseSchema: GenMessage<GetPluginEngineAccountsResponse> = /*@__PURE__*/
   messageDesc(file_joko_v1_plugin_engine_account, 10);
+
+/**
+ * @generated from message joko.v1.WatchPluginEngineAccountsRequest
+ */
+export type WatchPluginEngineAccountsRequest = Message<"joko.v1.WatchPluginEngineAccountsRequest"> & {
+  /**
+   * @generated from field: string backend_id = 1;
+   */
+  backendId: string;
+
+  /**
+   * @generated from field: optional string provider_id = 2;
+   */
+  providerId?: string | undefined;
+
+  /**
+   * @generated from field: optional string session_id = 3;
+   */
+  sessionId?: string | undefined;
+};
+
+/**
+ * Describes the message joko.v1.WatchPluginEngineAccountsRequest.
+ * Use `create(WatchPluginEngineAccountsRequestSchema)` to create a new message.
+ */
+export const WatchPluginEngineAccountsRequestSchema: GenMessage<WatchPluginEngineAccountsRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_plugin_engine_account, 11);
+
+/**
+ * @generated from message joko.v1.WatchPluginEngineAccountsResponse
+ */
+export type WatchPluginEngineAccountsResponse = Message<"joko.v1.WatchPluginEngineAccountsResponse"> & {
+  /**
+   * @generated from field: joko.v1.PluginEngineAccountPool pool = 1;
+   */
+  pool?: PluginEngineAccountPool | undefined;
+};
+
+/**
+ * Describes the message joko.v1.WatchPluginEngineAccountsResponse.
+ * Use `create(WatchPluginEngineAccountsResponseSchema)` to create a new message.
+ */
+export const WatchPluginEngineAccountsResponseSchema: GenMessage<WatchPluginEngineAccountsResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_plugin_engine_account, 12);
 
 /**
  * @generated from message joko.v1.PluginEngineAccountSelection
@@ -439,7 +498,7 @@ export type PluginEngineAccountSelection = Message<"joko.v1.PluginEngineAccountS
  * Use `create(PluginEngineAccountSelectionSchema)` to create a new message.
  */
 export const PluginEngineAccountSelectionSchema: GenMessage<PluginEngineAccountSelection> = /*@__PURE__*/
-  messageDesc(file_joko_v1_plugin_engine_account, 11);
+  messageDesc(file_joko_v1_plugin_engine_account, 13);
 
 /**
  * @generated from message joko.v1.PluginEngineAccountLogin
@@ -463,7 +522,7 @@ export type PluginEngineAccountLogin = Message<"joko.v1.PluginEngineAccountLogin
  * Use `create(PluginEngineAccountLoginSchema)` to create a new message.
  */
 export const PluginEngineAccountLoginSchema: GenMessage<PluginEngineAccountLogin> = /*@__PURE__*/
-  messageDesc(file_joko_v1_plugin_engine_account, 12);
+  messageDesc(file_joko_v1_plugin_engine_account, 14);
 
 /**
  * @generated from message joko.v1.BeginPluginEngineLoginInputRequest
@@ -485,7 +544,7 @@ export type BeginPluginEngineLoginInputRequest = Message<"joko.v1.BeginPluginEng
  * Use `create(BeginPluginEngineLoginInputRequestSchema)` to create a new message.
  */
 export const BeginPluginEngineLoginInputRequestSchema: GenMessage<BeginPluginEngineLoginInputRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_plugin_engine_account, 13);
+  messageDesc(file_joko_v1_plugin_engine_account, 15);
 
 /**
  * @generated from message joko.v1.BeginPluginEngineLoginInputResponse
@@ -502,7 +561,7 @@ export type BeginPluginEngineLoginInputResponse = Message<"joko.v1.BeginPluginEn
  * Use `create(BeginPluginEngineLoginInputResponseSchema)` to create a new message.
  */
 export const BeginPluginEngineLoginInputResponseSchema: GenMessage<BeginPluginEngineLoginInputResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_plugin_engine_account, 14);
+  messageDesc(file_joko_v1_plugin_engine_account, 16);
 
 /**
  * @generated from message joko.v1.ConfigurePluginEngineAccount
@@ -536,7 +595,7 @@ export type ConfigurePluginEngineAccount = Message<"joko.v1.ConfigurePluginEngin
  * Use `create(ConfigurePluginEngineAccountSchema)` to create a new message.
  */
 export const ConfigurePluginEngineAccountSchema: GenMessage<ConfigurePluginEngineAccount> = /*@__PURE__*/
-  messageDesc(file_joko_v1_plugin_engine_account, 15);
+  messageDesc(file_joko_v1_plugin_engine_account, 17);
 
 /**
  * @generated from message joko.v1.ReorderPluginEngineAccounts
@@ -553,7 +612,7 @@ export type ReorderPluginEngineAccounts = Message<"joko.v1.ReorderPluginEngineAc
  * Use `create(ReorderPluginEngineAccountsSchema)` to create a new message.
  */
 export const ReorderPluginEngineAccountsSchema: GenMessage<ReorderPluginEngineAccounts> = /*@__PURE__*/
-  messageDesc(file_joko_v1_plugin_engine_account, 16);
+  messageDesc(file_joko_v1_plugin_engine_account, 18);
 
 /**
  * @generated from message joko.v1.PlacePluginEngineAccount
@@ -577,7 +636,7 @@ export type PlacePluginEngineAccount = Message<"joko.v1.PlacePluginEngineAccount
  * Use `create(PlacePluginEngineAccountSchema)` to create a new message.
  */
 export const PlacePluginEngineAccountSchema: GenMessage<PlacePluginEngineAccount> = /*@__PURE__*/
-  messageDesc(file_joko_v1_plugin_engine_account, 17);
+  messageDesc(file_joko_v1_plugin_engine_account, 19);
 
 /**
  * @generated from message joko.v1.ManagePluginEngineAccountRequest
@@ -658,7 +717,7 @@ export type ManagePluginEngineAccountRequest = Message<"joko.v1.ManagePluginEngi
  * Use `create(ManagePluginEngineAccountRequestSchema)` to create a new message.
  */
 export const ManagePluginEngineAccountRequestSchema: GenMessage<ManagePluginEngineAccountRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_plugin_engine_account, 18);
+  messageDesc(file_joko_v1_plugin_engine_account, 20);
 
 /**
  * @generated from message joko.v1.ManagePluginEngineAccountResponse
@@ -675,5 +734,5 @@ export type ManagePluginEngineAccountResponse = Message<"joko.v1.ManagePluginEng
  * Use `create(ManagePluginEngineAccountResponseSchema)` to create a new message.
  */
 export const ManagePluginEngineAccountResponseSchema: GenMessage<ManagePluginEngineAccountResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_plugin_engine_account, 19);
+  messageDesc(file_joko_v1_plugin_engine_account, 21);
 

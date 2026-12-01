@@ -12,7 +12,7 @@ import type { OrchestratorApplication } from "./application.js";
 import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { createConnectServices } from "./connect-services.js";
 import type { ExtensionCatalogDescriptor } from "./extension-catalog.js";
-import type { ExtensionSourceDescriptor } from "./extension-source-manager.js";
+import type { ExtensionSourceDescriptor, ExtensionSourceInput } from "./extension-source-manager.js";
 import { parseExtensionRuntime } from "./extension-surface-manifest.js";
 import { ExtensionTaskViewDispatcher, extensionTaskViewInstallation } from "./extension-task-view-dispatcher.js";
 import { SessionHost } from "./session-host.js";
@@ -439,7 +439,9 @@ describe("Connect Extension catalog boundary", () => {
 
   it("maps exact source/preflight state and submits revision-fenced source lifecycle effects", async () => {
     const source = extensionSource();
-    const add = vi.fn(async () => source);
+    const persistSource = vi.fn();
+    const addAndCommit = vi.fn(async (_input: ExtensionSourceInput, _revision: bigint,
+      complete: (persist: () => void, source: ExtensionSourceDescriptor) => unknown) => complete(persistSource, source));
     const refresh = vi.fn(async () => ({ ...source, revision: 5n }));
     const remove = vi.fn(async () => undefined);
     const gitPreflight = vi.fn(async () => ({ available: true, version: "2.43.0", minimumVersion: "2.25" }));
@@ -449,9 +451,9 @@ describe("Connect Extension catalog boundary", () => {
     const reconcile = vi.fn(() => ({ revision: 1n, entries: [], recoveredFromCorruption: false }));
     const services = createConnectServices(stubApplication({
       store,
-      extensionSources: { add, refresh, remove, gitPreflight, snapshot: sourceSnapshot, auditAvailability },
+      extensionSources: { addAndCommit, refresh, remove, gitPreflight, snapshot: sourceSnapshot, auditAvailability },
       extensionCatalog: { reconcile },
-      sessionHost: immediateHost(store)
+      sessionHost: replayingHost(store, new Map())
     }));
 
     const preflight = await invoke<contract.GetExtensionSourceGitPreflightResponse>(services.extension.getExtensionSourceGitPreflight, {});
@@ -481,8 +483,13 @@ describe("Connect Extension catalog boundary", () => {
         }
       }
     });
-    await invoke(services.operation.submitOperation, { operationId: "extension-source-add", connectionId: connection.id, mutation: addMutation });
-    expect(add).toHaveBeenCalledWith({ kind: "git", repositoryUrl: "https://example.test/extensions.git", sparsePaths: [".agents/plugins"] }, 4n);
+    const added = await invoke<contract.SubmitOperationResponse>(services.operation.submitOperation, {
+      operationId: "extension-source-add", connectionId: connection.id, mutation: addMutation
+    });
+    expect(addAndCommit).toHaveBeenCalledWith({ kind: "git", repositoryUrl: "https://example.test/extensions.git", sparsePaths: [".agents/plugins"] }, 4n, expect.any(Function));
+    expect(persistSource).toHaveBeenCalledTimes(1);
+    expect(added.operation).toMatchObject({ state: contract.OperationState.SUCCEEDED, mutation: addMutation,
+      result: { payload: { case: "acknowledgement", value: { accepted: true } } } });
 
     for (const [operationId, mutation, expected] of [
       ["extension-source-refresh", create(contract.OperationMutationSchema, { payload: { case: "refreshExtensionSource", value: { sourceId: source.id, expectedRevision: { value: 4n } } } }), refresh],
