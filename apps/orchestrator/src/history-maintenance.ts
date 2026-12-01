@@ -94,6 +94,7 @@ export interface HistoryBindingPreparation {
 
 export interface HistoryActiveSessionResetPort {
   prepare(requests: readonly HistoryBindingPreparation[], assertCurrent: () => void): Promise<readonly HistoryBindingReplacement[]>;
+  lock?(request: HistoryBindingPreparation, assertCurrent: () => void): Promise<void>;
   recover?(request: HistoryBindingPreparation): Promise<HistoryBindingReplacement | undefined>;
   discard?(replacements: readonly HistoryBindingReplacement[]): Promise<void>;
   finalize?(replacements: readonly HistoryBindingReplacement[]): Promise<void>;
@@ -174,10 +175,10 @@ export class HistoryMaintenance {
       kind: "history",
       statuses: ["running"]
     });
-    for (const job of running) this.#launch(job.id);
-    await Promise.allSettled(running.map(async (job) => {
-      await this.#running.get(job.id)?.completion;
-    }));
+    for (const job of running) {
+      this.#launch(job.id);
+      await this.#running.get(job.id)?.completion.catch(() => undefined);
+    }
   }
 
   async close(): Promise<void> {
@@ -236,6 +237,13 @@ export class HistoryMaintenance {
     }
     const now = this.#now();
     const created = this.#store.transaction((store) => {
+      const active = store.listMaintenanceJobs<DurableHistoryJobPayload, HistoryMaintenanceResult>({
+        kind: "history",
+        statuses: ["running"]
+      });
+      if (active.some((job) => job.id !== scanId)) {
+        throw new Error("Another task history cleanup is already running.");
+      }
       const scan = store.claimMaintenanceScan<DurableHistoryScanPayload>("history", scanId, now);
       if (scan === undefined) return undefined;
       const payload = historyScanPayload(scan.payload, scanId);
@@ -471,20 +479,26 @@ export class HistoryMaintenance {
         .find((candidate) => candidate.id === original.id);
       if (effect === undefined) throw new Error("Task history binding receipt disappeared.");
       let payload = historyBindingEffect(effect.payload);
-      if (effect.state === "prepared" && payload.replacement !== undefined) {
-          replacements.push({
-            sessionId: payload.sessionId,
-            operationId: payload.operationId,
-            source: payload.source,
-            replacement: payload.replacement
-          });
-        continue;
-      }
       const request: HistoryBindingPreparation = {
         sessionId: payload.sessionId,
         operationId: payload.operationId,
         source: payload.source
       };
+      const acquireLock = async (): Promise<void> => {
+        if (this.#activeSessions.lock === undefined || preparedSessionIds.includes(request.sessionId)) return;
+        await this.#activeSessions.lock(request, assertCurrent);
+        preparedSessionIds.push(request.sessionId);
+      };
+      if (effect.state === "prepared" && payload.replacement !== undefined) {
+        await acquireLock();
+        replacements.push({
+          sessionId: payload.sessionId,
+          operationId: payload.operationId,
+          source: payload.source,
+          replacement: payload.replacement
+        });
+        continue;
+      }
       if (effect.state === "claimed" || effect.state === "unknown") {
         if (this.#activeSessions.recover === undefined) {
           throw new Error("Task history binding recovery is unavailable for an uncertain native replacement.");
@@ -492,6 +506,7 @@ export class HistoryMaintenance {
         const recovered = await this.#activeSessions.recover(request);
         if (recovered !== undefined) {
           assertReplacement(request, recovered);
+          await acquireLock();
           payload = { ...payload, replacement: recovered.replacement };
           effect = this.#store.updateMaintenanceEffect({
             jobId: maintenanceId, id: effect.id, state: "prepared", payload, updatedAt: this.#now()
@@ -523,6 +538,7 @@ export class HistoryMaintenance {
         const recovered = await this.#activeSessions.recover?.(request).catch(() => undefined);
         if (recovered !== undefined) {
           assertReplacement(request, recovered);
+          await acquireLock();
           payload = { ...payload, replacement: recovered.replacement };
           this.#store.updateMaintenanceEffect({
             jobId: maintenanceId, id: effect.id, state: "prepared", payload, updatedAt: this.#now()

@@ -134,11 +134,11 @@ export async function createPublicServer(application: OrchestratorApplication, o
     try { application.connections.authenticate(request.headers.authorization); }
     catch (error) { dispose(); throw error; }
   });
-  server.addHook("onSend", async (request, reply, payload) => {
+  server.addHook("onRequest", async (request, reply) => {
     if (request.url === "/isolated-surface.html") {
       reply.header("content-security-policy", "sandbox allow-scripts; object-src 'none'; form-action 'none'");
       reply.header("cache-control", "no-store"); reply.header("x-content-type-options", "nosniff");
-      return payload;
+      return;
     }
     if (/^\/mcp-apps\/(?:proxy|resource|bridge)\/[a-f0-9]{64}$/u.test(request.url)) {
       reply.header("cross-origin-resource-policy", "cross-origin");
@@ -146,7 +146,7 @@ export async function createPublicServer(application: OrchestratorApplication, o
       reply.header("referrer-policy", "no-referrer");
       reply.header("cache-control", "no-store");
       if (tls !== undefined) reply.header("strict-transport-security", "max-age=31536000; includeSubDomains");
-      return payload;
+      return;
     }
     if (isExtensionMainViewRequest(request.url)) {
       for (const [name, value] of Object.entries(surfaceHeaders())) reply.header(name, value);
@@ -156,7 +156,7 @@ export async function createPublicServer(application: OrchestratorApplication, o
         if (origin !== undefined && (origin === JOKO_DESKTOP_APP_ORIGIN || application.config.corsOrigins.includes(origin))) reply.header("access-control-allow-origin", origin);
       }
       if (tls !== undefined) reply.header("strict-transport-security", "max-age=31536000; includeSubDomains");
-      return payload;
+      return;
     }
     reply.header("x-content-type-options", "nosniff");
     reply.header("x-frame-options", "DENY");
@@ -175,7 +175,6 @@ export async function createPublicServer(application: OrchestratorApplication, o
       request.url.startsWith("/v1/") ||
       request.url.startsWith("/internal/")
     ) reply.header("cache-control", "no-store");
-    return payload;
   });
   server.setErrorHandler((error, _request, reply) => {
     if (error instanceof OperationalStoreCorruptionError) {

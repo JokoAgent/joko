@@ -5204,6 +5204,57 @@ export class SessionHost {
     return { ...request, replacement };
   }
 
+  async lockHistoryMaintenanceSession(
+    request: {
+      readonly sessionId: string;
+      readonly operationId: string;
+      readonly source: NativeSessionBinding;
+    },
+    assertCurrent: () => void
+  ): Promise<void> {
+    this.#assertOpen();
+    assertCurrent();
+    const sessionId = request.sessionId.trim();
+    if (this.#sessionResetLocks.has(sessionId) || this.#messageDeletionLocks.has(sessionId)) {
+      throw sessionResetError(
+        "SESSION_RESET_IN_PROGRESS",
+        "A context replacement is already in progress for a selected task.",
+        "Wait for the selected tasks to become idle, then scan history again."
+      );
+    }
+    this.assertSessionResetIdle(sessionId, this.#store);
+    const stored = this.#store.getSession(sessionId);
+    if (!sameNativeBinding(stored.descriptor.binding, request.source)) {
+      throw sessionResetError(
+        "SESSION_RESET_BINDING_CHANGED",
+        "The native task changed while task history cleanup was recovering.",
+        "Scan task history again after the task is idle."
+      );
+    }
+    this.#clearSessionRuntimeRecovery(sessionId);
+    this.#sessionResetLocks.add(sessionId);
+    const active = this.#active.get(sessionId);
+    if (active !== undefined) {
+      try {
+        await active.adapter.closeSession(stored.descriptor.binding, this.contextFor(stored)).catch(() => undefined);
+      } finally {
+        this.deleteActiveSession(sessionId, active);
+        this.#nativeCompactions.delete(sessionId);
+        this.#explicitCompactionFlights.delete(sessionId);
+        this.#compactionEffects.delete(sessionId);
+        this.#compactionQueueWindows.delete(sessionId);
+        this.clearTurnOverrideLeases(sessionId);
+        this.#releaseSessionTools(sessionId);
+        await Promise.all([
+          this.#nativeHistoryTails.get(sessionId) ?? Promise.resolve(),
+          this.#runtimeCommandTails.get(sessionId) ?? Promise.resolve(),
+          this.#nativeStateTails.get(sessionId) ?? Promise.resolve(),
+          ...(this.#inflightEmissions.get(sessionId) ?? [])
+        ]);
+      }
+    }
+  }
+
   async discardHistoryMaintenanceBindings(replacements: readonly {
     readonly sessionId: string;
     readonly operationId: string;

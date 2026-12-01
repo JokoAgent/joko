@@ -612,13 +612,15 @@ export class ConnectionManager {
     const result = this.#store.revokeDevice(deviceId, expectedRevision, this.#now());
     if (this.#deviceRevocationListeners.has(deviceId)) {
       // The caller may own an outer Store transaction.
-      queueMicrotask(() => {
+      this.#store.afterCommit(() => {
         const listeners = this.#deviceRevocationListeners.get(deviceId);
         if (listeners === undefined) return;
         try { if (this.#store.getDevice(deviceId).state !== "revoked") return; }
         catch { return; }
         this.#deviceRevocationListeners.delete(deviceId);
-        for (const listener of listeners) listener();
+        for (const listener of listeners) {
+          try { listener(); } catch { /* Keep firing remaining revocation listeners. */ }
+        }
       });
     }
     for (const connection of result.connections) this.#notifyRevoked(connection.id);
@@ -630,10 +632,16 @@ export class ConnectionManager {
   }
 
   #notifyRevoked(connectionId: string): void {
-    const listeners = this.#revocationListeners.get(connectionId);
-    if (listeners === undefined) return;
-    this.#revocationListeners.delete(connectionId);
-    for (const listener of listeners) listener();
+    this.#store.afterCommit(() => {
+      const listeners = this.#revocationListeners.get(connectionId);
+      if (listeners === undefined) return;
+      try { if (this.#store.getConnection(connectionId).state !== "revoked") return; }
+      catch { return; }
+      this.#revocationListeners.delete(connectionId);
+      for (const listener of listeners) {
+        try { listener(); } catch { /* Keep firing remaining revocation listeners. */ }
+      }
+    });
   }
 }
 

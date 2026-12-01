@@ -664,7 +664,7 @@ it("keeps explicit standalone HTTP services, credentials and deadlines scoped to
     { header: "X-Project", variable: "PROJECT_HEADER", raw: "project-key", value: "project-key" },
     { header: "Authorization", variable: "MARKER_TOKEN", raw: "bearer-value", value: "Bearer bearer-value" }
   ]);
-  const explicit = readStandaloneMcpServers([{ ...service, headerEnvVars: { Authorization: "EXPLICIT_KEY" } }], "pi");
+  const explicit = readStandaloneMcpServers([{ ...service, bearerTokenEnvVar: undefined, headerEnvVars: { Authorization: "EXPLICIT_KEY" } }], "pi");
   expect(standaloneMcpBindings(explicit, { EXPLICIT_KEY: "custom" })[0]?.headers).toEqual([{ header: "Authorization", variable: "EXPLICIT_KEY", raw: "custom", value: "custom" }]);
   expect(() => standaloneMcpBindings(config, { MARKER_TOKEN: "private" })).toThrow("credential environment value");
   expect(() => standaloneMcpBindings(config, { MARKER_TOKEN: "one\r\ntwo", PROJECT_HEADER: "value" })).toThrow("credential environment value");
@@ -673,7 +673,9 @@ it("keeps explicit standalone HTTP services, credentials and deadlines scoped to
     [{ ...service, url: service.url + "?token=private" }], [{ ...service, url: "https://user:password@example.invalid" }],
     [{ ...service, headers: { Authorization: "literal-secret" } }], [{ ...service, id: "joko_collaboration" }], [{ ...service, bearerTokenEnvVar: "PATH" }],
     [{ ...service, headerEnvVars: { "X-File": "SYSTEMROOT" } }],
-    [{ ...service, headerEnvVars: { Authorization: "KEY", authorization: "SECOND" } }], [{ ...service, headerEnvVars: { "Mcp-Session-Id": "KEY" } }]];
+    [{ ...service, headerEnvVars: { authorization: "EXPLICIT_KEY" } }],
+    [{ ...service, bearerTokenEnvVar: undefined, headerEnvVars: { Authorization: "KEY", authorization: "SECOND" } }],
+    [{ ...service, headerEnvVars: { "Mcp-Session-Id": "KEY" } }]];
   for (const input of invalid) expect(() => readStandaloneMcpServers(input, "pi")).toThrow("Streamable HTTP");
   const ambient = { PATH: process.env.PATH, TERM: "dedicated-terminal-key" };
   const selected = standaloneMcpBindings(readStandaloneMcpServers([{ ...service, bearerTokenEnvVar: undefined, headerEnvVars: { "X-Project": "TERM" } }], "pi"), ambient);

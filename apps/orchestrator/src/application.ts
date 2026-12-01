@@ -2965,6 +2965,7 @@ export async function createOrchestratorApplication(
     store,
     activeSessions: {
       prepare: (requests, assertCurrent) => sessionHost.prepareHistoryMaintenanceBindings(requests, assertCurrent),
+      lock: (request, assertCurrent) => sessionHost.lockHistoryMaintenanceSession(request, assertCurrent),
       recover: (request) => sessionHost.recoverHistoryMaintenanceBinding(request),
       discard: (replacements) => sessionHost.discardHistoryMaintenanceBindings(replacements),
       finalize: (replacements) => sessionHost.finalizeHistoryMaintenanceBindings(replacements),

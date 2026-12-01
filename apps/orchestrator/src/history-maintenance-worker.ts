@@ -56,6 +56,7 @@ export async function runHistoryMaintenanceWorker(
   return await new Promise<HistoryWorkCleanupResult>((resolve, reject) => {
     const worker = new Worker(new URL("./history-maintenance-worker.js", import.meta.url), { workerData: input });
     let settled = false;
+    let cancelled = false;
     const finish = (callback: () => void): void => {
       if (settled) return;
       settled = true;
@@ -63,6 +64,7 @@ export async function runHistoryMaintenanceWorker(
       callback();
     };
     const cancel = (): void => {
+      cancelled = true;
       void worker.terminate().finally(() => finish(() => reject(new HistoryWorkCancelledError())));
     };
     controls.signal?.addEventListener("abort", cancel, { once: true });
@@ -75,8 +77,8 @@ export async function runHistoryMaintenanceWorker(
       if (message.kind === "error") finish(() => reject(new Error(message.message)));
     });
     worker.on("error", (error) => finish(() => reject(error)));
-    worker.on("exit", (code) => {
-      if (code !== 0) finish(() => reject(new Error("Task history maintenance worker stopped unexpectedly.")));
+    worker.on("exit", () => {
+      finish(() => reject(cancelled ? new HistoryWorkCancelledError() : new Error("Task history maintenance worker stopped unexpectedly.")));
     });
   });
 }

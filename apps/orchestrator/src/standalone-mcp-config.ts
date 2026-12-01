@@ -19,7 +19,9 @@ const server = z.strictObject({
   startupTimeoutMs: deadline.optional(), requestTimeoutMs: deadline.optional()
 }).refine(value => {
   const headers = Object.keys(value.headerEnvVars ?? {}).map(name => name.toLowerCase());
-  return headers.length <= 32 && new Set(headers).size === headers.length;
+  if (headers.length > 32 || new Set(headers).size !== headers.length) return false;
+  if (value.bearerTokenEnvVar !== undefined && headers.includes("authorization")) return false;
+  return true;
 });
 
 export const standaloneMcpServers = z.array(server).max(32).refine(rows => new Set(rows.map(row => row.id)).size === rows.length);

@@ -2142,9 +2142,16 @@ export function createConnectServices(application: OrchestratorApplication, proj
     streamEvents: async function* (request, context) {
       const authenticated = authenticate(context);
       const ownerCatalog = request.scope?.kind.case === undefined || request.scope.kind.case === "owner";
-      const queue = new AsyncEventQueue(context.signal);
+      const signal = projectionShutdownSignal ? AbortSignal.any([context.signal, projectionShutdownSignal]) : context.signal;
+      const queue = new AsyncEventQueue(signal, 4_096);
+      let overflowed = false;
       const stopRevocation = dependencies.connections.onRevoked(authenticated.id, () => queue.close());
-      const unsubscribe = dependencies.store.subscribe((item) => { queue.push(item); });
+      const unsubscribe = dependencies.store.subscribe((item) => {
+        if (!queue.push(item)) {
+          overflowed = true;
+          queue.close();
+        }
+      });
       try {
         const highWater = dependencies.store.health().globalCursor;
         const after = request.afterCursor === undefined
@@ -2170,13 +2177,18 @@ export function createConnectServices(application: OrchestratorApplication, proj
         // A successful empty v1 response confirms that authentication, cursor
         // validation and durable replay completed. It flushes an idle stream
         // without inventing an Event or advancing the consumer's cursor.
-        if (context.signal.aborted) return;
+        if (signal.aborted) return;
         dependencies.connections.fence(authenticated);
         yield {};
         let observed = highWater;
-        while (!context.signal.aborted) {
+        while (!signal.aborted) {
           const item = await queue.next();
-          if (item === undefined) break;
+          if (item === undefined) {
+            if (overflowed) {
+              throw new ConnectError("The live event stream fell behind; fetch a new snapshot.", Code.FailedPrecondition);
+            }
+            break;
+          }
           if (item.globalCursor <= observed) continue;
           observed = item.globalCursor;
           if (!eventMatchesScope(item, request.scope, dependencies)) continue;
@@ -2331,7 +2343,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     watchOperation: async function* (request, context) {
       const authenticated = authenticate(context);
-      const queue = new AsyncEventQueue<"changed">(context.signal);
+      const signal = projectionShutdownSignal ? AbortSignal.any([context.signal, projectionShutdownSignal]) : context.signal;
+      const queue = new AsyncEventQueue<"changed">(signal, 1);
       const stopRevocation = dependencies.connections.onRevoked(authenticated.id, () => queue.close());
       let unsubscribeEvents = (): void => undefined;
       let unsubscribeOperations = (): void => undefined;
@@ -2353,7 +2366,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         }
         // Store operations are atomically committed. Terminal records need no open stream.
         if (record.status !== "started") return;
-        while (!context.signal.aborted) {
+        while (!signal.aborted) {
           if (await queue.next() === undefined) return;
           const current = dependencies.store.getOperation(request.operationId);
           if (current.revision <= observedRevision) continue;
@@ -2623,7 +2636,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
     watchPluginEngineAccounts: async function* (request, context) {
       const connection = authenticate(context), pool = engineAccounts(request.backendId);
       const owner = captureConnectionRevocation(dependencies.connections, connection);
-      const signal = AbortSignal.any([owner.signal, context.signal]);
+      const signal = projectionShutdownSignal
+        ? AbortSignal.any([owner.signal, context.signal, projectionShutdownSignal])
+        : AbortSignal.any([owner.signal, context.signal]);
       const changes = new AsyncEventQueue<true>(signal, 1);
       let revision = 0, previous: contract.PluginEngineAccountPool | undefined;
       const stop = pool.onChanged(() => { revision++; changes.push(true); });
@@ -3862,7 +3877,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
       }
       const revoked = new AbortController();
       const stopRevocation = dependencies.connections.onRevoked(authenticated.id, () => revoked.abort());
-      const signal = AbortSignal.any([context.signal, revoked.signal]);
+      const signal = projectionShutdownSignal
+        ? AbortSignal.any([context.signal, revoked.signal, projectionShutdownSignal])
+        : AbortSignal.any([context.signal, revoked.signal]);
       try {
         for await (const change of dependencies.workspaceService.watchChanges(scope, signal)) {
           if (scope.kind === "owner" && !workspaceFileWatchSupported(dependencies, change.workspaceId)) continue;
@@ -5559,8 +5576,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const connection = authenticate(context), dispatcher = dependencies.extensionTaskViews;
       if (!dispatcher) throw new ConnectError("Plugin task views are unavailable.", Code.Unimplemented);
       if (request.focusedSessionId && !/^[A-Za-z0-9._:-]{1,512}$/u.test(request.focusedSessionId)) throw invalidArgument("focused_session_id is invalid");
-      const queue = new AsyncEventQueue<ExtensionTaskViewOpen>(context.signal, 32);
-      const assertCurrent = () => { context.signal.throwIfAborted(); dependencies.connections.fence(connection); };
+      const signal = projectionShutdownSignal ? AbortSignal.any([context.signal, projectionShutdownSignal]) : context.signal;
+      const queue = new AsyncEventQueue<ExtensionTaskViewOpen>(signal, 32);
+      const assertCurrent = () => { signal.throwIfAborted(); dependencies.connections.fence(connection); };
       const unregister = dispatcher.register({ connectionId: connection.id, focusedSessionId: request.focusedSessionId || undefined,
         assertCurrent, send: event => queue.push(event) });
       const revoke = dependencies.connections.onRevoked(connection.id, () => { unregister(); queue.close(); });
@@ -5639,11 +5657,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     watchDesktopExtensionForms: async function* (request, context) {
       const connection = authenticate(context), proof = context.requestHeader.get(DESKTOP_HOST_AUTHORIZATION_HEADER) ?? undefined;
-      const assertCurrent = () => { context.signal.throwIfAborted(); dependencies.connections.fence(connection); requireDesktopHostAuthentication(dependencies, connection, proof); };
+      const signal = projectionShutdownSignal ? AbortSignal.any([context.signal, projectionShutdownSignal]) : context.signal;
+      const assertCurrent = () => { signal.throwIfAborted(); dependencies.connections.fence(connection); requireDesktopHostAuthentication(dependencies, connection, proof); };
       assertCurrent();
       if (!/^[a-zA-Z0-9._:-]{1,256}$/u.test(request.documentId)) throw invalidArgument("A Desktop document is required.");
       if (!application.extensionForms) throw new ConnectError("Plugin forms require a managed Desktop.", Code.Unimplemented);
-      const queue = new AsyncEventQueue<contract.WatchDesktopExtensionFormsResponse>(context.signal, 16);
+      const queue = new AsyncEventQueue<contract.WatchDesktopExtensionFormsResponse>(signal, 16);
       const stop = application.extensionForms.watch({ connectionId: connection.id, documentId: request.documentId, assertCurrent,
         send: event => { if (!queue.push(event)) throw new Error("The Desktop document closed."); } });
       const revoke = dependencies.connections.onRevoked(connection.id, () => { stop(); queue.close(); });

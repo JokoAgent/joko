@@ -45,9 +45,14 @@ export class CredentialVault {
   }
 
   open(value: EncryptedCredential, associatedReference: string): string {
-    const decipher = createDecipheriv("aes-256-gcm", this.#key, Buffer.from(value.nonce, "base64"));
+    const nonce = Buffer.from(value.nonce, "base64");
+    const tag = Buffer.from(value.tag, "base64");
+    if (nonce.byteLength !== 12 || tag.byteLength !== 16) {
+      throw new Error("Encrypted credential envelope is invalid.");
+    }
+    const decipher = createDecipheriv("aes-256-gcm", this.#key, nonce, { authTagLength: 16 });
     decipher.setAAD(Buffer.from(associatedReference, "utf8"));
-    decipher.setAuthTag(Buffer.from(value.tag, "base64"));
+    decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(Buffer.from(value.ciphertext, "base64")), decipher.final()]).toString("utf8");
   }
 }
