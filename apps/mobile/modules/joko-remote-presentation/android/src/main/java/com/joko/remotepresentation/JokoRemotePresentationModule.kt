@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.functions.Queues
@@ -24,31 +25,33 @@ import java.util.UUID
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
+private class RemoteClipboardException(code: String) : CodedException(code, code, null)
+
 // Bound encoded buffers before Bitmap/JSON/Base64 can multiply their footprint.
 private const val IMAGE_BYTES = 8 * 1024 * 1024
 private const val IMAGE_PIXELS = 4_000_000L
 private fun decodeClipboardPng(encoded: String): ByteArray {
-  if (encoded.length > ((IMAGE_BYTES + 2) / 3) * 4) throw Exception("CLIPBOARD_TOO_LONG")
+  if (encoded.length > ((IMAGE_BYTES + 2) / 3) * 4) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_TOO_LONG")
   val bytes = Base64.decode(encoded, Base64.DEFAULT)
-  if (bytes.size > IMAGE_BYTES) throw Exception("CLIPBOARD_TOO_LONG")
+  if (bytes.size > IMAGE_BYTES) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_TOO_LONG")
   if (bytes.size < 33 || !bytes.copyOfRange(0, 16).contentEquals(
       byteArrayOf(-119,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82)))
-    throw Exception("CLIPBOARD_UNSUPPORTED")
+    throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_UNSUPPORTED")
   fun dimension(offset: Int): Long = (offset until offset + 4).fold(0L) { value, index ->
     (value shl 8) or (bytes[index].toLong() and 255L)
   }
   val width = dimension(16)
   val height = dimension(20)
-  if (width <= 0 || height <= 0 || width > IMAGE_PIXELS / height) throw Exception("CLIPBOARD_TOO_LONG")
+  if (width <= 0 || height <= 0 || width > IMAGE_PIXELS / height) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_TOO_LONG")
   return bytes
 }
 private class ClipboardImageOutput : ByteArrayOutputStream(8192) {
   override fun write(value: Int) {
-    if (count >= IMAGE_BYTES) throw Exception("CLIPBOARD_TOO_LONG")
+    if (count >= IMAGE_BYTES) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_TOO_LONG")
     super.write(value)
   }
   override fun write(bytes: ByteArray, offset: Int, length: Int) {
-    if (length > IMAGE_BYTES - count) throw Exception("CLIPBOARD_TOO_LONG")
+    if (length > IMAGE_BYTES - count) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_TOO_LONG")
     super.write(bytes, offset, length)
   }
   fun base64(): String = Base64.encodeToString(buf, 0, count, Base64.NO_WRAP)
@@ -80,7 +83,7 @@ class JokoRemotePresentationModule : Module() {
     AsyncFunction("readClipboard") Coroutine { ->
       val clip = withContext(Dispatchers.Main.immediate) {
         foreground()
-        clipboard.primaryClip ?: throw Exception("CLIPBOARD_EMPTY")
+        clipboard.primaryClip ?: throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_EMPTY")
       }
       val result = withContext(Dispatchers.IO) { readClipboard(clip) }
       withContext(Dispatchers.Main.immediate) { foreground() }
@@ -91,7 +94,7 @@ class JokoRemotePresentationModule : Module() {
   }
 
   private fun foreground() {
-    if (appContext.currentActivity?.hasWindowFocus() != true) throw Exception("CLIPBOARD_NOT_ALLOWED")
+    if (appContext.currentActivity?.hasWindowFocus() != true) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_NOT_ALLOWED")
   }
 
   // Poll only a change token, never primaryClip or item text/HTML/URI. The
@@ -108,7 +111,7 @@ class JokoRemotePresentationModule : Module() {
   }
 
   private fun readClipboard(clip: ClipData): String {
-    if (clip.itemCount != 1) throw Exception("CLIPBOARD_UNSUPPORTED")
+    if (clip.itemCount != 1) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_UNSUPPORTED")
     val item = clip.getItemAt(0)
     val result = JSONObject()
     item.text?.toString()?.takeIf { it.isNotEmpty() }?.let { result.put("text", it) }
@@ -126,30 +129,30 @@ class JokoRemotePresentationModule : Module() {
             output.write(buffer, 0, count)
           }
           output.toByteArray()
-        } ?: throw Exception("CLIPBOARD_UNSUPPORTED")
+        } ?: throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_UNSUPPORTED")
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth.toLong() * bounds.outHeight > IMAGE_PIXELS)
-          throw Exception("CLIPBOARD_TOO_LONG")
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: throw Exception("CLIPBOARD_UNSUPPORTED")
+          throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_TOO_LONG")
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_UNSUPPORTED")
         try {
           val output = ClipboardImageOutput()
-          if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw Exception("CLIPBOARD_TOO_LONG")
+          if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_TOO_LONG")
           bitmap.recycle()
           result.put("png", output.base64())
         } finally { bitmap.recycle() }
       }
     }
-    if (result.length() == 0) throw Exception("CLIPBOARD_UNSUPPORTED")
-    return result.toString().also { if (it.length > 32 * 1024 * 1024) throw Exception("CLIPBOARD_TOO_LONG") }
+    if (result.length() == 0) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_UNSUPPORTED")
+    return result.toString().also { if (it.length > 32 * 1024 * 1024) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_TOO_LONG") }
   }
 
   private suspend fun writeClipboard(json: String, expectedVersion: String?): String = withContext(Dispatchers.IO) {
     withContext(Dispatchers.Main.immediate) {
       foreground()
-      if (expectedVersion != null && clipboardVersion() != expectedVersion) throw Exception("CLIPBOARD_CHANGED")
+      if (expectedVersion != null && clipboardVersion() != expectedVersion) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_CHANGED")
     }
-    if (json.length > 32 * 1024 * 1024) throw Exception("CLIPBOARD_TOO_LONG")
+    if (json.length > 32 * 1024 * 1024) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_TOO_LONG")
     val content = JSONObject(json)
     val html = content.optString("html", null)
     val text = content.optString("text", null) ?: html?.let { Html.fromHtml(it, Html.FROM_HTML_MODE_LEGACY).toString() }
@@ -180,14 +183,14 @@ class JokoRemotePresentationModule : Module() {
         text != null && html != null -> ClipData.newHtmlText("Joko", text, html)
         text != null -> ClipData.newPlainText("Joko", text)
         uri != null -> ClipData.newRawUri("Joko", uri)
-        else -> throw Exception("CLIPBOARD_UNSUPPORTED")
+        else -> throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_UNSUPPORTED")
       }
       withContext(Dispatchers.Main.immediate) {
         foreground()
-        if (expectedVersion != null && clipboardVersion() != expectedVersion) throw Exception("CLIPBOARD_CHANGED")
+        if (expectedVersion != null && clipboardVersion() != expectedVersion) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_CHANGED")
         imageFile?.let { pending ->
           val published = File(pending.parentFile, pending.name.removeSuffix(".pending"))
-          if (!pending.renameTo(published)) throw Exception("CLIPBOARD_UNAVAILABLE")
+          if (!pending.renameTo(published)) throw RemoteClipboardException("REMOTE_DESKTOP_CLIPBOARD_UNAVAILABLE")
           imageFile = published
         }
         clipboard.setPrimaryClip(clip)

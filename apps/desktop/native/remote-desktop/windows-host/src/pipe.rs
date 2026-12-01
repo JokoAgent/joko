@@ -31,6 +31,9 @@ impl Pipe {
                 .is_some_and(|stop| stop.load(Ordering::SeqCst))
     }
     pub fn server(name: &str, system_only: bool) -> Result<Self> {
+        Self::server_instance(name, system_only, system_only)
+    }
+    pub fn server_instance(name: &str, system_only: bool, first_instance: bool) -> Result<Self> {
         // GR/GW would include FILE_CREATE_PIPE_INSTANCE. Interactive clients get
         // only data, synchronization and required read-attributes access.
         let sddl = wide(if system_only {
@@ -60,7 +63,7 @@ impl Pipe {
                 wide(name).as_ptr(),
                 PIPE_ACCESS_DUPLEX
                     | FILE_FLAG_OVERLAPPED
-                    | if system_only {
+                    | if first_instance {
                         FILE_FLAG_FIRST_PIPE_INSTANCE
                     } else {
                         0

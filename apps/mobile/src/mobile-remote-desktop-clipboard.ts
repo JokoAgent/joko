@@ -83,7 +83,8 @@ export function createMobileRemoteClipboardSystem(
       catch (error) {
         if (error !== null && typeof error === "object" && "code" in error
           && (error.code === "REMOTE_DESKTOP_CLIPBOARD_RETIRED" || error.code === "REMOTE_DESKTOP_CLIPBOARD_CHANGED"
-            || error.code === "REMOTE_DESKTOP_CLIPBOARD_UNSUPPORTED" || error.code === "REMOTE_DESKTOP_CLIPBOARD_TOO_LONG")) {
+            || error.code === "REMOTE_DESKTOP_CLIPBOARD_UNSUPPORTED" || error.code === "REMOTE_DESKTOP_CLIPBOARD_TOO_LONG"
+            || error.code === "REMOTE_DESKTOP_CLIPBOARD_NOT_ALLOWED")) {
           report?.("not-written");
         }
         throw normalizeMobileRemoteClipboardError(error);
