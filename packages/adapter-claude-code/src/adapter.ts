@@ -9548,10 +9548,15 @@ function managedNativeEffort(model: ProviderModel, mapping: Readonly<Record<stri
   return requiredNativeEffort(mapping[level] ?? level);
 }
 
-function managedProviderModel(model: ProviderModel, mapping: Readonly<Record<string, string | null>>): ProviderModel {
+export function claudeManagedThinkingLevels(levels: readonly string[], mapping: Readonly<Record<string, string | null>>): string[] {
   validateManagedThinkingMap(mapping);
+  return levels.filter(level => mapping[level] !== null && normalizeEffort(mapping[level] ?? level) !== undefined);
+}
+
+function managedProviderModel(model: ProviderModel, mapping: Readonly<Record<string, string | null>>): ProviderModel {
+  const thinkingLevels = claudeManagedThinkingLevels(model.thinkingLevels, mapping);
   managedModelLimitEnvironment(model);
-  return { ...model, supportsFastMode: false, thinkingLevels: model.thinkingLevels.filter((level) => mapping[level] !== null && normalizeEffort(mapping[level] ?? level) !== undefined) };
+  return { ...model, supportsFastMode: false, thinkingLevels };
 }
 
 function readClaudeWorkingContext(context: AdapterContext, providerId: string, modelId: string | undefined): number | undefined {

@@ -7,9 +7,9 @@ import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { create, fromJson, toBinary, toJson, type JsonValue } from "@bufbuild/protobuf";
 import { EntityVersionSchema, ModelInputModality, ProviderConfigurationSchema, ProviderKind, type ProviderConfiguration } from "@joko/contracts";
-import { isManagedChatModel, PI_MANAGED_PROVIDER_SUPPORT, PUBLISHED_PI_LOCAL_CLI, PUBLISHED_PI_PACKAGE_NAME, PUBLISHED_PI_PACKAGE_ROOT, validatePiManagedProvider } from "@joko/adapter-pi";
+import { isManagedChatModel, PI_MANAGED_PROVIDER_SUPPORT, PUBLISHED_PI_LOCAL_CLI, PUBLISHED_PI_PACKAGE_NAME, PUBLISHED_PI_PACKAGE_ROOT, supportedPiThinkingLevels, validatePiManagedProvider } from "@joko/adapter-pi";
 import { CODEX_APP_SERVER_VERSION, CODEX_MANAGED_PROVIDER_SUPPORT } from "@joko/adapter-codex";
-import { CLAUDE_AGENT_SDK_CLI_VERSION, CLAUDE_AGENT_SDK_PACKAGE, CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, locateClaudeNativeRuntime } from "@joko/adapter-claude-code";
+import { CLAUDE_AGENT_SDK_CLI_VERSION, CLAUDE_AGENT_SDK_PACKAGE, CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, claudeManagedThinkingLevels, locateClaudeNativeRuntime } from "@joko/adapter-claude-code";
 import { redactSecrets } from "@joko/core";
 import { fileURLToPath } from "node:url";
 import { isLoopbackHost } from "./config.js";
@@ -17,7 +17,7 @@ import { discoverCodexExecutable } from "./codex-executable.js";
 import { assertProviderRuntimeFields, providerEntryFromProto } from "./connect-services.js";
 import { validateProviderConfiguration } from "./credential-manager.js";
 import { readTaskInput, requireStandalonePlatform, writeStandaloneJson } from "./standalone-files.js";
-import { defaultInputPolicy, selectStandaloneFeatures, standaloneDeployment, standaloneFeatures, type StandaloneFeatures } from "./standalone-deployment.js";
+import { defaultInputPolicy, selectStandaloneFeatures, standaloneBackendFeatures, standaloneDeployment, type StandaloneFeatures } from "./standalone-deployment.js";
 import { standaloneTurnLimit } from "./standalone-input.js";
 import { discoverStandaloneCatalog, standaloneTransports } from "./standalone-catalog.js";
 import { generateFromPackage } from "./standalone-generate.js";
@@ -37,22 +37,30 @@ export async function readStandaloneProfile(file: string, model?: string, creden
 function resolveStandaloneProfile(document: JsonValue, model?: string, credentialReferenceId = "", backend?: string) {
   let input: ProviderConfiguration;
   let features: StandaloneFeatures = { projectContext: false, inputPolicy: defaultInputPolicy };
+  let defaults: NonNullable<ReturnType<typeof standaloneDeployment.parse>["defaultModels"]> = [];
   let deployment = false;
   try {
     if (document && typeof document === "object" && Object.hasOwn(document, "schemaVersion")) {
       const settings = standaloneDeployment.parse(document);
       input = fromJson(ProviderConfigurationSchema, settings.provider);
-      features = { projectContext: settings.projectContext, inputPolicy: settings.inputPolicy };
+      defaults = settings.defaultModels ?? [];
+      features = { projectContext: settings.projectContext, inputPolicy: settings.inputPolicy, ...(settings.piProjectSkills ? { piProjectSkills: true } : {}) };
       deployment = true;
     } else {
       input = fromJson(ProviderConfigurationSchema, document);
     }
   } catch { throw new Error("Choose a valid v1 standalone deployment profile or ProviderConfiguration."); }
   if (new Set(input.runtimes.map(runtime => runtime.backendId)).size !== input.runtimes.length) throw new Error("Duplicate Backend in provider profile.");
+  if (new Set(defaults.map(route => route.backendId)).size !== defaults.length || defaults.some(route => route.providerId !== input.providerId
+    || !input.runtimes.some(runtime => runtime.backendId === route.backendId && runtime.models.some(model => model.modelId === route.modelId)))) {
+    throw new Error("Each default model must belong to its own declared Backend and Provider.");
+  }
   if (!backend && input.runtimes.length !== 1) throw new Error("Choose a runtime in the profile with --backend.");
   const runtime = backend === undefined ? input.runtimes[0] : input.runtimes.find(item => item.backendId === backend);
   const backendId = runtime?.backendId;
   if (!runtime || (backendId !== "pi" && backendId !== "codex" && backendId !== "claude-code")) throw new Error("Choose a declared Pi, Codex or Claude Code Backend.");
+  const defaultModelId = defaults.find(route => route.backendId === backendId)?.modelId;
+  if (features.piProjectSkills && backendId !== "pi") throw new Error("Project Pi skills require the Pi Backend.");
   const invalidModel = "Choose a provider profile with a supported chat model and a private API key environment name.";
   if (runtime.headers.length || runtime.credentialReferenceId || runtime.keyless || !/^[A-Z_][A-Z0-9_]{0,127}$/u.test(runtime.apiKeyEnvironment)) throw new Error(invalidModel);
   let endpoint: URL;
@@ -64,7 +72,7 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
   const profile = create(ProviderConfigurationSchema, { providerId: input.providerId, displayName: input.displayName, kind: ProviderKind.API_KEY, enabled: true,
     version: create(EntityVersionSchema, { revision: { value: 0n } }),
     runtimes: [{ ...runtime, credentialReferenceId, credentialOrigin: endpoint.origin }] });
-  let modelIds: string[], protocol: string;
+  let modelIds: string[], protocol: string, selectedModelId: string | undefined;
   try {
     const entry = providerEntryFromProto(profile);
     const provider = entry.runtimes[0]!.provider;
@@ -73,15 +81,24 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
     if (!provider.api || !support.protocols.includes(provider.api)) throw new Error();
     assertProviderRuntimeFields(entry.runtimes[0]!, support);
     if (backendId === "pi") validatePiManagedProvider(provider);
-    protocol = provider.models.find(candidate => candidate.id === model)?.api ?? provider.api;
+    if (backendId === "claude-code") {
+      for (const candidate of provider.models) {
+        const levels = claudeManagedThinkingLevels(supportedPiThinkingLevels(candidate.reasoning, candidate.thinkingLevelMap), candidate.thinkingLevelMap ?? {});
+        if (candidate.defaultEffort !== undefined && !levels.includes(candidate.defaultEffort)) throw new Error();
+      }
+    }
     modelIds = provider.models.filter(isManagedChatModel).map(candidate => candidate.id);
+    selectedModelId = model ?? defaultModelId ?? (modelIds.length === 1 ? modelIds[0] : undefined);
+    protocol = provider.models.find(candidate => candidate.id === selectedModelId)?.api ?? provider.api;
   } catch {
     throw new Error("The declared Provider configuration or model metadata is invalid for the " + backendId + " runtime.");
   }
-  if (!modelIds.length || model !== undefined && !modelIds.includes(model)) throw new Error(invalidModel);
+  if (!modelIds.length || model !== undefined && !modelIds.includes(model) || defaultModelId !== undefined && !modelIds.includes(defaultModelId)) throw new Error(invalidModel);
+  if (modelIds.some(id => id === "*" || id === "latest")) throw new Error("The standalone profile requires exact chat model IDs.");
   const hash = createHash("sha256").update(toBinary(ProviderConfigurationSchema, input));
   if (deployment) hash.update("\0standalone-v1\0" + JSON.stringify(features));
-  return { profile, modelIds, protocol, backendId, features, deployment, profileDigest: hash.digest("hex") };
+  if (defaults.length) hash.update("\0default-models\0" + JSON.stringify(defaults.sort((a, b) => a.backendId.localeCompare(b.backendId))));
+  return { profile, modelIds, defaultModelId, selectedModelId, protocol, backendId, features, deployment, profileDigest: hash.digest("hex") };
 }
 
 export function standaloneApiKey(profile: ProviderConfiguration): string {
@@ -150,27 +167,39 @@ type StandaloneProfileCommand = "profile" | "doctor" | "verify-agent" | "capabil
 export async function runStandaloneProfileCommand(command: StandaloneProfileCommand, args: string[]): Promise<void> {
   const doctor = command === "doctor" || command === "verify-agent";
   const validate = command === "profile";
-  const generationUsage = "joko-orchestrator profile generate --manifest <file> --backend <id> --output <profile.json> [--model <id>] [--features attachments,projectContext]"
-    + "\nFor a standalone package manifest, supply --provider <id> [--provider-name <name>] --base-url <url> --api <protocol> --api-key-env-var <name> --model <id>. Custom Pi models also require --context-limit N --max-output-tokens N.";
+  const generationUsage = "joko-orchestrator profile generate --manifest <file> --backend <id> --output <profile.json> [--model <id> | --default-model <id>] [--effort <level>] [--features attachments,projectContext,piProjectSkills]"
+    + "\nOn a Provider profile, --default-model saves the selected chat model while keeping the Backend's other models available."
+    + "\nFor a standalone package manifest, supply --provider <id> [--provider-name <name>] --base-url <url> --api <protocol> --api-key-env-var <name> --model <id>. Custom Pi models also require --context-limit N --max-output-tokens N. On package input, --effort declares a reasoning model with that default. On an existing Provider, choose a level supported by its selected model.";
   if (validate && args[0] === "generate") {
     const option = { type: "string" } as const;
-    const { values } = parseArgs({ args: args.slice(1), options: { manifest: option, backend: option, model: option,
-      features: option, output: option, provider: option, "provider-name": option, "base-url": option, api: option,
+    const { values } = parseArgs({ args: args.slice(1), options: { manifest: option, backend: option, model: option, "default-model": option,
+      features: option, effort: option, output: option, provider: option, "provider-name": option, "base-url": option, api: option,
       "api-key-env-var": option, "context-limit": option, "max-output-tokens": option, help: { type: "boolean" } } });
     if (values.help) { process.stdout.write(generationUsage + "\n"); return; }
     if (!values.manifest || !values.backend || !values.output) throw new Error(generationUsage);
     requireStandalonePlatform();
     const manifest = await readProfileDocument(values.manifest);
     const packaged = manifest !== null && typeof manifest === "object" && Object.hasOwn(manifest, "capabilityCatalog");
+    if (values["default-model"] !== undefined && (packaged || values.model !== undefined)) throw new Error(generationUsage);
     if (!packaged && [values.provider, values["provider-name"], values["base-url"], values.api, values["api-key-env-var"], values["context-limit"],
       values["max-output-tokens"]].some(value => value !== undefined)) throw new Error("Route options require a standalone package manifest.");
     const input = packaged ? generateFromPackage(manifest, { ...values, backend: values.backend }) : manifest;
-    const selected = resolveStandaloneProfile(input, values.model, "", values.backend);
+    const selected = resolveStandaloneProfile(input, values.model ?? values["default-model"], "", values.backend);
     const runtime = selected.profile.runtimes[0]!;
     if (values.model !== undefined) runtime.models = runtime.models.filter(candidate => candidate.modelId === values.model);
+    if (!packaged && values.effort !== undefined) {
+      const modelId = selected.selectedModelId;
+      if (!modelId) throw new Error("Choose one chat model with --model before setting its effort.");
+      runtime.models.find(candidate => candidate.modelId === modelId)!.defaultEffort = values.effort;
+    }
     const provider = toJson(ProviderConfigurationSchema, selected.profile);
+    if (!packaged && values.effort !== undefined) resolveStandaloneProfile(provider, values.model, "", values.backend);
     const features = selectStandaloneFeatures(values.features, selected.features);
-    await writeStandaloneJson(values.output, selected.deployment || values.features !== undefined ? { schemaVersion: 1, provider, ...features } : provider);
+    if (features.piProjectSkills && selected.backendId !== "pi") throw new Error("Project Pi skills require the Pi Backend.");
+    const savedModelId = values["default-model"] ?? (values.model === undefined || values.model === selected.defaultModelId ? selected.defaultModelId : undefined);
+    const defaultModels = savedModelId === undefined ? undefined : [{ backendId: selected.backendId, providerId: selected.profile.providerId, modelId: savedModelId }];
+    await writeStandaloneJson(values.output, selected.deployment || values.features !== undefined || defaultModels
+      ? { schemaVersion: 1, provider, ...features, defaultModels } : provider);
     const sourceDigest = packaged ? createHash("sha256").update(JSON.stringify(manifest)).digest("hex") : selected.profileDigest;
     process.stdout.write(JSON.stringify({ ok: true, backendId: selected.backendId, sourceDigest, output: values.output }) + "\n");
     return;
@@ -190,7 +219,7 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
   }
   if (!values.profile || !doctor && values["output-dir"] !== undefined) throw new Error(usage);
   requireStandalonePlatform();
-  const { profile, modelIds, profileDigest, backendId, protocol, features } = await readStandaloneProfile(values.profile, values.model, "", values.backend);
+  const { profile, modelIds, defaultModelId, selectedModelId, profileDigest, backendId, protocol, features } = await readStandaloneProfile(values.profile, values.model, "", values.backend);
   const key = process.env[profile.runtimes[0]!.apiKeyEnvironment];
   const publicId = (id: string) => redactSecrets(key ? id.replaceAll(key, "[REDACTED]") : id);
   const identity = { profileDigest, backendId, providerId: publicId(profile.providerId) };
@@ -209,10 +238,12 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
     report = { ok: true, ...identity };
   } else {
     const transport = standaloneTransports[backendId as keyof typeof standaloneTransports];
-    const images = profile.runtimes[0]!.models.some(model => modelIds.includes(model.modelId) && (!values.model || model.modelId === values.model)
+    const images = profile.runtimes[0]!.models.some(model => modelIds.includes(model.modelId) && (!selectedModelId || model.modelId === selectedModelId)
       && model.inputModalities.includes(ModelInputModality.IMAGE));
-    report = { ...identity, contractVersion: 1, platform: "linux-x64", transport, providerProtocol: protocol,
-      supportedModelIds: modelIds.map(publicId), permissionMode: "ask", trustWorkspaceByDefault: false, supportedFeatures: standaloneFeatures, ...features,
+    const defaultEffort = profile.runtimes[0]!.models.find(candidate => candidate.modelId === selectedModelId)?.defaultEffort;
+    report = { ...identity, contractVersion: 1, platform: "linux-x64", transport, providerProtocol: protocol, ...(defaultEffort ? { defaultEffort } : {}),
+      supportedModelIds: modelIds.map(publicId), ...(defaultModelId && { defaultModelId: publicId(defaultModelId) }),
+      permissionMode: "ask", trustWorkspaceByDefault: false, supportedFeatures: standaloneBackendFeatures(backendId), ...features,
       inputModalities: ["text", ...(features.inputPolicy.attachments ? ["file", ...(images ? ["image"] : [])] : [])],
       ...(command === "compatibility-report" ? { agentPackage, requiredCredentialSource: "environment",
         nodeVersion: process.versions.node, outputDirectory: "new-private-directory" } : {}),

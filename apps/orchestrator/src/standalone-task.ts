@@ -6,28 +6,65 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { toJson, type JsonValue, type MessageInitShape } from "@bufbuild/protobuf";
+import { fromJson, toJson, type JsonValue, type MessageInitShape } from "@bufbuild/protobuf";
 import { createClient, createRouterTransport, type CallOptions } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { redactSecrets } from "@joko/core";
 import { readTaskInput, requireStandalonePlatform } from "./standalone-files.js";
 import { readStandaloneProfile, standaloneApiKey, standaloneDefaultTimeoutMs, verifyStandaloneRuntime } from "./standalone-profile.js";
 import { inspectStandaloneTurns, readStandaloneTurns, standaloneInputParts, standaloneProjectContext } from "./standalone-input.js";
+import { resolveEvaluationCell } from "./standalone-evaluation.js";
+import { approveStandaloneProjectSkills, standaloneProjectSkillReceipt } from "./standalone-project-skills.js";
 import { createOrchestratorApplication, type OrchestratorApplication } from "./application.js";
 import { loadConfig } from "./config.js";
 import { registerConnectServices } from "./connect-services.js";
 import { createInternalServer } from "./server.js";
 
-const usage = "joko-orchestrator run-task --profile <profile.json> [--backend <id>] --model <id> --working-dir <directory> --turns-file <turns.json> --output-dir <new-directory> [--timeout-owner headless|external] [--timeout-ms N] [--trust-workspace]";
+const usage = "joko-orchestrator run-task --profile <profile.json> [--backend <id>] [--model <id>] [--task <text> | --turns-file <turns.json>] [--working-dir <directory>] [--output-dir <new-directory>] [--eval-manifest <file> --cell-id <id>] [--timeout-owner headless|external] [--timeout-ms N] [--trust-workspace]";
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const stoppedRunStates = new Set([contract.RunState.SUCCEEDED, contract.RunState.FAILED, contract.RunState.ABORTED, contract.RunState.CANCELLED]);
 const maxTraceEvents = 2_048;
 
-interface StandaloneTurn {
+interface StandaloneRunReceipt {
   runId: string;
+  queueItemId?: string;
+  attemptId?: string;
   state: string;
   usage?: JsonValue;
   errorCode?: string;
+}
+
+interface StandaloneTurn extends StandaloneRunReceipt {
+  sourceState?: string;
+  continuations?: StandaloneRunReceipt[];
+}
+
+export function standaloneTrialUsage(turns: readonly StandaloneTurn[], status: string) {
+  const runs = turns.flatMap(turn => [turn, ...turn.continuations ?? []]);
+  const observed = runs.flatMap(run => run.usage ? [fromJson(contract.RunUsageSummarySchema, run.usage)] : []).filter(summary => summary.usage);
+  const complete = observed.length > 0 && observed.length === runs.length && status === "completed";
+  const completeTokens = complete && observed.every(summary => summary.tokensComplete);
+  const completeDollars = complete && observed.every(summary => summary.costComplete && summary.usage!.currencyCode === "USD");
+  const count = (value: bigint) => value >= 0n && value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
+  const sum = (field: "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "costMicros") =>
+    observed.reduce((total, summary) => total + summary.usage![field], 0n);
+  const tokens = (value: bigint) => completeTokens || value > 0n ? count(value) : null;
+  const micros = completeDollars ? count(sum("costMicros")) : null;
+  const costEstimated = observed.some(summary => summary.estimated);
+  const tokenTotals = { inputTokens: tokens(sum("inputTokens")), cacheTokens: tokens(sum("cacheReadTokens") + sum("cacheWriteTokens")),
+    outputTokens: tokens(sum("outputTokens")) };
+  const exact = completeTokens && micros !== null && !costEstimated && Object.values(tokenTotals).every(total => total !== null);
+  return { ...tokenTotals, costUsd: micros === null ? null : micros / 1_000_000, costEstimated,
+    usageStatus: !observed.length ? "MISSING" : exact ? "COMPLETE" : "PARTIAL" };
+}
+
+async function frozenTrial(manifest: string | undefined, cell: string | undefined) {
+  if (manifest === undefined && cell === undefined) return undefined;
+  if (!manifest || !cell) throw new Error("Supply --eval-manifest and --cell-id together to record a frozen trial.");
+  const raw = await readTaskInput(manifest);
+  let document: unknown;
+  try { document = JSON.parse(raw); } catch { throw new Error("The evaluation manifest must contain valid JSON."); }
+  return resolveEvaluationCell(document, cell);
 }
 
 export function standaloneTimeout(owner = "headless", milliseconds?: string) {
@@ -42,21 +79,30 @@ export function standaloneTimeout(owner = "headless", milliseconds?: string) {
 }
 
 export async function runStandaloneTask(args: string[]): Promise<number> {
-  const { values } = parseArgs({ args, options: { profile: { type: "string" }, backend: { type: "string" }, model: { type: "string" }, "working-dir": { type: "string" },
-    "turns-file": { type: "string" }, "output-dir": { type: "string" }, "timeout-owner": { type: "string" }, "timeout-ms": { type: "string" }, "trust-workspace": { type: "boolean" }, help: { type: "boolean" } } });
+  const { values } = parseArgs({ args, options: { profile: { type: "string" }, backend: { type: "string" }, model: { type: "string" }, task: { type: "string" }, "working-dir": { type: "string" },
+    "turns-file": { type: "string" }, "output-dir": { type: "string" }, "eval-manifest": { type: "string" }, "cell-id": { type: "string" },
+    "timeout-owner": { type: "string" }, "timeout-ms": { type: "string" }, "trust-workspace": { type: "boolean" }, help: { type: "boolean" } } });
   if (values.help) {
-    process.stdout.write(`${usage}\nLinux x64. Configure a Pi, Codex or Claude Code runtime and supply its API key by environment. Turns accept text strings or {text, attachments: [{type: "file" | "image", path}]} with workspace-relative paths. Generate a profile with --features attachments,projectContext to enable either feature. Project context reads .joko/project-knowledge/TOC.md in a trusted workspace. Each turn has a 30-minute default deadline.\n`);
+    process.stdout.write("For an evaluation cell, supply its frozen manifest and cell ID from the plan. The result records the cell identity, duration and native usage. Add the grading reward to each result before passing the array to joko-eval report.\n");
+    process.stdout.write(`${usage}\nLinux x64. Supply a single task with --task or JOKO_STANDALONE_TASK, or load a sequence from --turns-file. The working directory defaults to the current directory and output to ./results. A profile with multiple chat models can save a default for each Backend. Use --model to select another declared model. Configure a Pi, Codex or Claude Code runtime and supply its API key by environment. Turns accept text strings or {text, attachments: [{type: "file" | "image", path}]} with workspace-relative paths. Generate a profile with --features attachments,projectContext to enable either feature. Project context reads .joko/project-knowledge/TOC.md in a trusted workspace. Each turn has a 30-minute default deadline.\n`);
+    process.stdout.write("Enable piProjectSkills in a Pi deployment profile and pass --trust-workspace to approve and load the Skill revisions in the selected workspace's .pi/skills and .agents/skills directories.\n");
     return 0;
   }
   requireStandalonePlatform();
-  const { profile: profileFile, model, "working-dir": workdir, "turns-file": turnsFile, "output-dir": output } = values;
-  if (!profileFile || !model || !workdir || !turnsFile || !output) throw new Error(usage);
+  const { profile: profileFile, "working-dir": workdir = process.cwd(), "turns-file": turnsFile, "output-dir": output = "./results" } = values;
+  const task = values.task ?? process.env.JOKO_STANDALONE_TASK;
+  if (!profileFile || (!turnsFile && task === undefined)) throw new Error(usage);
   const timeout = standaloneTimeout(values["timeout-owner"], values["timeout-ms"]);
+  const trial = await frozenTrial(values["eval-manifest"], values["cell-id"]);
+  if (trial && values.model !== undefined && values.model !== trial.modelId) throw new Error("The selected model differs from the frozen trial model.");
+  const requestedModel = values.model ?? trial?.modelId;
   const workspace = await realpath(workdir);
   if (!(await stat(workspace)).isDirectory()) throw new Error("Choose an existing working directory.");
-  const { profile, backendId, profileDigest, features } = await readStandaloneProfile(profileFile, model, `cred_${randomUUID()}`, values.backend);
-  const turns = readStandaloneTurns(await readTaskInput(turnsFile), features.inputPolicy);
+  const { profile, backendId, selectedModelId: model, profileDigest, features } = await readStandaloneProfile(profileFile, requestedModel, `cred_${randomUUID()}`, values.backend);
+  if (!model) throw new Error("Choose a chat model with --model when the selected Backend declares multiple models.");
+  const turns = readStandaloneTurns(turnsFile === undefined ? JSON.stringify([task]) : await readTaskInput(turnsFile), features.inputPolicy);
   if (features.projectContext && !values["trust-workspace"]) throw new Error("Project context requires --trust-workspace.");
+  if (features.piProjectSkills && !values["trust-workspace"]) throw new Error("Project Pi skills require --trust-workspace.");
   const key = standaloneApiKey(profile);
   const nativeExecutable = backendId === "pi" ? undefined : (await verifyStandaloneRuntime(backendId)).executable;
   const redact = (value: string) => redactSecrets(value.replaceAll(key, "[REDACTED]"));
@@ -72,6 +118,7 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
   let dataIdentity: Awaited<ReturnType<typeof lstat>> | undefined;
   let application: OrchestratorApplication | undefined;
   let internal: Awaited<ReturnType<typeof createInternalServer>> | undefined;
+  const started = performance.now();
   try {
     dataDirectory = await mkdtemp(join(await realpath(tmpdir()), "joko-task-run-"));
     dataIdentity = await lstat(dataDirectory);
@@ -94,10 +141,11 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
     internal.log.level = "silent";
     await internal.listen({ host: "127.0.0.1", port: config.internalPort });
     const targetId = backendId === "pi" ? config.workspace.id : config.workspace.id + ":" + backendId;
-    const outcome = await executeTask(application, targetId, profile, model, key, { turns: observed, maximumBytes, prompt }, timeout.timeoutMs, stop.signal, encode);
+    const outcome = await executeTask(application, targetId, profile, model, key, { turns: observed, maximumBytes, prompt, piProjectSkills: features.piProjectSkills === true }, timeout.timeoutMs, stop.signal, encode);
     const directory = `/proc/self/fd/${outputDirectory.fd}`;
     await writeFile(join(directory, "trace.jsonl"), outcome.trace, { flag: "wx", mode: 0o600 });
-    const result = encode({ ...outcome.result, profileDigest, projectContext, inputPolicy: features.inputPolicy, ...timeout,
+    const result = encode({ ...(trial && { ...trial, trialAttemptId: outcome.result.sessionId, durationMs: Math.round(performance.now() - started),
+      ...standaloneTrialUsage(outcome.result.turns, outcome.result.status) }), ...outcome.result, profileDigest, projectContext, inputPolicy: features.inputPolicy, ...timeout,
       ...(stop.signal.aborted ? { terminationSignal: stop.signal.reason } : {}) }, 2) + "\n";
     await writeFile(join(directory, "result.json"), result, { flag: "wx", mode: 0o600 });
     process.stdout.write(result);
@@ -122,7 +170,7 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
 }
 
 async function executeTask(application: OrchestratorApplication, targetId: string, profile: contract.ProviderConfiguration, modelId: string, key: string,
-  input: { turns: Awaited<ReturnType<typeof inspectStandaloneTurns>>; maximumBytes: number; prompt: string | undefined },
+  input: { turns: Awaited<ReturnType<typeof inspectStandaloneTurns>>; maximumBytes: number; prompt: string | undefined; piProjectSkills: boolean },
   timeout: number | null, signal: AbortSignal, encode: (value: unknown) => string) {
   const challenge = application.connections.issuePairing("Standalone task");
   const paired = application.connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Standalone task" });
@@ -144,54 +192,99 @@ async function executeTask(application: OrchestratorApplication, targetId: strin
   await submit({ payload: { case: "commitCredential", value: { credentialUploadTicketId: ticket.ticketId,
     credentialReferenceId: reference, providerId: profile.providerId, displayName: "Standalone task API key", kind: contract.CredentialKind.API_KEY } } });
   await submit({ payload: { case: "upsertProvider", value: { provider: profile } } });
-  const backendId = profile.runtimes[0]!.backendId;
+  const runtime = profile.runtimes[0]!, backendId = runtime.backendId;
+  const projectSkills = input.piProjectSkills ? await approveStandaloneProjectSkills(application.piResources, targetId, submit) : undefined;
+  const declaredEffort = runtime.models.find(model => model.modelId === modelId)?.defaultEffort;
+  const effortId = declaredEffort ?? (backendId === "pi" ? "off" : undefined);
   const created = await submit({ payload: { case: "createSession", value: { backendId, targetId, displayName: "Standalone task",
     ...(input.prompt ? { appendSystemPrompt: input.prompt } : {}), permissionMode: contract.PermissionMode.ASK,
-    model: { model: { providerId: profile.providerId, modelId }, ...(backendId === "pi" ? { effortId: "off" } : {}) } } } });
+    model: { model: { providerId: profile.providerId, modelId }, ...(effortId === undefined ? {} : { effortId }) } } } });
   if (created?.case !== "session" || created.value.nativeBinding === undefined) throw new Error("The standalone task session could not be confirmed.");
-  const { sessionId } = created.value, generation = created.value.nativeBinding.runtimeGeneration;
+  const observedEffort = created.value.model?.effortId;
+  if (declaredEffort !== undefined && observedEffort !== declaredEffort) throw new Error("The native Session did not confirm the configured effort.");
+  const { sessionId } = created.value;
+  const skillReceipt = projectSkills === undefined ? undefined : standaloneProjectSkillReceipt(projectSkills,
+    (await sessions.listSessionResources({ sessionId }, { ...options, signal })).resources, sessionId, created.value.nativeBinding.runtimeGeneration);
   const outcomes: StandaloneTurn[] = [];
   let status = "completed";
   for (const turn of input.turns) {
     if (signal.aborted) { status = "interrupted"; break; }
     const parts = await standaloneInputParts(workspace, application.config.workspace.id, turn, input.maximumBytes, { ...options, signal });
-    const receipt = await submit({ preconditions: [{ entity: { kind: contract.EntityKind.SESSION, id: sessionId }, expectedGeneration: generation }],
+    const session = outcomes.length === 0 ? created.value : (await sessions.getSession({ sessionId }, { ...options, signal })).session;
+    if (!session?.nativeBinding || session.sessionId !== sessionId || session.backendId !== backendId || session.targetId !== targetId) {
+      throw new Error("The standalone Session no longer belongs to the selected Backend and target.");
+    }
+    const receipt = await submit({ preconditions: [{ entity: { kind: contract.EntityKind.SESSION, id: sessionId }, expectedGeneration: session.nativeBinding.runtimeGeneration }],
       payload: { case: "sendInput", value: { sessionId, deliveryMode: contract.QueueDeliveryMode.PROMPT,
         input: { parts } } } });
     if (receipt?.case !== "queueItem") throw new Error("The standalone input receipt could not be confirmed.");
-    const { runId } = receipt.value;
-    const wait = timeout === null ? signal : AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
-    let terminal: contract.Run | undefined;
-    try {
-      for (;;) {
-        terminal = (await runs.getRun({ runId }, { ...options, signal: wait })).run;
-        if (!terminal || terminal.sessionId !== sessionId) throw new Error("The standalone run changed ownership.");
-        if (stoppedRunStates.has(terminal.state) || terminal.state === contract.RunState.DISPATCH_UNKNOWN || terminal.state === contract.RunState.WAITING) break;
-        await delay(100, undefined, { signal: wait });
-      }
-      status = terminal.state === contract.RunState.SUCCEEDED ? "completed" : terminal.state === contract.RunState.WAITING ? "action-required"
-        : terminal.state === contract.RunState.DISPATCH_UNKNOWN ? "unconfirmed" : terminal.state === contract.RunState.ABORTED ? "aborted" : "failed";
-    } catch (error) {
-      if (!wait.aborted) throw error;
-      status = signal.aborted ? "interrupted" : "timed-out";
-    } finally {
-      if (terminal === undefined || !stoppedRunStates.has(terminal.state)) {
-        await submit({ payload: { case: "abortRun", value: { runId } } }, AbortSignal.timeout(5_000)).catch(() => undefined);
-      }
-    }
-    outcomes.push({ runId, state: status, ...(terminal?.usage ? { usage: toJson(contract.RunUsageSummarySchema, terminal.usage) } : {}),
-      ...(terminal?.error?.code ? { errorCode: terminal.error.code } : {}) });
+    const outcome = await waitForStandaloneTurn(sessionId, receipt.value, signal, timeout, {
+      readRun: async (runId, wait) => (await runs.getRun({ runId }, { ...options, signal: wait })).run,
+      continuation: runId => application.sessionHost.readAutomaticRunContinuation(sessionId, runId),
+      abortRun: async runId => { await submit({ payload: { case: "abortRun", value: { runId } } }, AbortSignal.timeout(5_000)); }
+    });
+    outcomes.push(outcome);
+    status = outcome.state;
     if (status !== "completed") break;
   }
+  // This private Host owns only the experiment. Stop a pending recovery timer before exporting its durable timeline.
+  if (status === "interrupted" || status === "timed-out") await application.sessionHost.dispose();
   const { turns: results, traceTruncated, trace } = await exportStandaloneTimeline(outcomes,
     beforeCursor => sessions.listSessionTimeline({ sessionId, limit: 64, beforeCursor }, options), encode);
-  return { result: { version: 1, status, sessionId, backendId, providerId: profile.providerId, modelId, traceTruncated, turns: results }, trace };
+  return { result: { version: 1, status, sessionId, backendId, providerId: profile.providerId, modelId,
+    ...(skillReceipt && { piProjectSkills: skillReceipt }), ...(observedEffort ? { effortId: observedEffort } : {}), traceTruncated, turns: results }, trace };
+}
+
+export async function waitForStandaloneTurn(sessionId: string, original: { runId: string; queueItemId: string }, signal: AbortSignal, timeout: number | null,
+  host: { readRun: (id: string, signal: AbortSignal) => Promise<contract.Run | undefined>;
+    continuation: (id: string) => { pending: boolean; child?: { runId: string; id: string } }; abortRun: (id: string) => Promise<void> }): Promise<StandaloneTurn> {
+  const wait = timeout === null ? signal : AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+  const chain: StandaloneRunReceipt[] = [];
+  let { runId, queueItemId } = original;
+  let run: contract.Run | undefined;
+  let state: string;
+  const receipt = (state: string): StandaloneRunReceipt => ({ runId, queueItemId, state,
+    ...(run?.activeAttemptId ? { attemptId: run.activeAttemptId } : {}),
+    ...(run?.usage ? { usage: toJson(contract.RunUsageSummarySchema, run.usage) } : {}),
+    ...(run?.error?.code ? { errorCode: run.error.code } : {}) });
+  try {
+    for (;;) {
+      wait.throwIfAborted();
+      run = await host.readRun(runId, wait);
+      if (!run || run.runId !== runId || run.sessionId !== sessionId) throw new Error("The standalone Run changed ownership.");
+      if (run.state === contract.RunState.FAILED) {
+        const { pending, child } = host.continuation(runId);
+        if (child) {
+          chain.push(receipt("failed"));
+          if (chain.some(source => source.runId === child.runId)) throw new Error("The standalone recovery chain contains a repeated Run.");
+          runId = child.runId;
+          queueItemId = child.id;
+          run = undefined;
+          continue;
+        }
+        if (!pending) { state = "failed"; break; }
+      } else if (stoppedRunStates.has(run.state) || run.state === contract.RunState.DISPATCH_UNKNOWN || run.state === contract.RunState.WAITING) {
+        state = run.state === contract.RunState.SUCCEEDED ? "completed" : run.state === contract.RunState.WAITING ? "action-required"
+          : run.state === contract.RunState.DISPATCH_UNKNOWN ? "unconfirmed" : run.state === contract.RunState.ABORTED ? "aborted" : "failed";
+        break;
+      }
+      await delay(100, undefined, { signal: wait });
+    }
+  } catch (error) {
+    if (!wait.aborted) throw error;
+    state = signal.aborted ? "interrupted" : "timed-out";
+  } finally {
+    if (!run || !stoppedRunStates.has(run.state)) await host.abortRun(runId).catch(() => undefined);
+  }
+  const last = receipt(state), first = chain.shift();
+  return first ? { ...first, state, sourceState: first.state, continuations: [...chain, last] } : last;
 }
 
 export async function exportStandaloneTimeline(outcomes: readonly StandaloneTurn[],
   readPage: (before: contract.EventCursor | undefined) => Promise<contract.ListSessionTimelineResponse>, encode: (value: unknown) => string) {
   const traceEvents: contract.Event[] = [];
-  const missingReplies = new Set(outcomes.filter(turn => turn.state === "completed").map(turn => turn.runId));
+  const replyRunId = (turn: StandaloneTurn) => turn.continuations?.at(-1)?.runId ?? turn.runId;
+  const missingReplies = new Set(outcomes.filter(turn => turn.state === "completed").map(replyRunId));
   const textByRun = new Map<string, string>();
   let truncated = false;
   let beforeCursor: contract.EventCursor | undefined;
@@ -221,7 +314,7 @@ export async function exportStandaloneTimeline(outcomes: readonly StandaloneTurn
     traceBytes += bytes;
     trace.push(line);
   }
-  return { traceTruncated: truncated, turns: outcomes.map(turn => ({ ...turn, text: textByRun.get(turn.runId) })),
+  return { traceTruncated: truncated, turns: outcomes.map(turn => ({ ...turn, text: textByRun.get(replyRunId(turn)) })),
     trace: trace.length === 0 ? "" : trace.join("\n") + "\n" };
 }
 

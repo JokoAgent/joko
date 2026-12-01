@@ -124,6 +124,8 @@ import { providerRateLimitSettingKey } from "./provider-rate-limit.js";
 import { MANAGED_GGUF_PROVIDER_ID } from "./managed-gguf-provider.js";
 import { readProvisionalSession } from "./session-prewarm.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
+import { mapRun } from "./connect-services.js";
+import { waitForStandaloneTurn } from "./standalone-task.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -2355,7 +2357,7 @@ describe("SessionHost", () => {
       sessionRuntimeFallbackContext: () => ({
         availableProviderIds: new Set(["provider-a", "provider-b"])
       }),
-      sessionRuntimeRecoveryDelayMs: () => 0
+      sessionRuntimeRecoveryDelayMs: () => 250
     });
     const sessionId = (await fixture.host.createSession({
       operationId: "create-runtime-recovery",
@@ -2370,18 +2372,33 @@ describe("SessionHost", () => {
       planMode: false
     })).value.sessionId;
 
-    fixture.host.enqueueInput({
+    const source = fixture.host.enqueueInput({
       operationId: "send-runtime-recovery",
       connection: fixture.connection,
       sessionId,
       prompt: { text: "recover safely", images: [], files: [], mentions: [], disposition: "prompt" }
     });
 
-    await eventually(() => adapter.prompts.length === 3 && fixture.store.listRuns({
-      sessionId,
-      states: ["completed"],
-      limit: 10
-    }).length === 1, 5_000);
+    const pending = new Set<string>(), aborted: string[] = [];
+    const turn = await waitForStandaloneTurn(sessionId, source.value, new AbortController().signal, 5_000, {
+      readRun: async id => mapRun(fixture.store, fixture.store.getRun(id)),
+      continuation: id => {
+        const result = fixture.host.readAutomaticRunContinuation(sessionId, id);
+        if (result.pending) pending.add(id);
+        return result;
+      },
+      abortRun: async id => { aborted.push(id); }
+    });
+    const children = turn.continuations ?? [];
+    expect(turn).toMatchObject({ runId: source.value.runId, queueItemId: source.value.queueItemId, attemptId: source.value.attemptId,
+      state: "completed", sourceState: "failed", errorCode: "UPSTREAM_OVERLOAD" });
+    expect(children.map(child => child.state)).toEqual(["failed", "completed"]);
+    expect(pending).toEqual(new Set([source.value.runId, children[0]!.runId]));
+    expect(aborted).toEqual([]);
+    for (const [index, child] of children.entries()) {
+      expect(fixture.store.getQueueItem(child.queueItemId!)).toMatchObject({ runId: child.runId, attemptId: child.attemptId });
+      expect(fixture.store.getRun(child.runId).descriptor.parentRunId).toBe(index === 0 ? source.value.runId : children[0]!.runId);
+    }
     expect(adapter.prompts).toEqual(["recover safely", "recover safely", "recover safely"]);
     expect(adapter.modelSelections).toContainEqual({ providerId: "provider-b", modelId: "reasoner" });
     expect(fixture.host.getSessionRuntimeControl(sessionId)).toMatchObject({
@@ -17866,6 +17883,8 @@ describe("SessionHost", () => {
     });
     const replayRun = fixture.store.getRun(replay.runId).descriptor;
     expect(replayRun).toMatchObject({ source: "system", parentRunId: source.value.runId, state: "completed" });
+    expect(fixture.host.readAutomaticRunContinuation(sessionId, source.value.runId)).toMatchObject({ child: { id: replay.id, runId: replay.runId } });
+    expect(fixture.host.readAutomaticRunContinuation("another-session", source.value.runId)).toEqual({ pending: false });
     expect(adapter.sequence.filter((entry) => entry === "send:retry exactly once")).toHaveLength(2);
     expect(adapter.sequence.indexOf("rebuild")).toBeGreaterThan(adapter.sequence.indexOf("send:retry exactly once"));
     expect(adapter.sequence.at(-1)).toBe("send:retry exactly once");
@@ -18053,6 +18072,11 @@ describe("SessionHost", () => {
     expect(fixture.store.listQueueItems({ sessionId })).toHaveLength(1);
     expect(adapter.sequence.filter((entry) => entry === "send:owner must retry")).toHaveLength(1);
     expect(adapter.rebuildInputs).toHaveLength(0);
+    await eventually(() => !fixture.host.readAutomaticRunContinuation(sessionId, source.value.runId).pending);
+    const other = fixture.host.enqueueServiceInput({ operationId: "manual-overflow-followup", sessionId, source: "system", parentRunId: source.value.runId,
+      prompt: { text: "separate owner decision", images: [], files: [], mentions: [], disposition: "prompt" } });
+    expect(fixture.store.getRun(other.value.runId).descriptor.parentRunId).toBe(source.value.runId);
+    expect(fixture.host.readAutomaticRunContinuation(sessionId, source.value.runId).child).toBeUndefined();
   });
 
   it("defers prompt-timeout rebuilding until a later explicit send and never replays the timed-out input", async () => {

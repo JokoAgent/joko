@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { z } from "zod";
-import { standaloneFeatures } from "./standalone-deployment.js";
+import { standaloneBackendFeatures, standaloneFeatures } from "./standalone-deployment.js";
 
 export const standaloneTransports = {
   pi: "pi-rpc", codex: "codex-app-server", "claude-code": "claude-agent-sdk-stdio"
@@ -29,7 +29,7 @@ export function discoverStandaloneCatalog(manifest: unknown) {
     }
     const supported = harness.adapterSupported && Object.hasOwn(standaloneTransports, harness.backend)
       && harness.transport === standaloneTransports[harness.backend as keyof typeof standaloneTransports]
-      && harness.features.every(name => features[name]!.supported);
+      && harness.features.every(name => features[name]!.supported && standaloneBackendFeatures(harness.backend).some(known => known === name));
     return { ...harness, adapterSupported: supported, status: supported ? "SUPPORTED" : "DETECTED_BUT_UNSUPPORTED" };
   });
   return { schemaVersion: 1, contractVersion: 1, platform: parsed.data.platform, harnesses, features };
@@ -44,7 +44,7 @@ if (import.meta.main) {
   })));
   const capabilityCatalog = {
     schemaVersion: 1, contractVersion: 1,
-    harnesses: Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: standaloneFeatures, adapterSupported: true })),
+    harnesses: Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: standaloneBackendFeatures(backend), adapterSupported: true })),
     features: Object.fromEntries(standaloneFeatures.map(name => [name, { type: "boolean", control: "profile", default: false }]))
   };
   const bundle = { schemaVersion: 1, platform: "linux-x64", version: manifest.version, commands, capabilityCatalog };

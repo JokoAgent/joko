@@ -12,6 +12,7 @@ export interface StandaloneRouteOptions {
   "context-limit"?: string | undefined;
   "max-output-tokens"?: string | undefined;
   features?: string | undefined;
+  effort?: string | undefined;
 }
 
 export function generateFromPackage(manifest: unknown, options: StandaloneRouteOptions) {
@@ -22,7 +23,8 @@ export function generateFromPackage(manifest: unknown, options: StandaloneRouteO
   }
   const requested = options.features ?? harness.features.filter(name => catalog.features[name]!.default === true).join(",");
   const settings = selectStandaloneFeatures(requested, { projectContext: false, inputPolicy: defaultInputPolicy });
-  if ((settings.projectContext && !harness.features.includes("projectContext")) || (settings.inputPolicy.attachments && !harness.features.includes("attachments"))) {
+  if ((settings.projectContext && !harness.features.includes("projectContext")) || (settings.inputPolicy.attachments && !harness.features.includes("attachments"))
+    || (settings.piProjectSkills && !harness.features.includes("piProjectSkills"))) {
     throw new Error("The selected Backend did not declare the requested features.");
   }
   if (!options.provider || !options.model || !options["base-url"] || !options.api || !options["api-key-env-var"]) {
@@ -39,7 +41,8 @@ export function generateFromPackage(manifest: unknown, options: StandaloneRouteO
   const provider = { providerId: options.provider, displayName: options["provider-name"] || options.provider, runtimes: [{
     backendId: harness.backend, endpoint: options["base-url"], apiKeyEnvironment: options["api-key-env-var"],
     apiCompatibility: "PROVIDER_API_COMPATIBILITY_" + options.api.replaceAll("-", "_").toUpperCase(),
-    models: [{ modelId: options.model, ...(options["context-limit"] ? { contextWindowTokens: options["context-limit"] } : {}),
+    models: [{ modelId: options.model, ...(options.effort === undefined ? {} : { reasoning: true, defaultEffort: options.effort }),
+      ...(options["context-limit"] ? { contextWindowTokens: options["context-limit"] } : {}),
       ...(options["max-output-tokens"] ? { maximumOutputTokens: options["max-output-tokens"] } : {}) }]
   }] };
   return { schemaVersion: 1, provider, ...settings };

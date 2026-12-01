@@ -4,10 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create, toJson } from "@bufbuild/protobuf";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
-import { EventSchema, MessageRole, SessionService, type Event } from "@joko/contracts";
+import { EventSchema, ListSessionTimelineResponseSchema, MessageRole, RunSchema, RunState, RunUsageSummarySchema, SessionService, type Event } from "@joko/contracts";
 import { expect, it } from "vitest";
-import { exportStandaloneTimeline, standaloneTimeout } from "./standalone-task.js";
-import { defaultInputPolicy } from "./standalone-deployment.js";
+import { exportStandaloneTimeline, standaloneTimeout, standaloneTrialUsage, waitForStandaloneTurn } from "./standalone-task.js";
+import { evaluationPlan, evaluationReport, pairedSummary, resolveEvaluationCell } from "./standalone-evaluation.js";
+import { discoverStandaloneCatalog, standaloneTransports } from "./standalone-catalog.js";
+import { generateFromPackage } from "./standalone-generate.js";
+import { readStandaloneProfile } from "./standalone-profile.js";
+import { defaultInputPolicy, selectStandaloneFeatures, standaloneBackendFeatures } from "./standalone-deployment.js";
 import { inspectStandaloneTurns, readStandaloneTurns, standaloneProjectContext } from "./standalone-input.js";
 import { WorkspaceService } from "./workspace-service.js";
 import { mkdtemp } from "./test-paths.js";
@@ -19,6 +23,156 @@ it("preserves the headless per-turn deadline and gives external deadlines to the
   expect(() => standaloneTimeout("external", "1000")).toThrow("--timeout-ms");
   expect(() => standaloneTimeout("headless", "0")).toThrow("per-turn");
   expect(() => standaloneTimeout("unknown")).toThrow("--timeout-owner");
+});
+
+it("generates and validates standalone effort against each managed native Backend and its model mappings", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-standalone-effort-")), path = join(root, "profile.json");
+  const manifest = { schemaVersion: 1, platform: "linux-x64", capabilityCatalog: { schemaVersion: 1, contractVersion: 1, features: {},
+    harnesses: Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: [], adapterSupported: true })) } };
+  const generate = (backend: string, effort: string) => generateFromPackage(manifest, { backend, effort, provider: "custom", model: "custom-model",
+    "base-url": "https://example.invalid", api: backend === "claude-code" ? "anthropic-messages" : "openai-completions",
+    "api-key-env-var": "STANDALONE_FIXTURE_KEY", "context-limit": "16384", "max-output-tokens": "1024" });
+  const read = async (document: unknown) => { await writeFile(path, JSON.stringify(document)); return readStandaloneProfile(path); };
+  try {
+    expect((await read(generate("pi", "low"))).profile.runtimes[0]?.models[0]).toMatchObject({ reasoning: true, defaultEffort: "low" });
+    await expect(read(generate("pi", "ultra"))).rejects.toThrow("pi runtime");
+    await expect(read(generate("codex", "low"))).rejects.toThrow("codex runtime");
+    expect((await read(generate("claude-code", "high"))).profile.runtimes[0]?.models[0]?.defaultEffort).toBe("high");
+    const mapped = generate("claude-code", "minimal");
+    await expect(read(mapped)).rejects.toThrow("claude-code runtime");
+    Object.assign(mapped.provider.runtimes[0]!.models[0]!, { thinkingLevels: [{ effortId: "minimal", nativeLevel: "low" }] });
+    expect((await read(mapped)).profile.runtimes[0]?.models[0]?.defaultEffort).toBe("minimal");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("keeps historical deployment digests stable and limits opted-in project Skills to the declared Pi harness", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-standalone-project-skills-")), path = join(root, "profile.json");
+  const features = { projectContext: false, inputPolicy: defaultInputPolicy };
+  const catalogFeatures = Object.fromEntries(standaloneBackendFeatures("pi").map(name => [name, { type: "boolean", control: "profile", default: false }]));
+  const manifest = { schemaVersion: 1, platform: "linux-x64", capabilityCatalog: { schemaVersion: 1, contractVersion: 1, features: catalogFeatures,
+    harnesses: Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: standaloneBackendFeatures(backend), adapterSupported: true })) } };
+  const generate = (backend: string, selected: string) => generateFromPackage(manifest, { backend, features: selected, provider: "custom", model: "custom-model",
+    "base-url": "https://example.invalid", api: "openai-completions", "api-key-env-var": "STANDALONE_FIXTURE_KEY", "context-limit": "16384", "max-output-tokens": "1024" });
+  const read = async (document: unknown) => { await writeFile(path, JSON.stringify(document)); return readStandaloneProfile(path); };
+  try {
+    const legacy = generate("pi", "");
+    const historical = await read(legacy);
+    expect(await read({ ...legacy, piProjectSkills: false })).toMatchObject({ profileDigest: historical.profileDigest, features });
+    const enabled = await read(generate("pi", "piProjectSkills"));
+    expect(enabled.profileDigest).not.toBe(historical.profileDigest);
+    expect(selectStandaloneFeatures("", enabled.features)).toEqual(features);
+    expect(enabled.features.piProjectSkills).toBe(true);
+    expect(() => generate("codex", "piProjectSkills")).toThrow("did not declare");
+    await expect(read({ ...generate("codex", ""), piProjectSkills: true })).rejects.toThrow("require the Pi Backend");
+    const wrong = { ...manifest.capabilityCatalog.harnesses[1]!, features: ["piProjectSkills"] };
+    expect(discoverStandaloneCatalog({ ...manifest, capabilityCatalog: { ...manifest.capabilityCatalog, harnesses: [wrong] } }).harnesses[0]?.status)
+      .toBe("DETECTED_BUT_UNSUPPORTED");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("resolves each Backend's saved default within its Provider and permits an explicit frozen model to override it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-standalone-default-model-")), file = join(root, "profile.json");
+  const providerId = "fixture";
+  const runtime = (backendId: string, apiCompatibility: string) => ({ backendId, apiCompatibility, endpoint: "https://example.invalid/v1",
+    apiKeyEnvironment: "FIXTURE_KEY", models: [{ modelId: "first" }, { modelId: "second" }, { modelId: "speech", mode: "audio_speech" }] });
+  const provider = { providerId, displayName: "Fixture", runtimes: [runtime("pi", "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS"),
+    runtime("claude-code", "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES")] };
+  const pi = { backendId: "pi", providerId, modelId: "second" }, claude = { backendId: "claude-code", providerId, modelId: "first" };
+  const save = (defaultModels: typeof pi[]) => writeFile(file, JSON.stringify({ schemaVersion: 1, provider, defaultModels }));
+  const read = (backend?: string, model?: string) => readStandaloneProfile(file, model, "", backend);
+  try {
+    await save([pi, claude]);
+    await expect(read()).rejects.toThrow("--backend");
+    const saved = await read("pi");
+    expect(saved).toMatchObject({ modelIds: ["first", "second"], defaultModelId: "second", selectedModelId: "second" });
+    expect(await read("pi", "first")).toMatchObject({ defaultModelId: "second", selectedModelId: "first", profileDigest: saved.profileDigest });
+    expect((await read("claude-code")).selectedModelId).toBe("first");
+    await save([claude, pi]);
+    expect((await read("pi")).profileDigest).toBe(saved.profileDigest);
+    await save([{ ...pi, modelId: "first" }, claude]);
+    expect((await read("pi")).profileDigest).not.toBe(saved.profileDigest);
+    for (const invalid of [[pi, pi], [{ ...pi, providerId: "other" }], [{ ...pi, backendId: "codex" }], [{ ...pi, modelId: "absent" }]]) {
+      await save(invalid);
+      await expect(read("pi")).rejects.toThrow("own declared Backend");
+    }
+    await save([{ ...pi, modelId: "speech" }]);
+    await expect(read("pi", "first")).rejects.toThrow("supported chat model");
+    await save([]);
+    expect((await read("pi")).selectedModelId).toBeUndefined();
+    for (const modelId of ["*", "latest"]) {
+      await writeFile(file, JSON.stringify({ ...provider, runtimes: [{ ...provider.runtimes[0], models: [{ modelId }] }] }));
+      await expect(read("pi")).rejects.toThrow("exact chat model");
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("binds scored native trial receipts to the original manifest, model, pair and exact frozen cell", () => {
+  const manifest = { schemaVersion: 1, board: "same-model-harness", dataset: { name: "suite", revision: "fixed", taskIds: ["addition"] },
+    variants: ["plain", "tuned"].map(id => ({ id, supportedModelIds: ["m"] })), modelIds: ["m"], repetitions: 1, seed: 1 };
+  const plan = evaluationPlan(manifest, "paired");
+  const rows = plan.cells.map(cell => ({ ...resolveEvaluationCell(manifest, cell.cellId), reward: 1 }));
+  expect(rows).toEqual(plan.cells.map(cell => ({ ...cell, benchmark: "suite", benchmarkRevision: "fixed", manifestDigest: plan.manifestDigest, reward: 1 })));
+  expect(evaluationReport(manifest, rows).paired).toMatchObject({ completePairCount: 1, bothPass: 1 });
+  expect(() => resolveEvaluationCell(manifest, "f".repeat(64))).toThrow("does not belong");
+  expect(() => evaluationReport({ ...manifest, seed: 2 }, rows)).toThrow("different evaluation manifest");
+  expect(() => evaluationReport(manifest, [{ ...rows[0], cellId: rows[1]!.cellId }])).toThrow("trial identity");
+  expect(() => pairedSummary([{ ...rows[0], pairId: "unrelated" }])).toThrow("trial identity");
+  expect(() => pairedSummary([rows[0], { ...rows[1], manifestDigest: "f".repeat(64) }])).toThrow("different evaluation manifest");
+  const legacy = { taskId: "addition", modelId: "m", variantId: "plain", repetition: 1, reward: 0 };
+  expect(evaluationReport(manifest, [legacy])).toMatchObject({ trialCount: 1, paired: { incompletePairCount: 1 } });
+});
+
+it("carries native run accounting into frozen receipts including zero USD, partial usage and unknown currencies", () => {
+  const turn = (costMicros: bigint, currencyCode: string, estimated = false) => ({ runId: "run", state: "completed", usage: toJson(RunUsageSummarySchema,
+    create(RunUsageSummarySchema, { tokensComplete: true, costComplete: true, estimated,
+      usage: { inputTokens: 7n, outputTokens: 3n, cacheReadTokens: 4n, cacheWriteTokens: 2n, costMicros, currencyCode } })) });
+  const zero = turn(0n, "USD");
+  expect(standaloneTrialUsage([zero], "completed")).toEqual({ inputTokens: 7, outputTokens: 3, cacheTokens: 6, costUsd: 0, costEstimated: false, usageStatus: "COMPLETE" });
+  expect(standaloneTrialUsage([zero, turn(125_000n, "USD", true)], "completed")).toMatchObject({
+    inputTokens: 14, outputTokens: 6, cacheTokens: 12, costUsd: 0.125, costEstimated: true, usageStatus: "PARTIAL" });
+  const missing = { runId: "unknown", state: "unconfirmed" };
+  expect(standaloneTrialUsage([missing], "unconfirmed")).toMatchObject({ costUsd: null, inputTokens: null, cacheTokens: null, usageStatus: "MISSING" });
+  expect(standaloneTrialUsage([zero, missing], "unconfirmed")).toMatchObject({ costUsd: null, inputTokens: 7, usageStatus: "PARTIAL" });
+  expect(standaloneTrialUsage([zero, turn(200_000n, "EUR")], "completed")).toMatchObject({ costUsd: null, outputTokens: 6, usageStatus: "PARTIAL" });
+  expect(standaloneTrialUsage([{ ...zero, sourceState: "failed", continuations: [turn(12_000n, "USD")] }], "completed"))
+    .toMatchObject({ costUsd: 0.012, inputTokens: 14, cacheTokens: 12, outputTokens: 6, usageStatus: "COMPLETE" });
+  expect(standaloneTrialUsage([{ ...missing, state: "completed", sourceState: "failed", continuations: [zero] }], "completed"))
+    .toMatchObject({ costUsd: null, inputTokens: 7, usageStatus: "PARTIAL" });
+});
+
+it("keeps the original trial and exports the last service-owned reply after recovery", async () => {
+  const original = { queueItemId: "source-queue", runId: "original" };
+  const aborted: string[] = [];
+  const turn = await waitForStandaloneTurn("session", original, new AbortController().signal, null, {
+    readRun: async runId => create(RunSchema, { sessionId: "session", runId, activeAttemptId: runId + "-attempt",
+      state: runId === original.runId ? RunState.FAILED : RunState.SUCCEEDED }),
+    continuation: () => ({ pending: false, child: { id: "child-queue", runId: "child" } }),
+    abortRun: async id => { aborted.push(id); }
+  });
+  expect(turn).toMatchObject({ ...original, state: "completed", sourceState: "failed", attemptId: "original-attempt",
+    continuations: [{ queueItemId: "child-queue", runId: "child", state: "completed", attemptId: "child-attempt" }] });
+  const events = [reply("original", "partial"), reply("child", "recovered answer"), reply("user-retry", "unrelated")];
+  const result = await exportStandaloneTimeline([turn], async () => create(ListSessionTimelineResponseSchema, { events }), JSON.stringify);
+  expect(result.turns[0]?.text).toBe("recovered answer");
+  expect(aborted).toEqual([]);
+});
+
+it.each(["external", "headless"])("stops the current recovery child at the original %s turn deadline", async owner => {
+  const stop = new AbortController();
+  const waits: AbortSignal[] = [], aborted: string[] = [];
+  const turn = await waitForStandaloneTurn("session", { queueItemId: "source-queue", runId: "original" }, stop.signal, owner === "headless" ? 150 : null, {
+    readRun: async (runId, signal) => {
+      waits.push(signal);
+      if (runId === "child" && owner === "external") stop.abort("SIGTERM");
+      return create(RunSchema, { sessionId: "session", runId, activeAttemptId: runId + "-attempt", state: runId === "child" ? RunState.RUNNING : RunState.FAILED });
+    },
+    continuation: () => ({ pending: false, child: { id: "child-queue", runId: "child" } }),
+    abortRun: async id => { aborted.push(id); }
+  });
+  const state = owner === "external" ? "interrupted" : "timed-out";
+  expect(turn).toMatchObject({ runId: "original", state, sourceState: "failed", continuations: [{ runId: "child", attemptId: "child-attempt", state }] });
+  expect(new Set(waits).size).toBe(1);
+  expect(aborted).toEqual(["child"]);
 });
 
 it("fences standalone attachments to the selected workspace, policy and declared image model before dispatch", async () => {
