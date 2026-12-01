@@ -3298,7 +3298,7 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
     assertExactSchemaCatalog(database);
     database.exec("COMMIT");
   } catch (error) {
-    database.exec("ROLLBACK");
+    try { database.exec("ROLLBACK"); } catch { /* Preserve original SQLite failure. */ }
     throw error;
   }
 }

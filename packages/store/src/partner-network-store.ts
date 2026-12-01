@@ -105,10 +105,10 @@ export class PartnerNetworkStore {
   #save(room: NetworkRoom): NetworkRoom { return this.#put("host", `room:${room.id}`, { ...room, revision: room.revision + 1, updatedAt: this.now() }); }
   member(room: NetworkRoom, actorId: string, joined = true): NetworkActor {
     const actor = room.members.find(item => item.id === actorId && item.kind === "human");
-    if (!actor || joined && actor.state !== "joined") throw new PartnerNetworkStoreError("denied"); return actor;
+    if (!actor || actor.state === "removed" || joined && actor.state !== "joined") throw new PartnerNetworkStoreError("denied"); return actor;
   }
   authenticate(roomId: string, digest: string): NetworkActor {
-    const room = this.get(roomId), member = room.members.find(actor => actor.kind === "human" && actor.credentialDigest === digest && digest.length === 64);
+    const room = this.get(roomId), member = room.members.find(actor => actor.kind === "human" && actor.state !== "removed" && actor.credentialDigest === digest && digest.length === 64);
     if (!member) throw new PartnerNetworkStoreError("denied"); return member;
   }
   assertJoined(roomId: string, actorId: string): { room: NetworkRoom; actor: NetworkActor } { const room = this.get(roomId); return { room, actor: this.member(room, actorId) }; }
@@ -195,7 +195,7 @@ export class PartnerNetworkStore {
         case "restore": room.state = "active"; break;
         case "dissolve": if (actor.role !== "owner") throw new PartnerNetworkStoreError("denied"); room.state = "dissolved"; this.plans.stop(room.id); this.#cancel(room.id); break;
         case "leave": this.#remove(room, actor); break;
-        case "remove-member": if (!target || target.kind !== "human" || target.role === "owner" || actor.role === "admin" && target.role === "admin") throw new PartnerNetworkStoreError("denied"); this.#remove(room, target); target.state = "removed"; break;
+        case "remove-member": if (!target || target.kind !== "human" || target.role === "owner" || actor.role === "admin" && target.role === "admin") throw new PartnerNetworkStoreError("denied"); this.#remove(room, target); target.state = "removed"; target.credentialDigest = ""; target.guestAccess = "none"; break;
         case "set-role": if (actor.role !== "owner" || !target || target.kind !== "human" || target.state !== "joined" || !["owner", "admin", "member"].includes(input.value)) throw new PartnerNetworkStoreError("denied");
           if (target.id === actor.id && input.value !== "owner" && room.members.filter(member => member.role === "owner" && member.state === "joined").length < 2) throw new PartnerNetworkStoreError("denied", "Transfer ownership or dissolve the group before leaving.");
           target.role = input.value as NetworkActor["role"]; if (input.value === "owner" && target.id !== actor.id) actor.role = "member"; break;

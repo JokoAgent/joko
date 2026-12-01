@@ -194,7 +194,10 @@ export function compareContactSyncText(left: string, right: string): number {
 }
 
 export function stableContactSyncJson(value: unknown): string {
-  type Frame = { readonly kind: "value"; readonly value: unknown } | { readonly kind: "text"; readonly text: string };
+  type Frame =
+    | { readonly kind: "value"; readonly value: unknown }
+    | { readonly kind: "text"; readonly text: string }
+    | { readonly kind: "exit"; readonly object: object };
   const output: string[] = [];
   const stack: Frame[] = [{ kind: "value", value }];
   const seen = new WeakSet<object>();
@@ -202,6 +205,10 @@ export function stableContactSyncJson(value: unknown): string {
     const frame = stack.pop()!;
     if (frame.kind === "text") {
       output.push(frame.text);
+      continue;
+    }
+    if (frame.kind === "exit") {
+      seen.delete(frame.object);
       continue;
     }
     const current = frame.value;
@@ -216,6 +223,7 @@ export function stableContactSyncJson(value: unknown): string {
     seen.add(current);
     if (Array.isArray(current)) {
       output.push("[");
+      stack.push({ kind: "exit", object: current });
       stack.push({ kind: "text", text: "]" });
       for (let index = current.length - 1; index >= 0; index -= 1) {
         stack.push({ kind: "value", value: current[index] });
@@ -226,11 +234,12 @@ export function stableContactSyncJson(value: unknown): string {
     const record = current as Record<string, unknown>;
     const keys = Object.keys(record).filter((key) => record[key] !== undefined).sort(compareContactSyncText);
     output.push("{");
+    stack.push({ kind: "exit", object: current });
     stack.push({ kind: "text", text: "}" });
     for (let index = keys.length - 1; index >= 0; index -= 1) {
       const key = keys[index]!;
       stack.push({ kind: "value", value: record[key] });
-      stack.push({ kind: "text", text: `:${JSON.stringify(key)}` });
+      stack.push({ kind: "text", text: `${JSON.stringify(key)}:` });
       if (index > 0) stack.push({ kind: "text", text: "," });
     }
   }
@@ -594,7 +603,7 @@ export function materializeContactSyncState(state: ContactSyncState): ContactDat
     status: record.status.value,
     source: record.source.value,
     createdAt: record.createdAt.value,
-    updatedAt: record.updatedAt.value
+    updatedAt: Math.max(record.createdAt.value, record.updatedAt.value)
   })).sort(byId);
   const contactsById = new Map(contacts.map((contact) => [contact.id, contact]));
   const contactIds = new Set(contactsById.keys());
@@ -605,7 +614,11 @@ export function materializeContactSyncState(state: ContactSyncState): ContactDat
       [`${value.platform}\u0000${value.normalizedValue}`, value])));
   }
   const groups = uniqueBy(liveEntities(state.groups), (value) => value.name)
-    .map<ContactSnapshotGroup>((record) => ({ id: record.id, ...record.value.value })).sort(byId);
+    .map<ContactSnapshotGroup>((record) => ({
+      id: record.id,
+      ...record.value.value,
+      updatedAt: Math.max(record.value.value.createdAt, record.value.value.updatedAt)
+    })).sort(byId);
   const groupIds = new Set(groups.map((group) => group.id));
   const identities = uniqueBy(
     liveEntities(state.identities).filter((record) => contactIds.has(record.value.value.contactId)),

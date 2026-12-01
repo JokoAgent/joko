@@ -12769,7 +12769,7 @@ export class OperationalStore {
       this.database.prepare(`
         UPDATE queue_controls
         SET paused = 0, pause_reason = NULL, paused_at = NULL,
-            paused_by_connection_id = NULL, updated_at = ?, revision = ?
+            paused_by_connection_id = NULL, resume_on_user_input = 0, updated_at = ?, revision = ?
         WHERE session_id = ?
       `).run(at, revision, sessionId);
 
@@ -20096,7 +20096,7 @@ export class OperationalStore {
       this.database.exec("COMMIT");
       return result;
     } catch (error) {
-      this.database.exec("ROLLBACK");
+      try { this.database.exec("ROLLBACK"); } catch { /* SQLite may already have rolled back on I/O or corruption errors. */ }
       throw error;
     }
   }
@@ -20275,16 +20275,47 @@ export class OperationalStore {
         estimated = true;
       }
       if (input.referenceRequests !== undefined) {
-        const requests = input.referenceRequests;
+        const requests = input.referenceRequests.map((request) => {
+          const validated = {
+            inputTokens: safeUsageInteger(request.inputTokens, "request input tokens"),
+            outputTokens: safeUsageInteger(request.outputTokens, "request output tokens"),
+            cacheReadTokens: safeUsageInteger(request.cacheReadTokens, "request cache-read tokens"),
+            cacheWriteTokens: safeUsageInteger(request.cacheWriteTokens, "request cache-write tokens"),
+            totalTokens: safeUsageInteger(request.totalTokens, "request total tokens"),
+            cacheWrite1hTokens: request.cacheWrite1hTokens === undefined ? 0
+              : safeUsageInteger(request.cacheWrite1hTokens, "request one-hour cache-write tokens"),
+            costRates: request.costRates === undefined ? {} : {
+              ...(request.costRates.inputMicrosPerMillion === undefined ? {} : {
+                inputMicrosPerMillion: safeUsageInteger(request.costRates.inputMicrosPerMillion, "request input usage rate")
+              }),
+              ...(request.costRates.outputMicrosPerMillion === undefined ? {} : {
+                outputMicrosPerMillion: safeUsageInteger(request.costRates.outputMicrosPerMillion, "request output usage rate")
+              }),
+              ...(request.costRates.cacheReadMicrosPerMillion === undefined ? {} : {
+                cacheReadMicrosPerMillion: safeUsageInteger(request.costRates.cacheReadMicrosPerMillion, "request cache-read usage rate")
+              }),
+              ...(request.costRates.cacheWriteMicrosPerMillion === undefined ? {} : {
+                cacheWriteMicrosPerMillion: safeUsageInteger(request.costRates.cacheWriteMicrosPerMillion, "request cache-write usage rate")
+              }),
+              ...(request.costRates.cacheWrite1hMicrosPerMillion === undefined ? {} : {
+                cacheWrite1hMicrosPerMillion: safeUsageInteger(request.costRates.cacheWrite1hMicrosPerMillion, "request one-hour cache-write usage rate")
+              })
+            }
+          };
+          if (validated.cacheWrite1hTokens > validated.cacheWriteTokens) {
+            throw new StoreError("Request one-hour cache-write tokens exceed total cache-write tokens.");
+          }
+          return validated;
+        });
         const remainder = { ...delta };
         for (const key of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens"] as const) {
           remainder[key] -= safeUsageSum(requests.map(request => request[key]), "Request usage");
           if (remainder[key] < 0) throw new StoreError("The closed requests exceed the observed usage delta.");
         }
-        const parts = requests.map(request => usageEstimatedCost(request, request.costRates ?? {}, request.cacheWrite1hTokens ?? 0));
+        const parts = requests.map(request => usageEstimatedCost(request, request.costRates, request.cacheWrite1hTokens));
         if (reportedCostMicros === undefined) {
           const remainderOneHour = knownOneHourDelta === undefined ? undefined
-            : knownOneHourDelta - safeUsageSum(requests.map(request => request.cacheWrite1hTokens ?? 0), "Request cache usage");
+            : knownOneHourDelta - safeUsageSum(requests.map(request => request.cacheWrite1hTokens), "Request cache usage");
           parts.push(usageEstimatedCost(remainder, rates ?? {}, remainderOneHour !== undefined && remainderOneHour >= 0
             && remainderOneHour <= remainder.cacheWriteTokens ? remainderOneHour : undefined));
         }
@@ -20900,7 +20931,7 @@ export class OperationalStore {
       this.database.exec("COMMIT");
       return result;
     } catch (error) {
-      this.database.exec("ROLLBACK");
+      try { this.database.exec("ROLLBACK"); } catch { /* SQLite may already have rolled back on I/O or corruption errors. */ }
       throw error;
     }
   }
@@ -20919,7 +20950,7 @@ export class OperationalStore {
       this.database.exec("COMMIT");
       return result;
     } catch (error) {
-      this.database.exec("ROLLBACK");
+      try { this.database.exec("ROLLBACK"); } catch { /* SQLite may already have rolled back on I/O or corruption errors. */ }
       throw error;
     }
   }
