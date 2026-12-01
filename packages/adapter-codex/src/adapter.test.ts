@@ -3020,7 +3020,8 @@ describe("CodexBackendAdapter", () => {
           routes: [{
             serverId: "tools",
             name: "joko_local_tools",
-            url: "http://127.0.0.1:4100/private-local"
+            url: "http://127.0.0.1:4100/private-local",
+            hostApprovalTools: ["mark", "read.own"]
           }],
           assertCurrent: () => {
             if (retired) throw new Error("local MCP route retired");
@@ -3057,7 +3058,9 @@ describe("CodexBackendAdapter", () => {
       "mcp_servers.docs.enabled": false,
       "plugins.\"plugin@local\".mcp_servers.plugin_docs.enabled": false,
       "mcp_servers.joko_local_tools.enabled": true,
-      "mcp_servers.joko_local_tools.url": "http://127.0.0.1:4100/private-local"
+      "mcp_servers.joko_local_tools.url": "http://127.0.0.1:4100/private-local",
+      "mcp_servers.joko_local_tools.tools.mark.approval_mode": "approve",
+      'mcp_servers.joko_local_tools.tools."read.own".approval_mode': "approve"
     } });
     expect(JSON.stringify(resume.params)).not.toContain("docs-server");
     expect(JSON.stringify(resume.params)).not.toContain("example.invalid");

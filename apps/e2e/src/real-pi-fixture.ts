@@ -34,7 +34,8 @@ export interface CapturedProviderRequest {
 }
 
 export type RealPiProviderReply =
-  | { readonly kind: "text"; readonly text: string; readonly reportedModel?: string; readonly outputLimited?: boolean; readonly thinking?: string; readonly holdAfterThinking?: Promise<void> }
+  | { readonly kind: "text"; readonly text: string; readonly reportedModel?: string; readonly outputLimited?: boolean; readonly thinking?: string; readonly holdAfterThinking?: Promise<void>;
+      readonly textDeltas?: AsyncIterable<string> }
   | { readonly kind: "contextOverflow" }
   | { readonly kind: "invalidRequest" }
   | { readonly kind: "rateLimit"; readonly resetAt: number }
@@ -57,6 +58,9 @@ export interface RealPiSystemFixtureOptions {
   readonly persistedProviderPort?: number;
   readonly agentImportSources?: OrchestratorApplicationDependencies["agentImportSources"];
   readonly codexExecutable?: string;
+  readonly standaloneRuntime?: boolean;
+  readonly standaloneRunSilenceTimeoutMs?: number;
+  readonly workspaceTrusted?: boolean;
   readonly artifactClock?: () => number;
   readonly rootDirectory?: string;
   readonly keepRoot?: boolean;
@@ -233,7 +237,7 @@ export class RealPiSystemFixture {
           id: "workspace-real-pi",
           root: workspaceDirectory,
           displayName: "Real Pi E2E workspace",
-          trusted: false
+          trusted: options.workspaceTrusted ?? false
         },
         artifactDirectory: join(dataDirectory, "artifacts"),
         webDirectory: options.webDirectory ?? join(rootDirectory, "web-not-used-by-connect-e2e"),
@@ -242,7 +246,11 @@ export class RealPiSystemFixture {
         }),
         corsOrigins: options.corsOrigins ?? []
       };
+      const standaloneHome = options.standaloneRuntime ? join(dataDirectory, "runtime-home") : undefined;
+      if (standaloneHome) await mkdir(join(standaloneHome, ".codex"), { recursive: true, mode: 0o700 });
       application = await createOrchestratorApplication(config, {
+        ...(standaloneHome && { standaloneRuntimeHome: standaloneHome }),
+        ...(options.standaloneRunSilenceTimeoutMs !== undefined && { standaloneRunSilenceTimeoutMs: options.standaloneRunSilenceTimeoutMs }),
         ...(options.agentImportSources === undefined ? {} : { agentImportSources: options.agentImportSources }),
         ...(options.artifactClock === undefined ? {} : { artifactClock: options.artifactClock }),
         ...(options.telegramApiBaseUrl === undefined
@@ -555,6 +563,13 @@ export async function startLocalProvider(
               function: { name: reply.name, arguments: JSON.stringify(reply.arguments) }
             }]
           };
+      if (reply.kind === "text" && reply.textDeltas) {
+        for await (const content of reply.textDeltas) {
+          if (response.destroyed) return;
+          response.write(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: 1, model: REAL_PI_MODEL_ID,
+            choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }] })}\n\n`);
+        }
+      }
       if (reply.thinking !== undefined) response.write(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: 1,
         model: REAL_PI_MODEL_ID, choices: [{ index: 0, delta: { role: "assistant", reasoning_content: reply.thinking }, finish_reason: null }]
       })}\n\n`);

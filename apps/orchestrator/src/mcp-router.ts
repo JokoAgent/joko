@@ -616,6 +616,7 @@ export class McpRouter {
   readonly #remoteAttestationNonces = new Map<string, number>();
   readonly #bridgeToolProviders = new Map<string, BridgeToolProvider>();
   #nativeToolAdmission?: (sessionId: string, serverId: string, toolName: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<NativeBridgeToolAdmission>;
+  #localCodexApproval?: (sessionId: string, targetId: string, serverId: string, toolName: string) => boolean;
   readonly #targetReferences: McpRouterOptions["targetReferences"];
   readonly #isGroupSession: McpRouterOptions["isGroupSession"];
   readonly #capturePartnerLearningSave: McpRouterOptions["capturePartnerLearningSave"];
@@ -709,7 +710,13 @@ export class McpRouter {
   }
 
   /** Register an in-process Tool Provider without persisting it as MCP configuration. */
-  setNativeToolAdmission(admit: (sessionId: string, serverId: string, toolName: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<NativeBridgeToolAdmission>): void { this.#nativeToolAdmission = admit; }
+  setNativeToolAdmission(admit: (sessionId: string, serverId: string, toolName: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<NativeBridgeToolAdmission>,
+    localCodexApproval?: (sessionId: string, targetId: string, serverId: string, toolName: string) => boolean): void {
+    this.#nativeToolAdmission = admit; this.#localCodexApproval = localCodexApproval;
+  }
+  ownsLocalCodexApproval(sessionId: string, targetId: string, serverId: string, toolName: string): boolean {
+    return this.#localCodexApproval?.(sessionId, targetId, serverId, toolName) === true;
+  }
 
   registerBridgeToolProvider(provider: BridgeToolProvider): () => void {
     this.#assertInitialized();

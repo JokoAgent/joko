@@ -690,6 +690,8 @@ export interface OrchestratorApplicationDependencies {
   readonly agentImportSources?: { readonly home: string; readonly environment: NodeJS.ProcessEnv };
   /** Private native profile root for a one-shot standalone task. */
   readonly standaloneRuntimeHome?: string;
+  /** Progress watchdog for the private standalone SessionHost. Zero delegates the deadline to the external supervisor. */
+  readonly standaloneRunSilenceTimeoutMs?: number;
   readonly standaloneMcpChildEnvironment?: Readonly<Record<string, undefined>>;
   readonly mcpClientFactory?: McpClientFactory;
   /** Retention clock for isolated Artifact storage tests. */
@@ -2108,6 +2110,7 @@ export async function createOrchestratorApplication(
   let managedModelRuntimeForSession: ManagedModelRuntimeSystem | undefined;
   let sessionContextBudget: SessionContextBudgetCoordinator | undefined;
   const sessionHost: SessionHost = startupSessionHost = new SessionHost(store, artifacts, initialAdapters, {
+    ...(dependencies.standaloneRunSilenceTimeoutMs !== undefined && { runSilenceTimeoutMs: dependencies.standaloneRunSilenceTimeoutMs }),
     silentStopAutoResumeEnabled: () => readSilentStopAutoResumeEnabled(config.dataDirectory),
     partnerLearning: {
       captureSource: source => partnerLearning?.captureSource(source) ?? false,

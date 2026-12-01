@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,28 +11,35 @@ import { createClient } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { redactSecrets } from "@joko/core";
 import { readTaskInput, requireStandalonePlatform } from "./standalone-files.js";
-import { readStandaloneProfile, requireStandaloneSelectedModel, standaloneApiKey, standaloneConfiguredRoute, standaloneDefaultTimeoutMs,
+import { readStandaloneProfile, requireStandaloneSelectedModel, standaloneApiKey, standaloneConfiguredRoute,
   verifyStandaloneRuntime } from "./standalone-profile.js";
+import { publicProfileDerivation, type StandaloneProfileDerivation } from "./standalone-profile-derivation.js";
+import type { StandalonePiModelRoute } from "./standalone-pi-model-routes.js";
 import { inspectStandaloneTurns, readStandaloneTurns, standaloneInputParts, standaloneProjectContext } from "./standalone-input.js";
 import { frozenTrialDefinition } from "./standalone-evaluation.js";
 import { standaloneRunUsage } from "./standalone-run-usage.js";
-import { standaloneExecutionClass, standaloneRetryLineage, type FrozenStandaloneTurn } from "./standalone-trial-retry.js";
+import { standaloneExternalReward, standaloneGradedOutcome, standaloneRetryLineage, type FrozenStandaloneTurn } from "./standalone-trial-retry.js";
 import { ownsStandaloneResponse, standaloneNativeIdentity, standaloneOperatorIdentity, standaloneRecoveredDispatch,
   type StandaloneResponseOwner, type StandaloneSessionScope } from "./standalone-native-identity.js";
 import { approveStandaloneProjectSkills, standaloneProjectSkillReceipt } from "./standalone-project-skills.js";
 import { createOrchestratorApplication, type OrchestratorApplication } from "./application.js";
 import { loadConfig } from "./config.js";
-import { providerEntryFromProto } from "./connect-services.js";
+import { createSessionIdForOperation, providerEntryFromProto } from "./connect-services.js";
 import { standaloneMcpBindings, standaloneMcpChildEnvironment } from "./standalone-mcp-config.js";
 import { bindStandaloneMcp, provisionStandaloneMcp, standaloneMcpFactory, standaloneMcpToolName } from "./standalone-mcp-runtime.js";
 import { resolveStandaloneMcpPermission, terminalMcpPrompt, type StandaloneMcpPrompt } from "./standalone-mcp-approval.js";
 import { connectStandaloneTask } from "./standalone-task-connection.js";
 import { applyStandaloneCompaction, type StandaloneCompaction } from "./standalone-compaction.js";
 import { hostInstructionsDigest } from "./answer-delivery-prompt.js";
+import { readStandaloneCliIdentity } from "./standalone-installation.js";
+import { assertStandalonePlanMode, readStandalonePlanReview, type StandalonePlanReview } from "./standalone-plan.js";
+import { standaloneTimeout } from "./standalone-timeout.js";
 import { standaloneSessionInstructions } from "./standalone-profile-prompt.js";
 import { saveStandaloneMemory, standaloneMemoryReceipt, type StandaloneMemory } from "./standalone-memory.js";
 import { MAKER_MEMORY_PROVIDER_ID, MAKER_MEMORY_TOOLS } from "./maker-memory.js";
 import { createInternalServer } from "./server.js";
+
+export { standaloneTimeout };
 
 const usage = "joko-orchestrator run-task --profile <profile.json> [--backend <id>] [--model <id>] [--bundle-dir <directory>] [--task <text> | --turns-file <turns.json>] [--working-dir <directory>] [--output-dir <new-directory>] [--eval-manifest <file> --cell-id <id> [--retry-from <result.json>]] [--timeout-owner headless|external] [--timeout-ms N] [--trust-workspace]";
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
@@ -41,6 +48,7 @@ const maxTraceEvents = 2_048;
 
 interface StandaloneRunReceipt extends StandaloneResponseOwner {
   queueItemId?: string;
+  planReview?: StandalonePlanReview;
   state: string;
   usage?: JsonValue;
   errorCode?: string;
@@ -70,17 +78,6 @@ async function frozenTrial(manifest: string | undefined, cell: string | undefine
   return { ...definition, previous };
 }
 
-export function standaloneTimeout(owner = "headless", milliseconds?: string) {
-  if (owner !== "headless" && owner !== "external") throw new Error("Choose headless or external for --timeout-owner.");
-  if (owner === "external") {
-    if (milliseconds !== undefined) throw new Error("--timeout-ms cannot be used with an external timeout owner.");
-    return { timeoutOwner: owner, timeoutMs: null } as const;
-  }
-  const timeoutMs = Number(milliseconds ?? standaloneDefaultTimeoutMs);
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 86_400_000) throw new Error("The per-turn timeout must be between 1000 and 86400000 ms.");
-  return { timeoutOwner: owner, timeoutMs } as const;
-}
-
 export async function runStandaloneTask(args: string[]): Promise<number> {
   const { values } = parseArgs({ args, options: { profile: { type: "string" }, backend: { type: "string" }, model: { type: "string" }, task: { type: "string" }, "working-dir": { type: "string" },
     "bundle-dir": { type: "string" },
@@ -88,11 +85,14 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
     "timeout-owner": { type: "string" }, "timeout-ms": { type: "string" }, "trust-workspace": { type: "boolean" }, interactive: { type: "boolean" }, help: { type: "boolean" } } });
   if (values.help) {
     process.stdout.write(`${usage}\nLinux x64. Supply a single task with --task or JOKO_STANDALONE_TASK, or load a sequence from --turns-file. The working directory defaults to the current directory and output to ./results. A profile with multiple chat models can save a default for each Backend. Use --model to select another declared model. Configure a Pi, Codex or Claude Code runtime and supply its API key by environment. Turns accept text strings or {text, attachments: [{type: "file" | "image", path}]} with workspace-relative paths. Generate a profile with --features attachments,projectContext to enable either feature. Project context reads .joko/project-knowledge/TOC.md in a trusted workspace. Each turn has a 30-minute default deadline.\n`);
-    process.stdout.write("For an evaluation cell, supply its frozen manifest and cell ID from the plan. A completed trial or a confirmed agent failure exits zero so the supervisor can grade its result. Infrastructure and unconfirmed outcomes exit nonzero. Add the grading reward to the result before passing the array to joko-eval report.\n");
+    process.stdout.write("Each result includes elapsed time, token counts and USD cost from its native Runs. Unknown costs are null. The result identifies estimated costs and confirmed failures. A successful task remains ungraded until a score is supplied.\n");
+    process.stdout.write("For an evaluation cell, supply its frozen manifest and cell ID from the plan. A completed trial or a confirmed agent failure exits zero so the supervisor can grade its result. Infrastructure and unconfirmed outcomes exit nonzero. Supply an external score from 0 to 1 with JOKO_STANDALONE_REWARD, or add the grader's reward to an ungraded result before passing the array to joko-eval report.\n");
     process.stdout.write("To replace an infrastructure failure, pass --retry-from with the original result, the same frozen inputs and a new output directory. Include both attempt receipts when reporting the scored replacement.\n");
     process.stdout.write("The trial receipt records the native Session's workspace and target IDs, turn text digests, and workspace-relative attachment digests. The caller supplies the working tree for each execution.\n");
     process.stdout.write("The result identifies models and request IDs reported by the original native turns. An operator can assert a model or upstream Provider with JOKO_STANDALONE_ACTUAL_MODEL or JOKO_STANDALONE_UPSTREAM_PROVIDER. The result records the source of each claim.\n");
+    process.stdout.write("For a declared Pi model route, use its experiment modelId in --model and evaluation cells. The result records the exact wireModelId confirmed by the native Session.\n");
     process.stdout.write("Enable piProjectSkills and pass --trust-workspace to approve project Skill revisions. Set piProjectSkillRoots in the Pi deployment to select directories in a Git checkout. The default directories are .pi/skills and .agents/skills in the working directory.\n");
+    process.stdout.write("Set planMode to true in a Codex or Claude Code deployment to start a native planning Session with ASK permissions. A pending review appears in result.json with status action-required and ends the sequence of turns.\n");
     process.stdout.write("Declared Streamable HTTP MCP services use this task's private credentials. An interactive terminal can allow or deny an individual MCP permission request. Use --interactive to read that decision from stdin with prompts on stderr. Unattended requests return action-required.\n");
     return 0;
   }
@@ -102,14 +102,16 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
   if (!profileFile || (!turnsFile && task === undefined)) throw new Error(usage);
   const timeout = standaloneTimeout(values["timeout-owner"], values["timeout-ms"]);
   const operatorIdentity = standaloneOperatorIdentity(process.env);
+  const externalReward = standaloneExternalReward(process.env.JOKO_STANDALONE_REWARD);
   const trial = await frozenTrial(values["eval-manifest"], values["cell-id"], values["retry-from"]);
   if (trial && values.model !== undefined && values.model !== trial.cell.modelId) throw new Error("The selected model differs from the frozen trial model.");
   const requestedModel = values.model ?? trial?.cell.modelId;
   const workspace = await realpath(workdir);
   if (!(await stat(workspace)).isDirectory()) throw new Error("Choose an existing working directory.");
-  const { profile, backendId, selectedModelId, profileDigest, features, mcpServers = [], expectedAgentVersion, compaction, systemPrompt, memory }
+  const { profile, backendId, selectedModelId, wireModelId, profileDigest, profileLockDigest, features, mcpServers = [], expectedAgentVersion, compaction, planMode, systemPrompt, memory, profileDerivation }
     = await readStandaloneProfile(profileFile, requestedModel, `cred_${randomUUID()}`, values.backend, values["bundle-dir"]);
-  const model = requireStandaloneSelectedModel(selectedModelId);
+  const model = requireStandaloneSelectedModel(wireModelId);
+  const piModelRoute = selectedModelId && selectedModelId !== model ? { modelId: selectedModelId, wireModelId: model } : undefined;
   const turns = readStandaloneTurns(turnsFile === undefined ? JSON.stringify([task]) : await readTaskInput(turnsFile), features.inputPolicy);
   if (features.projectContext && !values["trust-workspace"]) throw new Error("Project context requires --trust-workspace.");
   if (features.piProjectSkills && !values["trust-workspace"]) throw new Error("Project Pi skills require --trust-workspace.");
@@ -131,6 +133,7 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
   let dataIdentity: Awaited<ReturnType<typeof lstat>> | undefined;
   let application: OrchestratorApplication | undefined;
   let internal: Awaited<ReturnType<typeof createInternalServer>> | undefined;
+  let privateBridge: Awaited<ReturnType<typeof bindPrivateBridge>> | undefined;
   let mcp: Awaited<ReturnType<typeof provisionStandaloneMcp>> | undefined;
   const started = performance.now();
   try {
@@ -138,13 +141,15 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
     dataIdentity = await lstat(dataDirectory);
     const runtimeHome = join(dataDirectory, "native-home");
     await mkdir(join(runtimeHome, ".codex"), { recursive: true, mode: 0o700 });
-    const internalPort = await privatePort();
-    const config = loadConfig({ JOKO_HOST: "127.0.0.1", JOKO_PORT: "1", JOKO_INTERNAL_PORT: String(internalPort),
+    const bridge = await bindPrivateBridge();
+    privateBridge = bridge;
+    const config = loadConfig({ JOKO_HOST: "127.0.0.1", JOKO_PORT: "1", JOKO_INTERNAL_PORT: String(bridge.port),
       JOKO_ALLOW_INSECURE_LOOPBACK: "1", JOKO_DATA_DIR: dataDirectory, JOKO_WORKSPACE_ROOT: workspace, JOKO_WORKSPACE_ID: "standalone-task-workspace",
       ...(backendId === "codex" ? { JOKO_CODEX_EXECUTABLE: nativeExecutable } : {}),
       ...(backendId === "claude-code" ? { JOKO_CLAUDE_CODE_EXECUTABLE: nativeExecutable } : {}),
       JOKO_WORKSPACE_TRUSTED: values["trust-workspace"] ? "1" : "0", JOKO_LAN_DISCOVERY: "0", JOKO_VOICE_DICTIONARY_LAN_DISCOVERY: "0", JOKO_BROWSER_ENABLED: "0" });
-    application = await createOrchestratorApplication(config, { standaloneRuntimeHome: runtimeHome, agentImportSources: { home: runtimeHome, environment: {} },
+    application = await createOrchestratorApplication(config, { standaloneRuntimeHome: runtimeHome, standaloneRunSilenceTimeoutMs: timeout.turnStallMs ?? 0,
+      agentImportSources: { home: runtimeHome, environment: {} },
       mcpClientFactory: standaloneMcpFactory(backendId, mcpServers), standaloneMcpChildEnvironment: standaloneMcpChildEnvironment(bindings) });
     stop.signal.throwIfAborted();
     const supportsImages = profile.runtimes[0]!.models.find(candidate => candidate.modelId === model)!.inputModalities.includes(contract.ModelInputModality.IMAGE);
@@ -152,42 +157,50 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
     const observed = await inspectStandaloneTurns(application.workspaces, config.workspace.id, turns, maximumBytes, supportsImages, stop.signal);
     const { prompt, ...projectContext } = await standaloneProjectContext(application.workspaces, config.workspace, features.projectContext, stop.signal);
     const instructions = standaloneSessionInstructions(systemPrompt, prompt);
-    internal = await createInternalServer(application);
+    let handleRequest: RequestListener | undefined;
+    internal = await createInternalServer(application, handler => {
+      handleRequest = handler;
+      return bridge.server;
+    });
     internal.log.level = "silent";
-    await internal.listen({ host: "127.0.0.1", port: config.internalPort });
+    await internal.ready();
+    if (!handleRequest) throw new Error("The private loopback bridge did not register its routes.");
+    bridge.serve(handleRequest);
     const targetId = backendId === "pi" ? config.workspace.id : config.workspace.id + ":" + backendId;
     const connection = connectStandaloneTask(application, stop.signal);
     if (bindings.length) mcp = await provisionStandaloneMcp(connection, bindings, backendId);
     const askMcp = values.interactive || (process.stdin.isTTY && process.stderr.isTTY) ? terminalMcpPrompt : undefined;
     const outcome = await executeStandaloneTask(application, targetId, profile, model, key, { turns: observed, maximumBytes, ...instructions, piProjectSkills: features.piProjectSkills === true,
       piProjectSkillRoots: features.piProjectSkillRoots,
-      trial, profileDigest, projectContext, agentVersion, operatorIdentity, mcp, askMcp, redact, compaction, memory,
+      trial, profileDigest, profileLockDigest, piModelRoute, profileDerivation: publicProfileDerivation(profileDerivation, redact), projectContext, agentVersion, operatorIdentity, mcp, askMcp, redact, compaction, planMode, memory, externalReward,
       openOutput: async () => { outputDirectory = await createOutputDirectory(output); } }, timeout.timeoutMs, stop.signal, encode, connection);
     if (!outputDirectory) throw new Error("The private trial output was not opened.");
     const directory = `/proc/self/fd/${outputDirectory.fd}`;
     await writeFile(join(directory, "trace.jsonl"), outcome.trace, { flag: "wx", mode: 0o600 });
-    const last = outcome.result.turns.at(-1), lastRun = last?.continuations?.at(-1) ?? last;
-    const resultClass = standaloneExecutionClass(outcome.result.status, lastRun?.errorCode, stop.signal.reason);
-    const result = encode({ ...(trial && { ...trial.cell, trialAttemptId: outcome.result.sessionId, durationMs: Math.round(performance.now() - started),
-      ...(resultClass ? { resultClass } : {}), ...standaloneTrialUsage(outcome.result.turns, outcome.result.status) }),
-      ...outcome.result, profileDigest, agentPackage, agentVersion, projectContext, inputPolicy: features.inputPolicy, ...timeout,
+    const result = encode({ ...(trial && { ...trial.cell, trialAttemptId: outcome.result.sessionId }), ...outcome.result,
+      durationMs: Math.round(performance.now() - started), profileDigest, agentPackage, agentVersion, projectContext, inputPolicy: features.inputPolicy,
+      ...(profileLockDigest !== undefined && { profileLockDigest }),
+      timeoutOwner: timeout.timeoutOwner, timeoutMs: timeout.timeoutMs,
       ...(outcome.result.status === "interrupted" ? { terminationSignal: stop.signal.reason } : {}) }, 2) + "\n";
     await writeFile(join(directory, "result.json"), result, { flag: "wx", mode: 0o600 });
     process.stdout.write(result);
-    return outcome.result.status === "completed" || (trial && resultClass === "FAILED_AGENT") ? 0 : 1;
+    return outcome.result.status === "completed" || (trial && outcome.result.resultClass === "FAILED_AGENT") ? 0 : 1;
   } catch (error) {
     const detail = redact(error instanceof Error ? error.message : String(error));
     throw new Error(stop.signal.aborted ? `The standalone task was interrupted. ${detail}` : detail);
   } finally {
     try { try { await mcp?.close(); } finally { await application?.close(); } }
     finally {
-      try { await internal?.close(); }
+      try { try { await internal?.close(); } finally { await privateBridge?.close(); } }
       finally {
         try {
           await outputDirectory?.close();
           if (dataDirectory !== undefined && dataIdentity !== undefined) {
             const current = await lstat(dataDirectory);
-            if (current.isDirectory() && current.dev === dataIdentity.dev && current.ino === dataIdentity.ino) await rm(dataDirectory, { recursive: true });
+            if (current.isDirectory() && current.dev === dataIdentity.dev && current.ino === dataIdentity.ino) {
+              // Native helpers can finish writing their private cache just after the app-server exits.
+              await rm(dataDirectory, { recursive: true, maxRetries: 8, retryDelay: 100 });
+            }
           }
         } finally {
           process.off("SIGINT", sigint);
@@ -202,15 +215,25 @@ export async function executeStandaloneTask(application: OrchestratorApplication
   input: { turns: Awaited<ReturnType<typeof inspectStandaloneTurns>>; maximumBytes: number; prompt: string | undefined; piProjectSkills: boolean;
     piProjectSkillRoots?: readonly string[] | undefined;
     systemPromptDigest?: string;
+    profileDerivation?: StandaloneProfileDerivation | undefined;
+    piModelRoute?: StandalonePiModelRoute | undefined;
     memory?: StandaloneMemory | undefined;
-    trial: Awaited<ReturnType<typeof frozenTrial>>; profileDigest: string; projectContext: { status: string; digest?: string };
+    planMode?: boolean | undefined;
+    externalReward?: number | undefined;
+    trial: Awaited<ReturnType<typeof frozenTrial>>; profileDigest: string; profileLockDigest?: string; projectContext: { status: string; digest?: string };
     agentVersion: string; operatorIdentity?: ReturnType<typeof standaloneOperatorIdentity>; openOutput: () => Promise<void>; compaction?: StandaloneCompaction;
     mcp?: Awaited<ReturnType<typeof provisionStandaloneMcp>>; askMcp?: StandaloneMcpPrompt; redact?: (text: string) => string },
   timeout: number | null, signal: AbortSignal, encode: (value: unknown) => string, connection = connectStandaloneTask(application, signal)) {
   const { transport, options, submit } = connection;
   const sessions = createClient(contract.SessionService, transport), runs = createClient(contract.RunService, transport);
   const workspace = createClient(contract.WorkspaceService, transport);
+  const cli = await readStandaloneCliIdentity();
+  const turnStallMs = application.sessionHost.runSilenceTimeoutMs || null;
   const runtime = profile.runtimes[0]!, backendId = runtime.backendId;
+  const piModelRoute = input.piModelRoute, requestedModelId = piModelRoute?.modelId ?? modelId;
+  if ((piModelRoute && (backendId !== "pi" || piModelRoute.wireModelId !== modelId))
+    || (input.trial && input.trial.cell.modelId !== requestedModelId)) throw new Error("The requested trial model differs from its declared native route.");
+  assertStandalonePlanMode(backendId, input.planMode);
   if (runtime.keyless) {
     if (backendId !== "pi" || key !== undefined || runtime.credentialReferenceId || runtime.apiKeyEnvironment || runtime.headers.length || runtime.authHeader) {
       throw new Error("A standalone keyless Pi Provider cannot receive an inference credential.");
@@ -255,8 +278,11 @@ export async function executeStandaloneTask(application: OrchestratorApplication
       projectSkills: projectSkills?.map(({ name, discoveredRevision }) => [name, discoveredRevision]).sort(),
       piProjectSkillRoots: input.piProjectSkills ? input.piProjectSkillRoots : undefined, agentVersion: input.agentVersion,
       workspaceTrusted: registered.trusted, timeoutMs: timeout, mcpCatalogs: input.mcp?.receipts.map(server => [server.id, server.catalogSha256]) })).digest("hex");
-    const lineage = standaloneRetryLineage(input.trial.previous, { ...input.trial.cell, profileDigest: input.profileDigest,
-      trialInputDigest, hostInstructionsDigest, systemPromptDigest: input.systemPromptDigest, backendId, providerId: profile.providerId }, input.trial.infrastructureRetries);
+    const lineage = standaloneRetryLineage(input.trial.previous, { ...input.trial.cell, profileDigest: input.profileDigest, profileLockDigest: input.profileLockDigest,
+      profileDerivation: input.profileDerivation,
+      wireModelId: piModelRoute?.wireModelId,
+      trialInputDigest, hostInstructionsDigest, systemPromptDigest: input.systemPromptDigest, planMode: input.planMode, turnStallMs, timeoutMs: timeout,
+      cli, backendId, providerId: profile.providerId }, input.trial.infrastructureRetries);
     const frozenTurns = identities.map(({ text, attachments }) => ({ textSha256: createHash("sha256").update(text).digest("hex"), attachments }));
     trialReceipt = { trialInputDigest, frozenTurns, ...lineage };
   }
@@ -264,24 +290,29 @@ export async function executeStandaloneTask(application: OrchestratorApplication
   await input.openOutput();
   const declaredEffort = runtime.models.find(model => model.modelId === modelId)?.defaultEffort;
   const effortId = declaredEffort ?? (backendId === "pi" ? "off" : undefined);
+  const creation = randomUUID(), expectedSessionId = createSessionIdForOperation(creation);
+  let confirmedGeneration: bigint | undefined;
+  if (input.mcp) bindStandaloneMcp(application, connection, { sessionId: expectedSessionId, backendId, targetId, generation: () => confirmedGeneration }, input.mcp);
   const created = await submit({ payload: { case: "createSession", value: { backendId, targetId, displayName: "Standalone task",
-    ...(input.prompt ? { appendSystemPrompt: input.prompt } : {}), permissionMode: contract.PermissionMode.ASK,
-    model: { model: { providerId: profile.providerId, modelId }, ...(effortId === undefined ? {} : { effortId }) } } } });
-  if (created?.case !== "session" || !created.value.nativeBinding || created.value.targetId !== target.targetId
+    ...(input.prompt ? { appendSystemPrompt: input.prompt } : {}), permissionMode: contract.PermissionMode.ASK, planMode: input.planMode ?? false,
+    model: { model: { providerId: profile.providerId, modelId }, ...(effortId === undefined ? {} : { effortId }) } } } }, signal, creation);
+  if (created?.case !== "session" || !created.value.nativeBinding || created.value.sessionId !== expectedSessionId || created.value.targetId !== target.targetId
     || created.value.backendId !== backendId || created.value.location?.kind.case !== "serviceNode") throw new Error("The standalone task session could not be confirmed.");
   const selected = created.value.model?.model;
   if (selected?.providerId !== profile.providerId || selected.modelId !== modelId) throw new Error("The native Session did not confirm the selected Provider and model.");
+  if (created.value.permissionMode !== contract.PermissionMode.ASK || created.value.planMode !== (input.planMode ?? false)) {
+    throw new Error("The native Session did not confirm its standalone permission and Plan modes.");
+  }
   const observedEffort = created.value.model?.effortId;
   if (declaredEffort !== undefined && observedEffort !== declaredEffort) throw new Error("The native Session did not confirm the configured effort.");
   const { sessionId } = created.value;
+  confirmedGeneration = created.value.nativeBinding.runtimeGeneration;
   const promptTools = new Map(input.mcp?.tools);
   if (memory?.makerEnabled) {
     for (const { name } of MAKER_MEMORY_TOOLS) {
       promptTools.set(standaloneMcpToolName(backendId, MAKER_MEMORY_PROVIDER_ID, name), { serverId: MAKER_MEMORY_PROVIDER_ID, toolName: name });
     }
   }
-  if (input.mcp) bindStandaloneMcp(application, connection, { sessionId, backendId, targetId, generation: created.value.nativeBinding.runtimeGeneration },
-    input.mcp.receipts.map(server => server.id));
   const skillReceipt = projectSkills === undefined ? undefined : standaloneProjectSkillReceipt(projectSkills,
     (await sessions.listSessionResources({ sessionId }, { ...options, signal })).resources, sessionId, created.value.nativeBinding.runtimeGeneration);
   const outcomes: StandaloneTurn[] = [];
@@ -302,6 +333,7 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     if (receipt?.case !== "queueItem") throw new Error("The standalone input receipt could not be confirmed.");
     const outcome = await waitForStandaloneTurn(sessionId, receipt.value, signal, timeout, {
       readRun: async (runId, wait) => (await runs.getRun({ runId }, { ...options, signal: wait })).run,
+      readPlanReview: input.planMode ? (run, wait) => readStandalonePlanReview(connection, { sessionId, backendId, targetId }, run, wait) : undefined,
       resolvePermission: promptTools.size ? (run, wait) => resolveStandaloneMcpPermission(connection, { sessionId, backendId, targetId }, run,
         promptTools, input.askMcp, wait, input.redact ?? redactSecrets) : undefined,
       continuation: runId => application.sessionHost.readAutomaticRunContinuation(sessionId, runId),
@@ -331,10 +363,16 @@ export async function executeStandaloneTask(application: OrchestratorApplication
   const { turns: results, traceTruncated, trace } = await exportStandaloneTimeline(scope, outcomes,
     beforeCursor => sessions.listSessionTimeline({ sessionId, limit: 64, beforeCursor }, options), encode);
   const modelIdentity = standaloneNativeIdentity(application.store, scope, outcomes, input.operatorIdentity);
-  return { result: { version: 1, status, sessionId, backendId, providerId: selected.providerId, modelId: selected.modelId, hostInstructionsDigest, configuredRoute, modelIdentity, workspace: workspaceReceipt, ...trialReceipt,
+  const last = results.at(-1), lastRun = last?.continuations?.at(-1) ?? last;
+  const grading = standaloneGradedOutcome(status, lastRun?.errorCode, signal.reason, input.externalReward);
+  return { result: { version: 1, cli, status, sessionId, backendId, providerId: selected.providerId, modelId: requestedModelId, hostInstructionsDigest, turnStallMs, configuredRoute, modelIdentity, workspace: workspaceReceipt,
+    ...(piModelRoute && { wireModelId: selected.modelId }),
+    ...(input.profileDerivation && { profileDerivation: input.profileDerivation }),
+    ...standaloneTrialUsage(results, status), ...grading, ...trialReceipt,
     ...(input.systemPromptDigest && { systemPromptDigest: input.systemPromptDigest }),
     ...(memory && { memory }),
     ...(compaction && { compaction }),
+    ...(input.planMode !== undefined && { permissionMode: "ask", planMode: created.value.planMode }),
     ...(input.mcp && { mcpServers: input.mcp.receipts }),
     ...(skillReceipt && { piProjectSkills: { ...skillReceipt, ...(input.piProjectSkillRoots && { roots: input.piProjectSkillRoots }) } }),
     ...(observedEffort ? { effortId: observedEffort } : {}), traceTruncated, turns: results }, trace };
@@ -342,15 +380,18 @@ export async function executeStandaloneTask(application: OrchestratorApplication
 
 export async function waitForStandaloneTurn(sessionId: string, original: { runId: string; queueItemId: string }, signal: AbortSignal, timeout: number | null,
   host: { readRun: (id: string, signal: AbortSignal) => Promise<contract.Run | undefined>;
+    readPlanReview?: ((run: contract.Run, signal: AbortSignal) => Promise<StandalonePlanReview | undefined>) | undefined;
     resolvePermission?: (run: contract.Run, signal: AbortSignal) => Promise<boolean | undefined>;
     continuation: (id: string) => { pending: boolean; child?: { runId: string; id: string } }; abortRun: (id: string) => Promise<void> }): Promise<StandaloneTurn> {
   const wait = timeout === null ? signal : AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   const chain: StandaloneRunReceipt[] = [];
   let { runId, queueItemId } = original;
   let run: contract.Run | undefined;
+  let planReview: StandalonePlanReview | undefined;
   let state: string;
   const receipt = (state: string): StandaloneRunReceipt => ({ runId, queueItemId, state,
     ...(run?.activeAttemptId ? { attemptId: run.activeAttemptId } : {}),
+    ...(planReview && { planReview }),
     ...(run?.usage ? { usage: toJson(contract.RunUsageSummarySchema, run.usage) } : {}),
     ...(run?.error?.code ? { errorCode: run.error.code } : {}) });
   try {
@@ -358,6 +399,11 @@ export async function waitForStandaloneTurn(sessionId: string, original: { runId
       wait.throwIfAborted();
       run = await host.readRun(runId, wait);
       if (!run || run.runId !== runId || run.sessionId !== sessionId) throw new Error("The standalone Run changed ownership.");
+      // Codex can open the original plan review in the same transaction that finishes its Run.
+      if (host.readPlanReview && (run.state === contract.RunState.RUNNING || run.state === contract.RunState.WAITING || run.state === contract.RunState.SUCCEEDED)) {
+        planReview = await host.readPlanReview(run, wait);
+        if (planReview) { state = "action-required"; break; }
+      }
       // Some native runtimes keep their Run running while an original permission Interaction is open.
       const permission = run.state === contract.RunState.RUNNING || run.state === contract.RunState.WAITING ? await host.resolvePermission?.(run, wait) : undefined;
       if (permission === false) { state = "action-required"; break; }
@@ -451,14 +497,29 @@ async function createOutputDirectory(path: string): Promise<FileHandle> {
   } finally { await parent.close(); }
 }
 
-async function privatePort(): Promise<number> {
-  const server = createServer();
+async function bindPrivateBridge() {
+  let serve: RequestListener | undefined;
+  const server = createServer((request, response) => {
+    if (serve) serve(request, response);
+    else response.writeHead(503, { connection: "close" }).end();
+  });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen({ host: "127.0.0.1", port: 0, exclusive: true }, resolve);
+    server.listen({ host: "127.0.0.1", port: 0, exclusive: true }, () => {
+      server.off("error", reject);
+      resolve();
+    });
   });
   const address = server.address();
-  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  if (address === null || typeof address === "string") throw new Error("No private loopback port was available.");
-  return address.port;
+  const close = async () => {
+    if (!server.listening) return;
+    const closed = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    server.closeAllConnections();
+    await closed;
+  };
+  if (address === null || typeof address === "string") {
+    await close();
+    throw new Error("No private loopback port was available.");
+  }
+  return { server, port: address.port, serve(handler: RequestListener) { serve = handler; }, close };
 }

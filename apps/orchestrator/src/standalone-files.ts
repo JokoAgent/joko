@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { open, realpath, rename, stat, unlink } from "node:fs/promises";
+import { link, open, realpath, rename, stat, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export function requireStandalonePlatform(): void {
@@ -37,13 +37,14 @@ export async function readStandaloneInputBytes(path: string, bundleRoot?: string
   } finally { await handle.close(); }
 }
 
-export async function writeStandaloneJson(destination: string, value: unknown): Promise<void> {
+export async function writeStandaloneJson(destination: string, value: unknown, { replace = true }: { replace?: boolean } = {}): Promise<void> {
   const path = resolve(destination);
   const temporary = join(dirname(path), ".joko-standalone-" + randomUUID());
   const handle = await open(temporary, "wx", 0o600);
   try {
     try { await handle.writeFile(JSON.stringify(value, null, 2) + "\n"); }
     finally { await handle.close(); }
-    await rename(temporary, path);
+    if (replace) await rename(temporary, path);
+    else await link(temporary, path);
   } finally { await unlink(temporary).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; }); }
 }

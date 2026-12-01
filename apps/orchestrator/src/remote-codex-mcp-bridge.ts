@@ -31,6 +31,7 @@ const MAXIMUM_REQUEST_BYTES = 2 * 1_024 * 1_024;
 const SHUTDOWN_TIMEOUT_MS = 2_000;
 
 type FrozenTool = PiMcpBridgeSnapshot["mcpBridge"]["tools"][number];
+interface FrozenServer { readonly serverId: string; readonly tools: readonly FrozenTool[]; readonly hostApprovalTools: readonly string[]; }
 type LocalCodexMcpInput = CodexMcpSessionInput & { readonly threadId?: string };
 
 export interface RemoteCodexMcpForwardingAuthority {
@@ -131,7 +132,7 @@ export class CodexMcpBridgeManager {
     let http: HttpServer | undefined;
     let forward: RemoteReverseForwardHandle | undefined;
     const sessions = new Map<string, ProtocolSession>();
-    const pathServers = new Map<string, { readonly serverId: string; readonly tools: readonly FrozenTool[] }>();
+    const pathServers = new Map<string, FrozenServer>();
     const routeAbort = new AbortController();
     let active: ActiveRoute | undefined;
     let released = false;
@@ -163,7 +164,9 @@ export class CodexMcpBridgeManager {
 
     try {
       for (const [serverId, tools] of toolsByServer) {
-        pathServers.set(`/${routeSecret}/${encodeURIComponent(serverId)}`, { serverId, tools });
+        const hostApprovalTools = authority === undefined ? tools.filter(tool =>
+          this.#router.ownsLocalCodexApproval(input.sessionId, input.targetId, serverId, tool.name)).map(tool => tool.name) : [];
+        pathServers.set(`/${routeSecret}/${encodeURIComponent(serverId)}`, { serverId, tools, hostApprovalTools: Object.freeze(hostApprovalTools) });
       }
       http = createServer((request, response) => {
         void this.#handleRequest({
@@ -195,15 +198,16 @@ export class CodexMcpBridgeManager {
         routePort = forward.remotePort;
       }
       input.assertSessionCurrent();
-      const routes = [...toolsByServer.keys()].sort().map((serverId) => {
+      const routes = [...pathServers.values()].sort((a, b) => a.serverId < b.serverId ? -1 : a.serverId > b.serverId ? 1 : 0).map(({ serverId, tools, hostApprovalTools }) => {
         const importCommand = authority === undefined && serverId === PARTNER_IMPORT_COMMAND_SERVER
-          && toolsByServer.get(serverId)?.some(tool => tool.name === PARTNER_IMPORT_COMMAND_TOOL && tool.requiresPermission === false);
+          && tools.some(tool => tool.name === PARTNER_IMPORT_COMMAND_TOOL && tool.requiresPermission === false);
         return Object.freeze({
           serverId,
           name: codexServerName(input, serverId, routeSecret),
           url: `http://${routeHost}:${routePort}/${routeSecret}/${encodeURIComponent(serverId)}`,
           // The import tool checks the original Owner and approves the exact selection.
-          ...(importCommand ? { hostApprovalTool: PARTNER_IMPORT_COMMAND_TOOL } : {})
+          ...(importCommand ? { hostApprovalTool: PARTNER_IMPORT_COMMAND_TOOL } : {}),
+          ...(hostApprovalTools.length && { hostApprovalTools })
         });
       });
       const lease: CodexMcpRuntimeLease = Object.freeze({
@@ -243,7 +247,7 @@ export class CodexMcpBridgeManager {
     readonly response: ServerResponse;
     readonly input: LocalCodexMcpInput;
     readonly snapshot: PiMcpBridgeSnapshot;
-    readonly pathServers: ReadonlyMap<string, { readonly serverId: string; readonly tools: readonly FrozenTool[] }>;
+    readonly pathServers: ReadonlyMap<string, FrozenServer>;
     readonly sessions: Map<string, ProtocolSession>;
     readonly routeAbort: AbortSignal;
     readonly assertCurrent: () => void;
@@ -281,7 +285,7 @@ export class CodexMcpBridgeManager {
   }
 
   async #createProtocolSession(
-    route: { readonly serverId: string; readonly tools: readonly FrozenTool[] },
+    route: FrozenServer,
     input: LocalCodexMcpInput,
     snapshot: PiMcpBridgeSnapshot,
     routeAbort: AbortSignal,
@@ -290,6 +294,12 @@ export class CodexMcpBridgeManager {
   ): Promise<ProtocolSession> {
     const callTool = async (request: CallToolRequest, extra: McpModelRequestExtra, connection?: AppConnection): Promise<CallToolResult | CreateTaskResult> => {
       assertCurrent();
+      const assertApproval = () => {
+        if (route.hostApprovalTools.includes(request.params.name) && !this.#router.ownsLocalCodexApproval(input.sessionId, input.targetId, route.serverId, request.params.name)) {
+          throw new Error("The original local MCP approval owner is unavailable.");
+        }
+      };
+      assertApproval();
       if (request.params.task && !connection) throw new Error("This MCP server does not expose task delegation.");
       const threadId = codexThreadId(request.params._meta);
       const requestId = bridgeRequestId(extra.sessionId, extra.requestId, threadId);
@@ -305,7 +315,7 @@ export class CodexMcpBridgeManager {
         const result = await this.#router.executeBridgeCall({
           authorization: `Bearer ${snapshot.mcpBridge.token}`, requestId, generation: input.generation,
           sessionId: input.sessionId, targetId: input.targetId, serverId: route.serverId,
-          toolName: request.params.name, arguments: request.params.arguments, signal,
+          toolName: request.params.name, arguments: request.params.arguments, signal, assertCallerCurrent: assertApproval,
           ...(nativeRootProof === undefined ? {} : { nativeRootProof }),
           ...(connection ? { appCall: { connection, params: request.params,
             ...(progressToken === undefined ? {} : { onprogress: (progress: import("@modelcontextprotocol/sdk/types.js").Progress) => {

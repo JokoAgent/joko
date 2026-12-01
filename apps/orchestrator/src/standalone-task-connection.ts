@@ -12,8 +12,8 @@ export function connectStandaloneTask(application: OrchestratorApplication, sign
   const transport = createRouterTransport(router => registerConnectServices(router, application));
   const operations = createClient(contract.OperationService, transport), credentials = createClient(contract.CredentialService, transport);
   const options: CallOptions = { headers: { authorization: `Bearer ${paired.authKey}` }, timeoutMs: 120_000 };
-  const submit = async (mutation: MessageInitShape<typeof contract.OperationMutationSchema>, callSignal: AbortSignal = signal) => {
-    const { operation } = await operations.submitOperation({ operationId: randomUUID(), connectionId: paired.connection.id, mutation }, { ...options, signal: callSignal });
+  const submit = async (mutation: MessageInitShape<typeof contract.OperationMutationSchema>, callSignal: AbortSignal = signal, operationId = randomUUID()) => {
+    const { operation } = await operations.submitOperation({ operationId, connectionId: paired.connection.id, mutation }, { ...options, signal: callSignal });
     if (operation?.state !== contract.OperationState.SUCCEEDED) throw new Error(operation?.error?.message || "The task operation could not be confirmed.");
     return operation.result?.payload;
   };

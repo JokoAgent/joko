@@ -1588,6 +1588,17 @@ describe("proto mapper", () => {
     missingDuration.payload.kind.value.generationDurationMs = undefined;
     expect(() => fromProtoEvent(missingDuration)).toThrow(ProtoMappingError);
 
+    for (const [generationDurationMs, generationReliable] of [[0, true], [0.5, true], [100, false]] as const) {
+      const historical = toProtoEvent({ ...event, payload: { ...payload, generationDurationMs, generationReliable } });
+      if (historical.payload?.kind.case !== "messageCompleted") throw new Error("Missing historical assistant reply.");
+      expect(historical.payload.kind.value.generationDurationMs).toBeUndefined();
+      expect(historical.payload.kind.value.generationReliable).toBe(false);
+      expect(historical.payload.kind.value.blocks).toEqual(missingDuration.payload.kind.value.blocks);
+      historical.payload.kind.value.generationDurationMs = 0n;
+      historical.payload.kind.value.generationReliable = true;
+      expect(() => fromProtoEvent(historical)).toThrow(ProtoMappingError);
+    }
+
     expect(() => toProtoEvent({
       ...event,
       payload: { ...payload, generationDurationMs: undefined, generationReliable: true }

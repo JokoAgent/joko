@@ -2,6 +2,8 @@ import { z } from "zod";
 import { standaloneAgentVersion, standaloneFeatures, standaloneSha256 } from "./standalone-catalog.js";
 import { standaloneMcpServers } from "./standalone-mcp-config.js";
 import { standaloneCompaction } from "./standalone-compaction.js";
+import { deploymentDerivationFields } from "./standalone-profile-derivation.js";
+import { standalonePiModelRoutes } from "./standalone-pi-model-routes.js";
 
 export { standaloneBackendFeatures } from "./standalone-catalog.js";
 export const defaultInputPolicy = { attachments: false, workspaceOnly: true, maxFiles: 16, maxFileBytes: 25 * 1024 * 1024 } as const;
@@ -15,12 +17,15 @@ const inputPolicy = z.strictObject({
 
 export const standaloneDeployment = z.strictObject({
   schemaVersion: z.literal(1),
+  ...deploymentDerivationFields,
+  piModelRoutes: standalonePiModelRoutes.optional(),
   provider: z.record(z.string(), z.json()),
   expectedAgentVersion: standaloneAgentVersion.optional(),
   expectedHostInstructionsDigest: standaloneSha256.optional(),
   systemPromptFile: z.string().min(1).optional(),
   expectedSystemPromptDigest: standaloneSha256.optional(),
   compaction: standaloneCompaction.optional(),
+  planMode: z.boolean().optional(),
   makerMemory: z.boolean().optional(),
   nativeMemory: z.boolean().optional(),
   mcpServers: standaloneMcpServers.optional(),

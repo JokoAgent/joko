@@ -11,7 +11,7 @@ import { BackendMemoryKind, CapabilitySupport, EventSchema, ListSessionTimelineR
 import { expect, it } from "vitest";
 import { exportStandaloneTimeline, standaloneTimeout, standaloneTrialUsage, waitForStandaloneTurn } from "./standalone-task.js";
 import { evaluationPlan, evaluationReport, pairedSummary, resolveEvaluationCell } from "./standalone-evaluation.js";
-import { standaloneExecutionClass, standaloneRetryLineage } from "./standalone-trial-retry.js";
+import { standaloneExecutionClass, standaloneExternalReward, standaloneGradedOutcome, standaloneRetryLineage } from "./standalone-trial-retry.js";
 import { standaloneNativeIdentity, standaloneOperatorIdentity, standaloneRecoveredDispatch } from "./standalone-native-identity.js";
 import { NativeResponseIdentities } from "@joko/core";
 import type { OperationalStore, PersistedSessionEvent } from "@joko/store";
@@ -20,6 +20,8 @@ import { generateFromPackage } from "./standalone-generate.js";
 import { readStandaloneProfile, requireStandaloneSelectedModel, verifyStandaloneRuntime } from "./standalone-profile.js";
 import { rebaseStandalonePromptFile, standaloneSessionInstructions } from "./standalone-profile-prompt.js";
 import { standaloneMemoryReceipt } from "./standalone-memory.js";
+import { readStandalonePlanReview } from "./standalone-plan.js";
+import { InteractionKind, InteractionSchema, InteractionService, InteractionState, PlanReviewDecisionKind, type Run } from "@joko/contracts";
 import { resolvePiSkillRoots } from "./project-skill-roots.js";
 import { answerDeliveryPrompt } from "./answer-delivery-prompt.js";
 import { readStandaloneMcpServers, standaloneMcpBindings, standaloneMcpChildEnvironment, standaloneMcpProfileEvidence } from "./standalone-mcp-config.js";
@@ -29,9 +31,11 @@ import { WorkspaceService } from "./workspace-service.js";
 import { mkdtemp } from "./test-paths.js";
 
 it("preserves the headless per-turn deadline and gives external deadlines to the caller", () => {
-  expect(standaloneTimeout()).toEqual({ timeoutOwner: "headless", timeoutMs: 1_800_000 });
-  expect(standaloneTimeout("headless", "1750")).toEqual({ timeoutOwner: "headless", timeoutMs: 1750 });
-  expect(standaloneTimeout("external")).toEqual({ timeoutOwner: "external", timeoutMs: null });
+  expect(standaloneTimeout()).toEqual({ timeoutOwner: "headless", timeoutMs: 1_800_000, turnStallMs: 1_440_000 });
+  expect(standaloneTimeout("headless", "1750")).toEqual({ timeoutOwner: "headless", timeoutMs: 1750, turnStallMs: 1000 });
+  expect(standaloneTimeout("headless", "25000").turnStallMs).toBe(15_000);
+  expect(standaloneTimeout("headless", "5000000").turnStallMs).toBe(4_000_000);
+  expect(standaloneTimeout("external")).toEqual({ timeoutOwner: "external", timeoutMs: null, turnStallMs: null });
   expect(() => standaloneTimeout("external", "1000")).toThrow("--timeout-ms");
   expect(() => standaloneTimeout("headless", "0")).toThrow("per-turn");
   expect(() => standaloneTimeout("unknown")).toThrow("--timeout-owner");
@@ -202,11 +206,20 @@ it("retains old memory defaults and selects only a memory owner declared by the 
   const features = Object.fromEntries(standaloneBackendFeatures("pi").map(name => [name, { type: "boolean", control: "profile", default: false }]));
   const harnesses = Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: [...standaloneBackendFeatures(backend)], adapterSupported: true }));
   const manifest = { schemaVersion: 1, platform: "linux-x64", capabilityCatalog: { schemaVersion: 1, contractVersion: 1, features, harnesses } };
-  const generate = (backend: string, selected: string) => generateFromPackage(manifest, { backend, features: selected, provider: "memory-profile", model: "custom",
+  const generate = (backend: string, selected: string, bundle: unknown = manifest) => generateFromPackage(bundle, { backend, features: selected, provider: "memory-profile", model: "custom",
     "base-url": "https://example.invalid", api: backend === "claude-code" ? "anthropic-messages" : "openai-completions",
     "api-key-env-var": "STANDALONE_FIXTURE_KEY", ...(backend === "pi" && { "context-limit": "16384", "max-output-tokens": "1024" }) });
   const read = async (value: unknown) => { await writeFile(profile, JSON.stringify(value)); return readStandaloneProfile(profile); };
   try {
+    const memoryRule = { type: "mutuallyExclusive", features: ["makerMemory", "nativeMemory"], harnesses: ["codex", "claude-code"] };
+    expect(discoverStandaloneCatalog(manifest).constraints).toEqual([memoryRule]);
+    const projectRule = { type: "mutuallyExclusive", features: ["attachments", "projectContext"], harnesses: ["pi"] };
+    const bundle = { ...manifest, capabilityCatalog: { ...manifest.capabilityCatalog, constraints: [projectRule, memoryRule] } };
+    expect(discoverStandaloneCatalog(bundle).constraints).toEqual([projectRule, memoryRule]);
+    expect(() => generate("pi", "attachments,projectContext", bundle)).toThrow("mutually exclusive");
+    expect(generate("claude-code", "attachments,projectContext", bundle)).toMatchObject({ projectContext: true, inputPolicy: { attachments: true } });
+    expect(() => discoverStandaloneCatalog({ ...manifest, capabilityCatalog: { ...manifest.capabilityCatalog,
+      constraints: [{ ...projectRule, features: ["attachments", "undeclared"] }] } })).toThrow("undeclared");
     for (const backend of ["pi", "codex", "claude-code"]) {
       const current = generate(backend, "");
       const disabled = await read(current);
@@ -240,6 +253,59 @@ it("retains old memory defaults and selects only a memory owner declared by the 
     expect(() => standaloneMemoryReceipt(native, "codex", snapshot("claude-code", false, true, BackendMemoryKind.NATIVE_AUTO_MEMORY))).toThrow("did not confirm");
     expect(() => standaloneMemoryReceipt(native, "codex", snapshot("codex", false, true, BackendMemoryKind.NATIVE_AUTO_MEMORY, "Live confirmation pending"))).toThrow("did not confirm");
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("keeps the previous deployment default and binds explicit Plan mode to its native Backend", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-standalone-plan-")), path = join(root, "profile.json");
+  const read = async (backendId: string, planMode?: boolean) => {
+    const apiCompatibility = backendId === "claude-code" ? "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES" : "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS";
+    await writeFile(path, JSON.stringify({ schemaVersion: 1, planMode, provider: { providerId: "private-profile", displayName: "Local model",
+      runtimes: [{ backendId, endpoint: "http://127.0.0.1:1/v1", apiCompatibility, apiKeyEnvironment: "FIXTURE_KEY",
+        models: [{ modelId: "local", ...(backendId === "pi" && { contextWindowTokens: "8192", maximumOutputTokens: "512" }) }] }] } }));
+    return readStandaloneProfile(path);
+  };
+  try {
+    for (const backend of ["codex", "claude-code"]) {
+      const previous = await read(backend), standard = await read(backend, false), selected = await read(backend, true);
+      expect(previous.planMode).toBeUndefined();
+      expect(standard.planMode).toBe(false);
+      expect(selected.planMode).toBe(true);
+      expect(new Set([previous.profileDigest, standard.profileDigest, selected.profileDigest]).size).toBe(3);
+    }
+    await expect(read("pi", true)).rejects.toThrow("requires the Codex or Claude Code");
+    expect((await read("pi", false)).planMode).toBe(false);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("returns only the original pending review when the native Codex Run has already finished", async () => {
+  const scope = { sessionId: "session", backendId: "codex", targetId: "target" }, runId = "run", attemptId = "current";
+  const run = create(RunSchema, { ...scope, runId, activeAttemptId: attemptId, state: RunState.SUCCEEDED,
+    attempts: [{ runId, attemptId, generation: 3n }] });
+  const original = create(InteractionSchema, { ...scope, interactionId: "review", runId, attemptId, generation: 3n,
+    kind: InteractionKind.PLAN_REVIEW, state: InteractionState.PENDING, request: { case: "planReview", value: { markdown: "Review this exact plan.",
+      allowedDecisions: [PlanReviewDecisionKind.STAY_IN_PLAN_MODE] } } });
+  const unrelated = [{ sessionId: "other" }, { targetId: "other" }, { backendId: "other" }, { runId: "other" }, { attemptId: "old" },
+    { generation: 2n }, { state: InteractionState.RESOLVED }].map(patch => ({ ...original, ...patch, interactionId: "foreign" }));
+  let includeOriginal = false;
+  const transport = createRouterTransport(router => router.service(InteractionService, { listInteractions(request, context) {
+    expect(context.requestHeader.get("authorization")).toBe("Bearer paired-owner");
+    expect(request).toMatchObject({ sessionId: scope.sessionId, runId, kind: InteractionKind.PLAN_REVIEW, state: InteractionState.PENDING });
+    return { interactions: includeOriginal ? [...unrelated, original] : unrelated };
+  } }));
+  const connection = { transport, options: { headers: { authorization: "Bearer paired-owner" } } };
+  const readPlanReview = (run: Run, signal: AbortSignal) => readStandalonePlanReview(connection, scope, run, signal);
+  expect(await readPlanReview(run, new AbortController().signal)).toBeUndefined();
+  includeOriginal = true;
+  const aborted: string[] = [];
+  const turn = await waitForStandaloneTurn(scope.sessionId, { runId, queueItemId: "original-item" }, new AbortController().signal, null, {
+    readRun: async () => run, readPlanReview,
+    continuation: () => { throw new Error("A pending plan must stop the turn."); },
+    abortRun: async id => { aborted.push(id); }
+  });
+  expect(aborted).toEqual([]);
+  expect(turn).toMatchObject({ runId, attemptId, queueItemId: "original-item", state: "action-required",
+    planReview: { interactionId: "review", generation: "3", runState: "SUCCEEDED", request: { markdown: "Review this exact plan.",
+      allowedDecisions: ["PLAN_REVIEW_DECISION_KIND_STAY_IN_PLAN_MODE"] } } });
 });
 
 it("resolves each Backend's saved default within its Provider and permits an explicit frozen model to override it", async () => {
@@ -285,6 +351,67 @@ it("resolves each Backend's saved default within its Provider and permits an exp
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+it("preserves the operator's declared parent and dimensions in the profile identity", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-profile-comparison-")), file = join(root, "profile.json");
+  const provider = { providerId: "treatment", displayName: "Treatment", runtimes: [{ backendId: "pi",
+    apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: "https://example.invalid/v1", apiKeyEnvironment: "FIXTURE_KEY", models: [{ modelId: "fixture" }] }] };
+  const read = async (declaration: { parentProfile?: string; changedDimensions?: string[] }) => {
+    await writeFile(file, JSON.stringify({ schemaVersion: 1, provider, ...declaration }));
+    return readStandaloneProfile(file);
+  };
+  try {
+    const original = await read({});
+    expect(original.profileDigest).toBe("a5ea8b1992ed2d34ae27a3c49c2002a6f0f81af0403d4aa1c404f39b7a0dae10");
+    expect(original.profileDerivation).toBeUndefined();
+    expect((await read({ changedDimensions: [] })).profileDigest).toBe(original.profileDigest);
+    const declaration = { parentProfile: "experiment baseline", changedDimensions: ["memoryMode", "systemPrompt"] };
+    const derived = await read(declaration);
+    expect(derived.profileDerivation).toEqual({ source: "operator-declared", ...declaration });
+    expect(derived.profileDigest).not.toBe(original.profileDigest);
+    expect((await read({ ...declaration, parentProfile: "different baseline" })).profileDigest).not.toBe(derived.profileDigest);
+    expect((await read({ ...declaration, changedDimensions: [...declaration.changedDimensions].reverse() })).profileDigest).not.toBe(derived.profileDigest);
+    await expect(read({ parentProfile: "base" })).rejects.toThrow("changedDimensions");
+    await expect(read({ parentProfile: "base", changedDimensions: [] })).rejects.toThrow("changedDimensions");
+    await expect(read({ changedDimensions: ["memoryMode"] })).rejects.toThrow("parentProfile");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("resolves Pi experiment IDs only to chat models in the selected Provider and preserves native defaults for other Backends", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-pi-model-route-")), file = join(root, "profile.json");
+  const providerId = "experiment", endpoint = "https://example.invalid/v1";
+  const runtime = { backendId: "pi", endpoint, apiKeyEnvironment: "FIXTURE_KEY", apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS",
+    models: [{ modelId: "wire", endpoint: endpoint + "/native" }, { modelId: "ordinary" }, { modelId: "voice", mode: "audio_speech" }] };
+  const claude = { ...runtime, backendId: "claude-code", apiCompatibility: "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES", models: [{ modelId: "experiment-model" }] };
+  const route = { modelId: "experiment-model", wireModelId: "wire" }, second = { modelId: "alternate", wireModelId: "wire" };
+  const save = (piModelRoutes: typeof route[], runtimes = [runtime, claude]) => writeFile(file, JSON.stringify({ schemaVersion: 1,
+    provider: { providerId, displayName: "Experiment", runtimes }, piModelRoutes,
+    defaultModels: runtimes.map(({ backendId }) => ({ providerId, backendId, modelId: route.modelId })) }));
+  const read = (model?: string, backend = "pi") => readStandaloneProfile(file, model, "", backend);
+  try {
+    await save([route, second]);
+    const selected = await read();
+    expect(selected).toMatchObject({ modelIds: ["experiment-model", "alternate", "ordinary"], selectedModelId: "experiment-model", wireModelId: "wire",
+      configuredRoute: { baseUrlSource: "model" }, piModelRoutes: [route, second] });
+    expect((await read("alternate")).wireModelId).toBe("wire");
+    expect((await read("ordinary")).wireModelId).toBe("ordinary");
+    expect((await read(undefined, "claude-code")).wireModelId).toBe("experiment-model");
+    expect((await read(undefined, "claude-code")).piModelRoutes).toBeUndefined();
+    await expect(read("wire")).rejects.toThrow("supported chat model");
+    await save([{ ...route, wireModelId: "ordinary" }]);
+    expect((await read()).profileDigest).not.toBe(selected.profileDigest);
+    for (const bad of [[route, route], [route, { modelId: "ordinary", wireModelId: "wire" }], [route, { modelId: "voice", wireModelId: "wire" }]]) {
+      await save(bad);
+      await expect(read()).rejects.toThrow("Ambiguous Pi model route");
+    }
+    for (const wireModelId of ["absent", "voice", "experiment-model"]) {
+      await save([{ ...route, wireModelId }]);
+      await expect(read()).rejects.toThrow("on the same Provider");
+    }
+    await save([route], [claude]);
+    await expect(read(undefined, "claude-code")).rejects.toThrow("on the same Provider");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 it("binds scored native trial receipts to the original manifest, model, pair and exact frozen cell", () => {
   const manifest = { schemaVersion: 1, board: "same-model-harness", dataset: { name: "suite", revision: "fixed", taskIds: ["addition"] },
     variants: ["plain", "tuned"].map(id => ({ id, supportedModelIds: ["m"] })), modelIds: ["m"], repetitions: 1, seed: 1 };
@@ -299,6 +426,18 @@ it("binds scored native trial receipts to the original manifest, model, pair and
   expect(() => pairedSummary([rows[0], { ...rows[1], manifestDigest: "f".repeat(64) }])).toThrow("different evaluation manifest");
   const legacy = { taskId: "addition", modelId: "m", variantId: "plain", repetition: 1, reward: 0 };
   expect(evaluationReport(manifest, [legacy])).toMatchObject({ trialCount: 1, paired: { incompletePairCount: 1 } });
+  const alpha = { ...legacy, variantId: "alpha", reward: 1 }, beta = { ...legacy, variantId: "Beta" };
+  for (const rows of [[alpha, beta], [beta, alpha]]) {
+    expect(pairedSummary(rows)).toMatchObject({ firstArmOnlyPass: 1, secondArmOnlyPass: 0 });
+    expect(evaluationReport({ ...manifest, variants: [beta, alpha].map(row => ({ id: row.variantId, supportedModelIds: ["m"] })) }, rows).paired)
+      .toMatchObject({ firstArmOnlyPass: 0, secondArmOnlyPass: 1 });
+    expect(pairedSummary(rows.map(row => row.variantId === alpha.variantId ? { ...row, armIndex: 1 } : row)))
+      .toMatchObject({ firstArmOnlyPass: 0, secondArmOnlyPass: 1 });
+  }
+  const composed = { ...beta, variantId: "\u00e9" }, decomposed = { ...alpha, variantId: "e\u0301" };
+  for (const rows of [[composed, decomposed], [decomposed, composed]]) {
+    expect(pairedSummary(rows)).toMatchObject({ firstArmOnlyPass: 1, secondArmOnlyPass: 0 });
+  }
 });
 
 it("keeps native model observations on their original Session, Run and Attempt and separates operator assertions", () => {
@@ -356,12 +495,60 @@ it("replaces only the original infrastructure attempt and counts every actual co
   const source = { version: 1, ...scope, retryCount: 0, status: "interrupted", terminationSignal: "SIGTERM",
     trialAttemptId: "original", sessionId: "original", costUsd: null, costEstimated: false, inputTokens: 2, outputTokens: null, cacheTokens: null,
     usageStatus: "PARTIAL", durationMs: 125, turns: [{ runId: "first-run", queueItemId: "first-queue", attemptId: "first-attempt", state: "interrupted" }] };
+  const interrupted = { ...source, ...standaloneGradedOutcome(source.status, undefined, source.terminationSignal, 1) };
+  expect(pairedSummary([interrupted])).toMatchObject({ byAgent: { pi: { passed: 0 } }, resultClasses: { ERRORED_INFRA: 1, PASSED: 0 } });
+  const manual = { ...source, reward: 1, retryCount: undefined, trialInputDigest: undefined };
+  expect(pairedSummary([manual])).toMatchObject({ byAgent: { pi: { passed: 0 } }, resultClasses: { ERRORED_INFRA: 1, PASSED: 0 } });
+  expect(() => evaluationReport(manifest, [{ ...manual, resultClass: "PASSED" }])).toThrow("native outcome");
+  const recoveredFailure = { ...manual, status: "failed", terminationSignal: undefined, turns: [{ ...source.turns[0], state: "failed",
+    errorCode: "AGENT_ERROR", continuations: [{ runId: "last", queueItemId: "last-queue", attemptId: "last-attempt", state: "failed", errorCode: "RATE_LIMITED" }] }] };
+  expect(evaluationReport(manifest, [recoveredFailure])).toMatchObject({ byAgent: { pi: { passed: 0 } }, resultClasses: { ERRORED_INFRA: 1 } });
+  expect(() => pairedSummary([{ ...recoveredFailure, status: "completed" }])).toThrow("native outcome");
+  const complete = { ...manual, status: "completed", terminationSignal: undefined, turns: [{ ...source.turns[0], state: "completed" }] };
+  expect(pairedSummary([complete])).toMatchObject({ byAgent: { pi: { passed: 1 } }, resultClasses: { PASSED: 1 } });
+  expect(pairedSummary([{ ...complete, reward: 0.25 }])).toMatchObject({ byAgent: { pi: { passed: 0 } }, resultClasses: { FAILED_AGENT: 1 } });
+  expect(pairedSummary([{ ...manual, status: "action-required", terminationSignal: undefined }])).toMatchObject({ byAgent: { pi: { passed: 0 } }, resultClasses: { PASSED: 0 } });
+  expect(() => pairedSummary([{ ...interrupted, resultClass: "PASSED" }])).toThrow("external reward or native outcome");
+  expect(() => pairedSummary([{ ...interrupted, reward: 0 }])).toThrow("external reward or native outcome");
   const lineage = standaloneRetryLineage(source, scope, 1);
+  const external = standaloneTimeout("external");
+  expect(standaloneRetryLineage({ ...source, timeoutOwner: "external", timeoutMs: null }, { ...scope, ...external }, 1)).toEqual(lineage);
+  expect(standaloneRetryLineage({ ...source, ...external }, { ...scope, ...external }, 1).replacesReceiptDigest).not.toBe(lineage.replacesReceiptDigest);
+  const limits = standaloneTimeout("headless", "6000");
+  const silent = { ...source, ...limits, terminationSignal: undefined, status: "failed",
+    turns: [{ ...source.turns[0], state: "failed", errorCode: "BACKEND_RUN_SILENCE_TIMEOUT" }] };
+  expect(standaloneGradedOutcome("failed", silent.turns[0]!.errorCode)).toEqual({ resultClass: "ERRORED_INFRA" });
+  expect(standaloneRetryLineage(silent, { ...scope, ...limits }, 1).retryCount).toBe(1);
+  expect(() => standaloneRetryLineage({ ...silent, turnStallMs: 500 }, { ...scope, ...limits }, 1)).toThrow("conflicts with its timeout policy");
+  expect(() => standaloneRetryLineage(silent, { ...scope, ...limits, timeoutMs: 6500 }, 1)).toThrow("original trial's timeout policy");
+  expect(() => standaloneRetryLineage({ ...silent, status: "timed-out" }, { ...scope, ...limits }, 1)).toThrow("infrastructure");
+  const plan = { ...scope, backendId: "codex", planMode: true };
+  const originalPlan = { ...source, ...plan, permissionMode: "ask" };
+  expect(standaloneRetryLineage(originalPlan, plan, 1).retryCount).toBe(1);
+  expect(() => standaloneRetryLineage(originalPlan, { ...plan, planMode: false }, 1)).toThrow("original trial's Plan mode");
+  expect(() => standaloneRetryLineage({ ...originalPlan, permissionMode: "auto" }, plan, 1)).toThrow("original frozen native trial");
+  expect(() => standaloneRetryLineage({ ...source, permissionMode: "ask", planMode: true }, scope, 1)).toThrow("original frozen native trial");
+  const cli = { name: "@joko/orchestrator" as const, version: "0.1.0" };
+  const installed = standaloneRetryLineage({ ...source, cli }, { ...scope, cli }, 1);
+  expect(installed.replacesReceiptDigest).not.toBe(lineage.replacesReceiptDigest);
+  expect(standaloneRetryLineage(source, { ...scope, cli }, 1)).toEqual(lineage);
+  expect(() => standaloneRetryLineage({ ...source, cli }, scope, 1)).toThrow("original trial's package version");
+  expect(() => standaloneRetryLineage({ ...source, cli }, { ...scope, cli: { ...cli, version: "0.1.1" } }, 1)).toThrow("original trial's package version");
   const hostDigest = "1".repeat(64);
   expect(standaloneRetryLineage({ ...source, hostInstructionsDigest: hostDigest }, { ...scope, hostInstructionsDigest: hostDigest }, 1).retryCount).toBe(1);
   expect(() => standaloneRetryLineage({ ...source, hostInstructionsDigest: hostDigest }, { ...scope, hostInstructionsDigest: "2".repeat(64) }, 1)).toThrow("original host instructions");
   expect(standaloneRetryLineage(source, { ...scope, hostInstructionsDigest: hostDigest }, 1)).toEqual(lineage);
   const promptScope = { ...scope, systemPromptDigest: "3".repeat(64) };
+  const mappedScope = { ...scope, wireModelId: "wire" }, mappedSource = { ...source, wireModelId: "wire" };
+  expect(standaloneRetryLineage(mappedSource, mappedScope, 1).replacesReceiptDigest).not.toBe(lineage.replacesReceiptDigest);
+  expect(() => standaloneRetryLineage(mappedSource, { ...scope, wireModelId: "another" }, 1)).toThrow("frozen cell");
+  expect(() => standaloneRetryLineage(mappedSource, scope, 1)).toThrow("frozen cell");
+  const profileDerivation = { source: "operator-declared" as const, parentProfile: "baseline", changedDimensions: ["compaction"] };
+  const derived = { ...source, profileDerivation }, derivedScope = { ...scope, profileDerivation };
+  expect(standaloneRetryLineage(derived, derivedScope, 1).replacesReceiptDigest).not.toBe(lineage.replacesReceiptDigest);
+  expect(() => standaloneRetryLineage(derived, { ...scope, profileDerivation: { ...profileDerivation, changedDimensions: ["effort"] } }, 1))
+    .toThrow("declared profile comparison");
+  expect(() => standaloneRetryLineage(derived, scope, 1)).toThrow("declared profile comparison");
   const promptSource = { ...source, systemPromptDigest: promptScope.systemPromptDigest };
   expect(standaloneRetryLineage(promptSource, promptScope, 1).replacesReceiptDigest).not.toBe(lineage.replacesReceiptDigest);
   expect(() => standaloneRetryLineage(promptSource, { ...promptScope, systemPromptDigest: "4".repeat(64) }, 1)).toThrow("task inputs");
@@ -369,6 +556,13 @@ it("replaces only the original infrastructure attempt and counts every actual co
   expect(lineage).toMatchObject({ retryCount: 1, replacesTrialAttemptId: "original", replacesReceiptDigest: expect.stringMatching(/^[a-f0-9]{64}$/u) });
   const replacement = { ...source, ...lineage, trialAttemptId: "new", sessionId: "new", status: "completed", terminationSignal: undefined,
     turns: [{ runId: "next", queueItemId: "next-queue", state: "completed" }], costUsd: 0.125, inputTokens: 3, usageStatus: "COMPLETE", durationMs: 100, resultClass: "PASSED", reward: 1 };
+  const scoredChild = { ...replacement, ...standaloneRetryLineage(interrupted, scope, 1), ...standaloneGradedOutcome("completed", undefined, undefined, 0.5) };
+  expect(evaluationReport(manifest, [{ ...replacement, ...installed, cli }, { ...source, cli }])).toMatchObject({ trialCount: 1, replacedAttemptCount: 1 });
+  expect(() => evaluationReport(manifest, [{ ...replacement, ...installed, cli: { ...cli, version: "0.1.1" } }, { ...source, cli }]))
+    .toThrow("original trial's package version");
+  expect(evaluationReport(manifest, [scoredChild, interrupted])).toMatchObject({ trialCount: 1, replacedAttemptCount: 1,
+    resultClasses: { PASSED: 0, FAILED_AGENT: 1, ERRORED_INFRA: 0 }, byAgent: { pi: { trials: 1, passed: 0 } } });
+  expect(() => pairedSummary([scoredChild, { ...source, ...standaloneGradedOutcome(source.status, undefined, source.terminationSignal, 0) }])).toThrow("original trial Attempt");
   for (const rows of [[source, replacement], [replacement, source]]) {
     expect(evaluationReport(manifest, rows)).toMatchObject({ trialCount: 1, attemptCount: 2, replacedAttemptCount: 1,
       byAgent: { pi: { trials: 1, passed: 1 } }, resultClasses: { PASSED: 1 }, paired: { pairCount: 1, incompletePairCount: 1 },
@@ -443,6 +637,21 @@ it("replaces only the original infrastructure attempt and counts every actual co
     const error = publicNativeTurnError({ codexErrorInfo, message: "Network or billing words in an untrusted message" });
     expect(standaloneExecutionClass("failed", error.code)).toBe("FAILED_AGENT");
   }
+});
+
+it("preserves externally supplied scores and distinguishes an ungraded completion from a native failure", () => {
+  expect(standaloneExternalReward(undefined)).toBeUndefined();
+  for (const raw of ["", " ", "NaN", "Infinity", "-1", "1.1", "private-invalid-value"]) {
+    expect(() => standaloneExternalReward(raw)).toThrow("finite score from 0 to 1");
+  }
+  expect(standaloneGradedOutcome("completed")).toEqual({});
+  expect(standaloneGradedOutcome("failed", "RATE_LIMITED")).toEqual({ resultClass: "ERRORED_INFRA" });
+  expect(standaloneGradedOutcome("action-required", undefined, undefined, 1)).not.toHaveProperty("resultClass");
+  for (const [raw, expected] of [["0", "FAILED_AGENT"], ["0.25", "FAILED_AGENT"], ["1", "PASSED"]]) {
+    const reward = standaloneExternalReward(raw);
+    expect(standaloneGradedOutcome("completed", undefined, undefined, reward)).toEqual({ resultClass: expected, reward, grading: { source: "external", reward } });
+  }
+  expect(standaloneGradedOutcome("timed-out", undefined, undefined, 1).resultClass).toBe("FAILED_AGENT");
 });
 
 it("keeps explicit standalone HTTP services, credentials and deadlines scoped to the selected native Backend", () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { evaluationPlan, evaluationReport, freezeHardTasks, oracleGate, pairedSummary } from "./standalone-evaluation.js";
-import { readTaskInput, requireStandalonePlatform, writeStandaloneJson } from "./standalone-files.js";
+import { readTaskInput, writeStandaloneJson } from "./standalone-files.js";
 
 const executable = import.meta.main ? "joko-eval" : "joko-orchestrator eval";
 const usage = [
@@ -24,7 +24,6 @@ export async function runStandaloneEvaluation([command, ...args]: string[]): Pro
     process.stdout.write(usage + "\n");
     return;
   }
-  requireStandalonePlatform();
   const file = { type: "string" } as const;
   let result: unknown;
   switch (command) {

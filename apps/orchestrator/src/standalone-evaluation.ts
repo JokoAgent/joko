@@ -1,6 +1,7 @@
 import { createHash, type Hash } from "node:crypto";
 import { z } from "zod";
-import { recordedStandaloneCost, selectStandaloneReportAttempts, standaloneConfiguredRouteSchema, standaloneModelIdentitySchema } from "./standalone-trial-retry.js";
+import { recordedStandaloneCost, selectStandaloneReportAttempts, standaloneConfiguredRouteSchema, standaloneGradingSchema, standaloneReportGrade,
+  standaloneModelIdentitySchema } from "./standalone-trial-retry.js";
 
 const id = z.string().refine(value => value.trim().length > 0);
 const ids = z.array(id).refine(values => new Set(values).size === values.length);
@@ -29,7 +30,7 @@ const resultSchema = z.object({
   costUsd: z.number().nonnegative().nullish(), durationMs: z.number().nonnegative().nullish(),
   inputTokens: z.int().nonnegative().nullish(), cacheTokens: z.int().nonnegative().nullish(), outputTokens: z.int().nonnegative().nullish(),
   benchmark: z.string().nullish(), upstreamProvider: z.string().nullish(), modelIdentity: standaloneModelIdentitySchema.optional(),
-  configuredRoute: standaloneConfiguredRouteSchema.optional(),
+  configuredRoute: standaloneConfiguredRouteSchema.optional(), grading: standaloneGradingSchema.optional(),
   resultClass: z.enum(["PASSED", "FAILED_AGENT", "ERRORED_INFRA", "INVALID_TASK"]).optional(),
   usageStatus: z.enum(["COMPLETE", "PARTIAL", "MISSING"]).optional(),
   usageCompleteness: z.enum(["exact", "lower-bound", "incomplete"]).optional()
@@ -162,7 +163,7 @@ function readTrials(input: unknown, manifest?: Manifest) {
   // An ungraded infrastructure attempt still consumed its actual resources. It contributes no score.
   const parsed = z.array(resultSchema).safeParse(input.map((row, i) => superseded.has(i) ? { ...row, reward: row.reward ?? 0 } : row));
   if (!parsed.success) throw new Error("Invalid evaluation result at " + parsed.error.issues[0]?.path.join("."));
-  const results = parsed.data;
+  const results = parsed.data.map((row, i) => row.grading || input[i].reward == null ? row : { ...row, ...standaloneReportGrade(input[i], row.reward) });
   const variants = new Set<string>();
   const assigned = new Map<string, number>(), armOwners = new Map<number, string>();
   const tasks = new Set(manifest?.dataset.taskIds), models = new Set(manifest?.modelIds);
@@ -191,8 +192,9 @@ function readTrials(input: unknown, manifest?: Manifest) {
     assigned.set(row.variantId, index);
   }
   if (!manifest && variants.size > 2) throw new Error("Paired summaries accept at most two variants.");
-  for (const variant of [...variants].sort()) {
-    if (assigned.has(variant)) continue;
+  // The exact ID breaks collation ties, even when old rows arrive in the opposite order.
+  const unassigned = [...variants].filter(variant => !assigned.has(variant)).sort();
+  for (const variant of unassigned.sort((a, b) => a.localeCompare(b, "en"))) {
     const index = armOwners.has(0) ? 1 : 0;
     assigned.set(variant, index);
     armOwners.set(index, variant);
@@ -211,7 +213,7 @@ function summarize(input: unknown, manifest?: Manifest) {
   let reportedUsd: number | null = null, estimatedUsd: number | null = null, partialCostAttemptCount = 0;
   let totalInputTokens = 0, totalCacheTokens = 0, totalOutputTokens = 0;
   for (const [index, row] of results.entries()) {
-    const passed = row.reward === 1;
+    const passed = row.reward === 1 && (!row.grading || row.resultClass === "PASSED");
     if (!superseded.has(index) && (!manifest || manifest.arms.size === 2)) {
       const key = pairId(row), pair = pairs.get(key) ?? new Map<number, boolean>();
       pair.set(assigned.get(row.variantId)!, passed);

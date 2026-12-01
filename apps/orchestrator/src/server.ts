@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import cors from "@fastify/cors";
 import fastifyStatic from "@fastify/static";
 import { fastifyConnectPlugin } from "@connectrpc/connect-fastify";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyServerFactory, type RawServerDefault } from "fastify";
 import { OperationalStoreCorruptionError } from "@joko/store";
 
 import type { OrchestratorApplication } from "./application.js";
@@ -382,8 +382,9 @@ export function isExtensionMainViewRequest(url: string): boolean {
  * Dedicated loopback-only listener for Pi's bearer-authenticated MCP bridge.
  * The public/LAN Fastify listener intentionally does not register this route.
  */
-export async function createInternalServer(application: OrchestratorApplication): Promise<FastifyInstance> {
+export async function createInternalServer(application: OrchestratorApplication, serverFactory?: FastifyServerFactory<RawServerDefault>): Promise<FastifyInstance> {
   const server = Fastify({
+    ...(serverFactory === undefined ? {} : { serverFactory }),
     logger: {
       level: process.env.JOKO_LOG_LEVEL ?? "info",
       redact: [

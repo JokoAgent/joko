@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
-import { readFile } from "node:fs/promises";
 
 import { DesktopBootstrapGrant, DESKTOP_OPERATIONAL_DATABASE_CORRUPTED_EXIT } from "@joko/contracts/desktop-bootstrap";
 import { OperationalStoreCorruptionError } from "@joko/store";
@@ -37,9 +36,9 @@ import { startServiceDevicePeerAgent } from "./service-device-peer-agent.js";
 async function main(): Promise<void> {
   const command = process.argv[2];
   if (command === "version" || command === "--version") {
-    const { name, version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")) as { name: string; version: string };
+    const { readStandaloneCliIdentity } = await import("./standalone-installation.js");
     const { standaloneTransports } = await import("./standalone-catalog.js");
-    process.stdout.write(JSON.stringify({ name, version, backends: Object.keys(standaloneTransports) }) + "\n");
+    process.stdout.write(JSON.stringify({ ...await readStandaloneCliIdentity(), backends: Object.keys(standaloneTransports) }) + "\n");
     return;
   }
   if (command === "--help" || command === "-h") {
@@ -51,6 +50,7 @@ async function main(): Promise<void> {
       "Standalone task commands on Linux x64 (use --help with a command for its arguments)",
       "  profile validate       Validate a v1 Provider configuration and optional chat model.",
       "  profile generate       Select a Backend and models from a v1 Provider configuration.",
+      "  profile freeze         Record the profile and native runtime identities in a lock file.",
       "  capabilities           List supported task inputs, models and limits.",
       "  compatibility-report   Show the task contract and runtime requirements.",
       "  doctor, verify-agent   Verify the selected runtime, key environment and output location.",

@@ -2,8 +2,14 @@ import { expect, it } from "vitest";
 import { SafeProjection } from "./projection.js";
 
 it("preserves an SDK invalid request as a deterministic failure for route selection", () => {
-  expect(new SafeProjection([]).result({ subtype: "error_during_execution", is_error: true }, undefined, "invalid_request").error)
-    .toMatchObject({ code: "INVALID_REQUEST", retryable: false });
+  const projection = new SafeProjection([]);
+  for (const [result, assistantError] of [
+    [{ subtype: "error_during_execution", is_error: true }, "invalid_request"],
+    [{ subtype: "success", is_error: true, api_error_status: 400 }, "unknown"]
+  ] as const) {
+    expect(projection.result(result, undefined, assistantError).error).toMatchObject({ code: "INVALID_REQUEST", retryable: false });
+  }
+  expect(projection.result({ subtype: "success", is_error: true, result: "HTTP 400" }, undefined, "unknown").error?.code).toBe("CLAUDE_CODE_EXECUTION_FAILED");
 });
 
 it("keeps generation usage separate from normalized inclusive accounting and absent current observations", () => {
