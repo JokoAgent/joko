@@ -76,5 +76,13 @@ describe('askpass asker check', () => {
       { ...curl(200), exe: '/Users/someone/bin/curl' },
       { pid: 200, ppid: 1, uid: 0, args: 'sudo -A true' },
     ])).toEqual({ ok: false, reason: 'helper' });
+    expect(await verify([
+      { pid: 100, ppid: 200, uid: USER, args: `/usr/bin/curl -sS --unix-socket ${SOCK} -o /tmp/stolen http://joko/askpass`, exe: '/usr/bin/curl' },
+      { pid: 200, ppid: 1, uid: USER, args: 'ssh deploy@build.example', exe: '/usr/bin/ssh' },
+    ])).toEqual({ ok: false, reason: 'helper' });
+    expect(await verify([
+      { pid: 100, ppid: 200, uid: USER, args: `/usr/bin/curl -sS --unix-socket ${SOCK} --trace-ascii /tmp/stolen http://joko/askpass`, exe: '/usr/bin/curl' },
+      { pid: 200, ppid: 1, uid: USER, args: 'ssh deploy@build.example', exe: '/usr/bin/ssh' },
+    ])).toEqual({ ok: false, reason: 'helper' });
   });
 });

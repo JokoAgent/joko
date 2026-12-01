@@ -291,7 +291,7 @@ export class InputHandoffService {
     const entry = this.entries.get(requestId);
     const decision = parseInputHandoffDecision(raw);
     if (!entry || !decision) return false;
-    try { await entry.session.decide(decision, this.describe(actor)); return true; }
+    try { return await entry.session.decide(decision, this.describe(actor)); }
     catch { this.deps.logger?.warn('input handoff decision failed', { requestId }); return false; }
   }
 

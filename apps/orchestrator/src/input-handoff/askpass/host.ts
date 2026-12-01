@@ -64,6 +64,7 @@ export class AskpassHost {
   private preparing: Promise<void> | null = null;
   private readonly key = randomBytes(32);
   private readonly routes = new Map<string, { sessionId: string; assertCurrent?: () => void }>();
+  private readonly activePids = new Set<number>();
   private readonly probe: ProcessProbe;
   private readonly uid: number;
   private readonly platform: NodeJS.Platform;
@@ -122,9 +123,17 @@ export class AskpassHost {
     return out;
   }
 
+  removeSession(sessionId: string): void {
+    for (const [route, binding] of this.routes) {
+      if (binding.sessionId === sessionId) this.routes.delete(route);
+    }
+  }
+
   async close(): Promise<void> {
     const server = this.server;
     this.server = null;
+    this.routes.clear();
+    this.activePids.clear();
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
     if (this.dir) await rm(this.dir, { recursive: true, force: true }).catch(() => undefined);
     this.dir = null;
@@ -174,14 +183,17 @@ export class AskpassHost {
     const sessionId = binding?.sessionId;
     const pid = Number(req.headers[PID_HEADER]);
     const prompt = await readPrompt(req).catch(() => null);
-    if (!sessionId || !Number.isSafeInteger(pid) || prompt === null) return refuse('request');
-    try { binding?.assertCurrent?.(); } catch { return refuse('retired'); }
+    if (!sessionId || !Number.isSafeInteger(pid) || pid <= 0 || prompt === null) return refuse('request');
+    if (this.activePids.has(pid)) return refuse('duplicate');
+    this.activePids.add(pid);
+    const releasePid = () => { this.activePids.delete(pid); };
+    try { binding?.assertCurrent?.(); } catch { releasePid(); return refuse('retired'); }
     const verdict = await verifyAskpassChain(this.probe, pid, this.socketPath ?? '\u0000', this.uid);
-    if (!verdict.ok) return refuse(verdict.reason);
-    if (await this.deps.isDisabledForSession(sessionId).catch(() => true)) return refuse('disabled');
-    try { binding?.assertCurrent?.(); } catch { return refuse('retired'); }
+    if (!verdict.ok) { releasePid(); return refuse(verdict.reason); }
+    if (await this.deps.isDisabledForSession(sessionId).catch(() => true)) { releasePid(); return refuse('disabled'); }
+    try { binding?.assertCurrent?.(); } catch { releasePid(); return refuse('retired'); }
     // The body is consumed, so only the connection tells whether the asker is still waiting.
-    if (req.socket.destroyed) return;
+    if (req.socket.destroyed) { releasePid(); return; }
 
     let settled = false;
     const started = this.deps.startTerminalPrompt({
@@ -192,6 +204,7 @@ export class AskpassHost {
       answer: (value) => {
         if (settled) return;
         settled = true;
+        releasePid();
         if (value === null || res.destroyed) return refuse('');
         try { binding?.assertCurrent?.(); } catch { return refuse(''); }
         const body = Buffer.from(`${value}\n`, 'utf8');
@@ -201,9 +214,11 @@ export class AskpassHost {
     });
     if (!started.ok) {
       settled = true;
+      releasePid();
       return refuse('');
     }
     res.on('close', () => {
+      releasePid();
       if (!settled) {
         settled = true;
         started.abandon?.();
