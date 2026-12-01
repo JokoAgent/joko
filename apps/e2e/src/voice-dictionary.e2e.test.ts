@@ -22,7 +22,6 @@ import {
   VoiceInputDictionaryLearningActionType,
   projectVoiceDictionaryReadOnly,
   readVoiceDictionaryPeerInvitation,
-  type VoiceDictionaryPeerStatusView,
   type VoiceDictionaryReadOnlyView
 } from "@joko/contracts";
 import { createOrchestratorApplication, createPublicServer, type OrchestratorApplication, type OrchestratorConfig } from "@joko/orchestrator";
@@ -106,7 +105,6 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
   it("uses the production MobileNetwork projection through real HTTP and restores node data without a local dictionary", async () => {
     // Load the portable production gateway at runtime, not a second wire mapper.
     const { mobileNetwork } = await import(new URL("../../mobile/src/network.ts", import.meta.url).href);
-    const { MobileVoiceDictionaryController } = await import(new URL("../../mobile/src/mobile-voice-dictionary-controller.ts", import.meta.url).href);
     const { MobileVoicePreferencesStore } = await import(new URL("../../mobile/src/mobile-voice-preferences-store.ts", import.meta.url).href);
     fixture = await OrchestratorE2eFixture.start({ keepRoot: true });
     const begun = await fixture.anonymous.connection.beginPairing({ deviceDisplayName: "Dictionary phone", deviceKind: DeviceKind.MOBILE, deviceNameSource: { defaultDisplayName: "Fixture phone" }, platform: "android", appVersion: "0.1.0" });
@@ -116,44 +114,35 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
     const identity = await mobileNetwork.inspect(fixture.baseUrl);
     const credential = { profileId: "dictionary-phone", origin: fixture.baseUrl, serverId: identity.serverId,
       connectionId: paired.connection!.connectionId, deviceId: paired.device!.deviceId, displayName: "Dictionary phone", authKey: paired.authKey };
+    const nodeVoice = fixture.clients(paired.authKey).voiceInput;
     let privateData: string | null = null;
     const preferences = new MobileVoicePreferencesStore({ getItem: async () => privateData,
       setItem: async (_key: string, value: string) => { privateData = value; } }, () => 1_900_000_000_000, () => "history");
     await preferences.hydrate();
     await preferences.setRefinementInstructions("Preserve commands.");
-    const controller = new MobileVoiceDictionaryController(preferences);
-    controller.setTransport({ ownerKey: "phone-node", isCurrent: () => true,
-      getVoiceInputDictionary: () => mobileNetwork.getVoiceInputDictionary(credential),
-      watchVoiceInputDictionary: (signal: AbortSignal) => mobileNetwork.watchVoiceInputDictionary(credential, signal),
-      setVoiceInputDictionarySyncEnabled: (revision: bigint, enabled: boolean) => mobileNetwork.setVoiceInputDictionarySyncEnabled(credential, revision, enabled),
-      addVoiceInputDictionaryTerms: (revision: bigint, terms: readonly string[]) => mobileNetwork.addVoiceInputDictionaryTerms(credential, revision, terms),
-      editVoiceInputDictionaryEntry: (revision: bigint, id: string, text: string, aliases: readonly string[]) => mobileNetwork.editVoiceInputDictionaryEntry(credential, revision, id, text, aliases),
-      deleteVoiceInputDictionaryEntry: (revision: bigint, id: string) => mobileNetwork.deleteVoiceInputDictionaryEntry(credential, revision, id),
-      applyVoiceInputDictionaryLearning: () => { throw new Error("Learning belongs to the voice owner."); },
-      getVoiceInputDictionaryPeerStatus: (signal?: AbortSignal) => mobileNetwork.getVoiceInputDictionaryPeerStatus(credential, signal),
-      watchVoiceInputDictionaryPeerStatus: (signal: AbortSignal) => mobileNetwork.watchVoiceInputDictionaryPeerStatus(credential, signal),
-      grantVoiceInputDictionaryPeer: (revision: bigint, id: string, fingerprint: string, signal?: AbortSignal) => mobileNetwork.grantVoiceInputDictionaryPeer(credential, revision, id, fingerprint, signal),
-      revokeVoiceInputDictionaryPeer: (id: string, revision: bigint, signal?: AbortSignal) => mobileNetwork.revokeVoiceInputDictionaryPeer(credential, id, revision, signal),
-      syncVoiceInputDictionaryNow: (revision: bigint, id?: string, signal?: AbortSignal) => mobileNetwork.syncVoiceInputDictionaryNow(credential, revision, id, signal)
-    });
-    await controller.refresh();
-    await controller.addTerm("VoiceKit");
-    const before = controller.snapshot.snapshot;
+    const initial = await mobileNetwork.getVoiceInputDictionary(credential);
+    await nodeVoice.addVoiceInputDictionaryTerms({ expectedRevision: initial.revision, terms: ["VoiceKit"] });
+    const before = await mobileNetwork.getVoiceInputDictionary(credential);
     expect(before.dictionary.entries).toMatchObject([{ text: "VoiceKit", source: "manual" }]);
-    await controller.editEntry(before.dictionary.entries[0].id, "VoiceKit Core", "voice kit", before.revision);
-    const committed = controller.snapshot.snapshot;
+    const edited = (await nodeVoice.editVoiceInputDictionaryEntry({
+      expectedRevision: before.revision, entryId: before.dictionary.entries[0].id, text: "VoiceKit Core", aliases: ["voice kit"]
+    })).dictionary!;
+    const committed = await mobileNetwork.applyVoiceInputDictionaryLearning(credential, edited.revision, [
+      { action: "addCandidate", term: "SpeechRouter", aliases: ["speech router"], type: "technicalTerm", confidence: "high" }
+    ]);
+    expect(committed.dictionary.entries).toMatchObject([{ text: "VoiceKit Core", source: "manual", aliases: [{ text: "voice kit" }] }]);
+    expect(committed.dictionary.candidates).toMatchObject([{ text: "SpeechRouter", evidenceCount: 1 }]);
     expect(JSON.parse(privateData!)).not.toHaveProperty("dictionary");
-    expect(preferences.snapshot.document.history).toMatchObject([{ kind: "manualAdd" }, { kind: "manualEdit" }]);
     const rootDirectory = fixture.rootDirectory;
-    controller.setTransport(undefined);
     await fixture.close({ removeRoot: false });
     fixture = await OrchestratorE2eFixture.start({ rootDirectory });
     const restored = await mobileNetwork.getVoiceInputDictionary({ ...credential, origin: fixture.baseUrl });
     expect(restored).toEqual(committed);
-    await expect(mobileNetwork.deleteVoiceInputDictionaryEntry({ ...credential, origin: fixture.baseUrl }, before.revision,
-      committed.dictionary.entries[0].id)).rejects.toMatchObject({ code: Code.Aborted });
+    const restoredNodeVoice = fixture.clients(paired.authKey).voiceInput;
+    await expect(restoredNodeVoice.deleteVoiceInputDictionaryEntry({
+      expectedRevision: before.revision, entryId: committed.dictionary.entries[0].id
+    })).rejects.toMatchObject({ code: Code.Aborted });
     expect(await mobileNetwork.getVoiceInputDictionary({ ...credential, origin: fixture.baseUrl })).toEqual(committed);
-    controller.setTransport(undefined);
   });
 
   it("requires bilateral fingerprint grants through real HTTP and restores sharing authority without changing node identity", async () => {
@@ -165,13 +154,14 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
     const firstPair = await fixture.pair("Sharing editor");
     const secondPair = await peerFixture.pair("Sharing phone");
     const first = firstPair.clients.voiceInput;
+    let second = secondPair.clients.voiceInput;
     const firstEndpointPublicKey = fixture.application.linkspanIdentity!.publicKey;
     const credential = { profileId: "sharing-phone", origin: peerFixture.baseUrl, serverId: peerFixture.application.serverId,
       endpointPublicKey: peerFixture.application.linkspanIdentity!.publicKey,
       connectionId: secondPair.connectionId, deviceId: secondPair.deviceId, displayName: "Sharing phone", authKey: secondPair.authKey };
     expect(credential.endpointPublicKey).not.toBe(firstEndpointPublicKey);
     const dictionaryRequest = create(GetVoiceInputDictionaryRequestSchema);
-    for (const [api, term] of [[first, "OfficeTerm"], [secondPair.clients.voiceInput, "PhoneTerm"]] as const) {
+    for (const [api, term] of [[first, "OfficeTerm"], [second, "PhoneTerm"]] as const) {
       const initial = (await api.getVoiceInputDictionary(dictionaryRequest)).dictionary!;
       const added = (await api.addVoiceInputDictionaryTerms({ expectedRevision: initial.revision, terms: [term] })).dictionary!;
       await api.setVoiceInputDictionarySyncEnabled({ expectedRevision: added.revision, enabled: true });
@@ -180,26 +170,28 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
     const phoneAbort = new AbortController();
     const firstContent = observedProjection(first.watchVoiceInputDictionary({}, { signal: firstAbort.signal, timeoutMs: 0 }), firstAbort.signal);
     const firstSharing = observedProjection(first.watchVoiceInputDictionaryPeerStatus({}, { signal: firstAbort.signal, timeoutMs: 0 }), firstAbort.signal);
-    let phoneContent = observedProjection<{ readonly refinementTerms: readonly string[] }>(mobileNetwork.watchVoiceInputDictionary(credential, phoneAbort.signal), phoneAbort.signal);
-    let phoneSharing = observedProjection<Awaited<ReturnType<typeof mobileNetwork.getVoiceInputDictionaryPeerStatus>>>(mobileNetwork.watchVoiceInputDictionaryPeerStatus(credential, phoneAbort.signal), phoneAbort.signal);
+    let secondContent = observedProjection(second.watchVoiceInputDictionary({}, { signal: phoneAbort.signal, timeoutMs: 0 }), phoneAbort.signal);
+    let secondSharing = observedProjection(second.watchVoiceInputDictionaryPeerStatus({}, { signal: phoneAbort.signal, timeoutMs: 0 }), phoneAbort.signal);
+    let phoneReadOnly = observedProjection<VoiceDictionaryReadOnlyView>(mobileNetwork.watchVoiceInputDictionaryReadOnly(credential, phoneAbort.signal), phoneAbort.signal);
     let currentPhoneAbort = phoneAbort;
     streamCleanups.push(async () => {
       firstAbort.abort(); currentPhoneAbort.abort();
-      await Promise.all([firstContent.done, firstSharing.done, phoneContent.done, phoneSharing.done]);
+      await Promise.all([firstContent.done, firstSharing.done, secondContent.done, secondSharing.done, phoneReadOnly.done]);
     });
     await vi.waitFor(() => {
       expect(firstContent.first?.sequence).toBe(1n); expect(firstSharing.first?.sequence).toBe(1n);
-      expect(phoneContent.latest?.refinementTerms).toEqual(["PhoneTerm"]);
-      expect(phoneSharing.latest?.nodeId).toBe(credential.serverId);
+      expect(secondContent.latest?.dictionary?.refinementTerms).toEqual(["PhoneTerm"]);
+      expect(secondSharing.latest?.status?.nodeId).toBe(credential.serverId);
+      expect(phoneReadOnly.latest?.entries.map((entry) => entry.text)).toEqual(["PhoneTerm"]);
     });
     await vi.waitFor(async () => {
       const a = (await first.getVoiceInputDictionaryPeerStatus(statusRequest)).status!;
-      const b = await mobileNetwork.getVoiceInputDictionaryPeerStatus(credential);
+      const b = (await second.getVoiceInputDictionaryPeerStatus(statusRequest)).status!;
       expect(a.candidates.some((candidate) => candidate.nodeId === credential.serverId)).toBe(true);
-      expect(b.candidates.some((candidate: { nodeId: string }) => candidate.nodeId === fixture!.application.serverId)).toBe(true);
+      expect(b.candidates.some((candidate) => candidate.nodeId === fixture!.application.serverId)).toBe(true);
     }, { timeout: 8_000, interval: 100 });
     const a = (await first.getVoiceInputDictionaryPeerStatus(statusRequest)).status!;
-    const b = await mobileNetwork.getVoiceInputDictionaryPeerStatus(credential);
+    const b = (await second.getVoiceInputDictionaryPeerStatus(statusRequest)).status!;
     await expect(first.grantVoiceInputDictionaryPeer(create(GrantVoiceInputDictionaryPeerRequestSchema, {
       expectedConfigurationRevision: a.configurationRevision, peerId: b.nodeId, expectedFingerprint: "0".repeat(64)
     }))).rejects.toMatchObject({ code: Code.Aborted });
@@ -209,17 +201,20 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
       expectedConfigurationRevision: grantedA.configurationRevision, peerId: b.nodeId
     }))).rejects.toMatchObject({ code: Code.Unavailable });
     expect((await mobileNetwork.getVoiceInputDictionary(credential)).dictionary.entries.map((entry: { text: string }) => entry.text)).toEqual(["PhoneTerm"]);
-    const grantedB = await mobileNetwork.grantVoiceInputDictionaryPeer(credential, b.configurationRevision, a.nodeId, a.fingerprint);
+    const grantedB = (await second.grantVoiceInputDictionaryPeer({ expectedConfigurationRevision: b.configurationRevision,
+      peerId: a.nodeId, expectedFingerprint: a.fingerprint })).status!;
     try {
       await vi.waitFor(async () => {
-        expect(firstContent.error).toBeUndefined(); expect(phoneContent.error).toBeUndefined();
-        expect(firstSharing.error).toBeUndefined(); expect(phoneSharing.error).toBeUndefined();
+        expect(firstContent.error).toBeUndefined(); expect(secondContent.error).toBeUndefined();
+        expect(firstSharing.error).toBeUndefined(); expect(secondSharing.error).toBeUndefined();
+        expect(phoneReadOnly.error).toBeUndefined();
         const current = (await first.getVoiceInputDictionary(dictionaryRequest)).dictionary!;
         expect(firstContent.latest?.dictionary?.revision).toBe(current.revision);
         expect(firstContent.latest?.dictionary?.refinementTerms.slice().sort()).toEqual(["OfficeTerm", "PhoneTerm"]);
-        expect(phoneContent.latest?.refinementTerms.slice().sort()).toEqual(["OfficeTerm", "PhoneTerm"]);
+        expect(secondContent.latest?.dictionary?.refinementTerms.slice().sort()).toEqual(["OfficeTerm", "PhoneTerm"]);
+        expect(phoneReadOnly.latest?.entries.map((entry) => entry.text).slice().sort()).toEqual(["OfficeTerm", "PhoneTerm"]);
         expect(firstSharing.latest?.status?.configurationRevision).toBe(grantedA.configurationRevision);
-        expect(phoneSharing.latest?.configurationRevision).toBe(grantedB.configurationRevision);
+        expect(secondSharing.latest?.status?.configurationRevision).toBe(grantedB.configurationRevision);
       }, { timeout: 8_000, interval: 100 });
     } catch (error) {
       const state = (node: OrchestratorE2eFixture) => {
@@ -232,54 +227,58 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
       };
       console.error("Bilateral dictionary completion state", JSON.stringify({ first: state(fixture), phone: state(peerFixture),
         firstProjectedTerms: firstContent.latest?.dictionary?.refinementTerms.length,
-        phoneProjectedTerms: phoneContent.latest?.refinementTerms.length }));
+        phoneProjectedTerms: secondContent.latest?.dictionary?.refinementTerms.length }));
       throw error;
     }
-    await expect(mobileNetwork.syncVoiceInputDictionaryNow(credential, b.configurationRevision, undefined)).rejects.toMatchObject({ code: Code.Aborted });
-    await expect(mobileNetwork.syncVoiceInputDictionaryNow(credential, grantedB.configurationRevision, undefined)).resolves.toMatchObject({
-      fingerprint: b.fingerprint, peers: [{ fingerprint: a.fingerprint }]
+    await expect(second.syncVoiceInputDictionaryNow({ expectedConfigurationRevision: b.configurationRevision })).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(second.syncVoiceInputDictionaryNow({ expectedConfigurationRevision: grantedB.configurationRevision })).resolves.toMatchObject({
+      status: { fingerprint: b.fingerprint, peers: [{ fingerprint: a.fingerprint }] }
     });
     const rootDirectory = peerFixture.rootDirectory;
-    currentPhoneAbort.abort(); await Promise.all([phoneContent.done, phoneSharing.done]);
+    currentPhoneAbort.abort(); await Promise.all([secondContent.done, secondSharing.done, phoneReadOnly.done]);
     await peerFixture.close({ removeRoot: false });
     peerFixture = await startDictionaryPeer({ rootDirectory, dictionaryPeerNodeId: "e2e-dictionary-second" });
     expect(peerFixture.application.serverId).toBe(credential.serverId);
     expect(peerFixture.application.linkspanIdentity!.publicKey).toBe(credential.endpointPublicKey);
     expect(fixture.application.linkspanIdentity!.publicKey).toBe(firstEndpointPublicKey);
+    second = peerFixture.clients(secondPair.authKey).voiceInput;
     const restoredCredential = { ...credential, origin: peerFixture.baseUrl };
     currentPhoneAbort = new AbortController();
-    phoneContent = observedProjection(mobileNetwork.watchVoiceInputDictionary(restoredCredential, currentPhoneAbort.signal), currentPhoneAbort.signal);
-    phoneSharing = observedProjection(mobileNetwork.watchVoiceInputDictionaryPeerStatus(restoredCredential, currentPhoneAbort.signal), currentPhoneAbort.signal);
-    const restored = await mobileNetwork.getVoiceInputDictionaryPeerStatus(restoredCredential);
+    secondContent = observedProjection(second.watchVoiceInputDictionary({}, { signal: currentPhoneAbort.signal, timeoutMs: 0 }), currentPhoneAbort.signal);
+    secondSharing = observedProjection(second.watchVoiceInputDictionaryPeerStatus({}, { signal: currentPhoneAbort.signal, timeoutMs: 0 }), currentPhoneAbort.signal);
+    phoneReadOnly = observedProjection<VoiceDictionaryReadOnlyView>(mobileNetwork.watchVoiceInputDictionaryReadOnly(restoredCredential, currentPhoneAbort.signal), currentPhoneAbort.signal);
+    const restored = (await second.getVoiceInputDictionaryPeerStatus(statusRequest)).status!;
     expect(restored).toMatchObject({ nodeId: b.nodeId, fingerprint: b.fingerprint,
       configurationRevision: grantedB.configurationRevision, enabled: true,
-      peers: [{ peerId: a.nodeId, revision: grantedB.peers[0].revision, fingerprint: a.fingerprint }] });
+      peers: [{ peerId: a.nodeId, revision: grantedB.peers[0]!.revision, fingerprint: a.fingerprint }] });
     expect((await mobileNetwork.getVoiceInputDictionary(restoredCredential)).refinementTerms.slice().sort()).toEqual(["OfficeTerm", "PhoneTerm"]);
     await vi.waitFor(() => {
-      expect(phoneContent.latest?.refinementTerms.slice().sort()).toEqual(["OfficeTerm", "PhoneTerm"]);
-      expect(phoneSharing.latest?.configurationRevision).toBe(restored.configurationRevision);
+      expect(secondContent.latest?.dictionary?.refinementTerms.slice().sort()).toEqual(["OfficeTerm", "PhoneTerm"]);
+      expect(secondSharing.latest?.status?.configurationRevision).toBe(restored.configurationRevision);
+      expect(phoneReadOnly.latest?.entries.map((entry) => entry.text).slice().sort()).toEqual(["OfficeTerm", "PhoneTerm"]);
     });
-    await expect(mobileNetwork.revokeVoiceInputDictionaryPeer(restoredCredential, a.nodeId, restored.peers[0].revision + 1n)).rejects.toMatchObject({ code: Code.Aborted });
-    const revoked = await mobileNetwork.revokeVoiceInputDictionaryPeer(restoredCredential, a.nodeId, restored.peers[0].revision);
+    await expect(second.revokeVoiceInputDictionaryPeer({ peerId: a.nodeId, expectedGrantRevision: restored.peers[0]!.revision + 1n })).rejects.toMatchObject({ code: Code.Aborted });
+    const revoked = (await second.revokeVoiceInputDictionaryPeer({ peerId: a.nodeId, expectedGrantRevision: restored.peers[0]!.revision })).status!;
     expect(revoked.peers).toEqual([]);
     expect(revoked.configurationRevision).toBe(restored.configurationRevision + 1n);
     expect((await mobileNetwork.getVoiceInputDictionary(restoredCredential)).refinementTerms.slice().sort()).toEqual(["OfficeTerm", "PhoneTerm"]);
-    await expect(mobileNetwork.syncVoiceInputDictionaryNow(restoredCredential, revoked.configurationRevision, a.nodeId)).rejects.toMatchObject({ code: Code.Unavailable });
-    await vi.waitFor(() => expect(phoneSharing.latest).toMatchObject({ configurationRevision: revoked.configurationRevision, peers: [] }));
-    expect(phoneContent.error).toBeUndefined(); expect(phoneSharing.error).toBeUndefined();
+    await expect(second.syncVoiceInputDictionaryNow({ expectedConfigurationRevision: revoked.configurationRevision, peerId: a.nodeId })).rejects.toMatchObject({ code: Code.Unavailable });
+    await vi.waitFor(() => expect(secondSharing.latest?.status).toMatchObject({ configurationRevision: revoked.configurationRevision, peers: [] }));
+    expect(secondContent.error).toBeUndefined(); expect(secondSharing.error).toBeUndefined(); expect(phoneReadOnly.error).toBeUndefined();
     expect(currentPhoneAbort.signal.aborted).toBe(false);
     peerFixture.application.connections.revoke(secondPair.connectionId);
-    await dictionaryDeadline(Promise.all([phoneContent.done, phoneSharing.done]), 5_000);
+    await dictionaryDeadline(Promise.all([secondContent.done, secondSharing.done, phoneReadOnly.done]), 5_000);
     expect(currentPhoneAbort.signal.aborted).toBe(false);
     // The ingress immediately aborts an authenticated channel on revocation.
     // Depending on whether the handler's EOF was already delivered, the live
     // watch ends normally or reports this exact carrier retirement failure.
-    for (const error of [phoneContent.error, phoneSharing.error]) {
-      if (error !== undefined) expect(error).toMatchObject({ name: "ConnectError", code: Code.Unknown,
+    if (phoneReadOnly.error !== undefined) {
+      expect(phoneReadOnly.error).toMatchObject({ name: "ConnectError", code: Code.Unknown,
         cause: { name: "LinkspanError", code: "transport_error" } });
     }
     await expect(mobileNetwork.getVoiceInputDictionary(restoredCredential)).rejects.toMatchObject({ code: Code.Unauthenticated });
-    await expect(mobileNetwork.getVoiceInputDictionaryPeerStatus(restoredCredential)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    await expect(mobileNetwork.getVoiceInputDictionaryReadOnly(restoredCredential)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    await expect(second.getVoiceInputDictionaryPeerStatus(statusRequest)).rejects.toMatchObject({ code: Code.Unauthenticated });
     expect(firstContent.error).toBeUndefined(); expect(firstSharing.error).toBeUndefined();
   }, 40_000);
 
@@ -324,19 +323,21 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
       return credential;
     };
     const a = await pairPhone(fixture); const b = await pairPhone(peerFixture);
-    for (const [credential, terms] of [[a, ["OfficeTerm", "DeleteMe"]], [b, ["PhoneTerm"]]] as const) {
-      const initial = await mobileNetwork.getVoiceInputDictionary(credential);
-      const added = await mobileNetwork.addVoiceInputDictionaryTerms(credential, initial.revision, terms);
-      await mobileNetwork.setVoiceInputDictionarySyncEnabled(credential, added.revision, true);
+    let apiA = fixture.clients(a.authKey).voiceInput;
+    const apiB = peerFixture.clients(b.authKey).voiceInput;
+    for (const [api, terms] of [[apiA, ["OfficeTerm", "DeleteMe"]], [apiB, ["PhoneTerm"]]] as const) {
+      const initial = (await api.getVoiceInputDictionary({})).dictionary!;
+      const added = (await api.addVoiceInputDictionaryTerms({ expectedRevision: initial.revision, terms: [...terms] })).dictionary!;
+      await api.setVoiceInputDictionarySyncEnabled({ expectedRevision: added.revision, enabled: true });
     }
     await vi.waitFor(async () => {
-      expect((await mobileNetwork.getVoiceInputDictionaryPeerStatus(a)).candidates.some((candidate: { nodeId: string }) => candidate.nodeId === b.serverId)).toBe(true);
-      expect((await mobileNetwork.getVoiceInputDictionaryPeerStatus(b)).candidates.some((candidate: { nodeId: string }) => candidate.nodeId === a.serverId)).toBe(true);
+      expect((await apiA.getVoiceInputDictionaryPeerStatus({})).status!.candidates.some((candidate) => candidate.nodeId === b.serverId)).toBe(true);
+      expect((await apiB.getVoiceInputDictionaryPeerStatus({})).status!.candidates.some((candidate) => candidate.nodeId === a.serverId)).toBe(true);
     }, { timeout: 8_000, interval: 100 });
-    const authorityA = await mobileNetwork.getVoiceInputDictionaryPeerStatus(a);
-    const authorityB = await mobileNetwork.getVoiceInputDictionaryPeerStatus(b);
-    await mobileNetwork.grantVoiceInputDictionaryPeer(a, authorityA.configurationRevision, b.serverId, authorityB.fingerprint);
-    await mobileNetwork.grantVoiceInputDictionaryPeer(b, authorityB.configurationRevision, a.serverId, authorityA.fingerprint);
+    const authorityA = (await apiA.getVoiceInputDictionaryPeerStatus({})).status!;
+    const authorityB = (await apiB.getVoiceInputDictionaryPeerStatus({})).status!;
+    await apiA.grantVoiceInputDictionaryPeer({ expectedConfigurationRevision: authorityA.configurationRevision, peerId: b.serverId, expectedFingerprint: authorityB.fingerprint });
+    await apiB.grantVoiceInputDictionaryPeer({ expectedConfigurationRevision: authorityB.configurationRevision, peerId: a.serverId, expectedFingerprint: authorityA.fingerprint });
     await vi.waitFor(async () => {
       expect((await mobileNetwork.getVoiceInputDictionary(a)).refinementTerms.slice().sort()).toEqual(["DeleteMe", "OfficeTerm", "PhoneTerm"]);
       expect((await mobileNetwork.getVoiceInputDictionary(b)).refinementTerms.slice().sort()).toEqual(["DeleteMe", "OfficeTerm", "PhoneTerm"]);
@@ -384,17 +385,20 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
       throw error;
     }
     expect(phone.app.state.activeProfileId).toBe(a.profileId);
-    const grantedB = await mobileNetwork.getVoiceInputDictionaryPeerStatus(b);
-    await mobileNetwork.revokeVoiceInputDictionaryPeer(b, a.serverId, grantedB.peers[0]!.revision);
+    const grantedB = (await apiB.getVoiceInputDictionaryPeerStatus({})).status!;
+    await apiB.revokeVoiceInputDictionaryPeer({ peerId: a.serverId, expectedGrantRevision: grantedB.peers[0]!.revision });
     const basis = await mobileNetwork.getVoiceInputDictionary(a);
-    const deleted = await mobileNetwork.deleteVoiceInputDictionaryEntry(a, basis.revision, basis.dictionary.entries.find((entry: { text: string }) => entry.text === "DeleteMe")!.id);
+    const deleted = (await apiA.deleteVoiceInputDictionaryEntry({
+      expectedRevision: basis.revision,
+      entryId: basis.dictionary.entries.find((entry: { text: string }) => entry.text === "DeleteMe")!.id
+    })).dictionary!;
     await vi.waitFor(() => expect(phone.controller.state.selected?.snapshot.entries.map((entry: { text: string }) => entry.text).sort()).toEqual(["OfficeTerm", "PhoneTerm"]));
     expect(phone.cache.read(profiles[1]!)!.snapshot.entries.some((entry: { text: string }) => entry.text === "DeleteMe")).toBe(true);
-    const disabled = await mobileNetwork.setVoiceInputDictionarySyncEnabled(a, deleted.revision, false);
+    const disabled = (await apiA.setVoiceInputDictionarySyncEnabled({ expectedRevision: deleted.revision, enabled: false })).dictionary!;
     await vi.waitFor(() => expect(phone.controller.state.selected?.snapshot).toMatchObject({ revision: disabled.revision, syncEnabled: false, entries: [] }));
     const disabledSnapshot = phone.cache.read(profiles[0]!)!.snapshot;
     expect((await mobileNetwork.getVoiceInputDictionary(a)).refinementTerms.slice().sort()).toEqual(["OfficeTerm", "PhoneTerm"]);
-    expect((await mobileNetwork.getVoiceInputDictionaryPeerStatus(a)).peers).toHaveLength(1);
+    expect((await apiA.getVoiceInputDictionaryPeerStatus({})).status!.peers).toHaveLength(1);
     await phone.controller.refresh(); expect(phone.controller.state.selected?.snapshot).toEqual(disabledSnapshot);
     for (const credential of [a, b]) expect([...plain.values()].join("")).not.toContain(credential.authKey);
     const rootA = fixture.rootDirectory; const rootB = peerFixture.rootDirectory;
@@ -415,13 +419,14 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
     expect(credentials.has(a.profileId)).toBe(true); expect(credentials.has(b.profileId)).toBe(true);
     fixture = await startDictionaryPeer({ rootDirectory: rootA, dictionaryPeerNodeId: "readonly-node-a", publicPort: portA });
     peerFixture = await startDictionaryPeer({ rootDirectory: rootB, dictionaryPeerNodeId: "readonly-node-b", publicPort: portB });
+    apiA = fixture.clients(a.authKey).voiceInput;
     expect(fixture.application.serverId).toBe(a.serverId); expect(peerFixture.application.serverId).toBe(b.serverId);
     expect(fixture.application.linkspanIdentity!.publicKey).toBe(a.endpointPublicKey);
     expect(peerFixture.application.linkspanIdentity!.publicKey).toBe(b.endpointPublicKey);
     expect((await mobileNetwork.getVoiceInputDictionaryReadOnly(a))).toEqual(disabledSnapshot);
     phone.controller.setVisible(false); await phone.app.connectSaved(a.profileId); phone.controller.setVisible(true);
     await vi.waitFor(() => expect(phone.controller.state.hosts.map((host: { status: string }) => host.status)).toEqual(["ready", "ready"]), { timeout: 5_000 });
-    const enabled = await mobileNetwork.setVoiceInputDictionarySyncEnabled(a, disabled.revision, true);
+    const enabled = (await apiA.setVoiceInputDictionarySyncEnabled({ expectedRevision: disabled.revision, enabled: true })).dictionary!;
     await vi.waitFor(() => expect(phone.controller.state.selected?.snapshot).toMatchObject({ revision: enabled.revision, syncEnabled: true,
       entries: expect.arrayContaining([{ text: "OfficeTerm", frequency: 1, aliases: [] }, { text: "PhoneTerm", frequency: 1, aliases: [] }]) }));
     fixture.application.connections.revoke(a.connectionId);
@@ -458,17 +463,16 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
       const pairedC = await c.pair("Dictionary phone C");
       const apiA = pairedA.clients.voiceInput;
       let apiB = pairedB.clients.voiceInput;
+      const apiC = pairedC.clients.voiceInput;
       const credentialC = { profileId: "product-dictionary-c", origin: c.baseUrl, serverId: c.application.serverId,
         connectionId: pairedC.connectionId, deviceId: pairedC.deviceId, displayName: "Dictionary phone C", authKey: pairedC.authKey };
       const readA = async () => (await apiA.getVoiceInputDictionary({})).dictionary!;
       const readB = async () => (await apiB.getVoiceInputDictionary({})).dictionary!;
       const readC = () => mobileNetwork.getVoiceInputDictionary(credentialC);
-      const phoneContent = observedProjection<{ readonly revision: bigint; readonly refinementTerms: readonly string[] }>(
-        mobileNetwork.watchVoiceInputDictionary(credentialC, phoneAbort.signal), phoneAbort.signal);
+      const phoneContent = observedProjection(apiC.watchVoiceInputDictionary({}, { signal: phoneAbort.signal, timeoutMs: 0 }), phoneAbort.signal);
       const phoneReadonly = observedProjection<VoiceDictionaryReadOnlyView>(
         mobileNetwork.watchVoiceInputDictionaryReadOnly(credentialC, phoneAbort.signal), phoneAbort.signal);
-      const phonePeers = observedProjection<VoiceDictionaryPeerStatusView>(
-        mobileNetwork.watchVoiceInputDictionaryPeerStatus(credentialC, phoneAbort.signal), phoneAbort.signal);
+      const phonePeers = observedProjection(apiC.watchVoiceInputDictionaryPeerStatus({}, { signal: phoneAbort.signal, timeoutMs: 0 }), phoneAbort.signal);
       phoneStreams.push(phoneContent.done, phoneReadonly.done, phonePeers.done);
       let bridgeObservation = observeProductionDictionary(apiB);
       observations.push(bridgeObservation);
@@ -477,11 +481,11 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
         terms: ["OfficeTerm", "DeleteMe", "Editable"] })).dictionary!;
       await apiA.setVoiceInputDictionarySyncEnabled({ expectedRevision: initialA.revision, enabled: true });
       await apiB.setVoiceInputDictionarySyncEnabled({ expectedRevision: (await readB()).revision, enabled: true });
-      const initialC = await mobileNetwork.addVoiceInputDictionaryTerms(credentialC, (await readC()).revision, ["PhoneTerm"]);
-      await mobileNetwork.setVoiceInputDictionarySyncEnabled(credentialC, initialC.revision, true);
+      const initialC = (await apiC.addVoiceInputDictionaryTerms({ expectedRevision: (await readC()).revision, terms: ["PhoneTerm"] })).dictionary!;
+      await apiC.setVoiceInputDictionarySyncEnabled({ expectedRevision: initialC.revision, enabled: true });
       const invitations = new Map<string, string>();
       if (direct) {
-        for (const api of [apiA, apiB]) {
+        for (const api of [apiA, apiB, apiC]) {
           const status = (await api.getVoiceInputDictionaryPeerStatus({})).status!;
           expect(status.candidates).toEqual([]); expect(status.peers).toEqual([]);
           const port = await dictionaryListenerPort();
@@ -493,25 +497,19 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
           invitations.set(invitation.nodeId, raw);
           expect((await api.getVoiceInputDictionaryPeerStatus({})).status!.candidates).toEqual([]);
         }
-        const statusC = await mobileNetwork.getVoiceInputDictionaryPeerStatus(credentialC);
-        expect(statusC.candidates).toEqual([]); expect(statusC.peers).toEqual([]);
-        const portC = await dictionaryListenerPort();
-        await mobileNetwork.configureVoiceInputDictionaryListener(credentialC, statusC.configurationRevision,
-          { listenPort: portC, host: "127.0.0.1", port: portC });
-        const rawC = await mobileNetwork.getVoiceInputDictionaryPeerInvitation(credentialC);
-        expect(readVoiceDictionaryPeerInvitation(rawC)).toMatchObject({ nodeId: statusC.nodeId, fingerprint: statusC.fingerprint,
-          host: "127.0.0.1", port: portC });
-        invitations.set(statusC.nodeId, rawC);
       } else await vi.waitFor(async () => {
-        const statuses = await Promise.all([apiA.getVoiceInputDictionaryPeerStatus({}), apiB.getVoiceInputDictionaryPeerStatus({})]);
-        const peersC = await mobileNetwork.getVoiceInputDictionaryPeerStatus(credentialC);
+        const statuses = await Promise.all([
+          apiA.getVoiceInputDictionaryPeerStatus({}),
+          apiB.getVoiceInputDictionaryPeerStatus({}),
+          apiC.getVoiceInputDictionaryPeerStatus({})
+        ]);
         expect(statuses[0].status!.candidates.some((candidate) => candidate.nodeId === b.application.serverId)).toBe(true);
         expect(statuses[1].status!.candidates.map((candidate) => candidate.nodeId)).toEqual(expect.arrayContaining([a.application.serverId, c.application.serverId]));
-        expect(peersC.candidates.some((candidate: { nodeId: string }) => candidate.nodeId === b.application.serverId)).toBe(true);
+        expect(statuses[2].status!.candidates.some((candidate) => candidate.nodeId === b.application.serverId)).toBe(true);
       }, { timeout: 12_000, interval: 100 });
       const identityA = (await apiA.getVoiceInputDictionaryPeerStatus({})).status!;
       const identityB = (await apiB.getVoiceInputDictionaryPeerStatus({})).status!;
-      const identityC = await mobileNetwork.getVoiceInputDictionaryPeerStatus(credentialC);
+      const identityC = (await apiC.getVoiceInputDictionaryPeerStatus({})).status!;
       const grant = async (api: E2eClients["voiceInput"], peerId: string, expectedFingerprint: string) => {
         if (direct) return api.grantVoiceInputDictionaryDirectPeer({
           expectedConfigurationRevision: (await api.getVoiceInputDictionaryPeerStatus({})).status!.configurationRevision,
@@ -524,20 +522,7 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
         return api.grantVoiceInputDictionaryPeer({ expectedConfigurationRevision: (await api.getVoiceInputDictionaryPeerStatus({})).status!.configurationRevision,
           peerId, expectedFingerprint });
       };
-      const grantC = async () => {
-        if (direct) {
-          const current = await mobileNetwork.getVoiceInputDictionaryPeerStatus(credentialC);
-          return mobileNetwork.grantVoiceInputDictionaryDirectPeer(credentialC, current.configurationRevision,
-            invitations.get(identityB.nodeId)!, identityB.fingerprint);
-        }
-        await vi.waitFor(async () => {
-          const current = await mobileNetwork.getVoiceInputDictionaryPeerStatus(credentialC);
-          expect(current.candidates.some((candidate: { nodeId: string; fingerprint: string }) =>
-            candidate.nodeId === identityB.nodeId && candidate.fingerprint === identityB.fingerprint)).toBe(true);
-        }, { timeout: 12_000, interval: 100 });
-        const current = await mobileNetwork.getVoiceInputDictionaryPeerStatus(credentialC);
-        return mobileNetwork.grantVoiceInputDictionaryPeer(credentialC, current.configurationRevision, identityB.nodeId, identityB.fingerprint);
-      };
+      const grantC = () => grant(apiC, identityB.nodeId, identityB.fingerprint);
       if (direct) {
         await expect(apiA.grantVoiceInputDictionaryDirectPeer({ expectedConfigurationRevision: identityA.configurationRevision,
           invitation: invitations.get(identityB.nodeId)!, expectedFingerprint: "0".repeat(64) })).rejects.toMatchObject({ code: Code.InvalidArgument });
@@ -571,7 +556,9 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
           const readonlyC = await mobileNetwork.getVoiceInputDictionaryReadOnly(credentialC);
           expect(readonlyA.entries).toEqual(readonlyB.entries); expect(readonlyC.entries).toEqual(readonlyB.entries);
           expect(readonlyA.stateVector).toEqual(readonlyB.stateVector); expect(readonlyC.stateVector).toEqual(readonlyB.stateVector);
-          expect(phoneContent.latest).toEqual(dictionaryC); expect(phoneReadonly.latest).toEqual(readonlyC);
+          expect(phoneContent.latest?.dictionary?.revision).toBe(dictionaryC.revision);
+          expect(phoneContent.latest?.dictionary?.refinementTerms).toEqual(dictionaryC.refinementTerms);
+          expect(phoneReadonly.latest).toEqual(readonlyC);
           expect(bridgeObservation.content.latest?.dictionary).toEqual(dictionaryB);
           expect(bridgeObservation.readonly.latest?.dictionary?.revision).toBe(dictionaryB.revision);
           expect(phoneContent.error).toBeUndefined(); expect(phoneReadonly.error).toBeUndefined(); expect(phonePeers.error).toBeUndefined();
@@ -595,10 +582,10 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
           }
           const peersA = (await apiA.getVoiceInputDictionaryPeerStatus({})).status!;
           const peersB = (await apiB.getVoiceInputDictionaryPeerStatus({})).status!;
-          const peersC = await mobileNetwork.getVoiceInputDictionaryPeerStatus(credentialC);
+          const peersC = (await apiC.getVoiceInputDictionaryPeerStatus({})).status!;
           expect(peersA.peers.map((peer) => peer.peerId)).toEqual([identityB.nodeId]);
           expect(peersB.peers.map((peer) => peer.peerId).sort()).toEqual([identityA.nodeId, identityC.nodeId].sort());
-          expect(peersC.peers.map((peer: { peerId: string }) => peer.peerId)).toEqual([identityB.nodeId]);
+          expect(peersC.peers.map((peer) => peer.peerId)).toEqual([identityB.nodeId]);
           if (direct) {
             for (const status of [peersA, peersB, peersC]) for (const peer of status.peers) {
               expect(peer.online).toBe(true);
@@ -606,9 +593,9 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
               expect(peer.route).toMatchObject({ host: invitation.host, port: invitation.port });
             }
             expect(peersA.candidates.some((candidate) => candidate.nodeId === identityC.nodeId)).toBe(false);
-            expect(peersC.candidates.some((candidate: { nodeId: string }) => candidate.nodeId === identityA.nodeId)).toBe(false);
+            expect(peersC.candidates.some((candidate) => candidate.nodeId === identityA.nodeId)).toBe(false);
           }
-          expect(phonePeers.latest?.configurationRevision).toBe(peersC.configurationRevision);
+          expect(phonePeers.latest?.status?.configurationRevision).toBe(peersC.configurationRevision);
           expect(bridgeObservation.peers.latest?.status?.configurationRevision).toBe(peersB.configurationRevision);
         }, { timeout: 90_000, interval: 100 }); }
         catch (error) {
@@ -651,8 +638,9 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
             actions: [{ action: VoiceInputDictionaryLearningActionType.ADD_CANDIDATE, term: "Concurrent candidate", aliases: ["concurrent spoken"] }] });
         })(),
         (async () => {
-          const edited = await mobileNetwork.editVoiceInputDictionaryEntry(credentialC, offlineC.revision,
-            offlineC.dictionary.entries.find((entry: { text: string }) => entry.text === "Editable")!.id, "Edited offline", ["offline alias"]);
+          const edited = (await apiC.editVoiceInputDictionaryEntry({ expectedRevision: offlineC.revision,
+            entryId: offlineC.dictionary.entries.find((entry: { text: string }) => entry.text === "Editable")!.id,
+            text: "Edited offline", aliases: ["offline alias"] })).dictionary!;
           await mobileNetwork.applyVoiceInputDictionaryLearning(credentialC, edited.revision, [
             { action: "addEntry", term: "DeleteMe", aliases: [], type: "technicalTerm", confidence: "high" },
             { action: "addCandidate", term: "Concurrent candidate", aliases: ["concurrent spoken"], type: "technicalTerm", confidence: "high" }
@@ -706,19 +694,19 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
       const revoked = (await apiB.revokeVoiceInputDictionaryPeer({ peerId: identityC.nodeId, expectedGrantRevision: oldGrant.revision })).status!;
       expect((await readB()).refinementTerms.slice().sort()).toEqual(enabledTerms.slice().sort());
       const isolatedBridgeState = b.application.voiceDictionary!.stateForSync();
-      await mobileNetwork.addVoiceInputDictionaryTerms(credentialC, (await readC()).revision, ["Phone after revoke"]);
+      await apiC.addVoiceInputDictionaryTerms({ expectedRevision: (await readC()).revision, terms: ["Phone after revoke"] });
       await dictionaryIsolationWindow(() => {
         expect(b.application.voiceDictionary!.stateForSync()).toEqual(isolatedBridgeState);
         expect((a.application.voiceDictionary!.snapshot().dictionary.entries).some((entry) => entry.text === "Phone after revoke")).toBe(false);
       });
-      const statusC = await mobileNetwork.getVoiceInputDictionaryPeerStatus(credentialC);
-      await expect(mobileNetwork.syncVoiceInputDictionaryNow(credentialC, statusC.configurationRevision, identityB.nodeId)).rejects.toMatchObject({ code: Code.Unavailable });
-      await mobileNetwork.revokeVoiceInputDictionaryPeer(credentialC, identityB.nodeId, statusC.peers[0].revision);
+      const statusC = (await apiC.getVoiceInputDictionaryPeerStatus({})).status!;
+      await expect(apiC.syncVoiceInputDictionaryNow({ expectedConfigurationRevision: statusC.configurationRevision, peerId: identityB.nodeId })).rejects.toMatchObject({ code: Code.Unavailable });
+      await apiC.revokeVoiceInputDictionaryPeer({ peerId: identityB.nodeId, expectedGrantRevision: statusC.peers[0]!.revision });
       if (!direct) await vi.waitFor(async () => {
         const peersB = (await apiB.getVoiceInputDictionaryPeerStatus({})).status!;
-        const peersC = await mobileNetwork.getVoiceInputDictionaryPeerStatus(credentialC);
+        const peersC = (await apiC.getVoiceInputDictionaryPeerStatus({})).status!;
         expect(peersB.candidates.some((candidate) => candidate.nodeId === identityC.nodeId)).toBe(true);
-        expect(peersC.candidates.some((candidate: { nodeId: string }) => candidate.nodeId === identityB.nodeId)).toBe(true);
+        expect(peersC.candidates.some((candidate) => candidate.nodeId === identityB.nodeId)).toBe(true);
       }, { timeout: 12_000, interval: 100 });
       const renewedB = (await grant(apiB, identityC.nodeId, identityC.fingerprint)).status!;
       await grantC();
@@ -730,20 +718,21 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
       let finalAuthorityB = renewedB;
       if (direct) {
         const authorityB = (await apiB.getVoiceInputDictionaryPeerStatus({})).status!;
-        const authorityC = await mobileNetwork.getVoiceInputDictionaryPeerStatus(credentialC);
+        const authorityC = (await apiC.getVoiceInputDictionaryPeerStatus({})).status!;
         const retainedGrant = authorityB.peers.find((peer) => peer.peerId === identityC.nodeId)!;
         const clearedB = (await apiB.clearVoiceInputDictionaryPeerRoute({ expectedConfigurationRevision: authorityB.configurationRevision,
           peerId: identityC.nodeId })).status!;
-        const clearedC = await mobileNetwork.clearVoiceInputDictionaryPeerRoute(credentialC, authorityC.configurationRevision, identityB.nodeId);
+        const clearedC = (await apiC.clearVoiceInputDictionaryPeerRoute({ expectedConfigurationRevision: authorityC.configurationRevision,
+          peerId: identityB.nodeId })).status!;
         expect(clearedB.peers.find((peer) => peer.peerId === identityC.nodeId)).toMatchObject({ revision: retainedGrant.revision, online: false });
         expect(clearedB.peers.find((peer) => peer.peerId === identityC.nodeId)!.route).toBeUndefined();
-        expect(clearedC.peers[0].route).toBeUndefined();
+        expect(clearedC.peers[0]!.route).toBeUndefined();
         await expect(apiB.clearVoiceInputDictionaryPeerRoute({ expectedConfigurationRevision: authorityB.configurationRevision,
           peerId: identityC.nodeId })).rejects.toMatchObject({ code: Code.Aborted });
-        await expect(mobileNetwork.syncVoiceInputDictionaryNow(credentialC, clearedC.configurationRevision,
-          identityB.nodeId)).rejects.toMatchObject({ code: Code.Unavailable });
+        await expect(apiC.syncVoiceInputDictionaryNow({ expectedConfigurationRevision: clearedC.configurationRevision,
+          peerId: identityB.nodeId })).rejects.toMatchObject({ code: Code.Unavailable });
         const isolatedState = b.application.voiceDictionary!.stateForSync();
-        await mobileNetwork.addVoiceInputDictionaryTerms(credentialC, (await readC()).revision, ["Phone after route clear"]);
+        await apiC.addVoiceInputDictionaryTerms({ expectedRevision: (await readC()).revision, terms: ["Phone after route clear"] });
         await dictionaryIsolationWindow(() => {
           expect(b.application.voiceDictionary!.stateForSync()).toEqual(isolatedState);
           expect(a.application.voiceDictionary!.snapshot().dictionary.entries.some((entry) => entry.text === "Phone after route clear")).toBe(false);
@@ -758,9 +747,9 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
       for (let replay = 0; replay < 2; replay += 1) {
         journeyStage = `replay-${replay + 1}-bridge`;
         await apiB.syncVoiceInputDictionaryNow({ expectedConfigurationRevision: finalAuthorityB.configurationRevision });
-        const currentC = await mobileNetwork.getVoiceInputDictionaryPeerStatus(credentialC);
+        const currentC = (await apiC.getVoiceInputDictionaryPeerStatus({})).status!;
         journeyStage = `replay-${replay + 1}-phone`;
-        await mobileNetwork.syncVoiceInputDictionaryNow(credentialC, currentC.configurationRevision);
+        await apiC.syncVoiceInputDictionaryNow({ expectedConfigurationRevision: currentC.configurationRevision });
       }
       journeyStage = "replay-convergence";
       await converge(finalTerms, 2);

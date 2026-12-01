@@ -1,4 +1,3 @@
-import type { VoiceDictionaryPeerApi } from "@joko/contracts";
 import {
   VoiceInputDictionaryEntrySource,
   VoiceInputDictionaryLearningActionType,
@@ -21,19 +20,9 @@ export interface MobileVoiceDictionarySnapshot {
   readonly refinementTerms: readonly string[];
 }
 
-export interface MobileVoiceDictionaryApi extends VoiceDictionaryPeerApi {
+export interface MobileVoiceDictionaryApi {
   getVoiceInputDictionary(signal?: AbortSignal): Promise<MobileVoiceDictionarySnapshot>;
-  watchVoiceInputDictionary(signal: AbortSignal): AsyncIterable<MobileVoiceDictionarySnapshot>;
-  setVoiceInputDictionarySyncEnabled(expectedRevision: bigint, enabled: boolean, signal?: AbortSignal): Promise<MobileVoiceDictionarySnapshot>;
-  addVoiceInputDictionaryTerms(expectedRevision: bigint, terms: readonly string[], signal?: AbortSignal): Promise<MobileVoiceDictionarySnapshot>;
-  editVoiceInputDictionaryEntry(expectedRevision: bigint, entryId: string, text: string, aliases: readonly string[], signal?: AbortSignal): Promise<MobileVoiceDictionarySnapshot>;
-  deleteVoiceInputDictionaryEntry(expectedRevision: bigint, entryId: string, signal?: AbortSignal): Promise<MobileVoiceDictionarySnapshot>;
   applyVoiceInputDictionaryLearning(expectedRevision: bigint, actions: readonly MobileVoiceDictionaryLearningAction[], signal?: AbortSignal): Promise<MobileVoiceDictionarySnapshot>;
-}
-
-export interface MobileVoiceDictionaryTransport extends MobileVoiceDictionaryApi {
-  readonly ownerKey: string;
-  isCurrent(): boolean;
 }
 
 /** Only a bounded service projection crosses the mobile boundary, never replica state. */
