@@ -391,6 +391,30 @@ describe("Task window preload context and opening receipts", () => {
 });
 
 describe("main application preload deep-link occurrence fence", () => {
+  it("offers appearance migration only to the current main document and rejects packets with extra fields or a retired occurrence", async () => {
+    const loaded = loadPreload("current"), auxiliary = loadPreload("");
+    const api = loaded.exposed["setupAppearance"] as import("@joko/contracts").DesktopAppearanceBridge;
+    expect(auxiliary.exposed["setupAppearance"]).toBeUndefined();
+    const id = "436bfae5-2bf2-4c79-8f66-f343317fa69b", receive = vi.fn(), stop = api.onRequest(receive);
+    const deliver = loaded.listeners.get(DESKTOP_CHANNELS.setupAppearanceRequest)!;
+    const request = { requestId: id, clientStoreId: id, expiresAt: Date.now() + 10_000, kind: "apply",
+      operationKey: "a".repeat(64), bodyHash: "b".repeat(64), values: { uiSize: 18 } };
+    deliver({}, { occurrence: "old", request });
+    deliver({}, { occurrence: "current", request: { ...request, values: { uiSize: 18, wallpaperUrl: "file:///local" } } });
+    deliver({}, { occurrence: "current", request: { ...request, other: true } });
+    expect(receive).not.toHaveBeenCalled();
+    deliver({}, { occurrence: "current", request });
+    expect(receive).toHaveBeenCalledExactlyOnceWith(request);
+    expect(api.authorize(id)).toBe(false);
+    expect(loaded.synchronousChannels).toContain(DESKTOP_CHANNELS.setupAppearanceAuthorize);
+    await api.ready(id);
+    expect(loaded.invoke).toHaveBeenCalledWith(DESKTOP_CHANNELS.setupAppearanceReady, "current", id);
+    await api.reply(id, { kind: "applied", appliedFields: 1, retainedFields: 0 });
+    expect(loaded.invoke).toHaveBeenCalledWith(DESKTOP_CHANNELS.setupAppearanceReply, "current", id, { kind: "applied", appliedFields: 1, retainedFields: 0 });
+    stop();
+    expect(loaded.listeners.has(DESKTOP_CHANNELS.setupAppearanceRequest)).toBe(false);
+  });
+
   it("preserves a bounded public node source through the actual preload delivery", async () => {
     const loaded = loadPreload("document-current");
     loaded.setPending({ documentOccurrence: "document-current", deliveryOccurrence: 1,

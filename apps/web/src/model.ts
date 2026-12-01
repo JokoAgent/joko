@@ -3301,6 +3301,12 @@ export interface SkillDescriptorView {
   readonly revision: bigint;
   readonly approvedRevision: string;
   readonly updatedAt: number;
+  readonly setupMarketOrigin?: {
+    readonly sourceName: string;
+    readonly slug: string;
+    readonly installedVersion?: string;
+    readonly installedContentRevision: string;
+  };
 }
 
 export interface SkillCatalogView {

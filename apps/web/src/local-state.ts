@@ -17,8 +17,12 @@ import {
   type NavigationMode
 } from "./navigation-layout.js";
 import { persistentWebSecretEncryptionAvailable } from "./web-crypto.js";
+import { desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanceValue, readDesktopAppearanceValues,
+  readRendererPreferenceValues, rendererPreferenceFields, type RendererPreferenceField, type RendererPreferenceValues,
+  type DesktopAppearanceField, type DesktopAppearanceRequest, type DesktopAppearanceValues } from "@joko/contracts";
 import type { PendingTaskSharingAction } from "./task-sharing.js";
 import { extensionSettingsProfileKey, parsePendingExtensionSettingsOperation, sameExtensionSettingsOperation, type PendingExtensionSettingsOperation } from "./extension-settings-operation.js";
+import { validSetupSkillOperation, type SetupSkillOperation } from "./setup-skill-migration.js";
 import { composerDocumentPlainText, normalizeComposerDocument } from "./composer-quote-document.js";
 import { normalizeComposerInlineMentionRanges } from "./composer-mention-ranges.js";
 import { normalizeSelectionQuoteDrafts } from "./selection-quote.js";
@@ -65,6 +69,9 @@ const PENDING_EXTENSION_USE_PREFIX = "pending-extension-use\u0000";
 const PENDING_EXTENSION_SUGGESTION_PREFIX = "pending-extension-suggestion\u0000";
 const RECENT_EXTENSION_SUGGESTIONS_PREFIX = "recent-extension-suggestions\u0000";
 const PREFERENCE_STORE = "preferences";
+const setupAppearanceOwner = "setup-appearance-owner";
+const setupAppearanceDefaults = "setup-appearance-explicit-defaults";
+const setupRendererDefaults = "setup-renderer-explicit-defaults";
 const MACHINE_CACHE_STORE = "machine-caches";
 const CURRENT_OBJECT_STORES = [
   PROFILE_STORE,
@@ -447,6 +454,39 @@ function persistedUiPreferences(value: UiPreferences): { -readonly [Key in keyof
   return persisted;
 }
 
+function appearanceDefaults(value: unknown): Set<DesktopAppearanceField> {
+  if (value === undefined) return new Set();
+  if (!Array.isArray(value) || value.length > desktopAppearanceFields.length || value.some(key => !desktopAppearanceFields.includes(key))
+    || new Set(value).size !== value.length) throw new Error("The stored appearance choices cannot be read safely.");
+  return new Set(value);
+}
+
+function readableSetupPreferences(stored: unknown): UiPreferences {
+  const current = normalizeUiPreferences(stored);
+  // The ordinary UI falls back to defaults for an unreadable or newer record.
+  // A remote merge must preserve that record until its owner can read it.
+  if (stored !== undefined && current === DEFAULT_UI_PREFERENCES) throw new Error("The current appearance preferences cannot be read safely.");
+  return current;
+}
+
+type RendererPreferenceMark = RendererPreferenceField | "legacyTheme";
+function rendererDefaults(raw: unknown, stored: unknown): Set<RendererPreferenceMark> {
+  // Older UI rows always included the effective theme, including rows written
+  // for unrelated controls. Protect a possibly chosen dark theme on receipt.
+  if (raw === undefined) return new Set(stored && typeof stored === "object" && "theme" in stored && stored.theme === DEFAULT_UI_PREFERENCES.theme ? ["legacyTheme"] : []);
+  if (!Array.isArray(raw) || raw.length > rendererPreferenceFields.length + 1 || new Set(raw).size !== raw.length
+    || raw.some(key => key !== "legacyTheme" && !rendererPreferenceFields.includes(key))) throw new Error("Unreadable application preference choices.");
+  return new Set(raw);
+}
+
+function publishCommittedPreferences(current: UiPreferences, next: UiPreferences) {
+  if (!sameAppearanceProjection(current, next)) publishAppearancePreferencesChange();
+  if (!sameAppShortcutProjection(current, next)) publishAppShortcutPreferencesChange();
+  if (!sameSessionNotificationPreference(current, next)) publishSessionNotificationPreferenceChange();
+  if (!sameLocalePreference(current, next)) publishLocalePreferenceChange();
+  if (!sameConversationPreferences(current, next)) publishConversationPreferencesChange();
+}
+
 function canonicalUiPreferencesCandidate(value: UiPreferences): UiPreferences {
   if (value.automaticConnectionTarget !== undefined || !Object.hasOwn(value, "automaticConnectionTarget")) return value;
   const { automaticConnectionTarget: _automaticConnectionTarget, ...current } = value;
@@ -671,6 +711,23 @@ export class LocalState {
   }
   readonly #database: IDBDatabase;
   readonly #volatileSecrets = new Map<string, string>();
+  #rendererDocument?: { storeId: string; approvals: Map<string, { bodyHash: string; expiresAt: number; current(): void }> };
+
+  get rendererDocumentStoreId(): string | undefined { return this.#rendererDocument?.storeId; }
+  bindRendererDocument(storeId: string): () => void {
+    if (!isDesktopAppearanceStoreId(storeId)) throw new Error("Invalid application database identity.");
+    const document = { storeId, approvals: new Map<string, { bodyHash: string; expiresAt: number; current(): void }>() };
+    this.#rendererDocument = document;
+    return () => { if (this.#rendererDocument === document) this.#rendererDocument = undefined; };
+  }
+  approveRendererPreferences(storeId: string, operationKey: string, bodyHash: string, expiresAt: number, current: () => void) {
+    current();
+    const owner = this.#rendererDocument;
+    if (!owner || owner.storeId !== storeId || !/^[0-9a-f]{64}$/.test(operationKey) || !/^[0-9a-f]{64}$/.test(bodyHash)
+      || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error("Review these preferences again on this Desktop.");
+    for (const [key, approval] of owner.approvals) if (approval.expiresAt <= Date.now()) owner.approvals.delete(key);
+    owner.approvals.set(operationKey, { bodyHash, expiresAt, current });
+  }
 
   private constructor(database: IDBDatabase) {
     this.#database = database;
@@ -736,6 +793,26 @@ export class LocalState {
       if (saved !== undefined) pending.push(readSetupGroupOperation(groupId, saved));
     }
     return pending;
+  }
+
+  async pendingSetupSkills(profile: ConnectionProfile): Promise<SetupSkillOperation[]> {
+    const prefix = "setup-skill\u0000" + extensionSettingsProfileKey(profile) + "\u0000";
+    const tx = this.#database.transaction(DRAFT_STORE), done = transactionDone(tx);
+    const rows: unknown[] = await requestResult(tx.objectStore(DRAFT_STORE).getAll(IDBKeyRange.bound(prefix, prefix + "\uffff")));
+    await done;
+    if (!rows.every(validSetupSkillOperation)) throw new Error("The saved Skill operation is invalid.");
+    return rows;
+  }
+
+  async writeSetupSkillOperation(profile: ConnectionProfile, record: SetupSkillOperation, action: "claim" | "finish") {
+    if (!validSetupSkillOperation(record)) throw new Error("The Skill operation is invalid.");
+    const key = "setup-skill\u0000" + extensionSettingsProfileKey(profile) + "\u0000" + JSON.stringify([record.backendId, record.name]);
+    const tx = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const saved: unknown = await requestResult(store.get(key));
+    if (action === "claim" && saved === undefined) store.add(record, key);
+    if (action === "finish" && validSetupSkillOperation(saved) && saved.operationId === record.operationId) store.delete(key);
+    await done;
+    if (action === "claim" && saved !== undefined) throw new Error("Check the original Skill operation before starting another.");
   }
 
   async memoryTidyOperation(profile: ConnectionProfile, action: "read" | "claim" | "finish", id?: string): Promise<string | undefined> {
@@ -1430,7 +1507,7 @@ export class LocalState {
    * instead of replacing changes committed by another application window from
    * a stale in-memory snapshot.
    */
-  async mutatePreferences(mutation: UiPreferencesMutation): Promise<UiPreferences> {
+  async mutatePreferences(mutation: UiPreferencesMutation, touched: readonly string[] = []): Promise<UiPreferences> {
     const transaction = this.#database.transaction(PREFERENCE_STORE, "readwrite");
     const store = transaction.objectStore(PREFERENCE_STORE);
     const stored = await requestResult<unknown>(store.get("ui"));
@@ -1438,19 +1515,172 @@ export class LocalState {
     const candidate = canonicalUiPreferencesCandidate(mutation(current));
     const next = normalizeUiPreferences(candidate);
     if (!samePersistedValue(candidate, next)) throw new Error("The UI preference mutation produced an invalid current shape.");
+    const changed = desktopAppearanceFields.filter(key => current[key] !== next[key] || touched.includes(key));
+    if (changed.length) {
+      const selected: unknown = await requestResult(store.get(setupAppearanceDefaults));
+      if (Array.isArray(selected)) {
+        const remaining = selected.filter(key => !changed.includes(key));
+        if (remaining.length !== selected.length) store.put(remaining, setupAppearanceDefaults);
+      }
+    }
+    const rendererEdits = rendererPreferenceFields.filter(key => current[key] !== next[key] || touched.includes(key));
+    {
+      const saved = await requestResult(store.get(setupRendererDefaults));
+      let defaults: Set<RendererPreferenceMark> | undefined;
+      try { defaults = rendererDefaults(saved, stored); } catch { /* Leave unreadable migration metadata intact for its owner. */ }
+      if (defaults) {
+        for (const key of rendererEdits) {
+          // These three ordinary controls persist an explicit choice even when it
+          // matches the product default. The other controls reset on their default.
+          if (key === "theme") defaults.delete("legacyTheme");
+          if (next[key] === DEFAULT_UI_PREFERENCES[key] && (key === "theme" || key === "locale" || key === "sessionNotificationsEnabled")) defaults.add(key);
+          else defaults.delete(key);
+        }
+        if (saved === undefined || rendererEdits.length) store.put([...defaults], setupRendererDefaults);
+      }
+    }
     store.put(persistedUiPreferences(next), "ui");
     await transactionDone(transaction);
-    if (!sameAppearanceProjection(current, next)) publishAppearancePreferencesChange();
-    if (!sameAppShortcutProjection(current, next)) publishAppShortcutPreferencesChange();
-    if (!sameSessionNotificationPreference(current, next)) publishSessionNotificationPreferenceChange();
-    if (!sameLocalePreference(current, next)) publishLocalePreferenceChange();
-    if (!sameConversationPreferences(current, next)) publishConversationPreferencesChange();
+    publishCommittedPreferences(current, next);
     return next;
   }
 
   async readPreferences(): Promise<UiPreferences | undefined> {
     const value = await this.get<unknown>(PREFERENCE_STORE, "ui");
     return value === undefined ? undefined : normalizeUiPreferences(value);
+  }
+
+  /** Registered by the trusted Desktop document before serving any remote reads. */
+  async initializeSetupAppearanceOwner(): Promise<string> {
+    const transaction = this.#database.transaction(PREFERENCE_STORE, "readwrite"), store = transaction.objectStore(PREFERENCE_STORE);
+    let id: unknown = await requestResult(store.get(setupAppearanceOwner));
+    if (id === undefined) { id = crypto.randomUUID(); store.put(id, setupAppearanceOwner); }
+    if (!isDesktopAppearanceStoreId(id)) throw new Error("The local appearance database identity is unreadable.");
+    await transactionDone(transaction);
+    return id;
+  }
+
+  async readSetupAppearance(clientStoreId: string, check: () => void): Promise<DesktopAppearanceValues> {
+    check();
+    const transaction = this.#database.transaction(PREFERENCE_STORE, "readonly"), store = transaction.objectStore(PREFERENCE_STORE);
+    const [owner, stored, selected] = await Promise.all([requestResult(store.get(setupAppearanceOwner)), requestResult(store.get("ui")),
+      requestResult(store.get(setupAppearanceDefaults))]);
+    check();
+    if (owner !== clientStoreId || !isDesktopAppearanceStoreId(owner)) throw new Error("The original appearance database is unavailable.");
+    const settings = readableSetupPreferences(stored), defaults = appearanceDefaults(selected), result: DesktopAppearanceValues = {};
+    for (const key of desktopAppearanceFields) {
+      const value = settings[key];
+      if ((value !== DEFAULT_UI_PREFERENCES[key] || defaults.has(key)) && isDesktopAppearanceValue(key, value)) Object.assign(result, { [key]: value });
+    }
+    return result;
+  }
+
+  async readSetupRendererPreferences(clientStoreId: string, check: () => void, receiving = false): Promise<RendererPreferenceValues> {
+    check();
+    const store = this.#database.transaction(PREFERENCE_STORE).objectStore(PREFERENCE_STORE);
+    const [owner, stored, selected] = await Promise.all([requestResult(store.get(setupAppearanceOwner)), requestResult(store.get("ui")),
+      requestResult(store.get(setupRendererDefaults))]);
+    check();
+    if (owner !== clientStoreId || !isDesktopAppearanceStoreId(owner)) throw new Error("The original application database is unavailable.");
+    const current = readableSetupPreferences(stored), defaults = rendererDefaults(selected, stored);
+    return readRendererPreferenceValues(Object.fromEntries(rendererPreferenceFields
+      .filter(key => (current[key] !== DEFAULT_UI_PREFERENCES[key] || defaults.has(key) || receiving && key === "theme" && defaults.has("legacyTheme"))
+        && (key !== "locale" || current.locale !== "en-XA"))
+      .map(key => [key, current[key]])));
+  }
+
+  async applySetupRendererPreferences(request: Extract<DesktopAppearanceRequest, { kind: "applyPreferences" }>, check: () => void) {
+    const values = readRendererPreferenceValues(request.values), fields = rendererPreferenceFields.filter(key => values[key] !== undefined);
+    if (!fields.length || !/^[0-9a-f]{64}$/.test(request.operationKey) || !/^[0-9a-f]{64}$/.test(request.bodyHash)) throw new Error("Invalid application preference operation.");
+    check();
+    const transaction = this.#database.transaction(PREFERENCE_STORE, "readwrite"), store = transaction.objectStore(PREFERENCE_STORE);
+    const done = transactionDone(transaction); void done.catch(() => {});
+    try {
+      const receiptKey = "setup-renderer-receipt:" + request.operationKey;
+      const [owner, original, stored, selected] = await Promise.all([requestResult(store.get(setupAppearanceOwner)), requestResult(store.get(receiptKey)),
+        requestResult(store.get("ui")), requestResult(store.get(setupRendererDefaults))]);
+      if (!isDesktopAppearanceStoreId(owner) || owner !== request.clientStoreId || this.rendererDocumentStoreId !== owner) throw new Error("The original application database is unavailable.");
+      check();
+      if (original !== undefined) {
+        if (!original || original.bodyHash !== request.bodyHash || !Number.isInteger(original.appliedFields) || !Number.isInteger(original.retainedFields)
+          || original.appliedFields < 0 || original.retainedFields < 0 || original.appliedFields + original.retainedFields !== fields.length) throw new Error("Invalid original preference receipt.");
+        await done;
+        return { kind: "applied", appliedFields: original.appliedFields as number, retainedFields: original.retainedFields as number } as const;
+      }
+      const document = this.#rendererDocument!, approval = document.approvals.get(request.operationKey);
+      let accepted = Boolean(approval && approval.bodyHash === request.bodyHash && Date.now() < approval.expiresAt);
+      if (accepted) { try { approval!.current(); } catch { accepted = false; } }
+      if (!accepted) { await done; return { kind: "reviewRejected" } as const; }
+      const current = readableSetupPreferences(stored), defaults = rendererDefaults(selected, stored), next = { ...current };
+      let appliedFields = 0;
+      for (const key of fields) {
+        if (current[key] !== DEFAULT_UI_PREFERENCES[key] || defaults.has(key) || key === "theme" && defaults.has("legacyTheme")) continue;
+        Object.assign(next, { [key]: values[key] });
+        if (values[key] === DEFAULT_UI_PREFERENCES[key]) defaults.add(key);
+        appliedFields++;
+      }
+      const counts = { appliedFields, retainedFields: fields.length - appliedFields };
+      check();
+      if (appliedFields) { store.put(persistedUiPreferences(next), "ui"); store.put([...defaults], setupRendererDefaults); }
+      store.put({ bodyHash: request.bodyHash, ...counts }, receiptKey);
+      transaction.commit();
+      await done;
+      document.approvals.delete(request.operationKey);
+      publishCommittedPreferences(current, next);
+      return { kind: "applied", ...counts } as const;
+    } catch (error) {
+      try { transaction.abort(); } catch { /* The transaction may have finished. */ }
+      await done.catch(() => {});
+      throw error;
+    }
+  }
+
+  async applySetupAppearance(request: Extract<DesktopAppearanceRequest, { kind: "apply" }>, check: () => void) {
+    const values = readDesktopAppearanceValues(request.values), fields = desktopAppearanceFields.filter(key => values[key] !== undefined);
+    if (!fields.length || !/^[0-9a-f]{64}$/.test(request.operationKey) || !/^[0-9a-f]{64}$/.test(request.bodyHash)) throw new Error("Invalid appearance operation.");
+    check();
+    const transaction = this.#database.transaction(PREFERENCE_STORE, "readwrite"), store = transaction.objectStore(PREFERENCE_STORE);
+    const done = transactionDone(transaction); void done.catch(() => {});
+    try {
+      const receiptKey = "setup-appearance-receipt:" + request.operationKey;
+      const [owner, stored, selected, original] = await Promise.all([requestResult(store.get(setupAppearanceOwner)), requestResult(store.get("ui")),
+        requestResult(store.get(setupAppearanceDefaults)), requestResult(store.get(receiptKey))]);
+      if (!isDesktopAppearanceStoreId(owner) || owner !== request.clientStoreId) throw new Error("The original appearance database is unavailable.");
+      check();
+      if (original !== undefined) {
+        if (!original || original.bodyHash !== request.bodyHash || !Number.isInteger(original.appliedFields) || !Number.isInteger(original.retainedFields)
+          || original.appliedFields < 0 || original.retainedFields < 0 || original.appliedFields + original.retainedFields !== fields.length) {
+          throw new Error("The original appearance receipt has a different body.");
+        }
+        await done;
+        return { appliedFields: original.appliedFields as number, retainedFields: original.retainedFields as number };
+      }
+      const current = readableSetupPreferences(stored), defaults = appearanceDefaults(selected), next = { ...current };
+      let appliedFields = 0;
+      for (const key of fields) {
+        if (current[key] !== DEFAULT_UI_PREFERENCES[key] || defaults.has(key)) continue;
+        Object.assign(next, { [key]: values[key] });
+        if (values[key] === DEFAULT_UI_PREFERENCES[key]) defaults.add(key);
+        appliedFields++;
+      }
+      const counts = { appliedFields, retainedFields: fields.length - appliedFields };
+      check();
+      if (appliedFields) {
+        if (await requestResult(store.get(setupRendererDefaults)) === undefined) store.put([...rendererDefaults(undefined, stored)], setupRendererDefaults);
+        check();
+        store.put(persistedUiPreferences(next), "ui");
+        store.put([...defaults], setupAppearanceDefaults);
+      }
+      store.put({ bodyHash: request.bodyHash, ...counts }, receiptKey);
+      transaction.commit();
+      await done;
+      if (!sameAppearanceProjection(current, next)) publishAppearancePreferencesChange();
+      return counts;
+    } catch (error) {
+      try { transaction.abort(); } catch { /* The transaction may have already finished. */ }
+      await done.catch(() => {});
+      throw error;
+    }
   }
 
   private async originKey(): Promise<CryptoKey> {

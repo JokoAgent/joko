@@ -101,6 +101,8 @@ export interface SkillPublicationJob {
   readonly verdict: SkillPublicationVerdict;
   readonly files: number;
   readonly uncompressedBytes: number;
+  /** Exact published tree after the market slug and version have been written. */
+  readonly publishedTreeRevision?: string;
   readonly archiveBytes: number;
   readonly attempt: number;
   readonly retryOfJobId?: string;
@@ -729,7 +731,8 @@ export class SkillPublicationManager {
       await lease.assertCurrent(signal);
       await this.#phase(jobId, "packaging", {
         files: inspection.files,
-        uncompressedBytes: inspection.bytes
+        uncompressedBytes: inspection.bytes,
+        publishedTreeRevision: inspection.revision
       });
       const archivePath = join(working, "package.tgz");
       await createSkillPublicationArchive(snapshotRoot, archivePath, signal);
@@ -792,7 +795,7 @@ export class SkillPublicationManager {
   async #phase(
     jobId: string,
     state: Extract<SkillPublicationState, "snapshotting" | "packaging" | "scanning">,
-    progress?: { readonly files: number; readonly uncompressedBytes: number; readonly archiveBytes?: number }
+    progress?: { readonly files: number; readonly uncompressedBytes: number; readonly archiveBytes?: number; readonly publishedTreeRevision?: string }
   ): Promise<void> {
     const job = await this.#transition(jobId, (current) => {
       const { error: _error, completedAt: _completedAt, ...base } = current;
@@ -803,6 +806,7 @@ export class SkillPublicationManager {
         ...(progress === undefined ? {} : {
           files: progress.files,
           uncompressedBytes: progress.uncompressedBytes,
+          ...(progress.publishedTreeRevision === undefined ? {} : { publishedTreeRevision: progress.publishedTreeRevision }),
           ...(progress.archiveBytes === undefined ? {} : { archiveBytes: progress.archiveBytes })
         }),
         updatedAt: this.#now()
@@ -1003,6 +1007,7 @@ function publicJob(value: StoredSkillPublicationJob, finalSwitched: boolean): Sk
     verdict: value.verdict,
     files: value.files,
     uncompressedBytes: value.uncompressedBytes,
+    ...(value.publishedTreeRevision === undefined ? {} : { publishedTreeRevision: value.publishedTreeRevision }),
     archiveBytes: value.archiveBytes,
     attempt: value.attempt,
     ...(value.retryOfJobId === undefined ? {} : { retryOfJobId: value.retryOfJobId }),
@@ -1425,7 +1430,7 @@ function validateStoredCatalog(value: unknown, maximumRecords: number): StoredSk
 function validateStoredJob(value: unknown): StoredSkillPublicationJob {
   const object = strictObject(value, [
     "id", "revision", "state", "authority", "metadata", "access", "gates", "verdict",
-    "files", "uncompressedBytes", "archiveBytes", "attempt", "retryOfJobId", "intent", "result",
+    "files", "uncompressedBytes", "publishedTreeRevision", "archiveBytes", "attempt", "retryOfJobId", "intent", "result",
     "createdAt", "updatedAt", "completedAt", "error"
   ], "Skill publication job");
   const id = normalizedJobId(stringValue(object.id, "Skill publication job ID"));
@@ -1481,6 +1486,8 @@ function validateStoredJob(value: unknown): StoredSkillPublicationJob {
     verdict,
     files,
     uncompressedBytes,
+    ...(object.publishedTreeRevision === undefined ? {} : {
+      publishedTreeRevision: contentRevision(stringValue(object.publishedTreeRevision, "Published Skill tree revision"), "Published Skill tree revision") }),
     archiveBytes,
     attempt,
     ...(retryOfJobId === undefined ? {} : { retryOfJobId }),

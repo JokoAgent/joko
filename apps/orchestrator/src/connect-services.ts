@@ -403,6 +403,7 @@ import {
   type SkillSessionDetails as NativeSkillSessionDetails
 } from "./skill-manager.js";
 import type { SkillLearningManager, SkillLearningRun as NativeSkillLearningRun } from "./skill-learning-manager.js";
+import { setupGlobalSkill } from "./setup-global-skills.js";
 import {
   SkillMarketError,
   type PreparedSkillMarketInstallation,
@@ -1155,6 +1156,7 @@ interface OperationOutcome {
   readonly providerAccountReset?: AccountResetResult;
   readonly providerModelWithdrawalReview?: ProviderModelWithdrawalReview;
   readonly browserTransferBinaryBase64?: string;
+  readonly skillDescriptorBinaryBase64?: string;
   readonly skillReplacedId?: string;
   readonly skillRecoveryId?: string;
 }
@@ -2265,6 +2267,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         const result = await applyDesktopSetup({ peers: dependencies.devicePeers, store: dependencies.store, controller: authenticated,
           operationId: request.operationId, mutation, group: mutation.payload.value.group, signal: context.signal, startedBodyHash: existing?.bodyHash,
           fence: () => { dependencies.connections.fence(authenticated); validatePreconditions(dependencies.store, mutation); } });
+        if (result.value === undefined) return { operation: storedOperation(result.operation, authenticated.id, publicMutation) };
         return { operation: toProtoOperation(dependencies, result.operation, publicMutation, result.value, now()) };
       }
       if (existing !== undefined) {
@@ -5821,8 +5824,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return { run: mapSkillLearningRun(run) };
     },
     listSkills: async (request, context) => {
-      authenticate(context);
-      if (dependencies.skills === undefined) {
+      const connection = authenticate(context);
+      if (dependencies.skills === undefined || (request.setupGlobalOnly && !dependencies.piResources)) {
         return { skills: [], catalogRevision: toProtoRevision(0n), page: emptyPage(request.page) };
       }
       const requestedQuery = request.query ?? "";
@@ -5832,14 +5835,53 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const scope = request.scope === undefined ? undefined : nativeSkillScope(request.scope);
       const snapshot = await skillEffect(() => dependencies.skills!.reconcile());
       const query = requestedQuery.trim().toLocaleLowerCase("en-US");
-      const values = snapshot.skills
+      const candidates = snapshot.skills
         .filter((entry) => backendId === "" || entry.backendId === backendId)
         .filter((entry) => targetId === "" || entry.targetId === targetId)
-        .filter((entry) => scope === undefined || entry.scope === scope)
-        .filter((entry) => query === "" || `${entry.name}\n${entry.sourceLabel}\n${entry.backendId}`.toLocaleLowerCase("en-US").includes(query))
-        .map(mapSkillDescriptor);
-      const result = paginate(values, request.page);
-      return { skills: result.values, catalogRevision: toProtoRevision(snapshot.revision), page: result.page };
+        .filter((entry) => scope === undefined || entry.scope === scope);
+      const matches = (entry: Pick<NativeSkillCatalogEntry, "name" | "sourceLabel" | "backendId">) => !query
+        || `${entry.name}\n${entry.sourceLabel}\n${entry.backendId}`.toLocaleLowerCase("en-US").includes(query);
+      if (!request.setupGlobalOnly) {
+        const result = paginate(candidates.filter(matches).map(mapSkillDescriptor), request.page);
+        return { skills: result.values, catalogRevision: toProtoRevision(snapshot.revision), page: result.page };
+      }
+      const legacy = new Map<string, NativeSkillMarketEntryIdentity>();
+      const values = candidates.flatMap(entry => {
+        const portable = setupGlobalSkill(entry, dependencies.piResources!, dependencies.skillMarket, dependencies.skillPublication);
+        if (!portable) return [];
+        const descriptor = mapSkillDescriptor({ ...entry, name: portable.name, sourceLabel: portable.name });
+        if (!matches(descriptor)) return [];
+        if (portable.origin) descriptor.setupMarketOrigin = portable.origin;
+        if (portable.legacyPublication) legacy.set(entry.id, portable.legacyPublication);
+        return [descriptor];
+      });
+      // Publication and market visibility can change without revising the installed Resource.
+      const digest = createHash("sha256").update(String(snapshot.revision));
+      for (const item of values) digest.update(toBinary(contract.SkillDescriptorSchema, item));
+      const revision = BigInt("0x" + digest.digest("hex")).toString();
+      const fingerprint = createHash("sha256").update(JSON.stringify([backendId, targetId, scope, query])).digest("hex");
+      const kind = "setup-global-skills", window = revisionPageWindow(request.page, kind, revision, fingerprint, MAX_PAGE_SIZE);
+      const selected = values.slice(window.offset, window.offset + window.size), next = window.offset + selected.length;
+      for (const skill of selected) {
+        const identity = legacy.get(skill.skillId);
+        if (!identity || !dependencies.skillMarket) continue;
+        try {
+          const preview = await dependencies.skillMarket.openPreview(connection.id, identity, context.signal);
+          try {
+            authenticate(context);
+            dependencies.skillMarket.getEntry(identity);
+            skill.setupMarketOrigin!.installedContentRevision = preview.snapshotRevision;
+          }
+          finally { await dependencies.skillMarket.closePreview(connection.id, preview.id); }
+        } catch (error) {
+          context.signal.throwIfAborted();
+          if (!(error instanceof SkillMarketError)) throw error;
+          skill.setupMarketOrigin = undefined;
+        }
+      }
+      return { skills: selected, catalogRevision: toProtoRevision(snapshot.revision), setupGlobalOnly: true, page: create(contract.PageInfoSchema, {
+        totalSize: BigInt(values.length), nextPageToken: next < values.length ? encodeRevisionPageToken(kind, revision, fingerprint, next) : ""
+      }) };
     },
     openSkill: async (request, context) => {
       const connection = authenticate(context);
@@ -7590,12 +7632,15 @@ function operationResult(
         break;
       }
       case "skill": {
-        const item = dependencies.piResources?.get(outcome.entityId);
-        if (item !== undefined && item.kind === "skill") {
+        const resource = outcome.skillDescriptorBinaryBase64 === undefined ? dependencies.piResources?.get(outcome.entityId) : undefined;
+        const skill = outcome.skillDescriptorBinaryBase64 === undefined ? resource?.kind === "skill"
+          ? mapSkillDescriptor(skillCatalogEntryFromResource(resource)) : undefined
+          : fromBinary(contract.SkillDescriptorSchema, Buffer.from(outcome.skillDescriptorBinaryBase64, "base64"));
+        if (skill && skill.skillId === outcome.entityId) {
           payload = {
             case: "skill",
             value: create(contract.SkillMutationResultSchema, {
-              skill: mapSkillDescriptor(skillCatalogEntryFromResource(item)),
+              skill,
               replacedSkillId: outcome.skillReplacedId ?? "",
               recoveryId: outcome.skillRecoveryId ?? ""
             })
@@ -8051,6 +8096,8 @@ export function outcomeFromRecord(record: OperationRecord<unknown>): OperationOu
       ...(stringValue(response["browserTransferBinaryBase64"]) === undefined
         ? {}
         : { browserTransferBinaryBase64: stringValue(response["browserTransferBinaryBase64"]) }),
+      ...(stringValue(response["skillDescriptorBinaryBase64"]) === undefined
+        ? {} : { skillDescriptorBinaryBase64: stringValue(response["skillDescriptorBinaryBase64"]) }),
       ...(stringValue(response["skillReplacedId"]) === undefined
         ? {}
         : { skillReplacedId: stringValue(response["skillReplacedId"]) }),
@@ -11958,8 +12005,7 @@ function setupComputerFacts(dependencies: ConnectServiceDependencies) {
   return {
     newComputer: !configured && !catalog?.recoveredFromCorruption && added.length === 0,
     hasSetupItems: Boolean(configured || added.some(entry => entry.source === "market")
-      || resources.some(resource => resource.kind === "skill" && (resource.scope === "global" || resource.scope === "user")
-        && ["installed", "loaded", "disabled", "update_available"].includes(resource.state))
+      || resources.some(resource => resource.kind === "skill" && dependencies.piResources?.setupGlobalSkill(resource.id))
       || dependencies.remoteHosts?.hasConfiguredHosts() || dependencies.providers?.hasConfiguredNativeApiKey())
   };
 }
@@ -15805,6 +15851,9 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
     case "autoUpdate":
     case "updateChannel":
     case "menubar":
+    case "windowBehavior":
+    case "appearance":
+    case "rendererPreferences":
       throw new ConnectError("Desktop settings require their managed native owner.", Code.FailedPrecondition);
     case "modelCatalogOverrides": {
       const owner = dependencies.modelCatalogImageInput;
@@ -23348,8 +23397,7 @@ async function dispatchMutation(
           const currentResourceId = prepared.plan.resourcePreview.currentResource?.resourceId;
           return {
             accepted: true,
-            resultCase: "skill",
-            entityId: resource.id,
+            ...skillReceiptFields(resource),
             ...(currentResourceId === undefined || currentResourceId === resource.id
               ? {}
               : { skillReplacedId: currentResourceId })
@@ -25275,6 +25323,12 @@ async function preparedResourceEffectOperation(
   }
 }
 
+function skillReceiptFields(resource: NativePiResourceDescriptor) {
+  const skill = mapSkillDescriptor(skillCatalogEntryFromResource(resource));
+  return { resultCase: "skill" as const, entityId: resource.id,
+    skillDescriptorBinaryBase64: Buffer.from(toBinary(contract.SkillDescriptorSchema, skill)).toString("base64") };
+}
+
 async function preparedSkillEffectOperation<T>(
   dependencies: ConnectServiceDependencies,
   operationId: string,
@@ -25305,8 +25359,7 @@ async function preparedSkillEffectOperation<T>(
       const replacedResourceId = "resource" in content ? content.replacedResourceId : undefined;
       return {
         accepted: true,
-        resultCase: "skill",
-        entityId: resource.id,
+        ...skillReceiptFields(resource),
         ...(replacedResourceId === undefined ? {} : { skillReplacedId: replacedResourceId }),
         ...(prepared.recoveryId === undefined ? {} : { skillRecoveryId: prepared.recoveryId })
       } satisfies OperationOutcome;

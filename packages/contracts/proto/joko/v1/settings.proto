@@ -989,6 +989,9 @@ message SetupSettingsOverrides {
   SetupDesktopToggleSetting auto_update = 16;
   SetupDesktopToggleSetting update_channel = 17;
   SetupDesktopMenubarSetting menubar = 18;
+  SetupDesktopWindowBehaviorSetting window_behavior = 19;
+  SetupDesktopAppearanceSetting appearance = 20;
+  SetupRendererPreferences renderer_preferences = 21;
   // An unreadable or oversized group was omitted from this snapshot.
   bool partial = 64;
 }
@@ -1010,6 +1013,75 @@ message SetupDesktopMenubarSourceList {
   repeated string ids = 1;
   // Preview only. Unresolved local identities never leave their Desktop.
   uint32 unavailable_count = 2;
+}
+
+message SetupDesktopWindowCloseSetting {
+  enum Choice {
+    CHOICE_UNSPECIFIED = 0;
+    CHOICE_ASK = 1;
+    CHOICE_QUIT = 2;
+    CHOICE_TRAY = 3;
+    CHOICE_MINIMIZE = 4;
+  }
+  optional Choice choice = 1;
+}
+
+message SetupDesktopWindowBehaviorSetting {
+  string owner_device_id = 1;
+  // Submessage presence identifies a readable native setting on this platform.
+  // An absent choice is a supported preference with no local override.
+  SetupToggleSetting swallow_activation_click = 2;
+  SetupDesktopWindowCloseSetting windows_close_behavior = 3;
+  SetupDesktopWindowCloseSetting linux_close_behavior = 4;
+}
+
+message SetupDesktopAppearanceSetting {
+  string owner_device_id = 1;
+  // Durable identity of the current application document's preference database.
+  string client_store_id = 2;
+  optional string ui_family = 3;
+  optional string code_family = 4;
+  optional string terminal_family = 5;
+  optional uint32 ui_size = 6;
+  optional uint32 code_size = 7;
+  optional uint32 terminal_size = 8;
+  optional double window_zoom = 9;
+}
+
+// Read from the current source application document. Only the destination
+// document that reviewed this item can accept it into its own database.
+message SetupRendererPreferences {
+  enum Locale {
+    LOCALE_UNSPECIFIED = 0;
+    LOCALE_SYSTEM = 1;
+    LOCALE_EN = 2;
+    LOCALE_ZH_CN = 3;
+  }
+  enum SendShortcut {
+    SEND_SHORTCUT_UNSPECIFIED = 0;
+    SEND_SHORTCUT_ENTER = 1;
+    SEND_SHORTCUT_MODIFIER_ENTER = 2;
+  }
+  enum FollowUp {
+    FOLLOW_UP_UNSPECIFIED = 0;
+    FOLLOW_UP_QUEUE = 1;
+    FOLLOW_UP_STEER = 2;
+  }
+  enum WebLink {
+    WEB_LINK_UNSPECIFIED = 0;
+    WEB_LINK_SIDEBAR = 1;
+    WEB_LINK_EXTERNAL = 2;
+  }
+  string owner_device_id = 1;
+  string client_store_id = 2;
+  optional ThemePreference theme = 3;
+  optional Locale locale = 4;
+  optional bool session_notifications_enabled = 5;
+  optional bool stream_fade_enabled = 6;
+  optional bool message_nav_rail_enabled = 7;
+  optional SendShortcut composer_send_shortcut = 8;
+  optional FollowUp composer_follow_up_behavior = 9;
+  optional WebLink web_link_open_preference = 10;
 }
 
 message SetupDesktopMenubarSetting {

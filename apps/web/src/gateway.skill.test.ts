@@ -14,6 +14,23 @@ import { describe, expect, it, vi } from "vitest";
 import { createOrchestratorGateway } from "./gateway.js";
 
 describe("Skill gateway", () => {
+  it("only adopts a Global Skills setup page when the service acknowledges the narrow read", async () => {
+    let acknowledge = false;
+    const gateway = await mount(async (method, input) => {
+      if (method === "getSnapshot") return { snapshot: {} };
+      if (method !== "listSkills") throw new Error("Unexpected request");
+      expect(input).toMatchObject({ scope: ResourceScope.GLOBAL, setupGlobalOnly: true });
+      return { skills: [{ ...protoSkill(), name: "writer", sourceLabel: acknowledge ? "writer" : "/private/project",
+        setupMarketOrigin: { sourceName: "receiving-registry", slug: "writer", installedContentRevision: "sha256:" + "a".repeat(64) } }],
+        setupGlobalOnly: acknowledge, catalogRevision: { value: 3n }, page: { totalSize: 1n } };
+    });
+    try {
+      const read = () => gateway.readSetupGlobalSkills!(new AbortController().signal);
+      expect(await read()).toBeUndefined();
+      acknowledge = true; expect(await read()).toMatchObject([{ name: "writer", setupMarketOrigin: { sourceName: "receiving-registry" } }]);
+    } finally { gateway.disconnect(); }
+  });
+
   it("maps path-private Skill content and revision-fences every mutation", async () => {
     const requests: Array<{ readonly method: string; readonly input: any }> = [];
     const gateway = await mount(async (method, input) => {

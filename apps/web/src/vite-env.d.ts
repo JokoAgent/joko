@@ -530,6 +530,7 @@ interface JokoDesktopApi {
     onAction(listener: (action: import("@joko/contracts").DesktopMenubarAction) => void): () => void;
     onSettings(listener: (settings: import("@joko/contracts").MenubarSettings) => void): () => void;
   };
+  readonly setupAppearance?: import("@joko/contracts").DesktopAppearanceBridge;
   readonly loginItem?: {
     get(): Promise<JokoDesktopLoginItemState>;
     set(enabled: boolean): Promise<JokoDesktopLoginItemState>;

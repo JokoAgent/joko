@@ -13,7 +13,8 @@ export async function firstPortablePreview(api: Pick<SetupMigrationApi, "sources
     try { plan = await api.preview(source.id, signal, true); }
     catch { signal.throwIfAborted(); assertCurrent(); continue; }
     signal.throwIfAborted(); assertCurrent();
-    if (plan.groups.some(group => group.fields.some(field => field.status === "ready"))) return { sourceId: source.id, plan };
+    if (plan.groups.some(group => group.fields.some(field => field.status === "ready"))
+      || plan.skills?.items.some(skill => skill.status === "toggle" || skill.status === "install")) return { sourceId: source.id, plan };
   }
   return undefined;
 }

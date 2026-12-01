@@ -4,13 +4,13 @@ import * as contract from "@joko/contracts";
 import type { ConnectionRecord, OperationalStore } from "@joko/store";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 
-type DesktopGroup = Extract<contract.ApplySetupSettingsGroupMutation["group"], { case: "autoUpdate" | "updateChannel" | "menubar" }>;
+type DesktopGroup = Extract<contract.ApplySetupSettingsGroupMutation["group"], { case: "autoUpdate" | "updateChannel" | "menubar" | "windowBehavior" | "appearance" | "rendererPreferences" }>;
 export function isDesktopSetupGroup(group: contract.ApplySetupSettingsGroupMutation["group"]): group is DesktopGroup {
-  return group.case === "autoUpdate" || group.case === "updateChannel" || group.case === "menubar";
+  return group.case === "autoUpdate" || group.case === "updateChannel" || group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences";
 }
 
 export async function desktopSetupSnapshot(peers: DevicePeerOwner, controller: ConnectionRecord, signal: AbortSignal,
-  owner = peers.captureDesktopSetup(controller)): Promise<Partial<Pick<contract.SetupSettingsOverrides, "partial" | "autoUpdate" | "updateChannel" | "menubar">>> {
+  owner = peers.captureDesktopSetup(controller)): Promise<Partial<Pick<contract.SetupSettingsOverrides, "partial" | DesktopGroup["case"]>>> {
   if (!owner) return {};
   const capability = contract.DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS;
   try {
@@ -19,10 +19,17 @@ export async function desktopSetupSnapshot(peers: DevicePeerOwner, controller: C
         capability, effect: contract.DevicePeerEffectKind.READ_ONLY, action: { case: "readDesktopSetupSettings", value: {} } }) });
     const result = response.outcome === "completed" ? response.value as contract.DevicePeerAgentResult["payload"] : undefined;
     if (result?.case !== "desktopSetupSettings" || !isMessage(result.value, contract.DevicePeerDesktopSetupSettingsResultSchema)) return { partial: true };
-    const { autoUpdate, updateChannel, menubar, partial } = result.value, id = owner.identity.targetDeviceId;
-    if ([autoUpdate, updateChannel, menubar].some(group => group && group.ownerDeviceId !== id)) return { partial: true };
+    const { autoUpdate, updateChannel, menubar, windowBehavior, appearance, rendererPreferences, partial } = result.value, id = owner.identity.targetDeviceId;
+    if ([autoUpdate, updateChannel, menubar, windowBehavior, appearance, rendererPreferences].some(group => group && group.ownerDeviceId !== id)
+      || appearance && !contract.isDesktopAppearanceStoreId(appearance.clientStoreId)) return { partial: true };
     owner.assertCurrent(); signal.throwIfAborted();
-    return { autoUpdate, updateChannel, menubar, ...(partial || !autoUpdate || !updateChannel ? { partial: true } : {}) };
+    if (appearance && contract.desktopAppearanceFields.some(key => appearance[key] !== undefined && !contract.isDesktopAppearanceValue(key, appearance[key]))) {
+      return { autoUpdate, updateChannel, menubar, windowBehavior, partial: true };
+    }
+    if (rendererPreferences) {
+      try { contract.decodeRendererPreferences(rendererPreferences); } catch { return { autoUpdate, updateChannel, menubar, windowBehavior, appearance, partial: true }; }
+    }
+    return { autoUpdate, updateChannel, menubar, windowBehavior, appearance, rendererPreferences, ...(partial || !autoUpdate || !updateChannel ? { partial: true } : {}) };
   } catch { signal.throwIfAborted(); return { partial: true }; }
 }
 
@@ -35,10 +42,15 @@ export async function applyDesktopSetup(options: { peers: DevicePeerOwner; store
   }
   let fieldCount = 1;
   let actionGroup: contract.DevicePeerApplyDesktopSetupSettingAction["group"];
-  if (group.case === "menubar") {
-    try { fieldCount = Object.keys(contract.menubarSetupPatch(group.value)).length; }
-    catch { throw new ConnectError("Choose supported menu bar preferences and resolved source identities.", Code.InvalidArgument); }
-    actionGroup = { case: "menubar", value: group.value };
+  if (group.case === "rendererPreferences" && controller.deviceId !== ownerDeviceId) {
+    throw new ConnectError("Review these application preferences on their receiving Desktop.", Code.PermissionDenied);
+  }
+  if (group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences") {
+    try { fieldCount = Object.keys(group.case === "menubar" ? contract.menubarSetupPatch(group.value) : group.case === "windowBehavior"
+      ? contract.desktopWindowSetupPatch(group.value) : group.case === "appearance" ? contract.desktopAppearanceSetupPatch(group.value)
+      : contract.decodeRendererPreferences(group.value, true)).length; }
+    catch { throw new ConnectError("Choose supported native preferences for one destination.", Code.InvalidArgument); }
+    actionGroup = group;
   } else {
     if (group.value.enabled === undefined) throw new ConnectError("Choose an explicit Desktop setting.", Code.InvalidArgument);
     actionGroup = { case: group.case, value: group.value.enabled };
@@ -48,12 +60,17 @@ export async function applyDesktopSetup(options: { peers: DevicePeerOwner; store
   const check = () => { options.fence(); owner.assertCurrent(); signal.throwIfAborted(); };
   check();
   let bodyHash = options.startedBodyHash;
-  if (!bodyHash) {
-    if (group.case === "menubar") {
-      const current = await desktopSetupSnapshot(peers, controller, signal, owner);
-      check();
-      if (current.menubar?.ownerDeviceId !== ownerDeviceId) throw new ConnectError("The destination Desktop menu bar is unavailable.", Code.FailedPrecondition);
+  if (!bodyHash && (group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences")) {
+    const current = await desktopSetupSnapshot(peers, controller, signal, owner);
+    check();
+    if (current[group.case]?.ownerDeviceId !== ownerDeviceId || group.case === "windowBehavior" &&
+      contract.desktopWindowSetupFields.some(field => group.value[field] && !current.windowBehavior?.[field])
+      || group.case === "appearance" && current.appearance?.clientStoreId !== group.value.clientStoreId
+      || group.case === "rendererPreferences" && current.rendererPreferences?.clientStoreId !== group.value.clientStoreId) {
+      throw new ConnectError("The destination Desktop does not expose these native settings.", Code.FailedPrecondition);
     }
+  }
+  if (!bodyHash) {
     const claim = store.claimAuthorizedDeferredEffectOperation<{ accepted: boolean; setupSettingsGroup: { appliedFields: number; retainedFields: number } }>(
       controller.id, controller.authKeyDigest, { id: operationId, kind: "applySetupSettingsGroup", body: mutation }, check);
     if (!claim.claimed) return { operation: claim.operation, value: claim.value, replayed: true };
@@ -78,8 +95,18 @@ export async function applyDesktopSetup(options: { peers: DevicePeerOwner; store
       throw new ConnectError("The destination Desktop has not confirmed the original settings operation.", Code.Unavailable);
     }
     const { copied } = payload.value;
-    const appliedFields = group.case === "menubar" ? payload.value.appliedFields : copied ? 1 : 0;
-    const retainedFields = group.case === "menubar" ? payload.value.retainedFields : copied ? 0 : 1;
+    if (payload.value.rendererReviewRejected) {
+      if (group.case !== "rendererPreferences" || copied || payload.value.appliedFields !== undefined || payload.value.retainedFields !== undefined) {
+        throw new ConnectError("The destination Desktop returned an inconsistent review receipt.", Code.Unavailable);
+      }
+      check();
+      store.failEffectOperation(operationId, bodyHash, new Error("The reviewing document confirmed no matching approval or prior receipt."));
+      return { operation: store.getOperation<{ accepted: boolean; setupSettingsGroup: { appliedFields: number; retainedFields: number } }>(operationId),
+        value: undefined, replayed: false };
+    }
+    const counted = group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences";
+    const appliedFields = counted ? payload.value.appliedFields : copied ? 1 : 0;
+    const retainedFields = counted ? payload.value.retainedFields : copied ? 0 : 1;
     if (appliedFields === undefined || retainedFields === undefined || appliedFields + retainedFields !== fieldCount) {
       throw new ConnectError("The destination Desktop has not confirmed the selected fields.", Code.Unavailable);
     }

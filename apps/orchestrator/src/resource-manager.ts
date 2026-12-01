@@ -130,6 +130,7 @@ interface StoredSkillMarketSource {
   readonly entryContentRevision: string;
   readonly installedContentRevision: string;
   readonly sourceName: string;
+  readonly registryName?: string;
   readonly slug: string;
   readonly relativeParent?: string;
 }
@@ -257,6 +258,7 @@ export interface PiMarketSkillSourceInput {
   readonly entryRevision: bigint;
   readonly entryContentRevision: string;
   readonly sourceName: string;
+  readonly registryName?: string;
   readonly slug: string;
   readonly version: string;
   readonly candidateRoot: string;
@@ -770,6 +772,19 @@ export class PiResourceManager {
   get(resourceId: string): PiResourceDescriptor {
     this.#assertInitialized();
     return publicResource(this.#require(resourceId));
+  }
+
+  setupGlobalSkill(resourceId: string) {
+    this.#assertInitialized();
+    const record = this.#records.get(resourceId);
+    if (!record || record.kind !== "skill" || record.scope === "project"
+      || record.targetId !== undefined || !["installed", "loaded", "disabled", "update_available"].includes(record.state)
+      || !["local", "skill_market", "learned"].includes(record.source.kind)) return;
+    const source = record.source;
+    return { market: source.kind === "skill_market" ? {
+      sourceId: source.sourceId, entryId: source.entryId, registryName: source.registryName, slug: source.slug,
+      installedVersion: record.version, installedContentRevision: source.installedContentRevision
+    } : undefined };
   }
 
   get maximumFiles(): number {
@@ -5537,7 +5552,7 @@ function validateStoredExtensionSourcePackage(value: StoredExtensionSourcePackag
 }
 
 function normalizeStoredSkillMarketSource(
-  value: Pick<PiMarketSkillSourceInput, "sourceId" | "sourceRevision" | "entryId" | "entryRevision" | "entryContentRevision" | "sourceName" | "slug"> & { readonly relativeParent?: string },
+  value: Pick<PiMarketSkillSourceInput, "sourceId" | "sourceRevision" | "entryId" | "entryRevision" | "entryContentRevision" | "sourceName" | "registryName" | "slug"> & { readonly relativeParent?: string },
   installedContentRevision = value.entryContentRevision
 ): StoredSkillMarketSource {
   const sourceName = nonBlank(value.sourceName, "Skill market source name");
@@ -5551,6 +5566,7 @@ function normalizeStoredSkillMarketSource(
     entryContentRevision: normalizedContentRevision(value.entryContentRevision, "Skill market entry content revision"),
     installedContentRevision: normalizedContentRevision(installedContentRevision, "Installed market Skill content revision"),
     sourceName,
+    ...(value.registryName === undefined ? {} : { registryName: nonBlank(value.registryName, "Skill market registry name") }),
     slug: portableSkillName(value.slug),
     ...(value.relativeParent === undefined ? {} : { relativeParent: portableProjectSkillParent(value.relativeParent) })
   };
@@ -5567,6 +5583,7 @@ function validateStoredSkillMarketSource(value: StoredSkillMarketSource): Stored
     entryRevision: BigInt(value.entryRevision),
     entryContentRevision: value.entryContentRevision,
     sourceName: value.sourceName,
+    registryName: value.registryName,
     slug: value.slug,
     ...(value.relativeParent === undefined ? {} : { relativeParent: value.relativeParent })
   }, value.installedContentRevision);
