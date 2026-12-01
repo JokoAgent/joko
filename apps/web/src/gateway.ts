@@ -7148,6 +7148,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return mapExtensionMainViewSurface(response.surface);
   }
 
+  async requestExtensionForm(surfaceId: string, spec: import("@joko/contracts").ExtensionFormSpec, signal: AbortSignal): Promise<import("@joko/contracts").RequestExtensionFormResponse> {
+    const scope = this.captureActionScope(signal);
+    const result = await createClient(ExtensionService, scope.transport).requestExtensionForm({ surfaceId, spec }, { signal: scope.signal, timeoutMs: 605_000 });
+    scope.signal.throwIfAborted();
+    return result;
+  }
+
   async openExtensionTaskView(extensionId: string, expectedRevision: bigint, sessionId: string, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView> {
     const scope = this.captureActionScope(signal), client = createClient(ExtensionService, scope.transport);
     const response = await client.openExtensionTaskView({ extensionId, expectedRevision: { value: expectedRevision }, sessionId }, { signal: scope.signal });

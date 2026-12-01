@@ -5,7 +5,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { extensionSettingsSdkSource } from "@joko/contracts";
 
 import type { ExtensionLibraryDescriptor, ExtensionMainViewDescriptor, ExtensionTaskViewDescriptor, ExtensionSettingsDescriptor, ExtensionRoutineEventsDescriptor, ExtensionRuntimeDescriptor } from "./extension-surface-manifest.js";
-import { EXTENSION_VIEW_LIFECYCLE_ASSET, EXTENSION_VIEW_LIFECYCLE_SCRIPT } from "./extension-view-lifecycle.js";
+import { EXTENSION_VIEW_LIFECYCLE_ASSET, EXTENSION_VIEW_LIFECYCLE_SCRIPT, MOBILE_SETTINGS_LIFECYCLE_SCRIPT } from "./extension-view-lifecycle.js";
 import { inspectPiPackageCatalog } from "./pi-package-compatibility.js";
 import { isolatedExtensionDocument } from "./extension-main-view-document.js";
 import type { PiInstalledPackageLease, PiResourceManager } from "./resource-manager.js";
@@ -29,6 +29,7 @@ export const EXTENSION_MAIN_VIEW_CONTENT_SECURITY_POLICY = [
 
 export interface ExtensionMainViewAuthority {
   readonly extensionId: string;
+  readonly form?: true;
   readonly resourceId: string;
   readonly backendId: string;
   readonly backendRevision: bigint;
@@ -290,12 +291,14 @@ export class ExtensionMainViewManager {
         const settingsBridgeScript = input.authority.settings === undefined ? undefined : Buffer.from(extensionSettingsSdkSource(
           (extension.runtime?.network?.secrets ?? []).filter(secret => secret.source !== "oauth" && secret.check !== undefined).map(secret => secret.key)
         ), "utf8");
+        const authority = copyAuthority(input.authority);
+        const installedAuthority = extension.form ? { ...authority, form: true as const } : authority;
         for (const previous of previousViews) await this.#destroy(previous);
         this.#surfaces.set(id, {
           id,
           tokenDigest: tokenDigest(token),
           endpoint,
-          authority: copyAuthority(input.authority),
+          authority: installedAuthority,
           connectionId: input.connectionId,
           ...(settingsBridgeScript === undefined ? {} : { settingsBridgeScript }),
           ...(input.authority.taskView === undefined ? {} : { taskContextScript: Buffer.from(`(() => {
@@ -312,7 +315,7 @@ export class ExtensionMainViewManager {
         return {
           id,
           extensionId: input.authority.extensionId,
-          authority: copyAuthority(input.authority),
+          authority: copyAuthority(installedAuthority),
           endpoint,
           ...(input.authority.mainView.title === undefined ? {} : { title: input.authority.mainView.title }),
           ...(input.authority.mainView.icon === undefined ? {} : { icon: input.authority.mainView.icon }),
@@ -369,6 +372,11 @@ export class ExtensionMainViewManager {
     });
   }
 
+  surfaceLifetime(surfaceId: string, connectionId: string): AbortSignal | undefined {
+    const surface = this.#surfaces.get(surfaceId);
+    return surface?.connectionId === connectionId ? surface.lifetime.signal : undefined;
+  }
+
   isSurfaceCurrent(surfaceId: string, connectionId: string): boolean {
     const surface = this.#surfaces.get(surfaceId);
     return !this.#closed && surface !== undefined && surface.connectionId === connectionId
@@ -396,10 +404,11 @@ export class ExtensionMainViewManager {
         throw new ExtensionMainViewError(404, "Extension main view not found.");
       }
       if (surface.lifetime.signal.aborted) throw new ExtensionMainViewError(410, "Extension main view was revoked.");
+      const lifecycleScript = surface.authority.mobileSettings ? MOBILE_SETTINGS_LIFECYCLE_SCRIPT : EXTENSION_VIEW_LIFECYCLE_SCRIPT;
       if (input.assetPath === EXTENSION_VIEW_LIFECYCLE_ASSET && surface.authority.runtime === undefined && surface.authority.routineEvents === undefined) {
         if (input.isolatedDocument === true || input.materializeAsset === "style" || input.inlineStyle !== undefined) throw new ExtensionMainViewError(404, "Extension transform type does not match its asset.");
-        return { status: 200, mimeType: MIME_TYPES[".js"]!, contentLength: EXTENSION_VIEW_LIFECYCLE_SCRIPT.byteLength,
-          ...(input.method === "HEAD" ? {} : { body: Buffer.from(EXTENSION_VIEW_LIFECYCLE_SCRIPT) }), headers: surfaceHeaders(), lifetime: surface.lifetime.signal };
+        return { status: 200, mimeType: MIME_TYPES[".js"]!, contentLength: lifecycleScript.byteLength,
+          ...(input.method === "HEAD" ? {} : { body: Buffer.from(lifecycleScript) }), headers: surfaceHeaders(), lifetime: surface.lifetime.signal };
       }
       const inlineStyle = input.method === "POST" && input.materializeAsset === "style" && input.inlineStyle !== undefined;
       if (input.method !== "GET" && input.method !== "HEAD" && !inlineStyle) throw new ExtensionMainViewError(405, "Extension main views allow only read requests.");
@@ -481,7 +490,7 @@ export class ExtensionMainViewManager {
             if (path === LIBRARY_BRIDGE_ASSET && surface.authority.library !== undefined) return { body: LIBRARY_BRIDGE_SCRIPT, mimeType: MIME_TYPES[".js"]! };
             if (path === SETTINGS_BRIDGE_ASSET && surface.settingsBridgeScript !== undefined) return { body: surface.settingsBridgeScript, mimeType: MIME_TYPES[".js"]! };
             if (path === TASK_CONTEXT_ASSET && surface.taskContextScript !== undefined) return { body: surface.taskContextScript, mimeType: MIME_TYPES[".js"]! };
-            if (path === EXTENSION_VIEW_LIFECYCLE_ASSET && injectLifecycle) return { body: EXTENSION_VIEW_LIFECYCLE_SCRIPT, mimeType: MIME_TYPES[".js"]! };
+            if (path === EXTENSION_VIEW_LIFECYCLE_ASSET && injectLifecycle) return { body: lifecycleScript, mimeType: MIME_TYPES[".js"]! };
             let pending = read.get(path);
             if (pending === undefined) {
               if (read.size >= 1024) throw new ExtensionMainViewError(413, "Extension asset graph is too large.");

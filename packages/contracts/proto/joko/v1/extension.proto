@@ -694,6 +694,84 @@ message ExtensionMainViewSurface {
   optional string task_session_id = 14;
 }
 
+message ExtensionFormOption {
+  string value = 1;
+  string label = 2;
+}
+message ExtensionFormField {
+  // text, textarea, select, choice, switch or list.
+  string type = 1;
+  string key = 2;
+  string label = 3;
+  optional string hint = 4;
+  optional string placeholder = 5;
+  bool required = 6;
+  optional uint32 max_length = 7;
+  repeated ExtensionFormOption options = 8;
+  optional string item_label = 9;
+  optional string add_text = 10;
+  optional uint32 max_items = 11;
+  repeated ExtensionFormField fields = 12;
+}
+message ExtensionFormValues {
+  map<string, ExtensionFormValue> entries = 1;
+}
+message ExtensionFormRows {
+  repeated ExtensionFormValues items = 1;
+}
+message ExtensionFormValue {
+  oneof kind {
+    string text = 1;
+    bool checked = 2;
+    ExtensionFormRows rows = 3;
+  }
+}
+message ExtensionFormAction {
+  string id = 1;
+  string text = 2;
+  bool danger = 3;
+  optional string confirm = 4;
+  optional string icon = 5;
+}
+message ExtensionFormSpec {
+  string title = 1;
+  optional string description = 2;
+  repeated ExtensionFormField fields = 3;
+  ExtensionFormValues values = 4;
+  optional string submit_text = 5;
+  optional string cancel_text = 6;
+  ExtensionFormAction action = 7;
+}
+message RequestExtensionFormRequest {
+  string surface_id = 1;
+  ExtensionFormSpec spec = 2;
+}
+message RequestExtensionFormResponse {
+  // submit, cancel, action, or empty on failure.
+  string outcome = 1;
+  optional string error_code = 2;
+  ExtensionFormValues values = 3;
+  optional string action_id = 4;
+}
+message WatchDesktopExtensionFormsRequest {
+  string document_id = 1;
+}
+message WatchDesktopExtensionFormsResponse {
+  string request_id = 1;
+  // An absent spec dismisses the original request on this document.
+  ExtensionFormSpec spec = 2;
+  string extension_name = 3;
+}
+message AnswerDesktopExtensionFormRequest {
+  string document_id = 1;
+  string request_id = 2;
+  string outcome = 3;
+  ExtensionFormValues values = 4;
+}
+message AnswerDesktopExtensionFormResponse {
+  bool resolved = 1;
+}
+
 // Generic Extension projection. Executable bytes and secrets are deliberately
 // absent: owner carries only exact Resource/MCP references and setup carries
 // protected credential readiness.

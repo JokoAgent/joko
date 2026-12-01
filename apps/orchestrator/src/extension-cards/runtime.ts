@@ -29,6 +29,8 @@ import type { ExtensionTargets } from "../extension-targets.js";
 import type { ExtensionText } from "../extension-text.js";
 import type { ExtensionProjectPolicies } from "../extension-project-policy.js";
 import type { ExtensionDeviceSync } from "../extension-device-sync.js";
+import type { ExtensionFormHost } from "../extension-form-host.js";
+import { decodeExtensionFormValues, parseExtensionForm } from "@joko/contracts";
 import { extensionTaskViewInstallation, type ExtensionTaskViewDispatcher } from "../extension-task-view-dispatcher.js";
 import type { ExtensionNodeWorkers } from "./node-workers.js";
 
@@ -98,6 +100,7 @@ interface Options {
   readonly tasks?: Pick<ExtensionTasks, "installation" | "request" | "drain">;
   readonly targets?: Pick<ExtensionTargets, "request" | "drain">;
   readonly deviceSync?: Pick<ExtensionDeviceSync, "request" | "setActive" | "invalidatePlugin">;
+  readonly forms?: ExtensionFormHost;
   readonly nodeWorkers?: ExtensionNodeWorkers;
   readonly text?: Pick<ExtensionText, "oneshot">;
   readonly extraDirectories?: Pick<ExtraDirectoryManager, "resolveSelection" | "listForTarget">;
@@ -279,7 +282,7 @@ export class ExtensionCardRuntime {
         try {
           if (provider.tools.length) instance.unregister = this.options.registerProvider(provider);
           if (subscriptions.items.length) void this.#drainSubscriptions(instance);
-          if (authority.runtime.tasks || authority.runtime.text || authority.runtime.deviceSync || authority.runtime.subscribe?.hooks.length
+          if (authority.runtime.tasks || authority.runtime.text || authority.runtime.deviceSync || authority.runtime.form || authority.runtime.subscribe?.hooks.length
             || provider.tools.length === 0 && authority.taskViewInstallation !== undefined) await this.#ensure(instance);
         }
         catch { this.#retire(instance); this.#instances.delete(id); }
@@ -360,7 +363,7 @@ export class ExtensionCardRuntime {
     });
     await page.addInitScript({ content: `(${EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE})(${JSON.stringify({ agent: instance.authority.runtime.agent === true, network: instance.authority.runtime.network !== undefined,
       node: instance.authority.nodeApproved, downloads: instance.authority.nodeApproved && (instance.authority.runtime.network?.hosts.length ?? 0) > 0,
-      tasks: !!instance.authority.runtime.tasks, targets: instance.authority.runtime.targets === true, text: !!instance.authority.runtime.text, deviceSync: instance.authority.runtime.deviceSync === true, taskView: instance.authority.taskViewInstallation !== undefined, messageHooks: instance.authority.runtime.subscribe?.hooks ?? [] })})` });
+      form: instance.authority.runtime.form === true, tasks: !!instance.authority.runtime.tasks, targets: instance.authority.runtime.targets === true, text: !!instance.authority.runtime.text, deviceSync: instance.authority.runtime.deviceSync === true, taskView: instance.authority.taskViewInstallation !== undefined, messageHooks: instance.authority.runtime.subscribe?.hooks ?? [] })})` });
     if (instance.authority.runtime.mail) await page.addInitScript({ content: `${MAIL_COMPOSE_RUNTIME_SOURCE}\nObject.defineProperty(window, "jokoMail", { value: jokoMail, writable: false, configurable: false });` });
     await page.goto(url.href, { waitUntil: "load", timeout: 15_000 }); this.#assert(instance);
     return page;
@@ -388,6 +391,17 @@ export class ExtensionCardRuntime {
     const request = payload as Record<string, unknown>, id = instance.authority.surface.extensionId;
     const current = () => { this.#assert(instance); };
     switch (request.type) {
+      case "form-request": {
+        if (!instance.authority.runtime.form) return { ok: false, errorCode: "PERMISSION_DENIED" };
+        if (!this.options.forms || "mobilePageId" in request) return { ok: false, errorCode: "UNAVAILABLE" };
+        let spec;
+        try { spec = parseExtensionForm(request); } catch { return { ok: false, errorCode: "INVALID_REQUEST" }; }
+        const owner = this.#requestOwner(instance, request.callId);
+        const result = await this.options.forms.request(id, instance.authority.name, spec, owner.signal, owner.assertCurrent);
+        if (result.errorCode) return { ok: false, errorCode: result.errorCode };
+        return { ok: true, outcome: result.outcome, ...(result.values && { values: decodeExtensionFormValues(result.values) }),
+          ...(result.actionId && { action: result.actionId }) };
+      }
       case "task-view-request": {
         const installation = instance.authority.taskViewInstallation;
         if (!installation || !this.options.taskViews) return { ok: false, errorCode: "PERMISSION_DENIED" };

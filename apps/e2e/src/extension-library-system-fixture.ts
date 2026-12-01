@@ -28,6 +28,7 @@ export const LIBRARY_PACKAGE_NAME = "@joko-e2e/library-surface";
 export const LIBRARY_EXTENSION_LABEL = "Library Surface";
 
 export interface ExtensionLibrarySystemFixtureOptions {
+  readonly desktopForms?: boolean;
   readonly rootDirectory?: string;
   readonly webDirectory?: string;
   readonly keepRoot?: boolean;
@@ -90,7 +91,7 @@ export class ExtensionLibrarySystemFixture {
         mkdir(dataDirectory, { recursive: true })
       ]);
       await writeFile(join(workspaceDirectory, "README.md"), "# Extension Library system E2E\n", { flag: "a" });
-      await writeLibraryPackageCatalog(catalogDirectory);
+      await writeLibraryPackageCatalog(catalogDirectory, options.desktopForms === true);
       const config: OrchestratorConfig = {
         host: "127.0.0.1",
         port: 0,
@@ -113,7 +114,7 @@ export class ExtensionLibrarySystemFixture {
         webDirectory: options.webDirectory ?? join(rootDirectory, "web-not-used-by-connect-e2e"),
         corsOrigins: []
       };
-      application = await createOrchestratorApplication(config);
+      application = await createOrchestratorApplication(config, { desktopExtensionForms: options.desktopForms });
       const pairingCodes = new Map<string, string>();
       removePairingListener = application.connections.onPairingIssued((challenge) => {
         pairingCodes.set(challenge.id, challenge.code);
@@ -193,7 +194,7 @@ export class ExtensionLibrarySystemFixture {
 }
 
 export async function installLibraryExtension(
-  fixture: ExtensionLibrarySystemFixture,
+  fixture: Pick<ExtensionLibrarySystemFixture, "catalogDirectory">,
   paired: PairedClient
 ): Promise<ExtensionCatalogEntry> {
   const sourceCatalog = await paired.clients.extension.listExtensionSources({ page: { pageSize: 100 } });
@@ -291,7 +292,7 @@ export function requireInstalledLibraryExtension(catalog: {
   return installed;
 }
 
-async function writeLibraryPackageCatalog(catalogDirectory: string): Promise<void> {
+export async function writeLibraryPackageCatalog(catalogDirectory: string, form: boolean): Promise<void> {
   const packageDirectory = join(catalogDirectory, "packages", "library-surface");
   const viewDirectory = join(packageDirectory, "view");
   await Promise.all([
@@ -317,6 +318,7 @@ async function writeLibraryPackageCatalog(catalogDirectory: string): Promise<voi
           extensions: [{
             entry: "extensions/index.js",
             mainView: { html: "view/index.html", title: "Library chain", icon: "layout" },
+            ...(form && { form: true }),
             library: { schemaVersion: 1 }
           }]
         }

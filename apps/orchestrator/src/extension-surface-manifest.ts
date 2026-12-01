@@ -112,6 +112,7 @@ export interface ExtensionRecommendationDescriptor {
 export interface ExtensionSurfaceBinding {
   /** Exact package-relative runtime Extension entry. */
   readonly entry: string;
+  readonly form?: true;
   readonly mainView?: ExtensionMainViewDescriptor;
   readonly taskView?: ExtensionTaskViewDescriptor;
   readonly settings?: ExtensionSettingsDescriptor;
@@ -170,7 +171,8 @@ export function parseExtensionSurfaceManifest(
   const result: ExtensionSurfaceBinding[] = [];
   for (const rawBinding of surfaces.extensions) {
     const binding = requirePlainObject(rawBinding, "Extension surface declaration");
-    requireExactKeys(binding, ["entry", "mainView", "taskView", "settings", "library", "routineEvents", "runtime", "recommendations", "taskEngines"], ["entry"], "Extension surface declaration");
+    requireExactKeys(binding, ["entry", "mainView", "taskView", "settings", "library", "routineEvents", "runtime", "recommendations", "taskEngines", "form"], ["entry"], "Extension surface declaration");
+    if (binding.form !== undefined && binding.form !== true) throw new Error("Extension form permission must be true when declared.");
     const entry = requirePortablePath(binding.entry, "Extension surface entry");
     if (!EXTENSION_SUFFIXES.has(extname(entry).toLowerCase())) throw new Error("Extension surface entry has an unsupported file type.");
     if (!discoveredEntries.has(entry)) throw new Error("Extension surface entry does not exactly match a discovered Extension.");
@@ -216,7 +218,9 @@ export function parseExtensionSurfaceManifest(
       ? undefined
       : validateExtensionRecommendations(binding.recommendations).items;
     const routineEvents = binding.routineEvents === undefined ? undefined : parseExtensionRoutineEvents(binding.routineEvents);
-    const runtime = binding.runtime === undefined ? undefined : parseExtensionRuntime(binding.runtime, taskView !== undefined);
+    const rawRuntime = binding.runtime === undefined ? undefined : requirePlainObject(binding.runtime, "Extension runtime");
+    if (rawRuntime?.form !== undefined) throw new Error("Declare form on the extension surface.");
+    const runtime = rawRuntime === undefined ? undefined : parseExtensionRuntime({ ...rawRuntime, ...(binding.form ? { form: true } : {}) }, taskView !== undefined);
     const taskEngines = binding.taskEngines === undefined ? undefined : parseExtensionTaskEngines(binding.taskEngines);
     if (taskEngines?.some(engine => discoveredEntries.has(engine.entry) || !discoveredFiles.has(engine.entry))) {
       throw new Error("Task engines must use inspected Node files separate from the package's Pi extensions.");
@@ -234,6 +238,7 @@ export function parseExtensionSurfaceManifest(
     if (routineEvents && !discoveredFiles.has(routineEvents.html)) throw new Error("Routine publisher HTML is not an inspected regular package file.");
     result.push({
       entry,
+      ...(binding.form === true ? { form: true } : {}),
       ...(mainView === undefined ? {} : { mainView }),
       ...(taskView === undefined ? {} : { taskView }),
       ...(settings === undefined ? {} : { settings }),
@@ -303,11 +308,12 @@ function parseAccountWorker(value: unknown): ExtensionEngineAccountWorker {
 
 export function parseExtensionRuntime(value: unknown, taskViewAvailable = false): ExtensionRuntimeDescriptor {
   const raw = requirePlainObject(value, "Extension runtime");
-  requireExactKeys(raw, ["html", "tools", "card", "mail", "mailReader", "agent", "network", "node", "tasks", "targets", "text", "showTaskPreferences", "deviceSync", "pick", "image", "subscribe"], ["html", "tools"], "Extension runtime");
+  requireExactKeys(raw, ["html", "tools", "card", "mail", "mailReader", "agent", "network", "node", "tasks", "targets", "text", "showTaskPreferences", "deviceSync", "pick", "image", "subscribe", "form"], ["html", "tools"], "Extension runtime");
+  if (raw.form !== undefined && raw.form !== true) throw new Error("Extension form permission is invalid.");
   const html = requirePortablePath(raw.html, "Extension runtime HTML");
   if (extname(html) !== ".html" || posix.dirname(html) === ".") throw new Error("Extension runtime HTML must be in a self-contained directory.");
   const subscribe = raw.subscribe === undefined ? undefined : parseMessageSubscription(raw.subscribe);
-  if (!Array.isArray(raw.tools) || raw.tools.length > 64 || raw.tools.length === 0 && !taskViewAvailable && raw.tasks === undefined && raw.text === undefined && raw.deviceSync === undefined && raw.pick === undefined && raw.image === undefined && subscribe === undefined) throw new Error("Extension runtime must declare a tool or a supported capability.");
+  if (!Array.isArray(raw.tools) || raw.tools.length > 64 || raw.tools.length === 0 && !taskViewAvailable && raw.tasks === undefined && raw.text === undefined && raw.deviceSync === undefined && raw.pick === undefined && raw.image === undefined && subscribe === undefined && !raw.form) throw new Error("Extension runtime must declare a tool or a supported capability.");
   const tools = raw.tools.map(item => {
     const tool = requirePlainObject(item, "Extension tool");
     requireExactKeys(tool, ["name", "description", "inputSchema", "readOnly"], ["name", "description", "inputSchema"], "Extension tool");
@@ -357,6 +363,7 @@ export function parseExtensionRuntime(value: unknown, taskViewAvailable = false)
   return { html, tools, ...(card === undefined ? {} : { card }), ...(raw.mail === true ? { mail: true } : {}), ...(mailReader ? { mailReader } : {}), ...(raw.agent === true ? { agent: true } : {}), ...(network ? { network } : {}),
     ...(node === undefined ? {} : { node }), ...(raw.deviceSync === true ? { deviceSync: true } : {}),
     ...(raw.pick === true ? { pick: true } : {}),
+    ...(raw.form === true ? { form: true } : {}),
     ...(raw.image === undefined ? {} : { image: ["generate"] as const }),
     ...(raw.targets === true ? { targets: true } : {}),
     ...(subscribe === undefined ? {} : { subscribe }),
@@ -592,6 +599,7 @@ function requireExactKeys(
 /** Resident logic runs in a separate browser sandbox, without Node or UI authority. */
 export interface ExtensionRuntimeDescriptor {
   readonly html: string;
+  readonly form?: true;
   readonly tools: readonly { readonly name: string; readonly description: string; readonly inputSchema: Readonly<Record<string, unknown>>; readonly readOnly: boolean }[];
   readonly card?: { readonly externalLinks?: true };
   readonly mail?: true;

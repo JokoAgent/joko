@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowLeft, ExternalLink, Menu, RefreshCcw } from "lucide
 import { createConnectionFetch, ExtensionSettingsRejected, extensionSettingsReadOnly, readExtensionLibraryVideo } from "@joko/connection-transport";
 import { EXTENSION_LIBRARY_FILE_NOT_FOUND, ErrorInfoSchema, parseExtensionSettingsBridgeRequest, type ExtensionSettingsDirectoryChoice } from "@joko/contracts";
 import { ExtensionSettingsDirectoryDialog } from "./ExtensionSettingsDirectoryDialog.js";
+import { decodeExtensionFormValues, parseExtensionForm } from "@joko/contracts";
 import { sameExtensionSettingsOperation, type PendingExtensionSettingsOperation } from "../extension-settings-operation.js";
 import { mountIsolatedSurface } from "../isolated-surface.js";
 import { bindExtensionSurfaceResources } from "../extension-main-view-resource-bridge.js";
@@ -588,6 +589,31 @@ export function ExtensionMainViewPage({
 
   const extension = "extension" in state ? state.extension : undefined;
   const declaredTitle = taskSessionId === undefined ? extension?.mainView?.title : extension?.taskView?.title;
+  useEffect(() => {
+    const frame = frameRef.current, owner = ownerDocument.defaultView;
+    if (state.phase !== "ready" || !frame || !owner) return;
+    const abort = new AbortController(), seen = new Set<string>();
+    const current = () => !abort.signal.aborted && liveOwnerRef.current === controllerOwner && frameRef.current === frame
+      && frame.isConnected && surfaceRef.current?.id === state.surface.id;
+    const listener = async (event: MessageEvent) => {
+      const msg = event.data;
+      if (!current() || !frame.contentWindow || event.source !== frame.contentWindow || event.origin !== "null" || msg?.type !== "joko:extension-form"
+        || msg.version !== 1 || typeof msg.id !== "string" || !/^form_[a-f0-9]{32}$/u.test(msg.id) || seen.has(msg.id) || seen.size >= 4096) return;
+      seen.add(msg.id);
+      const reply = (result: unknown) => { if (current()) frame.contentWindow?.postMessage({ type: "joko:extension-form-result", version: 1, id: msg.id, result }, "*"); };
+      if (ownerDocument.visibilityState === "hidden") { reply({ ok: false, errorCode: "UNAVAILABLE" }); return; }
+      let spec;
+      try { spec = parseExtensionForm(msg.spec); } catch { reply({ ok: false, errorCode: "INVALID_REQUEST" }); return; }
+      try {
+        const result = await controller.requestExtensionForm(state.surface.id, spec, abort.signal);
+        reply(result.errorCode ? { ok: false, errorCode: result.errorCode } : { ok: true, outcome: result.outcome,
+          ...(result.values && { values: decodeExtensionFormValues(result.values) }), ...(result.actionId && { action: result.actionId }) });
+      } catch { reply({ ok: false, errorCode: "UNAVAILABLE" }); }
+    };
+    owner.addEventListener("message", listener);
+    return () => { abort.abort(); owner.removeEventListener("message", listener); };
+  }, [controller, controllerOwner, frameRevision, ownerDocument, state]);
+
   const title = (state.phase === "ready" ? state.surface.title : undefined)
     ?? declaredTitle ?? extension?.name ?? t("extensions.mainView.title");
   const back = (): void => controller.navigate({ kind: "tools", extensionId });

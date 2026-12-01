@@ -130,6 +130,7 @@ async function main(): Promise<void> {
     );
     application = await createOrchestratorApplication(config, {
       desktopManagedExtensionContext: desktopHostedEphemeral,
+      desktopExtensionForms: desktopHosted,
       resolveOutboundProxy: (upstreamUrl) => resolveOutboundProxy(upstreamUrl)
     });
   } catch (error) {

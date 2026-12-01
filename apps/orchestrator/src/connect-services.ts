@@ -5311,6 +5311,51 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const connection = authenticate(context);
       return { closed: dependencies.extensionDirectoryPicker?.close(request.pickerId, connection.id) ?? false };
     },
+    requestExtensionForm: async (request, context) => {
+      const connection = authenticate(context);
+      const views = dependencies.extensionMainViews;
+      if (!views) return { errorCode: "UNAVAILABLE" };
+      const surface = await views.getSurface(request.surfaceId, connection.id, undefined, context.signal);
+      const lifetime = views.surfaceLifetime(surface.id, connection.id);
+      const original = dependencies.extensionCatalog?.get(surface.extensionId);
+      if (!original?.installed || !original.enabled || !surface.authority.form) return { errorCode: "PERMISSION_DENIED" };
+      if (!lifetime || !application.extensionForms || surface.authority.mobileSettings || surface.authority.runtime || surface.authority.routineEvents) return { errorCode: "UNAVAILABLE" };
+      const assertCurrent = () => {
+        dependencies.connections.fence(connection);
+        assertCurrentExtensionMainViewAuthority(dependencies, surface.authority);
+        const actual = dependencies.extensionCatalog?.get(surface.extensionId);
+        if (!views.isSurfaceCurrent(surface.id, connection.id) || !actual?.enabled || actual.revision !== original.revision) {
+          throw new ConnectError("The original plugin form is no longer available.", Code.FailedPrecondition);
+        }
+      };
+      let spec;
+      try { spec = contract.parseExtensionForm({ ...request.spec, values: contract.decodeExtensionFormValues(request.spec?.values) }); }
+      catch { return { errorCode: "INVALID_REQUEST" }; }
+      const revoked = new AbortController();
+      const stop = dependencies.connections.onRevoked(connection.id, () => revoked.abort());
+      try { return await application.extensionForms.request(original.id, original.name, spec, AbortSignal.any([context.signal, lifetime, revoked.signal]), assertCurrent); }
+      finally { stop(); }
+    },
+    watchDesktopExtensionForms: async function* (request, context) {
+      const connection = authenticate(context), proof = context.requestHeader.get(DESKTOP_HOST_AUTHORIZATION_HEADER) ?? undefined;
+      const assertCurrent = () => { context.signal.throwIfAborted(); dependencies.connections.fence(connection); requireDesktopHostAuthentication(dependencies, connection, proof); };
+      assertCurrent();
+      if (!/^[a-zA-Z0-9._:-]{1,256}$/u.test(request.documentId)) throw invalidArgument("A Desktop document is required.");
+      if (!application.extensionForms) throw new ConnectError("Plugin forms require a managed Desktop.", Code.Unimplemented);
+      const queue = new AsyncEventQueue<contract.WatchDesktopExtensionFormsResponse>(context.signal, 16);
+      const stop = application.extensionForms.watch({ connectionId: connection.id, documentId: request.documentId, assertCurrent,
+        send: event => { if (!queue.push(event)) throw new Error("The Desktop document closed."); } });
+      const revoke = dependencies.connections.onRevoked(connection.id, () => { stop(); queue.close(); });
+      try {
+        yield create(contract.WatchDesktopExtensionFormsResponseSchema, { requestId: "", extensionName: "" });
+        for (let event = await queue.next(); event !== undefined; event = await queue.next()) { assertCurrent(); yield event; }
+      } finally { stop(); revoke(); queue.close(); }
+    },
+    answerDesktopExtensionForm: (request, context) => {
+      const connection = authenticate(context);
+      requireDesktopHostAuthentication(dependencies, connection, context.requestHeader.get(DESKTOP_HOST_AUTHORIZATION_HEADER) ?? undefined);
+      return { resolved: application.extensionForms?.answer(connection.id, request) ?? false };
+    },
     setDesktopExtensionHostLocale: (request, context) => {
       const connection = authenticate(context);
       requireDesktopHostAuthentication(dependencies, connection, context.requestHeader.get(DESKTOP_HOST_AUTHORIZATION_HEADER) ?? undefined);

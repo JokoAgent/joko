@@ -326,6 +326,8 @@ const mainDocumentOccurrenceValue: unknown = ipcRenderer.sendSync(
 const mainDocumentOccurrence = isDesktopDeepLinkOccurrence(mainDocumentOccurrenceValue)
   ? mainDocumentOccurrenceValue
   : undefined;
+const formDocumentValue: unknown = ipcRenderer.sendSync("joko:extension-forms:document", mainDocumentPreloadClaim);
+const formDocument = isDesktopDeepLinkOccurrence(formDocumentValue) ? formDocumentValue : undefined;
 const openWithDocumentOccurrenceValue: unknown = process.platform === "win32"
   ? ipcRenderer.sendSync(DESKTOP_CHANNELS.openWithCaptureDocument, mainDocumentPreloadClaim)
   : undefined;
@@ -422,6 +424,18 @@ const desktopApi = Object.freeze({
       return () => { ipcRenderer.removeListener("joko:region-capture:attachment", receive); };
     }
   }) } : {}),
+  ...(formDocument === undefined ? {} : { extensionForms: Object.freeze({
+    watch: (serverId: string, nonce: string, receive: (bytes: Uint8Array) => void): Promise<void> => {
+      const listen = (_event: Electron.IpcRendererEvent, document: unknown, id: unknown, bytes: unknown) => {
+        if (document === formDocument && id === nonce && bytes instanceof Uint8Array && bytes.byteLength <= 4 * 1024 * 1024) receive(bytes);
+      };
+      ipcRenderer.on("joko:extension-forms:event", listen);
+      return ipcRenderer.invoke("joko:extension-forms:watch", formDocument, serverId, nonce)
+        .finally(() => ipcRenderer.removeListener("joko:extension-forms:event", listen));
+    },
+    close: (nonce: string): Promise<void> => ipcRenderer.invoke("joko:extension-forms:close", formDocument, nonce),
+    answer: (nonce: string, bytes: Uint8Array): Promise<boolean> => ipcRenderer.invoke("joko:extension-forms:answer", formDocument, nonce, bytes)
+  }) }),
   ...(mainDocumentOccurrence === undefined ? {} : { localAgents: Object.freeze({
     list: (): Promise<{ readonly origin: string; readonly applications: ListDesktopLocalAgentsResponse }> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsList, mainDocumentOccurrence),

@@ -12,6 +12,7 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
   const workerRequest = (type, { callId, ...payload } = {}) => request({ type, callId, payload });
   Object.defineProperty(window, "joko", { value: Object.freeze({
     send: payload => request(payload),
+    ...(capabilities.form ? { form: spec => request({ ...spec, type: "form-request" }) } : {}),
     onHostMessage: listener => { if (typeof listener !== "function" || listeners.length >= 64) throw new Error("Invalid event listener."); listeners.push(listener); },
     ...(capabilities.messageHooks?.length ? { messages: Object.freeze({ register: (name, handler) => {
       if (!capabilities.messageHooks.includes(name) || typeof handler !== "function" || hooks.has(name)) throw new Error("Invalid message hook.");

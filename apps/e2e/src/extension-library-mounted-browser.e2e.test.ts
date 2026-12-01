@@ -1,4 +1,9 @@
 import { resolve } from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
+import { Code } from "@connectrpc/connect";
+import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
+import { decodeExtensionFormValues, encodeExtensionFormValues } from "@joko/contracts";
+import { createE2eClients } from "./connect-clients.js";
 
 import { create, fromBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { CallExtensionLibraryRequestSchema, ExtensionLibraryCallSchema, type ExtensionCatalogEntry } from "@joko/contracts";
@@ -26,6 +31,56 @@ describe("mounted Extension Library main-view bridge", () => {
     await fixture?.close();
     fixture = undefined;
   });
+
+  mountedIt("delivers an installed plugin form only to the original foreground Desktop document", async () => {
+    fixture = await ExtensionLibrarySystemFixture.start({ desktopForms: true, webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")) });
+    const manager = await fixture.pair("Plugin form owner");
+    const extension = await installLibraryExtension(fixture, manager);
+    expect(extension.permissions).toContainEqual(expect.objectContaining({ permissionId: "extension-form", granted: true }));
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US" });
+    await pairLibraryBrowser(page, fixture, `#/extensions/${encodeURIComponent(extension.extensionId)}`);
+    const frame = page.frameLocator("iframe.extension-main-view-page__frame").locator("#bridge-result");
+    await frame.waitFor({ timeout: 20_000 });
+    const ask = () => frame.evaluate(() => (window as unknown as { jokoView: { form(spec: unknown): Promise<unknown> } }).jokoView.form({
+      title: "Review settings", fields: [{ type: "choice", key: "mode", label: "Mode", options: [{ value: "basic", label: "Basic" }, { value: "more", label: "More" }] }],
+      values: { mode: "invalid" }, extensionName: "Injected identity"
+    }));
+    const hostKey = randomBytes(32).toString("base64url");
+    const native = fixture.application.connections.issueTrustedDesktopConnection({ desktopInstanceId: randomUUID(), desktopDeviceId: randomUUID(),
+      defaultDeviceName: "Form Desktop", platform: "linux", appVersion: "0.1.0", desktopHostAuthKey: hostKey });
+    fixture.application.connections.confirmTrustedDesktopConnection(native.connection.id, native.authKey);
+    const api = createE2eClients(fixture.baseUrl, native.authKey, 40_000).extension;
+    const stop = new AbortController(), stopNext = new AbortController();
+    const headers = { [DESKTOP_HOST_AUTHORIZATION_HEADER]: `Bearer ${hostKey}` };
+    const request = { documentId: randomUUID() };
+    await expect(api.watchDesktopExtensionForms(request)[Symbol.asyncIterator]().next()).rejects.toMatchObject({ code: Code.Unauthenticated });
+    const watch = api.watchDesktopExtensionForms(request, { headers, signal: stop.signal })[Symbol.asyncIterator]();
+    try {
+      expect((await watch.next()).value?.requestId).toBe("");
+      const result = ask(), delivery = (await watch.next()).value;
+      expect(delivery?.spec?.title).toBe("Review settings");
+      expect(delivery?.extensionName).toBe(extension.name);
+      expect(decodeExtensionFormValues(delivery!.spec!.values)).toEqual({ mode: "basic" });
+      const reply = { ...request, requestId: delivery!.requestId, outcome: "submit", values: encodeExtensionFormValues({ mode: "more", undeclared: "discard" }) };
+      const nextWindow = { documentId: randomUUID() };
+      const nextWatch = api.watchDesktopExtensionForms(nextWindow, { headers, signal: stopNext.signal })[Symbol.asyncIterator]();
+      expect((await nextWatch.next()).value?.requestId).toBe("");
+      await expect(manager.clients.extension.answerDesktopExtensionForm(reply)).rejects.toMatchObject({ code: Code.Unauthenticated });
+      expect((await api.answerDesktopExtensionForm({ ...reply, ...nextWindow }, { headers })).resolved).toBe(false);
+      expect((await api.answerDesktopExtensionForm(reply, { headers })).resolved).toBe(true);
+      expect(await result).toEqual({ ok: true, outcome: "submit", values: { mode: "more" } });
+      const dismissal = (await watch.next()).value;
+      expect(dismissal?.requestId).toBe(delivery!.requestId);
+      expect(dismissal?.spec).toBeUndefined();
+      stop.abort();
+      expect((await api.answerDesktopExtensionForm(reply, { headers })).resolved).toBe(false);
+      expect(await ask()).toEqual({ ok: false, errorCode: "RATE_LIMITED" });
+      await new Promise(resolve => setTimeout(resolve, 1100));
+      const abandoned = ask(); expect((await nextWatch.next()).value?.spec?.title).toBe("Review settings");
+      stopNext.abort(); expect(await abandoned).toEqual({ ok: true, outcome: "cancel" });
+    } finally { stop.abort(); stopNext.abort(); }
+  }, 60_000);
 
   mountedIt("can choose a fresh Library location after cancelling a pending location check", async () => {
     fixture = await ExtensionLibrarySystemFixture.start({ webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")) });

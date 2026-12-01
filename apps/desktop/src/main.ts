@@ -272,6 +272,7 @@ import { verifyMenuBarHelper } from "./menu-bar-native-host.js";
 import { DesktopLocalAgentService, isMenubarSupportedPlatform } from "@joko/contracts";
 import { createClient, type Client } from "@connectrpc/connect";
 import { withManagedDesktopHostAuthority } from "./managed-desktop-host-authority.js";
+import { registerDesktopExtensionForms } from "./extension-form-host.js";
 import { DESKTOP_WALLPAPER_SCHEME, createDesktopWallpaperProtocolHandler } from "./wallpaper-protocol.js";
 import { DesktopMcpAppHost, MCP_APP_CAPTURE, MCP_APP_SCHEME } from "./mcp-app-host.js";
 import { DesktopExtensionOAuthHost } from "./extension-oauth-host.js";
@@ -8861,6 +8862,17 @@ function configureRegionCaptureShortcut(): boolean {
 }
 
 function registerIpc(): void {
+  registerDesktopExtensionForms({ assertSource: assertTrustedIpcSender, focused: assertFocusedTrustedIpcSender,
+    authority: (event, serverId, signal) => {
+      const managed = managedOrchestratorStatus;
+      if (managed.state !== "ready" || managed.connection.serverId !== serverId) throw new Error("The managed Desktop service is unavailable.");
+      const contents = event.sender;
+      if (contents !== mainWindow?.webContents) {
+        const owner = partnerWindows.get(contents)?.owner ?? extensionWindowIdsByContents.get(contents) ?? sessionWindows.ownerForContents(contents);
+        if (owner?.profileId !== managed.connection.profileId || "serverId" in owner && owner.serverId !== serverId) throw new Error("The foreground window belongs to a different connection.");
+      }
+      return managedDesktopHostAuthority(managed.connection.profileId, serverId, signal);
+    } });
   ipcMain.handle("joko:project-configuration-preview", (event, profileId: unknown, backend: unknown, files: unknown, scripts: unknown) => {
     assertTrustedIpcSender(event);
     const node = managedOrchestratorStatus;

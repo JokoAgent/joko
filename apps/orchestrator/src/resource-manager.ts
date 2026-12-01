@@ -5143,6 +5143,7 @@ function copyResourceDetail(detail: PiPackageResourceDetail): PiPackageResourceD
     ...(detail.settings === undefined ? {} : { settings: { ...detail.settings } }),
     ...(detail.library === undefined ? {} : { library: { ...detail.library } }),
     ...(detail.routineEvents === undefined ? {} : { routineEvents: parseExtensionRoutineEvents(detail.routineEvents) }),
+    ...(detail.form === true && { form: true }),
     ...(detail.runtime === undefined ? {} : { runtime: parseExtensionRuntime(detail.runtime, detail.taskView !== undefined) }),
     ...(detail.recommendations === undefined ? {} : { recommendations: copyRecommendations(detail.recommendations) }),
     compatibility: detail.compatibility,
@@ -5233,7 +5234,7 @@ function validateStoredResourceDetails(value: readonly PiPackageResourceDetail[]
       !detail || typeof detail !== "object" || !kinds.has(detail.kind) || !compatibility.has(detail.compatibility)
       || typeof detail.name !== "string" || detail.name.trim() === "" || detail.name.length > 256
       || Object.keys(detail).some((key) => ![
-        "kind", "name", "entryPath", "mainView", "taskView", "settings", "library", "routineEvents", "runtime", "recommendations", "taskEngines", "compatibility", "compatibilityIssues", "detectedApis", "adaptedApis", "unsupportedApis"
+        "kind", "name", "entryPath", "mainView", "taskView", "settings", "library", "routineEvents", "runtime", "form", "recommendations", "taskEngines", "compatibility", "compatibilityIssues", "detectedApis", "adaptedApis", "unsupportedApis"
       ].includes(key))
       || detail.kind === "extension" !== (typeof detail.entryPath === "string")
       || detail.entryPath !== undefined && !isStoredPackageRelativePath(detail.entryPath)
@@ -5242,6 +5243,7 @@ function validateStoredResourceDetails(value: readonly PiPackageResourceDetail[]
       || detail.settings !== undefined && (detail.kind !== "extension" || !isExtensionSettingsDescriptor(detail.settings))
       || detail.library !== undefined && (detail.kind !== "extension" || !isExtensionLibraryDescriptor(detail.library))
       || detail.routineEvents !== undefined && detail.kind !== "extension"
+      || detail.form !== undefined && (detail.form !== true || detail.kind !== "extension")
       || detail.runtime !== undefined && detail.kind !== "extension"
       || detail.taskEngines !== undefined && detail.kind !== "extension"
     ) throw new Error("Stored resource compatibility detail is malformed.");
@@ -5265,6 +5267,7 @@ function validateStoredResourceDetails(value: readonly PiPackageResourceDetail[]
       ...(detail.settings === undefined ? {} : { settings: { ...detail.settings } }),
       ...(detail.library === undefined ? {} : { library: { ...detail.library } }),
     ...(detail.routineEvents === undefined ? {} : { routineEvents: parseExtensionRoutineEvents(detail.routineEvents) }),
+      ...(detail.form === true && { form: true as const }),
     ...(detail.runtime === undefined ? {} : { runtime: parseExtensionRuntime(detail.runtime, detail.taskView !== undefined) }),
       ...(recommendations === undefined ? {} : { recommendations: recommendations.items }),
       compatibility: detail.compatibility,
