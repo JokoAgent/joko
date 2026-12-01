@@ -221,6 +221,9 @@ import { createNativeCodexExecution } from "./native-codex-execution.js";
 import { ManagedChildWorktreeOwner } from "./managed-child-worktree-owner.js";
 import { McpRouter, type McpClientFactory, type PiMcpBridgeSnapshot } from "./mcp-router.js";
 import { SetupMcpCredentialTransferOwner } from "./setup-mcp-credential-transfer.js";
+import { prepareSetupProviderCredentialHost } from "./setup-provider-credential-transfer.js";
+import { SetupBuiltinCredentialTransferOwner } from "./setup-builtin-credential-transfer.js";
+import { SetupPluginCredentialTransferOwner } from "./setup-plugin-credential-transfer.js";
 import { NativeAuthRecoveryStore } from "./native-auth-recovery.js";
 import { ProviderCredentialSurfaceResolver } from "./provider-credential-surface.js";
 import { MessageSearchEmbeddingCoordinator } from "./message-search-embedding.js";
@@ -562,6 +565,9 @@ export interface OrchestratorApplication {
   readonly removeManagedModelProvider?: (providerId: string) => Promise<boolean | undefined>;
   readonly mcpRouter?: McpRouter;
   readonly setupMcpCredentials?: SetupMcpCredentialTransferOwner;
+  readonly setupProviderCredentials?: Awaited<ReturnType<typeof prepareSetupProviderCredentialHost>>;
+  readonly setupBuiltinCredentials?: SetupBuiltinCredentialTransferOwner;
+  readonly setupPluginCredentials?: SetupPluginCredentialTransferOwner;
   readonly mcpApps?: McpAppsManager;
   readonly mcpAppSurfaces?: McpAppSurfaces;
   readonly piResources?: PiResourceManager;
@@ -1218,6 +1224,10 @@ export async function createOrchestratorApplication(
   await mcpRouter.initialize();
   const setupMcpCredentials = new SetupMcpCredentialTransferOwner({ serverId, store, vault: credentialVault, credentials, router: mcpRouter });
   await setupMcpCredentials.initialize();
+  const setupProviderCredentials = await prepareSetupProviderCredentialHost({ serverId, store, vault: credentialVault, credentials, providers });
+  const setupBuiltinCredentials = new SetupBuiltinCredentialTransferOwner({ serverId, store, vault: credentialVault, credentials,
+    refresh: () => refreshPiGenerationImpl() });
+  await setupBuiltinCredentials.initialize();
   const extensionSources = new ExtensionSourceManager({
     store,
     cacheRoot: join(config.dataDirectory, "extension-sources")
@@ -1226,6 +1236,9 @@ export async function createOrchestratorApplication(
   const extensionCatalog = new ExtensionCatalogManager({ store, credentials });
   extensionCatalog.initialize();
   extensionCatalog.reconcile(piResources.list(), mcpRouter.list(), extensionSources.snapshot().sources);
+  const setupPluginCredentials = new SetupPluginCredentialTransferOwner({ serverId, store, vault: credentialVault, credentials,
+    catalog: extensionCatalog, resources: () => piResources.list(), sources: () => extensionSources.snapshot().sources });
+  await setupPluginCredentials.initialize();
   const extensionProjects = new ExtensionProjectPolicies(store);
   const extensionConnections = new ExtensionNetworkConnections({ store, credentials });
   const extensionNetwork = new ExtensionNetworkSettings({ catalog: extensionCatalog, connections: extensionConnections, credentials });
@@ -4017,6 +4030,9 @@ export async function createOrchestratorApplication(
     removeManagedModelProvider: providerId => managedModelRuntimeSystem.removeProvider(providerId),
     mcpRouter,
     setupMcpCredentials,
+    setupProviderCredentials,
+    setupBuiltinCredentials,
+    setupPluginCredentials,
     piResources,
     mcpApps,
     mcpAppSurfaces,

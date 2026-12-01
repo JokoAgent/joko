@@ -1,14 +1,15 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
-import { Code } from "@connectrpc/connect";
+import { Code, createClient } from "@connectrpc/connect";
+import { createConnectTransport } from "@connectrpc/connect-node";
 import * as contract from "@joko/contracts";
 import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePeerDesktopSetupPort } from "@joko/device-peer";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
 import { pairMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
-import { RealPiSystemFixture } from "./real-pi-fixture.js";
+import { REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 import { appearanceRow, mountAppearanceRenderer, type AppearancePort } from "./setup-appearance-renderer.js";
 
 type Payload = NonNullable<MessageInitShape<typeof contract.OperationMutationSchema>["payload"]>;
@@ -155,6 +156,215 @@ async function seedTransferableMcp(node: RealPiSystemFixture, owner: PairedClien
   return { secret, stored, id, endpoint };
 }
 
+async function seedTransferableProvider(node: RealPiSystemFixture, owner: PairedClient) {
+  const credentials = node.application.credentials!;
+  const id = "setup-https-provider", name = "Reviewed multi-Backend Provider";
+  const bindings = [
+    ["api_key", "private-setup-pi-key"], ["header_secret", "private-setup-pi-header"], ["api_key", "private-setup-claude-key"]
+  ] as const;
+  const [piKey, piHeader, claudeKey] = await Promise.all(bindings.map(async ([kind, secret]) => {
+    const ticket = credentials.createUploadTicket({ kind });
+    credentials.upload(ticket.credentialUploadTicketId, secret);
+    const stored = await credentials.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId, kind,
+      providerId: id, displayName: "Original Provider credential", expiresAt: Date.now() + 60 * 60_000 });
+    return { secret, stored };
+  }));
+  const pi = piKey!, header = piHeader!, claude = claudeKey!;
+  const piOrigin = "https://pi-setup.test", claudeOrigin = "https://claude-setup.test";
+  const result = await submit(owner, { case: "upsertProvider", value: { createOnly: true, provider: {
+    providerId: id, displayName: name, kind: contract.ProviderKind.CUSTOM_ENDPOINT, enabled: true, version: { revision: { value: 0n } },
+    runtimes: [{ backendId: "pi", apiCompatibility: contract.ProviderApiCompatibility.OPENAI_COMPLETIONS, endpoint: piOrigin + "/v1",
+      apiKeyEnvironment: "JOKO_SETUP_PI_KEY", credentialOrigin: piOrigin, credentialReferenceId: pi.stored.credentialReferenceId,
+      headers: [{ headerName: "X-Fixture-Tenant", environmentName: "JOKO_SETUP_PI_HEADER", credentialReferenceId: header.stored.credentialReferenceId }],
+      models: [{ modelId: "setup-pi-model" }] },
+    { backendId: "claude-code", apiCompatibility: contract.ProviderApiCompatibility.ANTHROPIC_MESSAGES, endpoint: claudeOrigin,
+      apiKeyEnvironment: "JOKO_SETUP_CLAUDE_KEY", credentialOrigin: claudeOrigin, credentialReferenceId: claude.stored.credentialReferenceId,
+      models: [{ modelId: "setup-claude-model" }] }]
+  } } });
+  expect(result.operation?.state, result.operation?.error?.message).toBe(contract.OperationState.SUCCEEDED);
+  return { id, name, pi, header, claude };
+}
+
+async function saveImageKey(node: RealPiSystemFixture, owner: PairedClient, target: { backendId: string; providerId: string; surfaceId: string }, value: string) {
+  const credentials = createClient(contract.CredentialService, createConnectTransport({ baseUrl: node.baseUrl, httpVersion: "1.1",
+    interceptors: [next => request => { request.header.set("authorization", "Bearer " + owner.authKey); return next(request); }] }));
+  const ticket = (await credentials.beginCredentialUpload({ backendId: target.backendId, providerId: target.providerId,
+    credentialSurfaceId: target.surfaceId, kind: contract.CredentialKind.API_KEY })).ticket!;
+  const upload = await fetch(new URL(ticket.relativeEndpoint, node.baseUrl), { method: "PUT", headers: { authorization: "Bearer " + owner.authKey,
+    "content-type": "application/octet-stream" }, body: Buffer.from(value) });
+  expect(upload.ok).toBe(true);
+  const result = await submit(owner, { case: "commitProviderCredentialSurface", value: { ...target, credentialUploadTicketId: ticket.ticketId } });
+  expect(result.operation?.state, result.operation?.error?.message).toBe(contract.OperationState.SUCCEEDED);
+}
+
+it.each([
+  { backendId: "pi", providerId: "gemini", kind: contract.SetupBuiltinCredentialKind.GEMINI_IMAGE },
+  { backendId: "codex", providerId: "openai", kind: contract.SetupBuiltinCredentialKind.OPENAI_IMAGE }
+])("fills only the empty declared $providerId image credential slot and recovers its own Vault write across restart", { timeout: 150_000 }, async ({ kind, ...route }) => {
+  const source = await RealPiSystemFixture.start();
+  let destination = await RealPiSystemFixture.start();
+  try {
+    const sourceDesktop = managed(source).owner, receiver = managed(destination).owner;
+    const requester = await source.pair("Receiving image settings owner");
+    const target = { ...route, surfaceId: "image-generation" };
+    const readCredential = async (viewer: PairedClient) => (await read(viewer)).credentialHints?.builtinCredentials.find(row =>
+      row.backendId === target.backendId && row.kind === kind)!;
+    const inspect = () => requester.clients.settings.getSetupSettingsOverrides({ inspectComputer: true });
+    const removed = await submit(sourceDesktop, { case: "deleteProvider", value: { providerId: REAL_PI_PROVIDER_ID } });
+    expect(removed.operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    expect((await inspect()).hasSetupItems).toBe(false);
+    const sourceSecret = "controlled-original-fixture-image-key";
+    await saveImageKey(source, sourceDesktop, target, sourceSecret);
+    expect((await inspect()).hasSetupItems).toBe(true);
+    const credential = await readCredential(requester);
+    expect(credential).toMatchObject({ kind, backendId: target.backendId, saved: true });
+    expect(credential.credentialTransferRevision?.value).toBeGreaterThan(0n);
+    expect(Buffer.from(toBinary(contract.SetupBuiltinCredentialSchema, credential)).includes(sourceSecret)).toBe(false);
+    expect((await readCredential(receiver)).saved).toBe(false);
+    const transferId = randomUUID(), begin = { transferId, sourceServerId: source.application.serverId, credential };
+    const offer = (await receiver.clients.settings.prepareSetupBuiltinCredentialTransfer(begin)).offer!;
+    expect((await requester.clients.settings.requestSetupBuiltinCredentialTransfer({ offer })).sealed).toBeUndefined();
+    await expect(requester.clients.settings.resolveSetupBuiltinCredentialTransfer({ transferId, approve: true })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await sourceDesktop.clients.settings.resolveSetupBuiltinCredentialTransfer({ transferId, approve: true });
+    const sealed = (await requester.clients.settings.requestSetupBuiltinCredentialTransfer({ offer })).sealed!;
+    expect(Buffer.from(sealed.ciphertext).includes(sourceSecret)).toBe(false);
+    const vault = destination.application.credentials!, write = vault.compareAndSetManagedSecret.bind(vault);
+    let ref = "", generation: string | undefined;
+    const lostWrite = vi.spyOn(vault, "compareAndSetManagedSecret").mockImplementationOnce(async input => {
+      expect(await write(input)).toBe(true);
+      ref = input.credentialReferenceId;
+      generation = vault.find(ref)?.generation;
+      throw new Error("The image credential write acknowledgement was lost.");
+    });
+    try { await expect(receiver.clients.settings.applySetupBuiltinCredentialTransfer({ transferId, sealed })).rejects.toBeDefined(); }
+    finally { lostWrite.mockRestore(); }
+    expect(ref).toMatch(/^cred_surface_/u);
+    expect(generation).toBeTruthy();
+    expect((await receiver.clients.settings.listSetupBuiltinCredentialTransfers({})).received).toEqual([]);
+    const rootDirectory = destination.rootDirectory;
+    await destination.close({ removeRoot: false });
+    destination = await RealPiSystemFixture.start({ rootDirectory });
+    const reopened = { ...receiver, clients: destination.clients(receiver.authKey) }, settings = reopened.clients.settings;
+    expect((await settings.listSetupBuiltinCredentialTransfers({})).pending).toMatchObject([{ transferId, displayName: credential.displayName }]);
+    const resumed = await settings.resumeSetupCredentialTransfer({ kind: contract.SetupCredentialTransferKind.BUILTIN, transferId });
+    expect(resumed.receipt).toMatchObject({ transferId, itemId: String(kind) });
+    const receipt = await settings.applySetupBuiltinCredentialTransfer({ transferId, sealed });
+    expect(receipt).toMatchObject({ transferId, kind });
+    expect(destination.application.credentials!.find(ref)?.generation).toBe(generation);
+    expect(destination.application.credentials!.resolve(ref)).toBe(sourceSecret);
+    expect((await reopened.clients.backend.getProvider(target)).provider?.credentialSurfaces).toEqual(
+      expect.arrayContaining([expect.objectContaining({ surfaceId: target.surfaceId, configured: true })]));
+    expect(destination.application.extensionImageModels!().some(model => model.providerId === target.providerId)).toBe(true);
+    expect((await settings.listSetupBuiltinCredentialTransfers({})).received).toMatchObject([{ transferId, displayName: credential.displayName }]);
+
+    await saveImageKey(destination, reopened, target, "newer-receiving-fixture-key");
+    await saveImageKey(source, sourceDesktop, target, "newer-source-fixture-key");
+    const rotated = await readCredential(requester);
+    expect(rotated.credentialTransferRevision?.value).not.toBe(credential.credentialTransferRevision?.value);
+    await expect(requester.clients.settings.requestSetupBuiltinCredentialTransfer({ offer })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(settings.prepareSetupBuiltinCredentialTransfer({ ...begin, transferId: randomUUID(), credential: rotated }))
+      .rejects.toMatchObject({ code: Code.AlreadyExists });
+    expect(await settings.applySetupBuiltinCredentialTransfer({ transferId, sealed })).toEqual(receipt);
+    expect(destination.application.credentials!.resolve(ref)).toBe("newer-receiving-fixture-key");
+  } finally { await Promise.allSettled([source.close({ removeRoot: true }), destination.close({ removeRoot: true })]); }
+});
+
+it("copies only a reviewed Provider's Backend-bound Vault credentials and settles the same receiving operation after a lost write receipt", { timeout: 150_000 }, async () => {
+  let source = await RealPiSystemFixture.start(), destination = await RealPiSystemFixture.start();
+  try {
+    const sourceDesktop = managed(source).owner, receiver = managed(destination).owner;
+    const requester = await source.pair("Receiving computer for Provider setup"), unrelated = await source.pair("Other paired connection");
+    const original = await seedTransferableProvider(source, sourceDesktop);
+    const provider = (await read(requester)).customProviders?.entries.find(row => row.configuration?.providerId === original.id)!;
+    expect(provider.credentialTransferRevision?.value).toBeGreaterThan(0n);
+    const publicBytes = Buffer.from(toBinary(contract.SetupProviderSchema, provider));
+    for (const { secret, stored } of [original.pi, original.header, original.claude]) {
+      expect(publicBytes.includes(secret)).toBe(false);
+      expect(publicBytes.includes(stored.credentialReferenceId)).toBe(false);
+    }
+    expect(provider.configuration?.runtimes.map(runtime => runtime.backendId)).toEqual(["claude-code", "pi"]);
+    expect(provider.configuration?.runtimes.every(row => !row.credentialReferenceId && !row.apiKeyEnvironment && !row.headers.length)).toBe(true);
+
+    // Older reviews preserved creation order. The approved offer retains that exact order and its original confirmation code.
+    const portableConfiguration = provider.configuration!;
+    const legacyProvider = create(contract.SetupProviderSchema, { ...provider, configuration: create(contract.ProviderConfigurationSchema,
+      { ...portableConfiguration, runtimes: [...portableConfiguration.runtimes].reverse() }) });
+    const transferId = randomUUID(), begin = { transferId, sourceServerId: source.application.serverId, provider: legacyProvider };
+    const ordinary = await destination.pair("Ordinary receiving connection");
+    await expect(ordinary.clients.settings.prepareSetupProviderCredentialTransfer(begin)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const offer = (await receiver.clients.settings.prepareSetupProviderCredentialTransfer(begin)).offer!;
+    const request = await requester.clients.settings.requestSetupProviderCredentialTransfer({ offer });
+    expect(request.review).toMatchObject({ transferId, requesterDeviceName: "Receiving computer for Provider setup", state: contract.SetupProviderCredentialTransferState.PENDING });
+    expect(request.sealed).toBeUndefined();
+    await expect(unrelated.clients.settings.requestSetupProviderCredentialTransfer({ offer })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(requester.clients.settings.resolveSetupProviderCredentialTransfer({ transferId, approve: true })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect((await sourceDesktop.clients.settings.listSetupProviderCredentialTransfers({})).reviews).toEqual([request.review]);
+    expect((await sourceDesktop.clients.settings.resolveSetupProviderCredentialTransfer({ transferId, approve: true })).review?.state)
+      .toBe(contract.SetupProviderCredentialTransferState.APPROVED);
+    const sealed = (await requester.clients.settings.requestSetupProviderCredentialTransfer({ offer })).sealed!;
+    const tampered = Uint8Array.from(sealed.ciphertext);
+    tampered[0] = tampered[0]! ^ 1;
+    await expect(receiver.clients.settings.applySetupProviderCredentialTransfer({ transferId, sealed: { ...sealed, ciphertext: tampered } }))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(destination.application.credentials!.list({ providerId: original.id })).toHaveLength(0);
+
+    const credentials = destination.application.credentials!;
+    const realWrite = credentials.compareAndSetManagedSecret.bind(credentials);
+    let stagedReference: string | undefined;
+    const lostWrite = vi.spyOn(credentials, "compareAndSetManagedSecret").mockImplementationOnce(async input => {
+      expect(await realWrite(input)).toBe(true);
+      stagedReference = input.credentialReferenceId;
+      throw new Error("The Vault write reply was lost.");
+    });
+    try { await expect(receiver.clients.settings.applySetupProviderCredentialTransfer({ transferId, sealed })).rejects.toBeDefined(); }
+    finally { lostWrite.mockRestore(); }
+    expect(stagedReference).toBeTruthy();
+    expect(credentials.find(stagedReference!)?.configured).toBe(true);
+    expect(credentials.list({ providerId: original.id })).toHaveLength(0);
+    expect(destination.application.providers!.listConfigurations().some(row => row.providerId === original.id)).toBe(false);
+    const sourceRoot = source.rootDirectory, destinationRoot = destination.rootDirectory;
+    await Promise.all([source.close({ removeRoot: false }), destination.close({ removeRoot: false })]);
+    [source, destination] = await Promise.all([RealPiSystemFixture.start({ rootDirectory: sourceRoot }), RealPiSystemFixture.start({ rootDirectory: destinationRoot })]);
+    const from = source.clients(requester.authKey).settings, to = destination.clients(receiver.authKey).settings;
+    expect((await read({ ...requester, clients: source.clients(requester.authKey) })).customProviders?.entries
+      .find(row => row.configuration?.providerId === original.id)).toEqual(provider);
+    expect((await from.requestSetupProviderCredentialTransfer({ offer })).sealed).toEqual(sealed);
+    expect(destination.application.credentials!.list({ providerId: original.id })).toHaveLength(0);
+    expect((await to.listSetupProviderCredentialTransfers({})).pending).toMatchObject([{ transferId, itemId: original.id }]);
+    await expect(managed(destination).owner.clients.settings.resumeSetupCredentialTransfer({
+      kind: contract.SetupCredentialTransferKind.PROVIDER, transferId
+    })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await source.application.credentials!.replaceSecret(original.header.stored.credentialReferenceId, "rotated-setup-provider-header");
+    await expect(from.requestSetupProviderCredentialTransfer({ offer })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const resumed = await to.resumeSetupCredentialTransfer({ kind: contract.SetupCredentialTransferKind.PROVIDER, transferId });
+    expect(resumed.receipt).toMatchObject({ transferId, itemId: original.id });
+    const receipt = await to.applySetupProviderCredentialTransfer({ transferId, sealed });
+    expect(receipt).toMatchObject({ transferId, providerId: original.id });
+    expect((await to.listSetupProviderCredentialTransfers({})).received).toMatchObject([{ transferId, itemId: original.id,
+      displayName: original.name, sourceServerId: source.application.serverId }]);
+    expect((await managed(destination).owner.clients.settings.listSetupProviderCredentialTransfers({})).received).toEqual([]);
+    await expect(destination.clients(ordinary.authKey).settings.listSetupProviderCredentialTransfers({})).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const configuration = (await to.getSettings({})).settings!.providers.find(row => row.providerId === original.id)!;
+    const pi = configuration.runtimes.find(row => row.backendId === "pi")!, claude = configuration.runtimes.find(row => row.backendId === "claude-code")!;
+    expect(configuration.enabled).toBe(false);
+    expect(pi).toMatchObject({ endpoint: "https://pi-setup.test/v1", credentialOrigin: "https://pi-setup.test", apiKeyEnvironment: "JOKO_SETUP_PI_KEY",
+      headers: [{ headerName: "X-Fixture-Tenant", environmentName: "JOKO_SETUP_PI_HEADER" }] });
+    expect(claude).toMatchObject({ endpoint: "https://claude-setup.test/", credentialOrigin: "https://claude-setup.test", apiKeyEnvironment: "JOKO_SETUP_CLAUDE_KEY", headers: [] });
+    const refs = [pi.credentialReferenceId, pi.headers[0]!.credentialReferenceId, claude.credentialReferenceId];
+    expect(new Set(refs).size).toBe(3);
+    expect(refs).toContain(stagedReference);
+    for (const [index, originalValue] of [original.pi, original.header, original.claude].entries()) {
+      const local = refs[index]!, vault = destination.application.credentials!;
+      expect(local).not.toBe(originalValue.stored.credentialReferenceId);
+      expect(vault.resolve(local)).toBe(originalValue.secret);
+      expect(vault.find(local)).toMatchObject({ expiresAt: originalValue.stored.expiresAt, kind: originalValue.stored.kind, providerId: original.id });
+    }
+    expect(destination.application.credentials!.list({ providerId: original.id }).map(row => row.credentialReferenceId)).toEqual(expect.arrayContaining(refs));
+    expect((await to.prepareSetupProviderCredentialTransfer(begin)).applied).toBe(true);
+    expect(await to.applySetupProviderCredentialTransfer({ transferId, sealed })).toEqual(receipt);
+  } finally { await Promise.allSettled([source.close({ removeRoot: true }), destination.close({ removeRoot: true })]); }
+});
+
 it("copies only an approved sealed HTTPS MCP header and restores the original receipt across both service restarts", { timeout: 150_000 }, async () => {
   let source = await RealPiSystemFixture.start(), destination = await RealPiSystemFixture.start();
   try {
@@ -228,6 +438,8 @@ it("copies only an approved sealed HTTPS MCP header and restores the original re
     const originalReceipt = destination.clients(receiver.authKey).settings;
     expect((await originalReceipt.prepareSetupMcpCredentialTransfer(begin)).applied).toBe(true);
     expect(await originalReceipt.applySetupMcpCredentialTransfer({ transferId, sealed })).toEqual(receipt);
+    expect((await originalReceipt.listSetupMcpCredentialTransfers({})).received).toMatchObject([{ transferId, itemId: id,
+      displayName: server!.displayName, sourceServerId: source.application.serverId }]);
     expect(destination.application.mcpRouter!.list().find(row => row.id === id)).toBeUndefined();
   } finally { await Promise.allSettled([source.close({ removeRoot: true }), destination.close({ removeRoot: true })]); }
 });
@@ -546,6 +758,160 @@ it("resumes the original Windows settings group across two services after the ac
 });
 
 const mounted = process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR ? it : it.skip;
+async function openSetupCredentialRenderer(browser: Browser, fixture: RealPiSystemFixture, actor: PairedClient, name: string) {
+  const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 960 } });
+  await routeFixtureDiscovery(context, fixture.baseUrl);
+  return (await mountAppearanceRenderer(context, fixture.baseUrl, { connection: {
+    profileId: actor.connectionId, deviceId: actor.deviceId, serverId: fixture.application.serverId, name, origin: fixture.baseUrl
+  }, credentials: new Map([[actor.connectionId, actor.authKey]]) })).page;
+}
+
+async function openSetupCredentialRecovery(browser: Browser, fixture: RealPiSystemFixture, actor: PairedClient, name: string) {
+  const page = await openSetupCredentialRenderer(browser, fixture, actor, name);
+  await page.getByRole("button", { name: "Connect locally", exact: true }).click();
+  await page.locator(".connection-card").waitFor({ state: "hidden" });
+  await page.evaluate(() => { location.hash = "#/settings/general"; });
+  return { page, receipts: page.getByRole("region", { name: "Credential transfers received" }) };
+}
+
+mounted("opens the image key review on two Desktops and resumes its original import from the receiving settings after restart", { timeout: 180_000 }, async () => {
+  const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR!;
+  let destination = await RealPiSystemFixture.start({ webDirectory });
+  const source = await RealPiSystemFixture.start({ webDirectory, corsOrigins: [destination.baseUrl] });
+  const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  try {
+    const from = managed(source), to = managed(destination);
+    const target = { backendId: "pi", providerId: "gemini", surfaceId: "image-generation" };
+    await saveImageKey(source, from.owner, target, "private-browser-fixture-gemini-image-value");
+    const [sourcePage, receiverPage] = await Promise.all([
+      openSetupCredentialRenderer(browser, source, from.owner, "Image settings source Desktop"),
+      openSetupCredentialRenderer(browser, destination, to.owner, "Image settings receiver Desktop")
+    ]);
+    await sourcePage.getByRole("button", { name: "Connect locally", exact: true }).click();
+    await pairMountedNode(receiverPage, source, "Receiver of image settings");
+    await receiverPage.getByRole("button", { name: "Disconnect", exact: true }).click();
+    await receiverPage.getByRole("button", { name: "Connect locally", exact: true }).click();
+    await receiverPage.locator(".connection-card").waitFor({ state: "hidden" });
+    await receiverPage.evaluate(() => { location.hash = "#/settings/general"; });
+    const migration = receiverPage.locator("section.settings-card").filter({ has: receiverPage.getByRole("heading", { name: "Migrate settings", exact: true }) });
+    await migration.getByRole("combobox").selectOption({ index: 1 });
+    await migration.getByRole("button", { name: "Preview source settings" }).click();
+    const image = migration.getByRole("region", { name: "Image generation credentials" });
+    await image.getByText("Google Gemini image generation", { exact: true }).waitFor();
+    await image.getByRole("button", { name: "Request credential transfer" }).click();
+    const pending = image.getByText(/Confirm that its approval request shows/u);
+    await pending.waitFor();
+    const code = (await pending.innerText()).match(/\b[A-F\d]{8}\b/u)?.[0];
+    expect(code).toBeTruthy();
+    await sourcePage.evaluate(() => { location.hash = "#/settings/providers"; });
+    const approvals = sourcePage.getByRole("region", { name: "Image credential transfer requests" });
+    await approvals.getByText(code!, { exact: false }).waitFor();
+    await approvals.getByRole("button", { name: "Approve transfer", exact: true }).click();
+    await approvals.getByRole("button", { name: "Approve transfer", exact: true }).waitFor({ state: "hidden" });
+    const targetVault = destination.application.credentials!, write = targetVault.compareAndSetManagedSecret.bind(targetVault);
+    const lostWrite = vi.spyOn(targetVault, "compareAndSetManagedSecret").mockImplementationOnce(async input => {
+      expect(await write(input)).toBe(true);
+      throw new Error("The image credential write acknowledgement was lost.");
+    });
+    try {
+      await image.getByRole("button", { name: "Check source approval", exact: true }).click();
+      await image.getByRole("alert").waitFor();
+    } finally { lostWrite.mockRestore(); }
+    await migration.getByRole("region", { name: "Credential transfers received" })
+      .getByRole("button", { name: "Resume credential transfer" }).waitFor();
+    const original = (await to.owner.clients.settings.listSetupBuiltinCredentialTransfers({})).pending[0]!;
+    expect(original.displayName).toBe("Google Gemini image generation");
+    const rootDirectory = destination.rootDirectory, port = Number(new URL(destination.baseUrl).port);
+    await receiverPage.close(); await destination.close({ removeRoot: false });
+    destination = await RealPiSystemFixture.start({ rootDirectory, port, webDirectory });
+    const { page: reopenedPage, receipts: recovery } = await openSetupCredentialRecovery(browser, destination, to.owner, "Image settings receiver Desktop");
+    let remoteCalls = 0;
+    reopenedPage.on("request", request => {
+      if (request.url().endsWith("/joko.v1.SettingsService/RequestSetupBuiltinCredentialTransfer")) remoteCalls++;
+    });
+    await recovery.getByRole("button", { name: "Resume credential transfer" }).click();
+    await recovery.getByText("Google Gemini image generation · Credential saved", { exact: true }).waitFor();
+    const client = destination.clients(to.owner.authKey);
+    const receipts = await client.settings.listSetupBuiltinCredentialTransfers({});
+    expect(receipts.pending).toEqual([]);
+    expect(receipts.received).toEqual([original]);
+    expect(remoteCalls).toBe(0);
+    expect((await client.backend.getProvider(target)).provider?.credentialSurfaces).toEqual(
+      expect.arrayContaining([expect.objectContaining({ surfaceId: target.surfaceId, configured: true })]));
+  } finally {
+    await browser.close();
+    await Promise.allSettled([source.close({ removeRoot: true }), destination.close({ removeRoot: true })]);
+  }
+});
+
+mounted("reviews one Provider transfer on two managed Desktops and checks the original receipt after losing its browser reply", { timeout: 180_000 }, async () => {
+  const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR!;
+  let destination = await RealPiSystemFixture.start({ webDirectory });
+  const source = await RealPiSystemFixture.start({ webDirectory, corsOrigins: [destination.baseUrl] });
+  const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  try {
+    const from = managed(source), to = managed(destination);
+    const original = await seedTransferableProvider(source, from.owner);
+    const [sourcePage, receiverPage] = await Promise.all([
+      openSetupCredentialRenderer(browser, source, from.owner, "Provider source Desktop"),
+      openSetupCredentialRenderer(browser, destination, to.owner, "Provider receiver Desktop")
+    ]);
+    await sourcePage.getByRole("button", { name: "Connect locally", exact: true }).click();
+    await pairMountedNode(receiverPage, source, "Provider receiver requesting setup");
+    await receiverPage.getByRole("button", { name: "Disconnect", exact: true }).click();
+    await receiverPage.getByRole("button", { name: "Connect locally", exact: true }).click();
+    await receiverPage.locator(".connection-card").waitFor({ state: "hidden" });
+    await receiverPage.evaluate(() => { location.hash = "#/settings/general"; });
+    const migration = receiverPage.locator("section.settings-card").filter({ has: receiverPage.getByRole("heading", { name: "Migrate settings", exact: true }) });
+    await migration.getByRole("combobox").selectOption({ index: 1 });
+    await migration.getByRole("button", { name: "Preview source settings" }).click();
+    const providers = migration.getByRole("region", { name: "Custom providers" });
+    await providers.locator("article").filter({ hasText: original.name }).getByRole("button", { name: "Review provider" }).click();
+    await providers.getByRole("button", { name: "Request credential transfer" }).click();
+    const pending = providers.getByText(/Confirm that its approval request shows/u);
+    await pending.waitFor();
+    const code = (await pending.innerText()).match(/\b[A-F\d]{8}\b/u)?.[0];
+    expect(code).toBeTruthy();
+    expect(destination.application.providers!.listConfigurations().some(row => row.providerId === original.id)).toBe(false);
+    await sourcePage.evaluate(() => { location.hash = "#/settings/providers"; });
+    const approvals = sourcePage.getByRole("region", { name: "Provider credential transfer requests" });
+    await approvals.getByText(code!, { exact: false }).waitFor();
+    await approvals.getByText("https://pi-setup.test/v1", { exact: true }).waitFor();
+    await approvals.getByText("https://claude-setup.test/", { exact: true }).waitFor();
+    await approvals.getByRole("button", { name: "Approve transfer", exact: true }).click();
+    await approvals.getByRole("button", { name: "Approve transfer", exact: true }).waitFor({ state: "hidden" });
+    const calls: string[] = [], apply = destination.baseUrl + "/joko.v1.SettingsService/ApplySetupProviderCredentialTransfer";
+    await receiverPage.route(apply, async route => {
+      const request = route.request().postDataBuffer()!;
+      for (const { secret } of [original.pi, original.header, original.claude]) expect(request.includes(secret)).toBe(false);
+      calls.push(fromBinary(contract.ApplySetupProviderCredentialTransferRequestSchema, request).transferId);
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort("failed");
+    });
+    await providers.getByRole("button", { name: "Check source approval", exact: true }).click();
+    await providers.getByRole("alert").waitFor();
+    expect(calls).toHaveLength(1);
+    await migration.getByRole("region", { name: "Credential transfers received" })
+      .getByText(original.name + " · Provider added", { exact: true }).waitFor();
+    const rootDirectory = destination.rootDirectory, port = Number(new URL(destination.baseUrl).port);
+    await receiverPage.close();
+    await destination.close({ removeRoot: false });
+    destination = await RealPiSystemFixture.start({ rootDirectory, port, webDirectory });
+    const { receipts: recovered } = await openSetupCredentialRecovery(browser, destination, to.owner, "Provider receiver Desktop");
+    await recovered.getByText(original.name + " · Provider added", { exact: true }).waitFor();
+    expect(calls).toHaveLength(1);
+    const settings = destination.clients(to.owner.authKey).settings;
+    expect((await settings.listSetupProviderCredentialTransfers({})).received).toMatchObject([{ transferId: calls[0], itemId: original.id }]);
+    const local = (await settings.getSettings({})).settings!.providers.find(row => row.providerId === original.id)!;
+    expect(local.enabled).toBe(false);
+    const runtime = local.runtimes.find(row => row.backendId === "pi")!;
+    expect(destination.application.credentials!.resolve(runtime.headers[0]!.credentialReferenceId)).toBe(original.header.secret);
+  } finally {
+    await browser.close();
+    await Promise.allSettled([source.close({ removeRoot: true }), destination.close({ removeRoot: true })]);
+  }
+});
+
 mounted("reviews the same code in two managed Desktop settings and saves the MCP server through the real browser route", { timeout: 180_000 }, async () => {
   const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR!;
   const destination = await RealPiSystemFixture.start({ webDirectory });
@@ -554,14 +920,10 @@ mounted("reviews the same code in two managed Desktop settings and saves the MCP
   try {
     const from = managed(source), to = managed(destination);
     const { id, secret } = await seedTransferableMcp(source, from.owner);
-    const open = async (fixture: RealPiSystemFixture, actor: PairedClient, name: string) => {
-      const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 960 } });
-      await routeFixtureDiscovery(context, fixture.baseUrl);
-      return (await mountAppearanceRenderer(context, fixture.baseUrl, { connection: {
-        profileId: actor.connectionId, deviceId: actor.deviceId, serverId: fixture.application.serverId, name, origin: fixture.baseUrl
-      }, credentials: new Map([[actor.connectionId, actor.authKey]]) })).page;
-    };
-    const [sourcePage, receiverPage] = await Promise.all([open(source, from.owner, "MCP source Desktop"), open(destination, to.owner, "MCP receiver Desktop")]);
+    const [sourcePage, receiverPage] = await Promise.all([
+      openSetupCredentialRenderer(browser, source, from.owner, "MCP source Desktop"),
+      openSetupCredentialRenderer(browser, destination, to.owner, "MCP receiver Desktop")
+    ]);
     await sourcePage.getByRole("button", { name: "Connect locally", exact: true }).click();
     await pairMountedNode(receiverPage, source, "MCP receiver requesting setup");
     await receiverPage.getByRole("button", { name: "Disconnect", exact: true }).click();

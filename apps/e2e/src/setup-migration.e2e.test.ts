@@ -3,12 +3,12 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { create, fromBinary, toJsonString, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
-import { BackendMemoryKind, BlobDisposition, CompletePairingResponseSchema, GitSafetyMode, InputPartSchema, ManagedProcessPriority, McpCredentialTarget, McpServerState, McpTransport, ModelPriceCurrency, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderKind, RemoteHostAuthenticationMode, RunState, SetupBuiltinTool, SetupProvidersSchema, SetupSshHostsSchema, SubmitOperationRequestSchema, type SubmitOperationRequest } from "@joko/contracts";
+import { BackendMemoryKind, BlobDisposition, CompletePairingResponseSchema, GitSafetyMode, InputPartSchema, ManagedProcessPriority, McpCredentialTarget, McpServerState, McpTransport, ModelPriceCurrency, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderKind, RemoteHostAuthenticationMode, RunState, SetupBuiltinTool, SetupProvidersSchema, SetupSettingsOverridesSchema, SetupSshHostsSchema, SubmitOperationRequestSchema, type SubmitOperationRequest } from "@joko/contracts";
 import { RuntimeGovernanceSettingsRepository, SubagentModelSettings } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium, type Browser } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, routeFixtureDiscovery, waitFor, type PairedClient } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, routeFixtureDiscovery, type PairedClient } from "./fixture.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -502,6 +502,48 @@ mounted("opens the receiving messaging settings only for source configured chann
   expect(destination.application.store.listMessagingConnections().map(row => row.channel)).toEqual(["slack"]);
 });
 
+mounted("opens the receiving Android automation settings without transferring the original ADB configuration", { timeout: 90_000 }, async () => {
+  const destination = await RealPiSystemFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR }); fixtures.push(destination);
+  const source = await RealPiSystemFixture.start({ corsOrigins: [destination.baseUrl] }); fixtures.push(source);
+  const from = await source.pair("Source Android settings owner"), to = await destination.pair("Receiving Android settings owner");
+  const removed = await change(from, { case: "deleteProvider", value: { providerId: REAL_PI_PROVIDER_ID } });
+  expect(removed.state).toBe(OperationState.SUCCEEDED);
+  const original = { defaultDeviceSerial: "private-source-android-serial", adbPathOverride: join(source.rootDirectory, "private-adb") };
+  source.application.store.setSetting("service", "orchestrator", "settings.automation.android", { format: 1, enabled: true, ...original });
+  const portable = await from.clients.settings.getSetupSettingsOverrides({ inspectComputer: true });
+  expect(portable).toMatchObject({ hasSetupItems: false, overrides: { androidAutomationEnabled: true } });
+  const body = toJsonString(SetupSettingsOverridesSchema, portable.overrides!);
+  expect(body).not.toContain(original.defaultDeviceSerial);
+  expect(body).not.toContain("private-adb");
+  expect((await from.clients.settings.getSettings({})).settings?.setupOverrides?.androidAutomationEnabled).toBeUndefined();
+  expect((await to.clients.settings.getSetupSettingsOverrides({})).overrides?.androidAutomationEnabled).toBe(false);
+  await expect(source.anonymous.settings.getSetupSettingsOverrides({})).rejects.toMatchObject({ code: Code.Unauthenticated });
+
+  browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
+  await routeFixtureDiscovery(context, destination.baseUrl);
+  const page = await context.newPage(); await page.goto(destination.baseUrl + "/#/tasks");
+  await pairMountedNode(page, source, "Existing Android setup");
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await pairMountedNode(page, destination, "Receiving Android setup");
+  await page.goto(destination.baseUrl + "/#/settings/general");
+  const settings = page.locator("section.settings-card").filter({ has: page.getByRole("heading", { name: "Migrate settings", exact: true }) });
+  await settings.getByRole("combobox").selectOption({ index: 1 });
+  await settings.getByRole("button", { name: "Preview source settings", exact: true }).click();
+  const checklist = settings.getByRole("region", { name: "Permissions to review on this computer" });
+  await checklist.getByRole("listitem").filter({ hasText: "Android automation" }).waitFor();
+  const previewText = await settings.innerText();
+  expect(previewText).not.toContain(original.defaultDeviceSerial);
+  expect(previewText).not.toContain("private-adb");
+  await checklist.getByRole("button", { name: "Open Automation", exact: true }).click();
+  await expect.poll(() => new URL(page.url()).hash).toBe("#/settings/automation");
+  const toggle = page.getByRole("switch", { name: "Android automation", exact: true });
+  await toggle.waitFor();
+  expect(await toggle.getAttribute("aria-checked")).toBe("false");
+  expect(destination.application.androidAutomation!.configuration()).toEqual({});
+  expect(source.application.androidAutomation!.configuration()).toEqual(original);
+});
+
 mounted("previews public SSH host identity from a paired source and opens the receiving Remote Hosts settings", { timeout: 90_000 }, async () => {
   const destination = await RealPiSystemFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR }); fixtures.push(destination);
   const source = await RealPiSystemFixture.start({ corsOrigins: [destination.baseUrl] }); fixtures.push(source);
@@ -847,7 +889,7 @@ mounted("imports only a selected built-in tool into new native tasks and preserv
     const marker = `Read the tool availability for ${task.id}.`;
     const operation = await submit(targetOwner.clients.operation, targetOwner.connectionId, sendInputMutation(task.id, task.generation, marker));
     const runId = queueRunIdFrom(operation);
-    await waitFor(async () => receiver.application.store.getRun(runId).descriptor.state, state => state === "completed", "the native task");
+    await expect.poll(async () => (await targetOwner.clients.run.getRun({ runId })).run?.state, { timeout: 30_000 }).toBe(RunState.SUCCEEDED);
     const request = receiver.providerRequests.find(call => JSON.stringify(call.body["messages"]).includes(marker))!;
     expect((JSON.stringify(request.body["tools"]) ?? "").includes("make_docx")).toBe(hasDocumentTools);
   }

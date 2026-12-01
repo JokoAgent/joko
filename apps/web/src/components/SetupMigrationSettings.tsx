@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type JSX } from "react";
-import { ModelPriceCurrency, type SetupBuiltinTool, type SetupLocalModelDisplayPatch } from "@joko/contracts";
+import { ModelPriceCurrency, setupPluginCredentialId, type SetupBuiltinTool, type SetupLocalModelDisplayPatch } from "@joko/contracts";
 import type { FirstSetupPreview } from "../setup-first-preview.js";
+import type { PendingSetupCredentialImport, SetupCredentialImportReceipts } from "../setup-credential-migration.js";
 import {
   isDesktopSetupGroupId, setupGroupTitles, type SetupFieldPreview, type SetupGroupId, type SetupGroupOperation,
   type SetupGroupReceipt, type SetupMigrationApi, type SetupMigrationPlan
@@ -14,6 +15,13 @@ import { SetupMigrationMcpServers } from "./SetupMigrationMcpServers.js";
 import { SetupMigrationProviders } from "./SetupMigrationProviders.js";
 import { SetupMigrationSshHosts } from "./SetupMigrationSshHosts.js";
 import { SetupMigrationCredentialChecklist } from "./SetupMigrationCredentialChecklist.js";
+import { ReceiveSetupCredentials, ReviewSetupPluginCredentials } from "./SetupCredentialTransfer.js";
+
+const localPermissionLabels = {
+  computerAutomation: "settings.automationComputer",
+  androidAutomation: "settings.automationAndroid",
+  remoteDesktop: "settings.remoteDesktop.title"
+} as const;
 
 export function SetupMigrationSettings({ api, t, initial }: { api: SetupMigrationApi; t: Translator; initial?: FirstSetupPreview }): JSX.Element {
   const [sourceId, setSourceId] = useState(initial?.sourceId ?? "");
@@ -21,6 +29,7 @@ export function SetupMigrationSettings({ api, t, initial }: { api: SetupMigratio
   const [selected, setSelected] = useState<SetupGroupId[]>([]);
   const [selectedTools, setSelectedTools] = useState<SetupBuiltinTool[]>([]);
   const [pending, setPending] = useState<readonly SetupGroupOperation[]>([]);
+  const [receiptRevision, setReceiptRevision] = useState(0);
   const [results, setResults] = useState<Partial<Record<SetupGroupId, SetupGroupReceipt | Error>>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const action = useRef<AbortController>(undefined);
@@ -28,6 +37,7 @@ export function SetupMigrationSettings({ api, t, initial }: { api: SetupMigratio
   const toolSelection = plan?.selectBuiltinTools?.(selectedTools);
   const toolOperation = pending.find(row => row.groupId === "builtinTools");
   const toolSelectionBlocked = Boolean(toolSelection && toolOperation && toolSelection.intentDigest !== toolOperation.intentDigest);
+  const refreshCredentialReceipts = () => setReceiptRevision(revision => revision + 1);
   useEffect(() => {
     let current = true;
     void api.pending().then(value => { if (current) setPending(value); }).catch(reason => {
@@ -120,7 +130,8 @@ export function SetupMigrationSettings({ api, t, initial }: { api: SetupMigratio
       {plan.partial && <p>{t("settings.setupMigration.partial")}</p>}
       {!plan.partial && plan.groups.length === 0 && !plan.skills?.items.length && !plan.extensions?.items.length
         && !plan.mcpServers?.items.length && !plan.providers?.items.length && !plan.sshHosts?.length
-        && !plan.credentialChecklist && !plan.localPermissionChecklist?.length && <p>{t("settings.setupMigration.empty")}</p>}
+        && !plan.credentialChecklist && !plan.builtinCredentials?.length && !plan.pluginCredentials?.length
+        && !plan.localPermissionChecklist?.length && <p>{t("settings.setupMigration.empty")}</p>}
       {plan.groups.map(group => <fieldset key={group.id} disabled={busy}>
         <legend>{group.id === "builtinTools" ? t(setupGroupTitles.builtinTools) : <label><input type="checkbox" checked={selected.includes(group.id)}
           disabled={!group.fields.some(field => field.status === "ready") || pending.some(row => row.groupId === group.id && row.intentDigest !== group.intentDigest)}
@@ -151,17 +162,38 @@ export function SetupMigrationSettings({ api, t, initial }: { api: SetupMigratio
     {api.extensionOperations && <SetupMigrationExtensions owner={api.owner} preview={plan?.extensions} operations={api.extensionOperations}
       openSetup={api.openExtensionSetup} t={t} />}
     {api.gitOperations && <SetupMigrationGitSources owner={api.owner} preview={plan?.gitSources} operations={api.gitOperations} t={t} />}
-    {api.mcpOperations && <SetupMigrationMcpServers owner={api.owner} preview={plan?.mcpServers} operations={api.mcpOperations} t={t} />}
-    {api.providerOperations && <SetupMigrationProviders owner={api.owner} preview={plan?.providers} operations={api.providerOperations} t={t} />}
+    {api.mcpOperations && <SetupMigrationMcpServers owner={api.owner} preview={plan?.mcpServers} operations={api.mcpOperations}
+      onReceivingResult={refreshCredentialReceipts} t={t} />}
+    {api.providerOperations && <SetupMigrationProviders owner={api.owner} preview={plan?.providers} operations={api.providerOperations}
+      onReceivingResult={refreshCredentialReceipts} t={t} />}
+    {Boolean(plan?.builtinCredentials?.length) && <section aria-label={t("settings.setupBuiltinCredentials.title")}>
+      <h4>{t("settings.setupBuiltinCredentials.title")}</h4>
+      {plan?.builtinCredentials?.map(({ credential, status, transfer }) => <article key={credential.kind + ":" + credential.backendId}>
+        <strong>{credential.displayName}</strong> · <code>{credential.backendId}</code>
+        {transfer ? <ReceiveSetupCredentials transfer={transfer} onReceivingResult={refreshCredentialReceipts} section="settings.setupBuiltinCredentials" t={t} />
+          : <p>{t(status === "saved" ? "settings.setupBuiltinCredentials.saved" : "settings.setupBuiltinCredentials.unavailable")}</p>}
+      </article>)}
+    </section>}
+    {Boolean(plan?.pluginCredentials?.length) && <section aria-label={t("settings.setupPluginCredentials.title")}>
+      <h4>{t("settings.setupPluginCredentials.title")}</h4>
+      {plan?.pluginCredentials?.map(({ credential, status, transfer }) => <article key={setupPluginCredentialId(credential)}>
+        <strong>{credential.displayName}</strong> · <code>{credential.backendId}</code>
+        {transfer ? <ReceiveSetupCredentials transfer={transfer} onReceivingResult={refreshCredentialReceipts} section="settings.setupPluginCredentials" t={t} />
+          : <p>{t(status === "saved" ? "settings.setupPluginCredentials.saved" : "settings.setupPluginCredentials.unavailable")}</p>}
+      </article>)}
+    </section>}
+    {api.pluginCredentialReviews && <ReviewSetupPluginCredentials key={api.owner} api={api.pluginCredentialReviews} t={t} />}
+    {api.readCredentialImportReceipts && <SetupCredentialImportHistory key={api.owner} load={api.readCredentialImportReceipts}
+      resume={api.resumeCredentialImport} revision={receiptRevision} t={t} />}
     {Boolean(plan?.sshHosts?.length) && <SetupMigrationSshHosts entries={plan!.sshHosts!} openSettings={api.openSshSettings}
       reviewHost={plan?.reviewSshHost ? host => { void run(signal => plan.reviewSshHost!(host, signal)); } : undefined} disabled={busy} t={t} />}
     {plan?.credentialChecklist && <SetupMigrationCredentialChecklist checklist={plan.credentialChecklist} openSettings={api.openCredentialSettings} t={t} />}
     {Boolean(plan?.localPermissionChecklist?.length) && <section aria-label={t("settings.setupMigration.localPermissions")}>
       <h4>{t("settings.setupMigration.localPermissions")}</h4>
       <ul>{plan?.localPermissionChecklist?.map(item => <li key={item}>
-        {t(item === "computerAutomation" ? "settings.automationComputer" : "settings.remoteDesktop.title")}
+        {t(localPermissionLabels[item])}
         {api.openLocalPermissionSettings && <Button onClick={() => api.openLocalPermissionSettings?.(item)}>
-          {t(item === "computerAutomation" ? "settings.setupMigration.openAutomation" : "settings.setupMigration.openRemoteDesktop")}
+          {t(item === "remoteDesktop" ? "settings.setupMigration.openRemoteDesktop" : "settings.setupMigration.openAutomation")}
         </Button>}
       </li>)}</ul>
     </section>}
@@ -181,5 +213,56 @@ export function SetupMigrationSettings({ api, t, initial }: { api: SetupMigratio
         });
       }}>{t("settings.setupMigration.retryDesktop")}</Button>}
     </div>)}
+  </section>;
+}
+
+function SetupCredentialImportHistory({ load, resume, revision, t }: {
+  load(signal: AbortSignal): Promise<SetupCredentialImportReceipts>;
+  resume?(pending: PendingSetupCredentialImport, signal: AbortSignal): Promise<void>;
+  revision: number;
+  t: Translator;
+}) {
+  const latest = useRef(load); latest.current = load;
+  const [receipts, setReceipts] = useState<SetupCredentialImportReceipts>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const action = useRef<AbortController>(undefined);
+  const read = useRef<AbortController>(undefined);
+  useEffect(() => {
+    if (action.current) return;
+    const request = new AbortController(); read.current = request;
+    void latest.current(request.signal).then(result => { if (!request.signal.aborted) { setReceipts(result); setError(""); } })
+      .catch(reason => { if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason)); });
+    return () => request.abort();
+  }, [revision]);
+  useEffect(() => () => action.current?.abort(), []);
+  async function continueTransfer(item: PendingSetupCredentialImport) {
+    if (!resume || action.current) return;
+    read.current?.abort();
+    const request = new AbortController();
+    action.current = request; setBusy(true); setError("");
+    try {
+      await resume(item, request.signal);
+      const current = await latest.current(request.signal);
+      if (!request.signal.aborted) setReceipts(current);
+    } catch (reason) {
+      if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (!request.signal.aborted) { action.current = undefined; setBusy(false); }
+    }
+  }
+  if (!receipts?.mcp.length && !receipts?.providers.length && !receipts?.builtin.length && !receipts?.plugin.length && !receipts?.pending.length && !error) return null;
+  return <section aria-label={t("settings.setupMigration.credentialTransferReceipts")}>
+    <h4>{t("settings.setupMigration.credentialTransferReceipts")}</h4>
+    <ul>
+      {receipts?.mcp.map(item => <li key={item.transferId}>{item.displayName} · {t("settings.setupMcp.confirmed")}</li>)}
+      {receipts?.providers.map(item => <li key={item.transferId}>{item.displayName} · {t("settings.setupProviders.confirmed")}</li>)}
+      {receipts?.builtin.map(item => <li key={item.transferId}>{item.displayName} · {t("settings.setupBuiltinCredentials.confirmed")}</li>)}
+      {receipts?.plugin.map(item => <li key={item.transferId}>{item.displayName} · {t("settings.setupPluginCredentials.confirmed")}</li>)}
+      {receipts?.pending.map(item => <li key={item.kind + ":" + item.receipt.transferId}>{item.receipt.displayName}
+        {resume && <Button disabled={busy} onClick={() => { void continueTransfer(item); }}>{t("settings.setupMigration.resumeCredentialTransfer")}</Button>}
+      </li>)}
+    </ul>
+    {error && <p role="alert">{error}</p>}
   </section>;
 }

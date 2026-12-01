@@ -2,11 +2,11 @@ import { McpTransport } from "@joko/contracts";
 import { mcpSetupEnablesServer, type SetupMcpOperation, type SetupMcpPreview } from "../setup-mcp-migration.js";
 import type { SetupMarketOperations } from "../setup-market-operation.js";
 import { SetupMigrationMarket } from "./SetupMigrationMarket.js";
-import { ReceiveSetupMcpCredentials } from "./SetupMcpCredentialTransfer.js";
+import { ReceiveSetupCredentials } from "./SetupCredentialTransfer.js";
 import type { Translator } from "./types.js";
 
-export function SetupMigrationMcpServers({ owner, preview, operations, t }: {
-  owner: string; preview?: SetupMcpPreview; operations: SetupMarketOperations<SetupMcpOperation>; t: Translator;
+export function SetupMigrationMcpServers({ owner, preview, operations, onReceivingResult, t }: {
+  owner: string; preview?: SetupMcpPreview; operations: SetupMarketOperations<SetupMcpOperation>; onReceivingResult(): void; t: Translator;
 }) {
   const items = (preview?.items ?? []).map(({ server, ready }) => ({
     key: server.mcpServerId, name: server.displayName, actionable: ready,
@@ -20,7 +20,7 @@ export function SetupMigrationMcpServers({ owner, preview, operations, t }: {
         <p>{server.transport === McpTransport.HTTP_SSE ? "SSE" : "Streamable HTTP"} · <code>{server.endpoint}</code></p>
         {server.credentialsRequired ? <p>{t("settings.setupMcp.credentials")}</p>
           : <p>{t(mcpSetupEnablesServer(server) ? "settings.setupMcp.connect" : "settings.setupMcp.disabled")}</p>}
-        {transferCredentials && <ReceiveSetupMcpCredentials transfer={transferCredentials} t={t} />}
+        {transferCredentials && <ReceiveSetupCredentials transfer={transferCredentials} onReceivingResult={onReceivingResult} section="settings.setupMcp" t={t} />}
       </>, confirmLabel: t("settings.setupMcp.add"), close,
         async apply(signal) { return [await apply(signal)]; }
       };

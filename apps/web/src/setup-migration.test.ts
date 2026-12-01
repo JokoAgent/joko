@@ -56,11 +56,11 @@ it("keeps credential setup items tied to the exact Backend and account type and 
 });
 
 it("offers the existing permission settings only for source opt-ins that the receiver can configure", () => {
-  const source = create(SetupSettingsOverridesSchema, { computerAutomationEnabled: true, remoteDesktopEnabled: true });
-  const receiver = { computerAutomationAvailable: true, remoteDesktopAvailable: true };
-  expect(setupLocalPermissionChecklist(source, receiver)).toEqual(["computerAutomation", "remoteDesktop"]);
-  expect(setupLocalPermissionChecklist(source, { ...receiver, remoteDesktopAvailable: false })).toEqual(["computerAutomation"]);
-  expect(setupLocalPermissionChecklist(create(SetupSettingsOverridesSchema, { computerAutomationEnabled: false }), receiver)).toEqual([]);
+  const source = create(SetupSettingsOverridesSchema, { computerAutomationEnabled: true, androidAutomationEnabled: true, remoteDesktopEnabled: true });
+  const receiver = { computerAutomationAvailable: true, androidAutomationAvailable: true, remoteDesktopAvailable: true };
+  expect(setupLocalPermissionChecklist(source, receiver)).toEqual(["computerAutomation", "androidAutomation", "remoteDesktop"]);
+  expect(setupLocalPermissionChecklist(source, { ...receiver, androidAutomationAvailable: false, remoteDesktopAvailable: false })).toEqual(["computerAutomation"]);
+  expect(setupLocalPermissionChecklist(create(SetupSettingsOverridesSchema, { computerAutomationEnabled: false, androidAutomationEnabled: false }), receiver)).toEqual([]);
   expect(planSetupGroups(source, create(SetupSettingsOverridesSchema))).toEqual([]);
 });
 

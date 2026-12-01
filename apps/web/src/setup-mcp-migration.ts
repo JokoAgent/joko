@@ -1,6 +1,7 @@
 import { create, equals } from "@bufbuild/protobuf";
 import { McpTransport, OperationMutationSchema, SetupMcpServerSchema, type SetupMcpCredentialTransferReview, type SetupMcpServer } from "@joko/contracts";
 import { createSetupMarketOperations, type SetupMarketJournal, type SetupMarketOperations } from "./setup-market-operation.js";
+import type { SetupCredentialProgress, SetupCredentialReviews } from "./setup-credential-migration.js";
 import { randomUuid } from "./web-crypto.js";
 
 type PortableMcpServer = Pick<SetupMcpServer, "mcpServerId" | "displayName" | "transport" | "endpoint" | "enabled" | "credentialsRequired">;
@@ -73,12 +74,8 @@ export interface SetupMcpPreview {
     close(): void }>;
 }
 
-export type SetupMcpCredentialProgress = { readonly state: "applied" }
-  | { readonly state: "review"; readonly review: SetupMcpCredentialTransferReview };
-export interface SetupMcpCredentialReviews {
-  list(signal: AbortSignal): Promise<readonly SetupMcpCredentialTransferReview[] | undefined>;
-  decide(id: string, approve: boolean, signal: AbortSignal): Promise<SetupMcpCredentialTransferReview | undefined>;
-}
+export type SetupMcpCredentialProgress = SetupCredentialProgress<SetupMcpCredentialTransferReview>;
+export type SetupMcpCredentialReviews = SetupCredentialReviews<SetupMcpCredentialTransferReview>;
 
 export function createSetupMcpPreview(
   entries: readonly SetupMcpServer[], destinationIds: ReadonlySet<string>,

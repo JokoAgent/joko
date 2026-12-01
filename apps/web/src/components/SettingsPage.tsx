@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
 import { LocalBackendRuntimeSetup } from "./LocalBackendRuntimeSetup.js";
 import { SetupMigrationSettings } from "./SetupMigrationSettings.js";
-import { ReviewSetupMcpCredentials } from "./SetupMcpCredentialTransfer.js";
+import { ReviewSetupBuiltinCredentials, ReviewSetupMcpCredentials, ReviewSetupProviderCredentials } from "./SetupCredentialTransfer.js";
 import { UsageHistorySection } from "./UsageHistorySection.js";
 import { ProviderAccountBalance } from "./ProviderAccountBalance.js";
 import { ProviderAccountResets } from "./ProviderAccountResets.js";
@@ -3813,6 +3813,10 @@ export function ProviderSettings({ controller, snapshot, runAction, onSuccess, i
   const authState = providerRuntime?.authenticationState ?? (selectedProvider !== undefined && selectedProvider.runtimes.length > 0 && selectedProvider.runtimes.every((runtime) => runtime.keyless) ? "notRequired" : "unknown");
   return <div className="provider-settings-page">
     <SettingsHeading title={t("settings.providers")} body={t("settings.providersBody")} />
+    {controller.setupMigration?.providerCredentialReviews && <ReviewSetupProviderCredentials key={controller.setupMigration.owner}
+      api={controller.setupMigration.providerCredentialReviews} t={t} />}
+    {controller.setupMigration?.builtinCredentialReviews && <ReviewSetupBuiltinCredentials key={controller.setupMigration.owner + ":builtin"}
+      api={controller.setupMigration.builtinCredentialReviews} t={t} />}
     <section className={cx("provider-workbench", mobileDetailOpen && "provider-workbench--mobile-detail")}>
       <aside className="provider-master" aria-label={t("settings.providers")}>
         <div className="provider-master__list">

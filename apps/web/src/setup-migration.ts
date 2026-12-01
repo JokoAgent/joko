@@ -61,7 +61,7 @@ export interface ReviewedSetupSshHost {
   enroll(key: { id: string; expectedFingerprint: string }, submit: boolean, signal: AbortSignal):
     Promise<import("@joko/contracts").SetupSshEnrollment | undefined>;
 }
-export type SetupLocalPermission = "computerAutomation" | "remoteDesktop";
+export type SetupLocalPermission = "computerAutomation" | "androidAutomation" | "remoteDesktop";
 export type SetupGroupReceipt = { readonly state: "pending" | "failed" | "missing" } |
   { readonly state: "succeeded"; readonly appliedFields: number; readonly retainedFields: number };
 export interface SetupMigrationPlan {
@@ -75,6 +75,8 @@ export interface SetupMigrationPlan {
   readonly sshHosts?: readonly import("@joko/contracts").SetupSshHost[];
   reviewSshHost?(host: import("@joko/contracts").SetupSshHost, signal: AbortSignal): Promise<void>;
   readonly credentialChecklist?: SetupCredentialHints;
+  readonly builtinCredentials?: readonly import("./setup-credential-migration.js").SetupBuiltinCredentialItem[];
+  readonly pluginCredentials?: readonly import("./setup-credential-migration.js").SetupPluginCredentialItem[];
   readonly localPermissionChecklist?: readonly SetupLocalPermission[];
   selectBuiltinTools?(tools: readonly SetupBuiltinTool[]): BoundSetupGroup | undefined;
   apply(ids: readonly SetupGroupId[], signal: AbortSignal,
@@ -91,6 +93,11 @@ export interface SetupMigrationApi {
   readonly mcpOperations?: import("./setup-market-operation.js").SetupMarketOperations<import("./setup-mcp-migration.js").SetupMcpOperation>;
   readonly mcpCredentialReviews?: import("./setup-mcp-migration.js").SetupMcpCredentialReviews;
   readonly providerOperations?: import("./setup-market-operation.js").SetupMarketOperations<import("./setup-provider-migration.js").SetupProviderOperation>;
+  readonly providerCredentialReviews?: import("./setup-provider-migration.js").SetupProviderCredentialReviews;
+  readonly builtinCredentialReviews?: import("./setup-credential-migration.js").SetupBuiltinCredentialReviews;
+  readonly pluginCredentialReviews?: import("./setup-credential-migration.js").SetupPluginCredentialReviews;
+  readCredentialImportReceipts?(signal: AbortSignal): Promise<import("./setup-credential-migration.js").SetupCredentialImportReceipts>;
+  resumeCredentialImport?(pending: import("./setup-credential-migration.js").PendingSetupCredentialImport, signal: AbortSignal): Promise<void>;
   openSshSettings?(): void;
   openExtensionSetup?(extensionId: string): void;
   openCredentialSettings?(section: "providers" | "messaging"): void;
@@ -173,10 +180,12 @@ export function setupCredentialChecklist(source?: SetupCredentialHints, target?:
 
 export function setupLocalPermissionChecklist(source: SetupSettingsOverrides, receiver: {
   computerAutomationAvailable: boolean;
+  androidAutomationAvailable: boolean;
   remoteDesktopAvailable: boolean;
 }): readonly SetupLocalPermission[] {
   const items: SetupLocalPermission[] = [];
   if (source.computerAutomationEnabled === true && receiver.computerAutomationAvailable) items.push("computerAutomation");
+  if (source.androidAutomationEnabled === true && receiver.androidAutomationAvailable) items.push("androidAutomation");
   if (source.remoteDesktopEnabled === true && receiver.remoteDesktopAvailable) items.push("remoteDesktop");
   return items;
 }
