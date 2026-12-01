@@ -34,8 +34,9 @@ export interface CapturedProviderRequest {
 }
 
 export type RealPiProviderReply =
-  | { readonly kind: "text"; readonly text: string; readonly outputLimited?: boolean; readonly thinking?: string; readonly holdAfterThinking?: Promise<void> }
+  | { readonly kind: "text"; readonly text: string; readonly reportedModel?: string; readonly outputLimited?: boolean; readonly thinking?: string; readonly holdAfterThinking?: Promise<void> }
   | { readonly kind: "contextOverflow" }
+  | { readonly kind: "invalidRequest" }
   | { readonly kind: "rateLimit"; readonly resetAt: number }
   | {
       readonly kind: "tool";
@@ -473,6 +474,11 @@ export async function startLocalProvider(
         response.end(JSON.stringify({ error: { message: error instanceof Error ? error.message : "Provider responder failed." } }));
         return;
       }
+      if (reply.kind === "invalidRequest") {
+        response.writeHead(400, { "content-type": "application/json; charset=utf-8" });
+        response.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "The configured inference route rejected this request." } }));
+        return;
+      }
       if (reply.kind === "contextOverflow") {
         response.writeHead(400, { "content-type": "application/json; charset=utf-8" });
         response.end(JSON.stringify({
@@ -498,7 +504,7 @@ export async function startLocalProvider(
       if (api === "anthropic-messages") {
         response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", connection: "keep-alive" });
         const emit = (type: string, fields: Record<string, unknown>) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
-        const model = typeof body["model"] === "string" ? body["model"] : REAL_PI_MODEL_ID;
+        const model = (reply.kind === "text" ? reply.reportedModel : undefined) ?? (typeof body["model"] === "string" ? body["model"] : REAL_PI_MODEL_ID);
         emit("message_start", { message: { id, type: "message", role: "assistant", model, content: [], stop_reason: null,
           stop_sequence: null, usage: { input_tokens: usage.promptTokens, output_tokens: 0 } } });
         let index = 0;

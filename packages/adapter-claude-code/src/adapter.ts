@@ -17,6 +17,7 @@ import {
   HOST_COMPOSED_CAPABILITIES,
   isProductSlashCommand,
   JokoError,
+  NativeResponseIdentities,
   NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD,
   NATIVE_HISTORY_ASSISTANT_STREAM_FIELD,
   NATIVE_HISTORY_ASSISTANT_TOOL_RESULT_FIELD,
@@ -459,6 +460,7 @@ interface ActiveTurn {
   readonly eventsReady: Deferred<void>;
   readonly blocks: MessageBlock[];
   readonly seenFrameUuids: Set<string>;
+  readonly responseIdentities: NativeResponseIdentities;
   readonly seenParentMessageIds: Set<string>;
   readonly seenToolStarts: Set<string>;
   readonly seenToolResults: Set<string>;
@@ -2216,6 +2218,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       eventsReady: deferred<void>(),
       blocks: [],
       seenFrameUuids: new Set(),
+      responseIdentities: new NativeResponseIdentities(),
       seenParentMessageIds: new Set(),
       seenToolStarts: new Set(),
       seenToolResults: new Set(),
@@ -4878,6 +4881,11 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     if (error !== undefined) turn.assistantError = error;
     const nativeMessage = record(envelope["message"]);
     const nativeMessageId = stringValue(nativeMessage?.["id"]);
+    const reportedModel = stringValue(nativeMessage?.["model"]);
+    if (error === undefined && typeof envelope["parent_agent_id"] !== "string") {
+      turn.responseIdentities.observe(reportedModel && this.#projection.text(reportedModel) === reportedModel ? reportedModel : undefined,
+        nativeMessageId && this.#projection.text(nativeMessageId) === nativeMessageId ? nativeMessageId : undefined);
+    }
     if (!runtime.remote && runtime.runtimePolicy === "standard" && error === undefined
       && nativeMessageId !== undefined && typeof envelope["parent_agent_id"] !== "string") {
       const contextTokens = nativeAssistantContextTokens(nativeMessage?.["usage"]);
@@ -5216,12 +5224,12 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
           generationDurationMs: generation.durationMs,
           generationReliable: generation.reliable
         })
-      }, turn.context, textObservation === undefined ? undefined : {
+      }, turn.context, { ...turn.responseIdentities.metadata(), ...(textObservation === undefined ? {} : {
         [NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD]: textObservation.entryId,
         [NATIVE_HISTORY_ASSISTANT_STREAM_FIELD]: textObservation.blockId,
         ...(ordinaryToolReply && boundary?.resultEntryId !== undefined
           ? { [NATIVE_HISTORY_ASSISTANT_TOOL_RESULT_FIELD]: boundary.resultEntryId } : {})
-      });
+      }) });
       if (!this.#isTurnCurrent(runtime, turn) || turn.terminalClaimed) return;
     }
     if (usage !== undefined) await this.#emit(runtime, turn, { type: "usage", usage });

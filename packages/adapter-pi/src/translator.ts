@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promi
 import { isAbsolute, join, relative, sep } from "node:path";
 import {
   redactSecrets,
+  NativeResponseIdentities,
   NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD,
   type AdapterContext,
   type AdapterEventMetadata,
@@ -621,12 +622,18 @@ export class PiEventTranslator {
     const generationTiming = usage === undefined
       ? undefined
       : projectMessageGenerationTiming(record.message.duration);
+    const identity = new NativeResponseIdentities();
+    if (role === "assistant" && record.message.stopReason !== "error" && record.message.stopReason !== "aborted"
+      && blocks.some(block => block.kind === "text" && block.text)) {
+      const model = record.message.model;
+      if (typeof model === "string" && redactManagedSecrets(model, this.#redactValues) === model) identity.observe(model);
+    }
     await this.#emit({
       type: "message_complete",
       role,
       blocks,
       ...(usage === undefined ? {} : { usage, ...generationTiming })
-    }, metadata);
+    }, { ...metadata, fields: { ...metadata.fields, ...identity.metadata() } });
   }
 
   async #messageBlocks(message: Record<string, unknown>, liveAssistant = false): Promise<readonly MessageBlock[]> {
