@@ -457,6 +457,15 @@ unsafe extern "system" fn entry(_argc: u32, _argv: *mut *mut u16) {
         Ok(mut approved) => *approved = Some(install),
         Err(_) => { status(SERVICE_STOPPED); return; }
     }
+    // Claim exclusive ownership of the predictable service pipe name before
+    // advertising SERVICE_RUNNING so a non-privileged squatter cannot occupy
+    // the endpoint, and retain the listening handle across accept timeouts so
+    // the pipe never disappears between 500ms polls.
+    let Ok(initial_pipe) = Pipe::server_instance(&copy.pipe(), false, true) else {
+        status(SERVICE_STOPPED);
+        return;
+    };
+    let mut listening_pipe = Some(initial_pipe);
     status(SERVICE_RUNNING);
     let registration_deadline = Instant::now() + Duration::from_secs(30);
     while !STOP.load(Ordering::SeqCst) {
@@ -477,13 +486,26 @@ unsafe extern "system" fn entry(_argc: u32, _argv: *mut *mut u16) {
             std::thread::sleep(Duration::from_millis(100));
             continue;
         }
-        let Ok(mut pipe) = Pipe::server(&copy.pipe(), false) else {
-            std::thread::sleep(Duration::from_millis(500));
-            continue;
+        let mut pipe = match listening_pipe.take() {
+            Some(existing) => existing,
+            None => match Pipe::server_instance(&copy.pipe(), false, false) {
+                Ok(created) => created,
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+            },
         };
         pipe.shutdown = Some(&STOP);
-        if pipe.accept(500).is_err() {
-            continue;
+        match pipe.accept(500) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => {
+                listening_pipe = Some(pipe);
+                continue;
+            }
+            Err(_) => {
+                continue;
+            }
         }
         if CLIENTS.fetch_add(1, Ordering::SeqCst) >= 4 {
             CLIENTS.fetch_sub(1, Ordering::SeqCst);
@@ -494,6 +516,7 @@ unsafe extern "system" fn entry(_argc: u32, _argv: *mut *mut u16) {
             CLIENTS.fetch_sub(1, Ordering::SeqCst);
         });
     }
+    drop(listening_pipe);
     // Report STOPPED only after every client confirmed its entire job exited.
     // Unknown cleanup keeps the service pending and makes uninstall fail closed.
     while CLIENTS.load(Ordering::SeqCst) > 0 {
