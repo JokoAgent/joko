@@ -63,13 +63,50 @@ async function readRequest(): Promise<Request> {
   return decodeRequest(JSON.parse(Buffer.concat(parts).toString("utf8")) as unknown);
 }
 
+const PDF_RENDER_CSP = [
+  "default-src 'none'",
+  "script-src 'none'",
+  "connect-src 'none'",
+  "img-src data: blob:",
+  "style-src 'unsafe-inline' data: blob:",
+  "font-src data: blob:",
+  "frame-src 'none'",
+  "object-src 'none'",
+  "media-src 'none'",
+  "worker-src 'none'",
+  "form-action 'none'",
+  "base-uri 'none'"
+].join("; ");
+
+function injectPdfRenderCsp(html: string): string {
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${PDF_RENDER_CSP}">`;
+  const headOpen = /<head\b[^>]*>/iu.exec(html);
+  if (headOpen !== null) {
+    const insertAt = headOpen.index + headOpen[0].length;
+    return `${html.slice(0, insertAt)}${meta}${html.slice(insertAt)}`;
+  }
+  const doctype = /^\s*<!doctype\b[^>]*>/iu.exec(html);
+  if (doctype !== null) {
+    const insertAt = doctype.index + doctype[0].length;
+    return `${html.slice(0, insertAt)}<head>${meta}</head>${html.slice(insertAt)}`;
+  }
+  return `<head>${meta}</head>${html}`;
+}
+
 function lockWindow(window: BrowserWindow, entryUrl: string): void {
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
   window.webContents.on("will-navigate", event => event.preventDefault());
   const session = window.webContents.session;
   session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   session.setPermissionCheckHandler(() => false);
+  session.setDevicePermissionHandler(() => false);
   session.on("will-download", event => event.preventDefault());
+  session.webRequest.onHeadersReceived((details, callback) => {
+    const responseHeaders = { ...(details.responseHeaders ?? {}) };
+    responseHeaders["Content-Security-Policy"] = [PDF_RENDER_CSP];
+    callback({ responseHeaders });
+  });
   session.webRequest.onBeforeRequest((details, callback) => {
     let allowed = false;
     try {
@@ -83,7 +120,7 @@ function lockWindow(window: BrowserWindow, entryUrl: string): void {
 
 async function render(request: Request, directory: string): Promise<{ pdfBase64: string; fontsReady: boolean }> {
   const file = join(directory, "source.html");
-  await writeFile(file, request.html, { encoding: "utf8", flag: "wx", mode: 0o600 });
+  await writeFile(file, injectPdfRenderCsp(request.html), { encoding: "utf8", flag: "wx", mode: 0o600 });
   const entryUrl = pathToFileURL(file).href;
   let window: BrowserWindow | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -136,6 +173,8 @@ async function render(request: Request, directory: string): Promise<{ pdfBase64:
 }
 
 async function main(): Promise<void> {
+  app.commandLine.appendSwitch("host-resolver-rules", "MAP * ~NOTFOUND");
+  app.commandLine.appendSwitch("proxy-server", "http://127.0.0.1:0");
   const directory = await mkdtemp(join(tmpdir(), "joko-pdf-helper-"));
   let exitCode = 0;
   try {

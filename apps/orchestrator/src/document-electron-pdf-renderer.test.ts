@@ -6,7 +6,7 @@ import { inspectPdf } from "@joko/tool-document";
 import { expect, it } from "vitest";
 import { ElectronDocumentPdfRenderer } from "./document-electron-pdf-renderer.js";
 
-it.runIf(Boolean(process.env.JOKO_PDF_ELECTRON_TEST_EXECUTABLE))("renders through the isolated Electron helper without network reads", async () => {
+it.runIf(Boolean(process.env.JOKO_PDF_ELECTRON_TEST_EXECUTABLE))("renders through the isolated Electron helper without page scripts or network reads", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-pdf-electron-test-"));
   let requests = 0;
   const server = createServer((_request, response) => { requests += 1; response.end("unexpected"); });
@@ -16,7 +16,7 @@ it.runIf(Boolean(process.env.JOKO_PDF_ELECTRON_TEST_EXECUTABLE))("renders throug
     if (!address || typeof address === "string") throw new Error("Local test server unavailable.");
     const renderer = new ElectronDocumentPdfRenderer(process.env.JOKO_PDF_ELECTRON_TEST_EXECUTABLE!, process.env.JOKO_PDF_ELECTRON_TEST_APP);
     const output = await renderer.render({
-      html: `<h1>Packaged renderer</h1><img src="http://127.0.0.1:${address.port}/probe">`,
+      html: `<h1>Packaged renderer</h1><img src="http://127.0.0.1:${address.port}/probe"><script>document.body.textContent = "Unexpected page script"</script>`,
       pageSize: "A4", landscape: false, printBackground: true,
       margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
       timeoutMs: 30_000, fontTimeoutMs: 5_000
@@ -45,11 +45,11 @@ it.runIf(Boolean(process.env.JOKO_PDF_ELECTRON_TEST_EXECUTABLE))("renders throug
   }
 }, 45_000);
 
-it.runIf(Boolean(process.env.JOKO_PDF_ELECTRON_TEST_EXECUTABLE))("terminates a stalled render and serves the next job", async () => {
+it.runIf(Boolean(process.env.JOKO_PDF_ELECTRON_TEST_EXECUTABLE))("terminates a render past its deadline and serves the next job", async () => {
   const renderer = new ElectronDocumentPdfRenderer(process.env.JOKO_PDF_ELECTRON_TEST_EXECUTABLE!, process.env.JOKO_PDF_ELECTRON_TEST_APP);
   const options = { pageSize: "A4" as const, landscape: false, printBackground: true,
     margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 }, fontTimeoutMs: 5_000 };
-  await expect(renderer.render({ ...options, html: "<script>for (;;) {}</script>", timeoutMs: 2_000 }))
+  await expect(renderer.render({ ...options, html: "<h1>Short deadline</h1>", timeoutMs: 1 }))
     .rejects.toMatchObject({ code: "RENDER_TIMEOUT" });
   const recovered = await renderer.render({ ...options, html: "<h1>Recovered render</h1>", timeoutMs: 30_000 });
   expect(recovered.buffer.subarray(0, 5).toString()).toBe("%PDF-");
