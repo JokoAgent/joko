@@ -4,7 +4,7 @@ import type { ProviderGroupMember } from "@joko/store";
 export interface ProviderGroupQuota {
   readonly limited: boolean; readonly resetAt?: number; readonly usagePercent?: number;
   readonly weeklyResetAt?: number; readonly fiveHourResetAt?: number;
-  readonly urgency?: number; readonly fiveHourTight?: boolean;
+  readonly urgency?: number; readonly fiveHourTight?: boolean; readonly fiveHourLeft?: number;
   readonly headroom?: number;
   readonly pacingWindow?: { readonly usedPercent: number; readonly windowMs: number; readonly resetAt?: number };
 }
@@ -36,6 +36,8 @@ export function providerGroupQuota(snapshot: ProviderAccountUsageSnapshot | unde
   const windows = [...all.map(current), scoped].filter((window): window is ProviderAccountUsageWindow => window !== undefined);
   const longWindows = windows.filter(window => (window.windowMinutes ?? (window === scoped && family ? 10_080 : 0)) > 300);
   const headroomWindows = longWindows.length ? longWindows : windows;
+  const shortRemaining = windows.filter(window => window.windowMinutes !== undefined && window.windowMinutes > 0 && window.windowMinutes <= 300
+    && (window.resetAt === undefined || window.resetAt - now > 60 * 60_000)).map(window => 100 - window.usedPercent);
   const exhausted = windows.filter(window => window.usedPercent >= 100);
   const resetAt = exhausted.flatMap(window => window.resetAt === undefined ? [] : [window.resetAt]);
   const rawWindows = [...all, scopedRaw?.window].filter((window): window is ProviderAccountUsageWindow => window !== undefined);
@@ -54,7 +56,8 @@ export function providerGroupQuota(snapshot: ProviderAccountUsageSnapshot | unde
   return { limited, ...(resetAt.length ? { resetAt: Math.max(...resetAt) } : {}),
     ...(headroomWindows.length ? { headroom: Math.min(...headroomWindows.map(window => 100 - window.usedPercent)) } : {}),
     ...(pace ? { usagePercent: pace.pacingWindow.usedPercent, urgency: pace.urgency, pacingWindow: pace.pacingWindow } : {}),
-    fiveHourTight: five !== undefined && five.usedPercent >= 85 && (five.resetAt === undefined || five.resetAt - now > 60 * 60_000),
+    fiveHourTight: shortRemaining.some(value => value <= 15),
+    ...(shortRemaining.length ? { fiveHourLeft: Math.min(...shortRemaining) } : {}),
     ...(weekly?.resetAt !== undefined && weekly.usedPercent < 100 ? { weeklyResetAt: weekly.resetAt } : {}),
     ...(five?.resetAt !== undefined && five.usedPercent < 100 ? { fiveHourResetAt: five.resetAt } : {}) };
 }

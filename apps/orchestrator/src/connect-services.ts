@@ -2378,8 +2378,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const result = paginate(dependencies.store.listBackends().map(toProtoBackend), request.page);
       return { backends: result.values, page: result.page };
     },
-    getBackend: (request, context) => {
-      authenticate(context);
+    getBackend: async (request, context) => {
+      const connection = authenticate(context);
+      if (dependencies.hostedAgentSources?.sourceKind(request.backendId) === "share") {
+        await dependencies.hostedAgentSources.refresh(connection);
+        context.signal.throwIfAborted(); dependencies.connections.fence(connection);
+      }
       return { backend: toProtoBackend(dependencies.store.getBackend(request.backendId)) };
     },
     listRuntimeProcesses: async (request, context) => {

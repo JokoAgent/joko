@@ -4,7 +4,7 @@ import { RevisionConflictError, StoreError } from "./errors.js";
 import type { OperationalStore } from "./operational-store.js";
 import { isTargetDeleted } from "./types.js";
 
-export type ProviderGroupStrategy = "least_busy" | "round_robin" | "ordered" | "weighted";
+export type ProviderGroupStrategy = "least_busy" | "round_robin" | "ordered" | "weighted" | "drain" | "most_headroom" | "lowest_cost";
 export interface ProviderGroupKey { readonly backendId: string; readonly providerId: string; }
 export interface ProviderGroupReceivedIdentity {
   readonly joinId: string; readonly shareId: string; readonly memberId: string; readonly generation: number;
@@ -53,7 +53,7 @@ export interface ProviderGroupHostedBinding {
   readonly phase: "opening" | "ready" | "closed" | "unknown" | "admission_rejected";
 }
 const SCOPE = "provider-groups.v1";
-const STRATEGIES = ["least_busy", "round_robin", "ordered", "weighted"];
+const STRATEGIES = ["least_busy", "round_robin", "ordered", "weighted", "drain", "most_headroom", "lowest_cost"];
 
 /** Current-v1 groups and release intents share the same SQLite transaction.
  * The owner key comes from the service composition, never from a request. */

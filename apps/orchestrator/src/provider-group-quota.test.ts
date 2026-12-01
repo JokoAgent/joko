@@ -6,6 +6,14 @@ const snapshot = (used = 50, resetAt = now + week): ProviderAccountUsageSnapshot
   primaryWindow: { usedPercent: 10, windowMinutes: 300, resetAt: now + hour }, secondaryWindow: { usedPercent: used, windowMinutes: 10_080, resetAt } });
 const quota = (value: ProviderAccountUsageSnapshot) => providerGroupQuota(value, "anthropic", "claude-sonnet", now);
 
+it("shares the tightest applicable short window across running turns and drops it inside the last hour", () => {
+  const primaryWindow = { usedPercent: 49, windowMinutes: 300, resetAt: now + hour + 1 };
+  const scoped = { modelId: "claude-sonnet", displayName: "Sonnet", window: { ...primaryWindow, usedPercent: 60 } };
+  expect(quota({ ...snapshot(), primaryWindow, modelWindows: [scoped] })).toMatchObject({ fiveHourLeft: 40, fiveHourTight: false });
+  expect(quota({ ...snapshot(), primaryWindow, modelWindows: [{ ...scoped, modelId: "other", displayName: "Other" }] }).fiveHourLeft).toBe(51);
+  expect(quota({ ...snapshot(), primaryWindow: { ...primaryWindow, resetAt: now + hour } }).fiveHourLeft).toBeUndefined();
+});
+
 it("ranks quota by time remaining and uses the slowest applicable long/model window", () => {
   expect(quota(snapshot())).toMatchObject({ usagePercent: 50, urgency: 0.5, pacingWindow: { windowMs: week, resetAt: now + week } });
   expect(quota(snapshot(90, now + hour)).urgency).toBeCloseTo(16.8);

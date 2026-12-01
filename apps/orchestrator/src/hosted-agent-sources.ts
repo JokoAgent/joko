@@ -40,7 +40,7 @@ import type { SourceProjectFilesOptions } from "./hosted-agent-project-files.js"
 import type { CommandConcurrencyGate } from "@joko/runtime-governance";
 import type { HostedAgentClaudeWebFetchOptions } from "./hosted-agent-claude-web-network.js";
 import { nativeTextInferenceImages, type BlobRef } from "@joko/core";
-import type { ProviderSharingDirectoryPort, ProviderSharingReceivedIdentity, ProviderSharingRecipient } from "./provider-sharing-ports.js";
+import type { ProviderSharingDirectoryPort, ProviderSharingReceivedEntry, ProviderSharingReceivedIdentity, ProviderSharingRecipient } from "./provider-sharing-ports.js";
 import { providerSharingBackendId } from "./provider-sharing-ports.js";
 import { createProviderGroupPeerTransport } from "./provider-group-peer.js";
 import { fromGroupAccountUsage } from "./provider-group-wire.js";
@@ -118,10 +118,12 @@ export class HostedAgentSources {
   prepareGroupMember(sessionId: string, backendId: string): void { this.#preparedGroupMembers.set(sessionId, backendId); }
   async initialize(): Promise<void> {
     await this.#attachments?.initialize();
+    const received = this.#receivedGrants();
     for (const row of this.#options.store.listSettingsByKeyPrefix("service", SCOPE, "source:")) {
       const record = parseRecord(row.value), id = record.received ? providerSharingBackendId(record.received.joinId, record.received.nativeBackendId) : sourceId(record.source);
       if (row.key !== `source:${id}`) throw new Error("The saved native source identity conflicts.");
       const catalog = parseCatalog(record.catalog, record.source.backendId), entry = { id, record, catalog, available: false };
+      this.#retireWithdrawnCatalog(entry, received.get(id));
       this.#entries.set(id, entry); await this.#install(entry);
     }
   }
@@ -185,8 +187,9 @@ export class HostedAgentSources {
   async refreshShared(signal: AbortSignal): Promise<void> {
     if (this.#closed || this.#discoveryClosed) throw new Error("Native source discovery is closed.");
     const sharing = this.#options.sharing; if (!sharing) return;
-    const seen = new Set<string>();
-    await Promise.allSettled(sharing.listReceived().map(async received => {
+    const seen = new Set<string>(), grants = this.#receivedGrants();
+    for (const entry of this.#entries.values()) if (this.#retireWithdrawnCatalog(entry, grants.get(entry.id))) await this.#options.registry.refresh(entry.id);
+    await Promise.allSettled([...grants.values()].map(async received => {
       if (received.state !== "active") return;
       sharing.assertReceived(received); const sourceDeviceId = this.#options.sourceDeviceId;
       if (!sourceDeviceId) throw new Error("The original Provider source node is unavailable.");
@@ -207,11 +210,29 @@ export class HostedAgentSources {
       this.#options.store.setSetting("service", SCOPE, `source:${entry.id}`, record);
       if (prior) await this.#options.registry.refresh(entry.id); else await this.#install(entry);
     }));
-    signal.throwIfAborted();
+    const latest = this.#receivedGrants();
     for (const entry of this.#entries.values()) if (entry.record.received) {
-      const received = sharing.listReceived().find(row => row.backendId === entry.id);
-      if (!seen.has(entry.id) || received?.state !== "active") { entry.available = false; await this.#options.registry.refresh(entry.id); }
+      const received = latest.get(entry.id);
+      if (this.#retireWithdrawnCatalog(entry, received) || entry.available && (!seen.has(entry.id) || received?.state !== "active")) {
+        entry.available = false; await this.#options.registry.refresh(entry.id);
+      }
     }
+    signal.throwIfAborted();
+  }
+  #receivedGrants(): Map<string, ProviderSharingReceivedEntry> {
+    return new Map(this.#options.sharing?.listReceived().map(row => [row.backendId, row]));
+  }
+  #retireWithdrawnCatalog(entry: SourceEntry, current: ProviderSharingReceivedEntry | undefined): boolean {
+    const previous = entry.record.received;
+    if (!previous || !entry.catalog.providers.length && !entry.available) return false;
+    if (current && current.state !== "removed" && current.state !== "paused" && current.shareId === previous.shareId
+      && current.generation === previous.generation && current.memberId === previous.memberId && current.hostServerId === previous.hostServerId
+      && current.providerId === previous.providerId && current.nativeBackendId === previous.nativeBackendId && current.joinId === previous.joinId) return false;
+    entry.available = false;
+    entry.catalog = { ...entry.catalog, providers: [] };
+    entry.record = { ...entry.record, catalog: toJson(contract.HostedAgentBackendCatalogSchema, entry.catalog) };
+    this.#options.store.setSetting("service", SCOPE, `source:${entry.id}`, entry.record);
+    return true;
   }
   modelAvailable(backendId: string, providerId: string, modelId: string): boolean | undefined {
     const entry = this.#entries.get(backendId); if (!entry) return undefined;

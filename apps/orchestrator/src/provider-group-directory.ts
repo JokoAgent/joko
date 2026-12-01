@@ -25,6 +25,7 @@ export function providerGroupDefaultMember(source: ProviderGroupDirectorySource)
 
 export interface ProviderGroupMemberStatus {
   readonly member: ProviderGroupMember; readonly available: boolean; readonly reachable: boolean;
+  readonly localAccountKind?: LocalOpenAiAccountIdentity["kind"];
   readonly model?: ProviderModel; readonly quota: ProviderGroupQuota; readonly running: number;
   readonly reason?: "offline" | "paused" | "model" | "authorization" | "quota" | "cooling";
   readonly assertCurrent: (signal?: AbortSignal) => void;
@@ -86,8 +87,9 @@ export class ProviderGroupDirectory {
     try { assertCurrent(); } catch { return unavailable("authorization"); }
     const quota = await this.options.quotas.read(member, model.modelId, signal);
     assertCurrent();
-    return { member, available: !quota.limited, reachable: true, model, quota, running: this.options.running(source),
-      ...(quota.limited ? { reason: "quota" as const } : {}), assertCurrent };
+    const available = !quota.limited || account?.kind === "subscription";
+    return { member, available, reachable: true, model, quota, running: this.options.running(source),
+      ...(account && { localAccountKind: account.kind }), ...(!available ? { reason: "quota" as const } : {}), assertCurrent };
   }
   async members(members: readonly ProviderGroupMember[], request: ProviderGroupDirectoryRequest, signal: AbortSignal): Promise<readonly ProviderGroupMemberStatus[]> {
     const complete = new Map<string, ProviderGroupMemberStatus>();
@@ -99,7 +101,7 @@ export class ProviderGroupDirectory {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([all, new Promise<void>(resolve => { timer = setTimeout(resolve, 3000); timer.unref(); })]);
-      if (complete.size !== members.length && [...complete.values()].some(member => member.available)) {
+      if (complete.size !== members.length && [...complete.values()].some(member => member.available && !member.quota.limited)) {
         void all.catch(() => {}); return members.flatMap(member => { const value = complete.get(member.key); return value ? [value] : []; });
       }
       return await all;

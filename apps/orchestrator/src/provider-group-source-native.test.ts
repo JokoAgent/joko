@@ -40,7 +40,7 @@ import { activeIncomingWorkers, incomingPairedWorker, PairedWorkerExecution } fr
 import { activePairedWorkerCount, pairedWorkers, PairedWorkerController } from "./paired-worker-controller.js";
 import { listCollaborationExecutionTargets, withCollaborationWorkerCatalog } from "./collaboration-peer-catalog.js";
 
-async function fixture(waitForModelResponse?: Promise<void>) {
+async function fixture(waitForModelResponse?: Promise<void>, shortUsed?: Readonly<Record<string, number>>) {
   const root = await mkdtemp(join(tmpdir(), "joko-group-source-native-")), calls: { node: string; body: string }[] = [], nativeTrust: { node: string; trust: string; guestHome?: string }[] = [], mcpCalls: string[] = [];
   let failA = false;
   const model = createServer(async (request, response) => {
@@ -115,7 +115,7 @@ async function fixture(waitForModelResponse?: Promise<void>) {
       readBlob: async blob => (await artifacts.readBlob(blob)).data, readPolicy: () => ({ revision: "policy", permissionMode: "bypassPermissions", planMode: false, approvedRoots: [], confirmCredentials: true }) }); await sources.initialize();
     groups = new ProviderGroupRuntime({ store, registry, sources, nodeId: id, nodeName: () => "Computer " + id, sessions: host.providerGroupSessionPort(), ownerGeneration: () => "owner",
       readAccountUsage: async () => ({ providerId: "provider", observedAt: Date.now(), limitReached: false,
-        primaryWindow: { usedPercent: id === "A" ? 12 : 89, windowMinutes: 300, resetAt: Date.now() + 4 * 60 * 60_000 },
+        primaryWindow: { usedPercent: shortUsed?.[id] ?? (id === "A" ? 12 : 89), windowMinutes: 300, resetAt: Date.now() + 4 * 60 * 60_000 },
         secondaryWindow: { usedPercent: id === "A" ? 24 : 91, windowMinutes: 10_080, resetAt: Date.now() + 3 * 24 * 60 * 60_000 } }),
       activeTurns: (backend, provider) => host.activeProviderTurns(backend, provider) + native.endpoint.activeProviderTurns(backend, provider),
       assertRemoteAllowed: key => { if (!native.settings.providerEnabled(key.backendId, key.providerId)) throw new Error("Disabled Provider."); },
@@ -358,6 +358,41 @@ it("keeps C's paired Lead, E's project and A's native model independent across a
     expect(f.calls.filter(call => call.node === "A")).toHaveLength(turns.length);
   } finally { await owner?.close(); await leadManager?.close(); await executionManager?.close(); await f.close(); }
 });
+it("routes C's original task through B using A's short quota per running turn, including unreported reservations", { timeout: 90_000 }, async () => {
+  const f = await fixture(undefined, { A: 60, B: 30 });
+  try {
+    const a = await f.node("A"), b = await f.node("B"), c = await f.node("C");
+    await f.pair(b, a); await f.pair(c, a); await f.pair(c, b);
+    const key = { backendId: "pi", providerId: "provider" }, members = b.groups.sources().filter(source => source.providerId === key.providerId);
+    const remote = providerGroupDefaultMember(members.find(source => source.nodeId === "A")!);
+    const local = providerGroupDefaultMember(members.find(source => source.nodeId === "B")!);
+    b.groups.store.update(key, { strategy: "least_busy", autoSwitch: true, members: [remote, local] }, 0n);
+    await c.sources.refresh(c.connection);
+    const group = c.groups.sources().find(source => source.nodeId === "B" && source.providerId === key.providerId)!;
+    const read = () => c.groups.remote.capture(group).client.getProviderGroup({ key, agentKind: "pi", modelId: "model" });
+    const load = { sessionId: "reported-task", memberKey: remote.key, backendId: remote.backendId, providerId: remote.providerId };
+    b.groups.leases.report("another-owner-controller", 1n, [load]);
+    expect((await read()).members.find(row => row.memberKey === remote.key)?.quota).toMatchObject({ fiveHourLeft: 40, fiveHourTight: false });
+    const reservation = b.groups.leases.reserve({ ...load, sessionId: "accepted-unreported-task" });
+    expect((await read()).members.find(row => row.memberKey === remote.key)?.quota).toMatchObject({ fiveHourLeft: 40, fiveHourTight: true });
+    await c.host.registerTarget({ id: "original-quota-project", backendId: group.backendId, displayName: "Original C", workspaceRoot: join(c.root, "workspace"), managed: false, trusted: true });
+    async function run(id: string) {
+      const { value: { sessionId } } = await c.host.createSession({ operationId: id, connection: c.connection, targetId: "original-quota-project",
+        title: id, providerId: key.providerId, modelId: "model", permissionMode: "bypassPermissions", planMode: false, fastMode: false });
+      const queued = c.host.enqueueInput({ operationId: id + "-input", connection: c.connection, sessionId,
+        prompt: { text: "Read original files once", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      await vi.waitFor(() => expect(c.store.getQueueItem(queued.queueItemId).state).toBe("completed"), { timeout: 30_000 });
+      expect(c.store.listRuns({ sessionId })).toHaveLength(1);
+      const owner = c.groups.taskMember(sessionId)?.nodeId; await c.host.detach(sessionId); return owner;
+    }
+    expect(await run("avoid-crowded-window")).toBe("B");
+    reservation.release();
+    expect((await read()).members.find(row => row.memberKey === remote.key)?.quota?.fiveHourTight).toBe(false);
+    expect(await run("use-released-window")).toBe("A");
+    expect(new Set(f.calls.map(call => call.node))).toEqual(new Set(["A", "B"]));
+  } finally { await f.close(); }
+});
+
 it("runs same-owner C through B's group decision directly on A with the actual Source queue, SDK tools, load and usage reports", { timeout: 90_000 }, async () => {
   let finishModelResponse!: () => void;
   const waitForResponse = new Promise<void>(resolve => { finishModelResponse = resolve; });
@@ -476,6 +511,11 @@ it("relays guest C through B to isolated A, offers one native handoff and contin
     const sourceId = providerSharingBackendId(identity.joinId, "pi"); await c.host.registerTarget({ id: "shared-target", backendId: sourceId, displayName: "Original C", workspaceRoot: join(c.root, "workspace"), managed: false, trusted: true });
     expect(c.store.getBackend(sourceId).descriptor.capabilities.get("provider.account_usage")).toMatchObject({ supported: false });
     expect(c.host.currentAdapter(sourceId)).not.toHaveProperty("readAccountUsage", expect.any(Function));
+    const shared = c.groups.sources().find(source => source.kind === "share" && source.backendId === sourceId && source.providerId === key.providerId)!;
+    const sharedStatus = await c.groups.directory.read(providerGroupDefaultMember(shared), { agentKind: shared.agentKind, modelId: "model", ownTask: true }, new AbortController().signal);
+    expect(sharedStatus.available).toBe(true);
+    expect(sharedStatus.quota).toEqual({ limited: false });
+    expect(c.groups.router.quotaWithLoad(sharedStatus).fiveHourLeft).toBeUndefined();
     const sessionId = (await c.host.createSession({ operationId: "guest-create", connection: c.connection, targetId: "shared-target", title: "Original guest C", providerId: "provider", modelId: "model", permissionMode: "bypassPermissions", planMode: false, fastMode: false })).value.sessionId;
     const original = c.store.getSession(sessionId).descriptor.binding;
     expect(await c.groups.taskAccountUsage(sessionId, new AbortController().signal)).toBeUndefined();

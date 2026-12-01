@@ -2,7 +2,7 @@ import { groupKey, providerGroupCapacity, ProviderGroupStore, type ProviderGroup
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { ProviderGroupDirectory, type ProviderGroupDirectoryRequest, type ProviderGroupMemberStatus } from "./provider-group-directory.js";
 import { ProviderGroupLeases } from "./provider-group-leases.js";
-import { providerGroupMembersFull, selectProviderGroupMember } from "./provider-group-scheduler.js";
+import { providerGroupMembersFull, providerGroupShortWindowTight, selectProviderGroupMember } from "./provider-group-scheduler.js";
 import { ProviderGroupUnavailableError, type ProviderGroupFailureDecision, type ProviderGroupFailureSignals } from "./provider-group-failure-policy.js";
 import { providerGroupRebalanceTarget } from "./provider-group-quota.js";
 import { isLocalOpenAiPool } from "./local-openai-pool.js";
@@ -23,18 +23,24 @@ export interface ProviderGroupRemoteRouterPort {
 }
 export interface ProviderGroupPick extends ProviderGroupDirectoryRequest {
   readonly quotaRebalanceFrom?: string;
+  readonly subscriptionPlanOnly?: boolean;
   readonly sessionId: string; readonly group: ProviderGroupKey; readonly profile: SessionRuntimeProfile;
   readonly exclude?: ReadonlySet<string>;
 }
 export class ProviderGroupRouter {
   readonly #lastPicked = new Map<string, string>();
+  readonly #weightScores = new Map<string, Map<string, number>>();
   readonly #tried = new Map<string, Tried>();
   readonly #remoteSelections = new Map<string, { readonly at: number; readonly requestedModelId: string; readonly assignment: ProviderGroupAssignment }>();
   constructor(readonly store: ProviderGroupStore, readonly directory: ProviderGroupDirectory, readonly leases: ProviderGroupLeases,
-    readonly now: () => number = Date.now, readonly random: () => number = Math.random, readonly remote?: ProviderGroupRemoteRouterPort) {}
+    readonly now: () => number = Date.now, readonly remote?: ProviderGroupRemoteRouterPort) {}
   async prepare(group: ProviderGroupKey, signal: AbortSignal): Promise<void> { if (this.remote?.owns(group)) await this.remote.prepare(group, signal); }
-  readMember(group: ProviderGroupKey, member: ProviderGroupMember, request: ProviderGroupDirectoryRequest, signal: AbortSignal): Promise<ProviderGroupMemberStatus> {
-    return this.remote?.owns(group) ? this.remote.read(group, member, request, signal) : this.directory.read(member, { ...request, localAccounts: isLocalOpenAiPool(group) }, signal);
+  quotaWithLoad(status: ProviderGroupMemberStatus) {
+    return { ...status.quota, fiveHourTight: providerGroupShortWindowTight(status.quota, this.leases.count(status.member.key, status.running)) };
+  }
+  async readMember(group: ProviderGroupKey, member: ProviderGroupMember, request: ProviderGroupDirectoryRequest, signal: AbortSignal): Promise<ProviderGroupMemberStatus> {
+    const status = await (this.remote?.owns(group) ? this.remote.read(group, member, request, signal) : this.directory.read(member, { ...request, localAccounts: isLocalOpenAiPool(group) }, signal));
+    return { ...status, quota: this.quotaWithLoad(status) };
   }
   rememberRemoteSelection(deviceId: string, sessionId: string, requestedModelId: string, assignment: ProviderGroupAssignment): void {
     const now = this.now();
@@ -77,17 +83,26 @@ export class ProviderGroupRouter {
       const speedSupported = input.profile.fastMode === false || (input.profile.fastMode === "ultrafast"
         ? status?.model?.supportsUltrafastMode === true : status?.model?.supportsFastMode === true);
       const effortSupported = input.profile.effort === undefined || status?.model?.thinkingLevels.includes(input.profile.effort) === true;
-      return { id: member.key, available: status?.available === true && speedSupported && effortSupported && !cooling.some(row => row.memberKey === member.key && (row.modelId === undefined || row.modelId === status?.model?.modelId)),
+      const exhaustedPlan = status?.localAccountKind === "subscription" && status.quota.limited;
+      const eligibleAccount = !input.subscriptionPlanOnly || status?.localAccountKind === "subscription" && !exhaustedPlan;
+      return { id: member.key, exhaustedPlan, available: status?.available === true && eligibleAccount && speedSupported && effortSupported && !cooling.some(row => row.memberKey === member.key && (row.modelId === undefined || row.modelId === status?.model?.modelId)),
         paused: member.paused && !(member.kind === "local" && input.ownTask), running: this.leases.count(member.key, status?.running), capacity: providerGroupCapacity(member), weight: member.weight,
-        ...(status?.quota.urgency === undefined ? {} : { urgency: status.quota.urgency }), fiveHourTight: status?.quota.fiveHourTight === true,
+        ...(status?.quota.urgency === undefined ? {} : { urgency: status.quota.urgency }), fiveHourTight: status?.quota.fiveHourTight === true, fiveHourLeft: status?.quota.fiveHourLeft,
+        headroom: status?.quota.headroom,
         ...(status?.quota.usagePercent === undefined ? {} : { usagePercent: status.quota.usagePercent }),
         ...(status?.quota.weeklyResetAt === undefined ? {} : { weeklyResetAt: status.quota.weeklyResetAt }),
         ...(status?.quota.fiveHourResetAt === undefined ? {} : { fiveHourResetAt: status.quota.fiveHourResetAt }) };
     });
     const excluded = new Set([...tried, ...(input.exclude ?? [])]);
     // No await between current load, selection and the provisional reservation.
-    const selected = selectProviderGroupMember(candidates, snapshot.config.strategy, { now: this.now(), random: this.random, exclude: excluded, keepUnknownQuota: !localAccounts,
-      ...(this.#lastPicked.has(groupKey(input.group)) ? { lastPicked: this.#lastPicked.get(groupKey(input.group))! } : {}) });
+    const key = groupKey(input.group);
+    const weightScores = snapshot.config.strategy === "weighted" ? new Map(this.#weightScores.get(key)) : undefined;
+    const options = { now: this.now(), weightScores, exclude: excluded, keepUnknownQuota: !localAccounts, lastPicked: this.#lastPicked.get(key) };
+    // A full subscription plan is the final candidate for a fresh native task.
+    const hasExhaustedPlan = localAccounts && !input.subscriptionPlanOnly && candidates.some(row => row.exhaustedPlan);
+    const preferred = hasExhaustedPlan ? candidates.map(row => row.exhaustedPlan ? { ...row, available: false } : row) : candidates;
+    const selected = selectProviderGroupMember(preferred, snapshot.config.strategy, options)
+      ?? (hasExhaustedPlan ? selectProviderGroupMember(candidates, snapshot.config.strategy, options) : undefined);
     const status = members.find(member => member.member.key === selected);
     if (!status?.model || !status.available) {
       if (input.quotaRebalanceFrom === undefined && providerGroupMembersFull(candidates, excluded)) throw new ProviderGroupUnavailableError(undefined, true);
@@ -115,18 +130,19 @@ export class ProviderGroupRouter {
     if (input.quotaRebalanceFrom !== undefined) {
       const from = members.find(candidate => candidate.member.key === input.quotaRebalanceFrom), member = status.member;
       if (!from?.available || from.member.nodeId === member.nodeId || member.paused || this.leases.count(member.key, status.running) >= providerGroupCapacity(member)
-        || status.quota.fiveHourTight || providerGroupRebalanceTarget(from.quota, [{ key: member.key, quota: status.quota }], this.now()) !== member.key) throw new ProviderGroupUnavailableError();
+        || providerGroupRebalanceTarget(from.quota, [{ key: member.key, quota: this.quotaWithLoad(status) }], this.now()) !== member.key) throw new ProviderGroupUnavailableError();
     }
-    status.assertCurrent(); const member = status.member;
+    status.assertCurrent(); const member = status.member, quotaAtPick = this.quotaWithLoad(status);
     const reservation = this.leases.reserve({ sessionId: input.sessionId, memberKey: member.key, backendId: member.backendId, providerId: member.providerId });
-    this.#lastPicked.set(groupKey(input.group), member.key);
+    this.#lastPicked.set(key, member.key);
+    if (weightScores) this.#weightScores.set(key, weightScores);
     const profile: SessionRuntimeProfile = { ...input.profile, backendId: member.backendId, providerId: member.providerId, modelId: status.model.modelId };
     let committed = false;
     const assertCurrent = (active = signal) => {
       status.assertCurrent(active); const current = this.store.snapshot(input.group);
       if (current.revision !== snapshot.revision || !current.config?.members.some(row => row.key === member.key)) throw new ProviderGroupUnavailableError();
     };
-    return { group: input.group, snapshot, member, status, profile, assertCurrent, release: reservation.release,
+    return { group: input.group, snapshot, member, status: { ...status, quota: quotaAtPick }, profile, assertCurrent, release: reservation.release,
       commit: () => {
         if (committed) return; assertCurrent();
         this.store.commitBinding(input.sessionId, { group: input.group, groupRevision: snapshot.revision.toString(), memberKey: member.key,

@@ -1,4 +1,5 @@
-export type ProviderGroupStrategy = "least_busy" | "round_robin" | "ordered" | "weighted";
+import type { ProviderGroupStrategy } from "@joko/store";
+export type { ProviderGroupStrategy } from "@joko/store";
 
 export interface ProviderGroupCandidate {
   readonly id: string;
@@ -13,6 +14,14 @@ export interface ProviderGroupCandidate {
   readonly fiveHourResetAt?: number | null;
   readonly urgency?: number | null;
   readonly fiveHourTight?: boolean;
+  readonly fiveHourLeft?: number;
+  readonly headroom?: number;
+}
+
+export function providerGroupShortWindowTight(quota: { fiveHourLeft?: number; fiveHourTight?: boolean }, running: number): boolean {
+  // A group owner may already have counted leases that have not reached this controller.
+  return quota.fiveHourTight === true || typeof quota.fiveHourLeft === "number" && Number.isFinite(quota.fiveHourLeft)
+    && quota.fiveHourLeft >= 0 && quota.fiveHourLeft <= 100 && quota.fiveHourLeft / (Math.max(0, running) + 1) <= 15;
 }
 
 function eligibleMembers(members: readonly ProviderGroupCandidate[], exclude?: ReadonlySet<string>) {
@@ -28,32 +37,43 @@ export function selectProviderGroupMember(
   members: readonly ProviderGroupCandidate[],
   strategy: ProviderGroupStrategy,
   options: { readonly exclude?: ReadonlySet<string>; readonly lastPicked?: string;
-    readonly random?: () => number; readonly now: number; readonly keepUnknownQuota?: boolean }
+    /** A caller publishes these scores only after it accepts this selection. */
+    readonly weightScores?: Map<string, number>; readonly now: number; readonly keepUnknownQuota?: boolean }
 ): string | undefined {
   const open = eligibleMembers(members, options.exclude).filter(member => member.running < member.capacity);
   if (!open.length) return;
-  const candidates = byQuota(open, options.keepUnknownQuota === true);
+  const candidates = strategy === "least_busy" ? byQuota(open, options.keepUnknownQuota === true) : open;
   switch (strategy) {
+    // Same-provider computers supply no independent price to the selection, so costs tie in list order.
+    case "lowest_cost":
     case "ordered": return candidates[0]!.id;
+    case "drain":
     case "round_robin": {
+      if (strategy === "drain" && candidates.some(member => member.id === options.lastPicked)) return options.lastPicked;
       const lastIndex = options.lastPicked ? members.findIndex(member => member.id === options.lastPicked) : -1;
       return (candidates.find(member => members.indexOf(member) > lastIndex) ?? candidates[0])!.id;
     }
+    case "most_headroom": {
+      const known = candidates.filter(member => member.headroom !== undefined && Number.isFinite(member.headroom));
+      return known.length ? known.reduce((best, member) => member.headroom! > best.headroom! ? member : best).id : candidates[0]!.id;
+    }
     case "weighted": {
-      const total = candidates.reduce((sum, member) => sum + Math.max(1, member.weight), 0);
-      let point = (options.random ?? Math.random)() * total;
+      const scores = options.weightScores ?? new Map<string, number>();
+      let total = 0, highest = -Infinity, selected = candidates[0]!.id;
       for (const member of candidates) {
-        point -= Math.max(1, member.weight);
-        if (point < 0) return member.id;
+        const weight = Math.max(1, member.weight), score = (scores.get(member.id) ?? 0) + weight;
+        scores.set(member.id, score); total += weight;
+        if (score > highest) { highest = score; selected = member.id; }
       }
-      return candidates.at(-1)!.id;
+      scores.set(selected, highest - total);
+      return selected;
     }
     case "least_busy": return leastBusy(candidates).id;
   }
 }
 
 function byQuota(candidates: readonly ProviderGroupCandidate[], keepUnknown: boolean): readonly ProviderGroupCandidate[] {
-  const roomy = candidates.filter(member => !member.fiveHourTight), pool = roomy.length ? roomy : candidates;
+  const roomy = candidates.filter(member => !providerGroupShortWindowTight(member, member.running)), pool = roomy.length ? roomy : candidates;
   const hasUrgency = (member: ProviderGroupCandidate) => typeof member.urgency === "number" && Number.isFinite(member.urgency) && member.urgency >= 0;
   const known = pool.filter(hasUrgency);
   if (!known.length) return pool;
