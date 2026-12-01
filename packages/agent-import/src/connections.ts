@@ -39,6 +39,18 @@ export async function listImportedTools(client: Pick<Client, 'listTools'>, limit
   throw new Error('Connection page limit exceeded');
 }
 
+function validateImportedMcpUrl(raw: string | undefined): URL {
+  if (!raw || raw.length > 2048 || /[\u0000-\u001f\u007f]/u.test(raw)) {
+    throw new AgentImportError('CONNECTION_FAILED');
+  }
+  let url: URL;
+  try { url = new URL(raw); } catch { throw new AgentImportError('CONNECTION_FAILED'); }
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || url.hash) {
+    throw new AgentImportError('CONNECTION_FAILED');
+  }
+  return url;
+}
+
 async function connectImportedConnection(
   server: ImportedMcpServer,
   environment: Record<string, string>,
@@ -53,12 +65,37 @@ async function connectImportedConnection(
     assertOwner();
   }
   const client = new Client({ name: 'joko-partner-connections', version: '0.1.0' });
-  const transport = server.command
-    ? new StdioClientTransport({ command: server.command, args: server.args ?? [], cwd: server.cwd,
-      env: importedProcessEnvironment({ ...environment, ...server.env }), stderr: 'ignore' })
-    : server.transport === 'sse'
-      ? new SSEClientTransport(new URL(server.url!), { requestInit: { headers: server.headers } })
-      : new StreamableHTTPClientTransport(new URL(server.url!), { requestInit: { headers: server.headers } });
+  let transport: StdioClientTransport | SSEClientTransport | StreamableHTTPClientTransport;
+  if (server.command) {
+    transport = new StdioClientTransport({ command: server.command, args: server.args ?? [], cwd: server.cwd,
+      env: importedProcessEnvironment({ ...environment, ...server.env }), stderr: 'ignore' });
+  } else {
+    const endpoint = validateImportedMcpUrl(server.url);
+    const requestInit: RequestInit = { headers: server.headers, redirect: 'error' };
+    const boundFetch: typeof fetch = async (input, init) => {
+      const target = new URL(input instanceof Request ? input.url : String(input));
+      if (target.origin !== endpoint.origin || target.username || target.password || target.hash) {
+        throw new AgentImportError('CONNECTION_FAILED');
+      }
+      assertOwner();
+      return fetch(input, { ...init, redirect: 'error' });
+    };
+    transport = server.transport === 'sse'
+      ? new SSEClientTransport(endpoint, {
+          requestInit,
+          fetch: boundFetch,
+          eventSourceInit: {
+            fetch: (input, init) => {
+              const headers = new Headers(server.headers);
+              if (init?.headers !== undefined) {
+                new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+              }
+              return boundFetch(input, { ...init, headers });
+            }
+          }
+        })
+      : new StreamableHTTPClientTransport(endpoint, { requestInit, fetch: boundFetch });
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closing: Promise<void> | undefined;
   const close = () => {

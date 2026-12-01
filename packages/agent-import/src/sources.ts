@@ -334,6 +334,13 @@ async function connections(items: ImportItem[], source: ImportSource, values: Re
     const record = object(raw);
     const enabled = record.enabled !== false && record.disabled !== true;
     const command = string(record.command), url = string(record.url);
+    if (!command && url && !url.includes('${')) {
+      let parsed: URL;
+      try { parsed = new URL(url); } catch { throw new AgentImportError('SOURCE_CONFIG_INVALID'); }
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password || parsed.hash) {
+        throw new AgentImportError('SOURCE_CONFIG_INVALID');
+      }
+    }
     let cwd: string | undefined;
     if (command) {
       if (record.cwd !== undefined && (typeof record.cwd !== 'string' || !record.cwd.trim() || record.cwd.includes('\0')))
