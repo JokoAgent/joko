@@ -78,7 +78,8 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm codegen:check
           pnpm --filter '@joko/orchestrator...' --filter '@joko/mobile^...' --filter '@joko/web^...' --filter '@joko/e2e^...' -r --if-present build
-      - name: Prepare the native Backend executables and Ubuntu process isolation
+      - &regression_native_prerequisites
+        name: Prepare the native Backend executables and Ubuntu process isolation
         id: native_prerequisites
         if: runner.os == 'Linux'
         timeout-minutes: 12
@@ -174,6 +175,7 @@ jobs:
       - *regression_temp
       - *regression_linkspan
       - *regression_build
+      - *regression_native_prerequisites
       - name: Verify supplier compaction thresholds on the three native Backends
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && steps.native_prerequisites.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash

@@ -41,6 +41,19 @@ describe("source policy boundaries", () => {
       expect.stringContaining("Web UI may import only generated contracts or inert brand assets")
     ]);
   });
+
+  it("rejects require(), relative backend escapes, and direct backend imports in mobile and desktop sources", () => {
+    const root = fixture();
+    source(root, "apps/web/src/escape.ts", 'const store = require("../../packages/store/src/index.js");\nvoid store;\n');
+    source(root, "apps/mobile/src/bad.ts", 'import { OperationalStore } from "@joko/store";\nvoid OperationalStore;\n');
+    source(root, "apps/desktop/src/bad.ts", 'import { PiAdapter } from "@joko/adapter-pi";\nvoid PiAdapter;\n');
+
+    expect(checkSourcePolicy({ workspaceRoot: root })).toEqual(expect.arrayContaining([
+      expect.stringContaining("Web UI must not import backend implementation files via relative path"),
+      expect.stringContaining("apps/mobile/src/bad.ts".replaceAll("/", process.platform === "win32" ? "\\" : "/")),
+      expect.stringContaining("apps/desktop/src/bad.ts".replaceAll("/", process.platform === "win32" ? "\\" : "/"))
+    ]));
+  });
 });
 
 function fixture(): string {

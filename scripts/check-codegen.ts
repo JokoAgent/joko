@@ -3,6 +3,8 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+// @ts-expect-error -- runtime helper is an untyped ESM module shared with .mjs CI scripts.
+import { pnpmInvocation } from "./pnpm-invocation.mjs";
 
 const GENERATED_DIRECTORY = join("packages", "contracts", "src", "gen");
 
@@ -38,9 +40,12 @@ async function main(): Promise<void> {
       throw new Error("codegen:check must run through pnpm so the pinned Buf binary is used.");
     }
     const pnpmArgs = ["exec", "buf", "generate", "--clean", "--output", temporaryRoot];
-    const generated = /\.(?:exe|cmd|bat)$/iu.test(npmExecPath)
-      ? spawnSync(npmExecPath, pnpmArgs, { cwd: workspaceRoot, encoding: "utf8", shell: /\.(?:cmd|bat)$/iu.test(npmExecPath) })
-      : spawnSync(process.execPath, [npmExecPath, ...pnpmArgs], { cwd: workspaceRoot, encoding: "utf8" });
+    const invocation = await pnpmInvocation() as { readonly executable: string; readonly arguments: readonly string[] };
+    const generated = spawnSync(invocation.executable, [...invocation.arguments, ...pnpmArgs], {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      shell: false
+    });
     if (generated.status !== 0) {
       process.stderr.write(generated.stdout ?? "");
       process.stderr.write(generated.stderr ?? "");
