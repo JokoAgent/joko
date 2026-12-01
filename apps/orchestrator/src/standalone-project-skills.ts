@@ -5,9 +5,9 @@ import type { PiResourceManager } from "./resource-manager.js";
 type Submit = (mutation: MessageInitShape<typeof OperationMutationSchema>) => Promise<OperationResult["payload"] | undefined>;
 
 /** The private CLI owner opted into project Skills and trusted this exact Target. */
-export async function approveStandaloneProjectSkills(resources: PiResourceManager | undefined, targetId: string, submit: Submit) {
+export async function approveStandaloneProjectSkills(resources: PiResourceManager | undefined, targetId: string, submit: Submit, roots?: readonly string[]) {
   if (!resources) throw new Error("The project Skill authority is unavailable.");
-  const discovered = await resources.discoverProjectResources({ backendId: "pi", targetId, kinds: ["skill"] });
+  const discovered = await resources.discoverProjectResources({ backendId: "pi", targetId, kinds: ["skill"], ...(roots !== undefined && { skillRoots: roots }) });
   const approved: { resourceId: string; name: string; discoveredRevision: string }[] = [];
   for (const candidate of discovered) {
     const revision = candidate.discoveredRevision;

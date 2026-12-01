@@ -8,6 +8,7 @@ import { CODEX_PROJECT_SKILL_ROOTS } from "@joko/adapter-codex";
 import { redactSecrets, type AdapterContext, type ApprovedSkillSeed, type NativeSkillPolicy, type RuntimeResource } from "@joko/core";
 import { SessionRuntimeHandoffStore, type OperationalStore } from "@joko/store";
 import { readSkillFile } from "./skill-file.js";
+import { resolvePiSkillRoots } from "./project-skill-roots.js";
 import type { BuiltinSkillCatalog } from "./builtin-skills.js";
 import { RemoteSkillSourceOwner, remoteProjectSkillSourceIdentity, validateRemoteProjectSkillSource,
   type StoredRemoteProjectSkillSource } from "./remote-skill-source.js";
@@ -242,6 +243,8 @@ export interface DiscoverProjectResourcesInput {
   readonly targetId: string;
   /** Exact resource kinds advertised by the selected Backend. */
   readonly kinds: readonly PiResourceKind[];
+  /** Explicit Pi deployment roots are resolved from this trusted local checkout. */
+  readonly skillRoots?: readonly string[];
 }
 
 export type PiMarketSkillAction = "install" | "update" | "replace";
@@ -2035,13 +2038,14 @@ export class PiResourceManager {
     if (target.descriptor.backendId !== backendId) throw new Error("Target does not belong to the requested Backend.");
     if (!target.descriptor.trusted) throw new Error("Project resources can only be discovered after the Target is trusted.");
     if (target.descriptor.remoteWorkspace !== undefined) {
+      if (input.skillRoots !== undefined) throw new Error("Configured project Skill roots require a trusted local Pi workspace.");
       if (target.descriptor.remoteWorkspace.kind !== "ssh" || this.#store.getBackend(backendId).descriptor.adapterKind !== "codex"
         || !kinds.has("skill") || this.#remoteProjectSkills === undefined) throw new Error("Registered remote project Skill discovery is unavailable.");
       return this.#prepareRemoteProjectSkills(backendId, targetId);
     }
     const workspaceRoot = await canonicalDirectory(target.descriptor.workspaceRoot, "Project resource workspace");
     const adapterKind = this.#store.getBackend(backendId).descriptor.adapterKind;
-    const candidates = await discoverCanonicalProjectCandidates(workspaceRoot, this.#maximumFiles, kinds, adapterKind);
+    const candidates = await discoverCanonicalProjectCandidates(workspaceRoot, this.#maximumFiles, kinds, adapterKind, input.skillRoots);
 
     // Inspect and classify every candidate before creating the batch. An
     // unsafe or incompatible candidate therefore prevents every catalog write.
@@ -5875,13 +5879,32 @@ async function discoverCanonicalProjectCandidates(
   workspaceRoot: string,
   maximumCandidates: number,
   kinds: ReadonlySet<PiResourceKind>,
-  adapterKind: string
+  adapterKind: string,
+  skillRoots?: readonly string[]
 ): Promise<readonly ProjectResourceCandidate[]> {
   const candidates: ProjectResourceCandidate[] = [];
   const push = (kind: PiResourceKind, sourcePath: string, name = basename(sourcePath)): void => {
     if (candidates.length >= maximumCandidates) throw new Error("Project resource discovery exceeds the configured candidate limit.");
     candidates.push({ kind, sourcePath, name });
   };
+
+  if (skillRoots !== undefined) {
+    if (adapterKind !== "pi" || kinds.size !== 1 || !kinds.has("skill")) throw new Error("Configured roots select Pi project Skills only.");
+    const found = new Set<string>();
+    for (const relativeRoot of await resolvePiSkillRoots(workspaceRoot, skillRoots)) {
+      let root = workspaceRoot;
+      if (relativeRoot !== ".") {
+        for (const part of relativeRoot.split("/")) {
+          root = join(root, part);
+          await assertOptionalSafeDirectory(workspaceRoot, root, "Project Skill root");
+        }
+      }
+      for (const sourcePath of await discoverSkillEntries(workspaceRoot, root, false)) {
+        if (!found.has(sourcePath)) { found.add(sourcePath); push("skill", sourcePath); }
+      }
+    }
+    return candidates.sort((a, b) => a.sourcePath.localeCompare(b.sourcePath, "en"));
+  }
 
   if (adapterKind === "claude-agent-sdk-stdio") {
     const claudeRoot = join(workspaceRoot, ".claude");
@@ -5965,10 +5988,10 @@ async function hasExtensionEntrypoint(workspaceRoot: string, directory: string):
   return false;
 }
 
-async function discoverSkillEntries(workspaceRoot: string, root: string): Promise<readonly string[]> {
+async function discoverSkillEntries(workspaceRoot: string, root: string, includeRoot = true): Promise<readonly string[]> {
   const entries = await safeOptionalDirectoryEntries(workspaceRoot, root, "Project skill directory");
   const candidates: string[] = [];
-  if (await hasRegularContainedFile(workspaceRoot, join(root, "SKILL.md"), "Project skill manifest")) candidates.push(await realpath(root));
+  if (includeRoot && await hasRegularContainedFile(workspaceRoot, join(root, "SKILL.md"), "Project skill manifest")) candidates.push(await realpath(root));
   for (const entry of entries) {
     if (!entry.info.isDirectory()) continue;
     if (await hasRegularContainedFile(workspaceRoot, join(entry.canonicalPath, "SKILL.md"), "Project skill manifest")) candidates.push(entry.canonicalPath);

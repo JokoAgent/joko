@@ -1,5 +1,6 @@
 import { discoverStandaloneCatalog } from "./standalone-catalog.js";
 import { defaultInputPolicy, selectStandaloneFeatures } from "./standalone-deployment.js";
+import { standaloneMemorySelection } from "./standalone-memory.js";
 
 export interface StandaloneRouteOptions {
   backend: string;
@@ -9,6 +10,7 @@ export interface StandaloneRouteOptions {
   "base-url"?: string | undefined;
   api?: string | undefined;
   "api-key-env-var"?: string | undefined;
+  keyless?: boolean | undefined;
   "context-limit"?: string | undefined;
   "max-output-tokens"?: string | undefined;
   features?: string | undefined;
@@ -22,13 +24,20 @@ export function generateFromPackage(manifest: unknown, options: StandaloneRouteO
     throw new Error("The selected Backend or package feature is unavailable to this profile generator.");
   }
   const requested = options.features ?? harness.features.filter(name => catalog.features[name]!.default === true).join(",");
-  const settings = selectStandaloneFeatures(requested, { projectContext: false, inputPolicy: defaultInputPolicy });
+  const declaresMemory = harness.features.includes("makerMemory") || harness.features.includes("nativeMemory");
+  const settings = selectStandaloneFeatures(requested, { projectContext: false, inputPolicy: defaultInputPolicy,
+    ...(declaresMemory && { makerMemory: false, nativeMemory: false }) });
   if ((settings.projectContext && !harness.features.includes("projectContext")) || (settings.inputPolicy.attachments && !harness.features.includes("attachments"))
-    || (settings.piProjectSkills && !harness.features.includes("piProjectSkills"))) {
+    || (settings.piProjectSkills && !harness.features.includes("piProjectSkills"))
+    || (settings.makerMemory && !harness.features.includes("makerMemory")) || (settings.nativeMemory && !harness.features.includes("nativeMemory"))) {
     throw new Error("The selected Backend did not declare the requested features.");
   }
-  if (!options.provider || !options.model || !options["base-url"] || !options.api || !options["api-key-env-var"]) {
-    throw new Error("Package profiles require --provider, --model, --base-url, --api and --api-key-env-var.");
+  standaloneMemorySelection(settings.makerMemory, settings.nativeMemory, harness.backend);
+  if (!options.provider || !options.model || !options["base-url"] || !options.api) {
+    throw new Error("Package profiles require --provider, --model, --base-url and --api.");
+  }
+  if (options.keyless ? harness.backend !== "pi" || options["api-key-env-var"] !== undefined : !options["api-key-env-var"]) {
+    throw new Error("Declare an inference key with --api-key-env-var or select --keyless for a credential-free Pi Provider.");
   }
   if (harness.backend === "pi" && (!options["context-limit"] || !options["max-output-tokens"])) {
     throw new Error("A custom Pi model requires --context-limit and --max-output-tokens.");
@@ -39,11 +48,12 @@ export function generateFromPackage(manifest: unknown, options: StandaloneRouteO
     }
   }
   const provider = { providerId: options.provider, displayName: options["provider-name"] || options.provider, runtimes: [{
-    backendId: harness.backend, endpoint: options["base-url"], apiKeyEnvironment: options["api-key-env-var"],
+    backendId: harness.backend, endpoint: options["base-url"], ...(options.keyless ? { keyless: true } : { apiKeyEnvironment: options["api-key-env-var"]! }),
     apiCompatibility: "PROVIDER_API_COMPATIBILITY_" + options.api.replaceAll("-", "_").toUpperCase(),
     models: [{ modelId: options.model, ...(options.effort === undefined ? {} : { reasoning: true, defaultEffort: options.effort }),
       ...(options["context-limit"] ? { contextWindowTokens: options["context-limit"] } : {}),
       ...(options["max-output-tokens"] ? { maximumOutputTokens: options["max-output-tokens"] } : {}) }]
   }] };
-  return { schemaVersion: 1, provider, ...settings };
+  return { schemaVersion: 1, provider, ...settings, ...(harness.agentVersion ? { expectedAgentVersion: harness.agentVersion } : {}),
+    ...(catalog.hostInstructionsDigest ? { expectedHostInstructionsDigest: catalog.hostInstructionsDigest } : {}) };
 }

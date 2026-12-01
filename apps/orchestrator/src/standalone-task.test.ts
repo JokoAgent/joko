@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create, toJson } from "@bufbuild/protobuf";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
 import { publicNativeTurnError } from "@joko/adapter-codex";
-import { EventSchema, ListSessionTimelineResponseSchema, MessageRole, NativeMessageIdentitySchema, PartnerPrivateMessageOriginSchema,
+import { BackendMemoryKind, CapabilitySupport, EventSchema, ListSessionTimelineResponseSchema, MemorySettingsSchema, MessageRole, NativeMessageIdentitySchema, PartnerPrivateMessageOriginSchema,
   RunSchema, RunState, RunUsageSummarySchema, SessionService, type Event } from "@joko/contracts";
 import { expect, it } from "vitest";
 import { exportStandaloneTimeline, standaloneTimeout, standaloneTrialUsage, waitForStandaloneTurn } from "./standalone-task.js";
@@ -16,7 +17,12 @@ import { NativeResponseIdentities } from "@joko/core";
 import type { OperationalStore, PersistedSessionEvent } from "@joko/store";
 import { discoverStandaloneCatalog, standaloneTransports } from "./standalone-catalog.js";
 import { generateFromPackage } from "./standalone-generate.js";
-import { readStandaloneProfile } from "./standalone-profile.js";
+import { readStandaloneProfile, requireStandaloneSelectedModel, verifyStandaloneRuntime } from "./standalone-profile.js";
+import { rebaseStandalonePromptFile, standaloneSessionInstructions } from "./standalone-profile-prompt.js";
+import { standaloneMemoryReceipt } from "./standalone-memory.js";
+import { resolvePiSkillRoots } from "./project-skill-roots.js";
+import { answerDeliveryPrompt } from "./answer-delivery-prompt.js";
+import { readStandaloneMcpServers, standaloneMcpBindings, standaloneMcpChildEnvironment, standaloneMcpProfileEvidence } from "./standalone-mcp-config.js";
 import { defaultInputPolicy, selectStandaloneFeatures, standaloneBackendFeatures } from "./standalone-deployment.js";
 import { inspectStandaloneTurns, readStandaloneTurns, standaloneProjectContext } from "./standalone-input.js";
 import { WorkspaceService } from "./workspace-service.js";
@@ -29,6 +35,92 @@ it("preserves the headless per-turn deadline and gives external deadlines to the
   expect(() => standaloneTimeout("external", "1000")).toThrow("--timeout-ms");
   expect(() => standaloneTimeout("headless", "0")).toThrow("per-turn");
   expect(() => standaloneTimeout("unknown")).toThrow("--timeout-owner");
+});
+
+it("keeps the manifest's chosen executable version through parsing and rejects a different installed Pi version", { timeout: 60_000 }, async () => {
+  const { agentVersion } = await verifyStandaloneRuntime("pi");
+  const staleVersion = agentVersion === "0.0.0" ? "0.0.1" : "0.0.0";
+  const harness = { backend: "pi", transport: standaloneTransports.pi, adapterSupported: true, features: [] };
+  const manifest = (version?: string) => ({ schemaVersion: 1, platform: "linux-x64", capabilityCatalog: {
+    schemaVersion: 1, contractVersion: 1, features: {}, harnesses: [{ ...harness, ...(version === undefined ? {} : { agentVersion: version }) }]
+  } });
+  const options = { backend: "pi", provider: "local", model: "custom-model", "base-url": "https://example.invalid", api: "openai-completions",
+    "api-key-env-var": "STANDALONE_FIXTURE_KEY", "context-limit": "16384", "max-output-tokens": "1024" };
+  const generated = generateFromPackage(manifest(agentVersion), options);
+  const root = await mkdtemp(join(tmpdir(), "joko-standalone-pinned-agent-")), path = join(root, "profile.json");
+  const read = async (document: unknown) => { await writeFile(path, JSON.stringify(document)); return readStandaloneProfile(path); };
+  try {
+    expect(generated.expectedAgentVersion).toBe(agentVersion);
+    const pinned = await read(generated);
+    expect(pinned.expectedAgentVersion).toBe(agentVersion);
+    expect((await verifyStandaloneRuntime(pinned.backendId, pinned.expectedAgentVersion)).agentVersion).toBe(agentVersion);
+    const legacy = await read(generateFromPackage(manifest(), options));
+    expect(legacy.expectedAgentVersion).toBeUndefined();
+    expect(legacy.profileDigest).not.toBe(pinned.profileDigest);
+    const hostDigest = createHash("sha256").update(answerDeliveryPrompt(undefined)).digest("hex");
+    const withHost = generateFromPackage({ ...manifest(agentVersion), hostInstructionsDigest: hostDigest }, options);
+    expect(withHost.expectedHostInstructionsDigest).toBe(hostDigest);
+    expect((await read(withHost)).profileDigest).not.toBe(pinned.profileDigest);
+    await expect(read({ ...withHost, expectedHostInstructionsDigest: "0".repeat(64) })).rejects.toThrow("installed host instructions");
+    const stale = await read(generateFromPackage(manifest(staleVersion), options));
+    expect(stale.profileDigest).not.toBe(pinned.profileDigest);
+    await expect(verifyStandaloneRuntime(stale.backendId, stale.expectedAgentVersion)).rejects.toThrow("version pinned");
+    const runtimes = [...generated.provider.runtimes, { ...generated.provider.runtimes[0], backendId: "codex" }];
+    await expect(read({ ...generated, provider: { ...generated.provider, runtimes } })).rejects.toThrow("exactly one Backend");
+    expect(() => generateFromPackage(manifest("latest"), options)).toThrow("manifest");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("reads the operator's prompt relative to its own profile or explicit bundle and checks the original UTF-8 bytes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-profile-resource-"));
+  const profiles = join(root, "profiles"), bundle = join(root, "bundle"), resource = join(root, "private.md");
+  const profile = join(profiles, "source.json"), derived = join(bundle, "copy.json");
+  const provider = { providerId: "private-profile", displayName: "Local model", runtimes: [{ backendId: "pi", endpoint: "http://127.0.0.1:1/v1",
+    keyless: true, apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS",
+    models: [{ modelId: "local", contextWindowTokens: "8192", maximumOutputTokens: "512" }] }] };
+  const read = async (systemPromptFile?: string, expectedSystemPromptDigest?: string, bundleRoot?: string, path = profile) => {
+    await writeFile(path, JSON.stringify({ schemaVersion: 1, provider, systemPromptFile, expectedSystemPromptDigest }));
+    return readStandaloneProfile(path, undefined, "", undefined, bundleRoot);
+  };
+  try {
+    await mkdir(profiles);
+    await mkdir(bundle);
+    const text = "\uFEFFPrivate operator instructions. 请保留这里的换行。\r\n";
+    const digest = createHash("sha256").update(text).digest("hex");
+    await writeFile(resource, text);
+    expect((await read()).systemPrompt).toBeUndefined();
+    const relative = await read("../private.md", digest);
+    expect(relative.systemPrompt).toEqual({ text, digest });
+    expect(standaloneSessionInstructions(relative.systemPrompt, "project context")).toEqual({ prompt: text + "\n\nproject context", systemPromptDigest: digest });
+    expect((await read(resource)).systemPrompt).toEqual(relative.systemPrompt);
+    expect(rebaseStandalonePromptFile("./../private.md", profile, join(profiles, "copy.json"))).toBe("./../private.md");
+    expect((await read(rebaseStandalonePromptFile("../private.md", profile, derived), digest, undefined, derived)).systemPrompt).toEqual(relative.systemPrompt);
+    await expect(read(undefined, digest)).rejects.toThrow("requires systemPromptFile");
+    await expect(read("../private.md", "0".repeat(64))).rejects.toThrow("differs");
+    await expect(read("bundle:prompt.md")).rejects.toThrow("--bundle-dir");
+    await mkdir(join(bundle, "prompts"));
+    await writeFile(join(bundle, "prompts", "prompt.md"), text);
+    expect((await read("bundle:prompts/prompt.md", digest, bundle)).systemPrompt).toEqual(relative.systemPrompt);
+    expect((await read("bundle:prompts\\prompt.md", undefined, bundle)).systemPrompt).toEqual(relative.systemPrompt);
+    await symlink(join(bundle, "prompts"), join(bundle, "linked"), "junction");
+    expect((await read("bundle:linked/prompt.md", digest, bundle)).systemPrompt).toEqual(relative.systemPrompt);
+    await expect(read("bundle:prompts", undefined, bundle)).rejects.toThrow("regular file");
+    expect(rebaseStandalonePromptFile("bundle:prompts/prompt.md", profile, derived)).toBe("bundle:prompts/prompt.md");
+    for (const invalid of ["bundle:", "bundle:/x", "bundle:C:/x", "bundle:prompts//x", "bundle:prompts\\..\\private.md", "bundle:./x"]) {
+      await expect(read(invalid, undefined, bundle)).rejects.toThrow("bundle path");
+    }
+    await symlink(root, join(bundle, "escape"), "junction");
+    await expect(read("bundle:escape/private.md", undefined, bundle)).rejects.toThrow("outside the selected bundle");
+    await writeFile(resource, "");
+    expect((await read(resource)).systemPrompt).toEqual({ text: "", digest: createHash("sha256").update("").digest("hex") });
+    await writeFile(resource, "unbounded".repeat(1001));
+    await expect(read(resource)).rejects.toThrow("instruction limits");
+    await writeFile(resource, "bad\0prompt");
+    await expect(read(resource)).rejects.toThrow("instruction limits");
+    await writeFile(resource, Buffer.from([255]));
+    await expect(read(resource)).rejects.toThrow("encoded data");
+    expect(() => standaloneSessionInstructions(relative.systemPrompt, "x".repeat(8_000))).toThrow("instruction limits");
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 it("generates and validates standalone effort against each managed native Backend and its model mappings", async () => {
@@ -54,9 +146,10 @@ it("generates and validates standalone effort against each managed native Backen
 it("keeps historical deployment digests stable and limits opted-in project Skills to the declared Pi harness", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-standalone-project-skills-")), path = join(root, "profile.json");
   const features = { projectContext: false, inputPolicy: defaultInputPolicy };
-  const catalogFeatures = Object.fromEntries(standaloneBackendFeatures("pi").map(name => [name, { type: "boolean", control: "profile", default: false }]));
+  const historicalFeatures = (backend: string) => backend === "pi" ? ["attachments", "projectContext", "piProjectSkills"] : ["attachments", "projectContext"];
+  const catalogFeatures = Object.fromEntries(historicalFeatures("pi").map(name => [name, { type: "boolean", control: "profile", default: false }]));
   const manifest = { schemaVersion: 1, platform: "linux-x64", capabilityCatalog: { schemaVersion: 1, contractVersion: 1, features: catalogFeatures,
-    harnesses: Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: standaloneBackendFeatures(backend), adapterSupported: true })) } };
+    harnesses: Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: historicalFeatures(backend), adapterSupported: true })) } };
   const generate = (backend: string, selected: string) => generateFromPackage(manifest, { backend, features: selected, provider: "custom", model: "custom-model",
     "base-url": "https://example.invalid", api: "openai-completions", "api-key-env-var": "STANDALONE_FIXTURE_KEY", "context-limit": "16384", "max-output-tokens": "1024" });
   const read = async (document: unknown) => { await writeFile(path, JSON.stringify(document)); return readStandaloneProfile(path); };
@@ -68,11 +161,84 @@ it("keeps historical deployment digests stable and limits opted-in project Skill
     expect(enabled.profileDigest).not.toBe(historical.profileDigest);
     expect(selectStandaloneFeatures("", enabled.features)).toEqual(features);
     expect(enabled.features.piProjectSkills).toBe(true);
+    const deployment = generate("pi", "piProjectSkills");
+    const roots = [".agents/skills", "experiments/skills"];
+    const selected = await read({ ...deployment, piProjectSkillRoots: ["./.agents\\skills", "experiments/skills", "experiments//skills/"] });
+    expect(selected.features.piProjectSkillRoots).toEqual(roots);
+    expect(selected.profileDigest).not.toBe(enabled.profileDigest);
+    expect(selectStandaloneFeatures("", selected.features)).toMatchObject({ piProjectSkillRoots: roots });
+    expect(selectStandaloneFeatures("piProjectSkills", selected.features)).toMatchObject({ piProjectSkills: true, piProjectSkillRoots: roots });
+    await expect(read({ ...deployment, piProjectSkillRoots: [] })).rejects.toThrow("at least one");
+    expect((await read({ ...legacy, piProjectSkillRoots: [] })).features.piProjectSkillRoots).toEqual([]);
+    for (const unsafe of ["../skills", "repo/../skills", "/skills", "\\\\host\\share", "C:\\skills", "x\0y"]) {
+      await expect(read({ ...deployment, piProjectSkillRoots: [unsafe] })).rejects.toThrow("relative project Skill roots");
+    }
     expect(() => generate("codex", "piProjectSkills")).toThrow("did not declare");
     await expect(read({ ...generate("codex", ""), piProjectSkills: true })).rejects.toThrow("require the Pi Backend");
+    await expect(read({ ...generate("codex", ""), piProjectSkillRoots: roots })).rejects.toThrow("require the Pi Backend");
     const wrong = { ...manifest.capabilityCatalog.harnesses[1]!, features: ["piProjectSkills"] };
     expect(discoverStandaloneCatalog({ ...manifest, capabilityCatalog: { ...manifest.capabilityCatalog, harnesses: [wrong] } }).harnesses[0]?.status)
       .toBe("DETECTED_BUT_UNSUPPORTED");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("maps explicit Skill roots in a Git checkout to the trusted Target's working directory", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-standalone-skill-roots-"));
+  const nested = join(root, "packages", "app");
+  try {
+    await mkdir(nested, { recursive: true });
+    await expect(resolvePiSkillRoots(nested, [".pi/skills"])).rejects.toThrow("Git working directory");
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    expect(await resolvePiSkillRoots(nested, [".pi/skills", ".agents/skills", "packages/app/eval/skills", "packages/app/.pi/skills"]))
+      .toEqual([".pi/skills", ".agents/skills", "eval/skills"]);
+    await expect(resolvePiSkillRoots(nested, ["eval/skills"])).rejects.toThrow("outside the registered workspace");
+    await expect(resolvePiSkillRoots(nested, ["."])).rejects.toThrow("outside the registered workspace");
+    expect(await resolvePiSkillRoots(root, ["."])).toEqual(["."]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("retains old memory defaults and selects only a memory owner declared by the actual package harness", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-standalone-memory-")), profile = join(root, "profile.json");
+  const features = Object.fromEntries(standaloneBackendFeatures("pi").map(name => [name, { type: "boolean", control: "profile", default: false }]));
+  const harnesses = Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: [...standaloneBackendFeatures(backend)], adapterSupported: true }));
+  const manifest = { schemaVersion: 1, platform: "linux-x64", capabilityCatalog: { schemaVersion: 1, contractVersion: 1, features, harnesses } };
+  const generate = (backend: string, selected: string) => generateFromPackage(manifest, { backend, features: selected, provider: "memory-profile", model: "custom",
+    "base-url": "https://example.invalid", api: backend === "claude-code" ? "anthropic-messages" : "openai-completions",
+    "api-key-env-var": "STANDALONE_FIXTURE_KEY", ...(backend === "pi" && { "context-limit": "16384", "max-output-tokens": "1024" }) });
+  const read = async (value: unknown) => { await writeFile(profile, JSON.stringify(value)); return readStandaloneProfile(profile); };
+  try {
+    for (const backend of ["pi", "codex", "claude-code"]) {
+      const current = generate(backend, "");
+      const disabled = await read(current);
+      expect(disabled.memory).toEqual({ makerMemory: false, nativeMemory: false });
+      const legacy = await read({ ...current, makerMemory: undefined, nativeMemory: undefined });
+      expect(legacy.memory).toBeUndefined();
+      expect(legacy.profileDigest).not.toBe(disabled.profileDigest);
+      await expect(read({ ...current, makerMemory: undefined })).rejects.toThrow("together");
+      for (const name of ["makerMemory", "nativeMemory"]) {
+        const selected = await read(generate(backend, name));
+        expect(selected.memory).toEqual({ makerMemory: name === "makerMemory", nativeMemory: name === "nativeMemory" });
+        expect(selected.profileDigest).not.toBe(disabled.profileDigest);
+        expect(selectStandaloneFeatures("", selected.features)).toMatchObject({ makerMemory: false, nativeMemory: false });
+      }
+      if (backend === "pi") expect((await read(generate(backend, "makerMemory,nativeMemory"))).memory).toEqual({ makerMemory: true, nativeMemory: true });
+      else {
+        expect(() => generate(backend, "makerMemory,nativeMemory")).toThrow("mutually exclusive");
+        await expect(read({ ...current, makerMemory: true, nativeMemory: true })).rejects.toThrow("mutually exclusive");
+      }
+    }
+    const pi = harnesses.find(harness => harness.backend === "pi")!;
+    pi.features = pi.features.filter(feature => feature !== "nativeMemory");
+    expect(() => generate("pi", "nativeMemory")).toThrow("did not declare");
+    const snapshot = (backendId: string, makerEnabled: boolean, enabled: boolean, kind = BackendMemoryKind.COMPACTION_DIGEST, reason = "") =>
+      create(MemorySettingsSchema, { makerEnabled, makerSupport: CapabilitySupport.SUPPORTED, backends: [{ backendId, enabled, kind, reason, support: CapabilitySupport.SUPPORTED }] });
+    expect(standaloneMemoryReceipt({ makerMemory: false, nativeMemory: true }, "pi", snapshot("pi", false, true)))
+      .toEqual({ status: "configured", makerEnabled: false, requestedBackendMemory: true, backendKind: "compaction-digest", effectiveBackendMemory: false });
+    expect(() => standaloneMemoryReceipt({ makerMemory: true, nativeMemory: false }, "pi", snapshot("pi", true, true))).toThrow("differs");
+    const native = { makerMemory: false, nativeMemory: true };
+    expect(() => standaloneMemoryReceipt(native, "codex", snapshot("codex", false, true))).toThrow("did not confirm");
+    expect(() => standaloneMemoryReceipt(native, "codex", snapshot("claude-code", false, true, BackendMemoryKind.NATIVE_AUTO_MEMORY))).toThrow("did not confirm");
+    expect(() => standaloneMemoryReceipt(native, "codex", snapshot("codex", false, true, BackendMemoryKind.NATIVE_AUTO_MEMORY, "Live confirmation pending"))).toThrow("did not confirm");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -80,7 +246,8 @@ it("resolves each Backend's saved default within its Provider and permits an exp
   const root = await mkdtemp(join(tmpdir(), "joko-standalone-default-model-")), file = join(root, "profile.json");
   const providerId = "fixture";
   const runtime = (backendId: string, apiCompatibility: string) => ({ backendId, apiCompatibility, endpoint: "https://example.invalid/v1",
-    apiKeyEnvironment: "FIXTURE_KEY", models: [{ modelId: "first" }, { modelId: "second" }, { modelId: "speech", mode: "audio_speech" }] });
+    apiKeyEnvironment: "FIXTURE_KEY", models: [{ modelId: "first" }, { modelId: "second", endpoint: "https://example.invalid/selected",
+      apiCompatibility: "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES" }, { modelId: "speech", mode: "audio_speech" }] });
   const provider = { providerId, displayName: "Fixture", runtimes: [runtime("pi", "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS"),
     runtime("claude-code", "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES")] };
   const pi = { backendId: "pi", providerId, modelId: "second" }, claude = { backendId: "claude-code", providerId, modelId: "first" };
@@ -90,8 +257,11 @@ it("resolves each Backend's saved default within its Provider and permits an exp
     await save([pi, claude]);
     await expect(read()).rejects.toThrow("--backend");
     const saved = await read("pi");
-    expect(saved).toMatchObject({ modelIds: ["first", "second"], defaultModelId: "second", selectedModelId: "second" });
-    expect(await read("pi", "first")).toMatchObject({ defaultModelId: "second", selectedModelId: "first", profileDigest: saved.profileDigest });
+    const urlHash = (url: string) => createHash("sha256").update(url).digest("hex");
+    expect(saved).toMatchObject({ modelIds: ["first", "second"], defaultModelId: "second", selectedModelId: "second",
+      configuredRoute: { providerProtocol: "anthropic-messages", baseUrlSource: "model", baseUrlSha256: urlHash("https://example.invalid/selected") } });
+    expect(await read("pi", "first")).toMatchObject({ defaultModelId: "second", selectedModelId: "first", profileDigest: saved.profileDigest,
+      configuredRoute: { providerProtocol: "openai-completions", baseUrlSource: "provider", baseUrlSha256: urlHash("https://example.invalid/v1") } });
     expect((await read("claude-code")).selectedModelId).toBe("first");
     await save([claude, pi]);
     expect((await read("pi")).profileDigest).toBe(saved.profileDigest);
@@ -104,7 +274,10 @@ it("resolves each Backend's saved default within its Provider and permits an exp
     await save([{ ...pi, modelId: "speech" }]);
     await expect(read("pi", "first")).rejects.toThrow("supported chat model");
     await save([]);
-    expect((await read("pi")).selectedModelId).toBeUndefined();
+    const ambiguous = await read("pi");
+    expect(ambiguous.configuredRoute).toBeUndefined();
+    expect(() => requireStandaloneSelectedModel(ambiguous.selectedModelId)).toThrow("--model");
+    expect(requireStandaloneSelectedModel(saved.selectedModelId)).toBe("second");
     for (const modelId of ["*", "latest"]) {
       await writeFile(file, JSON.stringify({ ...provider, runtimes: [{ ...provider.runtimes[0], models: [{ modelId }] }] }));
       await expect(read("pi")).rejects.toThrow("exact chat model");
@@ -184,6 +357,15 @@ it("replaces only the original infrastructure attempt and counts every actual co
     trialAttemptId: "original", sessionId: "original", costUsd: null, costEstimated: false, inputTokens: 2, outputTokens: null, cacheTokens: null,
     usageStatus: "PARTIAL", durationMs: 125, turns: [{ runId: "first-run", queueItemId: "first-queue", attemptId: "first-attempt", state: "interrupted" }] };
   const lineage = standaloneRetryLineage(source, scope, 1);
+  const hostDigest = "1".repeat(64);
+  expect(standaloneRetryLineage({ ...source, hostInstructionsDigest: hostDigest }, { ...scope, hostInstructionsDigest: hostDigest }, 1).retryCount).toBe(1);
+  expect(() => standaloneRetryLineage({ ...source, hostInstructionsDigest: hostDigest }, { ...scope, hostInstructionsDigest: "2".repeat(64) }, 1)).toThrow("original host instructions");
+  expect(standaloneRetryLineage(source, { ...scope, hostInstructionsDigest: hostDigest }, 1)).toEqual(lineage);
+  const promptScope = { ...scope, systemPromptDigest: "3".repeat(64) };
+  const promptSource = { ...source, systemPromptDigest: promptScope.systemPromptDigest };
+  expect(standaloneRetryLineage(promptSource, promptScope, 1).replacesReceiptDigest).not.toBe(lineage.replacesReceiptDigest);
+  expect(() => standaloneRetryLineage(promptSource, { ...promptScope, systemPromptDigest: "4".repeat(64) }, 1)).toThrow("task inputs");
+  expect(() => standaloneRetryLineage(promptSource, scope, 1)).toThrow("task inputs");
   expect(lineage).toMatchObject({ retryCount: 1, replacesTrialAttemptId: "original", replacesReceiptDigest: expect.stringMatching(/^[a-f0-9]{64}$/u) });
   const replacement = { ...source, ...lineage, trialAttemptId: "new", sessionId: "new", status: "completed", terminationSignal: undefined,
     turns: [{ runId: "next", queueItemId: "next-queue", state: "completed" }], costUsd: 0.125, inputTokens: 3, usageStatus: "COMPLETE", durationMs: 100, resultClass: "PASSED", reward: 1 };
@@ -232,6 +414,11 @@ it("replaces only the original infrastructure attempt and counts every actual co
     modelSource: "native-event", requestIdsSource: "native-event", upstreamProviderSource: "unknown", gatewayAttested: false, truncated: false } };
   const replacementWithIdentity = { ...replacement, ...standaloneRetryLineage(withIdentity, scope, 1) };
   expect(() => pairedSummary([{ ...withIdentity, modelIdentity: { ...withIdentity.modelIdentity, requestIds: ["different-request"] } }, replacementWithIdentity])).toThrow("original trial Attempt");
+  const withRoute = { ...source, configuredRoute: { providerProtocol: "openai-completions", baseUrlSource: "model", baseUrlSha256: "3".repeat(64) } };
+  const replacementWithRoute = { ...replacement, ...standaloneRetryLineage(withRoute, scope, 1) };
+  expect(pairedSummary([replacementWithRoute, withRoute])).toMatchObject({ incompletePairCount: 1 });
+  expect(() => pairedSummary([{ ...withRoute, configuredRoute: { ...withRoute.configuredRoute, baseUrlSource: "provider" } }, replacementWithRoute])).toThrow("original trial Attempt");
+  expect(() => pairedSummary([{ ...withRoute, configuredRoute: { ...withRoute.configuredRoute, baseUrlSha256: "private.example" } }])).toThrow("evaluation result");
   expect(standaloneExecutionClass("completed")).toBeUndefined();
   expect(standaloneExecutionClass("timed-out")).toBe("FAILED_AGENT");
   expect(standaloneExecutionClass("interrupted", undefined, "SIGTERM")).toBe("ERRORED_INFRA");
@@ -256,6 +443,36 @@ it("replaces only the original infrastructure attempt and counts every actual co
     const error = publicNativeTurnError({ codexErrorInfo, message: "Network or billing words in an untrusted message" });
     expect(standaloneExecutionClass("failed", error.code)).toBe("FAILED_AGENT");
   }
+});
+
+it("keeps explicit standalone HTTP services, credentials and deadlines scoped to the selected native Backend", () => {
+  const service = { id: "marker", transport: "http", url: "https://example.invalid/private/mcp", bearerTokenEnvVar: "MARKER_TOKEN",
+    headerEnvVars: { "X-Project": "PROJECT_HEADER" }, requestTimeoutMs: 300, startupTimeoutMs: 500 };
+  const config = readStandaloneMcpServers([service], "pi");
+  expect(standaloneMcpProfileEvidence(config)).toEqual([{ id: "marker", transport: "streamable-http", requestTimeoutMs: 300, startupTimeoutMs: 500,
+    endpointSha256: createHash("sha256").update(service.url).digest("hex") }]);
+  expect(standaloneMcpBindings(config, { PROJECT_HEADER: "project-key", MARKER_TOKEN: "bearer-value" })[0]?.headers).toEqual([
+    { header: "X-Project", variable: "PROJECT_HEADER", raw: "project-key", value: "project-key" },
+    { header: "Authorization", variable: "MARKER_TOKEN", raw: "bearer-value", value: "Bearer bearer-value" }
+  ]);
+  const explicit = readStandaloneMcpServers([{ ...service, headerEnvVars: { Authorization: "EXPLICIT_KEY" } }], "pi");
+  expect(standaloneMcpBindings(explicit, { EXPLICIT_KEY: "custom" })[0]?.headers).toEqual([{ header: "Authorization", variable: "EXPLICIT_KEY", raw: "custom", value: "custom" }]);
+  expect(() => standaloneMcpBindings(config, { MARKER_TOKEN: "private" })).toThrow("credential environment value");
+  expect(() => standaloneMcpBindings(config, { MARKER_TOKEN: "one\r\ntwo", PROJECT_HEADER: "value" })).toThrow("credential environment value");
+  for (const backend of ["claude-code", "codex"]) expect(() => readStandaloneMcpServers([service], backend)).toThrow("require the Pi Backend");
+  const invalid = [[service, service], [{ ...service, transport: "stdio" }], [{ ...service, transport: "sse" }], [{ ...service, url: "http://example.invalid/mcp" }],
+    [{ ...service, url: service.url + "?token=private" }], [{ ...service, url: "https://user:password@example.invalid" }],
+    [{ ...service, headers: { Authorization: "literal-secret" } }], [{ ...service, id: "joko_collaboration" }], [{ ...service, bearerTokenEnvVar: "PATH" }],
+    [{ ...service, headerEnvVars: { "X-File": "SYSTEMROOT" } }],
+    [{ ...service, headerEnvVars: { Authorization: "KEY", authorization: "SECOND" } }], [{ ...service, headerEnvVars: { "Mcp-Session-Id": "KEY" } }]];
+  for (const input of invalid) expect(() => readStandaloneMcpServers(input, "pi")).toThrow("Streamable HTTP");
+  const ambient = { PATH: process.env.PATH, TERM: "dedicated-terminal-key" };
+  const selected = standaloneMcpBindings(readStandaloneMcpServers([{ ...service, bearerTokenEnvVar: undefined, headerEnvVars: { "X-Project": "TERM" } }], "pi"), ambient);
+  expect(selected[0]?.headers[0]?.value).toBe(ambient.TERM);
+  const observed = execFileSync(process.execPath, ["-e", "process.stdout.write(JSON.stringify([Object.hasOwn(process.env, 'TERM'), Boolean(process.env.PATH)]))"],
+    { env: { ...ambient, ...standaloneMcpChildEnvironment(selected) }, encoding: "utf8" });
+  expect(JSON.parse(observed)).toEqual([false, true]);
+  expect(standaloneMcpChildEnvironment([])).toBeUndefined();
 });
 
 it("carries native run accounting into frozen receipts including zero USD, partial usage and unknown currencies", () => {

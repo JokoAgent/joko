@@ -6,12 +6,13 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { toJson, type JsonValue, type MessageInitShape } from "@bufbuild/protobuf";
-import { createClient, createRouterTransport, type CallOptions } from "@connectrpc/connect";
+import { toJson, type JsonValue } from "@bufbuild/protobuf";
+import { createClient } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { redactSecrets } from "@joko/core";
 import { readTaskInput, requireStandalonePlatform } from "./standalone-files.js";
-import { readStandaloneProfile, standaloneApiKey, standaloneDefaultTimeoutMs, verifyStandaloneRuntime } from "./standalone-profile.js";
+import { readStandaloneProfile, requireStandaloneSelectedModel, standaloneApiKey, standaloneConfiguredRoute, standaloneDefaultTimeoutMs,
+  verifyStandaloneRuntime } from "./standalone-profile.js";
 import { inspectStandaloneTurns, readStandaloneTurns, standaloneInputParts, standaloneProjectContext } from "./standalone-input.js";
 import { frozenTrialDefinition } from "./standalone-evaluation.js";
 import { standaloneRunUsage } from "./standalone-run-usage.js";
@@ -21,10 +22,19 @@ import { ownsStandaloneResponse, standaloneNativeIdentity, standaloneOperatorIde
 import { approveStandaloneProjectSkills, standaloneProjectSkillReceipt } from "./standalone-project-skills.js";
 import { createOrchestratorApplication, type OrchestratorApplication } from "./application.js";
 import { loadConfig } from "./config.js";
-import { registerConnectServices } from "./connect-services.js";
+import { providerEntryFromProto } from "./connect-services.js";
+import { standaloneMcpBindings, standaloneMcpChildEnvironment } from "./standalone-mcp-config.js";
+import { bindStandaloneMcp, provisionStandaloneMcp, standaloneMcpFactory, standaloneMcpToolName } from "./standalone-mcp-runtime.js";
+import { resolveStandaloneMcpPermission, terminalMcpPrompt, type StandaloneMcpPrompt } from "./standalone-mcp-approval.js";
+import { connectStandaloneTask } from "./standalone-task-connection.js";
+import { applyStandaloneCompaction, type StandaloneCompaction } from "./standalone-compaction.js";
+import { hostInstructionsDigest } from "./answer-delivery-prompt.js";
+import { standaloneSessionInstructions } from "./standalone-profile-prompt.js";
+import { saveStandaloneMemory, standaloneMemoryReceipt, type StandaloneMemory } from "./standalone-memory.js";
+import { MAKER_MEMORY_PROVIDER_ID, MAKER_MEMORY_TOOLS } from "./maker-memory.js";
 import { createInternalServer } from "./server.js";
 
-const usage = "joko-orchestrator run-task --profile <profile.json> [--backend <id>] [--model <id>] [--task <text> | --turns-file <turns.json>] [--working-dir <directory>] [--output-dir <new-directory>] [--eval-manifest <file> --cell-id <id> [--retry-from <result.json>]] [--timeout-owner headless|external] [--timeout-ms N] [--trust-workspace]";
+const usage = "joko-orchestrator run-task --profile <profile.json> [--backend <id>] [--model <id>] [--bundle-dir <directory>] [--task <text> | --turns-file <turns.json>] [--working-dir <directory>] [--output-dir <new-directory>] [--eval-manifest <file> --cell-id <id> [--retry-from <result.json>]] [--timeout-owner headless|external] [--timeout-ms N] [--trust-workspace]";
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const stoppedRunStates = new Set([contract.RunState.SUCCEEDED, contract.RunState.FAILED, contract.RunState.ABORTED, contract.RunState.CANCELLED]);
 const maxTraceEvents = 2_048;
@@ -73,15 +83,17 @@ export function standaloneTimeout(owner = "headless", milliseconds?: string) {
 
 export async function runStandaloneTask(args: string[]): Promise<number> {
   const { values } = parseArgs({ args, options: { profile: { type: "string" }, backend: { type: "string" }, model: { type: "string" }, task: { type: "string" }, "working-dir": { type: "string" },
+    "bundle-dir": { type: "string" },
     "turns-file": { type: "string" }, "output-dir": { type: "string" }, "eval-manifest": { type: "string" }, "cell-id": { type: "string" }, "retry-from": { type: "string" },
-    "timeout-owner": { type: "string" }, "timeout-ms": { type: "string" }, "trust-workspace": { type: "boolean" }, help: { type: "boolean" } } });
+    "timeout-owner": { type: "string" }, "timeout-ms": { type: "string" }, "trust-workspace": { type: "boolean" }, interactive: { type: "boolean" }, help: { type: "boolean" } } });
   if (values.help) {
     process.stdout.write(`${usage}\nLinux x64. Supply a single task with --task or JOKO_STANDALONE_TASK, or load a sequence from --turns-file. The working directory defaults to the current directory and output to ./results. A profile with multiple chat models can save a default for each Backend. Use --model to select another declared model. Configure a Pi, Codex or Claude Code runtime and supply its API key by environment. Turns accept text strings or {text, attachments: [{type: "file" | "image", path}]} with workspace-relative paths. Generate a profile with --features attachments,projectContext to enable either feature. Project context reads .joko/project-knowledge/TOC.md in a trusted workspace. Each turn has a 30-minute default deadline.\n`);
     process.stdout.write("For an evaluation cell, supply its frozen manifest and cell ID from the plan. A completed trial or a confirmed agent failure exits zero so the supervisor can grade its result. Infrastructure and unconfirmed outcomes exit nonzero. Add the grading reward to the result before passing the array to joko-eval report.\n");
     process.stdout.write("To replace an infrastructure failure, pass --retry-from with the original result, the same frozen inputs and a new output directory. Include both attempt receipts when reporting the scored replacement.\n");
     process.stdout.write("The trial receipt records the native Session's workspace and target IDs, turn text digests, and workspace-relative attachment digests. The caller supplies the working tree for each execution.\n");
     process.stdout.write("The result identifies models and request IDs reported by the original native turns. An operator can assert a model or upstream Provider with JOKO_STANDALONE_ACTUAL_MODEL or JOKO_STANDALONE_UPSTREAM_PROVIDER. The result records the source of each claim.\n");
-    process.stdout.write("Enable piProjectSkills in a Pi deployment profile and pass --trust-workspace to approve and load the Skill revisions in the selected workspace's .pi/skills and .agents/skills directories.\n");
+    process.stdout.write("Enable piProjectSkills and pass --trust-workspace to approve project Skill revisions. Set piProjectSkillRoots in the Pi deployment to select directories in a Git checkout. The default directories are .pi/skills and .agents/skills in the working directory.\n");
+    process.stdout.write("Declared Streamable HTTP MCP services use this task's private credentials. An interactive terminal can allow or deny an individual MCP permission request. Use --interactive to read that decision from stdin with prompts on stderr. Unattended requests return action-required.\n");
     return 0;
   }
   requireStandalonePlatform();
@@ -95,16 +107,20 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
   const requestedModel = values.model ?? trial?.cell.modelId;
   const workspace = await realpath(workdir);
   if (!(await stat(workspace)).isDirectory()) throw new Error("Choose an existing working directory.");
-  const { profile, backendId, selectedModelId: model, profileDigest, features } = await readStandaloneProfile(profileFile, requestedModel, `cred_${randomUUID()}`, values.backend);
-  if (!model) throw new Error("Choose a chat model with --model when the selected Backend declares multiple models.");
+  const { profile, backendId, selectedModelId, profileDigest, features, mcpServers = [], expectedAgentVersion, compaction, systemPrompt, memory }
+    = await readStandaloneProfile(profileFile, requestedModel, `cred_${randomUUID()}`, values.backend, values["bundle-dir"]);
+  const model = requireStandaloneSelectedModel(selectedModelId);
   const turns = readStandaloneTurns(turnsFile === undefined ? JSON.stringify([task]) : await readTaskInput(turnsFile), features.inputPolicy);
   if (features.projectContext && !values["trust-workspace"]) throw new Error("Project context requires --trust-workspace.");
   if (features.piProjectSkills && !values["trust-workspace"]) throw new Error("Project Pi skills require --trust-workspace.");
   const key = standaloneApiKey(profile);
-  const { executable: nativeExecutable, agentPackage, agentVersion } = await verifyStandaloneRuntime(backendId);
-  const redact = (value: string) => redactSecrets(value.replaceAll(key, "[REDACTED]"));
+  const bindings = standaloneMcpBindings(mcpServers, process.env);
+  const sensitive = [...new Set([...(key === undefined ? [] : [key]), ...bindings.flatMap(server => server.headers.flatMap(binding => [binding.value, binding.raw]))])].sort((a, b) => b.length - a.length);
+  const redactValues = (value: string) => sensitive.reduce((text, secret) => text.replaceAll(secret, "[REDACTED]"), value);
+  const { executable: nativeExecutable, agentPackage, agentVersion } = await verifyStandaloneRuntime(backendId, expectedAgentVersion);
+  const redact = (value: string) => redactSecrets(redactValues(value));
   const encode = (value: unknown, indentation?: number) => redactSecrets(JSON.stringify(value,
-    (_name, item: unknown) => typeof item === "string" ? item.replaceAll(key, "[REDACTED]") : item, indentation));
+    (_name, item: unknown) => typeof item === "string" ? redactValues(item) : item, indentation));
 
   let outputDirectory: FileHandle | undefined;
   const stop = new AbortController();
@@ -115,6 +131,7 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
   let dataIdentity: Awaited<ReturnType<typeof lstat>> | undefined;
   let application: OrchestratorApplication | undefined;
   let internal: Awaited<ReturnType<typeof createInternalServer>> | undefined;
+  let mcp: Awaited<ReturnType<typeof provisionStandaloneMcp>> | undefined;
   const started = performance.now();
   try {
     dataDirectory = await mkdtemp(join(await realpath(tmpdir()), "joko-task-run-"));
@@ -127,18 +144,25 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
       ...(backendId === "codex" ? { JOKO_CODEX_EXECUTABLE: nativeExecutable } : {}),
       ...(backendId === "claude-code" ? { JOKO_CLAUDE_CODE_EXECUTABLE: nativeExecutable } : {}),
       JOKO_WORKSPACE_TRUSTED: values["trust-workspace"] ? "1" : "0", JOKO_LAN_DISCOVERY: "0", JOKO_VOICE_DICTIONARY_LAN_DISCOVERY: "0", JOKO_BROWSER_ENABLED: "0" });
-    application = await createOrchestratorApplication(config, { standaloneRuntimeHome: runtimeHome, agentImportSources: { home: runtimeHome, environment: {} } });
+    application = await createOrchestratorApplication(config, { standaloneRuntimeHome: runtimeHome, agentImportSources: { home: runtimeHome, environment: {} },
+      mcpClientFactory: standaloneMcpFactory(backendId, mcpServers), standaloneMcpChildEnvironment: standaloneMcpChildEnvironment(bindings) });
     stop.signal.throwIfAborted();
     const supportsImages = profile.runtimes[0]!.models.find(candidate => candidate.modelId === model)!.inputModalities.includes(contract.ModelInputModality.IMAGE);
     const maximumBytes = Math.min(application.artifacts.maximumBlobBytes, features.inputPolicy.maxFileBytes);
     const observed = await inspectStandaloneTurns(application.workspaces, config.workspace.id, turns, maximumBytes, supportsImages, stop.signal);
     const { prompt, ...projectContext } = await standaloneProjectContext(application.workspaces, config.workspace, features.projectContext, stop.signal);
+    const instructions = standaloneSessionInstructions(systemPrompt, prompt);
     internal = await createInternalServer(application);
     internal.log.level = "silent";
     await internal.listen({ host: "127.0.0.1", port: config.internalPort });
     const targetId = backendId === "pi" ? config.workspace.id : config.workspace.id + ":" + backendId;
-    const outcome = await executeStandaloneTask(application, targetId, profile, model, key, { turns: observed, maximumBytes, prompt, piProjectSkills: features.piProjectSkills === true,
-      trial, profileDigest, projectContext, agentVersion, operatorIdentity, openOutput: async () => { outputDirectory = await createOutputDirectory(output); } }, timeout.timeoutMs, stop.signal, encode);
+    const connection = connectStandaloneTask(application, stop.signal);
+    if (bindings.length) mcp = await provisionStandaloneMcp(connection, bindings, backendId);
+    const askMcp = values.interactive || (process.stdin.isTTY && process.stderr.isTTY) ? terminalMcpPrompt : undefined;
+    const outcome = await executeStandaloneTask(application, targetId, profile, model, key, { turns: observed, maximumBytes, ...instructions, piProjectSkills: features.piProjectSkills === true,
+      piProjectSkillRoots: features.piProjectSkillRoots,
+      trial, profileDigest, projectContext, agentVersion, operatorIdentity, mcp, askMcp, redact, compaction, memory,
+      openOutput: async () => { outputDirectory = await createOutputDirectory(output); } }, timeout.timeoutMs, stop.signal, encode, connection);
     if (!outputDirectory) throw new Error("The private trial output was not opened.");
     const directory = `/proc/self/fd/${outputDirectory.fd}`;
     await writeFile(join(directory, "trace.jsonl"), outcome.trace, { flag: "wx", mode: 0o600 });
@@ -155,7 +179,7 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
     const detail = redact(error instanceof Error ? error.message : String(error));
     throw new Error(stop.signal.aborted ? `The standalone task was interrupted. ${detail}` : detail);
   } finally {
-    try { await application?.close(); }
+    try { try { await mcp?.close(); } finally { await application?.close(); } }
     finally {
       try { await internal?.close(); }
       finally {
@@ -174,32 +198,35 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
   }
 }
 
-export async function executeStandaloneTask(application: OrchestratorApplication, targetId: string, profile: contract.ProviderConfiguration, modelId: string, key: string,
+export async function executeStandaloneTask(application: OrchestratorApplication, targetId: string, profile: contract.ProviderConfiguration, modelId: string, key: string | undefined,
   input: { turns: Awaited<ReturnType<typeof inspectStandaloneTurns>>; maximumBytes: number; prompt: string | undefined; piProjectSkills: boolean;
+    piProjectSkillRoots?: readonly string[] | undefined;
+    systemPromptDigest?: string;
+    memory?: StandaloneMemory | undefined;
     trial: Awaited<ReturnType<typeof frozenTrial>>; profileDigest: string; projectContext: { status: string; digest?: string };
-    agentVersion: string; operatorIdentity?: ReturnType<typeof standaloneOperatorIdentity>; openOutput: () => Promise<void> },
-  timeout: number | null, signal: AbortSignal, encode: (value: unknown) => string) {
-  const challenge = application.connections.issuePairing("Standalone task");
-  const paired = application.connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Standalone task" });
-  const transport = createRouterTransport(router => registerConnectServices(router, application));
-  const operations = createClient(contract.OperationService, transport), sessions = createClient(contract.SessionService, transport);
-  const runs = createClient(contract.RunService, transport), credentials = createClient(contract.CredentialService, transport);
+    agentVersion: string; operatorIdentity?: ReturnType<typeof standaloneOperatorIdentity>; openOutput: () => Promise<void>; compaction?: StandaloneCompaction;
+    mcp?: Awaited<ReturnType<typeof provisionStandaloneMcp>>; askMcp?: StandaloneMcpPrompt; redact?: (text: string) => string },
+  timeout: number | null, signal: AbortSignal, encode: (value: unknown) => string, connection = connectStandaloneTask(application, signal)) {
+  const { transport, options, submit } = connection;
+  const sessions = createClient(contract.SessionService, transport), runs = createClient(contract.RunService, transport);
   const workspace = createClient(contract.WorkspaceService, transport);
-  const options: CallOptions = { headers: { authorization: `Bearer ${paired.authKey}` }, timeoutMs: 120_000 };
-  const submit = async (mutation: MessageInitShape<typeof contract.OperationMutationSchema>, callSignal: AbortSignal | undefined = signal) => {
-    const { operation } = await operations.submitOperation({ operationId: randomUUID(), connectionId: paired.connection.id, mutation },
-      { ...options, signal: callSignal });
-    if (operation?.state !== contract.OperationState.SUCCEEDED) throw new Error(operation?.error?.message || "The task operation could not be confirmed.");
-    return operation.result?.payload;
-  };
-  const ticket = (await credentials.beginCredentialUpload({ kind: contract.CredentialKind.API_KEY, providerId: profile.providerId }, { ...options, signal })).ticket;
-  if (!ticket || !application.credentials) throw new Error("The standalone credential channel is unavailable.");
-  application.credentials.upload(ticket.ticketId, key, paired.connection.id);
-  const reference = profile.runtimes[0]!.credentialReferenceId;
-  await submit({ payload: { case: "commitCredential", value: { credentialUploadTicketId: ticket.ticketId,
-    credentialReferenceId: reference, providerId: profile.providerId, displayName: "Standalone task API key", kind: contract.CredentialKind.API_KEY } } });
-  await submit({ payload: { case: "upsertProvider", value: { provider: profile } } });
   const runtime = profile.runtimes[0]!, backendId = runtime.backendId;
+  if (runtime.keyless) {
+    if (backendId !== "pi" || key !== undefined || runtime.credentialReferenceId || runtime.apiKeyEnvironment || runtime.headers.length || runtime.authHeader) {
+      throw new Error("A standalone keyless Pi Provider cannot receive an inference credential.");
+    }
+  } else {
+    if (!key || !runtime.credentialReferenceId) throw new Error("The standalone inference credential is missing.");
+    await connection.installCredential(profile.providerId, runtime.credentialReferenceId, "Standalone task API key", contract.CredentialKind.API_KEY, key);
+  }
+  await submit({ payload: { case: "upsertProvider", value: { provider: profile } } });
+  if (input.memory) await saveStandaloneMemory(input.memory, backendId, connection);
+  const { settings } = await createClient(contract.SettingsService, transport).getSettings({}, { ...options, signal });
+  const memory = input.memory && standaloneMemoryReceipt(input.memory, backendId, settings?.memory);
+  const savedProvider = settings?.providers.find(provider => provider.providerId === profile.providerId);
+  const savedRuntime = savedProvider && providerEntryFromProto(savedProvider).runtimes.find(candidate => candidate.backendId === backendId);
+  if (!savedRuntime) throw new Error("The standalone Provider was not confirmed for the selected Backend.");
+  const configuredRoute = standaloneConfiguredRoute(savedRuntime, modelId);
   const { target } = await createClient(contract.TargetService, transport).getTarget({ targetId }, { ...options, signal });
   if (!target || target.backendId !== backendId || target.targetId !== targetId || target.location?.kind.case !== "serviceNode"
     || target.workspaceId !== application.config.workspace.id) throw new Error("The native target does not belong to the selected standalone workspace.");
@@ -208,7 +235,7 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     throw new Error("The registered workspace does not match the selected working directory.");
   }
   const workspaceReceipt = { workspaceId: registered.id, targetId: target.targetId, trusted: registered.trusted, treeSnapshot: "unobserved" } as const;
-  const projectSkills = input.piProjectSkills ? await approveStandaloneProjectSkills(application.piResources, targetId, submit) : undefined;
+  const projectSkills = input.piProjectSkills ? await approveStandaloneProjectSkills(application.piResources, targetId, submit, input.piProjectSkillRoots) : undefined;
   // Freeze the exact bytes that all turns will send before admitting the first input in a scored trial.
   const frozenParts: Awaited<ReturnType<typeof standaloneInputParts>>[] = [];
   let trialReceipt: (ReturnType<typeof standaloneRetryLineage> & { trialInputDigest: string; frozenTurns: FrozenStandaloneTurn[] }) | undefined;
@@ -224,14 +251,16 @@ export async function executeStandaloneTask(application: OrchestratorApplication
         return { type: file.type, path: file.path, mediaType: blob.mediaType, sha256: blob.sha256Hex };
       }) });
     }
-    const trialInputDigest = createHash("sha256").update(JSON.stringify({ turns: identities, projectContext: input.projectContext,
-      projectSkills: projectSkills?.map(({ name, discoveredRevision }) => [name, discoveredRevision]).sort(), agentVersion: input.agentVersion,
-      workspaceTrusted: registered.trusted, timeoutMs: timeout })).digest("hex");
+    const trialInputDigest = createHash("sha256").update(JSON.stringify({ turns: identities, projectContext: input.projectContext, systemPromptDigest: input.systemPromptDigest, memory,
+      projectSkills: projectSkills?.map(({ name, discoveredRevision }) => [name, discoveredRevision]).sort(),
+      piProjectSkillRoots: input.piProjectSkills ? input.piProjectSkillRoots : undefined, agentVersion: input.agentVersion,
+      workspaceTrusted: registered.trusted, timeoutMs: timeout, mcpCatalogs: input.mcp?.receipts.map(server => [server.id, server.catalogSha256]) })).digest("hex");
     const lineage = standaloneRetryLineage(input.trial.previous, { ...input.trial.cell, profileDigest: input.profileDigest,
-      trialInputDigest, backendId, providerId: profile.providerId }, input.trial.infrastructureRetries);
+      trialInputDigest, hostInstructionsDigest, systemPromptDigest: input.systemPromptDigest, backendId, providerId: profile.providerId }, input.trial.infrastructureRetries);
     const frozenTurns = identities.map(({ text, attachments }) => ({ textSha256: createHash("sha256").update(text).digest("hex"), attachments }));
     trialReceipt = { trialInputDigest, frozenTurns, ...lineage };
   }
+  const compaction = input.compaction ? await applyStandaloneCompaction(input.compaction, { backendId, providerId: profile.providerId, modelId }, connection, signal) : undefined;
   await input.openOutput();
   const declaredEffort = runtime.models.find(model => model.modelId === modelId)?.defaultEffort;
   const effortId = declaredEffort ?? (backendId === "pi" ? "off" : undefined);
@@ -240,9 +269,19 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     model: { model: { providerId: profile.providerId, modelId }, ...(effortId === undefined ? {} : { effortId }) } } } });
   if (created?.case !== "session" || !created.value.nativeBinding || created.value.targetId !== target.targetId
     || created.value.backendId !== backendId || created.value.location?.kind.case !== "serviceNode") throw new Error("The standalone task session could not be confirmed.");
+  const selected = created.value.model?.model;
+  if (selected?.providerId !== profile.providerId || selected.modelId !== modelId) throw new Error("The native Session did not confirm the selected Provider and model.");
   const observedEffort = created.value.model?.effortId;
   if (declaredEffort !== undefined && observedEffort !== declaredEffort) throw new Error("The native Session did not confirm the configured effort.");
   const { sessionId } = created.value;
+  const promptTools = new Map(input.mcp?.tools);
+  if (memory?.makerEnabled) {
+    for (const { name } of MAKER_MEMORY_TOOLS) {
+      promptTools.set(standaloneMcpToolName(backendId, MAKER_MEMORY_PROVIDER_ID, name), { serverId: MAKER_MEMORY_PROVIDER_ID, toolName: name });
+    }
+  }
+  if (input.mcp) bindStandaloneMcp(application, connection, { sessionId, backendId, targetId, generation: created.value.nativeBinding.runtimeGeneration },
+    input.mcp.receipts.map(server => server.id));
   const skillReceipt = projectSkills === undefined ? undefined : standaloneProjectSkillReceipt(projectSkills,
     (await sessions.listSessionResources({ sessionId }, { ...options, signal })).resources, sessionId, created.value.nativeBinding.runtimeGeneration);
   const outcomes: StandaloneTurn[] = [];
@@ -254,12 +293,17 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     if (!session?.nativeBinding || session.sessionId !== sessionId || session.backendId !== backendId || session.targetId !== targetId) {
       throw new Error("The standalone Session no longer belongs to the selected Backend and target.");
     }
+    if (outcomes.length && (session.model?.model?.providerId !== selected.providerId || session.model.model.modelId !== selected.modelId)) {
+      throw new Error("The standalone Session's selected Provider or model changed before its next input.");
+    }
     const receipt = await submit({ preconditions: [{ entity: { kind: contract.EntityKind.SESSION, id: sessionId }, expectedGeneration: session.nativeBinding.runtimeGeneration }],
       payload: { case: "sendInput", value: { sessionId, deliveryMode: contract.QueueDeliveryMode.PROMPT,
         input: { parts } } } });
     if (receipt?.case !== "queueItem") throw new Error("The standalone input receipt could not be confirmed.");
     const outcome = await waitForStandaloneTurn(sessionId, receipt.value, signal, timeout, {
       readRun: async (runId, wait) => (await runs.getRun({ runId }, { ...options, signal: wait })).run,
+      resolvePermission: promptTools.size ? (run, wait) => resolveStandaloneMcpPermission(connection, { sessionId, backendId, targetId }, run,
+        promptTools, input.askMcp, wait, input.redact ?? redactSecrets) : undefined,
       continuation: runId => application.sessionHost.readAutomaticRunContinuation(sessionId, runId),
       abortRun: async runId => { await submit({ payload: { case: "abortRun", value: { runId } } }, AbortSignal.timeout(5_000)); }
     });
@@ -287,12 +331,18 @@ export async function executeStandaloneTask(application: OrchestratorApplication
   const { turns: results, traceTruncated, trace } = await exportStandaloneTimeline(scope, outcomes,
     beforeCursor => sessions.listSessionTimeline({ sessionId, limit: 64, beforeCursor }, options), encode);
   const modelIdentity = standaloneNativeIdentity(application.store, scope, outcomes, input.operatorIdentity);
-  return { result: { version: 1, status, sessionId, backendId, providerId: profile.providerId, modelId, modelIdentity, workspace: workspaceReceipt, ...trialReceipt,
-    ...(skillReceipt && { piProjectSkills: skillReceipt }), ...(observedEffort ? { effortId: observedEffort } : {}), traceTruncated, turns: results }, trace };
+  return { result: { version: 1, status, sessionId, backendId, providerId: selected.providerId, modelId: selected.modelId, hostInstructionsDigest, configuredRoute, modelIdentity, workspace: workspaceReceipt, ...trialReceipt,
+    ...(input.systemPromptDigest && { systemPromptDigest: input.systemPromptDigest }),
+    ...(memory && { memory }),
+    ...(compaction && { compaction }),
+    ...(input.mcp && { mcpServers: input.mcp.receipts }),
+    ...(skillReceipt && { piProjectSkills: { ...skillReceipt, ...(input.piProjectSkillRoots && { roots: input.piProjectSkillRoots }) } }),
+    ...(observedEffort ? { effortId: observedEffort } : {}), traceTruncated, turns: results }, trace };
 }
 
 export async function waitForStandaloneTurn(sessionId: string, original: { runId: string; queueItemId: string }, signal: AbortSignal, timeout: number | null,
   host: { readRun: (id: string, signal: AbortSignal) => Promise<contract.Run | undefined>;
+    resolvePermission?: (run: contract.Run, signal: AbortSignal) => Promise<boolean | undefined>;
     continuation: (id: string) => { pending: boolean; child?: { runId: string; id: string } }; abortRun: (id: string) => Promise<void> }): Promise<StandaloneTurn> {
   const wait = timeout === null ? signal : AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   const chain: StandaloneRunReceipt[] = [];
@@ -308,6 +358,9 @@ export async function waitForStandaloneTurn(sessionId: string, original: { runId
       wait.throwIfAborted();
       run = await host.readRun(runId, wait);
       if (!run || run.runId !== runId || run.sessionId !== sessionId) throw new Error("The standalone Run changed ownership.");
+      // Some native runtimes keep their Run running while an original permission Interaction is open.
+      const permission = run.state === contract.RunState.RUNNING || run.state === contract.RunState.WAITING ? await host.resolvePermission?.(run, wait) : undefined;
+      if (permission === false) { state = "action-required"; break; }
       if (run.state === contract.RunState.FAILED || run.state === contract.RunState.SUCCEEDED) {
         const sourceState = run.state === contract.RunState.FAILED ? "failed" : "completed";
         const { pending, child } = host.continuation(runId);
@@ -320,6 +373,9 @@ export async function waitForStandaloneTurn(sessionId: string, original: { runId
           continue;
         }
         if (!pending) { state = sourceState; break; }
+      } else if (permission === true) {
+        await delay(100, undefined, { signal: wait });
+        continue;
       } else if (stoppedRunStates.has(run.state) || run.state === contract.RunState.DISPATCH_UNKNOWN || run.state === contract.RunState.WAITING) {
         state = run.state === contract.RunState.WAITING ? "action-required"
           : run.state === contract.RunState.DISPATCH_UNKNOWN ? "unconfirmed" : run.state === contract.RunState.ABORTED ? "aborted" : "failed";

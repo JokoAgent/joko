@@ -7,6 +7,10 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const id = z.string().min(1);
 const usd = z.number().nonnegative().nullable();
 const costEvidence = z.object({ reportedUsd: usd, estimatedUsd: usd });
+export const standaloneConfiguredRouteSchema = z.object({
+  providerProtocol: z.enum(["anthropic-messages", "openai-completions", "openai-responses", "google-generative-ai"]),
+  baseUrlSource: z.enum(["model", "provider"]), baseUrlSha256: digest, requestPathSha256: digest.optional()
+});
 const observation = z.string().refine(validNativeResponseId);
 const observations = z.array(observation).max(128).refine(rows => new Set(rows).size === rows.length);
 export const standaloneModelIdentitySchema = z.object({
@@ -30,13 +34,20 @@ const runReceipt = z.object({ runId: id, queueItemId: id, attemptId: id.optional
   usage: z.json().optional() });
 const attemptSchema = z.object({
   version: z.literal(1), manifestDigest: digest, cellId: digest, variantId: id, modelId: id, taskId: id, repetition: z.int().positive(),
-  trialAttemptId: id, sessionId: id, profileDigest: digest, trialInputDigest: digest, backendId: id, providerId: id,
+  trialAttemptId: id, sessionId: id, profileDigest: digest, trialInputDigest: digest, hostInstructionsDigest: digest.optional(), systemPromptDigest: digest.optional(),
+  backendId: id, providerId: id,
   retryCount: z.union([z.literal(0), z.literal(1)]), replacesTrialAttemptId: id.optional(), replacesReceiptDigest: digest.optional(), status: id,
   terminationSignal: z.enum(["SIGINT", "SIGTERM"]).optional(),
   durationMs: z.number().nonnegative(), costUsd: z.number().nonnegative().nullable(),
   inputTokens: z.int().nonnegative().nullable(), outputTokens: z.int().nonnegative().nullable(), cacheTokens: z.int().nonnegative().nullable(),
   usageStatus: z.enum(["COMPLETE", "PARTIAL", "MISSING"]), costEstimated: z.boolean(), costEvidence: costEvidence.optional(),
   workspace: workspace.optional(), frozenTurns: z.array(frozenTurn).optional(), modelIdentity: standaloneModelIdentitySchema.optional(),
+  configuredRoute: standaloneConfiguredRouteSchema.optional(),
+  memory: z.object({ status: z.literal("configured"), makerEnabled: z.boolean(), requestedBackendMemory: z.boolean(), backendKind: z.enum(["compaction-digest", "native-auto-memory"]),
+    effectiveBackendMemory: z.boolean() }).refine(value => value.effectiveBackendMemory ===
+      ((value.backendKind === "compaction-digest" ? value.makerEnabled : !value.makerEnabled) && value.requestedBackendMemory)).optional(),
+  mcpServers: z.array(z.object({ id, transport: z.literal("streamable-http"), endpointSha256: digest, startupTimeoutMs: z.int().positive().optional(),
+    requestTimeoutMs: z.int().positive().optional(), runtimeGeneration: z.string().regex(/^[1-9][0-9]*$/u), toolCount: z.int().nonnegative(), catalogSha256: digest })).max(32).optional(),
   turns: z.array(runReceipt.extend({ text: z.string().optional(), sourceState: id.optional(), continuations: z.array(runReceipt).optional() }))
 });
 type TrialAttempt = z.infer<typeof attemptSchema>;
@@ -68,9 +79,9 @@ function receiptCost(receipt: TrialAttempt) {
 }
 
 type Scope = Pick<TrialAttempt, "manifestDigest" | "cellId" | "variantId" | "modelId" | "taskId" | "repetition"
-  | "profileDigest" | "trialInputDigest" | "backendId" | "providerId">;
+  | "profileDigest" | "trialInputDigest" | "hostInstructionsDigest" | "systemPromptDigest" | "backendId" | "providerId">;
 const scopeKeys = ["manifestDigest", "cellId", "variantId", "modelId", "taskId", "repetition",
-  "profileDigest", "trialInputDigest", "backendId", "providerId"] as const;
+  "profileDigest", "trialInputDigest", "systemPromptDigest", "backendId", "providerId"] as const;
 
 // Some native turn errors describe inference infrastructure without including the word "provider" in their public code.
 const nativeInfrastructureErrors = new Set(["AUTH_REQUIRED", "BILLING_ERROR", "INVALID_REQUEST", "NETWORK_ERROR", "QUOTA_EXCEEDED", "RATE_LIMITED",
@@ -89,6 +100,8 @@ export function standaloneExecutionClass(status: string, lastErrorCode?: string,
 function readAttempt(value: unknown): TrialAttempt {
   const parsed = attemptSchema.safeParse(value);
   if (!parsed.success || parsed.data.sessionId !== parsed.data.trialAttemptId
+    || parsed.data.memory && ((parsed.data.backendId === "pi") !== (parsed.data.memory.backendKind === "compaction-digest")
+      || parsed.data.memory.backendKind === "native-auto-memory" && parsed.data.memory.makerEnabled && parsed.data.memory.requestedBackendMemory)
     || parsed.data.turns.flatMap(turn => [turn, ...turn.continuations ?? []]).some(run => run.recoveredDispatch && (!run.attemptId || run.attemptId === run.recoveredDispatch.attemptId))
     || (parsed.data.retryCount === 1) !== (parsed.data.replacesTrialAttemptId !== undefined)
     || (parsed.data.retryCount === 1) !== (parsed.data.replacesReceiptDigest !== undefined)
@@ -107,6 +120,9 @@ function receiptDigest(receipt: TrialAttempt): string {
 
 function checkReplacedAttempt(source: TrialAttempt, scope: Scope, allowed: number) {
   if (scopeKeys.some(key => source[key] !== scope[key])) throw new Error("The replacement differs from the original frozen cell, profile or task inputs.");
+  if (source.hostInstructionsDigest !== undefined && source.hostInstructionsDigest !== scope.hostInstructionsDigest) {
+    throw new Error("The replacement differs from the original host instructions.");
+  }
   if (source.retryCount >= allowed) throw new Error("The frozen manifest's infrastructure retry allowance is exhausted.");
   const last = source.turns.at(-1);
   const error = last?.continuations?.length ? last.continuations.at(-1)?.errorCode : last?.errorCode;

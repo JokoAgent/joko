@@ -1,6 +1,6 @@
 import { createHash, type Hash } from "node:crypto";
 import { z } from "zod";
-import { recordedStandaloneCost, selectStandaloneReportAttempts, standaloneModelIdentitySchema } from "./standalone-trial-retry.js";
+import { recordedStandaloneCost, selectStandaloneReportAttempts, standaloneConfiguredRouteSchema, standaloneModelIdentitySchema } from "./standalone-trial-retry.js";
 
 const id = z.string().refine(value => value.trim().length > 0);
 const ids = z.array(id).refine(values => new Set(values).size === values.length);
@@ -29,6 +29,7 @@ const resultSchema = z.object({
   costUsd: z.number().nonnegative().nullish(), durationMs: z.number().nonnegative().nullish(),
   inputTokens: z.int().nonnegative().nullish(), cacheTokens: z.int().nonnegative().nullish(), outputTokens: z.int().nonnegative().nullish(),
   benchmark: z.string().nullish(), upstreamProvider: z.string().nullish(), modelIdentity: standaloneModelIdentitySchema.optional(),
+  configuredRoute: standaloneConfiguredRouteSchema.optional(),
   resultClass: z.enum(["PASSED", "FAILED_AGENT", "ERRORED_INFRA", "INVALID_TASK"]).optional(),
   usageStatus: z.enum(["COMPLETE", "PARTIAL", "MISSING"]).optional(),
   usageCompleteness: z.enum(["exact", "lower-bound", "incomplete"]).optional()

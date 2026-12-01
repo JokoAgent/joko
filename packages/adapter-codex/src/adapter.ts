@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, realpath, rm, stat } from "node:fs/promises
 import { homedir, tmpdir } from "node:os";
 import { basename, isAbsolute, join, normalize, posix as posixPath, relative, resolve, sep, win32 as win32Path } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { CODEX_APP_SERVER_VERSION } from "./cli-version.js";
 import { createChildRuntimeEnvironment } from "@joko/runtime-governance";
 import {
   CAPABILITIES,
@@ -510,7 +511,7 @@ interface CompactionWaiter {
 
 const NATIVE_REFERENCE_PREFIX = "codex-thread:";
 const NATIVE_REFERENCE_VERSION = 1;
-export const CODEX_APP_SERVER_VERSION = "0.166.0";
+export { CODEX_APP_SERVER_VERSION };
 const MANAGED_PROCESS_PROVIDER = "joko-managed";
 const SMART_PROCESS_PROVIDER = "joko-smart";
 const REVIEW_PERMISSION_PROFILE = "joko-review-readonly";

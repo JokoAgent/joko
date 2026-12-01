@@ -219,7 +219,7 @@ import { VideoGenerationBridgeToolProvider } from "./video-generation-bridge-too
 import { LocalCodexRuntime } from "./local-codex-runtime.js";
 import { createNativeCodexExecution } from "./native-codex-execution.js";
 import { ManagedChildWorktreeOwner } from "./managed-child-worktree-owner.js";
-import { McpRouter, type PiMcpBridgeSnapshot } from "./mcp-router.js";
+import { McpRouter, type McpClientFactory, type PiMcpBridgeSnapshot } from "./mcp-router.js";
 import { NativeAuthRecoveryStore } from "./native-auth-recovery.js";
 import { ProviderCredentialSurfaceResolver } from "./provider-credential-surface.js";
 import { MessageSearchEmbeddingCoordinator } from "./message-search-embedding.js";
@@ -689,6 +689,8 @@ export interface OrchestratorApplicationDependencies {
   readonly agentImportSources?: { readonly home: string; readonly environment: NodeJS.ProcessEnv };
   /** Private native profile root for a one-shot standalone task. */
   readonly standaloneRuntimeHome?: string;
+  readonly standaloneMcpChildEnvironment?: Readonly<Record<string, undefined>>;
+  readonly mcpClientFactory?: McpClientFactory;
   /** Retention clock for isolated Artifact storage tests. */
   readonly artifactClock?: () => number;
   /** Private host capability; proxy credentials remain outside durable Orchestrator state. */
@@ -1184,6 +1186,7 @@ export async function createOrchestratorApplication(
   const mcpRouter = new McpRouter({
     store,
     credentials,
+    clientFactory: dependencies.mcpClientFactory,
     onAppToolCall: async input => mcpApps?.capture(input),
     onAppConnectionOpen: connection => { mcpApps?.host.registerConnection(connection); },
     onAppConnectionRelease: async connection => { if (mcpApps) await mcpApps.host.releaseConnection(connection); else await connection.close(); },
@@ -1491,7 +1494,8 @@ export async function createOrchestratorApplication(
     managedGenerationsRoot: generationsRoot,
     recoverManagedGenerationsOnInitialize: backendInstances.adapter(piBackendId) === undefined,
     ...(config.piExecutable === undefined ? {} : { command: config.piExecutable }),
-    processFactory: remotePiProcesses.create,
+    processFactory: dependencies.standaloneMcpChildEnvironment === undefined ? remotePiProcesses.create
+      : spec => remotePiProcesses.create({ ...spec, env: { ...spec.env, ...dependencies.standaloneMcpChildEnvironment } }),
     prepareRemoteHomeRuntime: input => partnerHomeInference?.prepare(input) ?? Promise.resolve(undefined),
     validateRemoteHomeDirectories: (context, directories) => partnerHomeProjects.remote(context.target)
       ? partnerHomeProjects.validateDirectories(context.target, directories, () => {
@@ -1794,6 +1798,7 @@ export async function createOrchestratorApplication(
       displayName: "Claude Code",
       create: ({ instanceId, generation }) => createClaudeCodeAdapter({
         ...(dependencies.standaloneRuntimeHome === undefined ? {} : { environment: {
+          ...dependencies.standaloneMcpChildEnvironment,
           HOME: dependencies.standaloneRuntimeHome, SSH_AUTH_SOCK: undefined, XDG_CONFIG_HOME: undefined, XDG_DATA_HOME: undefined,
           XDG_STATE_HOME: undefined, XDG_CACHE_HOME: undefined
         } }),
