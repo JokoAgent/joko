@@ -69,10 +69,45 @@ export function normalizeEndpointPublicKey(value: string): string {
   return key;
 }
 
+function isForbiddenEndpointHostname(value: string): boolean {
+  const host = value.trim().toLowerCase().replace(/^\[|\]$/gu, '').replace(/\.$/u, '');
+  if (host === '' || host === '0.0.0.0' || host === '::' || host === 'fd00:ec2::254'
+    || host === 'metadata' || host.startsWith('metadata.')
+    || host === 'instance-data' || host.startsWith('instance-data.')) return true;
+  const ipv4 = host.split('.');
+  if (ipv4.length === 4 && ipv4.every(part => /^(0|[1-9][0-9]{0,2})$/u.test(part) && Number(part) <= 255)) {
+    const a = Number(ipv4[0]), b = Number(ipv4[1]);
+    return a === 0 || (a === 169 && b === 254);
+  }
+  if (host.includes(':')) {
+    const double = host.indexOf('::');
+    if (double !== -1 && double !== host.lastIndexOf('::')) return false;
+    const left = (double === -1 ? host : host.slice(0, double)).split(':').filter(Boolean);
+    const right = (double === -1 ? '' : host.slice(double + 2)).split(':').filter(Boolean);
+    const parse = (parts: readonly string[]) => parts.every(part => /^[0-9a-f]{1,4}$/u.test(part)) ? parts.map(part => Number.parseInt(part, 16)) : undefined;
+    const leftWords = parse(left), rightWords = parse(right);
+    if (leftWords === undefined || rightWords === undefined) return false;
+    const words = double === -1 ? (leftWords.length === 8 ? leftWords : undefined)
+      : leftWords.length + rightWords.length < 8 ? [...leftWords, ...Array.from({ length: 8 - leftWords.length - rightWords.length }, () => 0), ...rightWords] : undefined;
+    if (words === undefined) return false;
+    if (words.every(word => word === 0)) return true;
+    if ((words[0]! & 0xffc0) === 0xfe80) return true;
+    if (words[0] === 0xfd00 && words[1] === 0x0ec2 && words.slice(2, 7).every(word => word === 0) && words[7] === 0x0254) return true;
+    if (words.slice(0, 5).every(word => word === 0) && words[5] === 0xffff) {
+      const a = words[6]! >>> 8, b = words[6]! & 0xff;
+      return a === 0 || (a === 169 && b === 254);
+    }
+  }
+  return false;
+}
+
 export function endpointOrigin(value: string): string {
   const url = new URL(value);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
     throw new Error("A Joko endpoint must be an HTTP(S) origin without credentials, path, query or fragment.");
+  }
+  if (url.protocol === 'https:' && isForbiddenEndpointHostname(url.hostname)) {
+    throw new Error("Link-local, cloud metadata, and unspecified addresses cannot be used as Joko endpoints.");
   }
   return url.origin;
 }

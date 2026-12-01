@@ -6,7 +6,7 @@ import { isAbsolute, join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { expect, it } from 'vitest';
 import { OrchestratorE2eFixture } from './fixture.js';
-import { parseDeviceAuthorizationReview } from '@joko/connection-transport/device-authorization';
+import { parseDeviceAuthorizationReview, parseDeviceInvitation } from '@joko/connection-transport/device-authorization';
 
 const browserPath = process.env.JOKO_BROWSER_EXECUTABLE?.trim();
 const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR?.trim();
@@ -81,8 +81,10 @@ mountedIt('invites, reviews and connects an independent device through productio
     await allowedMethods.locator('summary').click();
     await first.setViewportSize({ width: 1280, height: 960 });
     await owner.getByRole('button', { name: 'Add a device', exact: true }).click();
-    await expect.poll(() => owner.locator('textarea').inputValue()).toMatch(/^joko:\/\/pair#/u);
     const invitation = await owner.locator('textarea').inputValue();
+    expect(new URL(invitation).origin).toBe(fixture.baseUrl);
+    expect(parseDeviceInvitation(invitation)).toMatchObject({ origin: fixture.baseUrl, serverId: fixture.application.serverId,
+      endpointPublicKey: fixture.application.linkspanIdentity!.publicKey });
     expect(await owner.locator('svg.device-authorization__qr').count()).toBe(1);
     await screenshot('owner-invitation', first);
     await first.setViewportSize({ width: 390, height: 844 });

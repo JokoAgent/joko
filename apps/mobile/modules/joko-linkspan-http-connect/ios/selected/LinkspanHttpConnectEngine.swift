@@ -52,7 +52,6 @@ actor LinkspanHttpConnectEngine {
       return encode(["success": true, "value": result])
     } catch {
       let code = (error as? SafeError)?.code ?? "transport_error"
-      if let id, ["connect", "read", "write", "close"].contains(method ?? "") { finish(id, code: code) }
       return encode(["success": false, "code": code])
     }
   }
@@ -81,19 +80,25 @@ actor LinkspanHttpConnectEngine {
     } else { parameters = .tcp }
     let entry = Entry(NWConnection(host: NWEndpoint.Host(location.host), port: NWEndpoint.Port(rawValue: location.port)!, using: parameters))
     streams[id] = entry
-    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      entry.dial = continuation
-      entry.connection.stateUpdateHandler = { [weak self, weak entry] state in
-        guard let self, let entry else { return }
-        Task { await self.state(id, entry, state) }
+    do {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        entry.dial = continuation
+        entry.connection.stateUpdateHandler = { [weak self, weak entry] state in
+          guard let self, let entry else { return }
+          Task { await self.state(id, entry, state) }
+        }
+        entry.timer = Task { [weak self] in
+          do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+          await self?.expire(id, entry)
+        }
+        entry.connection.start(queue: queue)
       }
-      entry.timer = Task { [weak self] in
-        do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
-        await self?.expire(id, entry)
-      }
-      entry.connection.start(queue: queue)
+      guard streams[id] === entry, entry.opened, !entry.closing, !disposed else { throw SafeError(code: "closed") }
+    } catch {
+      let code = (error as? SafeError)?.code ?? "transport_error"
+      finish(id, code: code, expected: entry)
+      throw error
     }
-    guard streams[id] === entry, entry.opened, !entry.closing, !disposed else { throw SafeError(code: "closed") }
   }
   private func state(_ id: String, _ entry: Entry, _ state: NWConnection.State) {
     guard streams[id] === entry else { return }
@@ -101,12 +106,12 @@ actor LinkspanHttpConnectEngine {
     case .ready:
       entry.opened = true; entry.timer?.cancel(); entry.timer = nil
       let continuation = entry.dial; entry.dial = nil; continuation?.resume()
-    case .failed(let error): finish(id, code: errorCode(error))
+    case .failed(let error): finish(id, code: errorCode(error), expected: entry)
     case .cancelled: complete(id, entry, code: "closed", graceful: entry.cancelling)
     default: break
     }
   }
-  private func expire(_ id: String, _ entry: Entry) { if streams[id] === entry { finish(id, code: "deadline_exceeded") } }
+  private func expire(_ id: String, _ entry: Entry) { if streams[id] === entry { finish(id, code: "deadline_exceeded", expected: entry) } }
   private func read(_ id: String) async throws -> Data? {
     guard let entry = streams[id], entry.opened, !entry.closing else { throw SafeError(code: "closed") }
     guard entry.read == nil else { throw SafeError(code: "resource_exhausted") }
@@ -122,7 +127,7 @@ actor LinkspanHttpConnectEngine {
   private func received(_ id: String, _ entry: Entry, _ data: Data?, _ complete: Bool, _ error: NWError?) {
     guard streams[id] === entry else { return }
     if entry.cancelling { return }
-    if let error { finish(id, code: errorCode(error)); return }
+    if let error { finish(id, code: errorCode(error), expected: entry); return }
     guard let continuation = entry.read else { return }; entry.read = nil
     entry.eof = complete
     continuation.resume(returning: data?.isEmpty == false ? data : nil)
@@ -141,9 +146,9 @@ actor LinkspanHttpConnectEngine {
   private func written(_ id: String, _ entry: Entry, _ error: NWError?) {
     guard streams[id] === entry else { return }
     if entry.cancelling { return }
-    if let error { finish(id, code: errorCode(error)); return }
+    if let error { finish(id, code: errorCode(error), expected: entry); return }
     let continuation = entry.write; entry.write = nil; continuation?.resume()
-    if entry.closing { finish(id, code: "closed", graceful: true) }
+    if entry.closing { finish(id, code: "closed", graceful: true, expected: entry) }
   }
   private func close(_ id: String) async throws {
     guard let entry = streams[id] else { return }
@@ -151,7 +156,7 @@ actor LinkspanHttpConnectEngine {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       entry.closes.append(continuation)
       entry.closing = true
-      if entry.write == nil { finish(id, code: "closed", graceful: true) }
+      if entry.write == nil { finish(id, code: "closed", graceful: true, expected: entry) }
       else if entry.timer == nil {
         entry.timer = Task { [weak self] in
           do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
@@ -160,8 +165,8 @@ actor LinkspanHttpConnectEngine {
       }
     }
   }
-  private func finish(_ id: String, code: String, graceful: Bool = false) {
-    guard let entry = streams[id] else { return }
+  private func finish(_ id: String, code: String, graceful: Bool = false, expected: Entry? = nil) {
+    guard let entry = streams[id], expected == nil || entry === expected else { return }
     if graceful {
       if entry.cancelling { return }
       entry.cancelling = true

@@ -54,16 +54,16 @@ class LinkspanHttpConnectEngine {
       }
       JSONObject().put("success", true).put("value", value ?: JSONObject.NULL).toString()
     } catch (error: Exception) {
-      val code = when (error) {
-        is SafeError -> error.code
-        is SocketTimeoutException, is TimeoutCancellationException -> "deadline_exceeded"
-        is SSLException -> "authentication_failed"
-        is org.json.JSONException, is IllegalArgumentException -> "invalid_argument"
-        else -> "transport_error"
-      }
-      if (id != null && method in listOf("connect", "read", "write", "close")) take(id, code)
+      val code = classifyError(error)
       JSONObject().put("success", false).put("code", code).toString()
     }
+  }
+  private fun classifyError(error: Exception): String = when (error) {
+    is SafeError -> error.code
+    is SocketTimeoutException, is TimeoutCancellationException -> "deadline_exceeded"
+    is SSLException -> "authentication_failed"
+    is org.json.JSONException, is IllegalArgumentException -> "invalid_argument"
+    else -> "transport_error"
   }
   private fun location(row: JSONObject): Location {
     if (row.length() != 1 || !row.has("proxyOrigin")) throw SafeError("invalid_argument")
@@ -108,6 +108,8 @@ class LinkspanHttpConnectEngine {
       return JSONObject().put("remoteEndpointId", location.origin)
     } catch (error: Exception) {
       val failure = entry.failure
+      val code = failure ?: classifyError(error)
+      take(id, code, entry)
       if (failure != null) throw SafeError(failure)
       throw error
     } finally { timeout.cancel(false) }
@@ -125,7 +127,11 @@ class LinkspanHttpConnectEngine {
       val buffer = ByteArray(65536)
       val size = try { entry.socket.getInputStream().read(buffer) } catch (error: Exception) {
         if (entry.failure == "closed") return null
-        entry.failure?.let { throw SafeError(it) }; throw error
+        val failure = entry.failure
+        val code = failure ?: classifyError(error)
+        take(id, code, entry)
+        if (failure != null) throw SafeError(failure)
+        throw error
       }
       return if (size < 0) null else JSONArray().apply { for (index in 0 until size) put(buffer[index].toInt() and 255) }
     } finally { entry.reading.set(false) }
@@ -139,7 +145,13 @@ class LinkspanHttpConnectEngine {
       value.write = completed; value
     }
     try { entry.socket.getOutputStream().write(bytes) }
-    catch (error: Exception) { entry.failure?.let { throw SafeError(it) }; throw error }
+    catch (error: Exception) {
+      val failure = entry.failure
+      val code = failure ?: classifyError(error)
+      take(id, code, entry)
+      if (failure != null) throw SafeError(failure)
+      throw error
+    }
     finally { synchronized(lock) { if (entry.write === completed) entry.write = null }; completed.complete(Unit) }
   }
   private suspend fun close(id: String) {

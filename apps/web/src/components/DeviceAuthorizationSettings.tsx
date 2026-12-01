@@ -137,10 +137,10 @@ function DeviceAuthorizationSettingsBody({ controller, t, reviewRequest }: { rea
           {copied && <small role="status">{t('authorization.copied')}</small>}
           </div>
         </div>}
-        {entranceReady && <details className="device-authorization__details" open={!link || undefined}><summary>{t('authorization.invitationDetails')}</summary><div>
+        {entranceReady && <details className="device-authorization__details" open={!displayedLink || undefined}><summary>{t('authorization.invitationDetails')}</summary><div>
           <label><span>{t('connection.invitationAddress')}</span><input value={origin} onChange={event => { setOrigin(event.target.value); setCopied(false); }} type="url" /></label>
           <small>{t('authorization.secure')}</small>
-          {link && <label><span>{t('authorization.paste')}</span><textarea readOnly value={link} rows={3} /></label>}
+          {displayedLink && <label><span>{t('authorization.paste')}</span><textarea readOnly value={displayedLink} rows={3} /></label>}
         </div></details>}
         <div className="device-authorization__footer"><p className="device-authorization__note" role="status">{t('authorization.invited')} · {t('connection.invitationExpires', { time: new Date(invitation.expiresAt).toLocaleTimeString() })}</p>
         <Button tone="ghost" disabled={busy} onClick={() => void run(async () => {
