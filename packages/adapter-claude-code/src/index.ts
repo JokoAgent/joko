@@ -2,6 +2,7 @@ export {
   ClaudeCodeAdapter,
   CLAUDE_MANAGED_PROVIDER_SUPPORT,
   CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT,
+  claudeManagedThinkingLevels,
   claudeWorkspaceAuthority,
   claudeNativeDerivationOperationId,
   readClaudeWorkflowProgressFromProfile,

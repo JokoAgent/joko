@@ -1,10 +1,11 @@
-import { createHash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 import { z } from "zod";
 
 const id = z.string().refine(value => value.trim().length > 0);
 const ids = z.array(id).refine(values => new Set(values).size === values.length);
 const positiveInt = z.int().positive();
 const score = z.number().min(0).max(1);
+const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);
 const manifestSchema = z.object({
   schemaVersion: z.literal(1),
   board: z.enum(["same-model-harness", "default-model-product"]),
@@ -22,6 +23,7 @@ const manifestSchema = z.object({
 
 const resultSchema = z.object({
   variantId: id, modelId: id, taskId: id, repetition: positiveInt,
+  manifestDigest: sha256.nullish(), cellId: sha256.nullish(), pairId: id.nullish(),
   armIndex: z.int().nonnegative().optional(), reward: score,
   costUsd: z.number().nonnegative().nullish(), durationMs: z.number().nonnegative().nullish(),
   inputTokens: z.int().nonnegative().nullish(), cacheTokens: z.int().nonnegative().nullish(), outputTokens: z.int().nonnegative().nullish(),
@@ -72,7 +74,15 @@ interface Cell {
 }
 
 export function evaluationPlan(input: unknown, order: "plain" | "paired" | "scheduled") {
-  const manifest = readManifest(input);
+  return expandPlan(readManifest(input), order);
+}
+
+function cellIdentity(datasetHash: Hash, row: Pick<Cell, "taskId" | "variantId" | "modelId" | "repetition">) {
+  const fields = JSON.stringify({ taskId: row.taskId, variant: row.variantId, modelId: row.modelId, repetition: row.repetition });
+  return datasetHash.copy().update("," + fields.slice(1)).digest("hex");
+}
+
+function expandPlan(manifest: Manifest, order: "plain" | "paired" | "scheduled") {
   if (order === "paired" && (manifest.arms.size !== 2 || manifest.board !== "same-model-harness")) {
     throw new Error("Paired plans require two variants on a same-model board.");
   }
@@ -89,9 +99,8 @@ export function evaluationPlan(input: unknown, order: "plain" | "paired" | "sche
         for (const variantId of variants) {
           const arm = manifest.arms.get(variantId)!;
           if (!arm.models.has(modelId)) continue;
-          const fields = JSON.stringify({ taskId, variant: variantId, modelId, repetition });
-          const cellId = datasetHash.copy().update("," + fields.slice(1)).digest("hex");
-          const cell: Cell = { cellId, variantId, modelId, taskId, repetition };
+          const coordinates = { variantId, modelId, taskId, repetition };
+          const cell: Cell = { cellId: cellIdentity(datasetHash, coordinates), ...coordinates };
           if (order === "paired") {
             cell.pairId = pairId(cell);
             cell.armIndex = arm.index;
@@ -113,6 +122,15 @@ export function evaluationPlan(input: unknown, order: "plain" | "paired" | "sche
     }
   }
   return { schemaVersion: 1, manifestDigest: manifest.manifestDigest, cells: groups.flat() };
+}
+
+export function resolveEvaluationCell(input: unknown, requested: string) {
+  const manifest = readManifest(input);
+  const paired = manifest.arms.size === 2 && manifest.board === "same-model-harness";
+  const plan = expandPlan(manifest, paired ? "paired" : "plain");
+  const cell = plan.cells.find(candidate => candidate.cellId === requested);
+  if (!cell) throw new Error("The requested trial cell does not belong to this evaluation manifest.");
+  return { ...cell, manifestDigest: plan.manifestDigest, benchmark: manifest.dataset.name, benchmarkRevision: manifest.dataset.revision };
 }
 
 type Stats = { trials: number; passed: number; passRate: number };
@@ -138,6 +156,8 @@ function readTrials(input: unknown, manifest?: Manifest) {
   const seen = new Set<string>(), variants = new Set<string>();
   const assigned = new Map<string, number>(), armOwners = new Map<number, string>();
   const tasks = new Set(manifest?.dataset.taskIds), models = new Set(manifest?.modelIds);
+  const datasetHash = manifest && createHash("sha256").update('{"dataset":' + manifest.datasetIdentity);
+  let frozenDigest = manifest?.manifestDigest;
   for (const row of results) {
     const key = JSON.stringify([row.variantId, row.taskId, row.modelId, row.repetition]);
     if (seen.has(key)) throw new Error("Duplicate evaluation result cell.");
@@ -147,6 +167,14 @@ function readTrials(input: unknown, manifest?: Manifest) {
     if (manifest && (!tasks.has(row.taskId) || !models.has(row.modelId) || !arm?.models.has(row.modelId)
       || row.repetition > manifest.repetitions || (row.armIndex !== undefined && arm.index !== row.armIndex))) {
       throw new Error("The result cell or arm does not belong to this manifest.");
+    }
+    if (row.manifestDigest != null) {
+      frozenDigest ??= row.manifestDigest;
+      if (row.manifestDigest !== frozenDigest) throw new Error("The trial was recorded for a different evaluation manifest.");
+    }
+    if ((row.pairId != null && row.pairId !== pairId(row))
+      || (row.cellId != null && datasetHash && row.cellId !== cellIdentity(datasetHash, row))) {
+      throw new Error("The frozen trial identity does not match the recorded result.");
     }
     const index = arm?.index ?? row.armIndex;
     if (index === undefined) continue;

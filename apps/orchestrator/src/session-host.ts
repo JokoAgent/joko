@@ -7838,6 +7838,33 @@ export class SessionHost {
     return { claimed: true, child };
   }
 
+  /** Observe the Host's settlement of this failed Run without requesting a retry. */
+  readAutomaticRunContinuation(sessionId: string, runId: string): { pending: boolean; child?: QueueItemRecord } {
+    const source = this.#store.findQueueItemByRunId(sessionId, runId, { includeCleared: true });
+    if (source === undefined || this.#store.getRun(runId).descriptor.state !== "failed") return { pending: false };
+    const next = this.#store.findRunByParentId(runId)?.descriptor;
+    if (next?.source === "system" && next.sessionId === sessionId) {
+      const child = this.#store.findQueueItemByRunId(sessionId, next.id, { includeCleared: true });
+      const operation = child && this.#store.findOperation(child.operationId);
+      if (child && operation?.status === "completed" && operation.connectionId === undefined
+        && isRecord(operation.body) && operation.body["sessionId"] === sessionId) {
+        const body = operation.body;
+        if (operation.kind === "context_overflow_replay" && body["sourceRunId"] === runId && body["sourceQueueItemId"] === source.id
+          || operation.kind === "service_send_input" && body["source"] === "system" && body["parentRunId"] === runId
+            && child.body.automaticContinuation?.sourceRunId === runId && isRecord(body["prompt"])
+            && operationBodyHash(body["prompt"]) === operationBodyHash(child.body)) {
+          return { pending: false, child };
+        }
+      }
+    }
+    // The failed Run is durable before workspace capture and Host recovery admission finish.
+    const held = this.#heldProviderGroupRecovery(sessionId, runId);
+    return { pending: this.#drainSettlements.has(sessionId) || (this.#inflightEmissions.get(sessionId)?.size ?? 0) > 0
+      || this.#sessionRuntimeRecoveries.get(sessionId)?.current?.sourceRunId === runId
+      || this.#providerGroupRecoveries.get(sessionId)?.runId === runId
+      || held?.kind === "active-turn" && this.#providerGroupRecoverySourceCurrent(held) };
+  }
+
   #restoreProviderGroupRecoveries(onlySessionId?: string): void {
     if (!this.#providerGroups || this.#disposed) return;
     for (const session of this.#store.listSessions({ includeArchived: true, includeDeleted: true })) {
