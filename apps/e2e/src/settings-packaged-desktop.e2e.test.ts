@@ -6,13 +6,16 @@ import { createInterface } from "node:readline";
 
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { create } from "@bufbuild/protobuf";
+import { createClient } from "@connectrpc/connect";
+import { createConnectTransport } from "@connectrpc/connect-node";
 import { capabilityNames, CreateTargetMutationSchema, OperationMutationSchema, TargetWorkspaceInputSchema,
-  OperationState, RunState, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
+  OperationState, RunState, TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
 import { WorkspaceTextFileWriteError } from "@joko/orchestrator";
 import { _electron, type ElectronApplication, type Locator, type Page } from "playwright-core";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { OrchestratorE2eFixture, PromptRecordingFakeAdapter, waitFor } from "./fixture.js";
+import { RealPiSystemFixture, REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID } from "./real-pi-fixture.js";
 import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess, type OwnedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
 
@@ -55,6 +58,45 @@ afterEach(async ({ task }) => {
     }
   }
 }, 90_000);
+
+packagedIt("opens an invitation from another node in the packaged guest task and sends its first attributed input", { timeout: 150_000 }, async () => {
+  fixture = await OrchestratorE2eFixture.start({ taskSharing: true, serverId: "packaged-guest-home" });
+  const foreign = await RealPiSystemFixture.start({ taskSharing: true });
+  try {
+    const owner = await foreign.pair("Shared task owner"), sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, displayName: "Shared owner task" })));
+    const shares = createClient(TaskSharingService, createConnectTransport({ baseUrl: foreign.baseUrl, httpVersion: "1.1",
+      interceptors: [next => request => { request.header.set("authorization", `Bearer ${owner.authKey}`); return next(request); }] }));
+    const share = (await shares.createTaskShare({ operationId: crypto.randomUUID(), sessionId })).share!;
+    const invitation = (await shares.createTaskShareInvitation({ operationId: crypto.randomUUID(), shareId: share.shareId })).invitation;
+    const { application } = await launchSettingsDesktop(), page = await application.firstWindow();
+    await pairSettingsDesktop(page, fixture);
+    await application.evaluate(({ app }, link) => { Reflect.apply(app.emit, app, ["second-instance", {}, [process.execPath, link], process.cwd(), {}]); }, invitation);
+    await page.locator("[data-task-sharing-name]").fill("Packaged guest");
+    await page.locator("[data-task-sharing-preview]").click();
+    await page.locator("[data-task-sharing-join]").click();
+    const guest = page.locator("[data-task-sharing-session]");
+    const state = await waitFor(() => page.evaluate(() => document.querySelector("[data-task-sharing-session]")?.getAttribute("data-state")
+      ?? (document.querySelector("[data-task-sharing-management] [role=alert]") ? "admission-error" : "")),
+    value => value === "ready" || value?.endsWith("error") === true, "the original shared task");
+    const message = (await page.locator("[data-task-sharing-session] .error-banner > span, [data-task-sharing-management] [role=alert]").allTextContents()).join(" ");
+    const diagnostic = /joko:|bearer\s|token[=:]|[A-Za-z\d_-]{40}/iu.test(message) ? "The guest task could not open." : message.slice(0, 240);
+    expect(state, diagnostic).toBe("ready");
+    expect(await guest.getAttribute("data-session-id")).toBe(sessionId);
+    expect(await guest.locator("[data-task-sharing-manage]").count()).toBe(0);
+    const text = "A first message from the invited computer.";
+    await guest.locator(".composer-rich-editor__content[contenteditable=true]").fill(text);
+    await guest.locator(".composer__send .send-button:not(.send-button--stop)").click();
+    const sent = await waitFor(async () => {
+      if (await guest.getAttribute("data-state") === "error") return "error";
+      return await guest.locator(".message-user[aria-label='Packaged guest']").filter({ hasText: text }).count() ? "sent" : "";
+    }, outcome => Boolean(outcome), "the guest input or its original error");
+    const sendMessage = (await guest.locator(".error-banner > span").allTextContents()).join(" ");
+    expect(sent, /joko:|bearer\s|token[=:]|[A-Za-z\d_-]{40}/iu.test(sendMessage) ? "The guest input could not be sent." : sendMessage.slice(0, 240)).toBe("sent");
+    await expect(guest.locator(".message-assistant").first().waitFor({ state: "visible", timeout: 25_000 })).resolves.toBeUndefined();
+    expect(foreign.application.store.listRuns({ sessionId })).toMatchObject([{ descriptor: { sessionId } }]);
+  } finally { await foreign.close({ removeRoot: true }); }
+});
 
 packagedIt("restores the saved dark backing and maximization when the Windows application starts cold", { timeout: 180_000 }, async () => {
   const first = await launchSettingsDesktop();
