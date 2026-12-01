@@ -1375,7 +1375,7 @@ export class PiBackendAdapter implements
     input: PromptInput,
     context: AdapterContext
   ): Promise<PromptInput["disposition"] | undefined> {
-    if (context.runtimePolicy === "review_read_only") return undefined;
+    if (context.runtimePolicy === "review_read_only" || isRichAnswerOperationId(context.operationId)) return undefined;
     if (!input.text.trimStart().startsWith("/") || input.mentions.some(mention => mention.kind === "workspace_directory")) return undefined;
     const runtime = this.#runtime(context);
     const options = runtime.generationLease.generation.options;
@@ -1442,11 +1442,12 @@ export class PiBackendAdapter implements
       });
     }
     const attached = this.#runtimes.get(context.sessionId);
+    const richAnswerLiteral = isRichAnswerOperationId(context.operationId);
     // Threshold compaction owns the working context after the native turn
     // settles. An admitted extension command can run on that same runtime.
     if (input.disposition === "prompt" && (attached === undefined || attached.lifecycle === undefined
       && attached.thresholdCompaction === undefined && attached.runningExtensionCommand === undefined && attached.userShell === undefined)) {
-      const ordinaryText = !input.text.trimStart().startsWith("/") && input.images.length === 0 && input.files.length === 0
+      const ordinaryText = (richAnswerLiteral || !input.text.trimStart().startsWith("/")) && input.images.length === 0 && input.files.length === 0
         && input.mentions.length === 0 && input.automaticContinuation === undefined && input.objectiveContinuation === undefined;
       await this.refreshModelWorkingContext(context, ordinaryText);
     }
@@ -1494,9 +1495,11 @@ export class PiBackendAdapter implements
       ? unbridgedMessage
       : appendVisionBridgeDescriptions(unbridgedMessage, transient === undefined
         ? bridged.descriptions : bridged.descriptions.slice(0, durableInput.images.length));
-    const composerCommand = composedMessage.trimStart().startsWith("/")
-      ? await this.#resolveComposerSlashInput(runtime, context, composedMessage, input.disposition)
-      : { message: composedMessage };
+    const composerCommand = !composedMessage.trimStart().startsWith("/")
+      ? { message: composedMessage }
+      : richAnswerLiteral
+        ? { message: ` ${composedMessage}` }
+        : await this.#resolveComposerSlashInput(runtime, context, composedMessage, input.disposition);
     const message = composerCommand.message;
     const images = bridged === undefined ? await this.#resolveImages(durableInput, options) : [];
     const dispatchState = input.images.length > 0
@@ -7477,6 +7480,10 @@ function assertManagedSubagentControlHandshake(value: unknown, subagentPath: str
       { recovery: "Reprovision the managed Pi runtime before advertising background task cancellation." }
     );
   }
+}
+
+function isRichAnswerOperationId(operationId: string | undefined): boolean {
+  return operationId !== undefined && /^rich-[a-f0-9]{64}$/u.test(operationId);
 }
 
 /**

@@ -83,7 +83,7 @@ const EXTENSION_SETTINGS_SDK_FACTORY = String.raw`(checkableSecrets => {
   for (const key of ["serviceWorker", "credentials", "clipboard"]) try { Object.defineProperty(navigator, key, { get() { throw new Error("Ambient settings capability is unavailable."); } }); } catch (_) {}
   try { navigator.sendBeacon = () => false; } catch (_) {}
   try { Object.defineProperty(window, "console", { value: Object.freeze({ log() {}, error() {}, warn() {}, info() {}, debug() {}, trace() {} }) }); } catch (_) {}
-  const pending = new Map(), sensitive = new Set(); let sequence = 0, revision, closed = false;
+  const pending = new Map(), sensitive = new Set(), draftSecrets = new Map(); let sequence = 0, revision, closed = false;
   const marker = Symbol.for("joko.extension-settings-mobile.transport"), ready = "joko:extension-settings-ready";
   const protect = value => {
     if (typeof value !== "string" || !value) return;
@@ -92,9 +92,30 @@ const EXTENSION_SETTINGS_SDK_FACTORY = String.raw`(checkableSecrets => {
     if (sensitive.size >= 64) throw new Error("Reopen settings before entering more secrets.");
     sensitive.add(value);
   };
+  const protectDraft = (target, value) => {
+    if (typeof value !== "string") return;
+    const previous = draftSecrets.get(target);
+    if (!value) {
+      if (previous !== undefined && previous.length < 4) draftSecrets.delete(target);
+      return;
+    }
+    if (previous !== undefined) {
+      // Replace incremental typing prefixes on the same input so 1-char prefixes never poison /kv saves,
+      // while preserving a longer secret if script clears or truncates the field.
+      if (value.startsWith(previous) || previous.length < 4) draftSecrets.set(target, value);
+      return;
+    }
+    if (draftSecrets.size >= 64) return;
+    draftSecrets.set(target, value);
+  };
+  const hasTrackedSecrets = () => sensitive.size > 0 || draftSecrets.size > 0;
   const routingContainsSecret = raw => {
     if (typeof raw !== "string" || raw.length > 65536) throw new Error("Plugin parameters are invalid.");
-    const includesSecret = text => { for (const secret of sensitive) if (text.includes(secret)) return true; return false; };
+    const includesSecret = text => {
+      for (const secret of sensitive) if (text.includes(secret)) return true;
+      for (const secret of draftSecrets.values()) if (secret && text.includes(secret)) return true;
+      return false;
+    };
     if (includesSecret(raw)) return true;
     try {
       JSON.parse(raw);
@@ -104,11 +125,11 @@ const EXTENSION_SETTINGS_SDK_FACTORY = String.raw`(checkableSecrets => {
     } catch (_) { throw new Error("Plugin parameters are invalid."); }
     return false;
   };
-  addEventListener("input", event => { if (event.target && event.target.type === "password") protect(event.target.value); }, true);
+  addEventListener("input", event => { if (event.target && event.target.type === "password") protectDraft(event.target, event.target.value); }, true);
   const call = command => new Promise((resolve, reject) => {
     if (closed || pending.size >= 16) { reject(new Error("Settings are unavailable or busy.")); return; }
     if (command.kind === "secret.set" || command.kind === "secret.check" || command.kind === "connections.set") protect(command.value);
-    if (command.kind === "routing.set" && sensitive.size && routingContainsSecret(command.dataJson)) { reject(new Error("Secrets cannot be saved as plugin parameters.")); return; }
+    if (command.kind === "routing.set" && hasTrackedSecrets() && routingContainsSecret(command.dataJson)) { reject(new Error("Secrets cannot be saved as plugin parameters.")); return; }
     const random = new Uint8Array(16); crypto.getRandomValues(random);
     const id = "settings_" + (++sequence) + "_" + Array.from(random, byte => byte.toString(16).padStart(2, "0")).join("");
     const send = () => parent.postMessage({ type: "joko:extension-settings-request", version: 1, id, command }, "*");
@@ -123,7 +144,7 @@ const EXTENSION_SETTINGS_SDK_FACTORY = String.raw`(checkableSecrets => {
     const item = pending.get(data.id); if (!item) return; pending.delete(data.id); clearTimeout(item.timer); removeEventListener(ready, item.send);
     if (data.ok === true) item.resolve(data.result); else item.reject(new Error(typeof data.message === "string" ? data.message : "Settings request failed."));
   });
-  addEventListener("pagehide", () => { closed = true; for (const item of pending.values()) { clearTimeout(item.timer); removeEventListener(ready, item.send); item.reject(new Error("Settings closed.")); } pending.clear(); sensitive.clear(); }, { once: true });
+  addEventListener("pagehide", () => { closed = true; for (const item of pending.values()) { clearTimeout(item.timer); removeEventListener(ready, item.send); item.reject(new Error("Settings closed.")); } pending.clear(); sensitive.clear(); draftSecrets.clear(); }, { once: true });
   Object.defineProperty(window, "joko", { value: Object.freeze({ settings: call }), writable: false, configurable: false });
   const originalFetch = window.fetch.bind(window);
   const jsonResponse = (result, status = 200) => new Response(JSON.stringify(result, (_key, value) => typeof value === "bigint" ? value.toString(10) : value),

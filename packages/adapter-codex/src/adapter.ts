@@ -2187,9 +2187,10 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         recovery: "Retry through the durable Joko Queue so the native client message can be reconciled."
       });
     }
+    const richAnswerLiteral = isRichAnswerOperationId(context.operationId);
     const nativeInput = await waitForDispatchPreparation(translatePromptInput(input, context, {
       ...this.#resolvers,
-      ...(context.assertNativeSkillInvocationCurrent === undefined || yieldDispatch !== undefined ? {} : {
+      ...(context.assertNativeSkillInvocationCurrent === undefined || yieldDispatch !== undefined || richAnswerLiteral ? {} : {
         resolveLeadingSkill: (name) => this.#resolveLeadingSkill(runtime, name, { ...context, signal: dispatchSignal })
       }),
       ...(this.#resolveNativeSkills === undefined ? {} : {
@@ -9742,4 +9743,8 @@ function loginUrl(value: JsonValue | undefined): string {
     });
   }
   return raw;
+}
+
+function isRichAnswerOperationId(operationId: string | undefined): boolean {
+  return operationId !== undefined && /^rich-[a-f0-9]{64}$/u.test(operationId);
 }

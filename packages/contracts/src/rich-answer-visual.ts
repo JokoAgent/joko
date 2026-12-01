@@ -118,7 +118,7 @@ export function richVisualStyle(
       Number.isFinite(value)
     )
       out[key] = Math.max(0, Math.min(1, value));
-    else if (enums[key]?.includes(String(value))) out[key] = String(value);
+    else if (Object.hasOwn(enums, key) && enums[key]!.includes(String(value))) out[key] = String(value);
   }
   if (palette && (out.borderWidth || out.borderStyle)) {
     out.borderWidth ??= 1;
