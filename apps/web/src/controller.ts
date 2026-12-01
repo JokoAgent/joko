@@ -4943,7 +4943,7 @@ export function useAppController(): AppController {
     clearProviderCredentialSurface: (backendId, providerId, surfaceId) => gateway().clearProviderCredentialSurface(backendId, providerId, surfaceId),
     deleteCredential: (credentialId) => gateway().deleteCredential(credentialId),
     getPartnerDirectory: (signal) => gateway().getPartnerDirectory(signal),
-    listPartners: (lifecycle, signal) => gateway().listPartners(lifecycle, signal),
+    listPartners: async (lifecycle, signal) => gateway().listPartners(lifecycle, signal),
     partnerRoutineApi: (partnerId, ownerKey) => gateway().partnerRoutineApi(partnerId, ownerKey),
     partnerAutonomyApi: ownerKey => {
       const api = gateway().partnerAutonomyApi?.(ownerKey);

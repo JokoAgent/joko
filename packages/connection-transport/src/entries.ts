@@ -1,7 +1,7 @@
 import { createClient, Code, ConnectError } from '@connectrpc/connect';
 import { ConnectionService, type NodeConnectionEntry, type ListConnectionEntriesResponse, type PrepareConnectionEntryResponse } from '@joko/contracts';
 import { createConnectTransport } from './index.js';
-import { EndpointTrustError, isEndpointTrustError, endpointOrigin, normalizeEndpointPublicKey, normalizeEndpointTransport,
+import { EndpointTrustError, isEndpointTrustError, endpointIdentityTimeoutMs, endpointOrigin, normalizeEndpointPublicKey, normalizeEndpointTransport,
   trustedEndpointTransport, rememberEndpointTrust, prepareEndpointTransportRuntime,
   localIrohClientBinding, localTailcatClientBinding, type EndpointTransport, type EndpointTransportKind } from './trust.js';
 
@@ -220,7 +220,7 @@ export async function resolvePreparedConnection(owner: ConnectionEntryOwner, sav
   let next = saved;
   for (const entry of connectionEntryCandidates(saved, supported, selectedId)) {
     signal.throwIfAborted();
-    const identityDeadline = AbortSignal.timeout(entry.kind === 'webrtc' ? 20_000 : 6_000);
+    const identityDeadline = AbortSignal.timeout(endpointIdentityTimeoutMs(entry.kind));
     try {
       await verifyConnectionEntry(owner, entry, AbortSignal.any([signal, identityDeadline]));
     } catch (error) {

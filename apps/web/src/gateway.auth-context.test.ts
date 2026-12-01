@@ -32,6 +32,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EndpointTrustError, rememberEndpointTransport, rememberEndpointTrust, reportEndpointTrustFailure } from "@joko/connection-transport/trust";
 import {
   createOrchestratorGateway,
+  discoverOrchestratorNodesAt,
   isUnauthenticatedError,
   mapSnapshot,
   projectSnapshotEvent,
@@ -44,17 +45,21 @@ afterEach(() => {
 });
 
 describe("connection credential lifecycle", () => {
-  it('allows the selected WebRTC identity handshake to finish after the ordinary discovery budget', async () => {
-    const origin = 'https://webrtc-probe.example', endpointPublicKey = `ed25519:${'3'.repeat(64)}`;
-    rememberEndpointTrust({ origin, endpointPublicKey, transportKind: 'webrtc' });
+  it.each(['https', 'webrtc'] as const)('allows the pinned %s identity handshake to finish after the ordinary discovery budget', async kind => {
+    const origin = `https://${kind}-probe.example`, endpointPublicKey = `ed25519:${'3'.repeat(64)}`;
+    rememberEndpointTrust({ origin, endpointPublicKey, transportKind: kind });
     const transport = { unary: async (method: any, signal: AbortSignal | undefined) => {
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(resolve, 2_100);
         signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
       });
-      return response(method, create(GetServerInfoResponseSchema, { server: { serverId: 'rtc-probe', endpointPublicKey, apiVersion: 'joko.v1' } }));
+      return response(method, create(GetServerInfoResponseSchema, { server: { serverId: 'pinned-node', endpointPublicKey, apiVersion: 'joko.v1' } }));
     } } as unknown as Transport;
-    await expect(probeOrchestratorOrigin(origin, undefined, () => transport)).resolves.toMatchObject({ serverId: 'rtc-probe' });
+    const identity = expect(probeOrchestratorOrigin(origin, undefined, () => transport)).resolves.toMatchObject({ serverId: 'pinned-node' });
+    const discovery = kind === 'https'
+      ? expect(discoverOrchestratorNodesAt(origin, undefined, () => transport)).rejects.toMatchObject({ name: 'TimeoutError' })
+      : undefined;
+    await Promise.all([identity, discovery]);
   }, 5_000);
   it.each(['valid', 'foreign-recipient', 'expired', 'lost-response'] as const)('issues a B-only relay lease before pairing and preserves scope for %s responses', async mode => {
     const profile = { id: `relay-${mode}`, deviceId: 'owner-device', name: 'Relay node', origin: `https://relay-${mode}.example`, serverId: 'relay-node', endpointPublicKey: `ed25519:${'a'.repeat(64)}`, transportKind: 'iroh' as const };

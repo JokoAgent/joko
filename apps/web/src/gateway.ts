@@ -57,7 +57,7 @@ import { partnerPrivateSentReceipt } from "./partner-private-sent.js";
 import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus } from "@joko/contracts";
 import { createClient, ConnectError, Code, type Client, type Interceptor, type Transport } from "@connectrpc/connect";
 import { StateImpact } from "@joko/contracts";
-import { createConnectTransport, createConnectionFetch, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
+import { createConnectTransport, createConnectionFetch, endpointIdentityTimeoutMs, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
 import { assertTrustedEndpointServerId, EndpointTrustError, formatTrustedNodeInvitation, irohTransportForRecipient, isEndpointTrustError, isLoopbackEndpoint, normalizeEndpointPublicKey, observeEndpointTrustFailure, pairingVerificationOrigin, requireIrohRelayInvitationRequest, type NewDeviceAuthorizationOptions, type NodePairingInvitation } from "@joko/connection-transport/trust";
 import { createWebTaskSharingApi } from "./task-sharing-api.js";
 import type { TaskSharingApi } from "@joko/contracts";
@@ -14911,16 +14911,20 @@ export function probeOrchestratorRuntimeActivityAt(
   return probeRuntimeActivityWithTransport(transportFactory(origin, authKey), signal);
 }
 
-function endpointProbeSignal(origin: string): AbortSignal {
+function endpointProbeSignal(origin: string, purpose: 'verify' | 'discover'): AbortSignal {
   const key = trustedEndpointPublicKey(origin);
-  return AbortSignal.timeout(key !== undefined && trustedEndpointTransportKind(origin, key) === 'webrtc' ? 20_000 : 2_000);
+  if (key !== undefined) {
+    const kind = trustedEndpointTransportKind(origin, key);
+    if (purpose === 'verify' || kind === 'webrtc') return AbortSignal.timeout(endpointIdentityTimeoutMs(kind));
+  }
+  return AbortSignal.timeout(2_000);
 }
 
 /** Probes node identity without an Authorization header. This must run before
  * a saved bearer is decrypted and attached to a reconnect request. */
 export async function probeOrchestratorOrigin(
   origin: string,
-  signal: AbortSignal = endpointProbeSignal(origin),
+  signal: AbortSignal = endpointProbeSignal(origin, 'verify'),
   transportFactory: GatewayTransportFactory = transportFor
 ): Promise<OrchestratorIdentity> {
   const client = createClient(ConnectionService, transportFactory(origin));
@@ -14933,7 +14937,7 @@ export async function probeOrchestratorOrigin(
  * interceptor. The contacted node may contribute its short-lived LAN cache. */
 export async function discoverOrchestratorNodesAt(
   origin: string,
-  signal: AbortSignal = endpointProbeSignal(origin),
+  signal: AbortSignal = endpointProbeSignal(origin, 'discover'),
   transportFactory: GatewayTransportFactory = transportFor
 ): Promise<readonly DiscoveredOrchestratorView[]> {
   const normalizedOrigin = normalizeOrchestratorOrigin(origin);

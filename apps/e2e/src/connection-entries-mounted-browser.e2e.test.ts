@@ -25,6 +25,17 @@ mountedIt('prepares a second real Noise entrance, survives loss of the preferred
   impostorBackend.addHook('onRequest', async request => { impostorRequests++; if (request.headers.authorization) impostorCredentials++; });
   const impostorBackendOrigin = await impostorBackend.listen({ host: '127.0.0.1', port: 0 });
   const backend = await createPublicServer(fixture.application, { secureBridge: true }); backend.log.level = 'silent';
+  const pairingRequests: string[] = [];
+  let firstIdentityRequest: 'anonymous' | 'credentialed' | undefined;
+  backend.addHook('onRequest', async request => {
+    const path = new URL(request.url, 'http://localhost').pathname;
+    if (pairingRequests.length < 24) pairingRequests.push(path);
+    if (firstIdentityRequest === undefined && path.endsWith('/GetServerInfo')) {
+      firstIdentityRequest = request.headers.authorization === undefined ? 'anonymous' : 'credentialed';
+      // The first pinned identity response can outlive a background discovery sweep.
+      await new Promise(resolve => setTimeout(resolve, 2_500));
+    }
+  });
   const backendOrigin = await backend.listen({ host: '127.0.0.1', port: 0 });
   let primary = await createPublicServer(fixture.application); primary.log.level = 'silent';
   const primaryOrigin = await primary.listen({ host: '127.0.0.1', port: 0 });
@@ -51,7 +62,15 @@ mountedIt('prepares a second real Noise entrance, survives loss of the preferred
     await page.getByLabel('Device name', { exact: true }).fill('Single device');
     const automatic = page.locator('.connection-auto-choice').getByRole('checkbox');
     if (await automatic.getAttribute('aria-checked') !== 'true') await automatic.click();
-    await page.locator('.pair-form__submit').click(); await page.locator('.app').waitFor({ timeout: 30_000 });
+    await page.locator('.pair-form__submit').click();
+    try { await page.locator('.app').waitFor({ timeout: 30_000 }); }
+    catch (cause) {
+      throw new Error(`The initial verified entrance did not finish pairing: ${JSON.stringify({
+        pairingRequests, connectedDevices: fixture.application.store.listConnections().length,
+        savedProfiles: (await profiles().catch(() => [])).length, notices: await page.getByRole('alert').allTextContents()
+      })}`, { cause });
+    }
+    expect(firstIdentityRequest).toBe('anonymous');
     await page.evaluate(() => { location.hash = '#/settings/connections'; });
     const panel = page.locator('.connection-entry-panel');
     await panel.locator('summary').click();
