@@ -291,7 +291,7 @@ export async function prepareEntryAndSave(owner: ConnectionEntryOwner, saved: Sa
   await storage.write(next);
   signal.throwIfAborted();
   let prepared = await prepareSavedConnectionEntry(owner, active, authKey, entry, signal);
-  try { await verifyConnectionEntry(owner, prepared, AbortSignal.any([signal, AbortSignal.timeout(6_000)])); prepared = { ...prepared, verification: 'verified' }; }
+  try { await verifyConnectionEntry(owner, prepared, AbortSignal.any([signal, AbortSignal.timeout(endpointIdentityTimeoutMs(prepared.kind))])); prepared = { ...prepared, verification: 'verified' }; }
   catch (error) { signal.throwIfAborted(); prepared = { ...prepared, verification: isEndpointTrustError(error) ? 'identity-conflict' : 'unreachable' }; }
   signal.throwIfAborted();
   next = { ...next, entries: next.entries.map(item => item.id === prepared.id ? prepared : item) };

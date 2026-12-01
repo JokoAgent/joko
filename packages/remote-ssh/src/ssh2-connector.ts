@@ -312,7 +312,7 @@ class Ssh2AgentAuthConnection implements AgentAuthConnection {
   readonly files: RemoteFileTransportPort;
   readonly forwarding: RemoteForwardingTransportPort;
   readonly #client: InstanceType<typeof Client>;
-  readonly #reverseForwards = new Map<number, {
+  readonly #reverseForwards = new Map<string, {
     readonly remoteHost: "127.0.0.1" | "::1" | "localhost";
     readonly localHost: "127.0.0.1" | "::1" | "localhost";
     readonly localPort: number;
@@ -340,7 +340,7 @@ class Ssh2AgentAuthConnection implements AgentAuthConnection {
       listen: (request: RemoteReverseForwardRequest) => this.openReverseForward(request)
     });
     client.on("tcp connection", (details, accept, reject) => {
-      const route = this.#reverseForwards.get(details.destPort);
+      const route = this.#reverseForwards.get(`${details.destIP}:${details.destPort}`) ?? ((details.destIP === "127.0.0.1" || details.destIP === "::1") ? this.#reverseForwards.get(`localhost:${details.destPort}`) : undefined);
       if (route === undefined) {
         reject();
         return;
@@ -588,7 +588,12 @@ class Ssh2AgentAuthConnection implements AgentAuthConnection {
       request.signal?.addEventListener("abort", onAbort, { once: true });
       try {
         this.#client.forwardIn(remoteHost, 0, (error, assignedPort) => {
-          if (settled) return;
+          if (settled) {
+            if (!error && assignedPort !== undefined && !this.closed.aborted) {
+              try { this.#client.unforwardIn(remoteHost, assignedPort, () => undefined); } catch {}
+            }
+            return;
+          }
           settled = true;
           cleanup();
           if (error || assignedPort === undefined) {
@@ -605,7 +610,8 @@ class Ssh2AgentAuthConnection implements AgentAuthConnection {
         }
       }
     });
-    this.#reverseForwards.set(remotePort, { remoteHost, localHost, localPort });
+    const forwardKey = `${remoteHost}:${remotePort}`;
+    this.#reverseForwards.set(forwardKey, { remoteHost, localHost, localPort });
     let closed = false;
     const handle: RemoteReverseForwardHandle = Object.freeze({
       remoteHost,
@@ -613,7 +619,8 @@ class Ssh2AgentAuthConnection implements AgentAuthConnection {
       close: async (): Promise<void> => {
         if (closed) return;
         closed = true;
-        this.#reverseForwards.delete(remotePort);
+        request.signal?.removeEventListener("abort", closeOnAbort);
+        this.#reverseForwards.delete(forwardKey);
         if (this.closed.aborted) return;
         await new Promise<void>((resolve) => {
           try {

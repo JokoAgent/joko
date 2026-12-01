@@ -62,7 +62,7 @@ export function reserveServerAccessSecrets(store: OperationalStore, credentials:
 export class ServerAccessManager {
   readonly #external = new Map<string, { record: AccessRecord; material: AccessMaterial }>();
   readonly #handles = new Map<string, AccessHandle>();
-  readonly #pending = new Map<string, Promise<void>>();
+  readonly #pending = new Map<string, { readonly requestId?: string; readonly promise: Promise<void> }>();
   readonly #actionAborts = new Map<string, AbortController>();
   readonly #shutdown = new AbortController();
   #runtime?: ServerAccessRuntime;
@@ -169,8 +169,9 @@ export class ServerAccessManager {
       this.#actionAborts.set(record.entryId, abort);
       const work = this.#start(starting, () => signal.throwIfAborted(), signal, true)
         .catch(error => this.#runtimeFailure(record, error)).then(() => undefined);
-      this.#pending.set(record.entryId, work);
-      void work.finally(() => { if (this.#pending.get(record.entryId) === work) this.#pending.delete(record.entryId); if (this.#actionAborts.get(record.entryId) === abort) this.#actionAborts.delete(record.entryId); }).catch(() => undefined);
+      const pendingEntry = { promise: work };
+      this.#pending.set(record.entryId, pendingEntry);
+      void work.finally(() => { if (this.#pending.get(record.entryId) === pendingEntry) this.#pending.delete(record.entryId); if (this.#actionAborts.get(record.entryId) === abort) this.#actionAborts.delete(record.entryId); }).catch(() => undefined);
     }
   }
   async read(connection: ConnectionRecord, requestId = '') {
@@ -184,7 +185,10 @@ export class ServerAccessManager {
       if (!operation) operationState = 'missing';
       else {
         if (operation.connectionId !== connection.id || !operation.kind.startsWith('server.access.')) return accessError('operation_owner_changed', Code.PermissionDenied);
-        operationState = operation.status === 'started' ? [...this.#pending.keys()].some(id => this.#row(id)?.requestId === requestId) ? 'pending' : 'outcome_unknown' : operation.status;
+        operationState = operation.status === 'started'
+          ? ([...this.#pending.values()].some(item => item.requestId === requestId)
+            || [...this.#pending.keys()].some(id => this.#row(id)?.requestId === requestId)) ? 'pending' : 'outcome_unknown'
+          : operation.status;
         operationEntry = operation.response?.entry; operationDeleted = operation.response?.deleted ?? false;
         operationIssue = operationEntry?.issue ?? '';
         if (operationState === 'failed' && !operationIssue) {
@@ -264,7 +268,7 @@ export class ServerAccessManager {
     if (!record) return accessError('entry_missing', Code.NotFound);
     if (this.#pending.has(record.entryId)) {
       if (request.action !== 'stop' || !request.confirmDisconnection) return accessError('operation_pending');
-      this.#actionAborts.get(record.entryId)?.abort(); await this.#pending.get(record.entryId);
+      this.#actionAborts.get(record.entryId)?.abort(); await this.#pending.get(record.entryId)?.promise;
       this.options.connections.fence(connection); record = this.#row(request.entryId)!;
     }
     if (!record.reference && request.action !== 'adopt') return accessError('adoption_required');
@@ -332,6 +336,13 @@ export class ServerAccessManager {
           this.#put(next); return next.deleted ? { deleted: true } : { entry: this.#view(next) };
         });
       } catch (error) {
+        if (request.action === 'adopt') {
+          const reference = `server.access:${request.requestId}`;
+          try { await this.options.credentials.deleteManagedSecret(reference); } catch { /* Cleaned up on recovery. */ }
+          try { this.options.store.failEffectOperation(request.requestId, operation.bodyHash, uncommittedConfiguration()); } catch { /* Revocation leaves the original operation queryable as unknown. */ }
+          try { this.options.store.deleteSetting('service', 'orchestrator', SECRETS + reference); } catch { /* Cleaned up on recovery. */ }
+          return;
+        }
         if (signal.aborted && request.action === 'start') {
           try { await this.#handles.get(next.entryId)?.close(); this.#handles.delete(next.entryId); }
           catch { error = Object.assign(new Error('cleanup unconfirmed'), { code: 'cleanup_failed' }); }
@@ -341,8 +352,9 @@ export class ServerAccessManager {
         try { this.options.store.completeAuthorizedDeferredEffectOperation(connection.id, connection.authKeyDigest, request.requestId, operation.bodyHash, () => ({ entry: this.#view(next) })); } catch { /* Revocation leaves the original operation queryable as unknown. */ }
       } finally { unregister(); if (this.#actionAborts.get(request.entryId) === abort) this.#actionAborts.delete(request.entryId); }
     })();
-    this.#pending.set(request.entryId, pending);
-    void pending.finally(() => { if (this.#pending.get(request.entryId) === pending) this.#pending.delete(request.entryId); }).catch(() => undefined);
+    const pendingEntry = { requestId: request.requestId, promise: pending };
+    this.#pending.set(request.entryId, pendingEntry);
+    void pending.finally(() => { if (this.#pending.get(request.entryId) === pendingEntry) this.#pending.delete(request.entryId); }).catch(() => undefined);
     return { entry: this.#view(selected) };
   }
   async #start(record: AccessRecord, assertCurrent: () => void, signal: AbortSignal, restoreApplied = false): Promise<AccessRecord> {
@@ -370,7 +382,7 @@ export class ServerAccessManager {
     return next;
   }
   async close(): Promise<void> {
-    this.#shutdown.abort(); await Promise.allSettled(this.#pending.values());
+    this.#shutdown.abort(); await Promise.allSettled([...this.#pending.values()].map(item => item.promise));
     const results = await Promise.allSettled([...this.#handles.values()].map(handle => handle.close())); this.#handles.clear();
     if (results.some(result => result.status === 'rejected')) throw new Error('Server access cleanup is unconfirmed.');
   }
