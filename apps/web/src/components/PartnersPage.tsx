@@ -1267,7 +1267,7 @@ function PartnerCollaborationCard({ delegation, target, cancelling, controller, 
       : delegation.status === "unknown" || delegation.status === "waiting" ? "warning"
         : delegation.status === "running" ? "accent" : "neutral";
   const end = delegation.completedAt ?? Date.now();
-  return <article className={cx("partner-collaboration-card", `is-${delegation.status}`)}>
+  return <article className="partner-collaboration-card">
     <header><div><strong>{delegation.title}</strong><small>{t("partners.delegatedTo", { name: target?.displayName ?? t("partners.unknownPartner") })}</small></div><Pill tone={tone}>{t(`partners.delegationState.${delegation.status}`)}</Pill></header>
     <p className="partner-collaboration-card__objective">{delegation.objective}</p>
     <dl><div><dt>{t("partners.duration")}</dt><dd>{formatPartnerDuration(Math.max(0, end - (delegation.startedAt ?? delegation.createdAt)), t)}</dd></div><div><dt>{t("partners.artifacts")}</dt><dd>{delegation.artifactCount}</dd></div><div><dt>{t("partners.profileVersion")}</dt><dd>{delegation.targetProfileVersion.toString()}</dd></div></dl>
