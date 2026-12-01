@@ -33,7 +33,10 @@ const CAPABILITIES = Object.freeze([
   DevicePeerCapabilityKind.PROCESS,
   DevicePeerCapabilityKind.TERMINAL,
   DevicePeerCapabilityKind.FORWARDING,
-  DevicePeerCapabilityKind.REMOTE_DESKTOP
+  DevicePeerCapabilityKind.REMOTE_DESKTOP,
+  DevicePeerCapabilityKind.NATIVE_AGENTS,
+  DevicePeerCapabilityKind.EXTENSION_SYNC,
+  DevicePeerCapabilityKind.COLLABORATION_WORKERS
 ]);
 
 describe("Node Device peer agent route capabilities", () => {
@@ -96,6 +99,7 @@ describe("Node Device peer agent route capabilities", () => {
         expect(hello.payload.case).toBe("hello");
         if (hello.payload.case !== "hello") throw new Error("Expected a route hello.");
         expect(hello.payload.value.capabilities).toEqual(CAPABILITIES);
+        expect(hello.payload.value.supportsDesktopSetupSettings).toBe(true);
         yield create(OpenDevicePeerAgentRouteResponseSchema, {
           targetDeviceId: "desktop-1",
           routeGeneration: 1n,
@@ -128,7 +132,7 @@ describe("Node Device peer agent route capabilities", () => {
         expectedDeviceKind: DeviceKind.DESKTOP
       },
       executor: {
-        capabilities: CAPABILITIES,
+        capabilities: [...CAPABILITIES, DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS],
         execute: vi.fn(),
         retire
       },

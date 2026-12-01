@@ -1,6 +1,8 @@
 import type { Duplex, Readable, Writable } from "node:stream";
 
 import {
+  type DevicePeerApplyDesktopSetupSettingAction,
+  type DevicePeerDesktopSetupSettingsResult,
   type HostedAgentPeerMethod,
   RemoteDesktopFailureReason,
   type RemoteDesktopClipboardContent,
@@ -20,6 +22,13 @@ import {
   type RemoteDesktopStartMode,
   type RemoteDesktopVideoSettings
 } from "@joko/contracts";
+
+/** Present only on the managed Desktop route that owns the native settings files. */
+export interface DevicePeerDesktopSetupPort {
+  read(assertCurrent: () => void): Promise<DevicePeerDesktopSetupSettingsResult>;
+  apply(action: DevicePeerApplyDesktopSetupSettingAction, controllerDeviceId: string, assertCurrent: () => void):
+    Promise<boolean | { appliedFields: number; retainedFields: number }>;
+}
 
 /** Present only when an actual Orchestrator owns native Agent factories.
  * A generic file/process agent must not advertise or emulate this service. */

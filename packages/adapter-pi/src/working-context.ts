@@ -48,3 +48,17 @@ export async function writePiWorkingContext(agentHome: string, selection: { prov
   await atomicWriteJson(join(agentHome, "settings.json"), settings);
   return nativeWindow;
 }
+
+/** Project an explicit capability into this session's native registry. The original managed generation stays intact. */
+export async function writePiModelImageInput(agentHome: string, providerId: string, modelId: string, enabled: boolean) {
+  const path = join(agentHome, "models.json");
+  const models = JSON.parse(await readFile(path, "utf8")) as {
+    providers: Record<string, { models?: Record<string, unknown>[]; modelOverrides?: Record<string, Record<string, unknown>> }>;
+  };
+  const provider = models.providers[providerId] ??= {};
+  const model = provider.models?.find(row => row["id"] === modelId);
+  const input = enabled ? ["text", "image"] : ["text"];
+  if (model) model["input"] = input;
+  else provider.modelOverrides = { ...provider.modelOverrides, [modelId]: { ...provider.modelOverrides?.[modelId], input } };
+  await atomicWriteJson(path, models);
+}

@@ -25,6 +25,7 @@ import {
   snapshotNativeSkills,
   nativeTextInferenceImages,
   modelAutoCompactionThreshold,
+  modelImageInputOverride,
   type ApprovedSkillResolver,
   type NativeSkillPolicyResolver,
   type NativeSkillSnapshot,
@@ -2097,6 +2098,15 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
   async #send(input: PromptInput, context: AdapterContext,
     persistFence?: (preparation: DurableNativeDispatchPreparation) => Promise<void>): Promise<void> {
     validatePrompt(input);
+    if (input.images.length) {
+      const current = this.#sessions.get(context.sessionId);
+      if (modelImageInputOverride(context, context.modelSelection?.providerId ?? current?.managedRoute?.providerId ?? PROVIDER_ID,
+        context.modelSelection?.modelId ?? current?.modelId) === false) {
+        throw claudeCodeError("MODEL_IMAGE_INPUT_DISABLED", "Image input is disabled for this model.", "dispatch", {
+          recovery: "Select an image-capable model or change this model's image input setting."
+        });
+      }
+    }
     if (input.disposition === "steer") return this.#steer(input, context, persistFence);
     if (this.#workingContextRecoveries.has(context.sessionId)) await this.refreshModelWorkingContext(context);
     let runtime = this.#requireIdleRuntime(context);

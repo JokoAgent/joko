@@ -30,9 +30,11 @@ describe("RuntimeGovernanceSettings", () => {
     const updateGitSafetySettings = vi.fn(async () => undefined);
     const cleanupGitSafetySavepoints = vi.fn(async () => undefined);
     const updateGoalSettings = vi.fn(async () => undefined);
+    const setClaudeCompactionPreference = vi.fn(async (_pct?: number) => undefined);
     const controller = {
       state: { activeProfile: { id: "owner" } },
       updateGoalSettings,
+      setClaudeCompactionPreference,
       updateAgentResourceSettings,
       updateCollaborationSettings,
       updateGitSafetySettings,
@@ -44,6 +46,7 @@ describe("RuntimeGovernanceSettings", () => {
       settings: {
         ...snapshot.settings,
         objectiveDefaults: { maximumTurns: 7, tokenBudget: 600_000 },
+        claudeCompactionPreference: { pct: 75, defaultPct: 90, customized: true },
         setupOverrides: create(SetupSettingsOverridesSchema, { goal: { maximumTurns: { value: 7n } } }),
         agentResource: {
           maxConcurrentCommands: 7,
@@ -119,6 +122,12 @@ describe("RuntimeGovernanceSettings", () => {
     expect(updateGoalSettings).toHaveBeenLastCalledWith({ maximumTurns: 7 });
     await clickButton(section, "Restore default");
     expect(updateGoalSettings).toHaveBeenLastCalledWith({ resetAll: true });
+    const compaction = container.querySelector<HTMLElement>('section[aria-labelledby="saved-claude-compaction"]')!;
+    expect(compaction.textContent).toContain("The default is 90%");
+    const pct = inputFor(compaction, "Saved threshold (%)");
+    expect(pct.value).toBe("75");
+    await changeAndBlur(pct, "78"); expect(setClaudeCompactionPreference).toHaveBeenLastCalledWith(78);
+    await clickButton(compaction, "Restore default"); expect(setClaudeCompactionPreference).toHaveBeenLastCalledWith();
     await act(async () => Promise.all(pending));
   });
 });

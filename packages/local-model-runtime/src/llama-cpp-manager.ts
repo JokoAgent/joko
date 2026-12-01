@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { LocalRuntimeError } from "./errors.js";
 import { assertActiveOwner, assertPathWithin } from "./security.js";
 import type { RuntimeOwnerGeneration } from "./types.js";
-import { LLAMA_CPP_CATALOG, llamaCppRecommendation } from "./llama-cpp-catalog.js";
+import { llamaCppCatalog, llamaCppRecommendation } from "./llama-cpp-catalog.js";
 import { downloadLlamaCppAsset, hfDownloadUrl, llamaCppPlatform, LlamaCppResumeReadError, resolveHfRepository, resolveLlamaCppRelease, selectGgufShards } from "./llama-cpp-downloads.js";
 import { extractLlamaCppArchive, llamaCppProcessCommand, probeLlamaCppOwner, readLlamaCppRecord, startLlamaCppOwnerProof, terminateLlamaCppTree, validLlamaCppOwnerIdentity, withLlamaCppMutationLock, type LlamaCppOwnerIdentity, type LlamaCppOwnerProof } from "./llama-cpp-process.js";
 import { LLAMA_CPP_MANAGED_ORIGIN, LLAMA_CPP_MANAGED_PORT, LlamaCppRuntimeError, type LlamaCppModel, type LlamaCppOperation, type LlamaCppRepository, type LlamaCppRuntimeOptions, type LlamaCppSelection, type LlamaCppSnapshot, type LlamaCppTransferTarget } from "./llama-cpp-types.js";
@@ -110,14 +110,16 @@ export class LlamaCppRuntimeManager {
   async snapshot(owner: RuntimeOwnerGeneration): Promise<LlamaCppSnapshot> {
     this.#assert(owner);
     const [installed, models, external] = await Promise.all([this.#installed(), this.#inventory(), this.#external()]);
+    this.#assert(owner);
+    const settings = this.#options.catalogPresentation?.(owner);
     const owned = this.#child !== undefined;
     const running = owned && this.#ready && !this.#retirement || external === "alive" && await this.#healthy(); this.#assert(owner);
     const blockedReason = this.#retirement ? "stop_unconfirmed" : external === "unknown" ? "ownership_unknown" : external === "alive" ? "owned_elsewhere" : this.#operation || this.#stopping ? "operation_busy" : undefined;
     return { installed: installed !== undefined, supported: llamaCppPlatform(this.#platform, this.#arch) !== null, running,
       canManageRuntime: owned, canConfigure: !this.#disposed && !this.#retirement && external === "ended", canPauseDownload: this.#operation?.kind === "download" && this.#operationOwner !== undefined && sameOwner(owner, this.#operationOwner),
       ...(blockedReason ? { blockedReason } : {}), ...(installed ? { version: installed.version } : {}), models,
-      ...(this.#operation ? { operation: { ...this.#operation } } : {}), catalog: LLAMA_CPP_CATALOG,
-      recommendation: llamaCppRecommendation(this.#platform, this.#arch, (this.#options.totalMemoryBytes ?? totalmem)(), this.#options.chip?.()) };
+      ...(this.#operation ? { operation: { ...this.#operation } } : {}), catalog: llamaCppCatalog(settings),
+      recommendation: llamaCppRecommendation(this.#platform, this.#arch, (this.#options.totalMemoryBytes ?? totalmem)(), this.#options.chip?.(), settings) };
   }
   async listRepositoryFiles(owner: RuntimeOwnerGeneration, repository: string, signal?: AbortSignal): Promise<LlamaCppRepository> {
     this.#assert(owner);

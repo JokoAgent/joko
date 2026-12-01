@@ -3600,6 +3600,24 @@ describe("ClaudeCodeAdapter", () => {
     } finally { await adapter.dispose(); await rm(workspace, { recursive: true, force: true }); }
   });
 
+  test("uses the bound Claude model catalog image correction before its original Query reads a blob", async () => {
+    const runtime = new FakeSdkRuntime(), image = imageAttachment(), readBlob = vi.fn(async () => ({ data: image.data, mimeType: image.blob.mimeType }));
+    const adapter = adapterFor(runtime, { readBlob });
+    try {
+      const binding = await adapter.createSession(createInput({ modelId: "model-a" }), contextFor().context);
+      const active = contextFor(binding, { operationId: "catalog-image" }).context;
+      const input = { ...textPrompt("Check the original image"), images: [{ blob: image.blob }] };
+      const disabled = vi.fn(() => false);
+      await expect(adapter.send(input, { ...active, resolveModelImageInputOverride: disabled }))
+        .rejects.toMatchObject({ publicError: { code: "MODEL_IMAGE_INPUT_DISABLED", stateMayHaveChanged: false } });
+      expect(disabled).toHaveBeenCalledWith({ providerId: "claude-code", modelId: "model-a" });
+      expect(readBlob).not.toHaveBeenCalled(); expect(runtime.queries[0]!.receivedInputs).toEqual([]);
+      await adapter.send(input, { ...active, resolveModelImageInputOverride: () => true });
+      expect(runtime.queries[0]!.receivedInputs[0]!.message.content).toContainEqual({ type: "image", source: {
+        type: "base64", media_type: image.blob.mimeType, data: image.data.toString("base64") } });
+    } finally { await adapter.dispose(); }
+  });
+
   test.each([
     ["missing reader", {}, "IMAGE_RESOLVER_MISSING"],
     ["unavailable artifact", { readBlob: async () => { throw new Error("private storage location"); } }, "IMAGE_UNAVAILABLE"],

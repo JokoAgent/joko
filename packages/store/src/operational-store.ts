@@ -15211,6 +15211,8 @@ export class OperationalStore {
       SELECT operation.id FROM operations AS operation
       WHERE operation.status = 'started' AND operation.completion_mode = 'external_effect'
         AND operation.kind NOT IN ('consumeProviderAccountReset', 'automaticProviderAccountReset')
+        AND NOT (operation.kind = 'applySetupSettingsGroup' AND
+          COALESCE(json_extract(operation.body_json, '$.payload.value.group.case'), '') IN ('autoUpdate', 'updateChannel', 'menubar'))
         AND NOT EXISTS (
           SELECT 1 FROM schedule_deletion_cleanups AS cleanup
           WHERE cleanup.operation_id = operation.id AND cleanup.state = 'pending'
@@ -15310,6 +15312,8 @@ export class OperationalStore {
         SELECT operation.id, operation.kind FROM operations AS operation
         WHERE operation.status = 'started' AND operation.completion_mode = 'external_effect'
           AND operation.kind NOT IN ('consumeProviderAccountReset', 'automaticProviderAccountReset')
+          AND NOT (operation.kind = 'applySetupSettingsGroup' AND
+            COALESCE(json_extract(operation.body_json, '$.payload.value.group.case'), '') IN ('autoUpdate', 'updateChannel', 'menubar'))
           AND NOT EXISTS (
             SELECT 1 FROM schedule_deletion_cleanups AS cleanup
             WHERE cleanup.operation_id = operation.id AND cleanup.state = 'pending'

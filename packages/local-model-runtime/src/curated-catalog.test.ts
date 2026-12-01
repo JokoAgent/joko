@@ -1,10 +1,42 @@
 import { describe, expect, it } from "vitest";
 
 import { curatedModelsForHost, modelPreflight, recommendedModelsForHost } from "./curated-catalog.js";
+import { LLAMA_CPP_CATALOG, llamaCppCatalog, llamaCppRecommendation } from "./llama-cpp-catalog.js";
 
 const GIB = 1024 ** 3;
 
 describe("curated local model catalog", () => {
+  it("uses the public base name before an explicit local name and preserves both native package catalogs", () => {
+    const host = { platform: "linux" as const, arch: "x64" as const, totalMemoryBytes: 32 * GIB };
+    const settings = { baseNames: { "qwen/qwen3.5-4b": "Public four" } };
+    const ollama = (value?: Parameters<typeof curatedModelsForHost>[1]) => curatedModelsForHost(host, value).find(row => row.id === "qwen35-4b");
+    const gguf = (value?: Parameters<typeof llamaCppCatalog>[0]) => llamaCppCatalog(value).find(row => row.id === "qwen35-4b");
+    expect(ollama(settings)).toEqual({ ...ollama(), displayName: "Public four" });
+    expect(gguf(settings)).toEqual({ ...gguf(), name: "Public four" });
+    const edited = { ...settings, patches: { "qwen35-4b": { name: "Local four" } } };
+    expect(ollama(edited)?.displayName).toBe("Local four"); expect(gguf(edited)?.name).toBe("Local four");
+    const invalid = { baseNames: { "qwen/qwen3.5-4b": "a".repeat(81) }, removedIds: ["qwen35-9b"] };
+    expect(curatedModelsForHost(host, invalid)).toEqual(curatedModelsForHost(host));
+    expect(llamaCppCatalog(invalid)).toEqual(llamaCppCatalog());
+  });
+  it("uses explicit names, removals and the first two fitting featured models across both local runtimes", () => {
+    const host = { platform: "linux" as const, arch: "x64" as const, totalMemoryBytes: 64 * GIB };
+    const settings = { featuredIds: ["qwen38-flash-next", "qwen35-4b", "qwen35-9b", "gemma4-12b"], removedIds: ["qwen38-27b"],
+      patches: { "qwen35-4b": { name: "Home model", aliases: ["home"], descriptions: { en: "Selected for this machine." } } } };
+    const ollama = curatedModelsForHost(host, settings), gguf = llamaCppCatalog(settings);
+    expect(curatedModelsForHost(host).find(row => row.id === "qwen35-4b")?.descriptions?.["zh-CN"])
+      .toBe(LLAMA_CPP_CATALOG.find(row => row.id === "qwen35-4b")!.descriptions!["zh-CN"]);
+    expect(ollama.find(row => row.id === "qwen35-4b")).toMatchObject({ displayName: "Home model", libraryName: "qwen3.5:4b-q4_K_M", aliases: ["home"] });
+    expect(gguf.find(row => row.id === "qwen35-4b")).toMatchObject({ name: "Home model", aliases: ["home"], descriptions: { en: "Selected for this machine." },
+      variants: LLAMA_CPP_CATALOG.find(row => row.id === "qwen35-4b")!.variants });
+    expect([ollama, gguf].every(rows => !rows.some(row => row.id === "qwen38-27b"))).toBe(true);
+    expect(recommendedModelsForHost(host, settings).map(row => row.id)).toEqual(["qwen35-4b", "qwen35-9b"]);
+    expect(llamaCppRecommendation(host.platform, host.arch, host.totalMemoryBytes, undefined, settings).featuredIds).toEqual(["qwen35-4b", "qwen35-9b"]);
+    expect(recommendedModelsForHost(host, { featuredIds: [] })).toEqual([]);
+    expect(llamaCppRecommendation(host.platform, host.arch, host.totalMemoryBytes, undefined, { featuredIds: [] }).featuredIds).toEqual([]);
+    expect(recommendedModelsForHost(host, { featuredIds: ["unknown"] })).toEqual(recommendedModelsForHost(host));
+  });
+
   it("selects Apple packages and prioritizes recommendations that fit memory", () => {
     const host = { platform: "darwin" as const, arch: "arm64" as const, totalMemoryBytes: 64 * GIB };
     const catalog = curatedModelsForHost(host);

@@ -11,6 +11,7 @@ import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import {
   CAPABILITIES,
   knownModelTokenPrices,
+  modelImageInputOverride,
   SESSION_REWIND_SERVICE_NODE_ONLY_OPTION,
   evaluateOrderedPolicyRules,
   NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD,
@@ -100,7 +101,7 @@ import {
   type PolicyDecisionReply
 } from "./policy-decision-bridge.js";
 import { isPiCompactionNoopRejection } from "./compaction.js";
-import { PI_WORKING_CONTEXT_GUARD_SOURCE, readPiWorkingContext, writePiWorkingContext } from "./working-context.js";
+import { PI_WORKING_CONTEXT_GUARD_SOURCE, readPiWorkingContext, writePiModelImageInput, writePiWorkingContext } from "./working-context.js";
 import {
   assertCompatibleState,
   assertManagedBridgeHandshake,
@@ -661,6 +662,7 @@ interface PiRuntime {
   autoCompactionThresholdPercent: number;
   defaultAutoCompactionThresholdPercent: number;
   readonly modelAutoCompactionThresholdPercent: number | undefined;
+  readonly modelImageInputOverride: boolean | undefined;
   workingContextWindow: number | undefined;
   workingContextSelection: string | undefined;
   workingContextUnconfirmed?: boolean;
@@ -2255,7 +2257,8 @@ export class PiBackendAdapter implements
     let runtime = this.#runtimes.get(context.sessionId);
     if (retained === undefined && (!adoptSavedEndpoint || runtime?.pendingModelEndpoint === undefined)
       && runtime?.workingContextWindow === undefined && !runtime?.workingContextUnconfirmed
-      && context.resolveModelWorkingContext === undefined) return;
+      && runtime?.modelImageInputOverride === undefined && context.resolveModelWorkingContext === undefined
+      && context.resolveModelAutoCompactionThreshold === undefined && context.resolveModelImageInputOverride === undefined) return;
     if (runtime === undefined && retained === undefined) return;
     if (retained !== undefined) {
       if (retained.binding.generation !== context.generation || context.binding?.opaqueRef !== retained.binding.opaqueRef
@@ -2283,13 +2286,15 @@ export class PiBackendAdapter implements
       const modelId = state.model?.id;
       const desired = readPiWorkingContext(context, providerId, modelId);
       const threshold = desired === undefined ? undefined : this.#modelAutoCompactionThreshold(context, providerId, modelId);
+      const imageInput = modelImageInputOverride(context, providerId, modelId);
       const selection = providerId === undefined || modelId === undefined ? undefined : `${providerId}\0${modelId}`;
       const pendingEndpoint = runtime!.pendingModelEndpoint;
       const endpoint = adoptSavedEndpoint && pendingEndpoint?.providerId === providerId && pendingEndpoint?.modelId === modelId
         ? pendingEndpoint : undefined;
       if (endpoint === undefined && desired === runtime!.workingContextWindow && !runtime!.workingContextUnconfirmed
         && threshold === runtime!.modelAutoCompactionThresholdPercent
-        && (desired === undefined || selection === runtime!.workingContextSelection)) return;
+        && imageInput === runtime!.modelImageInputOverride
+        && (desired === undefined && imageInput === undefined || selection === runtime!.workingContextSelection)) return;
       const profile = { ...(this.#spawnProfiles.get(context.sessionId) ?? restoredSpawnProfile(context)), providerId, modelId,
         effort: state.thinkingLevel, initialPermissionMode: runtime!.control.permissionMode,
         initialPlanMode: runtime!.control.planMode, initialFastMode: runtime!.control.fastMode,
@@ -5162,6 +5167,7 @@ export class PiBackendAdapter implements
       const modelAutoCompactionThresholdPercent = workingContextWindow === undefined ? undefined
         : this.#modelAutoCompactionThreshold(context, profile.providerId, profile.modelId);
       const autoCompactionThresholdPercent = modelAutoCompactionThresholdPercent ?? defaultAutoCompactionThresholdPercent;
+      const imageInput = modelImageInputOverride(context, profile.providerId, profile.modelId);
       let workingNativeWindow: number | undefined;
       const hosted = context.hostedExecution;
       assertPiHostedModel(hosted, profile.providerId, profile.modelId);
@@ -5499,6 +5505,9 @@ export class PiBackendAdapter implements
           workingContextWindow, declared?.contextWindow || workingContextWindow,
           autoCompactionThresholdPercent);
       }
+      if (imageInput !== undefined && profile.providerId && profile.modelId) {
+        await writePiModelImageInput(preparedAgentHome.path, profile.providerId, profile.modelId, imageInput);
+      }
       redactValues = [
         ...[...secretNames]
           .map((name) => env[name])
@@ -5659,6 +5668,7 @@ export class PiBackendAdapter implements
         autoCompactionThresholdPercent,
         defaultAutoCompactionThresholdPercent,
         modelAutoCompactionThresholdPercent,
+        modelImageInputOverride: imageInput,
         workingContextWindow,
         workingContextSelection: profile.providerId === undefined || profile.modelId === undefined ? undefined : `${profile.providerId}\0${profile.modelId}`,
         ready: false,
@@ -5687,6 +5697,10 @@ export class PiBackendAdapter implements
       if (workingNativeWindow !== undefined && (state.model?.provider !== profile.providerId
         || state.model?.id !== profile.modelId || state.model?.contextWindow !== workingNativeWindow)) {
         throw piError("PI_WORKING_CONTEXT_UNCONFIRMED", "Pi did not confirm the process-private model working context", "provision", { stateMayHaveChanged: true });
+      }
+      if (imageInput !== undefined && (state.model?.provider !== profile.providerId || state.model?.id !== profile.modelId
+        || !Array.isArray(state.model?.input) || state.model.input.includes("image") !== imageInput)) {
+        throw piError("PI_MODEL_IMAGE_INPUT_UNCONFIRMED", "Pi did not confirm the model's declared image input capability.", "provision", { stateMayHaveChanged: true });
       }
       const commandCatalog = responseData(await transport.request(
         { type: "get_commands" },

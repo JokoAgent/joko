@@ -40,7 +40,11 @@ import { createDesktopVoiceConversationService } from "./voice-conversation/conn
 import { createModelWorkingContextConnectMethods } from "./model-working-context-connect-service.js";
 import { createScheduleHookConnectMethods } from "./schedule-hook-connect-service.js";
 import { validateScheduleHookScriptBinding, type ScheduleHookScriptInstaller } from "./schedule-hook-script-installer.js";
-import type { ModelWorkingContextCoordinator } from "./model-working-context.js";
+import type { ModelWorkingContextCoordinator, ModelRouteTarget } from "./model-working-context.js";
+import type { ModelCatalogImageInput } from "./model-catalog-image-input.js";
+import { toSetupBaseModelDisplay, toSetupLocalModelCatalog } from "./local-model-catalog-settings.js";
+import { localMediaModelName } from "./model-catalog-media-display.js";
+import { checkSetupSettingsSize } from "./setup-settings-limits.js";
 import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -470,6 +474,7 @@ import {
 import { applySetupMemorySettings, setupMemoryOverrides } from "./setup-memory-settings.js";
 import { applySetupAuxiliaryModels, applySetupSubagentSettings, setupSubagentOverrides, setupSubagentTargets } from "./setup-model-settings.js";
 import { applySetupModelVisibility, setupModelVisibility } from "./setup-model-visibility.js";
+import { applyProviderDisplayOrder, portableProviderDisplayOrder, readProviderDisplayOrder, setProviderDisplayOrder } from "./provider-display-order.js";
 import { applySetupModelPrices, setupModelPriceOverrides } from "./setup-model-prices.js";
 import { effectiveGoalLimits, readGoalPatch, setupGoalOverrides } from "./setup-goal-settings.js";
 import { readTidyCadence, restoreTidyResult, tidyResult, tidyStatus } from "./global-memory-tidy-contract.js";
@@ -519,6 +524,7 @@ import { createPartnerHomeConnectService } from "./partner-home-connect-service.
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { createCollaborationConnectService } from "./collaboration-connect-service.js";
 import { listCollaborationExecutionTargets } from "./collaboration-peer-catalog.js";
+import { applyDesktopSetup, desktopSetupSnapshot, isDesktopSetupGroup } from "./desktop-setup-settings.js";
 import { createObjectiveConnectService } from "./objective-connect-service.js";
 import type { ManagedModelRuntimeRegistry } from "./managed-model-runtime-registry.js";
 import { PortableSessionPackageError } from "./portable-session-package.js";
@@ -549,7 +555,7 @@ import {
   GitSafetyCleanupBusyError,
   type GitSafetyCoordinator
 } from "@joko/git-safety";
-import type { RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
+import { DEFAULT_CLAUDE_COMPACTION_PCT, isSavedClaudeCompactionPct, type RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
 import type { ToolPolicySettingsRepository } from "./tool-policy-settings.js";
 import {
   POLICY_SETTINGS_KEY,
@@ -595,6 +601,8 @@ export interface ConnectServiceDependencies {
   readonly assertPersonalDevelopmentLocalConnection?: (connection: ConnectionRecord) => void;
   readonly runtimeActivity?: RuntimeActivityTracker;
   readonly runtimeGovernance?: RuntimeGovernanceSettingsRepository;
+  readonly setupSilentStopAutoResume?: OrchestratorApplication["setupSilentStopAutoResume"];
+  readonly localModelCatalogSettings?: OrchestratorApplication["localModelCatalogSettings"];
   readonly toolPolicies?: ToolPolicySettingsRepository;
   readonly gitSafety?: GitSafetyCoordinator;
   readonly workspaceService: NativeWorkspaceService;
@@ -621,6 +629,7 @@ export interface ConnectServiceDependencies {
   readonly providers?: ProviderCatalogManager;
   readonly managedModelRuntime?: ManagedModelRuntimeRegistry;
   readonly modelWorkingContext?: ModelWorkingContextCoordinator;
+  readonly modelCatalogImageInput?: ModelCatalogImageInput;
   readonly removeManagedModelProvider?: (providerId: string) => Promise<boolean | undefined>;
   readonly mcpRouter?: McpRouter;
   readonly piResources?: PiResourceManager;
@@ -1095,6 +1104,7 @@ interface OperationOutcome {
   readonly accepted: boolean;
   readonly globalMemoryTidy?: TidyResult;
   readonly setupSettingsGroup?: { readonly appliedFields: number; readonly retainedFields: number; readonly priorityChanged?: boolean;
+    readonly catalogImagesChanged?: boolean;
     readonly nativeMemoryChanges?: "all" | readonly string[]; readonly smartRoutingBackendId?: string; readonly refreshModelAccess?: boolean };
   readonly workspaceTextFileWriteJson?: string;
   readonly inputTraceparent?: string;
@@ -1394,6 +1404,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
   const nativeMemoryStatusEpochs = new Map<string, bigint>();
   const projectAutomations = new ProjectAutomationConfigController({ store: application.store });
   const devicePeers = application.devicePeers ?? new DevicePeerOwner({ store: application.store,
+    localDesktopHostConnection: connection => application.connections.isLocalDesktopHostConnection(connection),
     onDeviceRevoked: (deviceId, listener) => application.connections.onDeviceRevoked(deviceId, listener) });
   if (application.devicePeers === undefined) {
     application.registerServiceCleanup?.(() => devicePeers.shutdown());
@@ -1440,6 +1451,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     ...(application.runtimeActivity === undefined ? {} : { runtimeActivity: application.runtimeActivity }),
     ...(application.runtimeGovernance === undefined ? {} : { runtimeGovernance: application.runtimeGovernance }),
+    ...(application.setupSilentStopAutoResume === undefined ? {} : { setupSilentStopAutoResume: application.setupSilentStopAutoResume }),
+    ...(application.localModelCatalogSettings === undefined ? {} : { localModelCatalogSettings: application.localModelCatalogSettings }),
     ...(application.toolPolicies === undefined ? {} : { toolPolicies: application.toolPolicies }),
     ...(application.gitSafety === undefined ? {} : { gitSafety: application.gitSafety }),
     workspaceService: application.workspaces,
@@ -1466,6 +1479,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     ...(application.providers === undefined ? {} : { providers: application.providers }),
     ...(application.managedModelRuntime === undefined ? {} : { managedModelRuntime: application.managedModelRuntime }),
     ...(application.modelWorkingContext === undefined ? {} : { modelWorkingContext: application.modelWorkingContext }),
+    ...(application.modelCatalogImageInput === undefined ? {} : { modelCatalogImageInput: application.modelCatalogImageInput }),
     ...(application.removeManagedModelProvider === undefined ? {} : { removeManagedModelProvider: application.removeManagedModelProvider }),
     ...(application.mcpRouter === undefined ? {} : { mcpRouter: application.mcpRouter }),
     ...(application.piResources === undefined ? {} : { piResources: application.piResources }),
@@ -2241,6 +2255,16 @@ export function createConnectServices(application: OrchestratorApplication, proj
         }
       };
       const existing = dependencies.store.findOperation(request.operationId);
+      if (mutation.payload.case === "applySetupSettingsGroup" && isDesktopSetupGroup(mutation.payload.value.group)) {
+        if (existing) {
+          checkReplay(existing);
+          if (existing.status !== "started") return { operation: storedOperation(existing, authenticated.id, publicMutation) };
+        }
+        const result = await applyDesktopSetup({ peers: dependencies.devicePeers, store: dependencies.store, controller: authenticated,
+          operationId: request.operationId, mutation, group: mutation.payload.value.group, signal: context.signal, startedBodyHash: existing?.bodyHash,
+          fence: () => { dependencies.connections.fence(authenticated); validatePreconditions(dependencies.store, mutation); } });
+        return { operation: toProtoOperation(dependencies, result.operation, publicMutation, result.value, now()) };
+      }
       if (existing !== undefined) {
         checkReplay(existing);
         if (existing.status === "started" && request.mutation.payload.case === "consumeProviderAccountReset" && dependencies.providerAccountResets) {
@@ -2341,6 +2365,35 @@ export function createConnectServices(application: OrchestratorApplication, proj
     ...createModelWorkingContextConnectMethods(dependencies.modelWorkingContext, authenticate,
       connection => dependencies.connections.fence(connection),
       (connectionId, listener) => dependencies.connections.onRevoked(connectionId, listener)),
+    getModelImageInputOverride: (request, context) => {
+      authenticate(context);
+      if (!dependencies.modelCatalogImageInput) throw new ConnectError("Model image input settings are unavailable.", Code.Unimplemented);
+      const observed = dependencies.modelCatalogImageInput.inspect(request.routes);
+      return { imageInput: { ...observed, revision: { value: observed.revision } } };
+    },
+    setModelImageInputOverride: async (request, context) => {
+      const connection = authenticate(context);
+      const owner = dependencies.modelCatalogImageInput;
+      if (!owner) throw new ConnectError("Model image input settings are unavailable.", Code.Unimplemented);
+      if (!request.expectedRevision || !request.choice.case || request.choice.case === "followCatalog" && !request.choice.value) {
+        throw invalidArgument("Choose an image input value and its observed catalog revision.");
+      }
+      const revoked = new AbortController();
+      const stop = dependencies.connections.onRevoked(connection.id, () => revoked.abort());
+      const signal = AbortSignal.any([context.signal, revoked.signal]);
+      const check = () => {
+        if (signal.aborted) throw new ConnectError("The image input edit was cancelled.", Code.Canceled);
+        dependencies.connections.fence(connection);
+      };
+      try {
+        const saved = await owner.set(request.operationId, connection.id, request.routes,
+          request.choice.case === "enabled" ? request.choice.value : undefined, request.expectedRevision.value, request.expectedSourceRevision,
+          check, (targets, checkEdit, restoring) => refreshCatalogImageInput(dependencies, targets, checkEdit, restoring ? undefined : signal));
+        check();
+        return { imageInput: { ...saved, revision: { value: saved.revision } } };
+      } catch (error) { throw toConnectError(error); }
+      finally { stop(); }
+    },
     probeLocalRuntime: async (request, context) => {
       const connection = authenticate(context);
       dependencies.store.getBackend(request.backendId);
@@ -4889,9 +4942,13 @@ export function createConnectServices(application: OrchestratorApplication, proj
       await refreshNativeMemoryStatuses(dependencies, context.signal);
       return { settings: settingsSnapshot(dependencies) };
     },
-    getSetupSettingsOverrides: (request, context) => {
-      authenticate(context);
-      return { overrides: setupSettingsOverrides(dependencies), ...(request.inspectComputer ? setupComputerFacts(dependencies) : {}) };
+    getSetupSettingsOverrides: async (request, context) => {
+      const connection = authenticate(context);
+      const overrides = setupSettingsOverrides(dependencies, request.includeLocalModelPackages);
+      if (overrides) Object.assign(overrides, await desktopSetupSnapshot(dependencies.devicePeers, connection, context.signal));
+      dependencies.connections.fence(connection);
+      return { overrides,
+        ...(request.inspectComputer ? setupComputerFacts(dependencies) : {}) };
     },
     previewProviderModels: async (request, context) => {
       const connection = authenticate(context);
@@ -10065,6 +10122,8 @@ function configureProviderCredentialSurfaces(
       const credential = dependencies.credentials?.find(resolved.credentialReferenceId);
       return create(contract.ProviderCredentialSurfaceSchema, {
         ...surface,
+        models: surface.models.map(model => ({ ...model, displayName:
+          localMediaModelName(dependencies, backend, provider.providerId, model.modelId) ?? model.displayName })),
         configured: credential?.configured === true
           && credential.kind === resolved.surface.kind
           && credential.providerId === resolved.provider.providerId
@@ -12287,6 +12346,7 @@ async function requireExtensionSettingsSurface(dependencies: ConnectServiceDepen
 
 function localExtensionSettingsAgentModels(dependencies: ConnectServiceDependencies, providerGroups: OrchestratorApplication["providerGroups"]): contract.ExtensionSettingsAgentModel[] {
   const sourceCatalog = { store: dependencies.store,
+    providers: dependencies.providers, localModelCatalogSettings: dependencies.localModelCatalogSettings,
     ...(dependencies.hostedAgentSources === undefined ? {} : { hostedAgentSources: dependencies.hostedAgentSources }),
     ...(providerGroups === undefined ? {} : { providerGroups }) };
   return dependencies.store.listBackends().flatMap(({ descriptor: backend }) => {
@@ -12299,7 +12359,7 @@ function localExtensionSettingsAgentModels(dependencies: ConnectServiceDependenc
       if (!source.available || source.source?.kind !== contract.ModelSourceKind.LOCAL || source.source.grouped) return [];
       const efforts = backend.capabilities.get("model.effort")?.supported === true ? [...model.thinkingLevels] : [];
       return [create(contract.ExtensionSettingsAgentModelSchema, {
-        backendId: backend.id, id: model.modelId, name: model.displayName, agent,
+        backendId: backend.id, id: model.modelId, name: source.displayName, agent,
         providerId: model.providerId, providerName: source.source.displayName, efforts,
         defaultEffort: model.defaultEffort && efforts.includes(model.defaultEffort) ? model.defaultEffort : undefined,
         defaultVisible: model.defaultVisible ?? true
@@ -14902,8 +14962,18 @@ async function reconcileNativeMemorySettings(
   }
 }
 
+async function refreshCatalogImageInput(dependencies: ConnectServiceDependencies, routes: readonly ModelRouteTarget[], check: () => void, signal?: AbortSignal): Promise<void> {
+  const active = dependencies.store.listBackends().filter(({ descriptor }) => descriptor.health !== "unavailable");
+  const targets = routes.filter(route => active.some(({ descriptor }) => descriptor.id === route.backendId
+    && descriptor.models.some(model => model.providerId === route.providerId && model.modelId === route.modelId)));
+  for (const id of new Set(targets.map(route => route.backendId))) { check(); await dependencies.refreshBackendDescriptor?.(id); }
+  const pi = targets.filter(route => route.backendId === "pi");
+  if (pi.length) await dependencies.sessionHost.refreshModelWorkingContexts(pi, check, signal);
+}
+
 function setupSettingsOverrides(
   dependencies: ConnectServiceDependencies,
+  includeLocalModelPackages: boolean,
   governance?: ReturnType<RuntimeGovernanceSettingsRepository["snapshot"]>,
   backendRecords?: ReturnType<ConnectServiceDependencies["store"]["listBackends"]>,
   subagentSettings?: ReturnType<SubagentModelSettings["snapshot"]>
@@ -14927,6 +14997,51 @@ function setupSettingsOverrides(
       return { mode: mode === undefined ? undefined : toProtoGitSafetyMode(mode) };
     }),
     silentEncryptedRetry: readGroup(() => descriptors?.some(supportsSilentEncryptedRetry) ? { enabled: silentEncryptedRetryOverride(dependencies.store) } : undefined),
+    silentStopAutoResume: readGroup(() => dependencies.setupSilentStopAutoResume?.overrides()),
+    modelCatalogOverrides: readGroup(() => {
+      if (!dependencies.modelCatalogImageInput) return undefined;
+      const saved = dependencies.modelCatalogImageInput.snapshot();
+      if (saved.quarantined.length) partial = true;
+      const rows = dependencies.modelCatalogImageInput.portable(saved);
+      const group = createProtoMessage(contract.SetupModelCatalogOverridesSchema, { patchesCustomized: saved.revision !== 0n, patches: rows
+        .map(row => ({ target: row.target, supportsImageInput: row.imageInput })) });
+      checkSetupSettingsSize(Buffer.byteLength(toJsonString(contract.SetupModelCatalogOverridesSchema, group)));
+      if (dependencies.localModelCatalogSettings) {
+        group.supportsLocalModels = true;
+        group.supportsLocalModelPackages = true;
+        const owner = dependencies.localModelCatalogSettings;
+        const local = readGroup(() => {
+          const value = owner.snapshot();
+          if (value.partial) partial = true;
+          if (!value.values) return { unavailable: value.customized };
+          const portable = toSetupLocalModelCatalog(value.values);
+          if (!includeLocalModelPackages && (portable.additions || portable.patches?.entries.some(row => row.packages))) {
+            partial = true;
+            return { unavailable: true };
+          }
+          checkSetupSettingsSize(Buffer.byteLength(toJsonString(contract.SetupModelCatalogOverridesSchema, createProtoMessage(
+            contract.SetupModelCatalogOverridesSchema, { ...group, localModels: portable }
+          ))));
+          return { portable };
+        });
+        group.localModels = local?.portable;
+        group.localModelsUnavailable = !local || local.unavailable === true;
+        group.supportsBaseModelDisplay = true;
+        const base = readGroup(() => {
+          const value = owner.baseSnapshot();
+          if (value.partial) partial = true;
+          if (!value.values) return { unavailable: value.customized };
+          const portable = toSetupBaseModelDisplay(value.values);
+          checkSetupSettingsSize(Buffer.byteLength(toJsonString(contract.SetupModelCatalogOverridesSchema, createProtoMessage(
+            contract.SetupModelCatalogOverridesSchema, { ...group, baseModels: portable }
+          ))));
+          return { portable };
+        });
+        group.baseModels = base?.portable;
+        group.baseModelsUnavailable = !base || base.unavailable === true;
+      }
+      return group;
+    }),
     sessionRuntimeFallback: readGroup(() => ({ enabled: sessionRuntimeFallbackCustomized(dependencies.store)
       ? configuredSessionRuntimeFallback(dependencies.store) : undefined })),
     memory: readGroup(() => descriptors && dependencies.makerMemory && setupMemoryOverrides(dependencies.makerMemory.settings(), descriptors)),
@@ -14940,8 +15055,10 @@ function setupSettingsOverrides(
       return rows && descriptors && setupSubagentOverrides(setupSubagentTargets(rows, descriptors));
     }),
     modelVisibility: readGroup(() => descriptors && setupModelVisibility(dependencies.store, descriptors)),
+    providerOrder: readGroup(() => portableProviderDisplayOrder(dependencies.store)),
     modelPriceOverrides: readGroup(() => setupModelPriceOverrides(dependencies.store, usageOwnerId(dependencies))),
     goal: readGroup(() => setupGoalOverrides(repository.goalSnapshot().overrides)),
+    compaction: readGroup(() => repository.compactionSnapshot().overrides),
     partial
   });
 }
@@ -14992,6 +15109,8 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
   };
   const backendRecords = dependencies.store.listBackends();
   const subagentSettings = dependencies.subagentModels?.snapshot();
+  const setupOverrides = setupSettingsOverrides(dependencies, false, governance, backendRecords, subagentSettings);
+  const savedCompaction = setupOverrides?.compaction;
   const memoryBackendRecords = backendRecords.flatMap((item) => {
     const role = backendMemoryRole(item.descriptor);
     return role === undefined ? [] : [{ item, role }];
@@ -15016,7 +15135,14 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
       : "No available Backend advertises memory.curated.";
   return create(contract.SettingsSnapshotSchema, {
     taskModelGroupsAvailable: dependencies.taskModelGroupsAvailable === true,
-    setupOverrides: setupSettingsOverrides(dependencies, governance, backendRecords, subagentSettings),
+    setupOverrides,
+    providerOrder: (() => {
+      const { entries, revision } = readProviderDisplayOrder(dependencies.store);
+      return createProtoMessage(contract.ProviderDisplayOrderSettingsSchema, { order: { entries }, revision: { value: revision } });
+    })(),
+    claudeCompactionPreference: savedCompaction && create(contract.ClaudeCompactionPreferenceSchema, {
+      pct: savedCompaction.claudeCodeAutoCompactPct ?? DEFAULT_CLAUDE_COMPACTION_PCT,
+      defaultPct: DEFAULT_CLAUDE_COMPACTION_PCT, customized: savedCompaction.claudeCodeAutoCompactPct !== undefined }),
     objectiveDefaults: goalDefaults && effectiveGoalLimits(goalDefaults),
     schedulePullRequestFollowAvailable: dependencies.scheduleCoordinator.pullRequestFollowAvailable?.() === true,
     appearance: appearance ?? create(contract.AppearanceSettingsSchema, {
@@ -15662,7 +15788,7 @@ function nativeManagedProcessPriority(value: contract.ManagedProcessPriority): M
 }
 
 function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repository: RuntimeGovernanceSettingsRepository,
-  group: contract.ApplySetupSettingsGroupMutation["group"]): NonNullable<OperationOutcome["setupSettingsGroup"]> {
+  group: contract.ApplySetupSettingsGroupMutation["group"], operationId: string): NonNullable<OperationOutcome["setupSettingsGroup"]> {
   if (!group.case || ("resetAll" in group.value && group.value.resetAll)) throw invalidArgument("Choose a portable settings group with explicit values.");
   function merge<T extends object>(fields: Partial<T>, local: Partial<T>, write: (patch: Partial<T>) => void) {
     const keys = (Object.keys(fields) as (keyof T)[]).filter(key => fields[key] !== undefined);
@@ -15674,6 +15800,33 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
     return { appliedFields, retainedFields: keys.length - appliedFields, priorityChanged: Object.hasOwn(patch, "processPriority") };
   }
   switch (group.case) {
+    case "autoUpdate":
+    case "updateChannel":
+    case "menubar":
+      throw new ConnectError("Desktop settings require their managed native owner.", Code.FailedPrecondition);
+    case "modelCatalogOverrides": {
+      const owner = dependencies.modelCatalogImageInput;
+      if (!owner) throw new ConnectError("Catalog capability overrides are unavailable on this node.", Code.FailedPrecondition);
+      checkSetupSettingsSize(Buffer.byteLength(toJsonString(contract.SetupModelCatalogOverridesSchema, group.value)));
+      const { patches, patchesCustomized, localModels, baseModels } = group.value;
+      const hasImages = patchesCustomized || patches.length > 0;
+      if (!hasImages && !localModels && !baseModels) throw invalidArgument("Choose explicit model catalog settings.");
+      const images = hasImages ? owner.importPatches(patches.map(row => {
+        if (!row.target || row.supportsImageInput === undefined) throw invalidArgument("An explicit model image input correction is required.");
+        return { target: row.target, imageInput: row.supportsImageInput };
+      }), patchesCustomized) : { appliedFields: 0, retainedFields: 0 };
+      if (!localModels && !baseModels) return { ...images, catalogImagesChanged: images.appliedFields > 0 };
+      if (!dependencies.localModelCatalogSettings) throw new ConnectError("The local model catalog is unavailable.", Code.FailedPrecondition);
+      const local = dependencies.localModelCatalogSettings.applySections(operationId, localModels, baseModels);
+      return { appliedFields: images.appliedFields + local.appliedFields, retainedFields: images.retainedFields + local.retainedFields,
+        catalogImagesChanged: images.appliedFields > 0 };
+    }
+    case "silentStopAutoResume": {
+      if (group.value.enabled === undefined) throw invalidArgument("Choose an explicit silent-stop auto-resume setting.");
+      const profile = dependencies.setupSilentStopAutoResume;
+      if (!profile) throw new ConnectError("The silent-stop settings profile is unavailable on this node.", Code.FailedPrecondition);
+      return profile.apply(operationId, group.value.enabled);
+    }
     case "agentResource":
       return merge({
         maxConcurrentCommands: group.value.maxConcurrentCommands,
@@ -15718,8 +15871,14 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
         return managedProviderCatalogApplies(dependencies, backendId) || backendProviderCredentialSurfaceAdvertised(backend, providerId, modelId);
       });
     }
+    case "providerOrder": return applyProviderDisplayOrder(dependencies.store, group.value.entries);
     case "modelPriceOverrides": return applySetupModelPrices(dependencies.store, usageOwnerId(dependencies), group.value);
     case "goal": return merge(readGoalPatch(group.value), repository.goalSnapshot().overrides, patch => repository.updateGoal(patch));
+    case "compaction": {
+      const pct = group.value.claudeCodeAutoCompactPct;
+      if (!isSavedClaudeCompactionPct(pct)) throw invalidArgument("A saved Claude Code compaction percentage between 50 and 95 is required.");
+      return merge({ claudeCodeAutoCompactPct: pct }, repository.compactionSnapshot().overrides, () => repository.importClaudeCompactionPct(pct));
+    }
   }
 }
 
@@ -20762,7 +20921,7 @@ async function dispatchMutation(
         "Portable settings are unavailable on this Orchestrator node.");
       const execution = await host.mutate({
         operationId, connection, kind: payload.case, body: mutation,
-        commit: () => ({ accepted: true, setupSettingsGroup: applySetupSettingsGroup(dependencies, repository, payload.value.group) }),
+        commit: () => ({ accepted: true, setupSettingsGroup: applySetupSettingsGroup(dependencies, repository, payload.value.group, operationId) }),
         afterCommit: committed => {
           if (committed.replayed) return;
           const { nativeMemoryChanges: changed, smartRoutingBackendId } = committed.value.setupSettingsGroup;
@@ -20770,6 +20929,9 @@ async function dispatchMutation(
           if (changed === "all") holdNativeMemorySettings(dependencies);
           else for (const id of changed ?? []) holdNativeMemorySettings(dependencies, id);
         }
+      }).finally(() => {
+        if (payload.value.group.case === "silentStopAutoResume") dependencies.setupSilentStopAutoResume?.recover();
+        if (payload.value.group.case === "modelCatalogOverrides") dependencies.localModelCatalogSettings?.recover();
       });
       if (!execution.replayed && execution.value.setupSettingsGroup.priorityChanged) {
         await Promise.all([...new Set(dependencies.adapters().map(adapter => adapter.id))].map(backendId =>
@@ -20778,6 +20940,10 @@ async function dispatchMutation(
           }).catch(() => undefined)));
       }
       if (!execution.replayed && execution.value.setupSettingsGroup.appliedFields > 0) {
+        if (payload.value.group.case === "modelCatalogOverrides" && execution.value.setupSettingsGroup.catalogImagesChanged) {
+          await refreshCatalogImageInput(dependencies, payload.value.group.value.patches.flatMap(row => row.target ? [row.target] : []),
+            () => dependencies.connections.fence(connection));
+        }
         if (payload.value.group.case === "modelVisibility") {
           if (execution.value.setupSettingsGroup.refreshModelAccess) await dependencies.refreshPiGeneration?.();
           dependencies.messageSearch?.reconcileAvailability();
@@ -20808,6 +20974,17 @@ async function dispatchMutation(
       const owner = dependencies.globalMemoryTidy;
       if (!owner) return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "Memory tidy is unavailable on this node.");
       return presented(await owner.manual(operationId, connection, mutation));
+    }
+    case "setClaudeCompactionPreference": {
+      const owner = dependencies.runtimeGovernance, choice = payload.value.choice;
+      if (!owner) return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "The compaction preference is unavailable on this node.");
+      if (!(choice.case === "pct" && Number.isFinite(choice.value) || choice.case === "restoreDefault" && choice.value)) {
+        throw invalidArgument("Choose a finite Claude Code compaction percentage or restore the default.");
+      }
+      return presented(await host.mutate({ operationId, connection, kind: payload.case, body: mutation, commit: () => {
+        owner.setClaudeCompactionPct(choice.case === "pct" ? choice.value : undefined);
+        return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
+      } }));
     }
     case "updateGoalSettings": {
       const owner = dependencies.runtimeGovernance;
@@ -22033,6 +22210,18 @@ async function dispatchMutation(
       if (!execution.replayed && smartRoutingEnabled !== undefined) {
         await dependencies.refreshSubagentSmartRouting?.(backendId);
       }
+      return presented(execution);
+    }
+    case "setProviderDisplayOrder": {
+      const { serverId, expectedRevision, visibleProviders, appendOnly } = payload.value;
+      if (serverId !== (dependencies.server?.id ?? "orchestrator") || !expectedRevision) {
+        throw invalidArgument("The original Provider catalog owner and its revision are required.");
+      }
+      const execution = await host.mutate({ operationId, connection, kind: payload.case, body: mutation, commit: store => {
+        setProviderDisplayOrder(store, visibleProviders, expectedRevision.value, appendOnly, (backendId, providerId) =>
+          assertUsageProvider(dependencies, providerId, backendId));
+        return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
+      } });
       return presented(execution);
     }
     case "updateModelFavorites": {

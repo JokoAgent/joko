@@ -389,6 +389,15 @@ describe("ModelPicker", () => {
     expect(document.body.textContent).not.toContain("Direct discovery");
   });
 
+  it("uses the current node's Provider order before a different order cached by this browser", async () => {
+    const alpha = providerPreferenceKey("backend-picker", "provider-a"), beta = providerPreferenceKey("backend-picker", "provider-b");
+    setProviderDisplayOrder("owner-one", [beta, alpha]);
+    await renderPicker(undefined, "owner-one", undefined, false, undefined, models, undefined, undefined, undefined, [alpha, beta]);
+    await openPicker();
+    expect([...document.body.querySelectorAll(".model-picker__rail button small")].slice(2).map(row => row.textContent)).toEqual(["Alpha", "Beta"]);
+    expect([...document.body.querySelectorAll(".model-picker__row:not(.is-favorite) strong")].map(row => row.textContent)).toEqual(["Small", "Large", "Beta model"]);
+  });
+
   it("shows subscription references as subscription, keeps upstream metered routes priced, reserves Free for known zero-price quotes, and hides unknown pricing", async () => {
     const subscription = { ...model("provider-a", "Alpha", "included", "Included model", [], false, 0, 0), providerAccessKind: "subscription" as const, pricingKnown: false };
     const pricedSubscription = { ...model("provider-a", "Alpha", "metered", "Metered subscription", [], false, 2_000_000, 6_000_000), providerAccessKind: "subscription" as const, pricingKnown: true, pricingSource: "upstream" as const };
@@ -587,7 +596,8 @@ async function renderPicker(
   pickerModels: readonly ModelView[] = models,
   value?: ModelPickerSelection,
   onConnectSource?: () => void,
-  providerGroupUsage?: ModelPickerProps["providerGroupUsage"]
+  providerGroupUsage?: ModelPickerProps["providerGroupUsage"],
+  providerOrder?: ModelPickerProps["providerOrder"]
 ): Promise<void> {
   const container = document.createElement("div");
   document.body.append(container);
@@ -604,6 +614,7 @@ async function renderPicker(
     allowDefault={allowDefault}
     seedDefault={seedDefault}
     providerGroupUsage={providerGroupUsage}
+    providerOrder={providerOrder}
   />));
 }
 

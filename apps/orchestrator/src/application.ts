@@ -212,6 +212,8 @@ import { createManagedModelRuntimeSystem, type ManagedModelRuntimeSystem } from 
 import { MANAGED_LOCAL_PROVIDER_ID } from "./local-model-runtime-coordinator.js";
 import type { ModelWorkingContextCoordinator } from "./model-working-context.js";
 import { composeModelWorkingContext } from "./model-working-context-system.js";
+import { ModelCatalogImageInput } from "./model-catalog-image-input.js";
+import { isOwnedGgufProvider } from "./managed-gguf-provider.js";
 import { createOutboundStreamingFetch } from "./outbound-streaming-fetch.js";
 import { VideoGenerationBridgeToolProvider } from "./video-generation-bridge-tool-provider.js";
 import { LocalCodexRuntime } from "./local-codex-runtime.js";
@@ -347,6 +349,9 @@ import { RemoteHostToolBridgeProvider } from "./remote-host-tool-provider.js";
 import { ReviewCoordinator } from "./review-coordinator.js";
 import { DurableReviewEvidenceProvider } from "./review-evidence-provider.js";
 import { RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
+import { SetupSilentStopAutoResume } from "./setup-silent-stop-auto-resume.js";
+import { LocalModelCatalogSettings } from "./local-model-catalog-settings.js";
+import { localMediaModelName } from "./model-catalog-media-display.js";
 import { createRuntimeActivityTracker, type RuntimeActivityTracker } from "./runtime-activity-tracker.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import {
@@ -497,6 +502,8 @@ export interface OrchestratorApplication {
   readonly runtimeActivity?: RuntimeActivityTracker;
   /** Service-owned resource policy, hot-read by every local Pi runtime generation. */
   readonly runtimeGovernance?: RuntimeGovernanceSettingsRepository;
+  readonly setupSilentStopAutoResume?: SetupSilentStopAutoResume;
+  readonly localModelCatalogSettings?: LocalModelCatalogSettings;
   /** Ordinary Tool defaults and immutable per-Session availability snapshots. */
   readonly toolPolicies?: ToolPolicySettingsRepository;
   /** Opt-in shadow savepoints for local Git workspaces. */
@@ -549,6 +556,7 @@ export interface OrchestratorApplication {
   /** Node-owned local inference runtime; renderer and Desktop IPC never own its processes. */
   readonly managedModelRuntime?: ManagedModelRuntimeRegistry;
   readonly modelWorkingContext?: ModelWorkingContextCoordinator;
+  readonly modelCatalogImageInput?: ModelCatalogImageInput;
   readonly removeManagedModelProvider?: (providerId: string) => Promise<boolean | undefined>;
   readonly mcpRouter?: McpRouter;
   readonly mcpApps?: McpAppsManager;
@@ -854,6 +862,14 @@ export async function createOrchestratorApplication(
   );
   const runtimeActivity = createRuntimeActivityTracker(store);
   const runtimeGovernance = new RuntimeGovernanceSettingsRepository({ store });
+  const setupSilentStopAutoResume = new SetupSilentStopAutoResume(config.dataDirectory, store);
+  try { setupSilentStopAutoResume.recover(); }
+  catch { store.appendDiagnostic({ severity: "warning", component: "settings", code: "SILENT_STOP_SETUP_RECOVERY_FAILED",
+    message: "The local silent-stop setup receipt could not be reconciled." }); }
+  const localModelCatalogSettings = new LocalModelCatalogSettings(config.dataDirectory, store);
+  try { localModelCatalogSettings.recover(); }
+  catch { store.appendDiagnostic({ severity: "warning", component: "settings", code: "LOCAL_MODEL_CATALOG_SETUP_RECOVERY_FAILED",
+    message: "The local model catalog setup receipt could not be reconciled." }); }
   const gitCommandRunner = new NodeGitCommandRunner();
   const projectGitBootstrap = new ProjectGitBootstrap(gitCommandRunner);
   const gitSafety = new GitSafetyCoordinator({
@@ -1031,10 +1047,16 @@ export async function createOrchestratorApplication(
     credentials,
     nativeBackendId: piBackendId,
     clearModelCompaction: providerId => modelWorkingContext?.clearProviderCompaction(providerId),
+    modelImageInputOverride: (backendId, providerId, modelId) => modelCatalogImageInput.choice({ backendId, providerId, modelId }),
     providerEnabled: (backendId, providerId) => providerRoutingEnabled(store, backendId, providerId),
     modelEnabled: (backendId, providerId, modelId) => modelRoutingEnabled(store, backendId, providerId, modelId)
   });
   providers.initialize();
+  const modelCatalogImageInput: ModelCatalogImageInput = new ModelCatalogImageInput(store, serverId, (backendId, providerId) => {
+    if (!["pi", "codex", "claude-code"].includes(backendId) || providerGroups?.store.list().some(group => group.backendId === backendId && group.providerId === providerId)) return false;
+    const config = providers.listConfigurations().find(item => item.providerId === providerId);
+    return config?.kind !== "managed" && !config?.runtimes.some(isOwnedGgufProvider);
+  }, providerId => providers.listConfigurations().find(item => item.providerId === providerId)?.version);
   const providerCredentialSurfaces = new ProviderCredentialSurfaceResolver({
     store,
     credentials,
@@ -1241,6 +1263,8 @@ export async function createOrchestratorApplication(
     store,
     credentialSurfaces: providerCredentialSurfaces,
     artifacts,
+    modelName: (owner, modelId) => localMediaModelName({ providers, localModelCatalogSettings, hostedAgentSources, providerGroups },
+      owner.backend, owner.provider.providerId, modelId),
     fetch: createOutboundFetch(
       dependencies.resolveOutboundProxy,
       IMAGE_GENERATION_RESPONSE_MAXIMUM_BYTES
@@ -1615,7 +1639,7 @@ export async function createOrchestratorApplication(
   );
   const claudeCodeOAuthFetch = createOutboundFetch(dependencies.resolveOutboundProxy);
   backendInstances = new BackendInstanceRegistry(store, {
-    projectDescriptor: withSessionReferenceCapability,
+    projectDescriptor: descriptor => modelCatalogImageInput.project(withSessionReferenceCapability(descriptor)),
     onCandidateCleanupUnknown: ({ instanceId, generation }) => {
       store.appendDiagnostic({
         severity: "warning",
@@ -2088,6 +2112,7 @@ export async function createOrchestratorApplication(
     registerPartnerLearningToolAuthority: authority => mcpRouter.registerPartnerLearningToolAuthority(authority),
     resolveModelWorkingContext: target => target.sessionId && sessionContextBudget ? sessionContextBudget.resolve(target.sessionId, target) : modelWorkingContext?.resolve(target),
     resolveModelAutoCompactionThreshold: target => modelWorkingContext?.configuredAutoCompactionThreshold(target),
+    captureModelImageInput: backendId => modelCatalogImageInput.capture(backendId),
     resolveMcpAppModelContext: async sessionId => await mcpApps?.host.modelContext(sessionId)
       ?? { text: "", async assertCurrent() {}, consume() {} },
     prepareManagedProviderRuntime: async context => { await managedModelRuntimeForSession?.prepareProviderRuntime(context); },
@@ -3391,6 +3416,7 @@ export async function createOrchestratorApplication(
   const managedModelRuntimeSystem = await createManagedModelRuntimeSystem({
     store,
     providers,
+    catalogPresentation: () => localModelCatalogSettings.current(),
     dataDirectory: config.dataDirectory,
     ownerId: serverId,
     ownerGeneration: durableRuntimeGeneration(),
@@ -3932,6 +3958,8 @@ export async function createOrchestratorApplication(
     sessionWorktrees,
     runtimeActivity,
     runtimeGovernance,
+    setupSilentStopAutoResume,
+    localModelCatalogSettings,
     toolPolicies,
     gitSafety,
     scheduler,
@@ -3966,6 +3994,7 @@ export async function createOrchestratorApplication(
     providers,
     managedModelRuntime: managedModelRuntimeSystem.registry,
     modelWorkingContext,
+    modelCatalogImageInput,
     removeManagedModelProvider: providerId => managedModelRuntimeSystem.removeProvider(providerId),
     mcpRouter,
     piResources,

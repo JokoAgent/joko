@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream";
 import { runInNewContext } from "node:vm";
 import type { IpcMainInvokeEvent } from "electron";
 import { afterEach, expect, it, vi } from "vitest";
-import { buildMenubarView, DEFAULT_MENUBAR_SETTINGS, isMenubarSupportedPlatform,
+import { buildMenubarView, DEFAULT_MENUBAR_SETTINGS, isMenubarSupportedPlatform, projectMenubarSetup, SetupDesktopMenubarSetting_Currency as MenuCurrency,
   type MenubarSettings, type MenubarView, type DesktopMenubarAction } from "@joko/contracts";
 import { DesktopMenuBar, createMenuBarSettingsStore, registerMenuBarIpc } from "../src/menu-bar.js";
 import { MenuBarNativeHost } from "../src/menu-bar-native-host.js";
@@ -80,6 +80,32 @@ it("persists only acknowledged settings and recovers from corruption or a failed
   await expect(store.patch({ enabled: false })).rejects.toThrow();
   expect(store.get().enabled).toBe(true);
   expect(() => store.patch({ scope: "unrecognized" })).toThrow();
+});
+
+it("recovers sparse menu choices from legacy preferences and replays the original native field counts after a later edit and restart", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-menu-migration-")); directories.push(root);
+  const path = join(root, "settings.json"), legacy = "menu-source:" + "1".repeat(64), known = "menu-preference:" + "2".repeat(64);
+  const { currency: _legacyCurrency, ...oldDefaults } = DEFAULT_MENUBAR_SETTINGS;
+  await writeFile(path, JSON.stringify({ ...oldDefaults, order: [legacy, "old-offline-slot"], privacy: true }), { mode: 0o600 });
+  const store = createMenuBarSettingsStore(path); await store.initialize();
+  const from = (await store.readSetup!("source", [{ localId: legacy, preferenceId: known }]))!;
+  expect(from).toMatchObject({ ownerDeviceId: "source", order: { ids: [known], unavailableCount: 1 }, privacy: true });
+  for (const key of ["currency", "enabled", "shown", "hidden", "scope"]) expect(from).not.toHaveProperty(key);
+  expect(JSON.stringify(from)).not.toContain("old-offline-slot");
+  expect((await store.readSetup!("source", []))?.order).toMatchObject({ ids: [], unavailableCount: 2 });
+  const scope = ["service", "target", "controller", "connection", "original"], check = vi.fn();
+  await expect(store.applySetup!(scope, from, check)).rejects.toThrow("unresolved");
+  const incoming = projectMenubarSetup("target", { currency: "CNY", enabled: true, shown: [], hidden: [known], privacy: false, order: [] }, []);
+  expect(await store.applySetup!(scope, incoming, check)).toEqual({ changed: true, appliedFields: 4, retainedFields: 2 });
+  expect(store.get()).toMatchObject({ enabled: true, privacy: true, currency: "CNY", hidden: [known], order: [legacy, "old-offline-slot"] });
+  expect(await store.readSetup!("target", [])).toMatchObject({ enabled: true, shown: { ids: [] }, currency: MenuCurrency.CNY });
+  await store.patch({ currency: "auto", shown: [] });
+  const reopened = createMenuBarSettingsStore(path); expect((await reopened.initialize()).currency).toBe("auto");
+  const retry = await reopened.applySetup!(scope, incoming, check);
+  expect(retry).toEqual({ changed: false, appliedFields: 4, retainedFields: 2 });
+  const read = await reopened.readSetup!("target", []);
+  expect(read?.currency).toBeUndefined(); expect(read?.shown).toBeUndefined(); expect(read?.enabled).toBe(true);
+  await expect(reopened.applySetup!(scope, projectMenubarSetup("target", { scope: "local" }, []), check)).rejects.toThrow("different body");
 });
 
 it("binds task intents to the latest presentation, ignores old revisions and alerts only on a healthy-to-low transition", async () => {

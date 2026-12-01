@@ -124,6 +124,8 @@ service BackendService {
   rpc GetModelWorkingContext(GetModelWorkingContextRequest) returns (GetModelWorkingContextResponse);
   rpc SetModelWorkingContext(SetModelWorkingContextRequest) returns (SetModelWorkingContextResponse);
   rpc ResetModelWorkingContext(ResetModelWorkingContextRequest) returns (ResetModelWorkingContextResponse);
+  rpc GetModelImageInputOverride(GetModelImageInputOverrideRequest) returns (GetModelImageInputOverrideResponse);
+  rpc SetModelImageInputOverride(SetModelImageInputOverrideRequest) returns (SetModelImageInputOverrideResponse);
   rpc GetSessionContextBudget(GetSessionContextBudgetRequest) returns (GetSessionContextBudgetResponse);
   rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
   rpc GetProviderLoginFlow(GetProviderLoginFlowRequest) returns (GetProviderLoginFlowResponse);
@@ -1318,6 +1320,19 @@ message GetModelWorkingContextRequest {
   optional string session_id = 3;
 }
 message GetModelWorkingContextResponse { ModelWorkingContextView context = 1; }
+message GetModelImageInputOverrideRequest { repeated ModelRouteRef routes = 1; }
+message GetModelImageInputOverrideResponse { ModelImageInputOverrideView image_input = 1; }
+message SetModelImageInputOverrideRequest {
+  string operation_id = 1;
+  repeated ModelRouteRef routes = 2;
+  Revision expected_revision = 3;
+  string expected_source_revision = 4;
+  oneof choice {
+    bool enabled = 5;
+    bool follow_catalog = 6;
+  }
+}
+message SetModelImageInputOverrideResponse { ModelImageInputOverrideView image_input = 1; }
 message SetModelWorkingContextRequest {
   string operation_id = 1;
   ModelWorkingContextTarget target = 2;
@@ -2594,6 +2609,8 @@ message GetSettingsResponse {
 
 message GetSetupSettingsOverridesRequest {
   bool inspect_computer = 1;
+  // An older reader cannot preserve package additions and replacements within the same localModels section.
+  bool include_local_model_packages = 2;
 }
 
 message GetSetupSettingsOverridesResponse {

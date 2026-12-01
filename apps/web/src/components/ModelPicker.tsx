@@ -81,6 +81,7 @@ export interface ModelPickerProps {
   readonly className?: string;
   readonly seedDefault?: ModelPickerSelection;
   readonly favoriteSettings?: ModelFavoriteSettingsView;
+  readonly providerOrder?: readonly string[];
   readonly onMutateFavorite?: (change: ModelFavoriteMutationView, expectedRevision: bigint) => Promise<void>;
   readonly effortEnabled?: boolean;
   readonly fastEnabled?: boolean;
@@ -136,6 +137,7 @@ export function ModelPicker({
   seedDefault,
   favoriteSettings,
   onMutateFavorite,
+  providerOrder,
   effortEnabled = true,
   fastEnabled = true,
   useMorphPopover = false,
@@ -191,8 +193,8 @@ export function ModelPicker({
       group.models.push(model);
       groups.set(id, group);
     }
-    return applyProviderDisplayOrder([...groups.values()], preferences.providerOrder);
-  }, [preferences.providerOrder, visibleModels]);
+    return applyProviderDisplayOrder([...groups.values()], providerOrder?.length ? providerOrder : preferences.providerOrder);
+  }, [providerOrder, preferences.providerOrder, visibleModels]);
   const orderedVisibleModels = useMemo(
     () => providerGroups.flatMap((provider) => provider.models),
     [providerGroups]

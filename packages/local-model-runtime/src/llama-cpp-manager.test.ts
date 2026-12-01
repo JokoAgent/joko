@@ -13,6 +13,25 @@ import { llamaCppModelId } from "./llama-cpp-validation.js";
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const owner = { ownerId: "provider", generation: 1 }, selection: LlamaCppSelection = { repository: "a/model", file: "weights.gguf" };
 const roots: string[] = [], managers: LlamaCppRuntimeManager[] = [];
+
+it("downloads a user-declared GGUF package through its verified repository and reopens the original bytes", async () => {
+  const declaredBytes = 29;
+  const model = { id: "lab", name: "Lab model", aliases: [], variants: [
+    { libraryName: "lab/model:q4", minUnifiedMemoryGb: 8, sizeBytes: 3 * 1024 ** 3 }
+  ], llamacpp: [{ repo: selection.repository, file: selection.file, quantization: "Q4", sizeBytes: declaredBytes, verifiedAt: "2026-09-25" }] };
+  const value = await fixture({ totalMemoryBytes: () => 16 * 1024 ** 3, catalogPresentation: () => ({ additions: [model], featuredIds: ["lab"] }) });
+  const view = await value.manager.snapshot(owner);
+  expect(view.recommendation.featuredIds).toEqual(["lab"]);
+  const entry = view.catalog.find(row => row.id === "lab")!.variants[0]!;
+  expect(entry).toMatchObject({ ...selection, sizeBytes: declaredBytes });
+  await value.manager.download(owner, { repository: entry.repository, file: entry.file });
+  const restarted = new LlamaCppRuntimeManager(value.options); managers.push(restarted);
+  const inventory = (await restarted.snapshot(owner)).models;
+  expect(inventory).toMatchObject([{ ...selection, sizeBytes: 8, revision: "a".repeat(40),
+    shards: [{ name: selection.file, sha256: digest("abcdefgh"), sizeBytes: 8 }] }]);
+  expect(await readFile(join(value.root, "llamacpp-runtime", "models", inventory[0]!.id, entry.file), "utf8")).toBe("abcdefgh");
+  expect(value.spawnProcess).not.toHaveBeenCalled();
+});
 afterEach(async () => { for (const manager of managers.splice(0)) { try { await manager.dispose(owner); } catch {} } await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 class Child extends EventEmitter {

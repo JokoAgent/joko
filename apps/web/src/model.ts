@@ -444,6 +444,16 @@ export interface ModelWorkingContextRoute {
 export interface ModelWorkingContextTarget extends ModelWorkingContextRoute {
   readonly relatedTargets?: readonly ModelWorkingContextRoute[];
 }
+export interface ModelImageInputChoiceView {
+  readonly enabled?: boolean;
+  readonly mixed: boolean;
+  readonly defaultEnabled?: boolean;
+  readonly mixedDefaults: boolean;
+  readonly effectiveMixed: boolean;
+  readonly revision: bigint;
+  readonly sourceRevision: string;
+  readonly canConfigure: boolean;
+}
 export interface ModelWorkingContextView {
   readonly target: ModelWorkingContextRoute;
   readonly limitTokens?: number;
@@ -5316,8 +5326,10 @@ export type ModelFavoriteMutationView =
   | { readonly kind: "remove"; readonly favoriteId: string };
 
 export interface SettingsView {
+  readonly providerOrder?: { readonly keys: readonly string[]; readonly revision: bigint };
   readonly setupOverrides?: import("@joko/contracts").SetupSettingsOverrides;
   readonly objectiveDefaults?: ObjectiveLimitsView;
+  readonly claudeCompactionPreference?: Pick<import("@joko/contracts").ClaudeCompactionPreference, "pct" | "defaultPct" | "customized">;
   readonly revision: bigint;
   readonly taskModelGroupsAvailable?: boolean;
   readonly schedulePullRequestFollowAvailable?: boolean;
@@ -6880,6 +6892,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   controlManagedRepositoryDownload(runtimeId: string, transferId: string, model: ManagedRepositoryModelView, action: "pause" | "resume" | "cancel"): Promise<ManagedModelRuntimeView>;
   getManagedModelContext(runtimeId: string, target: ManagedModelContextTarget, signal?: AbortSignal): Promise<ManagedModelContextView>;
   getModelWorkingContext(target: ModelWorkingContextTarget, signal?: AbortSignal): Promise<ModelWorkingContextView>;
+  getModelImageInputOverride(target: ModelWorkingContextTarget, signal?: AbortSignal): Promise<ModelImageInputChoiceView>;
+  setModelImageInputOverride(target: ModelWorkingContextTarget, observed: ModelImageInputChoiceView, enabled?: boolean, signal?: AbortSignal): Promise<ModelImageInputChoiceView>;
   setModelWorkingContext(target: ModelWorkingContextTarget, observed: Pick<ModelWorkingContextView, "revision" | "sourceRevision">, tokens?: number, signal?: AbortSignal): Promise<ModelWorkingContextView>;
   resetModelWorkingContext(target: ModelWorkingContextTarget, observed: Pick<ModelWorkingContextView, "revision" | "sourceRevision">, signal?: AbortSignal): Promise<ModelWorkingContextView>;
   setModelAutoCompactionThreshold(target: ModelWorkingContextRoute, observed: Pick<ModelWorkingContextView, "revision" | "sourceRevision">, percent: number | null, signal?: AbortSignal): Promise<ModelWorkingContextView>;
@@ -7189,6 +7203,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   updateSubagentModelSettings(backendId: string, model: SubagentModelSettingsView["model"], expectedRevision: bigint): Promise<void>;
   updateSubagentSmartRouting(backendId: string, enabled: boolean, expectedRevision: bigint): Promise<void>;
   updateModelFavorites(change: ModelFavoriteMutationView, expectedRevision: bigint): Promise<void>;
+  setProviderDisplayOrder(serverId: string, expectedRevision: bigint, entries: readonly { readonly backendId: string; readonly providerId: string }[], appendOnly: boolean): Promise<void>;
   resetPromptRecommendationSettings(): Promise<void>;
   updateLanguageToolSettings(enabled: boolean): Promise<void>;
   updateToolPolicySettings(
@@ -7197,6 +7212,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     patch: { readonly enabled: boolean } | { readonly reset: true }
   ): Promise<void>;
   updateGoalSettings(patch: Partial<Record<keyof ObjectiveLimitsView, number | null>> | { readonly resetAll: true }): Promise<void>;
+  setClaudeCompactionPreference(pct?: number): Promise<void>;
   updateAgentResourceSettings(patch: Partial<Pick<AgentResourceSettingsView,
     "maxConcurrentCommands" | "processPriority" | "capToolchainThreads">> | { readonly resetAll: true }): Promise<void>;
   updateCollaborationSettings(patch: Partial<Pick<CollaborationSettingsView,

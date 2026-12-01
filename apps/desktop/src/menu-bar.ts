@@ -1,47 +1,12 @@
-import { atomicWritePrivateFile, readPrivateFile } from "@joko/device-peer/private-files";
-import { DEFAULT_MENUBAR_SETTINGS, MENU_BAR_MESSAGES, buildMenubarView,
+import { MENU_BAR_MESSAGES, buildMenubarView, mapMenubarSourceLists,
   type DesktopMenubarAction, type DesktopMenubarSnapshot, type MenubarSettings, type MenubarState,
-  type MenubarHelperMessage, type MenubarView } from "@joko/contracts";
-import { parseMenubarSettings, parseMenubarSettingsPatch, parseMenubarSnapshot } from "./native-task-status-contract.js";
+  type MenubarHelperMessage, type MenubarView, type SetupDesktopMenubarSetting } from "@joko/contracts";
+import { parseMenubarSettingsPatch, parseMenubarSnapshot } from "./native-task-status-contract.js";
+import type { MenuBarSettingsStore } from "./menu-bar-settings-store.js";
+export { createMenuBarSettingsStore, type MenuBarSettingsStore } from "./menu-bar-settings-store.js";
 import { MenuBarNativeHost, type MenuBarNativeHostOptions } from "./menu-bar-native-host.js";
 import type { IpcMainInvokeEvent } from "electron";
 import { DESKTOP_CHANNELS } from "./channels.js";
-
-export interface MenuBarSettingsStore {
-  initialize(): Promise<MenubarSettings>;
-  get(): MenubarSettings;
-  patch(patch: unknown): Promise<MenubarSettings>;
-}
-
-export function createMenuBarSettingsStore(path: string): MenuBarSettingsStore {
-  let settings = structuredClone(DEFAULT_MENUBAR_SETTINGS);
-  let initialization: Promise<MenubarSettings> | undefined;
-  let tail = Promise.resolve();
-  const initialize = (): Promise<MenubarSettings> => initialization ??= readPrivateFile(path).then(bytes => {
-    if (!bytes) return structuredClone(settings);
-    try { settings = parseMenubarSettings(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))); }
-    catch { /* A corrupt device preference returns to the explicit defaults. */ }
-    finally { bytes.fill(0); }
-    return structuredClone(settings);
-  }).catch(() => structuredClone(settings));
-  return {
-    initialize,
-    get: () => structuredClone(settings),
-    patch: patch => {
-      const parsed = parseMenubarSettingsPatch(patch);
-      const operation = tail.then(async () => {
-        await initialize();
-        const next = parseMenubarSettings({ ...settings, ...parsed });
-        const bytes = Buffer.from(JSON.stringify(next) + "\n", "utf8");
-        try { await atomicWritePrivateFile(path, bytes); } finally { bytes.fill(0); }
-        settings = next;
-        return structuredClone(settings);
-      });
-      tail = operation.then(() => undefined, () => undefined);
-      return operation;
-    }
-  };
-}
 
 export function registerMenuBarIpc(options: {
   readonly ipc: { handle(channel: string, handler: (event: IpcMainInvokeEvent, ...parameters: unknown[]) => unknown): void };
@@ -100,6 +65,21 @@ export class DesktopMenuBar {
   }
 
   async initialize(): Promise<void> { await this.#options.store.initialize(); this.#renderGate(); }
+  async readSetup(owner: string) {
+    return this.#options.available && !this.#disposed ? this.#options.store.readSetup?.(owner, this.#snapshot?.sourcePreferenceAliases ?? []) : undefined;
+  }
+  async applySetup(scope: readonly string[], value: SetupDesktopMenubarSetting, check: () => void) {
+    const fence = () => {
+      check();
+      if (!this.#options.available || this.#disposed) throw new Error("The original native menu bar is unavailable.");
+    };
+    fence();
+    const result = await this.#options.store.applySetup?.(scope, value, fence);
+    if (!result) throw new Error("The menu bar cannot apply setup settings.");
+    fence();
+    if (result.changed) await this.#settingsChanged(this.#options.store.get());
+    return { appliedFields: result.appliedFields, retainedFields: result.retainedFields };
+  }
   state(): MenubarState {
     const settings = this.#options.store.get();
     return { available: this.#options.available, enabled: settings.enabled, settings, ...(this.#helperFailed ? { error: "helper" as const } : {}) };
@@ -114,7 +94,8 @@ export class DesktopMenuBar {
     if (this.#disposed || this.#suspensions.size > 0 || !this.#options.available) return;
     const snapshot = parseMenubarSnapshot(input);
     if (!this.state().enabled) return;
-    if (JSON.stringify(snapshot.view.settings) !== JSON.stringify(this.#options.store.get())) {
+    const current = mapMenubarSourceLists(this.#options.store.get(), snapshot.sourcePreferenceAliases ?? [], "local");
+    if (JSON.stringify(snapshot.view.settings) !== JSON.stringify(current)) {
       this.#options.onSettings(this.#options.store.get());
       return;
     }
@@ -144,6 +125,9 @@ export class DesktopMenuBar {
 
   async #commit(patch: unknown): Promise<void> {
     const settings = await this.#options.store.patch(patch);
+    await this.#settingsChanged(settings);
+  }
+  async #settingsChanged(settings: MenubarSettings): Promise<void> {
     if (this.#disposed) return;
     this.#failedSettingsPatch = undefined;
     this.clear();
@@ -171,9 +155,10 @@ export class DesktopMenuBar {
       retrySettings: this.#locale.startsWith("zh") ? "重试" : "Retry" } };
   }
   #saveFromHelper(patch: unknown): void {
-    void this.#commit(patch).catch(error => {
+    const confirmed = mapMenubarSourceLists(parseMenubarSettingsPatch(patch), this.#snapshot?.sourcePreferenceAliases ?? [], "preference");
+    void this.#commit(confirmed).catch(error => {
       if (this.#disposed) return;
-      this.#failedSettingsPatch = patch;
+      this.#failedSettingsPatch = confirmed;
       this.#options.onError(error);
       if (this.#snapshot) this.#host.publish(this.#withSettingsError(this.#snapshot.view));
       else this.#renderGate();

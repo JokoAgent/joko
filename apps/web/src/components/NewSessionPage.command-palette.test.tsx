@@ -217,8 +217,9 @@ describe("NewSessionPage typed slash commands", () => {
       kind: "objective",
       source: "slash",
       action,
-      ...(expectedText === undefined ? {} : { text: expectedText, limits: { noProgressTurnLimit: 3 } })
+      ...(expectedText === undefined ? {} : { text: expectedText })
     });
+    expect(owner.firstInputDisposition).not.toHaveProperty("limits");
   });
 
   it("offers /goal for managed dialogue creation", async () => {
@@ -267,9 +268,9 @@ describe("NewSessionPage typed slash commands", () => {
       kind: "objective",
       source: "dialog",
       action: "set",
-      text: "Finish from the explicit dialog",
-      limits: { noProgressTurnLimit: 3 }
+      text: "Finish from the explicit dialog"
     });
+    expect(owner.firstInputDisposition).not.toHaveProperty("limits");
   });
 
   it("lets the explicit Add action bypass a loaded /goal Skill, accepts an empty composer, and clears accepted draft media", async () => {

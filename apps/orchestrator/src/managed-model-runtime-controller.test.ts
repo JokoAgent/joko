@@ -57,7 +57,7 @@ class FakeRuntimeManager implements ManagedModelRuntimeManagerPort {
   runtimePreflight(_owner: RuntimeOwnerGeneration, _freeDiskBytes?: number): RuntimePreflight {
     return { allowed: true, memory: "sufficient", disk: "sufficient", requiredDiskBytes: 2_048 };
   }
-  modelPreflight(_owner: RuntimeOwnerGeneration, _catalogId: string, _freeDiskBytes?: number): RuntimePreflight {
+  modelPreflight(_owner: RuntimeOwnerGeneration, _catalog: string | CuratedLocalModel, _freeDiskBytes?: number): RuntimePreflight {
     return { allowed: true, memory: "sufficient", disk: "sufficient", requiredDiskBytes: 2_048 };
   }
   installProgress(_owner: RuntimeOwnerGeneration) { return this.installValue; }
@@ -109,6 +109,7 @@ describe("ManagedModelRuntimeController", () => {
 
   it("projects installed, curated and resumable state entirely through capabilities", async () => {
     const manager = new FakeRuntimeManager();
+    const observed = vi.spyOn(manager, "modelPreflight");
     const controller = new ManagedModelRuntimeController({ manager, owner, freeDiskBytes: async () => 50_000, now: () => 100 });
     const snapshot = await controller.snapshot();
     expect(snapshot).toMatchObject({
@@ -127,6 +128,7 @@ describe("ManagedModelRuntimeController", () => {
       catalog: [{ id: "recommended-a", recommended: true, preflight: { allowed: true } }]
     });
     expect(snapshot.revision).toBe(1n);
+    expect(observed).toHaveBeenCalledWith(owner, expect.objectContaining({ id: "recommended-a", libraryName: "recommended:a" }), 50_000);
     expect((await controller.snapshot()).revision).toBe(1n);
   });
 

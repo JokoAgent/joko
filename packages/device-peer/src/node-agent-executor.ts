@@ -24,10 +24,12 @@ import { clone, create, toBinary } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import {
   isRemoteDesktopClipboardVersion,
+  menubarSetupPatch,
   DevicePeerAcknowledgementSchema,
   DevicePeerCapabilityKind,
   HostedAgentPeerMethod,
   type DevicePeerCommand,
+  DevicePeerDesktopSetupSettingResultSchema,
   DevicePeerDirectoriesResultSchema,
   DevicePeerDirectoryAvailability,
   DevicePeerDirectoryCreatedResultSchema,
@@ -119,6 +121,7 @@ import { isRemoteDesktopCredentialHandle, isRemoteDesktopCredentialRequest, isRe
 import { remoteDesktopHostIceServersFromContract } from "./remote-desktop-ice-config.js";
 import {
   DevicePeerRemoteDesktopHostError,
+  type DevicePeerDesktopSetupPort,
   type DevicePeerNativeAgentPort,
   type DevicePeerRemoteDesktopHostPort,
   type DevicePeerFileStat,
@@ -212,6 +215,7 @@ export interface NodeDevicePeerAgentExecutorOptions {
   /** Omit outside the trusted Desktop Main host or while local opt-in is off. */
   readonly remoteDesktop?: DevicePeerRemoteDesktopHostPort;
   readonly nativeAgents?: DevicePeerNativeAgentPort;
+  readonly desktopSetup?: DevicePeerDesktopSetupPort;
   /** Process-local executable identities. Reserved runtime tokens are resolved
    * only here and are never persisted in Target or Session bindings. */
   readonly runtimeExecutables?: NodeDevicePeerRuntimeExecutableMap;
@@ -253,6 +257,7 @@ export class NodeDevicePeerAgentExecutor {
   readonly #terminals: DevicePeerTerminalTransportPort | undefined;
   readonly #remoteDesktop: DevicePeerRemoteDesktopHostPort | undefined;
   readonly #nativeAgents: DevicePeerNativeAgentPort | undefined;
+  readonly #desktopSetup: DevicePeerDesktopSetupPort | undefined;
   readonly #stopClipboardAuthority: (() => void) | undefined;
   readonly #runtimeExecutables: NodeDevicePeerRuntimeExecutableMap;
   readonly #observeRetirement: NodeDevicePeerAgentExecutorOptions["observeRetirement"];
@@ -273,6 +278,7 @@ export class NodeDevicePeerAgentExecutor {
     this.#terminals = options.terminals;
     this.#remoteDesktop = options.remoteDesktop;
     this.#nativeAgents = options.nativeAgents;
+    this.#desktopSetup = options.desktopSetup;
     const clipboardSignal = new AbortController().signal;
     this.#stopClipboardAuthority = this.#remoteDesktop?.onClipboardAuthorityChanged?.(() => {
       const state = this.#remoteDesktopClipboardTransfer;
@@ -292,6 +298,7 @@ export class NodeDevicePeerAgentExecutor {
       ...(this.#terminals === undefined ? [] : [DevicePeerCapabilityKind.TERMINAL]),
       DevicePeerCapabilityKind.FORWARDING,
       ...(this.#remoteDesktop === undefined ? [] : [DevicePeerCapabilityKind.REMOTE_DESKTOP]),
+      ...(this.#desktopSetup === undefined ? [] : [DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS]),
       ...(this.#nativeAgents === undefined ? [] : [DevicePeerCapabilityKind.NATIVE_AGENTS]),
       ...(this.#nativeAgents?.supportsExtensionSync === true ? [DevicePeerCapabilityKind.EXTENSION_SYNC] : []),
       ...(this.#nativeAgents?.supportsCollaborationWorkers === true ? [DevicePeerCapabilityKind.COLLABORATION_WORKERS] : [])
@@ -404,6 +411,28 @@ export class NodeDevicePeerAgentExecutor {
     output: AgentOutput
   ): Promise<AgentPayload | undefined> {
     switch (command.action.case) {
+      case "readDesktopSetupSettings":
+      case "applyDesktopSetupSetting": {
+        if (!this.#desktopSetup) throw agentError(DevicePeerFailureCode.CAPABILITY_UNAVAILABLE, false);
+        const check = () => { this.#assertActive(); signal.throwIfAborted(); };
+        check();
+        if (command.action.case === "readDesktopSetupSettings") {
+          return { case: "desktopSetupSettings", value: await this.#desktopSetup.read(check) };
+        }
+        const action = command.action.value;
+        const receipt = await this.#desktopSetup.apply(action, command.controllerDeviceId, check);
+        check();
+        if (action.group.case === "menubar") {
+          if (typeof receipt === "boolean" || ![receipt.appliedFields, receipt.retainedFields].every(n => Number.isInteger(n) && n >= 0)
+            || receipt.appliedFields + receipt.retainedFields !== Object.keys(menubarSetupPatch(action.group.value)).length) {
+            throw agentError(DevicePeerFailureCode.CAPABILITY_UNAVAILABLE, false);
+          }
+        } else if (typeof receipt !== "boolean") throw agentError(DevicePeerFailureCode.CAPABILITY_UNAVAILABLE, false);
+        return { case: "desktopSetupSetting", value: create(DevicePeerDesktopSetupSettingResultSchema, {
+          operationId: action.operationId, ownerDeviceId: action.ownerDeviceId,
+          ...(typeof receipt === "boolean" ? { copied: receipt } : { copied: receipt.appliedFields > 0, ...receipt })
+        }) };
+      }
       case "invokeHostedAgent": {
         if (!this.#nativeAgents) throw agentError(DevicePeerFailureCode.CAPABILITY_UNAVAILABLE, false);
         const bytes = await this.#nativeAgents.invoke(command.action.value.method, command.action.value.requestBytes, signal,
@@ -1907,6 +1936,8 @@ interface RemoteDesktopClipboardTransferState {
 
 export function devicePeerCommandSpecification(action: DevicePeerCommand["action"]): CommandSpecification | undefined {
   const byAction: Record<Exclude<DevicePeerCommand["action"]["case"], "invokeHostedAgent" | undefined>, CommandSpecification> = {
+    readDesktopSetupSettings: readOnly(DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS),
+    applyDesktopSetupSetting: effect(DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS),
     listRecentDirectories: readOnly(DevicePeerCapabilityKind.FILES),
     listDirectories: readOnly(DevicePeerCapabilityKind.FILES),
     inspectDirectory: readOnly(DevicePeerCapabilityKind.FILES),
@@ -1984,6 +2015,21 @@ function commandSpecification(command: DevicePeerCommand, capabilities: readonly
 
 function validateCommandInput(command: DevicePeerCommand): void {
   switch (command.action.case) {
+    case "readDesktopSetupSettings":
+      requireResourceId(command.controllerDeviceId);
+      return;
+    case "applyDesktopSetupSetting":
+      requireResourceId(command.controllerDeviceId);
+      requireResourceId(command.action.value.ownerDeviceId);
+      requireResourceId(command.action.value.connectionId);
+      requireResourceId(command.action.value.operationId);
+      if (!command.action.value.group.case) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+      if (command.action.value.group.case === "menubar") {
+        const group = command.action.value.group.value;
+        if (group.ownerDeviceId !== command.action.value.ownerDeviceId) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+        try { menubarSetupPatch(group); } catch { throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false); }
+      }
+      return;
     case "invokeHostedAgent":
       remoteDesktopControllerId(command.controllerDeviceId);
       if (command.action.value.method === HostedAgentPeerMethod.EXTENSION_SYNC && command.action.value.requestBytes.byteLength > 96 * 1024) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);

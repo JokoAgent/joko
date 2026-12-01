@@ -19,6 +19,7 @@ import {
   snapshotNativeSkills,
   nativeTextInferenceImages,
   modelAutoCompactionThreshold,
+  modelImageInputOverride,
   assertHostedExecution,
   type ApprovedSkillResolver,
   type ApprovedSkillSeed,
@@ -2101,6 +2102,11 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         phase: "dispatch",
         recovery: "Keep the input and explicitly send it as a new prompt after refreshing the task."
       });
+    }
+    if (input.images.length && modelImageInputOverride(context, context.modelSelection?.providerId ?? runtime.providerId,
+      context.modelSelection?.modelId ?? runtime.modelId) === false) {
+      throw adapterError({ code: "CODEX_MODEL_IMAGE_INPUT_DISABLED", message: "Image input is disabled for this model.", phase: "dispatch",
+        recovery: "Select an image-capable model or change this model's image input setting." });
     }
     if (yieldDispatch === undefined && (runtime.yieldContinuation !== undefined
       || runtime.yieldContinuationStartFlight !== undefined)) {

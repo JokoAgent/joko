@@ -13,6 +13,23 @@ beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); window.local
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals(); resetModelPickerPreferencesForTests(); });
 
 describe("ProviderSettings model advanced journey", () => {
+  it("applies a catalog image correction to the original aliases and restores their separate native defaults", async () => {
+    const observed = { revision: 1n, sourceRevision: "native-catalog", mixed: true, mixedDefaults: true, effectiveMixed: true, canConfigure: true };
+    const get = vi.fn(async () => observed);
+    const set = vi.fn(async (_routes, view, enabled) => ({ ...view, enabled, revision: view.revision + 1n, mixed: false }));
+    await mount({ getModelImageInputOverride: get, setModelImageInputOverride: set }); await open();
+    const picker = required(document.querySelector<HTMLButtonElement>('[aria-label="Image input"]'));
+    expect(picker.textContent).toContain("Varies by route");
+    const routes = { backendId: "a", providerId: "provider", modelId: "model-primary",
+      relatedTargets: [{ backendId: "b", providerId: "provider", modelId: "model-secondary" }] };
+    expect(get).toHaveBeenCalledWith(routes, expect.any(AbortSignal));
+    await selectProtocol(picker, "Unsupported");
+    expect(set).toHaveBeenCalledWith(routes, observed, false, expect.any(AbortSignal));
+    expect(picker.textContent).toContain("Unsupported");
+    await selectProtocol(picker, "Follow catalog (Varies by route)");
+    expect(set).toHaveBeenLastCalledWith(routes, expect.objectContaining({ enabled: false, revision: 2n }), undefined, expect.any(AbortSignal));
+  });
+
   it("shows a saved override and its conflict after reference prices disappear", async () => {
     const get = vi.fn(async (): Promise<ModelPriceOverrideView> => ({
       backendId: "a", providerId: "provider", modelId: "model-primary",
@@ -246,7 +263,8 @@ async function mount(overrides: Record<string, unknown> = {}, managed?: ManagedM
   const config = configuration();
   const snapshot: AppSnapshot = { ...emptySnapshot(), models: [model("a", "model-primary", modelOverrides), model("b", "model-secondary", { efforts: ["low", "medium"], metadata: { defaultEffort: "medium", outboundProtocol: "anthropic-messages", protocolMode: "compatibility" } })],
     backends: ["a", "b"].map(id => ({ id, name: `Runtime ${id}`, version: "1", health: "healthy",
-      capabilities: new Map(id === "b" && secondaryWorkingContext ? [["model.working_context", { name: "model.working_context", supported: true, options: [] }]] : []),
+      capabilities: new Map([["input.image", { name: "input.image", supported: true, options: [] }], ...(id === "b" && secondaryWorkingContext
+        ? [["model.working_context", { name: "model.working_context", supported: true, options: [] }] as const] : [])]),
       providerRuntimeSupport: { protocols: ["openaiChat", "anthropic"], fields: ["modelCompatibility"] } })),
     providers: ["a", "b"].map(backendId => ({ backendId, id: "provider", name: "Provider", kind: "customEndpoint", compatibility: "openaiChat", authenticationState: "notRequired", endpoint: "https://provider.invalid/v1", ownerManaged: true, supportsLogin: false, supportsLogout: false, supportsRefresh: false, supportsModelRefresh: false, capabilities: new Set(), credentialSurfaces: [], loginMethods: [], routingEnabled: true })),
     ...(managed === undefined ? {} : { managedModelRuntimes: [managed] }), settings: { ...emptySnapshot().settings, providers: [config],

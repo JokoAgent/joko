@@ -171,6 +171,7 @@ export * from "./partner-identity.js";
 export * from "./partner-identity-messages.js";
 export * from "./partner-network-failure.js";
 export * from "./desktop-menu-bar.js";
+export * from "./desktop-menu-bar-setup.js";
 export * from "./desktop-menu-bar-projection.js";
 export * from "./desktop-menu-bar-messages.js";
 export * from './remote-desktop-ice-limits.js';

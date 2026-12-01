@@ -3484,6 +3484,7 @@ function BackendSettings({ controller, snapshot, runAction, showHeading = true, 
             models={backendModels}
             ownerId={modelPreferenceOwnerId(controller.state.activeProfile?.serverId)}
             favoriteSettings={snapshot.settings.modelFavorites}
+            providerOrder={snapshot.settings.providerOrder?.keys}
             onMutateFavorite={controller.updateModelFavorites}
             value={selectedModel === undefined ? undefined : {
               backendId: selectedModel.backendId,
@@ -3596,12 +3597,38 @@ export function ProviderSettings({ controller, snapshot, runAction, onSuccess, i
     return () => abort.abort();
   }, [controller, pickerOwnerId]);
   const pickerPreferences = useModelPickerOwnerPreferences(pickerOwnerId);
+  const savedProviderOrder = snapshot.settings.providerOrder;
+  const displayOrder = savedProviderOrder?.keys.length ? savedProviderOrder.keys : pickerPreferences.providerOrder;
+  const orderRequest = useRef<symbol | undefined>(undefined);
+  const [orderFeedback, setOrderFeedback] = useState<"pending" | "failed">();
+  useLayoutEffect(() => {
+    setOrderFeedback(undefined);
+    return () => { orderRequest.current = undefined; };
+  }, [controller, pickerOwnerId, controller.state.activeProfile?.id]);
+  const saveProviderOrder = useCallback(async (rows: readonly ProviderSettingsEntry[], appendOnly: boolean) => {
+    if (!savedProviderOrder || pickerOwnerId === undefined || !rows.length) return false;
+    const request = Symbol();
+    orderRequest.current = request;
+    setOrderFeedback("pending");
+    try {
+      await controller.setProviderDisplayOrder(pickerOwnerId, savedProviderOrder.revision, rows.map(row => {
+        if (!row.runtime) throw new Error("Missing Provider runtime.");
+        return { backendId: row.runtime.backendId, providerId: row.runtime.id };
+      }), appendOnly);
+      if (orderRequest.current !== request) return false;
+      setOrderFeedback(undefined);
+      return true;
+    } catch {
+      if (orderRequest.current === request) setOrderFeedback("failed");
+      return false;
+    }
+  }, [controller, pickerOwnerId, savedProviderOrder]);
   const providerOrderingAvailable = configuredProviders.every((entry) => entry.runtime !== undefined);
   const orderedProviders = useMemo(
     () => providerOrderingAvailable
-      ? orderProviderSettingsEntries(configuredProviders, pickerPreferences.providerOrder)
+      ? orderProviderSettingsEntries(configuredProviders, displayOrder)
       : [...configuredProviders],
-    [configuredProviders, pickerPreferences.providerOrder, providerOrderingAvailable]
+    [configuredProviders, displayOrder, providerOrderingAvailable]
   );
   const selectedProviderId = selectedItem.startsWith("provider:") ? selectedItem.slice("provider:".length) : undefined;
   const selectedProviderEntry = configuredProviders.find((entry) => entry.id === selectedProviderId);
@@ -3641,18 +3668,19 @@ export function ProviderSettings({ controller, snapshot, runAction, onSuccess, i
     if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
   };
   useEffect(() => {
-    if (observedProviderIdsRef.current.ownerId !== pickerOwnerId) {
-      observedProviderIdsRef.current = { ownerId: pickerOwnerId, ids: new Set() };
+    const observationOwner = JSON.stringify([pickerOwnerId, controller.state.activeProfile?.id, savedProviderOrder?.revision.toString()]);
+    if (observedProviderIdsRef.current.ownerId !== observationOwner) {
+      observedProviderIdsRef.current = { ownerId: observationOwner, ids: new Set() };
     }
     if (pickerOwnerId === undefined || !providerOrderingAvailable) return;
     const observed = observedProviderIdsRef.current.ids;
-    const persisted = new Set(pickerPreferences.providerOrder);
-    const unrecorded = configuredProviders
-      .map((entry) => entry.id)
-      .filter((id) => !observed.has(id) && !persisted.has(id));
+    const persisted = new Set(savedProviderOrder?.keys ?? pickerPreferences.providerOrder);
+    const unrecorded = configuredProviders.filter(entry => !observed.has(entry.id) && !persisted.has(entry.id));
     for (const entry of configuredProviders) observed.add(entry.id);
-    for (const id of unrecorded) setProviderDisplayOrder(pickerOwnerId, [id]);
-  }, [configuredProviders, pickerOwnerId, pickerPreferences.providerOrder, providerOrderingAvailable]);
+    if (savedProviderOrder) {
+      if (unrecorded.length) void saveProviderOrder(unrecorded, true);
+    } else for (const entry of unrecorded) setProviderDisplayOrder(pickerOwnerId, [entry.id]);
+  }, [configuredProviders, controller.state.activeProfile?.id, pickerOwnerId, pickerPreferences.providerOrder, providerOrderingAvailable, savedProviderOrder, saveProviderOrder]);
   useEffect(() => {
     if (autoRefreshRequestedRef.current) return;
     autoRefreshRequestedRef.current = true;
@@ -3790,14 +3818,19 @@ export function ProviderSettings({ controller, snapshot, runAction, onSuccess, i
           {orderedProviders.length > 1 && <p className="provider-master__hint">{t("settings.providerOrderHint")}</p>}
           {orderedProviders.length > 0 && <ProviderOrderList
             items={orderedProviders}
-            disabled={pickerOwnerId === undefined || orderedProviders.length < 2 || orderedProviders.some((entry) => entry.runtime === undefined)}
+            disabled={pickerOwnerId === undefined || orderedProviders.length < 2 || !providerOrderingAvailable || orderFeedback === "pending"}
             labels={{
               list: t("settings.providerOrder"),
               reorder: (name) => t("settings.providerOrderReorder", { name }),
               moved: (name, position, total) => t("settings.providerOrderMoved", { name, position, total }),
               changed: t("settings.providerOrderChanged")
             }}
-            onReorder={(ids) => setProviderDisplayOrder(pickerOwnerId, providerIdsForSettingsOrder(orderedProviders, ids))}
+            onReorder={(ids) => {
+              const visible = providerIdsForSettingsOrder(orderedProviders, ids);
+              if (!savedProviderOrder) return setProviderDisplayOrder(pickerOwnerId, visible);
+              const byId = new Map(orderedProviders.map(entry => [entry.id, entry]));
+              return saveProviderOrder(visible.map(id => byId.get(id)!), false);
+            }}
             renderItem={(entry) => {
               const provider = entry.provider;
               const runtime = entry.runtime;
@@ -3831,6 +3864,7 @@ export function ProviderSettings({ controller, snapshot, runAction, onSuccess, i
           {orderedProviders.length === 0 && detectedProviders.length === 0 && <p className="provider-master__empty">{t("settings.noProviders")}</p>}
         </div>
         {orderedProviders.length > 0 && pickerOwnerId === undefined && <p className="provider-master__warning" role="status">{t("settings.providerOrderUnavailable")}</p>}
+        {orderFeedback === "failed" && <p className="provider-master__warning" role="alert">{t("settings.providerOrderSaveFailed")}</p>}
         <div className="provider-master__footer"><Button onClick={() => setAddWizardOpen(true)}><CirclePlus aria-hidden="true" />{t("settings.addProvider")}</Button></div>
       </aside>
       <div className="provider-detail">

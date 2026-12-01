@@ -409,11 +409,12 @@ function CatalogModelCard({
   readonly onCancel: () => void;
 }): JSX.Element {
   const active = transfer !== undefined && (!transfer.done || transfer.phase === "paused");
+  const description = model.descriptions?.[locale] ?? model.descriptions?.en;
   return <article className="managed-model-runtime-model-card">
     <div className="managed-model-runtime-model-card__top">
       <div><div className="managed-model-runtime-model-title"><strong>{model.displayName}</strong>{model.repositoryModel === undefined ? <PackagingTag name={model.name} /> : <Pill>GGUF · {model.quantization}</Pill>}{best && <Pill tone="accent">{text.bestForYou}</Pill>}</div>
         <span>{model.name}</span>
-        {model.descriptions?.[locale === "zh-CN" ? "zh-CN" : "en"] !== undefined && <small>{model.descriptions[locale === "zh-CN" ? "zh-CN" : "en"]}</small>}
+        {description && <small>{description}</small>}
         <small>{formatBytes(model.sizeBytes)} · {text.memoryHint(model.minimumMemoryGb)}</small>
         {model.preflight.memory === "constrained" && <small className="managed-model-runtime-warning">{text.memoryWarning(model.minimumMemoryGb)}</small>}
         {model.preflight.disk === "insufficient" && <small className="managed-model-runtime-warning">{text.diskWarning}</small>}

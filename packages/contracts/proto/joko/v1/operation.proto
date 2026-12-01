@@ -261,6 +261,8 @@ message OperationMutation {
     UpdateGoalSettingsMutation update_goal_settings = 239;
     SetGlobalMemoryTidyCadenceMutation set_global_memory_tidy_cadence = 240;
     RunGlobalMemoryTidyMutation run_global_memory_tidy = 241;
+    SetClaudeCompactionPreferenceMutation set_claude_compaction_preference = 242;
+    SetProviderDisplayOrderMutation set_provider_display_order = 243;
   }
 }
 
@@ -286,12 +288,28 @@ message ApplySetupSettingsGroupMutation {
     SetupModelVisibility model_visibility = 9;
     SetupModelPriceOverrides model_price_overrides = 10;
     SetupGoalSettings goal = 11;
+    SetupCompactionSettings compaction = 12;
+    ProviderDisplayOrder provider_order = 13;
+    SetupToggleSetting silent_stop_auto_resume = 14;
+    SetupModelCatalogOverrides model_catalog_overrides = 15;
+    SetupDesktopToggleSetting auto_update = 16;
+    SetupDesktopToggleSetting update_channel = 17;
+    SetupDesktopMenubarSetting menubar = 18;
   }
 }
 
 message UpdateGoalSettingsMutation {
   SetupGoalSettings patch = 1;
   bool reset_all = 2;
+}
+
+message SetProviderDisplayOrderMutation {
+  // Binds the catalog observed by the caller to its original node.
+  string server_id = 1;
+  Revision expected_revision = 2;
+  repeated ProviderDisplayOrderEntry visible_providers = 3;
+  // Observation appends first-seen Providers without changing existing slots.
+  bool append_only = 4;
 }
 
 message SetGlobalMemoryTidyCadenceMutation {
@@ -302,6 +320,13 @@ message SetGlobalMemoryTidyCadenceMutation {
 }
 
 message RunGlobalMemoryTidyMutation {}
+
+message SetClaudeCompactionPreferenceMutation {
+  oneof choice {
+    double pct = 1;
+    bool restore_default = 2;
+  }
+}
 
 message UpdateProviderAccountResetSettingsMutation {
   string backend_id = 1;

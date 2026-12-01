@@ -17,7 +17,7 @@ import { nativeTaskStatusAvatar } from "./native-task-status-avatar.js";
 import { readDesktopMenuBarUsage, type DesktopMenuBarSource, type DesktopMenuBarUsage } from "./desktop-menu-bar.js";
 import { bindPortableSessionImportApi } from "./portable-session-import-connection.js";
 import { copyPortableTask, taskCopyDestination, taskCopySourceSupported, type TaskCopyApi, type TaskCopyChannel, type TaskCopySelection } from "./task-copy-ui.js";
-import { createSetupMigrationPlan, setupGroupReceipt, type SetupGroupOperation, type SetupMigrationApi } from "./setup-migration.js";
+import { createSetupMigrationPlan, hasMenubarSettings, setupGroupReceipt, type SetupGroupOperation, type SetupMigrationApi } from "./setup-migration.js";
 import { memoryTidyReceipt, type MemoryTidyApi } from "./memory-tidy.js";
 import { firstPortablePreview } from "./setup-first-preview.js";
 import { bindExtensionSettingsOperationJournal, extensionSettingsProfileKey } from "./extension-settings-operation.js";
@@ -3254,7 +3254,7 @@ export function useAppController(): AppController {
     };
     const sources = state.profiles.filter((source, i, all) => source.serverId !== destination.serverId && !machineCacheRevoked(source)
       && all.findIndex(candidate => candidate.serverId === source.serverId && !machineCacheRevoked(candidate)) === i);
-    const check = async (original: SetupGroupOperation, signal: AbortSignal) => {
+    const check = async (original: SetupGroupOperation, signal: AbortSignal, retry = false) => {
       assertDestination();
       if (!(await local.pendingSetupSettingsGroups(destination)).some(record => record.groupId === original.groupId && record.operationId === original.operationId)) {
         throw new Error("The original settings operation is no longer pending.");
@@ -3268,11 +3268,18 @@ export function useAppController(): AppController {
         throw error;
       }
       assertDestination(); signal.throwIfAborted();
-      const receipt = setupGroupReceipt(destination.id, original, operation);
+      let receipt = setupGroupReceipt(destination.id, original, operation);
+      if (retry && receipt.state === "pending" && operation && (original.groupId === "autoUpdate" || original.groupId === "updateChannel" || original.groupId === "menubar")
+        && artifactGateway.retryDesktopSetupOperation) {
+        operation = await artifactGateway.retryDesktopSetupOperation(operation, signal);
+        assertDestination(); signal.throwIfAborted();
+        receipt = setupGroupReceipt(destination.id, original, operation);
+      }
       if (receipt.state !== "pending") await local.finishSetupSettingsGroup(destination, original);
       return receipt;
     };
     const api: SetupMigrationApi = { owner: JSON.stringify([owner, linkGatewayGeneration]), destination, sources, check,
+      retryDesktop: (original, signal) => check(original, signal, true),
       firstPreview: state.setupEntryGeneration !== linkGatewayGeneration ? undefined : async (signal, visible) => {
         const current = () => { signal.throwIfAborted(); assertDestination(); };
         current();
@@ -3318,6 +3325,12 @@ export function useAppController(): AppController {
         };
         const incoming = await readSource(signal, requireSetupItems); assertCurrent();
         const snapshot = snapshotRef.current;
+        let destinationOverrides = snapshot.settings.setupOverrides;
+        if ((incoming.autoUpdate?.enabled !== undefined || incoming.updateChannel?.enabled !== undefined || hasMenubarSettings(incoming.menubar)
+          || incoming.modelCatalogOverrides?.localModels || incoming.modelCatalogOverrides?.baseModels) && artifactGateway.readSetupOverrides) {
+          destinationOverrides = await artifactGateway.readSetupOverrides(signal) ?? destinationOverrides;
+          assertCurrent(); signal.throwIfAborted();
+        }
         const priceModels: { backendId: string; providerId: string; modelId: string }[] = [];
         const priceEntries = incoming.modelPriceOverrides?.entries ?? [];
         if (snapshot.settings.setupOverrides?.modelPriceOverrides?.entries.length === 0) {
@@ -3333,7 +3346,7 @@ export function useAppController(): AppController {
           }
           assertCurrent(); signal.throwIfAborted();
         }
-        return createSetupMigrationPlan({ sourceOwner: remoteMachineProfileKey(source), source: incoming, destination: snapshot.settings.setupOverrides, readSource, assertCurrent,
+        return createSetupMigrationPlan({ sourceOwner: remoteMachineProfileKey(source), source: incoming, destination: destinationOverrides, readSource, assertCurrent,
           destinationModels: { models: snapshot.models.filter(model => model.available && model.routingEnabled !== false),
             auxiliaryRoutes: snapshot.settings.auxiliaryText.options.filter(option => option.available).map(option => option.route),
             subagents: snapshot.settings.subagentModels, priceModels,
@@ -4855,6 +4868,8 @@ export function useAppController(): AppController {
     controlManagedRepositoryDownload: (runtimeId, transferId, model, action) => gateway().controlManagedRepositoryDownload(runtimeId, transferId, model, action),
     getManagedModelContext: (runtimeId, target, signal) => gateway().getManagedModelContext(runtimeId, target, signal),
     getModelWorkingContext: (target, signal) => gateway().getModelWorkingContext(target, signal),
+    getModelImageInputOverride: (target, signal) => gateway().getModelImageInputOverride(target, signal),
+    setModelImageInputOverride: (target, observed, enabled, signal) => gateway().setModelImageInputOverride(target, observed, enabled, signal),
     setModelWorkingContext: (target, observed, tokens, signal) => gateway().setModelWorkingContext(target, observed, tokens, signal),
     resetModelWorkingContext: (target, observed, signal) => gateway().resetModelWorkingContext(target, observed, signal),
     setModelAutoCompactionThreshold: (target, observed, percent, signal) => gateway().setModelAutoCompactionThreshold(target, observed, percent, signal),
@@ -5206,10 +5221,12 @@ export function useAppController(): AppController {
     updateSubagentModelSettings: (backendId, model, expectedRevision) => gateway().updateSubagentModelSettings(backendId, model, expectedRevision),
     updateSubagentSmartRouting: (backendId, enabled, expectedRevision) => gateway().updateSubagentSmartRouting(backendId, enabled, expectedRevision),
     updateModelFavorites: (change, expectedRevision) => gateway().updateModelFavorites(change, expectedRevision),
+    setProviderDisplayOrder: (serverId, revision, entries, appendOnly) => gateway().setProviderDisplayOrder(serverId, revision, entries, appendOnly),
     resetPromptRecommendationSettings: () => gateway().resetPromptRecommendationSettings(),
     updateLanguageToolSettings: (enabled) => gateway().updateLanguageToolSettings(enabled),
     updateToolPolicySettings: (toolProviderId, targetId, patch) => gateway().updateToolPolicySettings(toolProviderId, targetId, patch),
     updateGoalSettings: async (patch) => catalogGateway().updateGoalSettings(patch),
+    setClaudeCompactionPreference: async (pct) => catalogGateway().setClaudeCompactionPreference(pct),
     updateAgentResourceSettings: async (patch) => catalogGateway().updateAgentResourceSettings(patch),
     updateCollaborationSettings: (patch) => gateway().updateCollaborationSettings(patch),
     updateGitSafetySettings: (patch) => gateway().updateGitSafetySettings(patch),

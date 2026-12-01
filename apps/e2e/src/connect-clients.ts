@@ -14,6 +14,7 @@ import {
   HostedAgentService,
   ExtensionService,
   InteractionService,
+  ManagedModelRuntimeService,
   MessagingService,
   OperationService,
   ObjectiveService,
@@ -68,6 +69,7 @@ export interface E2eClients {
   readonly queue: Client<typeof QueueService>;
   readonly scheduler: Client<typeof SchedulerService>;
   readonly interaction: Client<typeof InteractionService>;
+  readonly managedModelRuntime: Client<typeof ManagedModelRuntimeService>;
   readonly messaging: Client<typeof MessagingService>;
   readonly workspace: Client<typeof WorkspaceContractService>;
   readonly artifact: Client<typeof ArtifactService>;
@@ -130,6 +132,7 @@ export function createE2eClients(baseUrl: string, authKey?: string, timeoutMs = 
     queue: createClient(QueueService, transport),
     scheduler: createClient(SchedulerService, transport),
     interaction: createClient(InteractionService, transport),
+    managedModelRuntime: createClient(ManagedModelRuntimeService, transport),
     messaging: createClient(MessagingService, transport),
     workspace: createClient(WorkspaceContractService, transport),
     artifact: createClient(ArtifactService, transport),

@@ -301,7 +301,7 @@ export function resolveMobileRuntimeControls(
     surfaceOwnerKey,
     session,
     backend,
-    models: validRoutes,
+    models: orderMobileProviderRoutes(validRoutes, owner.settings),
     ...(currentModel === undefined ? {} : { currentModel }),
     canListModels,
     canSwitchModel,
@@ -329,7 +329,7 @@ export function resolveMobileSharedRuntimeControls(detail: Snapshot | undefined,
     return route ? [route] : [];
   }).sort(compareModelRoutes);
   const current = session.model, route = models.find(model => model.providerId === current?.model?.providerId && model.modelId === current?.model?.modelId);
-  return { authorityKey, surfaceOwnerKey: authorityKey, session, backend, models,
+  return { authorityKey, surfaceOwnerKey: authorityKey, session, backend, models: orderMobileProviderRoutes(models, detail.settings),
     currentModel: current?.model ? { providerId: current.model.providerId, providerName: route?.providerName ?? current.model.providerId,
       modelId: current.model.modelId, displayName: route?.displayName ?? current.model.modelId,
       effortId: current.effortId || undefined, fastMode: decodeModelSpeed(current), route, selectable: !!route } : undefined,
@@ -418,7 +418,7 @@ export function resolveMobileNewTaskExecutionAuthority(
   const permissionModes = advertisedPermissionModes(backend);
   return {
     backend,
-    models,
+    models: orderMobileProviderRoutes(models, owner.settings),
     canSelectModel,
     canSetEffort,
     canSetFastMode,
@@ -842,6 +842,16 @@ export function mobileModelSupportsSpeed(route: Pick<MobileModelRoute, "supports
 
 export function resolveMobileModelSpeed(route: Pick<MobileModelRoute, "supportsFastMode" | "supportsUltrafastMode">, value: boolean | "ultrafast" | undefined, enabled = true): boolean | "ultrafast" {
   return enabled && value !== undefined && mobileModelSupportsSpeed(route, value) ? value : false;
+}
+
+/** Only reorders routes that the current authenticated catalog actually exposes. */
+export function orderMobileProviderRoutes<T extends Pick<MobileModelRoute, "backendId" | "providerId">>(models: T[], settings: Snapshot["settings"]): T[] {
+  const entries = settings?.providerOrder?.order?.entries;
+  if (!entries?.length) return models;
+  const key = (entry: Pick<MobileModelRoute, "backendId" | "providerId">) => JSON.stringify([entry.backendId, entry.providerId]);
+  const positions = new Map(entries.map((entry, index) => [key(entry), index]));
+  const position = (model: T) => positions.get(key(model)) ?? Number.MAX_SAFE_INTEGER;
+  return models.sort((left, right) => position(left) - position(right));
 }
 
 function compareModelRoutes(left: MobileModelRoute, right: MobileModelRoute): number {

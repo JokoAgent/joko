@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { buildMenubarView, capabilityNames, MENU_BAR_MESSAGES, type MenubarSettings, type MenubarView, type MenubarSourceInput,
+import { buildMenubarView, capabilityNames, mapMenubarSourceLists, MENU_BAR_MESSAGES, type MenubarSourcePreferenceAlias, type MenubarSettings, type MenubarView, type MenubarSourceInput,
   type MenubarSubscriptionInput, type MenubarTaskActivity, type MenubarTaskInput, type MenubarUsageScopeInput, type MenubarHarness } from "@joko/contracts";
 import type { AppController, ControllerState } from "./controller.js";
 import type { AppSnapshot, ConnectionProfile, OperationApi, PartnerProfileView, ProviderRuntimeView, SessionView, UsageHistoryView, UsageReportEntryView,
@@ -25,7 +25,8 @@ export interface DesktopMenuBarRoute { readonly source: DesktopMenuBarSource; re
   readonly activity?: true; readonly partnerId?: string }
 export interface DesktopMenuBarProviderRoute { readonly source: DesktopMenuBarSource; readonly backendId: string; readonly providerId: string; readonly modelId: string }
 export interface DesktopMenuBarProjection { readonly view: MenubarView; readonly routes: ReadonlyMap<string, DesktopMenuBarRoute>;
-  readonly providerRoutes: ReadonlyMap<string, DesktopMenuBarProviderRoute>; readonly sourceKeys: ReadonlySet<string> }
+  readonly providerRoutes: ReadonlyMap<string, DesktopMenuBarProviderRoute>; readonly sourceKeys: ReadonlySet<string>;
+  readonly sourcePreferenceAliases: readonly MenubarSourcePreferenceAlias[] }
 const MARK = "joko:mark";
 const unreadActivityLifetimeMs = 4 * 60 * 60 * 1_000;
 const text = (value: string): string => value.replace(/[\u0000-\u001f\u007f]/gu, " ").slice(0, 4096);
@@ -127,12 +128,18 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
   const today = input.sources.map(source => input.readings.get(desktopMenuBarSourceKey(source))?.value?.history.days.at(-1)?.day).find(Boolean) ?? dayKey(input.now);
   const end = Date.parse(`${today}T00:00:00Z`);
   const days = Array.from({ length: 90 }, (_, index) => new Date(end - (89 - index) * 86_400_000).toISOString().slice(0, 10));
-  const currencies = new Set(input.sources.flatMap(source => {
+  const selected = input.sources.filter(source => source.selected), local = input.sources.filter(source => source.epoch === undefined);
+  const displayed = input.settings.scope === "local" ? local : selected;
+  const amounts = displayed.flatMap(source => {
     const reading = input.readings.get(desktopMenuBarSourceKey(source))?.value;
-    return reading ? [...reading.history.days, ...reading.tasks.map(task => task.summary)].flatMap(summary => summary.currencyTotals
-      .filter(total => total.usage.costMicros !== 0).map(total => total.currencyCode)) : [];
-  }));
-  const currency = currencies.size <= 1 ? [...currencies][0] ?? "USD" : "";
+    return reading ? [...reading.history.days, ...reading.history.modelDaily, ...reading.tasks.map(task => task.summary)].flatMap(summary => summary.currencyTotals) : [];
+  });
+  const recorded = new Set(amounts.map(total => total.currencyCode));
+  const charged = new Set(amounts.filter(total => total.usage.costMicros !== 0).map(total => total.currencyCode));
+  const currencies = charged.size ? charged : recorded;
+  const choice = input.settings.currency ?? "auto";
+  const currency = choice === "auto" ? currencies.size === 1 ? [...currencies][0]! : ""
+    : recorded.has(choice) ? choice : "";
   const moneySymbol = (currency === "USD" ? "$" : currency === "CNY" ? "¥" : currency ? `${currency} ` : "").slice(0, 32);
   const makeScope = (sources: readonly DesktopMenuBarSource[]): MenubarUsageScopeInput => {
     const daily = days.map(() => ({ money: [0, 0, 0] as [number, number, number], paid: 0, tokens: [0, 0, 0] as [number, number, number] }));
@@ -160,11 +167,17 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
     return { daily, models, devices: sources.slice(0, 500).map(source => ({ name: text(source.profile.name), isSelf: source.epoch === undefined,
       syncedAtMs: input.readings.get(desktopMenuBarSourceKey(source))?.value?.history.generatedAt ?? null })) };
   };
-  const selected = input.sources.filter(source => source.selected), local = input.sources.filter(source => source.epoch === undefined);
-  const displayed = input.settings.scope === "local" ? local : selected;
   const sources: MenubarSourceInput[] = [], tasks: MenubarTaskInput[] = [], routes = new Map<string, DesktopMenuBarRoute>(),
     providerRoutes = new Map<string, DesktopMenuBarProviderRoute>(), detailActions = new Map<string, { id: string; name: string }>();
   const activities: MenubarTaskActivity[] = [];
+  const aliases: MenubarSourcePreferenceAlias[] = [];
+  const aliasCounts = new Map<string, number>();
+  const aliasSource = async (localId: string, parts: readonly string[]) => {
+    const preferenceId = await opaque("preference", parts);
+    aliases.push({ localId, preferenceId });
+    aliasCounts.set(preferenceId, (aliasCounts.get(preferenceId) ?? 0) + 1);
+    aliasCounts.set(localId, (aliasCounts.get(localId) ?? 0) + 1);
+  };
   for (const source of displayed) {
     const reading = input.readings.get(desktopMenuBarSourceKey(source))?.value;
     const codexRoutes = new Set(source.snapshot.models.filter(model => model.source?.kind === "local" && model.source.nativeAdapterKind === "codex")
@@ -189,7 +202,10 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
           if (sources.length >= 500) break;
           const windows = account.windows.filter(window => window.resetsAtMs === null || window.resetsAtMs > input.now);
           if (!windows.length && !account.balances?.length) continue;
-          const id = await opaque("source", [...profileKey(source.profile), provider.backendId, "engine-account", account.id]);
+          // Previous plugin row IDs omitted the Provider. A matching slot name
+          // on another Provider cannot establish the provenance of that old ID.
+          const id = await opaque("source", [...profileKey(source.profile), provider.backendId, provider.id, "engine-account", account.id]);
+          await aliasSource(id, [source.profile.serverId, provider.backendId, provider.id, "engine-account", account.id]);
           if (actionId) detailActions.set(id, { id: actionId, name: brand });
           sources.push({ ...account, id, kind: "subscription", family: "generic", logoSvg: MARK, providerId: actionId ?? id,
             brand, windows, credits: null, creditsUnlimited: false, prepaidUsd: null,
@@ -204,6 +220,8 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
       for (let index = 0; index < rows.length && sources.length < 500; index++) {
         const row = rows[index], id = await opaque("source", [...profileKey(source.profile), provider.backendId, provider.id,
           buckets[index]?.id ?? ""]);
+        const bucket = codexSubscription ? undefined : buckets[index]?.id;
+        await aliasSource(id, [source.profile.serverId, provider.backendId, provider.id, ...(bucket ? ["bucket", bucket] : ["provider-default"])]);
         if (actionId) detailActions.set(id, { id: actionId, name: provider.name });
         const consuming = source.snapshot.sessions.some(session => ["running", "waiting", "retrying"].includes(session.state)
           && session.backendId === provider.backendId && session.model?.providerId === provider.id);
@@ -280,7 +298,8 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
     }
   }
   tasks.sort((a, b) => Number(b.running) - Number(a.running) || b.tokensToday - a.tokensToday);
-  const view = buildMenubarView({ nowMs: input.now, locale, moneySymbol, settings: input.settings, sources, tasks: tasks.slice(0, 500),
+  const uniqueAliases = aliases.filter(row => aliasCounts.get(row.preferenceId) === 1 && aliasCounts.get(row.localId) === 1);
+  const view = buildMenubarView({ nowMs: input.now, locale, moneySymbol, settings: mapMenubarSourceLists(input.settings, uniqueAliases, "local"), sources, tasks: tasks.slice(0, 500),
     usage: { days, scopes: { local: makeScope(local), all: makeScope(selected) } },
     updatedAtMs: displayed.reduce<number | null>((at, source) => {
       const generated = input.readings.get(desktopMenuBarSourceKey(source))?.value?.history.generatedAt;
@@ -314,7 +333,8 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
         ? `\n${text(source.profile.name)} 上次成功读取：${new Date(reading.value.history.generatedAt).toLocaleString(locale)}。`
         : `\n${text(source.profile.name)} last successful read: ${new Date(reading.value.history.generatedAt).toLocaleString(locale)}.`;
     }
-    if (!currency) view.usage.scopes[scope].note += locale === "zh-CN" ? "\n多币种金额不可比较，未合并金额。" : "\nAmounts in different currencies are not comparable; monetary totals are unavailable.";
+    if (!currency && choice === "auto" && currencies.size > 1) view.usage.scopes[scope].note += locale === "zh-CN" ? "\n多币种金额不可比较，未合并金额。" : "\nAmounts in different currencies are not comparable; monetary totals are unavailable.";
+    if (!currency && choice !== "auto") view.usage.scopes[scope].note += locale === "zh-CN" ? `\n未记录 ${choice} 原币金额。` : `\nNo amounts were recorded in ${choice}.`;
   }
   if (!currency) { view.statusTextByMode.today = null; view.statusTextByMode.task = null; }
   if (displayed.some(source => !input.readings.get(desktopMenuBarSourceKey(source))?.value || input.readings.get(desktopMenuBarSourceKey(source))?.failed)) {
@@ -367,10 +387,14 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
   if (omitted) for (const scope of ["local", "all"] as const) view.usage.scopes[scope].note += locale === "zh-CN"
     ? "\n部分条目超过菜单栏显示预算，请在应用中查看完整用量。" : "\nSome entries exceed the menu bar display budget; open the app for the complete usage report.";
   boundDisplay(view);
+  const visibleSources = new Set(view.manage.map(row => row.id));
+  const visibleAliases = uniqueAliases.filter(alias => visibleSources.has(alias.localId));
+  view.settings = mapMenubarSourceLists(input.settings, visibleAliases, "local");
   const visibleRouteIds = new Set([...view.tasks, ...(view.activities ?? [])].map(entry => entry.sessionId));
   return { view, routes: new Map([...routes].filter(([id]) => visibleRouteIds.has(id))),
     providerRoutes: new Map([...providerRoutes].filter(([id]) => Object.values(view.details).some(detail => detail.action.kind === "new-task" && detail.action.providerId === id))),
-    sourceKeys: new Set(input.sources.map(desktopMenuBarSourceKey)) };
+    sourceKeys: new Set(input.sources.map(desktopMenuBarSourceKey)),
+    sourcePreferenceAliases: visibleAliases };
 }
 
 function currentSource(source: DesktopMenuBarSource, state: ControllerState): AppSnapshot | undefined {
@@ -463,7 +487,7 @@ export function useDesktopMenuBar(controller: AppController, ownsProjection: boo
     let current = true;
     const publish = (value: DesktopMenuBarProjection): void => {
       if (!current) return; projection.current = value;
-      void api.publish({ ownerId: owner.current, revision: (++revision.current).toString(), view: value.view }).catch(() => undefined);
+      void api.publish({ ownerId: owner.current, revision: (++revision.current).toString(), view: value.view, sourcePreferenceAliases: value.sourcePreferenceAliases }).catch(() => undefined);
     };
     void projectDesktopMenuBar({ sources, readings, settings, locale: controller.state.effectiveLocale, now: Date.now(), visibleLocalSessionId }).then(publish).catch(() => {
       if (current) void projectDesktopMenuBar({ sources: [], readings: new Map(), settings,

@@ -103,7 +103,7 @@ function decimal(value: unknown): value is string { return typeof value === "str
 function timestamp(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0; }
 
 export function parseMenubarSettingsPatch(value: unknown): MenubarSettingsPatch {
-  if (!record(value) || !keys(value, [], ["enabled", "order", "hidden", "shown", "statusText", "lowAlert", "privacy", "scope"])) {
+  if (!record(value) || !keys(value, [], ["enabled", "order", "hidden", "shown", "statusText", "lowAlert", "privacy", "scope", "currency"])) {
     throw new TypeError("Invalid menu bar settings.");
   }
   for (const key of ["enabled", "lowAlert", "privacy"]) {
@@ -115,12 +115,13 @@ export function parseMenubarSettingsPatch(value: unknown): MenubarSettingsPatch 
       ids.some(id => !identity(id, 1024)) || new Set(ids).size !== ids.length)) throw new TypeError("Invalid menu bar source identities.");
   }
   if (value["statusText"] !== undefined && (typeof value["statusText"] !== "string" || !["icon", "lowest", "today", "task"].includes(value["statusText"])) ||
-    value["scope"] !== undefined && value["scope"] !== "local" && value["scope"] !== "all") throw new TypeError("Invalid menu bar display preference.");
+    value["scope"] !== undefined && value["scope"] !== "local" && value["scope"] !== "all"
+    || value["currency"] !== undefined && value["currency"] !== "auto" && value["currency"] !== "USD" && value["currency"] !== "CNY") throw new TypeError("Invalid menu bar display preference.");
   return structuredClone(value) as MenubarSettingsPatch;
 }
 
 export function parseMenubarSettings(value: unknown): MenubarSettings {
-  if (!record(value) || !keys(value, ["enabled", "order", "hidden", "shown", "statusText", "lowAlert", "privacy", "scope"]) ||
+  if (!record(value) || !keys(value, ["enabled", "order", "hidden", "shown", "statusText", "lowAlert", "privacy", "scope"], ["currency"]) ||
     ["enabled", "lowAlert", "privacy"].some(key => typeof value[key] !== "boolean") ||
     ["order", "hidden", "shown"].some(key => !Array.isArray(value[key])) ||
     typeof value["statusText"] !== "string" || typeof value["scope"] !== "string") {
@@ -140,7 +141,7 @@ export function parseMenubarState(value: unknown): MenubarState {
 
 /** Only a bounded presentation tree crosses the sandbox. No paths, SVG or executable actions. */
 export function parseMenubarSnapshot(value: unknown): DesktopMenubarSnapshot {
-  if (!record(value) || !keys(value, ["ownerId", "revision", "view"]) ||
+  if (!record(value) || !keys(value, ["ownerId", "revision", "view"], ["sourcePreferenceAliases"]) ||
     !identity(value["ownerId"], 256) || !decimal(value["revision"])) throw new TypeError("Invalid menu bar owner.");
   let nodes = 0;
   const bounded = (entry: unknown, depth: number): boolean => {
@@ -162,6 +163,17 @@ export function parseMenubarSnapshot(value: unknown): DesktopMenubarSnapshot {
     !Array.isArray(view["sources"]) || !Array.isArray(view["tasks"]) || !Array.isArray(view["manage"]) ||
     !record(view["details"]) || !record(view["strings"]) || !record(view["usage"]) || !menuViewShape(view)) throw new TypeError("Invalid menu bar view.");
   parseMenubarSettings(view["settings"]);
+  const aliases = value["sourcePreferenceAliases"];
+  if (aliases !== undefined) {
+    const local = new Set<string>(), preferences = new Set<string>();
+    const managed = new Set((view["manage"] as { id: string }[]).map(row => row.id));
+    if (!Array.isArray(aliases) || aliases.length > 500 || !aliases.every(row => {
+      if (!record(row) || !keys(row, ["localId", "preferenceId"]) || typeof row.localId !== "string" || typeof row.preferenceId !== "string"
+        || !/^menu-source:[0-9a-f]{64}$/.test(row.localId) || !/^menu-preference:[0-9a-f]{64}$/.test(row.preferenceId)
+        || !managed.has(row.localId) || local.has(row.localId) || preferences.has(row.preferenceId)) return false;
+      local.add(row.localId); preferences.add(row.preferenceId); return true;
+    })) throw new TypeError("Invalid menu bar presentation identities.");
+  }
   for (const entries of [view["sources"], view["manage"]]) {
     const seen = new Set<string>();
     for (const entry of entries as Record<string, unknown>[]) {

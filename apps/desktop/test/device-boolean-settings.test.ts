@@ -62,6 +62,34 @@ const CASES: readonly {
 ];
 
 describe("device-local boolean settings", () => {
+  it("conditionally copies explicit Desktop choices, fences publication, and recovers original counts after a normal reset", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-setup-update-"));
+    try {
+      const path = join(root, "channel.json"), store = createDesktopUpdateChannelSettingsStore(path);
+      expect(await store.readPortable()).toEqual({});
+      const scope = ["server", "native-owner", "controller", "connection", "original"];
+      let checks = 0;
+      await expect(store.applySetup(scope, true, () => { if (++checks > 1) throw new Error("lost owner"); })).rejects.toThrow("lost owner");
+      expect(await store.readPortable()).toEqual({});
+      await expect(store.applySetup(scope, false, () => {})).resolves.toBe(true);
+      expect(await createDesktopUpdateChannelSettingsStore(path).initialize()).toMatchObject({ isCustomized: true, enableBeta: false });
+      await store.setEnableBeta(true);
+      expect(await store.applySetup(scope, false, () => {})).toBe(true);
+      expect(store.get().enableBeta).toBe(true);
+      await expect(store.applySetup(scope, true, () => {})).rejects.toThrow("different setting");
+      const other = [...scope.slice(0, -1), "second"];
+      expect(await store.applySetup(other, false, () => {})).toBe(false);
+      await store.reset();
+      const reopened = createDesktopUpdateChannelSettingsStore(path);
+      expect(await reopened.applySetup(other, false, () => {})).toBe(false);
+      expect(await reopened.applySetup(scope, false, () => {})).toBe(true);
+      expect(await reopened.readPortable()).toEqual({});
+      await writeFile(path, JSON.stringify({ enableBeta: false, other: true }), { mode: 0o600 });
+      expect(await reopened.readPortable()).toBeUndefined();
+      await expect(reopened.applySetup(["third"], true, () => {})).rejects.toThrow("cannot be read safely");
+      expect(JSON.parse(await readFile(path, "utf8"))).toEqual({ enableBeta: false, other: true });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
   it("default off, persist atomically, and reset customized choices", async () => {
     for (const entry of CASES) {
       const root = await mkdtemp(join(tmpdir(), "joko-device-setting-"));
