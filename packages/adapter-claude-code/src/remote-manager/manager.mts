@@ -817,12 +817,17 @@ async function retireExactQuery(query, timeoutMs) {
   try { query.query?.close(); } catch {}
   query.abortController.abort();
   const deadline = Date.now() + timeoutMs;
+  const killReserve = Math.min(1000, Math.floor(timeoutMs / 3));
+  const termReserve = Math.min(1000, Math.floor((timeoutMs - killReserve) / 2));
   for (const owned of query.processes) {
     if (owned.exited && !processGroupAlive(owned.child.pid)) continue;
-    if (await waitForExit(owned, Math.max(0, deadline - Date.now()))) continue;
+    const gracefulWait = Math.max(0, (deadline - termReserve - killReserve) - Date.now());
+    if (gracefulWait > 0 && await waitForExit(owned, gracefulWait)) continue;
+    if (owned.exited && !processGroupAlive(owned.child.pid)) continue;
     if (!(await exactProcessAlive(owned))) throw fault("retirement_unconfirmed", true);
     signalProcessGroup(owned.child.pid, "SIGTERM");
-    if (await waitForExit(owned, Math.min(1000, Math.max(0, deadline - Date.now())))) continue;
+    const termWait = Math.min(1000, Math.max(0, (deadline - killReserve) - Date.now()));
+    if (await waitForExit(owned, termWait)) continue;
     if (!(await exactProcessAlive(owned))) throw fault("retirement_unconfirmed", true);
     signalProcessGroup(owned.child.pid, "SIGKILL");
     if (!(await waitForExit(owned, Math.min(1000, Math.max(0, deadline - Date.now()))))) {
@@ -1459,7 +1464,7 @@ async function readProcessManifests(ownerKey) {
     try {
       const file = await lstat(path);
       if (!file.isFile() || file.isSymbolicLink() || file.nlink !== 1 || file.size < 2 || file.size > 4096
-        || (file.mode & 0o077) !== 0
+        || (process.platform !== "win32" && (file.mode & 0o077) !== 0)
         || (typeof process.getuid === "function" && file.uid !== process.getuid())) {
         throw fault("process_manifest_invalid", true);
       }

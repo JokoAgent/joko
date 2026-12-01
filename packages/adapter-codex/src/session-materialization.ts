@@ -480,6 +480,7 @@ function activeRowUsesRollout(databasePath: string, nativeSessionId: string, tar
   let database: DatabaseSync | undefined;
   try {
     database = new DatabaseSync(databasePath, { readOnly: true });
+    database.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
     database.exec("PRAGMA query_only = ON");
     const row = database.prepare('SELECT "rollout_path" FROM "threads" WHERE "id" = ? LIMIT 1')
       .get(nativeSessionId) as Readonly<Record<string, unknown>> | undefined;
@@ -530,7 +531,9 @@ function publishThreadRow(input: {
     database.exec("COMMIT");
     transaction = false;
   } catch (error) {
-    if (transaction) database?.exec("ROLLBACK");
+    if (transaction) {
+      try { database?.exec("ROLLBACK"); } catch { /* SQLite may have already rolled back on error. */ }
+    }
     if (isMaterializationError(error)) throw error;
     throw materializationUnavailable("The active Codex state row could not be committed.");
   } finally {

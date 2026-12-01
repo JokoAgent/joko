@@ -45,7 +45,7 @@ export async function provisionManagedBridge(agentHome: string): Promise<string>
 export const MANAGED_BRIDGE_SOURCE = String.raw`
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
