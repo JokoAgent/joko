@@ -349,7 +349,7 @@ export class ContactStore {
       const current = this.directoryState();
       if (current.enabled === enabled) return current;
       const revision = this.#advanceDirectoryRevision();
-      this.#database.prepare("UPDATE contact_directory SET enabled = ?, updated_at = ? WHERE singleton = 1")
+      this.#database.prepare("UPDATE contact_directory SET enabled = ?, updated_at = MAX(created_at, ?) WHERE singleton = 1")
         .run(enabled ? 1 : 0, this.#now());
       this.#assertRevisionValue(revision);
       return this.directoryState();
@@ -539,7 +539,7 @@ export class ContactStore {
       next.aliases = uniqueNames(next.aliases, next.displayName);
       this.#database.prepare(`
         UPDATE contacts SET revision = ?, kind = ?, display_name = ?, aliases_json = ?, summary = ?,
-          narrative = ?, agent_notes = ?, status = ?, updated_at = ? WHERE id = ?
+          narrative = ?, agent_notes = ?, status = ?, updated_at = MAX(created_at, ?) WHERE id = ?
       `).run(revision, next.kind, next.displayName, JSON.stringify(next.aliases), next.summary,
         next.narrative, next.agentNotes, next.status, at, id);
       this.#rebuildSearch(id);
@@ -677,7 +677,7 @@ export class ContactStore {
       const duplicate = this.#database.prepare("SELECT id FROM contact_groups WHERE name = ? AND id <> ?").get(name, id);
       if (duplicate !== undefined) throw new ContactStoreError("CONTACT_ALREADY_EXISTS", "A contact group with this name already exists.");
       const revision = this.#advanceDirectoryRevision();
-      this.#database.prepare("UPDATE contact_groups SET revision = ?, name = ?, description = ?, updated_at = ? WHERE id = ?")
+      this.#database.prepare("UPDATE contact_groups SET revision = ?, name = ?, description = ?, updated_at = MAX(created_at, ?) WHERE id = ?")
         .run(revision, name, description, this.#now(), id);
       return this.listGroups().find((group) => group.id === id)!;
     });
@@ -711,7 +711,7 @@ export class ContactStore {
       if (member) this.#database.prepare("INSERT INTO contact_group_members(group_id, contact_id) VALUES (?, ?)").run(group, id);
       else this.#database.prepare("DELETE FROM contact_group_members WHERE group_id = ? AND contact_id = ?").run(group, id);
       const at = this.#now();
-      this.#database.prepare("UPDATE contact_groups SET revision = ?, updated_at = ? WHERE id = ?").run(revision, at, group);
+      this.#database.prepare("UPDATE contact_groups SET revision = ?, updated_at = MAX(created_at, ?) WHERE id = ?").run(revision, at, group);
       this.#touchContacts([id], revision, at);
       return this.getContact(id);
     });
@@ -883,7 +883,7 @@ export class ContactStore {
         UPDATE contacts SET revision = ?, aliases_json = ?,
           summary = CASE WHEN summary = '' THEN ? ELSE summary END,
           narrative = ?, agent_notes = ?, status = CASE WHEN status = 'confirmed' OR ? = 'confirmed' THEN 'confirmed' ELSE 'pending' END,
-          updated_at = ? WHERE id = ?
+          updated_at = MAX(created_at, ?) WHERE id = ?
       `).run(revision, JSON.stringify(mergedAliases), string(source["summary"]), narrative, agentNotes,
         string(source["status"]), at, targetId);
       this.#database.prepare("DELETE FROM contact_search_fts WHERE contact_id IN (?, ?)").run(targetId, sourceId);
@@ -986,7 +986,7 @@ export class ContactStore {
       if (current.enabled === enabled) return current;
       const revision = nextRevision(current.revision, "Contacts sync configuration");
       this.#database.prepare(`
-        UPDATE contact_sync_configuration SET revision = ?, enabled = ?, updated_at = ? WHERE singleton = 1
+        UPDATE contact_sync_configuration SET revision = ?, enabled = ?, updated_at = MAX(created_at, ?) WHERE singleton = 1
       `).run(revision, enabled ? 1 : 0, this.#now());
       return this.contactSyncConfiguration()!;
     });
@@ -1029,7 +1029,7 @@ export class ContactStore {
         if (existing.displayName === displayName) return existing;
         const revision = nextRevision(existing.revision, "Contacts sync peer");
         this.#database.prepare(`
-          UPDATE contact_sync_peers SET revision = ?, display_name = ?, updated_at = ? WHERE peer_id = ?
+          UPDATE contact_sync_peers SET revision = ?, display_name = ?, updated_at = MAX(granted_at, ?) WHERE peer_id = ?
         `).run(revision, displayName, this.#now(), peerId);
         return this.contactSyncPeer(peerId)!;
       }
@@ -1363,7 +1363,7 @@ export class ContactStore {
     const current = integer(row["revision"]);
     if (current >= MAX_SAFE_REVISION) throw new ContactStoreError("CONTACT_STORE_UNAVAILABLE", "The Contacts revision space is exhausted.");
     const next = current + 1;
-    this.#database.prepare("UPDATE contact_directory SET revision = ?, updated_at = ? WHERE singleton = 1")
+    this.#database.prepare("UPDATE contact_directory SET revision = ?, updated_at = MAX(created_at, ?) WHERE singleton = 1")
       .run(next, this.#now());
     return next;
   }
@@ -1399,14 +1399,14 @@ export class ContactStore {
 
   #touchContacts(ids: readonly string[], revision: number, at: number): void {
     for (const id of new Set(ids)) {
-      this.#database.prepare("UPDATE contacts SET revision = ?, updated_at = ? WHERE id = ?").run(revision, at, id);
+      this.#database.prepare("UPDATE contacts SET revision = ?, updated_at = MAX(created_at, ?) WHERE id = ?").run(revision, at, id);
       this.#rebuildSearch(id);
     }
   }
 
   #touchGroups(ids: readonly string[], revision: number, at: number): void {
     for (const id of new Set(ids)) {
-      this.#database.prepare("UPDATE contact_groups SET revision = ?, updated_at = ? WHERE id = ?").run(revision, at, id);
+      this.#database.prepare("UPDATE contact_groups SET revision = ?, updated_at = MAX(created_at, ?) WHERE id = ?").run(revision, at, id);
     }
   }
 

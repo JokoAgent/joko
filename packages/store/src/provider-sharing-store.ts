@@ -98,7 +98,17 @@ export class ProviderSharingStore {
       if (previous) {
         const { format: _format, shareId: _share, createdAt: _created, expiresAt: _expires, status: _status, memberId: _member, pairingCode: _code, ...original } = parseRequest(previous);
         const { pairingCode: _newCode, ...retry } = input;
-        if (operationBodyHash(original) !== operationBodyHash(retry)) throw new ProviderSharingStoreError("DENIED"); return previous;
+        const normalizedRetry = {
+          ...retry,
+          id: identity(retry.id),
+          linkDigest: validatedDigest(retry.linkDigest),
+          homeServerId: identity(retry.homeServerId),
+          deviceId: identity(retry.deviceId),
+          person: person(retry.person),
+          requestDigest: validatedDigest(retry.requestDigest),
+          credentialDigest: validatedDigest(retry.credentialDigest)
+        };
+        if (operationBodyHash(original) !== operationBodyHash(normalizedRetry)) throw new ProviderSharingStoreError("DENIED"); return previous;
       }
       if (link.state === "expired") throw new ProviderSharingStoreError("EXPIRED");
       if (link.state !== "unused") throw new ProviderSharingStoreError("LINK_USED");

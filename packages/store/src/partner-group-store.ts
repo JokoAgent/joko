@@ -60,7 +60,7 @@ export class PartnerGroupStore {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.#db = new DatabaseSync(path);
     try {
-      this.#db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
+      this.#db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA trusted_schema = OFF; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       const tables = this.#db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Row[];
       if (tables.length === 0) {
         this.#db.exec("BEGIN IMMEDIATE");
@@ -68,7 +68,7 @@ export class PartnerGroupStore {
           for (const definition of DEFINITIONS) this.#db.exec(definition.sql);
           this.#db.prepare("INSERT INTO group_schema VALUES (1,1,?)").run(BASELINE);
           this.#db.exec("INSERT INTO group_directory VALUES (1,1); PRAGMA user_version = 1; COMMIT;");
-        } catch (error) { this.#db.exec("ROLLBACK"); throw error; }
+        } catch (error) { try { this.#db.exec("ROLLBACK"); } catch { /* Preserve original SQLite failure. */ } throw error; }
       }
       const marker = this.#db.prepare("SELECT version, baseline_id FROM group_schema WHERE singleton = 1").get() as Row | undefined;
       const version = this.#db.prepare("PRAGMA user_version").get() as Row;
@@ -363,7 +363,7 @@ export class PartnerGroupStore {
     try {
       result = action(); if (this.directoryRevision() === MAX_INTEGER) invalid();
       this.#db.exec("UPDATE group_directory SET revision = revision + 1 WHERE singleton = 1; COMMIT");
-    } catch (error) { this.#pendingNotices.splice(0); this.#db.exec("ROLLBACK"); throw error; } finally { this.#writing = false; }
+    } catch (error) { this.#pendingNotices.splice(0); try { this.#db.exec("ROLLBACK"); } catch { /* Preserve original SQLite failure. */ } throw error; } finally { this.#writing = false; }
     const notices = this.#pendingNotices.splice(0);
     for (const notice of notices) for (const listener of this.#subscribers) { try { listener(notice); } catch { /* A committed notice remains replayable. */ } }
     return result;
