@@ -563,25 +563,28 @@ function isJwtCharacter(code: number): boolean {
 }
 
 function redactUrlUserInformation(value: string): string {
-  const userInformationEnd = /[@/\s]/gu;
+  const authorityEndPattern = /[/?#\\\s]/gu;
   let separatorIndex = value.indexOf("://");
   let copyIndex = 0;
   let chunks: string[] | undefined;
 
   while (separatorIndex >= 0) {
-    let schemeStart = separatorIndex;
-    while (schemeStart > 0 && isSchemeCharacter(value.charCodeAt(schemeStart - 1))) schemeStart -= 1;
-    if (hasRecognizedSchemeStart(value, schemeStart, separatorIndex)) {
-      const userInformationStart = separatorIndex + 3;
-      userInformationEnd.lastIndex = userInformationStart;
-      const end = userInformationEnd.exec(value);
-      if (end?.[0] === "@" && end.index > userInformationStart) {
-        chunks ??= [];
-        chunks.push(value.slice(copyIndex, userInformationStart), "[REDACTED]");
-        copyIndex = end.index;
+    if (separatorIndex >= copyIndex) {
+      let schemeStart = separatorIndex;
+      while (schemeStart > 0 && isSchemeCharacter(value.charCodeAt(schemeStart - 1))) schemeStart -= 1;
+      if (hasRecognizedSchemeStart(value, schemeStart, separatorIndex)) {
+        const userInformationStart = separatorIndex + 3;
+        authorityEndPattern.lastIndex = userInformationStart;
+        const authorityEnd = authorityEndPattern.exec(value)?.index ?? value.length;
+        const lastAtOffset = value.slice(userInformationStart, authorityEnd).lastIndexOf("@");
+        if (lastAtOffset > 0) {
+          chunks ??= [];
+          chunks.push(value.slice(copyIndex, userInformationStart), "[REDACTED]");
+          copyIndex = userInformationStart + lastAtOffset;
+        }
       }
     }
-    separatorIndex = value.indexOf("://", separatorIndex + 3);
+    separatorIndex = value.indexOf("://", Math.max(separatorIndex + 3, copyIndex));
   }
 
   if (chunks === undefined) return value;
