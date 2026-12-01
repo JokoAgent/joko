@@ -25,6 +25,9 @@ import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import {
   isRemoteDesktopClipboardVersion,
   menubarSetupPatch,
+  desktopWindowSetupPatch,
+  desktopAppearanceSetupPatch,
+  decodeRendererPreferences,
   DevicePeerAcknowledgementSchema,
   DevicePeerCapabilityKind,
   HostedAgentPeerMethod,
@@ -422,9 +425,16 @@ export class NodeDevicePeerAgentExecutor {
         const action = command.action.value;
         const receipt = await this.#desktopSetup.apply(action, command.controllerDeviceId, check);
         check();
-        if (action.group.case === "menubar") {
+        if (typeof receipt === "object" && "rendererReviewRejected" in receipt) {
+          if (action.group.case !== "rendererPreferences" || receipt.rendererReviewRejected !== true) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+          return { case: "desktopSetupSetting", value: create(DevicePeerDesktopSetupSettingResultSchema, {
+            operationId: action.operationId, ownerDeviceId: action.ownerDeviceId, rendererReviewRejected: true }) };
+        }
+        if (action.group.case === "menubar" || action.group.case === "windowBehavior" || action.group.case === "appearance" || action.group.case === "rendererPreferences") {
+          const fields = action.group.case === "menubar" ? menubarSetupPatch(action.group.value) : action.group.case === "windowBehavior"
+            ? desktopWindowSetupPatch(action.group.value) : action.group.case === "appearance" ? desktopAppearanceSetupPatch(action.group.value) : decodeRendererPreferences(action.group.value, true);
           if (typeof receipt === "boolean" || ![receipt.appliedFields, receipt.retainedFields].every(n => Number.isInteger(n) && n >= 0)
-            || receipt.appliedFields + receipt.retainedFields !== Object.keys(menubarSetupPatch(action.group.value)).length) {
+            || receipt.appliedFields + receipt.retainedFields !== Object.keys(fields).length) {
             throw agentError(DevicePeerFailureCode.CAPABILITY_UNAVAILABLE, false);
           }
         } else if (typeof receipt !== "boolean") throw agentError(DevicePeerFailureCode.CAPABILITY_UNAVAILABLE, false);
@@ -2025,10 +2035,20 @@ function validateCommandInput(command: DevicePeerCommand): void {
       requireResourceId(command.action.value.connectionId);
       requireResourceId(command.action.value.operationId);
       if (!command.action.value.group.case) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
-      if (command.action.value.group.case === "menubar") {
-        const group = command.action.value.group.value;
-        if (group.ownerDeviceId !== command.action.value.ownerDeviceId) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
-        try { menubarSetupPatch(group); } catch { throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false); }
+      if (command.action.value.group.case === "rendererPreferences") {
+        if (command.controllerDeviceId !== command.action.value.ownerDeviceId || command.action.value.group.value.ownerDeviceId !== command.controllerDeviceId) {
+          throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+        }
+        try { decodeRendererPreferences(command.action.value.group.value, true); } catch { throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false); }
+      }
+      if (command.action.value.group.case === "menubar" || command.action.value.group.case === "windowBehavior" || command.action.value.group.case === "appearance") {
+        const group = command.action.value.group;
+        if (group.value.ownerDeviceId !== command.action.value.ownerDeviceId) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+        try {
+          if (group.case === "menubar") menubarSetupPatch(group.value);
+          else if (group.case === "windowBehavior") desktopWindowSetupPatch(group.value);
+          else desktopAppearanceSetupPatch(group.value);
+        } catch { throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false); }
       }
       return;
     case "invokeHostedAgent":

@@ -1,4 +1,4 @@
-import { create, equals, toJsonString } from "@bufbuild/protobuf";
+import { create, equals, toBinary, toJsonString } from "@bufbuild/protobuf";
 import {
   AgentResourceSettingsPatchSchema, ApplySetupSettingsGroupMutationSchema, CollaborationSettingsPatchSchema, GitSafetySettingsPatchSchema,
   BackendMemoryKind, GitSafetyMode, ManagedProcessPriority, ModelKeySchema, ModelRouteRefListSchema, OperationState, ProviderDisplayOrderSchema,
@@ -6,6 +6,9 @@ import {
   SetupBaseModelDisplayEntriesSchema, SetupDesktopToggleSettingSchema, SetupLocalModelCatalogSchema, SetupModelCatalogOverridesSchema, SetupSettingsOverridesSchema, SetupSubagentSettingsSchema, SetupToggleSettingSchema,
   SetupDesktopMenubarSettingSchema, SetupDesktopMenubarSetting_Currency as MenuCurrency, SetupDesktopMenubarSetting_Scope as MenuScope,
   SetupDesktopMenubarSetting_StatusText as MenuStatus, SetupDesktopMenubarSourceListSchema, menubarSetupPatch, menubarSourceLists, type SetupDesktopMenubarSetting,
+  SetupDesktopWindowBehaviorSettingSchema, SetupDesktopWindowCloseSetting_Choice as CloseChoice, type SetupDesktopWindowBehaviorSetting,
+  SetupDesktopAppearanceSettingSchema, desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanceValue, type SetupDesktopAppearanceSetting,
+  SetupRendererPreferencesSchema, decodeRendererPreferences, rendererPreferenceFields, type RendererPreferenceField, type SetupRendererPreferences,
   type ApplySetupSettingsGroupMutation, type ModelRouteRefList, type Operation, type SetupMemorySettings, type SetupModelPriceEntry,
   type SetupBaseModelDisplayEntries, type SetupCatalogModelPatch, type SetupLocalModelCatalog, type SetupModelPriceOverrides, type SetupModelVisibility, type SetupSettingsOverrides, type SetupSubagentSettings
 } from "@joko/contracts";
@@ -15,6 +18,7 @@ import { sha256HexSync } from "./web-crypto.js";
 
 type SettingsGroup = Exclude<ApplySetupSettingsGroupMutation["group"], { case: undefined }>;
 export type SetupGroupId = SettingsGroup["case"];
+export const isDesktopSetupGroupId = (id: SetupGroupId | undefined) => id === "autoUpdate" || id === "updateChannel" || id === "menubar" || id === "windowBehavior" || id === "appearance" || id === "rendererPreferences";
 export const setupGroupTitles = {
   agentResource: "settings.agentResource.title", collaboration: "settings.collaboration.title", gitSafety: "settings.gitSafety.title",
   silentEncryptedRetry: "settings.silentEncryptedRetry.label", sessionRuntimeFallback: "settings.sessionRuntimeFallback.label",
@@ -23,6 +27,8 @@ export const setupGroupTitles = {
   modelVisibility: "settings.setupMigration.modelAccess", modelPriceOverrides: "settings.setupMigration.modelPrices",
   modelCatalogOverrides: "settings.setupMigration.modelCatalog",
   autoUpdate: "settings.aboutAutoUpdateLabel", updateChannel: "settings.betaChannel.title", menubar: "desktopMenuBar.title",
+  windowBehavior: "settings.setupMigration.windowBehavior", appearance: "settings.appearance",
+  rendererPreferences: "settings.setupMigration.rendererPreferences",
   goal: "settings.goalDefaults.title", compaction: "settings.claudeCompaction.title", providerOrder: "settings.providerOrder"
 } as const satisfies Record<SetupGroupId, MessageKey>;
 export const setupGroupIds = Object.keys(setupGroupTitles) as SetupGroupId[];
@@ -49,6 +55,7 @@ export type SetupGroupReceipt = { readonly state: "pending" | "failed" | "missin
 export interface SetupMigrationPlan {
   readonly partial: boolean;
   readonly groups: readonly BoundSetupGroup[];
+  readonly skills?: import("./setup-skill-migration.js").SetupSkillsPreview;
   apply(ids: readonly SetupGroupId[], signal: AbortSignal,
     progress: (id: SetupGroupId, receipt: SetupGroupReceipt | Error) => void): Promise<void>;
 }
@@ -56,6 +63,7 @@ export interface SetupMigrationApi {
   readonly owner: string;
   readonly destination: ConnectionProfile;
   readonly sources: readonly ConnectionProfile[];
+  readonly skillOperations?: import("./setup-skill-migration.js").SetupSkillOperations;
   firstPreview?(signal: AbortSignal, visible: () => boolean): Promise<import("./setup-first-preview.js").FirstSetupPreview | undefined>;
   preview(id: string, signal: AbortSignal, requireSetupItems?: boolean): Promise<SetupMigrationPlan>;
   pending(): Promise<readonly SetupGroupOperation[]>;
@@ -87,9 +95,98 @@ function togglePreview(label: MessageKey, incoming: boolean, local: boolean | un
   return { label, incoming, local, status: local === undefined ? "ready" : local === incoming ? "same" : "keep" };
 }
 
-export function hasMenubarSettings(value: SetupDesktopMenubarSetting | undefined): value is SetupDesktopMenubarSetting {
+function hasMenubarSettings(value: SetupDesktopMenubarSetting | undefined): value is SetupDesktopMenubarSetting {
   return Boolean(value?.ownerDeviceId && [value.enabled, value.privacy, value.lowAlert, value.statusText, value.scope,
     value.currency, value.order, value.hidden, value.shown].some(field => field !== undefined));
+}
+
+function hasWindowBehavior(value: SetupDesktopWindowBehaviorSetting | undefined): value is SetupDesktopWindowBehaviorSetting {
+  return Boolean(value?.ownerDeviceId && (value.swallowActivationClick?.enabled !== undefined || value.windowsCloseBehavior?.choice !== undefined
+    || value.linuxCloseBehavior?.choice !== undefined));
+}
+
+export function hasDesktopSetupSettings(source: SetupSettingsOverrides) {
+  return source.autoUpdate?.enabled !== undefined || source.updateChannel?.enabled !== undefined
+    || hasMenubarSettings(source.menubar) || hasWindowBehavior(source.windowBehavior) || hasAppearance(source.appearance)
+    || hasRendererPreferences(source.rendererPreferences);
+}
+
+function hasRendererPreferences(value?: SetupRendererPreferences): value is SetupRendererPreferences {
+  return Boolean(value?.ownerDeviceId && isDesktopAppearanceStoreId(value.clientStoreId) && rendererPreferenceFields.some(key => value[key] !== undefined));
+}
+
+function previewRendererPreferences(source: SetupRendererPreferences, local?: SetupRendererPreferences): SetupGroupPreview {
+  const patch = create(SetupRendererPreferencesSchema, { ownerDeviceId: local?.ownerDeviceId ?? "", clientStoreId: local?.clientStoreId ?? "" });
+  const labels: Record<RendererPreferenceField, MessageKey> = { theme: "settings.theme", locale: "settings.locale", sessionNotificationsEnabled: "settings.sessionNotifications",
+    streamFadeEnabled: "settings.streamFade.label", messageNavRailEnabled: "settings.messageNavRail.label", composerSendShortcut: "settings.sendShortcut",
+    composerFollowUpBehavior: "settings.composerFollowUp", webLinkOpenPreference: "settings.linkOpen.web.label" };
+  const choices: Record<string, MessageKey> = { system: "settings.system", light: "settings.light", dark: "settings.dark", en: "language.en", "zh-CN": "language.zh-CN",
+    enter: "settings.sendShortcutEnter", "modifier-enter": "settings.sendShortcutModifierEnter", queue: "composer.followUp", steer: "composer.steer",
+    sidebar: "settings.linkOpen.web.sidebar", external: "settings.linkOpen.web.external" };
+  const incoming = decodeRendererPreferences(source), current = local && decodeRendererPreferences(local);
+  const show = (value: string | boolean): FieldValue => typeof value === "boolean" ? value : choices[value] ?? "common.unknown";
+  const fields: SetupFieldPreview[] = [];
+  for (const key of rendererPreferenceFields) {
+    const value = incoming[key], saved = current?.[key];
+    if (value === undefined) continue;
+    const status = !current ? "unavailable" : saved === undefined ? "ready" : saved === value ? "same" : "keep";
+    fields.push({ label: labels[key], status, incoming: show(value), ...(saved === undefined ? {} : { local: show(saved) }),
+      ...(current ? {} : { reason: "settings.setupMigration.reviewThisDesktop" as const }) });
+    if (status === "ready") Object.assign(patch, { [key]: source[key] });
+  }
+  return { id: "rendererPreferences", fields, mutation: { case: "rendererPreferences", value: patch } };
+}
+
+export function rendererPreferenceReview(profile: ConnectionProfile, operationId: string, setting: SetupRendererPreferences) {
+  if (!profile.managedLocal || profile.deviceId !== setting.ownerDeviceId) throw new Error("Review these preferences on this Desktop.");
+  const scope = [profile.serverId, profile.deviceId, profile.deviceId, profile.id, operationId, "rendererPreferences"];
+  return { operationKey: sha256HexSync(new TextEncoder().encode(JSON.stringify(scope))), bodyHash: sha256HexSync(toBinary(SetupRendererPreferencesSchema, setting)) };
+}
+
+function hasAppearance(value: SetupDesktopAppearanceSetting | undefined): value is SetupDesktopAppearanceSetting {
+  return Boolean(value?.ownerDeviceId && isDesktopAppearanceStoreId(value.clientStoreId) && desktopAppearanceFields.some(key => value[key] !== undefined));
+}
+
+function previewAppearance(source: SetupDesktopAppearanceSetting, local: SetupDesktopAppearanceSetting | undefined): SetupGroupPreview {
+  const patch = create(SetupDesktopAppearanceSettingSchema, { ownerDeviceId: local?.ownerDeviceId ?? "", clientStoreId: local?.clientStoreId ?? "" });
+  const fields: SetupFieldPreview[] = [];
+  for (const key of desktopAppearanceFields) {
+    const incoming = source[key], current = local?.[key];
+    if (incoming === undefined) continue;
+    const show = (value: string | number): FieldValue => {
+      if (!isDesktopAppearanceValue(key, value)) return "common.unknown";
+      if (key === "windowZoom" && typeof value === "number") return { text: Math.round(value * 100) + "%" };
+      return typeof value === "number" ? value : value ? { text: value } : "settings.appearance.fontDefault";
+    };
+    const usable = isDesktopAppearanceValue(key, incoming) && local?.ownerDeviceId && isDesktopAppearanceStoreId(local.clientStoreId);
+    const status = !usable ? "unavailable" : current === undefined ? "ready" : current === incoming ? "same" : "keep";
+    fields.push({ label: `settings.appearance.${key}`, status, incoming: show(incoming), ...(current === undefined ? {} : { local: show(current) }) });
+    if (status === "ready") Object.assign(patch, { [key]: incoming });
+  }
+  return { id: "appearance", fields, mutation: { case: "appearance", value: patch } };
+}
+
+function previewWindowBehavior(source: SetupDesktopWindowBehaviorSetting, local: SetupDesktopWindowBehaviorSetting | undefined): SetupGroupPreview {
+  const patch = create(SetupDesktopWindowBehaviorSettingSchema, { ownerDeviceId: local?.ownerDeviceId ?? "" }), fields: SetupFieldPreview[] = [];
+  const click = source.swallowActivationClick?.enabled;
+  if (click !== undefined) {
+    const row = togglePreview("settings.activationClick", click, local?.swallowActivationClick?.enabled,
+      local?.ownerDeviceId && local.swallowActivationClick ? undefined : "settings.setupMigration.unavailable");
+    fields.push(row);
+    if (row.status === "ready") patch.swallowActivationClick = source.swallowActivationClick;
+  }
+  const names: Partial<Record<CloseChoice, MessageKey>> = { [CloseChoice.ASK]: "desktopClose.ask", [CloseChoice.QUIT]: "desktopClose.quit",
+    [CloseChoice.TRAY]: "desktopClose.tray", [CloseChoice.MINIMIZE]: "desktopClose.minimize" };
+  for (const [key, label] of [["windowsCloseBehavior", "settings.setupMigration.windowsClose"], ["linuxCloseBehavior", "settings.setupMigration.linuxClose"]] as const) {
+    const choice = source[key]?.choice;
+    if (choice === undefined) continue;
+    const current = local?.[key]?.choice;
+    const usable = names[choice] && choice !== (key === "windowsCloseBehavior" ? CloseChoice.MINIMIZE : CloseChoice.TRAY) && local?.ownerDeviceId && local[key];
+    const status = !usable ? "unavailable" : current === undefined ? "ready" : current === choice ? "same" : "keep";
+    fields.push({ label, status, incoming: names[choice] ?? "common.unknown", ...(current === undefined ? {} : { local: names[current] ?? "common.unknown" }) });
+    if (status === "ready") patch[key] = source[key];
+  }
+  return { id: "windowBehavior", fields, mutation: { case: "windowBehavior", value: patch } };
 }
 
 function previewMenubar(source: SetupDesktopMenubarSetting, local: SetupDesktopMenubarSetting | undefined): SetupGroupPreview {
@@ -281,6 +378,9 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
     }) } });
   }
   if (hasMenubarSettings(source.menubar)) groups.push(previewMenubar(source.menubar, local.menubar));
+  if (hasWindowBehavior(source.windowBehavior)) groups.push(previewWindowBehavior(source.windowBehavior, local.windowBehavior));
+  if (hasAppearance(source.appearance)) groups.push(previewAppearance(source.appearance, local.appearance));
+  if (hasRendererPreferences(source.rendererPreferences)) groups.push(previewRendererPreferences(source.rendererPreferences, local.rendererPreferences));
   if (source.memory) groups.push(previewMemory(source.memory, local.memory));
   if (source.auxiliaryModels?.values.length) groups.push(previewAuxiliary(source.auxiliaryModels, local.auxiliaryModels, catalog));
   if (source.subagentModels) groups.push(previewSubagents(source.subagentModels, local.subagentModels, catalog));
@@ -364,7 +464,7 @@ export function createSetupMigrationPlan(options: {
   destinationModels?: DestinationModels;
   assertCurrent: () => void;
   readSource: (signal: AbortSignal) => Promise<SetupSettingsOverrides>;
-  submit: (group: BoundSetupGroup, signal: AbortSignal) => Promise<SetupGroupReceipt>;
+  submit: (group: BoundSetupGroup, signal: AbortSignal, expiresAt: number) => Promise<SetupGroupReceipt>;
 }): SetupMigrationPlan {
   const groups = planSetupGroups(options.source, options.destination, options.destinationModels).map(group => {
     const mutation = create(ApplySetupSettingsGroupMutationSchema, { group: group.mutation });
@@ -387,7 +487,7 @@ export function createSetupMigrationPlan(options: {
     if (!equals(SetupSettingsOverridesSchema, options.source, fresh)) throw new Error("The source settings changed. Preview them again.");
     for (const group of selected) {
       current();
-      try { const receipt = await options.submit(group, signal); current(); progress(group.id, receipt); }
+      try { const receipt = await options.submit(group, signal, expiresAt); current(); progress(group.id, receipt); }
       catch (error) { current(); progress(group.id, error instanceof Error ? error : new Error("Could not confirm the settings operation.")); }
     }
   } };

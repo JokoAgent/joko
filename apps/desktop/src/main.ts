@@ -268,6 +268,7 @@ import { DesktopWallpaperStore } from "./wallpaper-store.js";
 import { registerDesktopLoginItemIpc } from "./login-item.js";
 import { DesktopRegionCapture, type RegionCaptureNode } from "./region-capture.js";
 import { DesktopMenuBar, createMenuBarSettingsStore, registerMenuBarIpc } from "./menu-bar.js";
+import { DesktopSetupAppearanceHost, registerDesktopSetupAppearanceIpc } from "./setup-appearance-host.js";
 import { verifyMenuBarHelper } from "./menu-bar-native-host.js";
 import { DesktopLocalAgentService, isMenubarSupportedPlatform } from "@joko/contracts";
 import { createClient, type Client } from "@connectrpc/connect";
@@ -386,6 +387,7 @@ import { DESKTOP_OPERATIONAL_DATABASE_CORRUPTED_EXIT } from "@joko/contracts/des
 import { capturePackagedSmokeProcessBirthIdentitySync } from "./packaged-smoke-process-identity.js";
 import { DesktopDevicePeerAgentExecutor } from "./device-peer-agent.js";
 import { createDesktopSetupUpdatePort } from "./setup-update-settings-port.js";
+import { createDesktopWindowSetupPort } from "./setup-window-behavior-port.js";
 import { DesktopDevicePeerAgentLifecycle } from "./device-peer-agent-lifecycle.js";
 import { createDesktopHostedAgentDelegate, probeDesktopHostedAgentDelegate } from "./hosted-agent-delegate.js";
 import { createAuditedDesktopDevicePeerTerminalPort } from "./device-peer-terminal.js";
@@ -920,6 +922,10 @@ const dedicatedHardwarePermissionRecovery = createDedicatedHardwarePermissionRec
 });
 let nativeGamepadRuntime: NativeGamepadRuntime<NativeGamepadClientOwner> | undefined;
 let desktopMenuBar: DesktopMenuBar | undefined;
+const desktopSetupAppearance = new DesktopSetupAppearanceHost(() => {
+  const occurrence = currentMainWindowDocumentOccurrence();
+  return mainWindow && !mainWindow.isDestroyed() && occurrence ? { contents: mainWindow.webContents, occurrence } : undefined;
+});
 const nativeGamepadDocuments = new DesktopNativeGamepadDocumentAuthority<WebContents>(
   () => randomUUID(),
   (owner) => nativeGamepadRuntime?.retireClient(owner)
@@ -6864,6 +6870,7 @@ function captureMainWindowDocument(contents: WebContents, claim: string): string
   const capture = mainWindowDocuments.capture(contents, claim);
   if (capture.created) {
     if (capture.retired !== undefined) {
+      desktopSetupAppearance.retire(capture.retired.occurrence);
       desktopCodeHostLogin.retire(capture.retired.occurrence);
       desktopNotifications.retireOwner(capture.retired.endpoint, capture.retired.occurrence);
       releaseDesktopAttentionSource(capture.retired.endpoint.id);
@@ -6895,6 +6902,7 @@ function retireMainWindowDocument(window: BrowserWindow, contents: WebContents, 
   recordPackagedSmokeNativeCleanup("main_document_viewers_retire_completed");
   recordPackagedSmokeNativeCleanup("main_document_authority_retire_started");
   const retired = mainWindowDocuments.retire(contents);
+  if (retired) desktopSetupAppearance.retire(retired.occurrence);
   recordPackagedSmokeNativeCleanup("main_document_authority_retire_completed");
   if (retired !== undefined) {
     if (desktopRegionCaptureOwner?.documentOccurrence === retired.occurrence) desktopRegionCaptureOwner = undefined;
@@ -8405,6 +8413,12 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
       return new DesktopDevicePeerAgentExecutor({
         desktopSetup: createDesktopSetupUpdatePort({ connection, current: () => isDesktopDevicePeerAgentAuthorityCurrent(connection),
           auto: requireDesktopUpdateAutoSettings, channel: requireDesktopUpdateChannelSettings, menu: () => desktopMenuBar,
+          appearance: desktopSetupAppearance,
+          window: createDesktopWindowSetupPort({ platform: process.platform, interaction: requireDesktopWindowInteractionSettings,
+            receiptDirectory: join(app.getPath("userData"), "setup-settings-receipts"),
+            close: requireDesktopMainWindowCloseSettings, canChangeClose: canApplyMainWindowClose,
+            notifyInteraction: settings => broadcastDesktopWindowInteractionSettings([...applicationWindows(), ...liveInspectorWindows()], DESKTOP_CHANNELS.windowInteractionChanged, settings),
+            notifyClose: settings => { mainWindowCloseController?.cancelPending(); broadcastDesktopMainWindowCloseSettings(settings); } }),
           notifyAuto: settings => broadcastDesktopUpdateSettings(applicationWindows(), DESKTOP_CHANNELS.updateAutoRelaunchSettingsChanged, settings),
           notifyChannel: broadcastDesktopUpdateChannelSettings }),
         ...(packagedSmoke ? { observeRetirement: (stage: string) => recordPackagedSmokeProgress(`peer_agent_${stage}:${Date.now()}`) } : {}),
@@ -9873,6 +9887,7 @@ function registerIpc(): void {
   });
   registerDesktopLoginItemIpc({ app, ipc: ipcMain, platform: process.platform, executable: process.execPath, assertSource: assertTrustedIpcSender });
   if (desktopMenuBar === undefined) throw new Error("Menu bar settings are not initialized.");
+  registerDesktopSetupAppearanceIpc(ipcMain, desktopSetupAppearance, assertCurrentMainApplicationDocumentSender);
   registerMenuBarIpc({ ipc: ipcMain, menuBar: desktopMenuBar,
     assertSource: assertTrustedIpcSender, assertDocument: assertCurrentMainApplicationDocumentSender });
   ipcMain.handle(DESKTOP_CHANNELS.keepAwakeSet, async (event, ...parameters: unknown[]) => {
@@ -11619,7 +11634,7 @@ function captureMainApplicationDocumentOccurrenceForSender(
 }
 
 function assertCurrentMainApplicationDocumentSender(
-  event: IpcMainInvokeEvent,
+  event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">,
   capturedOccurrence: unknown
 ): string {
   assertTrustedIpcSender(event);

@@ -1,5 +1,5 @@
 import type { DesktopWindowInteractionSettings } from "./channels.js";
-import { atomicWritePrivateFile, readPrivateFile } from "@joko/device-peer/private-files";
+import { createPortableWindowChoice } from "./portable-window-choice.js";
 
 const DEFAULT_SWALLOW_ACTIVATION_CLICK = false;
 
@@ -7,6 +7,8 @@ export interface DesktopWindowInteractionSettingsStore {
   readonly initialize: () => Promise<DesktopWindowInteractionSettings>;
   readonly get: () => DesktopWindowInteractionSettings;
   readonly setSwallowActivationClick: (enabled: boolean) => Promise<DesktopWindowInteractionSettings>;
+  readPortable(): Promise<{ value?: boolean } | undefined>;
+  applySetup(scope: readonly string[], enabled: boolean, check: () => void): Promise<{ copied: boolean; changed: boolean }>;
 }
 
 export interface DesktopWindowInteractionSettingsObserver {
@@ -40,22 +42,11 @@ export function createDesktopWindowInteractionSettingsStore(
   let value = wire(DEFAULT_SWALLOW_ACTIVATION_CLICK);
   let initialization: Promise<DesktopWindowInteractionSettings> | undefined;
   let writeTail = Promise.resolve();
+  const file = createPortableWindowChoice(path, "swallowActivationClick", false, (value): value is boolean => typeof value === "boolean");
 
   const initialize = (): Promise<DesktopWindowInteractionSettings> => {
     if (initialization !== undefined) return initialization;
-    initialization = readPrivateFile(path).then((bytes) => {
-      if (bytes === undefined) return value;
-      try {
-        const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-        if (!isWindowInteractionSettingsFile(parsed)) return value;
-        value = wire(parsed.swallowActivationClick);
-        return value;
-      } catch {
-        return value;
-      } finally {
-        bytes.fill(0);
-      }
-    }).catch(() => value);
+    initialization = file.read().then(current => value = wire(current?.value ?? DEFAULT_SWALLOW_ACTIVATION_CLICK)).catch(() => value);
     return initialization;
   };
 
@@ -68,29 +59,29 @@ export function createDesktopWindowInteractionSettingsStore(
   return Object.freeze({
     initialize,
     get: () => value,
+    readPortable: () => enqueue(async () => {
+      const current = await file.read().catch(() => undefined);
+      return current && { value: current.value };
+    }),
+    applySetup: (scope: readonly string[], enabled: boolean, check: () => void) => enqueue(async () => {
+      if (typeof enabled !== "boolean") throw new TypeError("Desktop activation-click setting must be boolean.");
+      await initialize();
+      const result = await file.apply(scope, enabled, check);
+      if (result.changed) value = wire(enabled);
+      return result;
+    }),
     setSwallowActivationClick: (enabled: boolean) => {
       if (typeof enabled !== "boolean") {
         return Promise.reject(new TypeError("Desktop activation-click setting must be boolean."));
       }
       return enqueue(async () => {
         await initialize();
-        const bytes = Buffer.from(`${JSON.stringify({ swallowActivationClick: enabled })}\n`, "utf8");
-        try {
-          await atomicWritePrivateFile(path, bytes);
-        } finally {
-          bytes.fill(0);
-        }
+        await file.save(enabled);
         value = wire(enabled);
         return value;
       });
     }
   });
-}
-
-function isWindowInteractionSettingsFile(value: unknown): value is DesktopWindowInteractionSettings {
-  return typeof value === "object" && value !== null && !Array.isArray(value) &&
-    Object.keys(value).join(",") === "swallowActivationClick" &&
-    typeof (value as Record<string, unknown>)["swallowActivationClick"] === "boolean";
 }
 
 function wire(swallowActivationClick: boolean): DesktopWindowInteractionSettings {

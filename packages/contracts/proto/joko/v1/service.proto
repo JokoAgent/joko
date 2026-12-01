@@ -3260,12 +3260,17 @@ message ListSkillsRequest {
   string target_id = 3;
   optional ResourceScope scope = 4;
   PageRequest page = 5;
+  // Exclude built-in, package-owned and project Skills. Return only eligible
+  // standalone installations and their path-free original market provenance.
+  bool setup_global_only = 6;
 }
 
 message ListSkillsResponse {
   repeated SkillDescriptor skills = 1;
   Revision catalog_revision = 2;
   PageInfo page = 3;
+  // A setup reader requires this acknowledgement before using the list.
+  bool setup_global_only = 4;
 }
 
 message OpenSkillRequest {

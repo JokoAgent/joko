@@ -411,6 +411,7 @@ interface InstallPlanSession {
     readonly entryRevision: bigint;
     readonly entryContentRevision: string;
     readonly sourceName: string;
+    readonly registryName: string;
     readonly slug: string;
     readonly version: string;
     readonly candidateRoot: string;
@@ -1297,6 +1298,7 @@ export class SkillMarketManager {
         entryRevision: lease.entry.revision,
         entryContentRevision: lease.entry.contentRevision,
         sourceName: lease.entry.sourceDisplayName ?? lease.entry.sourceName,
+        registryName: lease.entry.sourceName,
         slug: lease.entry.slug,
         version: lease.entry.version,
         candidateRoot: inspection.canonicalPath

@@ -2,11 +2,12 @@ import { useEffect, useRef, useState, type JSX } from "react";
 import { ModelPriceCurrency, type SetupLocalModelDisplayPatch } from "@joko/contracts";
 import type { FirstSetupPreview } from "../setup-first-preview.js";
 import {
-  setupGroupTitles, type SetupFieldPreview, type SetupGroupId, type SetupGroupOperation,
+  isDesktopSetupGroupId, setupGroupTitles, type SetupFieldPreview, type SetupGroupId, type SetupGroupOperation,
   type SetupGroupReceipt, type SetupMigrationApi, type SetupMigrationPlan
 } from "../setup-migration.js";
 import type { Translator } from "./types.js";
 import { Button } from "./ui.js";
+import { SetupMigrationSkills } from "./SetupMigrationSkills.js";
 
 export function SetupMigrationSettings({ api, t, initial }: { api: SetupMigrationApi; t: Translator; initial?: FirstSetupPreview }): JSX.Element {
   const [sourceId, setSourceId] = useState(initial?.sourceId ?? "");
@@ -107,7 +108,7 @@ export function SetupMigrationSettings({ api, t, initial }: { api: SetupMigratio
     }); }}>{t("settings.setupMigration.preview")}</Button>
     {active && plan && <>
       {plan.partial && <p>{t("settings.setupMigration.partial")}</p>}
-      {!plan.partial && plan.groups.length === 0 && <p>{t("settings.setupMigration.empty")}</p>}
+      {!plan.partial && plan.groups.length === 0 && !plan.skills?.items.length && <p>{t("settings.setupMigration.empty")}</p>}
       {plan.groups.map(group => <fieldset key={group.id} disabled={busy}>
         <legend><label><input type="checkbox" checked={selected.includes(group.id)}
           disabled={!group.fields.some(field => field.status === "ready") || pending.some(row => row.groupId === group.id && row.intentDigest !== group.intentDigest)}
@@ -125,6 +126,7 @@ export function SetupMigrationSettings({ api, t, initial }: { api: SetupMigratio
         await plan.apply(selected, signal, (id, result) => setResults(previous => ({ ...previous, [id]: result })));
       }); }}>{t("settings.setupMigration.apply")}</Button>}
     </>}
+    {api.skillOperations && <SetupMigrationSkills owner={api.owner} preview={plan?.skills} operations={api.skillOperations} t={t} />}
     <div aria-live="polite">
       {Object.entries(results).map(([id, result]) => <p key={id}>{t(setupGroupTitles[id as SetupGroupId])} · {resultText(result)}</p>)}
       {error && <p role="alert">{error}</p>}
@@ -134,7 +136,7 @@ export function SetupMigrationSettings({ api, t, initial }: { api: SetupMigratio
         const receipt = await api.check(original, signal); signal.throwIfAborted();
         setResults(previous => ({ ...previous, [original.groupId]: receipt }));
       }); }}>{t("settings.setupMigration.check")}</Button>
-      {api.retryDesktop && (original.groupId === "autoUpdate" || original.groupId === "updateChannel" || original.groupId === "menubar") && <Button disabled={busy} onClick={() => {
+      {api.retryDesktop && isDesktopSetupGroupId(original.groupId) && <Button disabled={busy} onClick={() => {
         void run(async signal => {
           const receipt = await api.retryDesktop!(original, signal); signal.throwIfAborted();
           setResults(previous => ({ ...previous, [original.groupId]: receipt }));

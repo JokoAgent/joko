@@ -1,5 +1,6 @@
 import type { DesktopRemoteDesktopViewerOwner, MenubarState, MenubarSettings, DesktopMenubarSnapshot, DesktopMenubarAction, ListDesktopLocalAgentsResponse } from "@joko/contracts";
 import type { DesktopSpeakerApi } from "@joko/contracts";
+import type { DesktopAppearanceBridge, DesktopAppearanceRequest } from "@joko/contracts";
 import type { PerformanceRecordingCommand, PerformanceRecordingPhase } from "./performance-recording.js";
 import type {
   DesktopAppInfo,
@@ -200,6 +201,10 @@ const DESKTOP_CHANNELS = {
   loginItemGet: "joko:login-item:get",
   loginItemSet: "joko:login-item:set",
   menuBarGet: "joko:menu-bar:get",
+  setupAppearanceReady: "joko:setup-appearance:ready",
+  setupAppearanceRequest: "joko:setup-appearance:request",
+  setupAppearanceAuthorize: "joko:setup-appearance:authorize",
+  setupAppearanceReply: "joko:setup-appearance:reply",
   menuBarSetEnabled: "joko:menu-bar:set-enabled",
   menuBarPublish: "joko:menu-bar:publish",
   menuBarAction: "joko:menu-bar:action",
@@ -496,6 +501,40 @@ const desktopApi = Object.freeze({
   platform: process.platform,
   preferredSystemLocale,
   capabilities: desktopCapabilities,
+  ...(mainDocumentOccurrence === undefined ? {} : { setupAppearance: Object.freeze<DesktopAppearanceBridge>({
+    ready: id => ipcRenderer.invoke(DESKTOP_CHANNELS.setupAppearanceReady, mainDocumentOccurrence, id).then(() => undefined),
+    onRequest: receive => {
+      const wrapped = (_event: unknown, packet: unknown) => {
+        if (!exactRecord(packet, ["occurrence", "request"]) || packet.occurrence !== mainDocumentOccurrence) return;
+        const request = packet.request as Record<string, unknown> | null;
+        if (!request || typeof request !== "object") return;
+        const keys = ["kind", "requestId", "clientStoreId", "expiresAt"];
+        if (!["read", "apply", "readPreferences", "applyPreferences"].includes(String(request.kind))) return;
+        const applying = request.kind === "apply" || request.kind === "applyPreferences";
+        if (applying) keys.push("operationKey", "bodyHash", "values");
+        if (!exactRecord(request, keys) || typeof request.requestId !== "string" || typeof request.clientStoreId !== "string"
+          || request.requestId.length !== 36 || request.clientStoreId.length !== 36 || typeof request.expiresAt !== "number" || request.expiresAt <= Date.now()) return;
+        if (applying && (typeof request.operationKey !== "string" || !/^[0-9a-f]{64}$/.test(request.operationKey)
+          || typeof request.bodyHash !== "string" || !/^[0-9a-f]{64}$/.test(request.bodyHash) || !request.values || typeof request.values !== "object"
+          || Array.isArray(request.values))) return;
+        if (request.kind === "apply" && Object.entries(request.values as object).some(([field, value]) => !["uiFamily", "codeFamily", "terminalFamily",
+          "uiSize", "codeSize", "terminalSize", "windowZoom"].includes(field) || !(typeof value === "number" || typeof value === "string" && value.length <= 256))) return;
+        if (request.kind === "applyPreferences" && Object.entries(request.values as object).some(([field, value]) => {
+          if (field === "theme") return !["system", "dark", "light"].includes(value);
+          if (field === "locale") return !["system", "en", "zh-CN"].includes(value);
+          if (field === "composerSendShortcut") return !["enter", "modifier-enter"].includes(value);
+          if (field === "composerFollowUpBehavior") return !["queue", "steer"].includes(value);
+          if (field === "webLinkOpenPreference") return !["sidebar", "external"].includes(value);
+          return !["sessionNotificationsEnabled", "streamFadeEnabled", "messageNavRailEnabled"].includes(field) || typeof value !== "boolean";
+        })) return;
+        receive(request as unknown as DesktopAppearanceRequest);
+      };
+      ipcRenderer.on(DESKTOP_CHANNELS.setupAppearanceRequest, wrapped);
+      return () => { ipcRenderer.removeListener(DESKTOP_CHANNELS.setupAppearanceRequest, wrapped); };
+    },
+    authorize: id => ipcRenderer.sendSync(DESKTOP_CHANNELS.setupAppearanceAuthorize, mainDocumentOccurrence, id) === true,
+    reply: (id, value) => ipcRenderer.invoke(DESKTOP_CHANNELS.setupAppearanceReply, mainDocumentOccurrence, id, value).then(() => undefined)
+  }) }),
   menuBar: Object.freeze({
     get: (): Promise<MenubarState> => ipcRenderer.invoke(DESKTOP_CHANNELS.menuBarGet).then(nativeTaskStatusContract.parseMenubarState),
     setEnabled: (enabled: boolean): Promise<MenubarState> => {

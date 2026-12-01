@@ -295,6 +295,9 @@ message ApplySetupSettingsGroupMutation {
     SetupDesktopToggleSetting auto_update = 16;
     SetupDesktopToggleSetting update_channel = 17;
     SetupDesktopMenubarSetting menubar = 18;
+    SetupDesktopWindowBehaviorSetting window_behavior = 19;
+    SetupDesktopAppearanceSetting appearance = 20;
+    SetupRendererPreferences renderer_preferences = 21;
   }
 }
 

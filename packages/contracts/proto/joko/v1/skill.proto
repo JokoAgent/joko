@@ -23,6 +23,15 @@ message SkillDescriptor {
   EntityVersion entity_version = 13;
   string approved_revision = 14;
   google.protobuf.Timestamp updated_at = 15;
+  // Only for the setup-specific global list and an original market installation.
+  SetupSkillMarketOrigin setup_market_origin = 16;
+}
+
+message SetupSkillMarketOrigin {
+  string source_name = 1;
+  string slug = 2;
+  optional string installed_version = 3;
+  string installed_content_revision = 4;
 }
 
 message SkillMetadata {

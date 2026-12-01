@@ -483,6 +483,9 @@ message DevicePeerDesktopSetupSettingsResult {
   SetupDesktopToggleSetting update_channel = 2;
   SetupDesktopMenubarSetting menubar = 3;
   bool partial = 4;
+  SetupDesktopWindowBehaviorSetting window_behavior = 5;
+  SetupDesktopAppearanceSetting appearance = 6;
+  SetupRendererPreferences renderer_preferences = 7;
 }
 message DevicePeerApplyDesktopSetupSettingAction {
   string operation_id = 1;
@@ -492,6 +495,9 @@ message DevicePeerApplyDesktopSetupSettingAction {
     bool auto_update = 16;
     bool update_channel = 17;
     SetupDesktopMenubarSetting menubar = 18;
+    SetupDesktopWindowBehaviorSetting window_behavior = 19;
+    SetupDesktopAppearanceSetting appearance = 20;
+    SetupRendererPreferences renderer_preferences = 21;
   }
 }
 message DevicePeerDesktopSetupSettingResult {
@@ -500,6 +506,9 @@ message DevicePeerDesktopSetupSettingResult {
   bool copied = 3;
   optional uint32 applied_fields = 4;
   optional uint32 retained_fields = 5;
+  // The original destination database confirmed no prior receipt and the
+  // current document has no matching live approval for this operation.
+  bool renderer_review_rejected = 6;
 }
 
 message DevicePeerCommand {

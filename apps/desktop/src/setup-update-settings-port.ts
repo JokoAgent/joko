@@ -1,9 +1,14 @@
-import { create } from "@bufbuild/protobuf";
-import { DevicePeerDesktopSetupSettingsResultSchema } from "@joko/contracts";
+import { createHash } from "node:crypto";
+import { create, toBinary } from "@bufbuild/protobuf";
+import { decodeRendererPreferences, desktopAppearanceSetupPatch, DevicePeerDesktopSetupSettingsResultSchema, encodeRendererPreferences,
+  SetupDesktopAppearanceSettingSchema, SetupRendererPreferencesSchema } from "@joko/contracts";
 import type { DevicePeerDesktopSetupPort } from "@joko/device-peer";
 import type { DesktopManagedOrchestratorConnection, DesktopUpdateAutoRelaunchSettings } from "./channels.js";
 import type { DesktopUpdateAutoSettingsStore } from "./update-auto-settings.js";
 import type { DesktopMenuBar } from "./menu-bar.js";
+import type { createDesktopWindowSetupPort } from "./setup-window-behavior-port.js";
+import type { DesktopSetupAppearanceHost } from "./setup-appearance-host.js";
+import { desktopSetupKey } from "./desktop-setup-files.js";
 import type { DesktopUpdateChannelSettingsState, DesktopUpdateChannelSettingsStore } from "./update-channel-settings.js";
 
 export function createDesktopSetupUpdatePort(options: {
@@ -12,6 +17,8 @@ export function createDesktopSetupUpdatePort(options: {
   auto: () => DesktopUpdateAutoSettingsStore;
   channel: () => DesktopUpdateChannelSettingsStore;
   menu?: () => Pick<DesktopMenuBar, "state" | "readSetup" | "applySetup"> | undefined;
+  window?: ReturnType<typeof createDesktopWindowSetupPort>;
+  appearance?: Pick<DesktopSetupAppearanceHost, "read" | "apply"> & Partial<Pick<DesktopSetupAppearanceHost, "readPreferences" | "applyPreferences">>;
   notifyAuto: (value: DesktopUpdateAutoRelaunchSettings) => void;
   notifyChannel: (value: DesktopUpdateChannelSettingsState) => void;
 }): DevicePeerDesktopSetupPort {
@@ -24,13 +31,17 @@ export function createDesktopSetupUpdatePort(options: {
     async read(check) {
       fence(check);
       const menu = options.menu?.(), supported = menu?.state().available === true;
-      const [auto, channel, menubar] = await Promise.all([options.auto().readPortable(), options.channel().readPortable(),
-        supported ? menu.readSetup(deviceId) : undefined]);
+      const [auto, channel, menubar, window, appearance, preferences] = await Promise.all([options.auto().readPortable(), options.channel().readPortable(),
+        supported ? menu.readSetup(deviceId) : undefined, options.window?.read(deviceId), options.appearance?.read(() => fence(check)),
+        options.appearance?.readPreferences?.(() => fence(check))]);
       fence(check);
       return create(DevicePeerDesktopSetupSettingsResultSchema, {
         ...(auto ? { autoUpdate: { ownerDeviceId: deviceId, ...auto } } : {}),
         ...(channel ? { updateChannel: { ownerDeviceId: deviceId, ...channel } } : {}),
-        menubar, partial: supported && !menubar
+        menubar, windowBehavior: window?.windowBehavior,
+        appearance: appearance && { ownerDeviceId: deviceId, clientStoreId: appearance.clientStoreId, ...appearance.values },
+        rendererPreferences: preferences && { ownerDeviceId: deviceId, clientStoreId: preferences.clientStoreId, ...encodeRendererPreferences(preferences.values) },
+        partial: supported && !menubar || window?.partial === true || Boolean(options.appearance && !appearance || options.appearance?.readPreferences && !preferences)
       });
     },
     async apply(action, controllerDeviceId, check) {
@@ -38,6 +49,26 @@ export function createDesktopSetupUpdatePort(options: {
       current();
       if (action.ownerDeviceId !== deviceId || !action.group.case) throw new Error("The selected Desktop settings owner changed.");
       const scope = [serverId, deviceId, controllerDeviceId, action.connectionId, action.operationId];
+      if (action.group.case === "rendererPreferences") {
+        const group = action.group.value;
+        if (group.ownerDeviceId !== deviceId || controllerDeviceId !== deviceId || !options.appearance?.applyPreferences) {
+          throw new Error("Choose these preferences in the local reviewing Desktop.");
+        }
+        const values = decodeRendererPreferences(group, true);
+        const bodyHash = createHash("sha256").update(toBinary(SetupRendererPreferencesSchema, group)).digest("hex");
+        return options.appearance.applyPreferences(group.clientStoreId, { kind: "applyPreferences", operationKey: desktopSetupKey([...scope, "rendererPreferences"]), bodyHash, values }, current);
+      }
+      if (action.group.case === "appearance") {
+        const group = action.group.value;
+        if (group.ownerDeviceId !== deviceId || !options.appearance) throw new Error("The original appearance settings owner is unavailable.");
+        const values = desktopAppearanceSetupPatch(group);
+        const bodyHash = createHash("sha256").update(toBinary(SetupDesktopAppearanceSettingSchema, group)).digest("hex");
+        return options.appearance.apply(group.clientStoreId, { kind: "apply", operationKey: desktopSetupKey([...scope, "appearance"]), bodyHash, values }, current);
+      }
+      if (action.group.case === "windowBehavior") {
+        if (action.group.value.ownerDeviceId !== deviceId || !options.window) throw new Error("The original native window settings are unavailable.");
+        return options.window.apply(scope, action.group.value, current);
+      }
       if (action.group.case === "menubar") {
         const menu = options.menu?.();
         if (action.group.value.ownerDeviceId !== deviceId || !menu?.state().available) throw new Error("The native menu bar is unavailable.");

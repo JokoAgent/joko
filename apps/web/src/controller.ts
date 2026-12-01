@@ -17,9 +17,13 @@ import { nativeTaskStatusAvatar } from "./native-task-status-avatar.js";
 import { readDesktopMenuBarUsage, type DesktopMenuBarSource, type DesktopMenuBarUsage } from "./desktop-menu-bar.js";
 import { bindPortableSessionImportApi } from "./portable-session-import-connection.js";
 import { copyPortableTask, taskCopyDestination, taskCopySourceSupported, type TaskCopyApi, type TaskCopyChannel, type TaskCopySelection } from "./task-copy-ui.js";
-import { createSetupMigrationPlan, hasMenubarSettings, setupGroupReceipt, type SetupGroupOperation, type SetupMigrationApi } from "./setup-migration.js";
+import { createSetupMigrationPlan, hasDesktopSetupSettings, isDesktopSetupGroupId, rendererPreferenceReview, setupGroupReceipt, type SetupGroupOperation, type SetupMigrationApi } from "./setup-migration.js";
+import { createSetupSkillOperations, createSetupSkillsPreview } from "./setup-skill-migration.js";
+import { resourceKindsForBackend } from "./resource-capabilities.js";
+import { encodeRendererPreferences } from "@joko/contracts";
 import { memoryTidyReceipt, type MemoryTidyApi } from "./memory-tidy.js";
 import { firstPortablePreview } from "./setup-first-preview.js";
+import { installSetupAppearanceHost } from "./setup-appearance-host.js";
 import { bindExtensionSettingsOperationJournal, extensionSettingsProfileKey } from "./extension-settings-operation.js";
 import type { AppDefaultModelUiPort } from "./app-default-model-ui.js";
 import type { SessionAccess, TaskSource } from "./task-sharing.js";
@@ -710,8 +714,15 @@ export function useAppController(): AppController {
     const initialSessionNotificationRevision = sessionNotificationPreferenceHintRevisionRef.current;
     const initialLocaleRevision = localePreferenceHintRevisionRef.current;
     const initialConversationRevision = conversationPreferenceHintRevisionRef.current;
+    let stopSetupAppearance: (() => void) | undefined;
     void LocalState.open().then(async (local) => {
       const desktop = window.jokoDesktop;
+      if (!cancelled && desktop?.setupAppearance) stopSetupAppearance = installSetupAppearanceHost(desktop.setupAppearance, local, async () => {
+        await withDesktopWindowThemeLock(async () => {
+          const value = await local.readPreferences();
+          if (!cancelled && value) await desktop.window?.mirrorTheme?.(value.theme);
+        });
+      });
       const startupSearch = window.location.search;
       const startupQuery = new URLSearchParams(startupSearch);
       const desktopSessionWindow = desktop !== undefined && startupQuery.has("sessionWindow");
@@ -946,6 +957,7 @@ export function useAppController(): AppController {
       localeSyncLive = false;
       conversationSyncLive = false;
       closeAppearancePreferenceSync();
+      stopSetupAppearance?.();
       closeAppShortcutPreferenceSync();
       closeSessionNotificationPreferenceSync();
       closeLocalePreferenceSync();
@@ -1011,14 +1023,15 @@ export function useAppController(): AppController {
 
   const commitPreferenceMutation = useCallback(async (
     mutation: UiPreferencesMutation,
-    reconcileDurableShortcutsOnFailure = false
+    reconcileDurableShortcutsOnFailure = false,
+    touchedAppearance?: readonly string[]
   ): Promise<void> => {
     const previous = preferencesRef.current;
     const next = mutation(previous);
     preferencesRef.current = next;
     setState((current) => withControllerPreferences(current, next, systemLocale));
     try {
-      await requireLocal(localRef.current).mutatePreferences(mutation);
+      await requireLocal(localRef.current).mutatePreferences(mutation, touchedAppearance);
     } catch (error) {
       // The local queue prevents a newer mutation from starting before this
       // rollback. The identity check still avoids replacing unrelated state
@@ -1056,17 +1069,18 @@ export function useAppController(): AppController {
 
   const mutatePreferences = useCallback((
     mutation: UiPreferencesMutation,
-    reconcileDurableShortcutsOnFailure = false
+    reconcileDurableShortcutsOnFailure = false,
+    touchedAppearance?: readonly string[]
   ): Promise<void> => {
     // Renderer-local intent is serialized as well as the IndexedDB transaction.
     // If an older write fails, its rollback therefore happens before a newer
     // mutation samples local state; the newer success cannot retain a phantom
     // value that never reached durable storage.
-    return enqueuePreferenceOperation(() => commitPreferenceMutation(mutation, reconcileDurableShortcutsOnFailure));
+    return enqueuePreferenceOperation(() => commitPreferenceMutation(mutation, reconcileDurableShortcutsOnFailure, touchedAppearance));
   }, [commitPreferenceMutation, enqueuePreferenceOperation]);
 
   const updatePreferences = useCallback(async (patch: Partial<UiPreferences>): Promise<void> => {
-    await mutatePreferences((current) => ({ ...current, ...patch }));
+    await mutatePreferences((current) => ({ ...current, ...patch }), false, Object.keys(patch));
   }, [mutatePreferences]);
   const setTheme = useCallback((theme: Theme): Promise<void> => {
     const mirrorWindowTheme = window.jokoDesktop?.window?.mirrorTheme;
@@ -1118,7 +1132,7 @@ export function useAppController(): AppController {
       const durable = await requireLocal(localRef.current).mutatePreferences((current) => ({
         ...current,
         windowZoom: windowZoomAfterIntent(current.windowZoom, intent)
-      }));
+      }), ["windowZoom"]);
       const confirmedZoom = durable.windowZoom;
       if (appearancePreferenceSyncOwnerRef.current === owner) {
         if (preferencesRef.current.windowZoom !== confirmedZoom) {
@@ -3269,7 +3283,7 @@ export function useAppController(): AppController {
       }
       assertDestination(); signal.throwIfAborted();
       let receipt = setupGroupReceipt(destination.id, original, operation);
-      if (retry && receipt.state === "pending" && operation && (original.groupId === "autoUpdate" || original.groupId === "updateChannel" || original.groupId === "menubar")
+      if (retry && receipt.state === "pending" && operation && isDesktopSetupGroupId(original.groupId)
         && artifactGateway.retryDesktopSetupOperation) {
         operation = await artifactGateway.retryDesktopSetupOperation(operation, signal);
         assertDestination(); signal.throwIfAborted();
@@ -3278,12 +3292,18 @@ export function useAppController(): AppController {
       if (receipt.state !== "pending") await local.finishSetupSettingsGroup(destination, original);
       return receipt;
     };
-    const api: SetupMigrationApi = { owner: JSON.stringify([owner, linkGatewayGeneration]), destination, sources, check,
+    const skillOperations = artifactGateway.submitSetupSkill && artifactGateway.readSetupGlobalSkills ? createSetupSkillOperations({
+      connectionId: destination.id, current: assertDestination, pending: () => local.pendingSetupSkills(destination),
+      claim: row => local.writeSetupSkillOperation(destination, row, "claim"), finish: row => local.writeSetupSkillOperation(destination, row, "finish"),
+      read: (id, signal) => artifactGateway.readSetupSettingsOperation!(id, signal), submit: (row, signal) => artifactGateway.submitSetupSkill!(row, signal)
+    }) : undefined;
+    const api: SetupMigrationApi = { owner: JSON.stringify([owner, linkGatewayGeneration]), destination, sources, check, skillOperations,
       retryDesktop: (original, signal) => check(original, signal, true),
       firstPreview: state.setupEntryGeneration !== linkGatewayGeneration ? undefined : async (signal, visible) => {
         const current = () => { signal.throwIfAborted(); assertDestination(); };
         current();
         if (!sources.length || !visible() || await local.hasSeenSetupPreview(destination) || (await local.pendingSetupSettingsGroups(destination)).length
+          || (await skillOperations?.pending())?.length
           || !await artifactGateway.inspectSetupDestination?.(signal)) return;
         const preview = await firstPortablePreview(api, signal, current, id => state.machinePresenceByProfile[id] === "offline");
         current();
@@ -3302,7 +3322,7 @@ export function useAppController(): AppController {
           assertDestination();
           if (!currentMachineCacheOwner(source, authority) || machineCacheRevoked(source)) throw new Error("The selected source connection changed.");
         };
-        const readSource = async (requestSignal: AbortSignal, inspect = false) => {
+        const fromSource = async <T,>(requestSignal: AbortSignal, read: (remote: OrchestratorGateway) => Promise<T>) => {
           const current = () => { requestSignal.throwIfAborted(); assertCurrent(); };
           current(); await local.loadEndpointTransport(source); current();
           rememberEndpointTrust(source);
@@ -3313,20 +3333,24 @@ export function useAppController(): AppController {
           if (!key) throw new Error("Pair the source node again to read its settings.");
           const remote = createOrchestratorGateway(source, key, {});
           try {
-            const overrides = await remote.readSetupOverrides!(requestSignal, inspect);
-            current();
-            if (!overrides) throw new Error("The source node does not support portable settings.");
-            return overrides;
+            const value = await read(remote);
+            current(); return value;
           } catch (error) {
             current();
             if (isUnauthenticatedError(error)) await revokeMachineCache(source, local);
             throw error;
           } finally { remote.disconnect(); }
         };
+        const readSource = (requestSignal: AbortSignal, inspect = false) => fromSource(requestSignal, async remote => {
+          const value = await remote.readSetupOverrides!(requestSignal, inspect);
+          if (!value) throw new Error("The source node does not support portable settings.");
+          return value;
+        });
+        const readSourceSkills = (requestSignal: AbortSignal) => fromSource(requestSignal, async remote => remote.readSetupGlobalSkills?.(requestSignal));
         const incoming = await readSource(signal, requireSetupItems); assertCurrent();
         const snapshot = snapshotRef.current;
         let destinationOverrides = snapshot.settings.setupOverrides;
-        if ((incoming.autoUpdate?.enabled !== undefined || incoming.updateChannel?.enabled !== undefined || hasMenubarSettings(incoming.menubar)
+        if ((hasDesktopSetupSettings(incoming)
           || incoming.modelCatalogOverrides?.localModels || incoming.modelCatalogOverrides?.baseModels) && artifactGateway.readSetupOverrides) {
           destinationOverrides = await artifactGateway.readSetupOverrides(signal) ?? destinationOverrides;
           assertCurrent(); signal.throwIfAborted();
@@ -3346,14 +3370,32 @@ export function useAppController(): AppController {
           }
           assertCurrent(); signal.throwIfAborted();
         }
-        return createSetupMigrationPlan({ sourceOwner: remoteMachineProfileKey(source), source: incoming, destination: destinationOverrides, readSource, assertCurrent,
+        if (destinationOverrides?.rendererPreferences) {
+          const target = destinationOverrides.rendererPreferences;
+          if (!destination.managedLocal || destination.deviceId !== target.ownerDeviceId || target.clientStoreId !== local.rendererDocumentStoreId) {
+            destinationOverrides = { ...destinationOverrides, rendererPreferences: undefined };
+          } else {
+            const existing = await local.readSetupRendererPreferences(target.clientStoreId, assertCurrent, true);
+            assertCurrent(); signal.throwIfAborted();
+            destinationOverrides = { ...destinationOverrides, rendererPreferences: { ...target, ...encodeRendererPreferences(existing) } };
+          }
+        }
+        let skills: import("./setup-skill-migration.js").SetupSkillsPreview | undefined;
+        if (skillOperations) {
+          const readDestination = (signal: AbortSignal) => artifactGateway.readSetupGlobalSkills!(signal);
+          const [sourceSkills, targetSkills] = await Promise.all([readSourceSkills(signal), readDestination(signal)]);
+          skills = await createSetupSkillsPreview({ source: sourceSkills, destination: targetSkills,
+            activeBackends: new Set(snapshot.backends.filter(backend => resourceKindsForBackend(backend).includes("skill")).map(backend => backend.id)),
+            market: artifactGateway, operations: skillOperations, readSource: readSourceSkills, readDestination, assertCurrent }, signal);
+        }
+        return { skills, ...createSetupMigrationPlan({ sourceOwner: remoteMachineProfileKey(source), source: incoming, destination: destinationOverrides, readSource, assertCurrent,
           destinationModels: { models: snapshot.models.filter(model => model.available && model.routingEnabled !== false),
             auxiliaryRoutes: snapshot.settings.auxiliaryText.options.filter(option => option.available).map(option => option.route),
             subagents: snapshot.settings.subagentModels, priceModels,
             accessProviders: [...snapshot.providers.map(provider => ({ backendId: provider.backendId, providerId: provider.id })), ...snapshot.models],
             accessModels: [...snapshot.models, ...snapshot.providers.flatMap(provider => provider.credentialSurfaces.flatMap(surface =>
               surface.models.map(model => ({ backendId: provider.backendId, providerId: provider.id, modelId: model.modelId }))))] },
-          async submit(group, requestSignal) {
+          async submit(group, requestSignal, expiresAt) {
             assertCurrent(); requestSignal.throwIfAborted();
             const saved = (await local.pendingSetupSettingsGroups(destination)).find(operation => operation.groupId === group.id);
             assertCurrent(); requestSignal.throwIfAborted();
@@ -3368,6 +3410,17 @@ export function useAppController(): AppController {
               catch (error) { await local.finishSetupSettingsGroup(destination, original); throw error; }
             }
             assertCurrent(); requestSignal.throwIfAborted();
+            if (group.mutation.case === "rendererPreferences") {
+              try {
+                const { operationKey, bodyHash } = rendererPreferenceReview(destination, original.operationId, group.mutation.value);
+                local.approveRendererPreferences(group.mutation.value.clientStoreId, operationKey, bodyHash, expiresAt, () => {
+                  assertCurrent(); requestSignal.throwIfAborted();
+                });
+              } catch (error) {
+                if (!saved) await local.finishSetupSettingsGroup(destination, original);
+                throw error;
+              }
+            }
             let operation;
             try { operation = await artifactGateway.applySetupSettingsGroup!(group, original.operationId, requestSignal); }
             catch { return check(original, requestSignal); }
@@ -3375,7 +3428,7 @@ export function useAppController(): AppController {
             if (result.state !== "pending") await local.finishSetupSettingsGroup(destination, original);
             return result;
           }
-        });
+        }) };
       } };
     return api;
   }, [state.activeProfile, state.connectionState, state.profiles, state.sessionAccess, state.setupEntryGeneration, state.machinePresenceByProfile, Boolean(state.snapshot.settings.setupOverrides),

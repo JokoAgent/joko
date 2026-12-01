@@ -1,5 +1,6 @@
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { materializeImageAttachment } from "./image-attachment.js";
+import { isDesktopSetupGroupId } from "./setup-migration.js";
 import { encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
@@ -1022,6 +1023,7 @@ import { normalizeResourceDraft } from "./resource-draft.js";
 import { isInsecureLanOrigin, isLoopbackHostname, normalizeOrchestratorOrigin } from "./connection-origin.js";
 import { scheduleEpochFromLocalDateTime } from "./schedule-time.js";
 import { randomUuid, sha256Hex, sha256HexSync } from "./web-crypto.js";
+import { setupSkillMutation, type SetupSkillOperation } from "./setup-skill-migration.js";
 import type { PendingTaskDeletion, TaskDeletionReceipt } from "./task-deletion-receipt.js";
 import { inputAdmissionUnknown, taskInputOutcome, type PendingTaskInput, type TaskInputOutcome, type TaskInputSubmission } from "./task-input-admission.js";
 import type { ModelWorkingContextView as ProtoModelWorkingContextView } from "@joko/contracts";
@@ -1108,6 +1110,8 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   taskActivity?(): import('@joko/connection-transport').TaskActivityPort;
   taskCopyChannel?(signal?: AbortSignal): import("./task-copy-ui.js").TaskCopyChannel;
   readSetupOverrides?(signal: AbortSignal, requireSetupItems?: boolean): Promise<import("@joko/contracts").SetupSettingsOverrides | undefined>;
+  readSetupGlobalSkills?(signal: AbortSignal): Promise<readonly SkillDescriptorView[] | undefined>;
+  submitSetupSkill?(original: SetupSkillOperation, signal: AbortSignal): Promise<Operation>;
   inspectSetupDestination?(signal: AbortSignal): Promise<boolean>;
   applySetupSettingsGroup?(group: import("./setup-migration.js").SetupGroupPreview, operationId: string, signal: AbortSignal): Promise<Operation>;
   readSetupSettingsOperation?(operationId: string, signal: AbortSignal): Promise<Operation | undefined>;
@@ -5382,6 +5386,22 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     readonly signal?: AbortSignal;
   } = {}): Promise<SkillCatalogView> {
     const scope = this.captureActionScope(options.signal);
+    return (await this.readSkillCatalog(scope, options, false))!;
+  }
+
+  async readSetupGlobalSkills(signal: AbortSignal) {
+    try { return (await this.readSkillCatalog({ signal, transport: this.setupTransport() }, { scope: "global" }, true))?.skills; }
+    catch (error) { if (ConnectError.from(error).code !== Code.Unimplemented) throw error; }
+  }
+
+  async submitSetupSkill(original: SetupSkillOperation, signal: AbortSignal) {
+    if (this.#taskSharing) throw new GatewayError("Global Skill setup requires an ordinary paired connection.");
+    const mutation = setupSkillMutation(original.mutation);
+    return this.submit(mutation.payload, true, [], signal, undefined, original.operationId, true);
+  }
+
+  private async readSkillCatalog(scope: Pick<GatewayActionScope, "transport" | "signal">,
+    options: NonNullable<Parameters<OperationApi["listSkills"]>[0]>, setupGlobalOnly: boolean): Promise<SkillCatalogView | undefined> {
     const client = createClient(SkillService, scope.transport);
     skillsCatalogAttempts:
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -5398,8 +5418,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           backendId: options.backendId ?? "",
           targetId: options.targetId ?? "",
           ...(options.scope === undefined ? {} : { scope: protoResourceScope(options.scope) }),
+          setupGlobalOnly,
           page: { pageSize: 500, pageToken }
-        }, { signal: scope.signal });
+        }, { signal: scope.signal, ...(setupGlobalOnly ? { timeoutMs: 15_000 } : {}) });
+        if (setupGlobalOnly && !response.setupGlobalOnly) return;
         const pageRevision = response.catalogRevision?.value;
         if (pageRevision === undefined) throw new GatewayError("The service returned Skills without a catalog revision.");
         if (revision === undefined) revision = pageRevision;
@@ -5415,7 +5437,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           throw new GatewayError("The service returned an invalid Skill catalog page.");
         }
         for (const value of response.skills) {
-          const mapped = mapSkillDescriptor(value);
+          const mapped = mapSkillDescriptor(value, setupGlobalOnly);
           if (identities.has(mapped.id)) throw new GatewayError("The service returned a duplicate Skill identity.");
           identities.add(mapped.id);
           skills.push(mapped);
@@ -12023,10 +12045,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }, true);
   }
 
-  private readSetupSnapshot(inspectComputer: boolean, signal: AbortSignal) {
+  private setupTransport() {
     if (!this.#profile || !this.#authKey || this.#taskSharing) throw new GatewayError("Portable settings require an ordinary paired connection.");
-    const transport = this.#transportFactory(this.#profile.origin, this.#authKey);
-    return createClient(SettingsService, transport).getSetupSettingsOverrides({ inspectComputer, includeLocalModelPackages: true }, { signal, timeoutMs: 15_000 });
+    return this.#transportFactory(this.#profile.origin, this.#authKey);
+  }
+
+  private readSetupSnapshot(inspectComputer: boolean, signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).getSetupSettingsOverrides({ inspectComputer, includeLocalModelPackages: true }, { signal, timeoutMs: 15_000 });
   }
 
   async readSetupOverrides(signal: AbortSignal, requireSetupItems = false) {
@@ -12043,7 +12068,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (this.#taskSharing) throw new GatewayError("Portable settings require an ordinary paired connection.");
     // A disconnected Desktop leaves the operation running until its owner
     // explicitly retries. Return that receipt so the settings page can offer it.
-    const waitForTerminal = group.id !== "autoUpdate" && group.id !== "updateChannel" && group.id !== "menubar";
+    const waitForTerminal = !isDesktopSetupGroupId(group.id);
     return this.submit({ case: "applySetupSettingsGroup", value: { group: group.mutation } }, waitForTerminal, [], signal, undefined, operationId, true);
   }
 
@@ -12055,7 +12080,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async retryDesktopSetupOperation(operation: Operation, signal: AbortSignal) {
     const mutation = operation.mutation;
     if (this.#taskSharing || !this.#profile || this.#profile.id !== operation.connectionId || mutation?.payload.case !== "applySetupSettingsGroup"
-      || (mutation.payload.value.group.case !== "autoUpdate" && mutation.payload.value.group.case !== "updateChannel" && mutation.payload.value.group.case !== "menubar")) {
+      || !isDesktopSetupGroupId(mutation.payload.value.group.case)) {
       throw new GatewayError("The original Desktop settings operation does not belong to this connection.");
     }
     return (await createClient(OperationService, this.requireTransport()).submitOperation({
@@ -18447,7 +18472,7 @@ function requiredResourceUsageTimestamp(
   return result;
 }
 
-function mapSkillDescriptor(skill: ProtoSkillDescriptor): SkillDescriptorView {
+function mapSkillDescriptor(skill: ProtoSkillDescriptor, setupGlobalOnly = false): SkillDescriptorView {
   const revision = skill.entityVersion?.revision?.value;
   const scope = skill.scope === ResourceScope.GLOBAL
     ? "global" as const
@@ -18459,6 +18484,12 @@ function mapSkillDescriptor(skill: ProtoSkillDescriptor): SkillDescriptorView {
     skill.sourceLabel.trim() === "" || privatePathLikeLabel(skill.sourceLabel) || scope === undefined ||
     revision === undefined || revision < 1n || skill.approvedRevision.trim() === "" || skill.updatedAt === undefined
   ) throw new GatewayError("The service returned an incomplete or path-bearing Skill descriptor.");
+  const origin = setupGlobalOnly ? skill.setupMarketOrigin : undefined;
+  if (setupGlobalOnly && (scope !== "global" || skill.targetId || skill.sourceLabel !== skill.name
+    || /[\\/\u0000-\u001f\u007f]/u.test(skill.name))) throw new GatewayError("The service returned a non-global or private setup Skill.");
+  if (origin && (!origin.sourceName.trim() || origin.sourceName.length > 256 || /[\\/\u0000-\u001f\u007f]/u.test(origin.sourceName)
+    || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(origin.slug) || origin.slug !== skill.name
+    || !/^sha256:[a-f0-9]{64}$/u.test(origin.installedContentRevision))) throw new GatewayError("The service returned an invalid setup Skill origin.");
   return {
     id: skill.skillId,
     backendId: skill.backendId,
@@ -18472,6 +18503,8 @@ function mapSkillDescriptor(skill: ProtoSkillDescriptor): SkillDescriptorView {
     contentAvailable: skill.contentAvailable,
     canEdit: skill.canEdit,
     canDelete: skill.canDelete,
+    ...(origin ? { setupMarketOrigin: { sourceName: origin.sourceName, slug: origin.slug,
+      installedVersion: origin.installedVersion, installedContentRevision: origin.installedContentRevision } } : {}),
     revision,
     approvedRevision: skill.approvedRevision,
     updatedAt: timestampMs(skill.updatedAt)

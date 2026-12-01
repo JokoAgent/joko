@@ -1,8 +1,66 @@
 import { create } from "@bufbuild/protobuf";
 import { BackendMemoryKind, ManagedProcessPriority, SetupDesktopMenubarSetting_Currency as MenuCurrency,
-  SetupDesktopMenubarSetting_Scope as MenuScope, SetupDesktopMenubarSetting_StatusText as MenuStatus, SetupSettingsOverridesSchema } from "@joko/contracts";
+  SetupDesktopMenubarSetting_Scope as MenuScope, SetupDesktopMenubarSetting_StatusText as MenuStatus,
+  SetupDesktopWindowCloseSetting_Choice as CloseChoice, SetupSettingsOverridesSchema, encodeRendererPreferences } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { createSetupMigrationPlan, planSetupGroups } from "./setup-migration.js";
+
+it("consumes the original renderer review once and expires a preview even while its source is being rechecked", async () => {
+  const source = create(SetupSettingsOverridesSchema, { rendererPreferences: { ownerDeviceId: "source", clientStoreId: crypto.randomUUID(),
+    ...encodeRendererPreferences({ theme: "light", locale: "en", composerFollowUpBehavior: "steer", streamFadeEnabled: false }) } });
+  const destination = create(SetupSettingsOverridesSchema, { rendererPreferences: { ownerDeviceId: "destination", clientStoreId: crypto.randomUUID(),
+    ...encodeRendererPreferences({ locale: "en", composerFollowUpBehavior: "queue" }) } });
+  expect(planSetupGroups(source, destination)[0]).toMatchObject({ id: "rendererPreferences", fields: [{ status: "ready" }, { status: "same" },
+    { status: "ready", incoming: false }, { status: "keep" }], mutation: { value: { ownerDeviceId: "destination", streamFadeEnabled: false } } });
+  expect(planSetupGroups(source, create(SetupSettingsOverridesSchema))[0]!.fields.every(row => row.status === "unavailable")).toBe(true);
+  const signal = new AbortController().signal, now = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const submit = vi.fn(async () => ({ state: "succeeded", appliedFields: 2, retainedFields: 0 } as const));
+  const plan = (readSource: () => Promise<typeof source>) => createSetupMigrationPlan({ sourceOwner: "origin", source, destination, assertCurrent: () => {}, readSource, submit });
+  try {
+    const expiresDuringRead = plan(async () => { clock.mockReturnValue(now + 30 * 60_000); return source; });
+    await expect(expiresDuringRead.apply(["rendererPreferences"], signal, vi.fn())).rejects.toThrow("expired");
+    expect(submit).not.toHaveBeenCalled();
+    const fresh = plan(async () => source), progress = vi.fn();
+    await fresh.apply(["rendererPreferences"], signal, progress);
+    expect(submit).toHaveBeenCalledTimes(1);
+    await expect(fresh.apply(["rendererPreferences"], signal, progress)).rejects.toThrow("fresh settings preview");
+    expect(progress).toHaveBeenCalledTimes(1);
+  } finally { clock.mockRestore(); }
+});
+
+it("previews only typed appearance values with an identified target database and binds selected fields to its identity", async () => {
+  const sourceId = crypto.randomUUID(), targetId = crypto.randomUUID();
+  const source = create(SetupSettingsOverridesSchema, { appearance: { ownerDeviceId: "source", clientStoreId: sourceId,
+    uiFamily: "", codeFamily: "file:///private", terminalFamily: "Cascadia Mono", uiSize: 16, codeSize: 19, windowZoom: 1.2 } });
+  const destination = create(SetupSettingsOverridesSchema, { appearance: { ownerDeviceId: "destination", clientStoreId: targetId, uiSize: 16, codeSize: 20 } });
+  const group = planSetupGroups(source, destination)[0]!;
+  expect(group).toMatchObject({ id: "appearance", fields: [{ status: "ready", incoming: "settings.appearance.fontDefault" },
+    { status: "unavailable", incoming: "common.unknown" }, { status: "ready" }, { status: "same" }, { status: "keep" },
+    { status: "ready", incoming: { text: "120%" } }], mutation: { value: { ownerDeviceId: "destination", clientStoreId: targetId,
+      uiFamily: "", terminalFamily: "Cascadia Mono", windowZoom: 1.2 } } });
+  expect(JSON.stringify(group)).not.toContain("file:");
+  expect(planSetupGroups(source, create(SetupSettingsOverridesSchema))[0]!.fields.every(row => row.status === "unavailable")).toBe(true);
+  const submit = vi.fn(), changed = create(SetupSettingsOverridesSchema, { appearance: { ...source.appearance!, clientStoreId: crypto.randomUUID() } });
+  const plan = createSetupMigrationPlan({ sourceOwner: "original source", source, destination, assertCurrent: () => {}, submit, readSource: async () => changed });
+  await expect(plan.apply(["appearance"], new AbortController().signal, () => {})).rejects.toThrow("source settings changed");
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("previews only native window controls on the receiving platform and never moves a Windows quit choice into a Linux field", () => {
+  const source = create(SetupSettingsOverridesSchema, { windowBehavior: { ownerDeviceId: "source", swallowActivationClick: { enabled: false },
+    windowsCloseBehavior: { choice: CloseChoice.QUIT } } });
+  const windows = create(SetupSettingsOverridesSchema, { windowBehavior: { ownerDeviceId: "windows", swallowActivationClick: {},
+    windowsCloseBehavior: { choice: CloseChoice.TRAY } } });
+  const linux = create(SetupSettingsOverridesSchema, { windowBehavior: { ownerDeviceId: "linux", linuxCloseBehavior: {} } });
+  const mac = create(SetupSettingsOverridesSchema, { windowBehavior: { ownerDeviceId: "mac", swallowActivationClick: {} } });
+  expect(planSetupGroups(source, windows)).toMatchObject([{ id: "windowBehavior", fields: [{ status: "ready" }, { status: "keep" }],
+    mutation: { value: { ownerDeviceId: "windows", swallowActivationClick: { enabled: false } } } }]);
+  expect(planSetupGroups(source, linux)[0]?.fields.map(row => row.status)).toEqual(["unavailable", "unavailable"]);
+  expect(planSetupGroups(source, mac)[0]?.fields.map(row => row.status)).toEqual(["ready", "unavailable"]);
+  expect(planSetupGroups(mac, windows)).toEqual([]);
+  linux.windowBehavior!.linuxCloseBehavior!.choice = CloseChoice.ASK;
+  expect(planSetupGroups(linux, windows)[0]?.fields).toMatchObject([{ status: "unavailable", incoming: "desktopClose.ask" }]);
+});
 
 it("offers nine explicit native menu settings with exact identities, including explicit empty lists and partial legacy lists", () => {
   const known = "menu-preference:" + "a".repeat(64);

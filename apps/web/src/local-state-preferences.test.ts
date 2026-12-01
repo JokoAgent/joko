@@ -9,6 +9,60 @@ import { subscribeLocalePreferenceChange } from "./locale-preference-sync.js";
 import { subscribeConversationPreferencesChange } from "./conversation-preference-sync.js";
 
 describe("cross-window durable UI preference mutations", () => {
+  it("binds application preference approval to this document, database, body and expiry while replaying a committed original independently", async () => {
+    const database = memoryPreferenceDatabase(), local = memoryLocalState(database.database), check = () => {};
+    const clientStoreId = await local.initializeSetupAppearanceOwner(), retire = local.bindRendererDocument(clientStoreId);
+    await local.savePreferences({ ...DEFAULT_UI_PREFERENCES, localLinkOpenPreference: "external", personalizationPrompts: { owner: "private" } });
+    expect(await local.readSetupRendererPreferences(clientStoreId, check)).toEqual({});
+    await local.mutatePreferences(current => current, ["theme", "locale", "sessionNotificationsEnabled"]);
+    expect(await local.readSetupRendererPreferences(clientStoreId, check)).toEqual({ theme: "dark", locale: "system", sessionNotificationsEnabled: true });
+    const body = { kind: "applyPreferences" as const, requestId: crypto.randomUUID(), clientStoreId, expiresAt: Date.now() + 60_000,
+      operationKey: "a".repeat(64), bodyHash: "b".repeat(64), values: { theme: "light" as const, composerFollowUpBehavior: "steer" as const, streamFadeEnabled: false } };
+    const approve = (expiresAt: number, current = check) => local.approveRendererPreferences(clientStoreId, body.operationKey, body.bodyHash, expiresAt, current);
+    expect(await local.applySetupRendererPreferences(body, check)).toEqual({ kind: "reviewRejected" });
+    const now = Date.now(), time = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      approve(now + 50); time.mockReturnValue(now + 50);
+      expect(await local.applySetupRendererPreferences(body, check)).toEqual({ kind: "reviewRejected" });
+      expect(() => approve(now + 50)).toThrow("Review");
+      approve(now + 90_000);
+      expect(await local.applySetupRendererPreferences({ ...body, bodyHash: "c".repeat(64) }, check)).toEqual({ kind: "reviewRejected" });
+      expect(await local.applySetupRendererPreferences({ ...body, operationKey: "d".repeat(64) }, check)).toEqual({ kind: "reviewRejected" });
+      retire(); local.bindRendererDocument(clientStoreId);
+      expect(await local.applySetupRendererPreferences(body, check)).toEqual({ kind: "reviewRejected" });
+      let active = true;
+      approve(now + 90_000, () => { if (!active) throw new Error("reviewer changed"); }); active = false;
+      expect(await local.applySetupRendererPreferences(body, check)).toEqual({ kind: "reviewRejected" });
+      approve(now + 90_000); database.failNextPut();
+      await expect(local.applySetupRendererPreferences(body, check)).rejects.toThrow("preference write failed");
+      expect((await local.readPreferences())?.composerFollowUpBehavior).toBe("queue");
+      const receipt = { kind: "applied", appliedFields: 2, retainedFields: 1 };
+      expect(await local.applySetupRendererPreferences(body, check)).toEqual(receipt);
+      await local.mutatePreferences(current => ({ ...current, composerFollowUpBehavior: "queue" }), ["composerFollowUpBehavior"]);
+      time.mockReturnValue(now + 120_000);
+      const reopened = memoryLocalState(database.database); reopened.bindRendererDocument(clientStoreId);
+      expect(await reopened.applySetupRendererPreferences({ ...body, expiresAt: now + 130_000 }, check)).toEqual(receipt);
+      await expect(reopened.applySetupRendererPreferences({ ...body, bodyHash: "c".repeat(64) }, check)).rejects.toThrow("original preference receipt");
+      await expect(reopened.applySetupRendererPreferences({ ...body, clientStoreId: crypto.randomUUID() }, check)).rejects.toThrow("original application database");
+      expect(await reopened.readSetupRendererPreferences(clientStoreId, check)).toEqual({ theme: "dark", locale: "system", sessionNotificationsEnabled: true, streamFadeEnabled: false });
+      expect(await reopened.readPreferences()).toMatchObject({ composerFollowUpBehavior: "queue", localLinkOpenPreference: "external", personalizationPrompts: { owner: "private" } });
+    } finally { time.mockRestore(); }
+  });
+
+  it("preserves a dark theme from an ambiguous legacy UI row without exporting an inferred choice", async () => {
+    const database = memoryPreferenceDatabase({ theme: "dark", chatWidthPercent: 70 }), local = memoryLocalState(database.database), check = () => {};
+    const id = await local.initializeSetupAppearanceOwner(); local.bindRendererDocument(id);
+    await local.mutatePreferences(current => ({ ...current, messageNavRailEnabled: false }), ["messageNavRailEnabled"]);
+    expect(await local.readSetupRendererPreferences(id, check)).toEqual({ messageNavRailEnabled: false });
+    expect(await local.readSetupRendererPreferences(id, check, true)).toEqual({ theme: "dark", messageNavRailEnabled: false });
+    const body = { kind: "applyPreferences" as const, requestId: crypto.randomUUID(), clientStoreId: id, operationKey: "a".repeat(64),
+      bodyHash: "b".repeat(64), expiresAt: Date.now() + 30_000, values: { theme: "light" as const } };
+    local.approveRendererPreferences(id, body.operationKey, body.bodyHash, body.expiresAt, check);
+    expect(await local.applySetupRendererPreferences(body, check)).toEqual({ kind: "applied", appliedFields: 0, retainedFields: 1 });
+    await local.mutatePreferences(current => current, ["theme"]);
+    expect(await local.readSetupRendererPreferences(id, check)).toEqual({ theme: "dark", messageNavRailEnabled: false });
+  });
+
   it("rehydrates queue for old records and removes a restored follow-up default from the saved preferences", async () => {
     const database = memoryPreferenceDatabase(), local = memoryLocalState(database.database);
     await local.savePreferences({ ...DEFAULT_UI_PREFERENCES, composerSendShortcut: "modifier-enter" });
@@ -18,6 +72,30 @@ describe("cross-window durable UI preference mutations", () => {
     expect(await memoryLocalState(database.database).readPreferences()).toMatchObject({ composerFollowUpBehavior: "steer", composerSendShortcut: "modifier-enter" });
     await local.mutatePreferences(current => ({ ...current, composerFollowUpBehavior: "queue" }));
     expect(database.readUiRecord()).not.toHaveProperty("composerFollowUpBehavior");
+  });
+
+  it("commits an appearance receipt atomically with conditional choices and respects ordinary resets and revoked document authority", async () => {
+    const database = memoryPreferenceDatabase(), local = memoryLocalState(database.database);
+    const clientStoreId = await local.initializeSetupAppearanceOwner(), check = () => {};
+    const body = { kind: "apply" as const, requestId: crypto.randomUUID(), clientStoreId, expiresAt: Date.now() + 30_000,
+      operationKey: "a".repeat(64), bodyHash: "b".repeat(64), values: { uiFamily: "", uiSize: 19, windowZoom: 1.2 } };
+    await local.savePreferences({ ...DEFAULT_UI_PREFERENCES, uiSize: 18, codeFamily: "file:///local-only", chatWidthPercent: 70 });
+    expect(await local.readSetupAppearance(clientStoreId, check)).toEqual({ uiSize: 18 });
+    database.failNextPut();
+    await expect(local.applySetupAppearance(body, check)).rejects.toThrow("preference write failed");
+    const revoked = vi.fn().mockImplementationOnce(check).mockImplementationOnce(check).mockImplementation(() => { throw new Error("revoked"); });
+    await expect(local.applySetupAppearance(body, revoked)).rejects.toThrow("revoked");
+    expect((await local.readPreferences())?.windowZoom).toBe(1);
+    expect(await local.applySetupAppearance(body, check)).toEqual({ appliedFields: 2, retainedFields: 1 });
+    expect(await local.readSetupAppearance(clientStoreId, check)).toEqual({ uiFamily: "", uiSize: 18, windowZoom: 1.2 });
+    await local.mutatePreferences(current => ({ ...current, windowZoom: 1.4 }), ["uiFamily", "windowZoom"]);
+    const reopened = memoryLocalState(database.database);
+    expect(await reopened.initializeSetupAppearanceOwner()).toBe(clientStoreId);
+    expect(await reopened.applySetupAppearance(body, check)).toEqual({ appliedFields: 2, retainedFields: 1 });
+    expect(await reopened.readSetupAppearance(clientStoreId, check)).toEqual({ uiSize: 18, windowZoom: 1.4 });
+    expect(await reopened.readPreferences()).toMatchObject({ chatWidthPercent: 70, codeFamily: "file:///local-only" });
+    await expect(reopened.applySetupAppearance({ ...body, bodyHash: "c".repeat(64) }, check)).rejects.toThrow("different body");
+    await expect(reopened.applySetupAppearance({ ...body, clientStoreId: crypto.randomUUID() }, check)).rejects.toThrow("original appearance database");
   });
 
   it("merges a stale renderer's unrelated patch with the latest durable owner layout", async () => {
@@ -520,22 +598,42 @@ function shortcut(code: string, key?: string): AppShortcutCombo {
   };
 }
 
-function memoryPreferenceDatabase(): {
+function memoryPreferenceDatabase(initial?: unknown): {
   readonly database: IDBDatabase;
   readonly failNextPut: () => void;
   readonly readUiRecord: () => unknown;
 } {
   const records = new Map<IDBValidKey, unknown>();
+  if (initial !== undefined) records.set("ui", initial);
   let rejectNextPut = false;
   const database = {
     transaction(): IDBTransaction {
-      let hasWrite = false;
+      const writes = new Map<IDBValidKey, unknown>();
+      let failed = false;
       let settled = false;
+      let scheduled = false;
+      function finish() {
+        if (scheduled || settled) return;
+        scheduled = true;
+        setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          if (failed) {
+            transaction.error = new DOMException("preference write failed", "AbortError");
+            transaction.onabort?.(new Event("abort"));
+          } else {
+            for (const [key, value] of writes) records.set(key, value);
+            transaction.oncomplete?.(new Event("complete"));
+          }
+        }, 0);
+      }
       const transaction = {
         error: null as DOMException | null,
         oncomplete: null as ((event: Event) => void) | null,
         onabort: null as ((event: Event) => void) | null,
         onerror: null as ((event: Event) => void) | null,
+        commit: finish,
+        abort() { failed = true; finish(); },
         objectStore(): IDBObjectStore {
           return {
             get(key: IDBValidKey): IDBRequest<unknown> {
@@ -546,32 +644,18 @@ function memoryPreferenceDatabase(): {
                 onerror: null as ((event: Event) => void) | null
               };
               queueMicrotask(() => {
-                request.result = records.get(key);
+                request.result = writes.has(key) ? writes.get(key) : records.get(key);
                 request.onsuccess?.(new Event("success"));
-                queueMicrotask(() => {
-                  if (settled || hasWrite) return;
-                  settled = true;
-                  transaction.oncomplete?.(new Event("complete"));
-                });
+                finish();
               });
               return request as unknown as IDBRequest<unknown>;
             },
             put(value: unknown, key?: IDBValidKey): IDBRequest<IDBValidKey> {
               if (key === undefined) throw new Error("The in-memory preference store requires a key.");
-              hasWrite = true;
-              const shouldReject = rejectNextPut;
+              writes.set(key, value);
+              failed ||= rejectNextPut;
               rejectNextPut = false;
-              queueMicrotask(() => {
-                if (settled) return;
-                settled = true;
-                if (shouldReject) {
-                  transaction.error = new DOMException("preference write failed", "AbortError");
-                  transaction.onabort?.(new Event("abort"));
-                  return;
-                }
-                records.set(key, value);
-                transaction.oncomplete?.(new Event("complete"));
-              });
+              finish();
               return {} as IDBRequest<IDBValidKey>;
             }
           } as IDBObjectStore;

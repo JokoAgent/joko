@@ -27,7 +27,7 @@ import {
 export interface DevicePeerDesktopSetupPort {
   read(assertCurrent: () => void): Promise<DevicePeerDesktopSetupSettingsResult>;
   apply(action: DevicePeerApplyDesktopSetupSettingAction, controllerDeviceId: string, assertCurrent: () => void):
-    Promise<boolean | { appliedFields: number; retainedFields: number }>;
+    Promise<boolean | { appliedFields: number; retainedFields: number } | { rendererReviewRejected: true }>;
 }
 
 /** Present only when an actual Orchestrator owns native Agent factories.
