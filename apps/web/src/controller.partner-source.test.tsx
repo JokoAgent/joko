@@ -48,6 +48,21 @@ it("rejects a Partner directory read from a retained view after disconnect", asy
   expect(view.app()!.state.connectionState).toBe("disconnected");
   await expect(retained.listPartners()).rejects.toThrow("Connect to Joko before performing this action.");
 });
+it("rejects Partner panel reads from a retained view after disconnect", async () => {
+  const view = await mount();
+  const retained = view.app()!;
+  const owner = { partnerId: "same-partner", profileVersion: 1n, sessionId: "session-node-a", sessionGeneration: 1n, targetId: "home-node-a" };
+  await act(async () => retained.disconnect());
+  const reads = [
+    () => retained.getPartnerWorkbench(owner.partnerId),
+    () => retained.getPartnerWorkbenchDetail(owner, "task"),
+    () => retained.getPartnerPrivateThread(owner.partnerId, "private-thread"),
+    () => retained.readPartnerAvatar(owner.partnerId, 1n, { sha256: "a".repeat(64), mimeType: "image/png", byteLength: 4 }),
+    () => retained.readPartnerWorkingStatus(owner.partnerId, { sessionId: owner.sessionId, targetId: owner.targetId,
+      generation: owner.sessionGeneration, backendId: "backend", runId: "run", attemptId: "attempt", phase: "reading-file" }, "en")
+  ];
+  for (const read of reads) await expect(read()).rejects.toThrow("Connect to Joko before performing this action.");
+});
 
 async function mount(drift = false, initializationState?: "pending" | "error") {
   const reads: string[] = [];

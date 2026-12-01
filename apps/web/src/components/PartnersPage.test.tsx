@@ -3,7 +3,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { create } from "@bufbuild/protobuf";
 import { PartnerImportCategory, PartnerImportPreviewPageSchema, PartnerImportResultSchema, PartnerImportSourceSchema, PartnerImportStatus,
   ListPartnerHomeTargetsResponseSchema, InspectPartnerHomeTargetResponseSchema, MovePartnerHomeResponseSchema,
-  GetPartnerHomeMoveResponseSchema, RetryPartnerHomeMoveResponseSchema, PermissionMode, type PartnerHomeApi,
+  GetPartnerHomeMoveResponseSchema, RetryPartnerHomeMoveResponseSchema, PartnerHomeMovePhase, PermissionMode, type PartnerHomeApi,
   type PartnerImportApi, type PartnerImportResult, type PartnerMemoryApi, type MemoryCatalog, type MemoryDetail } from "@joko/contracts";
 import { act, StrictMode, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -351,7 +351,7 @@ describe("PartnersPage", () => {
     expect(current.description).toBe("Updated introduction");
   });
 
-  it("keeps the selected main computer model and permission across an ordinary controller update", async () => {
+  it.each(["original task", "newer task", "profile read failed"] as const)("keeps the original selection across an update and finishes the acknowledged Home move (%s)", async outcome => {
     const selected = partner();
     const targets = create(ListPartnerHomeTargetsResponseSchema, {
       home: { identity: { authorityServerId: "original", partnerId: selected.id, generation: 1n }, serviceNode: true },
@@ -359,8 +359,19 @@ describe("PartnersPage", () => {
     });
     const model = create(InspectPartnerHomeTargetResponseSchema, { models: [{ displayName: "Selected model",
       route: { backendId: "pi", providerId: "provider", modelId: "model" }, permissionModes: [PermissionMode.ASK, PermissionMode.ACCEPT_EDITS] }] });
-    const list = vi.fn(async () => targets), inspect = vi.fn(async () => model), move = vi.fn(async () => create(MovePartnerHomeResponseSchema));
-    const view = await mount({ strict: true, partners: [selected], focusPartnerId: selected.id, controllerOverrides: {
+    const list = vi.fn(async () => targets), inspect = vi.fn(async () => model);
+    const movedSessionId = "original-moved-task";
+    const move = vi.fn<PartnerHomeApi["move"]>(async request => create(MovePartnerHomeResponseSchema, {
+      move: { requestId: request.requestId, phase: PartnerHomeMovePhase.READY, canonicalSessionId: movedSessionId }
+    }));
+    const failed = "The moved Partner profile is temporarily unavailable.";
+    let recover = false;
+    const getPartner = vi.fn(async () => {
+      if (!move.mock.calls.length) return selected;
+      if (outcome === "profile read failed" && !recover) throw new Error(failed);
+      return { ...selected, revision: selected.revision + 1n, canonicalSessionId: outcome === "newer task" ? "another-task" : movedSessionId };
+    });
+    const view = await mount({ strict: true, partners: [selected], focusPartnerId: selected.id, getPartner, controllerOverrides: {
       partnerHomeApi: ownerKey => ({ ownerKey, list, inspect, move, status: vi.fn(), retry: vi.fn() })
     } });
     await act(async () => button(document.body, "partners.profileSettings").click());
@@ -379,6 +390,17 @@ describe("PartnersPage", () => {
     await act(async () => button(form, "Change main computer").click());
     expect(move).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ destination: targets.targets[0]!.destination,
       capabilities: expect.objectContaining({ modelChain: [model.models[0]!.route], permissionMode: PermissionMode.ACCEPT_EDITS }) }), expect.any(AbortSignal));
+    expect(form.isConnected).toBe(false);
+    if (outcome === "original task") expect(view.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: movedSessionId });
+    else expect(view.navigate).not.toHaveBeenCalled();
+    if (outcome === "profile read failed") {
+      expect(document.body.textContent).toContain(failed);
+      recover = true;
+      await act(async () => button(document.body, "partners.reload").click());
+      expect(document.body.textContent).not.toContain(failed);
+      expect(move).toHaveBeenCalledOnce();
+      expect(view.navigate).not.toHaveBeenCalled();
+    }
   });
 
   it("adds, reorders and autosaves the fourth and fifth routes from profile settings and can remove the last backup", async () => {
