@@ -164,7 +164,14 @@ jobs:
       - name: Prepare Android SDK, NDK and CMake
         uses: android-actions/setup-android@v4
         with:
-          packages: platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.1.12297006 cmake;3.30.5
+          packages: >-
+            platform-tools platforms;android-36 build-tools;36.0.0
+            ndk;27.0.12077973 ndk;27.1.12297006 cmake;3.22.1 cmake;3.30.5
+
+      - name: Verify the Expo Android toolchain before Gradle
+        run: |
+          "$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
+          "$ANDROID_HOME/cmake/3.22.1/bin/cmake" --version
 
       - name: Install the fixed server helper build toolchain
         uses: actions/setup-go@v6
@@ -180,8 +187,8 @@ jobs:
       - name: Confirm the phone OAuth receiver in the actual Android autolinking graph
         run: node apps/mobile/scripts/assert-plugin-oauth-autolinking.mjs android
 
-      - name: Verify the bounded native build observation parser
-        run: pnpm --filter @joko/mobile exec vitest run src/android-build-observer.test.mjs
+      - name: Verify Android build observations and dependency retry
+        run: pnpm --filter @joko/mobile exec vitest run src/android-build-observer.test.mjs src/mobile-release-artifact.test.mjs
 
       - name: Prepare ripgrep for the fixture's Workspace
         run: |

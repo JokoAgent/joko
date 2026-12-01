@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
@@ -20,10 +21,43 @@ import {
   platformCommand,
   resolveAndroidArtifactKinds,
   resolveAndroidSigningEnvironment,
-  resolveIosSigningConfiguration
+  resolveIosSigningConfiguration,
+  runCiAndroidGradle
 } from "../scripts/release-artifact-lib.mjs";
 
 const mobileDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const foojayResolutionFailure = [
+  "Settings file '/runner/node_modules/@react-native/gradle-plugin/settings.gradle.kts' line: 16",
+  "- Plugin Repositories (could not resolve plugin artifact 'org.gradle.toolchains.foojay-resolver-convention:org.gradle.toolchains.foojay-resolver-convention.gradle.plugin:1.0.0')"
+].join("\n");
+
+it.skipIf(process.platform !== "linux").each([
+  { name: "recovers the exact Foojay resolution failure", stderr: foojayResolutionFailure, retryExit: 0, retries: true, succeeds: true },
+  { name: "stops when the refreshed build fails", stderr: foojayResolutionFailure, retryExit: 1, retries: true, succeeds: false },
+  { name: "passes through an unrelated build failure", stderr: "Execution failed for task ':app:compileReleaseKotlin'.", retryExit: 0, retries: false, succeeds: false }
+])("Android CI $name", async ({ stderr, retryExit, retries, succeeds }) => {
+  const cwd = mkdtempSync(join(tmpdir(), "joko-gradle-retry-"));
+  try {
+    writeFileSync(join(cwd, "gradlew"), [
+      "#!/bin/sh",
+      'printf "%s\\n" "$*" >> invocations',
+      `if [ "$2" = "--refresh-dependencies" ]; then exit ${retryExit}; fi`,
+      "cat >&2 <<'GRADLE'",
+      stderr,
+      "GRADLE",
+      "exit 1",
+      ""
+    ].join("\n"), { mode: 0o700 });
+    const result = runCiAndroidGradle(["assembleRelease"], { cwd, env: process.env });
+    if (succeeds) await expect(result).resolves.toBeUndefined();
+    else await expect(result).rejects.toThrow("./gradlew failed with exit code 1.");
+    expect(readFileSync(join(cwd, "invocations"), "utf8").trimEnd().split("\n")).toEqual(retries
+      ? ["assembleRelease", "assembleRelease --refresh-dependencies"]
+      : ["assembleRelease"]);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
 
 describe("mobile release artifact configuration", () => {
   it("reads one explicit native identity and monotonic platform versions", () => {

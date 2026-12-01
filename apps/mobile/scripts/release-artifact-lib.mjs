@@ -1,7 +1,8 @@
 import { createHash, X509Certificate } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 export const ANDROID_ARTIFACT_KINDS = Object.freeze(["apk", "aab"]);
 
@@ -49,6 +50,27 @@ export function captureAndroidArtifactCommand(command, args, options = {}) {
     stdoutBytes: result.stdout?.length ?? 0,
     stderrBytes: result.stderr?.length ?? 0
   };
+}
+
+export async function runCiAndroidGradle(tasks, { cwd, env }) {
+  const foojay = "org.gradle.toolchains.foojay-resolver-convention";
+  const unresolved = `could not resolve plugin artifact '${foojay}:${foojay}.gradle.plugin:1.0.0'`;
+  for (const refresh of [false, true]) {
+    const args = refresh ? [...tasks, "--refresh-dependencies"] : tasks;
+    process.stderr.write(`  $ ./gradlew ${args.join(" ")}\n`);
+    const child = spawn("./gradlew", args, { cwd, env, stdio: ["inherit", "inherit", "pipe"] });
+    let tail = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", chunk => { tail = (tail + chunk).slice(-16_384); });
+    child.stderr.pipe(process.stderr, { end: false });
+    const [status] = await once(child, "close");
+    if (status === 0) return;
+    if (refresh || status !== 1 || !tail.includes("/@react-native/gradle-plugin/settings.gradle.kts") || !tail.includes(unresolved)) {
+      throw new Error(`./gradlew failed with exit code ${String(status)}.`);
+    }
+    // Gradle caches missing artifacts. The retry refreshes the same repository metadata.
+    process.stderr.write("  Gradle could not resolve the pinned React Native Foojay plugin. Retrying once with refreshed dependencies.\n");
+  }
 }
 
 export function buildJarsignerVerificationArgs(artifactPath, keystorePath) {

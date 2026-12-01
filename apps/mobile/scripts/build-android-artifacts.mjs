@@ -23,6 +23,7 @@ import {
   readGitSource,
   resolveAndroidArtifactKinds,
   resolveAndroidSigningEnvironment,
+  runCiAndroidGradle,
   sha256File
 } from "./release-artifact-lib.mjs";
 
@@ -189,10 +190,10 @@ async function main() {
   writeFileSync(gradlePath, patchAndroidReleaseSigning(readFileSync(gradlePath, "utf8")));
   const tasks = artifactKinds.map((kind) => kind === "apk" ? "assembleRelease" : "bundleRelease");
   if (nativeLinkspan.enabled) tasks.unshift(`-PreactNativeArchitectures=${nativeLinkspan.targets.join(",")}`);
-  if (process.platform === "win32") run("cmd.exe", ["/d", "/s", "/c", "gradlew.bat", ...tasks], {
-    cwd: androidDirectory, env: environment
-  });
-  else run("./gradlew", tasks, { cwd: androidDirectory, env: environment });
+  const gradle = { cwd: androidDirectory, env: environment };
+  if (process.platform === "win32") run("cmd.exe", ["/d", "/s", "/c", "gradlew.bat", ...tasks], gradle);
+  else if (process.platform === "linux" && process.env.GITHUB_ACTIONS === "true" && args.skipGitGate) await runCiAndroidGradle(tasks, gradle);
+  else run("./gradlew", tasks, gradle);
 
   const paths = {};
   if (artifactKinds.includes("apk")) paths.apk = uniqueArtifact(join(androidDirectory, "app/build/outputs/apk/release"), ".apk", "assembleRelease");
