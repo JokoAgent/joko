@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 
 import type { OperationApi, PartnerDelegationView } from "../model.js";
-import { Button, Pill, cx } from "./ui.js";
+import { Button, Pill } from "./ui.js";
 import type { Translator } from "./types.js";
 import "./partner-delegation-inline-card.css";
 
@@ -104,7 +104,7 @@ export function PartnerDelegationInlineCard({ initial, targetName, ownerKey, act
         : delegation.status === "running" ? "accent" : "neutral";
   const durationEnd = delegation.completedAt ?? (active ? now : delegation.updatedAt);
   return <article
-    className={cx("partner-delegation-inline", `is-${delegation.status}`)}
+    className="partner-delegation-inline"
     aria-label={t("partners.delegationCard", { title: delegation.title })}
   >
     <header>

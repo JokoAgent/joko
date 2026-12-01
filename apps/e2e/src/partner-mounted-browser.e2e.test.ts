@@ -1072,14 +1072,24 @@ describe("mounted Partner collaboration product chain", () => {
     const cancelCard = page.getByLabel(`Delegated work: ${CANCEL_TITLE}`);
     await cancelCard.waitFor({ state: "visible", timeout: 30_000 });
     await cancelCard.getByText("Running", { exact: true }).waitFor({ state: "visible" });
+    for (const card of [completedCard, cancelCard]) {
+      const { top, right, bottom, left } = await card.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { top: style.borderTop, right: style.borderRight, bottom: style.borderBottom, left: style.borderLeft };
+      });
+      expect([right, bottom, left]).toEqual([top, top, top]);
+    }
     const stopDelegation = cancelCard.getByRole("button", { name: "Stop delegation", exact: true });
+    // Let focus reveal the button in the scrolling timeline before the measured pointer click.
+    await stopDelegation.focus();
     const pointerReceipt = await stopDelegation.evaluateHandle(button => {
       const controller = new AbortController();
-      const events: Array<{ type: string; tag?: string; originalButton: boolean; connected: boolean }> = [];
+      const events: Array<{ type: string; tag?: string; originalButton: boolean; connected: boolean; buttonTop: number; pointerY?: number }> = [];
       for (const type of ["pointerdown", "pointerup", "click"]) {
         document.addEventListener(type, event => {
           if (events.length >= 8) return;
-          events.push({ type, originalButton: event.composedPath().includes(button), connected: button.isConnected,
+          events.push({ type, originalButton: event.composedPath().includes(button), connected: button.isConnected, buttonTop: button.getBoundingClientRect().top,
+            ...(event instanceof MouseEvent ? { pointerY: event.clientY } : {}),
             ...(event.target instanceof Element ? { tag: event.target.tagName } : {}) });
         }, { capture: true, signal: controller.signal });
       }
