@@ -101,6 +101,7 @@ function completedRecord(id: string, kind: string, body: unknown, response: unkn
 }
 
 function immediateHost(store: object, extra: Record<string, unknown> = {}) {
+  type Execution = { replayed: boolean; value: unknown; operation: OperationRecord<unknown> };
   return {
     beginBackendProviderAuthenticationEvidence: (backendId: string, providerId: string) => ({
       backendId,
@@ -121,11 +122,16 @@ function immediateHost(store: object, extra: Record<string, unknown> = {}) {
       body: unknown;
       effect?: () => Promise<void>;
       commit: (store: object) => unknown;
-      afterCommit?: (execution: { replayed: boolean; value: unknown; operation: OperationRecord<unknown> }) => void;
+      complete?: (commit: (finalize?: (store: object) => void) => Execution) => Promise<Execution>;
+      afterCommit?: (execution: Execution) => void;
     }) => {
       await input.effect?.();
-      const value = input.commit(store);
-      const execution = { replayed: false, value, operation: completedRecord(input.operationId, input.kind, input.body, value) };
+      const commit = (finalize?: (store: object) => void): Execution => {
+        finalize?.(store);
+        const value = input.commit(store);
+        return { replayed: false, value, operation: completedRecord(input.operationId, input.kind, input.body, value) };
+      };
+      const execution = input.complete ? await input.complete(commit) : commit();
       input.afterCommit?.(execution);
       return execution;
     },
@@ -1857,8 +1863,10 @@ describe("Connect typed feature boundaries", () => {
       };
       return provider;
     });
-    const mcpUpsert = vi.fn(async (input: any, _expectedVersion: bigint) => {
-      mcpServer = {
+    const mcpPersist = vi.fn();
+    const mcpUpsert = vi.fn(async (input: any, _expectedVersion: bigint, assertCurrent: () => void, commitCatalog: (persist: () => void) => void) => {
+      assertCurrent();
+      const next = {
         id: input.id,
         displayName: input.displayName,
         transport: input.transport,
@@ -1886,7 +1894,8 @@ describe("Connect typed feature boundaries", () => {
         version: 4n,
         updatedAt: 40
       };
-      return mcpServer;
+      commitCatalog(() => { mcpPersist(); mcpServer = next; });
+      return next;
     });
     const refreshPiGeneration = vi.fn(async () => undefined);
     const credentialDelete = vi.fn(async () => true);
@@ -2048,7 +2057,7 @@ describe("Connect typed feature boundaries", () => {
         }) }
       })
     });
-    await invoke(services.operation.submitOperation, fromBinary(
+    const mcpResult = await invoke<contract.SubmitOperationResponse>(services.operation.submitOperation, fromBinary(
       contract.SubmitOperationRequestSchema,
       toBinary(contract.SubmitOperationRequestSchema, mcpRequest)
     ));
@@ -2068,7 +2077,10 @@ describe("Connect typed feature boundaries", () => {
         { target: "environment", name: "MCP_TOKEN", credentialReferenceId: "credential-reference-mcp" },
         { target: "environment", name: "MCP_TENANT", credentialReferenceId: "credential-reference-tenant" }
       ]
-    }), 0n, expect.any(Function));
+    }), 0n, expect.any(Function), expect.any(Function));
+    expect(mcpPersist).toHaveBeenCalledOnce();
+    expect(mcpResult.operation).toMatchObject({ state: contract.OperationState.SUCCEEDED, result: { payload: { case: "mcpServer",
+      value: { mcpServerId: "local-mcp" } } } });
     expect(refreshPiGeneration).toHaveBeenCalledTimes(2);
 
     const settingsResponse = await invoke<{ settings?: contract.SettingsSnapshot }>(services.settings.getSettings, {});

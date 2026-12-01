@@ -481,6 +481,14 @@ export class CredentialManager {
     });
   }
 
+  /** Exposes an imported header to ordinary MCP credential management after its catalog commit. */
+  releaseImportedMcpCredential(credentialReferenceId: string): void {
+    const reference = normalizeReference(credentialReferenceId);
+    this.#assertManagedReservation(reference, "header_secret", undefined);
+    this.#requireRecord(reference);
+    this.#managedReferences.delete(reference);
+  }
+
   /** Commits a ticket into an exact service-owned credential reservation. */
   async commitManagedUpload(input: {
     readonly credentialUploadTicketId: string;
@@ -1380,6 +1388,14 @@ export class ProviderCatalogManager {
       && this.#credentials.find(entry.credentialReferenceId)?.configured === true);
   }
 
+  portableNativeCredentials() {
+    this.#assertInitialized();
+    return [...this.#nativeEntries.values()].filter(entry => entry.credentialReferenceId !== undefined
+      && this.#credentials.find(entry.credentialReferenceId)?.configured === true)
+      .sort((a, b) => a.providerId.localeCompare(b.providerId, "en")).slice(0, 64)
+      .map(({ providerId, displayName, kind }) => ({ backendId: this.#nativeBackendId, providerId, displayName, kind }));
+  }
+
   list(backendId?: string): readonly ProviderDescriptor[] {
     this.#assertInitialized();
     const managed = [...this.#entries.values()]
@@ -1405,8 +1421,18 @@ export class ProviderCatalogManager {
   }
 
   listConfigurations(): readonly ProviderConfigurationDescriptor[] {
+    return this.#configurations(this.list());
+  }
+
+  listPortableConfigurations(): readonly ProviderConfigurationDescriptor[] {
+    this.#assertInitialized();
+    return this.#configurations([...this.#entries.values()].filter(entry => entry.kind !== "managed"
+      && !this.#nativeEntries.has(entry.provider.id)).map(entry => this.#descriptor(entry)));
+  }
+
+  #configurations(descriptors: readonly ProviderDescriptor[]): readonly ProviderConfigurationDescriptor[] {
     const grouped = new Map<string, ProviderDescriptor[]>();
-    for (const runtime of this.list()) {
+    for (const runtime of descriptors) {
       const entries = grouped.get(runtime.provider.id) ?? [];
       entries.push(runtime);
       grouped.set(runtime.provider.id, entries);
@@ -1451,13 +1477,16 @@ export class ProviderCatalogManager {
     readonly expectedVersion: bigint;
     readonly runtimes: readonly ManagedProviderRuntimeInput[];
     readonly geminiImageBackendId?: string;
-  }, options: { readonly stillActive?: () => boolean } = {}): Promise<void> {
+  }, options: { readonly stillActive?: () => boolean; readonly createOnly?: boolean; readonly commitCatalog?: (persist: () => void) => void } = {}): Promise<void> {
     this.#assertInitialized();
     validateProviderConfiguration(input, this.#now());
     await this.#mutate(async () => {
       if (options.stillActive?.() === false) throw new Error("Provider mutation owner changed.");
       const existing = [...this.#entries].filter(([, entry]) => entry.provider.id === input.providerId);
       const revision = existing.reduce((maximum, [, entry]) => entry.version > maximum ? entry.version : maximum, 0n);
+      if (options.createOnly && (input.expectedVersion !== 0n || existing.length || this.#nativeEntries.has(input.providerId))) {
+        throw new Error("The receiving Provider identity is already configured or reserved.");
+      }
       if (revision !== input.expectedVersion) throw new Error("Provider configuration changed concurrently.");
       const previousImageConnection = this.#geminiImageConnection;
       const requestedImageBackend = input.geminiImageBackendId;
@@ -1501,7 +1530,7 @@ export class ProviderCatalogManager {
         for (const [key, entry] of this.#entries) if (entry.provider.id === input.providerId) this.#entries.delete(key);
         for (const [key, entry] of existing) this.#entries.set(key, entry);
         this.#geminiImageConnection = previousImageConnection;
-      });
+      }, undefined, options.commitCatalog);
     });
   }
 
@@ -2680,13 +2709,13 @@ export class ProviderCatalogManager {
     if (expected !== this.#generation) throw new ProviderAuthGenerationConflictError(expected, this.#generation);
   }
 
-  async #bumpAndPersist(rollback?: () => void, persistWithCatalog?: () => void): Promise<void> {
+  async #bumpAndPersist(rollback?: () => void, persistWithCatalog?: () => void, commitCatalog?: (persist: () => void) => void): Promise<void> {
     const previousGeneration = this.#generation;
     const previousEntries = new Map(this.#entries);
     this.#generation += 1;
     try {
       this.#synchronizeConfigurationMetadata();
-      this.#store.transaction(() => {
+      const persist = () => {
         this.#store.setSetting("service", this.#scopeId, "provider_catalog", {
           format: 1,
           generation: this.#generation,
@@ -2694,7 +2723,12 @@ export class ProviderCatalogManager {
           ...(this.#geminiImageConnection === undefined ? {} : { geminiImageConnection: this.#geminiImageConnection })
         } satisfies StoredProviderCatalog);
         persistWithCatalog?.();
-      });
+      };
+      if (commitCatalog) {
+        let persisted = false;
+        commitCatalog(() => { persist(); persisted = true; });
+        if (!persisted) throw new Error("The Provider catalog transaction did not apply the change.");
+      } else this.#store.transaction(persist);
     } catch (error) {
       this.#generation = previousGeneration;
       this.#entries.clear();

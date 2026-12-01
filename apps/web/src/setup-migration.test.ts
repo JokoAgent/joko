@@ -1,9 +1,68 @@
 import { create } from "@bufbuild/protobuf";
-import { BackendMemoryKind, ManagedProcessPriority, SetupDesktopMenubarSetting_Currency as MenuCurrency,
+import { BackendMemoryKind, ManagedProcessPriority, ProviderKind, SetupBuiltinTool, SetupCredentialHintsSchema, SetupDesktopMenubarSetting_Currency as MenuCurrency,
   SetupDesktopMenubarSetting_Scope as MenuScope, SetupDesktopMenubarSetting_StatusText as MenuStatus,
-  SetupDesktopWindowCloseSetting_Choice as CloseChoice, SetupSettingsOverridesSchema, encodeRendererPreferences } from "@joko/contracts";
+  SetupDesktopWindowCloseSetting_Choice as CloseChoice, SetupMcpServersSchema, SetupSettingsOverridesSchema, encodeRendererPreferences } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
-import { createSetupMigrationPlan, planSetupGroups } from "./setup-migration.js";
+import { createSetupMigrationPlan, planSetupGroups, setupCredentialChecklist, setupLocalPermissionChecklist } from "./setup-migration.js";
+
+it("selects only the requested built-in tools and binds the receipt to that selection", async () => {
+  const { DOCUMENTS, SSH, COLLABORATION } = SetupBuiltinTool;
+  const source = create(SetupSettingsOverridesSchema, { builtinTools: { entries: [DOCUMENTS, SSH, COLLABORATION].map(tool => ({ tool, enabled: false })) } });
+  const destination = create(SetupSettingsOverridesSchema, { builtinTools: { entries: [
+    { tool: DOCUMENTS, productDefaultEnabled: true },
+    { tool: SSH, productDefaultEnabled: true },
+    { tool: COLLABORATION, productDefaultEnabled: true, enabled: true }
+  ] } });
+  const signal = new AbortController().signal;
+  const submit = vi.fn(async () => ({ state: "succeeded", appliedFields: 1, retainedFields: 0 } as const));
+  const preview = createSetupMigrationPlan({ sourceOwner: "origin", source, destination, assertCurrent() {}, readSource: async () => source, submit });
+  expect(preview.groups).toMatchObject([{ id: "builtinTools", fields: [{ status: "ready" }, { status: "ready" }, { status: "keep" }] }]);
+  expect(preview.selectBuiltinTools?.([COLLABORATION])).toBeUndefined();
+  expect(preview.selectBuiltinTools?.([DOCUMENTS])?.intentDigest).not.toBe(preview.selectBuiltinTools?.([SSH])?.intentDigest);
+  const report = vi.fn();
+  await expect(preview.apply(["builtinTools"], signal, report, [COLLABORATION])).rejects.toThrow("fresh settings preview");
+  await preview.apply(["builtinTools"], signal, report, [DOCUMENTS]);
+  expect(submit).toHaveBeenCalledWith(expect.objectContaining({ mutation: { case: "builtinTools", value: expect.objectContaining({
+    entries: [expect.objectContaining({ tool: DOCUMENTS, enabled: false })]
+  }) } }), signal, expect.any(Number));
+  expect(report).toHaveBeenCalledWith("builtinTools", { state: "succeeded", appliedFields: 1, retainedFields: 0 });
+});
+
+it("offers keep-awake only on its receiving Desktop and applies just the reviewed power preference", async () => {
+  const source = create(SetupSettingsOverridesSchema, { keepAwake: { ownerDeviceId: "source", enabled: true } });
+  const destination = create(SetupSettingsOverridesSchema, { keepAwake: { ownerDeviceId: "local-desktop" } });
+  expect(planSetupGroups(source, create(SetupSettingsOverridesSchema))).toMatchObject([{ id: "keepAwake",
+    fields: [{ status: "unavailable", reason: "settings.desktopOnly" }] }]);
+  expect(planSetupGroups(source, create(SetupSettingsOverridesSchema, { keepAwake: { ownerDeviceId: "local-desktop", enabled: true } })))
+    .toMatchObject([{ id: "keepAwake", fields: [{ status: "same" }] }]);
+  expect(planSetupGroups(create(SetupSettingsOverridesSchema, { keepAwake: { ownerDeviceId: "source" } }), destination)).toHaveLength(0);
+  const submit = vi.fn(async () => ({ state: "succeeded", appliedFields: 1, retainedFields: 0 } as const));
+  const later = create(SetupSettingsOverridesSchema, { ...source, mcpServers: create(SetupMcpServersSchema, { entries: [{ mcpServerId: "independent" }] }) });
+  const preview = createSetupMigrationPlan({ sourceOwner: "origin", source, destination, assertCurrent() {}, readSource: async () => later, submit });
+  const signal = new AbortController().signal;
+  await preview.apply(["keepAwake"], signal, vi.fn());
+  expect(submit).toHaveBeenCalledWith(expect.objectContaining({ mutation: { case: "keepAwake",
+    value: expect.objectContaining({ ownerDeviceId: "local-desktop", enabled: true }) } }), signal, expect.any(Number));
+});
+
+it("keeps credential setup items tied to the exact Backend and account type and retains configured channels", () => {
+  const provider = { backendId: "pi", providerId: "public-provider", displayName: "Public provider", kind: ProviderKind.API_KEY };
+  const source = create(SetupCredentialHintsSchema, { nativeProviders: [provider], messagingChannels: ["discord", "slack"] });
+  const target = create(SetupCredentialHintsSchema, { nativeProviders: [{ ...provider, backendId: "other-pi" },
+    { ...provider, kind: ProviderKind.SUBSCRIPTION }], messagingChannels: ["slack"] });
+  expect(setupCredentialChecklist(source, target)).toMatchObject({ nativeProviders: [provider], messagingChannels: ["discord"] });
+  expect(setupCredentialChecklist(source, source)).toBeUndefined();
+  expect(setupCredentialChecklist(source)).toBeUndefined();
+});
+
+it("offers the existing permission settings only for source opt-ins that the receiver can configure", () => {
+  const source = create(SetupSettingsOverridesSchema, { computerAutomationEnabled: true, remoteDesktopEnabled: true });
+  const receiver = { computerAutomationAvailable: true, remoteDesktopAvailable: true };
+  expect(setupLocalPermissionChecklist(source, receiver)).toEqual(["computerAutomation", "remoteDesktop"]);
+  expect(setupLocalPermissionChecklist(source, { ...receiver, remoteDesktopAvailable: false })).toEqual(["computerAutomation"]);
+  expect(setupLocalPermissionChecklist(create(SetupSettingsOverridesSchema, { computerAutomationEnabled: false }), receiver)).toEqual([]);
+  expect(planSetupGroups(source, create(SetupSettingsOverridesSchema))).toEqual([]);
+});
 
 it("consumes the original renderer review once and expires a preview even while its source is being rechecked", async () => {
   const source = create(SetupSettingsOverridesSchema, { rendererPreferences: { ownerDeviceId: "source", clientStoreId: crypto.randomUUID(),

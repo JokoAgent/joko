@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { DesktopKeepAwakeSettings } from "../src/channels.js";
 import {
@@ -11,7 +14,7 @@ import {
   type DesktopKeepAwakeController,
   type DesktopPowerSaveBlocker
 } from "../src/keep-awake-controller.js";
-import type { DesktopKeepAwakeSettingsStore } from "../src/keep-awake-settings.js";
+import { createDesktopKeepAwakeSettingsStore, type DesktopKeepAwakeSettingsStore } from "../src/keep-awake-settings.js";
 
 function memoryStore(initial = false): DesktopKeepAwakeSettingsStore & {
   readonly writes: boolean[];
@@ -49,6 +52,37 @@ function nativeController(): {
 }
 
 describe("Desktop keep-awake settings coordinator", () => {
+  it("applies a reviewed keep-awake setting through the native blocker and replays its receipt after a newer local change", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-keep-awake-setup-")), path = join(root, "keep-awake-settings.json");
+    try {
+      await writeFile(path, JSON.stringify({ enabled: false }), { mode: 0o600 });
+      const { controller, blocker } = nativeController();
+      const changed = vi.fn(), store = createDesktopKeepAwakeSettingsStore(path);
+      const coordinator = createDesktopKeepAwakeSettingsCoordinator(store, controller, changed);
+      await coordinator.initialize();
+      expect(await coordinator.readPortable()).toEqual({ enabled: undefined });
+      let checks = 0;
+      await expect(coordinator.applySetup(["server", "device", "revoked"], () => {
+        if (++checks > 1) throw new Error("The receiving device was retired.");
+      })).rejects.toThrow("The receiving device was retired.");
+      expect(blocker.start).not.toHaveBeenCalled();
+      const scope = ["server", "device", "connection", "original", "keepAwake"];
+      expect(await coordinator.applySetup(scope, () => undefined)).toBe(true);
+      expect(await coordinator.readPortable()).toEqual({ enabled: true });
+      expect(controller.isActive()).toBe(true);
+      expect(blocker.start).toHaveBeenCalledOnce();
+      expect(changed).toHaveBeenCalledWith({ enabled: true });
+      expect(await coordinator.applySetup([...scope, "second"], () => undefined)).toBe(false);
+      await coordinator.setEnabled(false);
+      expect(controller.isActive()).toBe(false);
+      const restarted = nativeController(), restored = createDesktopKeepAwakeSettingsCoordinator(createDesktopKeepAwakeSettingsStore(path), restarted.controller);
+      await restored.initialize();
+      expect(await restored.applySetup(scope, () => undefined)).toBe(true);
+      expect(await restored.get()).toEqual({ enabled: false });
+      expect(restarted.blocker.start).not.toHaveBeenCalled();
+    } finally { await rm(root, { force: true, recursive: true }); }
+  });
+
   it("commits actual changes, skips duplicate writes, and never repeats an active blocker", async () => {
     const store = memoryStore();
     const { controller, blocker } = nativeController();

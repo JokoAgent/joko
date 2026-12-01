@@ -44,6 +44,7 @@ export interface ExtensionSourceEntryDescriptor {
   readonly extensionRelativePath: string;
   readonly bindingName: string;
   readonly bindingOrdinal: number;
+  readonly packageNameDeclared?: boolean;
   readonly mainView?: ExtensionMainViewDescriptor;
   readonly taskView?: ExtensionTaskViewDescriptor;
   readonly settings?: ExtensionSettingsDescriptor;
@@ -327,6 +328,29 @@ export class ExtensionSourceManager {
     return publicSource(this.#requireSource(sourceId));
   }
 
+  /** Older catalogs may have used a directory basename in place of a package manifest name. */
+  async setupReceivingSources(signal: AbortSignal): Promise<readonly ExtensionSourceDescriptor[]> {
+    const sources = this.snapshot().sources, result: ExtensionSourceDescriptor[] = [];
+    for (const source of sources) {
+      if (source.source.kind !== "git" || source.state !== "ready") continue;
+      const verified = new Map<string, boolean>();
+      for (const entry of source.entries) {
+        signal.throwIfAborted();
+        if (entry.packageNameDeclared !== undefined || verified.has(entry.resourceId)) continue;
+        try {
+          const declared = await this.withEntry({ sourceId: source.id, sourceRevision: source.revision,
+            entryId: entry.id, contentRevision: entry.contentRevision }, async (_row, root) => {
+            const inspected = await this.#inspectPackageCatalog(root);
+            return inspected.packageNameDeclared === true && inspected.name === entry.packageName;
+          });
+          verified.set(entry.resourceId, declared);
+        } catch { verified.set(entry.resourceId, false); }
+      }
+      result.push({ ...source, entries: source.entries.map(entry => ({ ...entry, packageNameDeclared: entry.packageNameDeclared ?? verified.get(entry.resourceId) })) });
+    }
+    return result;
+  }
+
   async auditAvailability(): Promise<ExtensionSourceSnapshot> {
     return this.#mutate(async () => {
       this.#assertInitialized();
@@ -349,6 +373,14 @@ export class ExtensionSourceManager {
   }
 
   async add(input: ExtensionSourceInput, expectedCatalogRevision: bigint): Promise<ExtensionSourceDescriptor> {
+    return this.addAndCommit(input, expectedCatalogRevision, (persist, source) => {
+      try { persist(); } catch (error) { throw normalizeSourceError(error); }
+      return source;
+    });
+  }
+
+  async addAndCommit<T>(input: ExtensionSourceInput, expectedCatalogRevision: bigint,
+    complete: (persist: () => void, source: ExtensionSourceDescriptor) => T): Promise<T> {
     return this.#mutate(async () => {
       this.#assertCatalogRevision(expectedCatalogRevision);
       let source = normalizeExtensionSourceInput(input, this.#homeDirectory);
@@ -367,6 +399,7 @@ export class ExtensionSourceManager {
       const acquired = source.kind === "local"
         ? { root: source.path, revision: undefined, generation: undefined }
         : await this.#acquireGitGeneration(id, source);
+      let completing = false;
       try {
         const discovered = await discoverMarketplace(acquired.root, id, sourceIdentity, acquired.revision, this.#inspectPackageCatalog);
         if ([...this.#records.values()].some((record) => record.name === discovered.name)) {
@@ -393,16 +426,15 @@ export class ExtensionSourceManager {
         };
         if (source.kind === "git") await this.#writeCurrentGeneration(record, acquired.generation!);
         const next = new Map(this.#records).set(id, record);
-        try {
-          this.#persist(next, this.#catalogRevision + 1n);
-        } catch (error) {
-          if (source.kind === "git") await removeCachedPath(this.#slot(record), () => false);
-          throw error;
-        }
-        this.#replaceState(next, this.#catalogRevision + 1n);
-        return publicSource(record);
+        const revision = this.#catalogRevision + 1n;
+        // The authorized Operation can persist this source and its original receipt in one transaction.
+        completing = true;
+        const result = complete(() => this.#persist(next, revision), publicSource(record));
+        this.#replaceState(next, revision);
+        return result;
       } catch (error) {
         if (source.kind === "git") await removeCachedPath(this.#slotFor(id, sourceIdentity), () => false).catch(() => undefined);
+        if (completing) throw error;
         throw normalizeSourceError(error);
       }
     });
@@ -786,6 +818,7 @@ async function discoverMarketplace(
           name: inspection.extensions.length === 1 ? packageLabel : `${packageLabel} · ${basename(extension.relativePath)}`,
           packageName: inspection.name,
           ...(inspection.version === undefined ? {} : { version: inspection.version }),
+          packageNameDeclared: inspection.packageNameDeclared === true,
           ...(inspection.author === undefined ? {} : { author: inspection.author }),
           description: inspection.description
         });
@@ -1119,7 +1152,7 @@ function validateStoredSource(value: unknown): StoredExtensionSource {
 function validateStoredEntry(value: unknown): StoredExtensionSourceEntry {
   if (!plainObject(value) || !exactKeys(value, [
     "id", "revision", "contentRevision", "packageContentRevision", "resourceId", "packageRelativePath", "extensionRelativePath", "bindingName", "bindingOrdinal",
-    "mainView", "taskView", "settings", "library", "runtime", "form", "recommendations", "name", "packageName", "version", "author", "description"
+    "mainView", "taskView", "settings", "library", "runtime", "form", "recommendations", "name", "packageName", "packageNameDeclared", "version", "author", "description"
   ]) || typeof value.id !== "string" || !ENTRY_ID.test(value.id) || typeof value.revision !== "string" || !CONTENT_REVISION.test(value.revision)
     || typeof value.contentRevision !== "string" || value.contentRevision !== value.revision
     || typeof value.packageContentRevision !== "string" || !CONTENT_REVISION.test(value.packageContentRevision)
@@ -1131,6 +1164,7 @@ function validateStoredEntry(value: unknown): StoredExtensionSourceEntry {
     || value.settings !== undefined && !isExtensionSettingsDescriptor(value.settings)
     || value.library !== undefined && !isExtensionLibraryDescriptor(value.library)
     || typeof value.name !== "string" || value.name.trim() === "" || typeof value.packageName !== "string" || value.packageName.trim() === ""
+    || value.packageNameDeclared !== undefined && typeof value.packageNameDeclared !== "boolean"
     || value.version !== undefined && (typeof value.version !== "string" || value.version.trim() === "")
     || value.author !== undefined && (typeof value.author !== "string" || value.author.trim() === "")
     || typeof value.description !== "string") throw new Error("Stored Extension source entry is invalid.");

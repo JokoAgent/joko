@@ -1,6 +1,7 @@
-import { create, equals } from "@bufbuild/protobuf";
+import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { OperationMutationSchema, OperationState, ResourceScope, type Operation } from "@joko/contracts";
+import { OperationMutationSchema, ResourceScope } from "@joko/contracts";
+import { createSetupMarketOperations, type SetupMarketJournal, type SetupMarketOperations, type SetupMarketReceipt } from "./setup-market-operation.js";
 import type { OperationApi, SkillDescriptorView, SkillMarketEntryView, SkillMarketInstallPlanView } from "./model.js";
 import { randomUuid } from "./web-crypto.js";
 
@@ -13,14 +14,8 @@ export interface SetupSkillOperation {
   readonly enabled: boolean;
   readonly mutation: Toggle | Install;
 }
-export type SetupSkillReceipt = { readonly state: "pending" | "missing" | "failed" | "configured" | "installed";
-  readonly operationId: string; readonly resourceRevision?: bigint };
-export interface SetupSkillOperations {
-  pending(): Promise<readonly SetupSkillOperation[]>;
-  check(original: SetupSkillOperation, signal: AbortSignal): Promise<SetupSkillReceipt>;
-  retry(original: SetupSkillOperation, signal: AbortSignal): Promise<SetupSkillReceipt>;
-  submit(original: SetupSkillOperation, signal: AbortSignal): Promise<SetupSkillReceipt>;
-}
+export type SetupSkillReceipt = SetupMarketReceipt;
+export type SetupSkillOperations = SetupMarketOperations<SetupSkillOperation>;
 
 export function setupSkillMutation(mutation: SetupSkillOperation["mutation"]) {
   return create(OperationMutationSchema, { payload: mutation.kind === "toggle" ? { case: "setSkillEnabled",
@@ -40,64 +35,16 @@ export function validSetupSkillOperation(value: unknown): value is SetupSkillOpe
         && typeof mutation.candidateRevision === "string" && /^sha256:[a-f0-9]{64}$/u.test(mutation.candidateRevision)));
 }
 
-export function createSetupSkillOperations(options: {
-  connectionId: string; current(): void; pending(): Promise<readonly SetupSkillOperation[]>;
-  claim(original: SetupSkillOperation): Promise<void>; finish(original: SetupSkillOperation): Promise<void>;
-  read(id: string, signal: AbortSignal): Promise<Operation | undefined>;
-  submit(original: SetupSkillOperation, signal: AbortSignal): Promise<Operation>;
-}): SetupSkillOperations {
-  const current = (signal: AbortSignal) => { signal.throwIfAborted(); options.current(); };
-  async function settle(original: SetupSkillOperation, op: Operation | undefined) {
-    if (!op || op.operationId !== original.operationId || op.connectionId !== options.connectionId || !op.mutation
-      || !equals(OperationMutationSchema, op.mutation, setupSkillMutation(original.mutation))) throw new Error("The Skill receipt does not match the reviewed operation.");
-    const operationId = op.operationId;
-    if ([OperationState.CONFLICT, OperationState.CANCELLED, OperationState.FAILED].includes(op.state)) {
-      await options.finish(original); return { state: "failed" as const, operationId };
-    }
-    if (op.state !== OperationState.SUCCEEDED) return { state: "pending" as const, operationId };
+export function createSetupSkillOperations(options: SetupMarketJournal<SetupSkillOperation>): SetupSkillOperations {
+  return createSetupMarketOperations(options, original => setupSkillMutation(original.mutation), (original, op) => {
     const result = op.result?.payload, skill = result?.case === "skill" ? result.value.skill : undefined;
     if (!skill || skill.skillId !== original.mutation.resourceId || skill.backendId !== original.backendId || skill.scope !== ResourceScope.GLOBAL
       || skill.targetId || !skill.entityVersion?.revision || original.mutation.kind === "toggle" && skill.enabled !== original.enabled) {
       throw new Error("The node did not confirm the original global Skill.");
     }
-    await options.finish(original);
-    return { state: skill.enabled === original.enabled ? "configured" as const : "installed" as const, operationId,
+    return { state: skill.enabled === original.enabled ? "configured" : "installed", operationId: op.operationId,
       resourceRevision: skill.entityVersion.revision.value };
-  }
-  async function read(original: SetupSkillOperation, signal: AbortSignal) {
-    try { const receipt = await options.read(original.operationId, signal); current(signal); return await settle(original, receipt); }
-    catch (error) {
-      current(signal);
-      if (ConnectError.from(error).code === Code.NotFound) return { state: "missing" as const, operationId: original.operationId };
-      throw error;
-    }
-  }
-  async function send(original: SetupSkillOperation, signal: AbortSignal) {
-    let op: Operation;
-    try { op = await options.submit(original, signal); } catch { current(signal); return read(original, signal); }
-    current(signal); return settle(original, op);
-  }
-  async function savedRecord(original: SetupSkillOperation, signal: AbortSignal) {
-    current(signal);
-    const saved = (await options.pending()).find(row => row.operationId === original.operationId);
-    if (!saved) throw new Error("The original Skill operation is no longer pending.");
-    current(signal); return saved;
-  }
-  return {
-    async pending() { options.current(); const rows = await options.pending(); options.current(); return rows; },
-    async check(original, signal) {
-      return read(await savedRecord(original, signal), signal);
-    },
-    async retry(original, signal) {
-      const saved = await savedRecord(original, signal), receipt = await read(saved, signal);
-      current(signal); return receipt.state === "missing" ? send(saved, signal) : receipt;
-    },
-    async submit(original, signal) {
-      current(signal); await options.claim(original);
-      try { current(signal); } catch (error) { await options.finish(original); throw error; }
-      return send(original, signal);
-    }
-  };
+  });
 }
 
 type Market = Pick<OperationApi, "listSkillMarketCatalog" | "createSkillMarketInstallPlan" | "getSkillMarketInstallPlan" | "closeSkillMarketInstallPlan">;

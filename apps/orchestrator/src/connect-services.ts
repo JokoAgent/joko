@@ -404,6 +404,8 @@ import {
 } from "./skill-manager.js";
 import type { SkillLearningManager, SkillLearningRun as NativeSkillLearningRun } from "./skill-learning-manager.js";
 import { setupGlobalSkill } from "./setup-global-skills.js";
+import { setupExtensionPackages } from "./setup-extension-packages.js";
+import { setupExtensionGitSource } from "./setup-extension-git-source.js";
 import {
   SkillMarketError,
   type PreparedSkillMarketInstallation,
@@ -532,6 +534,7 @@ import { PortableSessionPackageError } from "./portable-session-package.js";
 import { PORTABLE_IMPORT_DRAFT_TTL_MS, PortableSessionExportTooLargeError } from "./portable-session-transfer.js";
 import { TaskCopyHost, type PreparedTaskCopy, type TaskCopyReceipt } from "./task-copy-host.js";
 import type { RemoteHostRegistry } from "./remote-host-registry.js";
+import { SetupSshEnrollmentOwner } from "./setup-ssh-enrollment.js";
 import type { RemoteBackendRuntimeSetupManager } from "./remote-backend-runtime-setup.js";
 import { createVoiceInputConnectService } from "./voice-input-connect-service.js";
 import type { VoiceInputCoordinator } from "./voice-input-coordinator.js";
@@ -1157,6 +1160,7 @@ interface OperationOutcome {
   readonly providerModelWithdrawalReview?: ProviderModelWithdrawalReview;
   readonly browserTransferBinaryBase64?: string;
   readonly skillDescriptorBinaryBase64?: string;
+  readonly extensionResourceBinaryBase64?: string;
   readonly skillReplacedId?: string;
   readonly skillRecoveryId?: string;
 }
@@ -1689,10 +1693,15 @@ export function createConnectServices(application: OrchestratorApplication, proj
   });
   const remoteHost = createRemoteHostConnectService(
     dependencies.remoteHosts,
-    (context) => ({ connectionId: authenticate(context).id }),
+    (context) => {
+      const connection = authenticate(context);
+      return { connectionId: connection.id, authKeyDigest: connection.authKeyDigest,
+        localDesktop: dependencies.connections.isLocalDesktopHostConnection(connection) };
+    },
     (connectionId, listener) => dependencies.connections.onRevoked(connectionId, listener),
     now,
-    dependencies.remoteBackendRuntimeSetup
+    dependencies.remoteBackendRuntimeSetup,
+    dependencies.remoteHosts && new SetupSshEnrollmentOwner(dependencies.store, dependencies.remoteHosts, now)
   );
   const devicePeer = createDevicePeerConnectService({
     owner: dependencies.devicePeers,
@@ -4971,6 +4980,14 @@ export function createConnectServices(application: OrchestratorApplication, proj
     }
   } satisfies ServiceImpl<typeof contract.CredentialService>;
 
+  const setupMcpCredentialActor = (context: HandlerContext) => {
+    const connection = authenticate(context);
+    if (!application.setupMcpCredentials) throw new ConnectError("MCP credential transfer is unavailable.", Code.Unimplemented);
+    return { connection, localDesktop: dependencies.connections.isLocalDesktopHostConnection(connection), assertCurrent: () => {
+      context.signal.throwIfAborted();
+      dependencies.connections.fence(connection);
+    } };
+  };
   const settings = {
     getSettings: async (_request, context) => {
       authenticate(context);
@@ -4979,11 +4996,47 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     getSetupSettingsOverrides: async (request, context) => {
       const connection = authenticate(context);
-      const overrides = setupSettingsOverrides(dependencies, request.includeLocalModelPackages);
-      if (overrides) Object.assign(overrides, await desktopSetupSnapshot(dependencies.devicePeers, connection, context.signal));
+      const overrides = setupSettingsOverrides(dependencies, { portable: true, includeLocalModelPackages: request.includeLocalModelPackages,
+        includeBuiltinToolDefaults: request.includeBuiltinToolDefaults });
+      if (overrides) {
+        const owner = dependencies.devicePeers.captureDesktopSetup(connection);
+        Object.assign(overrides, await desktopSetupSnapshot(dependencies.devicePeers, connection, context.signal, owner));
+        if (owner) {
+          try {
+            owner.assertCurrent();
+            const device = dependencies.store.getDevice(owner.identity.targetDeviceId);
+            overrides.remoteControl = create(contract.SetupDesktopToggleSettingSchema, {
+              ownerDeviceId: device.id, enabled: device.remoteControlEnabled ? true : undefined
+            });
+          } catch { overrides.partial = true; }
+        }
+      }
       dependencies.connections.fence(connection);
       return { overrides,
-        ...(request.inspectComputer ? setupComputerFacts(dependencies) : {}) };
+        ...(request.inspectComputer ? setupComputerFacts(dependencies, overrides?.builtinTools?.entries.some(row => row.enabled !== undefined)
+          || overrides?.keepAwake?.enabled === true || overrides?.remoteControl?.enabled === true
+          || overrides?.computerAutomationEnabled === true || overrides?.remoteDesktopEnabled === true
+          || Boolean(overrides?.credentialHints?.nativeProviders.length || overrides?.credentialHints?.messagingChannels.length)) : {}) };
+    },
+    prepareSetupMcpCredentialTransfer: async (request, context) => {
+      const actor = setupMcpCredentialActor(context);
+      return application.setupMcpCredentials!.prepare(actor, request);
+    },
+    requestSetupMcpCredentialTransfer: async (request, context) => {
+      const actor = setupMcpCredentialActor(context);
+      return application.setupMcpCredentials!.request(actor, request.offer);
+    },
+    listSetupMcpCredentialTransfers: async (_request, context) => {
+      const actor = setupMcpCredentialActor(context);
+      return { reviews: application.setupMcpCredentials!.list(actor) };
+    },
+    resolveSetupMcpCredentialTransfer: async (request, context) => {
+      const actor = setupMcpCredentialActor(context);
+      return { review: application.setupMcpCredentials!.resolve(actor, request.transferId, request.approve) };
+    },
+    applySetupMcpCredentialTransfer: async (request, context) => {
+      const actor = setupMcpCredentialActor(context);
+      return application.setupMcpCredentials!.apply(actor, request);
     },
     previewProviderModels: async (request, context) => {
       const connection = authenticate(context);
@@ -5097,6 +5150,42 @@ export function createConnectServices(application: OrchestratorApplication, proj
   } satisfies ServiceImpl<typeof contract.ToolService>;
 
   const extension = {
+    getSetupExtensionGitSource: (request, context) => {
+      authenticate(context);
+      if (!dependencies.extensionSources || !dependencies.piResources || !dependencies.extensionCatalog) {
+        throw new ConnectError("Plugin Git source setup is unavailable.", Code.Unimplemented);
+      }
+      const source = setupExtensionGitSource(request, dependencies.piResources.list(), dependencies.extensionSources.snapshot().sources,
+        reconcileExtensionCatalog(dependencies).entries);
+      return { available: Boolean(source), source: !request.includeLocation || !source ? undefined : {
+        repositoryUrl: source.repositoryUrl, ref: source.ref, sparsePaths: [...source.sparsePaths]
+      } };
+    },
+    listSetupExtensionPackages: async (request, context) => {
+      authenticate(context);
+      if (!dependencies.extensionCatalog || !dependencies.piResources) throw new ConnectError("Plugin setup catalog is unavailable.", Code.Unimplemented);
+      const sources = (request.receivingCatalog ? await dependencies.extensionSources?.setupReceivingSources(context.signal)
+        : dependencies.extensionSources?.snapshot().sources) ?? [];
+      authenticate(context); context.signal.throwIfAborted();
+      const snapshot = reconcileExtensionCatalog(dependencies);
+      const rows = setupExtensionPackages(dependencies.piResources.list(), sources,
+        snapshot.entries, request.receivingCatalog).map(row => create(contract.SetupExtensionPackageSchema, {
+        ...row, backendId: row.backendId ?? "",
+        receiver: row.receiver && create(contract.SetupExtensionReceivingOwnerSchema, row.receiver),
+        bindings: row.bindings.map(binding => create(contract.SetupExtensionBindingSchema, {
+          name: binding.name, ordinal: binding.ordinal, receiverExtensionId: binding.extensionId ?? "",
+          receiverExtensionRevision: binding.revision === undefined ? undefined : toProtoRevision(binding.revision),
+          setupReady: binding.setupReady
+        }))
+      }));
+      const hash = createHash("sha256").update(String(snapshot.revision));
+      for (const row of rows) hash.update(toBinary(contract.SetupExtensionPackageSchema, row));
+      const revision = BigInt("0x" + hash.digest("hex")).toString(), kind = "setup-extension-packages", fingerprint = String(request.receivingCatalog);
+      const window = revisionPageWindow(request.page, kind, revision, fingerprint, MAX_PAGE_SIZE);
+      const packages = rows.slice(window.offset, window.offset + window.size), next = window.offset + packages.length;
+      return { packages, catalogRevision: toProtoRevision(snapshot.revision), receivingCatalog: request.receivingCatalog,
+        page: { totalSize: BigInt(rows.length), nextPageToken: next < rows.length ? encodeRevisionPageToken(kind, revision, fingerprint, next) : "" } };
+    },
     listExtensionProjects: (_request, context) => {
       authenticate(context);
       if (!dependencies.extensionProjects) throw new ConnectError("Project plugin settings are unavailable.", Code.Unimplemented);
@@ -5244,6 +5333,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
           sourceRevision: source.revision,
           sourceIdentity: source.sourceIdentity,
           sourceDisplay: source.sourceDisplay,
+          ...(source.source.kind === "git" ? { gitMarketName: source.name } : {}),
           packageRelativePath: entry.packageRelativePath,
           packageContentRevision: entry.packageContentRevision,
           packageName: entry.packageName,
@@ -7652,13 +7742,18 @@ function operationResult(
         break;
       }
       case "mcpServer": {
-        const managed = dependencies.mcpRouter === undefined ? undefined : dependencies.mcpRouter.get(outcome.entityId);
+        const managed = dependencies.mcpRouter?.get(outcome.entityId);
         if (managed !== undefined) payload = { case: "mcpServer", value: mapMcpServerDescriptor(managed) };
         break;
       }
       case "resource": {
-        const item = dependencies.piResources?.get(outcome.entityId);
-        if (item !== undefined) payload = { case: "resource", value: mapManagedResource(item) };
+        if (outcome.extensionResourceBinaryBase64 !== undefined) {
+          const item = fromBinary(contract.ManagedResourceSchema, Buffer.from(outcome.extensionResourceBinaryBase64, "base64"));
+          if (item.resourceId === outcome.entityId) payload = { case: "resource", value: item };
+        } else {
+          const item = dependencies.piResources?.get(outcome.entityId);
+          if (item !== undefined) payload = { case: "resource", value: mapManagedResource(item) };
+        }
         break;
       }
       case "skill": {
@@ -8128,6 +8223,8 @@ export function outcomeFromRecord(record: OperationRecord<unknown>): OperationOu
         : { browserTransferBinaryBase64: stringValue(response["browserTransferBinaryBase64"]) }),
       ...(stringValue(response["skillDescriptorBinaryBase64"]) === undefined
         ? {} : { skillDescriptorBinaryBase64: stringValue(response["skillDescriptorBinaryBase64"]) }),
+      ...(stringValue(response["extensionResourceBinaryBase64"]) === undefined
+        ? {} : { extensionResourceBinaryBase64: stringValue(response["extensionResourceBinaryBase64"]) }),
       ...(stringValue(response["skillReplacedId"]) === undefined
         ? {}
         : { skillReplacedId: stringValue(response["skillReplacedId"]) }),
@@ -10080,7 +10177,7 @@ function revisionPageWindow(
   const cursor = decodeRevisionPageToken(request?.pageToken ?? "", kind, fingerprint);
   if (cursor !== undefined && cursor.revision !== revision) {
     throw new ConnectError(
-      "Skill market catalog changed while the result set was being paged; restart from the first page.",
+      "The catalog changed during pagination. Restart from the first page.",
       Code.Aborted
     );
   }
@@ -10121,7 +10218,7 @@ function decodeRevisionPageToken(
     if (typeof fingerprint !== "string" || fingerprint.length === 0 || fingerprint.length > 128) throw new Error("fingerprint");
     if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) throw new Error("offset");
     if (kind !== expectedKind || fingerprint !== expectedFingerprint) {
-      throw invalidArgument("page_token does not match the Skill market query");
+      throw invalidArgument("page_token does not match the catalog query");
     }
     return { kind, revision, fingerprint, offset };
   } catch (error) {
@@ -11165,6 +11262,53 @@ function mapProviderModelConfiguration(item: PiManagedModel): contract.ProviderM
   });
 }
 
+function setupProviderCatalog(dependencies: ConnectServiceDependencies): contract.SetupProviders | undefined {
+  const catalog = dependencies.providers;
+  if (!catalog) return undefined;
+  const entries = catalog.listPortableConfigurations().slice().sort((a, b) => a.providerId.localeCompare(b.providerId, "en")).flatMap(item => {
+    const identity = { providerId: item.providerId, displayName: item.displayName, kind: protoProviderKind(item.kind), enabled: item.enabled };
+    const localOnly = item.kind === "local_keyless" || item.runtimes.some(({ provider }) => {
+      if (!provider.baseUrl) return false;
+      const { hostname } = new URL(provider.baseUrl);
+      return /^127\./u.test(hostname) || ["localhost", "localhost.", "[::1]", "0.0.0.0", "[::]"].includes(hostname);
+    });
+    const nativeSignInRequired = item.kind === "oauth" || item.kind === "subscription";
+    let addressChanged = false;
+    const clean = (value: string): string => {
+      const url = new URL(value);
+      addressChanged ||= Boolean(url.username || url.password || url.search || url.hash);
+      url.username = ""; url.password = ""; url.search = ""; url.hash = "";
+      return url.href;
+    };
+    const runtimes = localOnly || nativeSignInRequired ? [] : item.runtimes.map(runtime => createProtoMessage(contract.ProviderRuntimeConfigurationSchema, {
+      backendId: runtime.backendId, apiCompatibility: protoProviderApi(runtime.provider.api),
+      endpoint: runtime.provider.baseUrl ? clean(runtime.provider.baseUrl) : "",
+      keyless: runtime.provider.keyless ?? false, authHeader: runtime.provider.authHeader ?? false,
+      catalogPresetId: runtime.provider.catalogPresetId, requestPath: runtime.requestPath,
+      modelsEndpoint: runtime.modelsEndpoint && clean(runtime.modelsEndpoint),
+      models: runtime.provider.models.map(model => {
+        const { discoveredMetadata: _discovered, metadataOverrides: _overrides, contextWindowMax: _maximum, ...declared } = model;
+        return mapProviderModelConfiguration({ ...declared, baseUrl: declared.baseUrl && clean(declared.baseUrl) });
+      })
+    }));
+    const entry = createProtoMessage(contract.SetupProviderSchema, { configuration: { ...identity, runtimes },
+      localOnly, nativeSignInRequired, addressChanged, credentialsRequired: item.runtimes.some(({ provider }) =>
+        provider.keyless !== true || Object.keys(provider.headers ?? {}).length > 0) });
+    const safeText = (value: string) => !containsRecognizedCredential(value)
+      && (dependencies.credentials === undefined || dependencies.credentials.redactText(value) === value);
+    // Test the portable fields before returning them. Catalog credentials and
+    // discovery state never enter this message.
+    const serialized = toJsonString(contract.SetupProviderSchema, entry);
+    const addresses = runtimes.flatMap(runtime => [runtime.endpoint, runtime.requestPath, runtime.modelsEndpoint,
+      ...runtime.models.map(model => model.endpoint)]).filter((value): value is string => value !== undefined);
+    try { return safeText(serialized) && addresses.every(value => safeText(decodeURIComponent(value))) ? [entry] : []; }
+    catch { return []; }
+  });
+  const result = create(contract.SetupProvidersSchema, { entries });
+  checkSetupSettingsSize(Buffer.byteLength(toJsonString(contract.SetupProvidersSchema, result)));
+  return result;
+}
+
 function providerModelPreviewRoute(dependencies: ConnectServiceDependencies, route: contract.ProviderModelPreviewRoute | undefined) {
   if (dependencies.providers === undefined) throw new ConnectError("The managed Provider catalog is unavailable.", Code.FailedPrecondition);
   if (route === undefined) throw invalidArgument("A Provider runtime route is required.");
@@ -12026,15 +12170,17 @@ function mapMcpServerDescriptor(item: NativeMcpServerDescriptor): contract.McpSe
   });
 }
 
-function setupComputerFacts(dependencies: ConnectServiceDependencies) {
+function setupComputerFacts(dependencies: ConnectServiceDependencies, hasExplicitChoices?: boolean) {
   const configured = Boolean(dependencies.providers?.hasUserProviderConfiguration() || dependencies.mcpRouter?.list().length);
   const catalog = dependencies.extensionCatalog?.snapshot();
   const resources = dependencies.piResources?.list() ?? [];
   const managed = new Set(resources.filter(resource => resource.scope === "managed").map(resource => resource.id));
   const added = catalog?.entries.filter(entry => entry.installed && !(entry.owner.kind === "resource" && managed.has(entry.owner.resourceId))) ?? [];
+  const packages = setupExtensionPackages(resources, dependencies.extensionSources?.snapshot().sources ?? [], catalog?.entries ?? [], false);
   return {
-    newComputer: !configured && !catalog?.recoveredFromCorruption && added.length === 0,
-    hasSetupItems: Boolean(configured || added.some(entry => entry.source === "market")
+    newComputer: !configured && !catalog?.recoveredFromCorruption && added.length === 0 && !packages.length,
+    hasSetupItems: Boolean(configured || hasExplicitChoices || packages.some(item => item.gitMarketName)
+      || added.some(entry => entry.source === "market" && entry.owner.kind !== "resource")
       || resources.some(resource => resource.kind === "skill" && dependencies.piResources?.setupGlobalSkill(resource.id))
       || dependencies.remoteHosts?.hasConfiguredHosts() || dependencies.providers?.hasConfiguredNativeApiKey())
   };
@@ -15051,10 +15197,14 @@ async function refreshCatalogImageInput(dependencies: ConnectServiceDependencies
 
 function setupSettingsOverrides(
   dependencies: ConnectServiceDependencies,
-  includeLocalModelPackages: boolean,
-  governance?: ReturnType<RuntimeGovernanceSettingsRepository["snapshot"]>,
-  backendRecords?: ReturnType<ConnectServiceDependencies["store"]["listBackends"]>,
-  subagentSettings?: ReturnType<SubagentModelSettings["snapshot"]>
+  { portable = false, includeLocalModelPackages = false, includeBuiltinToolDefaults = true, governance, backendRecords, subagentSettings }: {
+    portable?: boolean;
+    includeLocalModelPackages?: boolean;
+    includeBuiltinToolDefaults?: boolean;
+    governance?: ReturnType<RuntimeGovernanceSettingsRepository["snapshot"]>;
+    backendRecords?: ReturnType<ConnectServiceDependencies["store"]["listBackends"]>;
+    subagentSettings?: ReturnType<SubagentModelSettings["snapshot"]>;
+  }
 ): contract.SetupSettingsOverrides | undefined {
   const repository = dependencies.runtimeGovernance;
   if (!repository) return undefined;
@@ -15065,11 +15215,45 @@ function setupSettingsOverrides(
   }
   const descriptors = readGroup(() => (backendRecords ?? dependencies.store.listBackends()).map(({ descriptor }) => descriptor));
   return createProtoMessage(contract.SetupSettingsOverridesSchema, {
+    builtinTools: readGroup(() => dependencies.toolPolicies?.portable(includeBuiltinToolDefaults)),
+    customProviders: portable ? readGroup(() => setupProviderCatalog(dependencies)) : undefined,
+    credentialHints: portable ? readGroup(() => {
+      const { credentials, providers, store } = dependencies;
+      if (!credentials) return undefined;
+      const nativeProviders = (providers?.portableNativeCredentials() ?? [])
+        .filter(row => [row.backendId, row.providerId, row.displayName].every(value =>
+          value.length <= 256 && !containsRecognizedCredential(value) && credentials.redactText(value) === value))
+        .map(row => create(contract.SetupNativeProviderCredentialHintSchema, { ...row, kind: protoProviderKind(row.kind) }));
+      const messagingChannels = [...new Set(store.listMessagingConnections().flatMap(row => {
+        const credential = row.credentialReferenceId ? credentials.find(row.credentialReferenceId) : undefined;
+        return credential?.configured === true && credential.generation === row.credentialGeneration ? [row.channel] : [];
+      }))].sort();
+      return create(contract.SetupCredentialHintsSchema, { nativeProviders, messagingChannels });
+    }) : undefined,
+    sshHosts: portable ? readGroup(() => {
+      if (!dependencies.remoteHosts) return undefined;
+      const entries = dependencies.remoteHosts.portableSetupHosts().filter(entry => [entry.sourceTargetId, entry.backendId, entry.sourceTargetName,
+        entry.hostId, entry.hostname, entry.user, entry.hostKeyAlgorithm, entry.hostKeyFingerprint].every(value =>
+          value.length <= 1_024 && !containsRecognizedCredential(value)
+          && (dependencies.credentials === undefined || dependencies.credentials.redactText(value) === value)));
+      const projected = create(contract.SetupSshHostsSchema, {
+        entries: entries.map(entry => createProtoMessage(contract.SetupSshHostSchema, entry))
+      });
+      checkSetupSettingsSize(Buffer.byteLength(toJsonString(contract.SetupSshHostsSchema, projected)));
+      return projected;
+    }) : undefined,
+    mcpServers: portable ? readGroup(() => dependencies.mcpRouter && { entries: dependencies.mcpRouter.portableSetupServers().map(server => ({
+      mcpServerId: server.id, displayName: server.displayName, endpoint: server.endpoint, enabled: server.enabled,
+      transport: server.transport === "sse" ? contract.McpTransport.HTTP_SSE : contract.McpTransport.HTTPS_STREAMABLE_HTTP,
+      credentialsRequired: server.credentialsRequired,
+      credentialTransferRevision: server.credentialTransferRevision === undefined ? undefined : { value: server.credentialTransferRevision }
+    })) }) : undefined,
     agentResource: readGroup(() => {
       const { maxConcurrentCommands, capToolchainThreads, processPriority } = (governance?.agentResource ?? repository.agentResourceSnapshot()).overrides;
       return { maxConcurrentCommands, capToolchainThreads, processPriority: processPriority === undefined ? undefined : toProtoManagedProcessPriority(processPriority) };
     }),
     collaboration: readGroup(() => (governance?.collaboration ?? repository.collaborationSnapshot()).overrides),
+    computerAutomationEnabled: portable ? readGroup(() => dependencies.computerAutomation?.enabled()) : undefined,
     gitSafety: readGroup(() => {
       const { mode } = (governance?.gitSafety ?? repository.gitSafetySnapshot()).overrides;
       return { mode: mode === undefined ? undefined : toProtoGitSafetyMode(mode) };
@@ -15187,7 +15371,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
   };
   const backendRecords = dependencies.store.listBackends();
   const subagentSettings = dependencies.subagentModels?.snapshot();
-  const setupOverrides = setupSettingsOverrides(dependencies, false, governance, backendRecords, subagentSettings);
+  const setupOverrides = setupSettingsOverrides(dependencies, { governance, backendRecords, subagentSettings });
   const savedCompaction = setupOverrides?.compaction;
   const memoryBackendRecords = backendRecords.flatMap((item) => {
     const role = backendMemoryRole(item.descriptor);
@@ -15884,6 +16068,8 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
     case "windowBehavior":
     case "appearance":
     case "rendererPreferences":
+    case "keepAwake":
+    case "remoteControl":
       throw new ConnectError("Desktop settings require their managed native owner.", Code.FailedPrecondition);
     case "modelCatalogOverrides": {
       const owner = dependencies.modelCatalogImageInput;
@@ -15902,6 +16088,9 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
       return { appliedFields: images.appliedFields + local.appliedFields, retainedFields: images.retainedFields + local.retainedFields,
         catalogImagesChanged: images.appliedFields > 0 };
     }
+    case "builtinTools":
+      if (!dependencies.toolPolicies) throw new ConnectError("Built-in tool settings are unavailable on this node.", Code.FailedPrecondition);
+      return dependencies.toolPolicies.applyPortable(group.value);
     case "silentStopAutoResume": {
       if (group.value.enabled === undefined) throw invalidArgument("Choose an explicit silent-stop auto-resume setting.");
       const profile = dependencies.setupSilentStopAutoResume;
@@ -20997,6 +21186,25 @@ async function dispatchMutation(
       return presented(execution);
     }
     case "applySetupSettingsGroup": {
+      const group = payload.value.group;
+      if (group.case === "remoteControl") {
+        const { ownerDeviceId, enabled } = group.value;
+        if (!ownerDeviceId || enabled !== true) throw invalidArgument("Choose to enable remote control on its receiving Desktop.");
+        const assertOwner = () => {
+          if (connection.deviceId !== ownerDeviceId || !dependencies.connections.isLocalDesktopHostConnection(connection)) {
+            throw new ConnectError("Review remote control on its receiving Desktop.", Code.PermissionDenied);
+          }
+        };
+        assertOwner();
+        return presented(await host.mutate({ operationId, connection, kind: payload.case, body: mutation, commit: store => {
+          assertOwner();
+          const device = store.getDevice(ownerDeviceId);
+          requireControllableDevice(device);
+          if (device.remoteControlEnabled) return { accepted: true, setupSettingsGroup: { appliedFields: 0, retainedFields: 1 } } satisfies OperationOutcome;
+          store.setDeviceRemoteControlEnabled(ownerDeviceId, true, device.revision);
+          return { accepted: true, setupSettingsGroup: { appliedFields: 1, retainedFields: 0 } } satisfies OperationOutcome;
+        } }));
+      }
       const repository = dependencies.runtimeGovernance;
       if (!repository) return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case,
         "Portable settings are unavailable on this Orchestrator node.");
@@ -22436,16 +22644,41 @@ async function dispatchMutation(
         ...entry.runtimes.map((runtime) => runtime.backendId),
         ...dependencies.providers.list().filter((runtime) => runtime.provider.id === entry.providerId).map((runtime) => runtime.backendId)
       ]);
+      const configure = (commitCatalog?: (persist: () => void) => void) =>
+        dependencies.providers!.upsertConfiguration({ ...entry, geminiImageBackendId: payload.value.geminiImageBackendId }, {
+          createOnly: payload.value.createOnly, commitCatalog,
+          stillActive: () => {
+            dependencies.connections.fence(connection);
+            if (payload.value.createOnly) assertProviderRuntimeSupport(dependencies, entry);
+            return true;
+          }
+        });
+      const refresh = async () => {
+        clearManagedProviderRateLimit(dependencies, entry.providerId);
+        await refreshManagedProviderBackends(dependencies, changedBackends);
+        dependencies.messageSearch?.reconcileAvailability();
+      };
+      if (payload.value.createOnly) {
+        if (entry.expectedVersion !== 0n) throw invalidArgument("A new Provider configuration requires revision zero.");
+        const execution = await host.mutate<OperationOutcome>({ operationId, connection, kind: payload.case, body: mutation,
+          commit: () => ({ accepted: true, resultCase: "acknowledgement", entityId: entry.providerId }),
+          complete: async commit => {
+            let settled: OperationExecution<OperationOutcome> | undefined;
+            try { await configure(persist => { settled = commit(persist); }); }
+            catch (error) { if (!settled) throw error; }
+            if (!settled) throw new StoreError("The Provider catalog did not complete its operation.");
+            try { await refresh(); } catch { /* The receiving configuration and operation already committed. */ }
+            return settled;
+          }
+        });
+        return presented(execution);
+      }
       return effectOperation(dependencies, operationId, connection, mutation, payload.case, {
         accepted: true,
         resultCase: "settings"
       }, async () => {
-        await dependencies.providers!.upsertConfiguration({ ...entry, geminiImageBackendId: payload.value.geminiImageBackendId }, {
-          stillActive: () => { dependencies.connections.fence(connection); return true; }
-        });
-        clearManagedProviderRateLimit(dependencies, entry.providerId);
-        await refreshManagedProviderBackends(dependencies, changedBackends);
-        dependencies.messageSearch?.reconcileAvailability();
+        await configure();
+        await refresh();
       });
     }
     case "deleteProvider": {
@@ -23052,15 +23285,22 @@ async function dispatchMutation(
       if (payload.value.expectedRevision === undefined) throw invalidArgument("expected_revision is required");
       const expectedVersion = fromProtoRevision(payload.value.expectedRevision, "upsert_mcp_server.expected_revision");
       const assertCurrent = () => { dependencies.connections.fence(connection); };
-      return effectOperation(dependencies, operationId, connection, mutation, payload.case, {
-        accepted: true,
-        resultCase: "mcpServer",
-        entityId: input.id
-      }, async () => {
-        await dependencies.mcpRouter!.upsert(input, expectedVersion, assertCurrent);
-        assertCurrent();
-        await dependencies.refreshPiGeneration?.();
+      const execution = await host.mutate<OperationOutcome>({ operationId, connection, kind: payload.case, body: mutation,
+        commit: () => ({ accepted: true, resultCase: "mcpServer", entityId: input.id }),
+        complete: async commit => {
+          let settled: OperationExecution<OperationOutcome> | undefined;
+          try {
+            await dependencies.mcpRouter!.upsert(input, expectedVersion, assertCurrent, persist => { settled = commit(persist); });
+            assertCurrent();
+            await dependencies.refreshPiGeneration?.();
+          } catch (error) {
+            if (!settled) throw error;
+          }
+          if (!settled) throw new StoreError("The MCP catalog did not complete its operation.");
+          return settled;
+        }
       });
+      return presented(execution);
     }
     case "deleteMcpServer": {
       if (dependencies.mcpRouter === undefined) return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "The MCP Router is not configured.");
@@ -23768,14 +24008,13 @@ async function dispatchMutation(
       if (payload.value.expectedCatalogRevision === undefined) throw invalidArgument("expected_catalog_revision is required");
       const expectedRevision = fromProtoRevision(payload.value.expectedCatalogRevision, "add_extension_source.expected_catalog_revision");
       const source = nativeExtensionSourceLocation(payload.value.source);
-      return effectOperation(dependencies, operationId, connection, mutation, payload.case, {
-        accepted: true,
-        resultCase: "acknowledgement",
-        entityId: "extension-sources"
-      }, async () => extensionSourceEffect(async () => {
-        await dependencies.extensionSources!.add(source, expectedRevision);
-        reconcileExtensionCatalog(dependencies);
+      const execution = await extensionSourceEffect(() => host.mutate<OperationOutcome>({
+        operationId, connection, kind: payload.case, body: mutation,
+        commit: () => ({ accepted: true, resultCase: "acknowledgement", entityId: "extension-sources" }),
+        complete: commit => dependencies.extensionSources!.addAndCommit(source, expectedRevision, persist => commit(persist))
       }));
+      if (!execution.replayed) reconcileExtensionCatalog(dependencies);
+      return presented(execution);
     }
     case "refreshExtensionSource": {
       if (dependencies.extensionSources === undefined) {
@@ -25133,7 +25372,8 @@ async function adoptExtensionPackageEffectOperation(
       commit: () => ({
         accepted: true,
         resultCase: "resource",
-        entityId: requiredPreparedResourceMutation(prepared).value.id
+        entityId: requiredPreparedResourceMutation(prepared).value.id,
+        extensionResourceBinaryBase64: extensionReceiptBytes(requiredPreparedResourceMutation(prepared).value)
       }),
       precondition: (store) => { void assertAuthority(store); },
       effect: async () => {
@@ -25148,6 +25388,7 @@ async function adoptExtensionPackageEffectOperation(
           sourceRevision: source.revision,
           sourceIdentity: source.sourceIdentity,
           sourceDisplay: source.sourceDisplay,
+          ...(source.source.kind === "git" ? { gitMarketName: source.name } : {}),
           packageRelativePath: entry.packageRelativePath,
           packageContentRevision: entry.packageContentRevision,
           packageName: entry.packageName,
@@ -25313,7 +25554,8 @@ async function preparedResourceEffectOperation(
       connection,
       kind,
       body: mutation,
-      commit: () => ({ accepted: true, resultCase: "resource", entityId: resourceId }),
+      commit: () => ({ accepted: true, resultCase: "resource", entityId: resourceId,
+        ...(kind === "setExtensionEnabled" ? { extensionResourceBinaryBase64: extensionReceiptBytes(requiredPreparedResourceMutation(prepared).value) } : {}) }),
       precondition: (store) => { void assertResourceAuthority(store); },
       effect: async () => {
         void assertResourceAuthority(dependencies.store);
@@ -25351,6 +25593,10 @@ async function preparedResourceEffectOperation(
         }
       : undefined);
   }
+}
+
+function extensionReceiptBytes(resource: NativePiResourceDescriptor): string {
+  return Buffer.from(toBinary(contract.ManagedResourceSchema, mapManagedResource(resource))).toString("base64");
 }
 
 function skillReceiptFields(resource: NativePiResourceDescriptor) {

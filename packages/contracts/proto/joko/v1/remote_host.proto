@@ -129,6 +129,10 @@ service RemoteHostService {
   rpc DisconnectRemoteHost(DisconnectRemoteHostRequest) returns (DisconnectRemoteHostResponse);
   rpc TestRemoteHostConnection(TestRemoteHostConnectionRequest) returns (TestRemoteHostConnectionResponse);
   rpc ClearRemoteHostTrust(ClearRemoteHostTrustRequest) returns (ClearRemoteHostTrustResponse);
+  rpc RequestSetupSshEnrollment(RequestSetupSshEnrollmentRequest) returns (RequestSetupSshEnrollmentResponse);
+  rpc GetSetupSshEnrollment(GetSetupSshEnrollmentRequest) returns (GetSetupSshEnrollmentResponse);
+  rpc ListSetupSshEnrollments(ListSetupSshEnrollmentsRequest) returns (ListSetupSshEnrollmentsResponse);
+  rpc ResolveSetupSshEnrollment(ResolveSetupSshEnrollmentRequest) returns (ResolveSetupSshEnrollmentResponse);
   // Runtime identity is derived from target_id. Clients cannot select a
   // Backend implementation or a remote filesystem location.
   rpc ProbeRemoteBackendRuntime(ProbeRemoteBackendRuntimeRequest) returns (ProbeRemoteBackendRuntimeResponse);
@@ -137,6 +141,68 @@ service RemoteHostService {
   // the same Target/Host is rejected until the first one reaches a terminal phase.
   rpc InstallRemoteBackendRuntime(InstallRemoteBackendRuntimeRequest) returns (stream InstallRemoteBackendRuntimeResponse);
   rpc UninstallRemoteBackendRuntime(UninstallRemoteBackendRuntimeRequest) returns (UninstallRemoteBackendRuntimeResponse);
+}
+
+message RequestSetupSshEnrollmentRequest {
+  string enrollment_id = 1;
+  string target_id = 2;
+  string host_id = 3;
+  Revision expected_host_revision = 4;
+  string public_key = 5;
+}
+
+message GetSetupSshEnrollmentRequest {
+  string enrollment_id = 1;
+}
+
+message ListSetupSshEnrollmentsRequest {
+  string target_id = 1;
+}
+
+message ResolveSetupSshEnrollmentRequest {
+  string enrollment_id = 1;
+  bool approve = 2;
+}
+
+enum SetupSshEnrollmentState {
+  SETUP_SSH_ENROLLMENT_STATE_UNSPECIFIED = 0;
+  SETUP_SSH_ENROLLMENT_STATE_PENDING = 1;
+  SETUP_SSH_ENROLLMENT_STATE_RUNNING = 2;
+  SETUP_SSH_ENROLLMENT_STATE_SUCCEEDED = 3;
+  SETUP_SSH_ENROLLMENT_STATE_DENIED = 4;
+  SETUP_SSH_ENROLLMENT_STATE_FAILED = 5;
+  SETUP_SSH_ENROLLMENT_STATE_OUTCOME_UNKNOWN = 6;
+  SETUP_SSH_ENROLLMENT_STATE_EXPIRED = 7;
+}
+
+message SetupSshEnrollment {
+  string enrollment_id = 1;
+  string target_id = 2;
+  string host_id = 3;
+  string requester_device_name = 4;
+  string key_fingerprint = 5;
+  SetupSshEnrollmentState state = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  string hostname = 8;
+  uint32 port = 9;
+  string user = 10;
+  string host_fingerprint = 11;
+}
+
+message RequestSetupSshEnrollmentResponse {
+  SetupSshEnrollment enrollment = 1;
+}
+
+message GetSetupSshEnrollmentResponse {
+  SetupSshEnrollment enrollment = 1;
+}
+
+message ResolveSetupSshEnrollmentResponse {
+  SetupSshEnrollment enrollment = 1;
+}
+
+message ListSetupSshEnrollmentsResponse {
+  repeated SetupSshEnrollment enrollments = 1;
 }
 
 // Catalog and management remain usable when a connector is unavailable. This
@@ -372,6 +438,14 @@ message CreateRemoteHostRequest {
   optional string credential_reference_id = 7;
   RemoteHostAuthenticationMode authentication_mode = 8;
   SshKeyReference node_key = 9;
+  // An explicitly reviewed pin from a paired source or the receiving owner.
+  // A new node-owned key and receiving Target revision are required.
+  ReviewedRemoteHostTrust reviewed_trust = 10;
+}
+
+message ReviewedRemoteHostTrust {
+  RemoteHostKeyIdentity host_key = 1;
+  Revision expected_target_revision = 2;
 }
 
 message CreateRemoteHostResponse {

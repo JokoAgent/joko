@@ -290,6 +290,11 @@ service CredentialService {
 service SettingsService {
   rpc GetSettings(GetSettingsRequest) returns (GetSettingsResponse);
   rpc GetSetupSettingsOverrides(GetSetupSettingsOverridesRequest) returns (GetSetupSettingsOverridesResponse);
+  rpc PrepareSetupMcpCredentialTransfer(PrepareSetupMcpCredentialTransferRequest) returns (PrepareSetupMcpCredentialTransferResponse);
+  rpc RequestSetupMcpCredentialTransfer(RequestSetupMcpCredentialTransferRequest) returns (RequestSetupMcpCredentialTransferResponse);
+  rpc ListSetupMcpCredentialTransfers(ListSetupMcpCredentialTransfersRequest) returns (ListSetupMcpCredentialTransfersResponse);
+  rpc ResolveSetupMcpCredentialTransfer(ResolveSetupMcpCredentialTransferRequest) returns (ResolveSetupMcpCredentialTransferResponse);
+  rpc ApplySetupMcpCredentialTransfer(ApplySetupMcpCredentialTransferRequest) returns (ApplySetupMcpCredentialTransferResponse);
   rpc PreviewProviderModels(PreviewProviderModelsRequest) returns (PreviewProviderModelsResponse);
 }
 
@@ -565,6 +570,8 @@ service ExtensionService {
   // Produces a one-time protected upload ticket. Secret bytes cross only the
   // authenticated credential upload endpoint and never this RPC.
   rpc BeginExtensionSetupCredentialUpload(BeginExtensionSetupCredentialUploadRequest) returns (BeginExtensionSetupCredentialUploadResponse);
+  rpc ListSetupExtensionPackages(ListSetupExtensionPackagesRequest) returns (ListSetupExtensionPackagesResponse);
+  rpc GetSetupExtensionGitSource(GetSetupExtensionGitSourceRequest) returns (GetSetupExtensionGitSourceResponse);
 }
 
 service SkillService {
@@ -2613,6 +2620,8 @@ message GetSetupSettingsOverridesRequest {
   bool inspect_computer = 1;
   // An older reader cannot preserve package additions and replacements within the same localModels section.
   bool include_local_model_packages = 2;
+  // The receiving client requests supported tools and their local defaults.
+  bool include_builtin_tool_defaults = 3;
 }
 
 message GetSetupSettingsOverridesResponse {
@@ -3650,3 +3659,30 @@ message GetProjectArchivePreviewResponse {
 
 message ListScheduleEventSourcesRequest {}
 message ListScheduleEventSourcesResponse { repeated RoutineSource sources = 1; }
+
+message ListSetupExtensionPackagesRequest {
+  // The receiving node may also return its local handles and registered Git market candidates.
+  bool receiving_catalog = 1;
+  PageRequest page = 2;
+}
+
+message ListSetupExtensionPackagesResponse {
+  repeated SetupExtensionPackage packages = 1;
+  Revision catalog_revision = 2;
+  PageInfo page = 3;
+  bool receiving_catalog = 4;
+}
+
+message GetSetupExtensionGitSourceRequest {
+  string backend_id = 1;
+  string package_name = 2;
+  string git_market_name = 3;
+  string installed_content_revision = 4;
+  // The receiving owner asks for the URL only when opening this source's review.
+  bool include_location = 5;
+}
+
+message GetSetupExtensionGitSourceResponse {
+  bool available = 1;
+  ExtensionGitSource source = 2;
+}

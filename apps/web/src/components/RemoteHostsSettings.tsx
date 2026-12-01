@@ -17,6 +17,8 @@ import { randomUuid } from "../web-crypto.js";
 import type { RunAction, Translator } from "./types.js";
 import { Button, ErrorBanner, IconButton, Modal, ModalBackButton, Pill, SelectControl, SwitchControl } from "./ui.js";
 import { RemoteHostKeySetup } from "./RemoteHostKeySetup.js";
+import { ReceivingSshEnrollment, SourceSshEnrollments } from "./SetupSshEnrollment.js";
+import type { ReviewedSetupSshHost } from "../setup-migration.js";
 import type { KeyApi } from "./SshKeySettings.js";
 
 const NO_CAPABILITIES: RemoteHostCapabilitiesView = {
@@ -54,6 +56,8 @@ interface HostEditorInstance {
   readonly api: RemoteHostApi;
   readonly targetId: string;
   readonly host?: RemoteHostView;
+  readonly initial?: RemoteHostDraft;
+  readonly setup?: ReviewedSetupSshHost;
   readonly returnFocus: HTMLElement;
 }
 type PerformAction = (key: string, action: () => Promise<unknown>, after?: () => void) => void;
@@ -112,6 +116,7 @@ export function RemoteHostsSettings({ controller, snapshot, activeTargetId, show
   const { hosts, capabilities, loading, error } = view;
   const ready = view.capabilitiesReady && view.streamReady && !scope.abort.signal.aborted;
   const target = targets.find((candidate) => candidate.id === targetId);
+  const selection = controller.setupSshHost, setupHost = selection?.host;
   const isCurrent = (owner: CatalogScope = scope): boolean => activeScopeRef.current === owner && !owner.abort.signal.aborted && rootRef.current?.isConnected === true && rootRef.current.ownerDocument === owner.ownerDocument;
   const tRef = useRef(t); tRef.current = t;
   if (!bindingDrafts.current.has(api)) bindingDrafts.current.set(api, new Map());
@@ -183,8 +188,9 @@ export function RemoteHostsSettings({ controller, snapshot, activeTargetId, show
       }
     })();
   };
-  const openEditor = (returnFocus: HTMLElement, host?: RemoteHostView): void => {
-    if (isCurrent() && ready && capabilities.management) setEditing({ id: ++editorSequence.current, scope, api, targetId, host, returnFocus });
+  const openEditor = (returnFocus: HTMLElement, host?: RemoteHostView, initial?: RemoteHostDraft): void => {
+    if (isCurrent() && ready && capabilities.management) setEditing({ id: ++editorSequence.current, scope, api, targetId, host, initial,
+      setup: initial ? selection : undefined, returnFocus });
   };
   const editIsCurrent = (): boolean => editing !== undefined && isCurrent(editing.scope);
   const review = ready && trustReview?.scope === scope && hosts.some(host => host.id === trustReview.host.id
@@ -211,6 +217,16 @@ export function RemoteHostsSettings({ controller, snapshot, activeTargetId, show
           {targets.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
         </SelectControl>
       </label>
+      {setupHost && target && <div>
+        <p>{t("settings.setupSsh.receiving", { host: setupHost.hostId, project: target.name })}</p>
+        {hosts.some(host => host.id === setupHost.hostId) ? <p>{t("settings.setupSsh.existing")}</p> : <Button
+          disabled={!ready || !capabilities.management}
+          onClick={event => openEditor(event.currentTarget, undefined, { id: setupHost.hostId, hostname: setupHost.hostname, port: setupHost.port,
+            user: setupHost.user, authentication: "nodeKey", reviewedTrust: { algorithm: setupHost.hostKeyAlgorithm,
+              sha256Fingerprint: setupHost.hostKeyFingerprint, expectedTargetRevision: target.revision, requestId: randomUuid() }
+          })}>{t("settings.setupSsh.continue")}</Button>}
+        <Button tone="ghost" onClick={() => { if (selection) controller.finishSetupSshHost?.(selection); }}>{t("common.cancel")}</Button>
+      </div>}
       {target !== undefined && target.remoteWorkspace?.kind !== "device_peer" && <RemoteWorkspaceBinding
         key={scope.id}
         api={api}
@@ -304,6 +320,9 @@ export function RemoteHostsSettings({ controller, snapshot, activeTargetId, show
       </article>)}
       {!loading && hosts.length === 0 && <p className="muted">{t("settings.remoteHosts.empty")}</p>}
     </section>
+    {controller.state.activeProfile?.managedLocal && controller.listSetupSshEnrollments && controller.resolveSetupSshEnrollment && target && ready
+      && <SourceSshEnrollments key={scope.id} targetId={targetId} signal={scope.abort.signal} t={t}
+        api={{ listSetupSshEnrollments: controller.listSetupSshEnrollments, resolveSetupSshEnrollment: controller.resolveSetupSshEnrollment }} />}
     </>}
     {editing !== undefined && <RemoteHostEditor
       key={editing.id}
@@ -311,6 +330,7 @@ export function RemoteHostsSettings({ controller, snapshot, activeTargetId, show
       isCurrent={editIsCurrent}
       available={ready && capabilities.management && editIsCurrent()}
       credentials={snapshot.settings.credentials.filter((credential) => credential.kind === "sshPrivateKey")}
+      onSaved={() => { if (editing.setup) controller.finishSetupSshHost?.(editing.setup); }}
       onClose={() => setEditing(undefined)}
       t={t}
     />}
@@ -632,16 +652,17 @@ function RemoteWorkspaceBinding({ api, target, sourceTargetName, hosts, capabili
   </div>;
 }
 
-function RemoteHostEditor({ instance, isCurrent, available, credentials, onClose, t }: {
+function RemoteHostEditor({ instance, isCurrent, available, credentials, onSaved, onClose, t }: {
   readonly instance: HostEditorInstance;
   readonly isCurrent: () => boolean;
   readonly available: boolean;
   readonly credentials: AppSnapshot["settings"]["credentials"];
+  readonly onSaved: () => void;
   readonly onClose: () => void;
   readonly t: Translator;
 }): JSX.Element {
   const { host, targetId, api } = instance;
-  const [draft, setDraft] = useState<RemoteHostDraft>(() => hostDraft(host));
+  const [draft, setDraft] = useState<RemoteHostDraft>(() => instance.initial ?? hostDraft(host));
   const [privateKey, setPrivateKey] = useState("");
   const [nodeKeyReady, setNodeKeyReady] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -678,7 +699,7 @@ function RemoteHostEditor({ instance, isCurrent, available, credentials, onClose
       onCredentialSaved: credentialReferenceId => {
         if (current()) { setDraft(value => ({ ...value, credentialReferenceId })); setPrivateKey(""); }
       }
-    } }).then(() => { if (current()) close(); }).catch(() => {
+    } }).then(() => { if (current()) { onSaved(); close(); } }).catch(() => {
       if (current()) setError(t("settings.remoteHosts.saveFailed"));
     }).finally(() => {
       if (attemptRef.current === attempt && !attempt.signal.aborted) { pendingRef.current = false; setSaving(false); }
@@ -689,21 +710,24 @@ function RemoteHostEditor({ instance, isCurrent, available, credentials, onClose
     <form ref={formRef} className="settings-form remote-host-editor" aria-busy={saving} onSubmit={(event) => { event.preventDefault(); save(); }}>
       {retired && <p role="status">{t("settings.remoteHosts.editorRetired")}</p>}
       {error !== undefined && <ErrorBanner message={error} onClose={() => setError(undefined)} />}
+      {draft.reviewedTrust && <p>{t("settings.setupSsh.fingerprint")} <code>{draft.reviewedTrust.algorithm} · {draft.reviewedTrust.sha256Fingerprint}</code></p>}
       <fieldset disabled={disabled} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
       <div className="settings-form__grid">
-        <label className="field"><span>{t("settings.remoteHosts.alias")}</span><input required disabled={host !== undefined} value={draft.id} maxLength={128} onChange={(event) => setDraft((current) => ({ ...current, id: event.target.value }))} /></label>
-        <label className="field"><span>{t("settings.remoteHosts.hostname")}</span><input required value={draft.hostname} maxLength={253} onChange={(event) => setDraft((current) => ({ ...current, hostname: event.target.value }))} /></label>
-        <label className="field"><span>{t("settings.remoteHosts.port")}</span><input required type="number" min={1} max={65535} value={draft.port} onChange={(event) => setDraft((current) => ({ ...current, port: Number(event.target.value) }))} /></label>
-        <label className="field"><span>{t("settings.remoteHosts.user")}</span><input required value={draft.user} maxLength={128} onChange={(event) => setDraft((current) => ({ ...current, user: event.target.value }))} /></label>
-        <label className="field settings-form__wide"><span>{t("settings.remoteHosts.authentication")}</span><SelectControl value={draft.authentication} onChange={(event) => { setPrivateKey(""); setNodeKeyReady(false); setDraft((current) => ({ ...current, authentication: event.target.value as RemoteHostDraft["authentication"], credentialReferenceId: undefined, nodeKey: undefined })); }}><option value="systemAgent">{t("settings.remoteHosts.systemAgent")}</option><option value="nodeKey">{t("settings.remoteHosts.nodeKey")}</option><option value="privateKey">{t("settings.remoteHosts.privateKey")}</option></SelectControl></label>
+        <label className="field"><span>{t("settings.remoteHosts.alias")}</span><input required disabled={host !== undefined} readOnly={draft.reviewedTrust !== undefined} value={draft.id} maxLength={128} onChange={(event) => setDraft((current) => ({ ...current, id: event.target.value }))} /></label>
+        <label className="field"><span>{t("settings.remoteHosts.hostname")}</span><input required readOnly={draft.reviewedTrust !== undefined} value={draft.hostname} maxLength={253} onChange={(event) => setDraft((current) => ({ ...current, hostname: event.target.value }))} /></label>
+        <label className="field"><span>{t("settings.remoteHosts.port")}</span><input required readOnly={draft.reviewedTrust !== undefined} type="number" min={1} max={65535} value={draft.port} onChange={(event) => setDraft((current) => ({ ...current, port: Number(event.target.value) }))} /></label>
+        <label className="field"><span>{t("settings.remoteHosts.user")}</span><input required readOnly={draft.reviewedTrust !== undefined} value={draft.user} maxLength={128} onChange={(event) => setDraft((current) => ({ ...current, user: event.target.value }))} /></label>
+        <label className="field settings-form__wide"><span>{t("settings.remoteHosts.authentication")}</span><SelectControl value={draft.authentication} disabled={draft.reviewedTrust !== undefined} onChange={(event) => { setPrivateKey(""); setNodeKeyReady(false); setDraft((current) => ({ ...current, authentication: event.target.value as RemoteHostDraft["authentication"], credentialReferenceId: undefined, nodeKey: undefined })); }}><option value="systemAgent">{t("settings.remoteHosts.systemAgent")}</option><option value="nodeKey">{t("settings.remoteHosts.nodeKey")}</option><option value="privateKey">{t("settings.remoteHosts.privateKey")}</option></SelectControl></label>
         {draft.authentication === "nodeKey" && <RemoteHostKeySetup api={api} signal={instance.scope.abort.signal} ownerDocument={instance.returnFocus.ownerDocument} draft={draft} disabled={disabled} onValidityChange={setNodeKeyReady} onSelect={key => setDraft(value => ({ ...value, nodeKey: { id: key.id, expectedFingerprint: key.sha256Fingerprint } }))} t={t} />}
+        {instance.setup && draft.nodeKey && nodeKeyReady && <ReceivingSshEnrollment key={JSON.stringify([draft.nodeKey.id, draft.nodeKey.expectedFingerprint])}
+          selection={instance.setup} keyRef={draft.nodeKey} signal={instance.scope.abort.signal} disabled={disabled} t={t} />}
         {draft.authentication === "privateKey" && <>
           <label className="field settings-form__wide"><span>{t("settings.remoteHosts.savedKey")}</span><SelectControl value={draft.credentialReferenceId ?? ""} onChange={(event) => setDraft((current) => ({ ...current, credentialReferenceId: event.target.value || undefined }))}><option value="">{t("settings.remoteHosts.newKey")}</option>{draft.credentialReferenceId !== undefined && !credentials.some(credential => credential.id === draft.credentialReferenceId) && <option value={draft.credentialReferenceId}>{t("settings.remoteHosts.selectedKey")}</option>}{credentials.map((credential) => <option key={credential.id} value={credential.id}>{credential.name}</option>)}</SelectControl></label>
           <label className="field settings-form__wide"><span>{t("settings.remoteHosts.privateKeyValue")}</span><textarea value={privateKey} autoComplete="off" spellCheck={false} rows={6} onChange={(event) => setPrivateKey(event.target.value)} placeholder={draft.credentialReferenceId === undefined ? t("settings.remoteHosts.privateKeyRequired") : t("settings.remoteHosts.privateKeyOptional")} /></label>
         </>}
       </div>
       </fieldset>
-      <div className="modal__actions"><Button type="submit" tone="primary" disabled={disabled || !valid}>{t("common.save")}</Button></div>
+      <div className="modal__actions"><Button type="submit" tone="primary" disabled={disabled || !valid}>{t(draft.reviewedTrust ? "settings.setupSsh.confirmTrust" : "common.save")}</Button></div>
     </form>
   </Modal>;
 }

@@ -283,6 +283,7 @@ import {
   ProviderHeaderConfigurationSchema,
   ProviderApiCompatibility,
   ProviderConfigurationField,
+  type ProviderRuntimeSupport,
   ProviderRuntimeConfigurationSchema,
   ProviderModelPreviewRouteSchema,
   ProviderCredentialSurfaceCapability,
@@ -1024,6 +1025,11 @@ import { isInsecureLanOrigin, isLoopbackHostname, normalizeOrchestratorOrigin } 
 import { scheduleEpochFromLocalDateTime } from "./schedule-time.js";
 import { randomUuid, sha256Hex, sha256HexSync } from "./web-crypto.js";
 import { setupSkillMutation, type SetupSkillOperation } from "./setup-skill-migration.js";
+import { setupExtensionMutation, validSetupExtensionPackage, type SetupExtensionOperation } from "./setup-extension-migration.js";
+import { setupGitMutation, validSetupGitDraft, type SelectedGitPackage, type SetupGitLocation, type SetupGitOperation } from "./setup-extension-git.js";
+import { setupMcpMutation, type SetupMcpOperation } from "./setup-mcp-migration.js";
+import { setupProviderMutation, setupProviderRuntimeSupported, type SetupProviderDestination, type SetupProviderOperation } from "./setup-provider-migration.js";
+import type { SetupExtensionPackage } from "@joko/contracts";
 import type { PendingTaskDeletion, TaskDeletionReceipt } from "./task-deletion-receipt.js";
 import { inputAdmissionUnknown, taskInputOutcome, type PendingTaskInput, type TaskInputOutcome, type TaskInputSubmission } from "./task-input-admission.js";
 import type { ModelWorkingContextView as ProtoModelWorkingContextView } from "@joko/contracts";
@@ -1109,8 +1115,26 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   serverAccess?(): import('@joko/connection-transport/server-access').ServerAccessClient;
   taskActivity?(): import('@joko/connection-transport').TaskActivityPort;
   taskCopyChannel?(signal?: AbortSignal): import("./task-copy-ui.js").TaskCopyChannel;
-  readSetupOverrides?(signal: AbortSignal, requireSetupItems?: boolean): Promise<import("@joko/contracts").SetupSettingsOverrides | undefined>;
+  readSetupOverrides?(signal: AbortSignal, requireSetupItems?: boolean, receiving?: boolean): Promise<import("@joko/contracts").SetupSettingsOverrides | undefined>;
   readSetupGlobalSkills?(signal: AbortSignal): Promise<readonly SkillDescriptorView[] | undefined>;
+  readSetupExtensionPackages?(receiving: boolean, signal: AbortSignal): Promise<readonly SetupExtensionPackage[] | undefined>;
+  readSetupGitSource?(selected: SelectedGitPackage, includeLocation: boolean, signal: AbortSignal): Promise<SetupGitLocation | undefined>;
+  submitSetupGitSource?(original: SetupGitOperation, signal: AbortSignal): Promise<Operation>;
+  readSetupMcpIds?(signal: AbortSignal): Promise<ReadonlySet<string>>;
+  submitSetupMcp?(original: SetupMcpOperation, signal: AbortSignal): Promise<Operation>;
+  requestSetupSshEnrollment?(host: import("@joko/contracts").SetupSshHost, publicKey: string, id: string, signal: AbortSignal):
+    Promise<import("@joko/contracts").SetupSshEnrollment>;
+  prepareSetupMcpCredentials?(transferId: string, sourceServerId: string, server: import("@joko/contracts").SetupMcpServer, signal: AbortSignal):
+    Promise<import("@joko/contracts").PrepareSetupMcpCredentialTransferResponse>;
+  requestSetupMcpCredentials?(offer: import("@joko/contracts").SetupMcpCredentialOffer, signal: AbortSignal):
+    Promise<import("@joko/contracts").RequestSetupMcpCredentialTransferResponse>;
+  listSetupMcpCredentialReviews?(signal: AbortSignal): Promise<readonly import("@joko/contracts").SetupMcpCredentialTransferReview[]>;
+  resolveSetupMcpCredentialReview?(id: string, approve: boolean, signal: AbortSignal): Promise<import("@joko/contracts").SetupMcpCredentialTransferReview | undefined>;
+  applySetupMcpCredentials?(transferId: string, sealed: import("@joko/contracts").SetupMcpCredentialCiphertext, signal: AbortSignal):
+    Promise<import("@joko/contracts").ApplySetupMcpCredentialTransferResponse>;
+  readSetupProviderDestination?(backendIds: readonly string[], signal: AbortSignal): Promise<SetupProviderDestination>;
+  submitSetupProvider?(original: SetupProviderOperation, signal: AbortSignal): Promise<Operation>;
+  submitSetupExtension?(original: SetupExtensionOperation, signal: AbortSignal): Promise<Operation>;
   submitSetupSkill?(original: SetupSkillOperation, signal: AbortSignal): Promise<Operation>;
   inspectSetupDestination?(signal: AbortSignal): Promise<boolean>;
   applySetupSettingsGroup?(group: import("./setup-migration.js").SetupGroupPreview, operationId: string, signal: AbortSignal): Promise<Operation>;
@@ -5411,6 +5435,102 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (this.#taskSharing) throw new GatewayError("Global Skill setup requires an ordinary paired connection.");
     const mutation = setupSkillMutation(original.mutation);
     return this.submit(mutation.payload, true, [], signal, undefined, original.operationId, true);
+  }
+
+  async readSetupExtensionPackages(receiving: boolean, signal: AbortSignal): Promise<readonly SetupExtensionPackage[] | undefined> {
+    const client = createClient(ExtensionService, this.setupTransport()), rows: SetupExtensionPackage[] = [], seen = new Set<string>();
+    let pageToken = "", revision: bigint | undefined, total: bigint | undefined;
+    try {
+      for (let index = 0; index < MAX_COMPLETE_MESSAGE_SEARCH_PAGES; index++) {
+        signal.throwIfAborted();
+        const page = await client.listSetupExtensionPackages({ receivingCatalog: receiving, page: { pageSize: 500, pageToken } }, { signal, timeoutMs: 15_000 });
+        if (page.receivingCatalog !== receiving || !page.catalogRevision || !page.page || !page.packages.every(row => validSetupExtensionPackage(row, receiving))) {
+          throw new GatewayError("The node returned an invalid plugin setup catalog.");
+        }
+        revision ??= page.catalogRevision.value; total ??= page.page.totalSize;
+        rows.push(...page.packages); pageToken = page.page.nextPageToken;
+        if (revision !== page.catalogRevision.value || total !== page.page.totalSize || BigInt(rows.length) > total) throw new GatewayError("The plugin setup catalog changed.");
+        if (!pageToken && total === BigInt(rows.length)) return rows;
+        if (!pageToken || !page.packages.length || seen.has(pageToken)) break;
+        seen.add(pageToken);
+      }
+      throw new GatewayError("The node returned an incomplete plugin setup catalog.");
+    } catch (error) {
+      if (ConnectError.from(error).code !== Code.Unimplemented) throw error;
+    }
+  }
+
+  async submitSetupExtension(original: SetupExtensionOperation, signal: AbortSignal) {
+    if (this.#taskSharing) throw new GatewayError("Plugin setup requires an ordinary paired connection.");
+    return this.submit(setupExtensionMutation(original).payload, true, [], signal, undefined, original.operationId, true);
+  }
+
+  async readSetupGitSource(selected: SelectedGitPackage, includeLocation: boolean, signal: AbortSignal): Promise<SetupGitLocation | undefined> {
+    try {
+      const { available, source } = await createClient(ExtensionService, this.setupTransport()).getSetupExtensionGitSource({
+        ...selected, includeLocation }, { signal, timeoutMs: 15_000 });
+      if (Boolean(source) !== (includeLocation && available)) throw new GatewayError("The node returned an unexpected catalog location.");
+      if (!source) return { available };
+      const git = { kind: "git" as const, repositoryUrl: source.repositoryUrl, ref: source.ref, sparsePaths: source.sparsePaths };
+      if (!validSetupGitDraft(git)) throw new GatewayError("The node returned a nonportable Git declaration.");
+      return { available, source: git };
+    } catch (error) { if (ConnectError.from(error).code !== Code.Unimplemented) throw error; }
+  }
+
+  async submitSetupGitSource(original: SetupGitOperation, signal: AbortSignal) {
+    if (this.#taskSharing) throw new GatewayError("Git source setup requires an ordinary paired connection.");
+    return this.submit(setupGitMutation(original).payload, true, [], signal, undefined, original.operationId, true);
+  }
+
+  async readSetupMcpIds(signal: AbortSignal): Promise<ReadonlySet<string>> {
+    const client = createClient(ToolService, this.setupTransport());
+    const ids = new Set<string>(), tokens = new Set<string>();
+    let pageToken = "";
+    do {
+      const { servers, page } = await client.listMcpServers({ page: { pageSize: 100, pageToken } }, { signal, timeoutMs: 15_000 });
+      signal.throwIfAborted();
+      for (const server of servers) ids.add(server.mcpServerId);
+      pageToken = page?.nextPageToken ?? "";
+      if (pageToken && (tokens.has(pageToken) || tokens.size >= 100)) throw new GatewayError("The receiving MCP catalog could not be enumerated.");
+      tokens.add(pageToken);
+    } while (pageToken);
+    return ids;
+  }
+
+  async submitSetupMcp(original: SetupMcpOperation, signal: AbortSignal) {
+    if (this.#taskSharing) throw new GatewayError("MCP setup requires an ordinary paired connection.");
+    return this.submit(setupMcpMutation(original).payload, true, [], signal, undefined, original.operationId, true);
+  }
+
+  async readSetupProviderDestination(backendIds: readonly string[], signal: AbortSignal): Promise<SetupProviderDestination> {
+    const transport = this.setupTransport(), backendClient = createClient(BackendService, transport), options = { signal, timeoutMs: 15_000 };
+    const readBackends = async () => {
+      const descriptors = new Map<string, ProviderRuntimeSupport>();
+      for (let offset = 0; offset < backendIds.length; offset += 8) {
+        await Promise.all(backendIds.slice(offset, offset + 8).map(async backendId => {
+          try {
+            const { backend } = await backendClient.getBackend({ backendId }, options);
+            if (backend?.capabilities?.capabilities.some(capability => capability.name === "provider.managed_catalog" && capability.support === CapabilitySupport.SUPPORTED)
+              && backend.providerRuntimeSupport) descriptors.set(backendId, backend.providerRuntimeSupport);
+          } catch (error) { if (ConnectError.from(error).code !== Code.NotFound) throw error; }
+        }));
+      }
+      return descriptors;
+    };
+    const [{ settings }, descriptors] = await Promise.all([createClient(SettingsService, transport).getSettings({}, options), readBackends()]);
+    signal.throwIfAborted();
+    if (!settings) throw new GatewayError("The receiving Provider catalog is unavailable.");
+    return { ids: new Set(settings.providers.map(provider => provider.providerId)), supports(configuration) {
+      return configuration.runtimes.every(runtime => {
+        const available = descriptors.get(runtime.backendId);
+        return available !== undefined && setupProviderRuntimeSupported(runtime, available);
+      });
+    } };
+  }
+
+  async submitSetupProvider(original: SetupProviderOperation, signal: AbortSignal) {
+    if (this.#taskSharing) throw new GatewayError("Provider setup requires an ordinary paired connection.");
+    return this.submit(setupProviderMutation(original).payload, true, [], signal, undefined, original.operationId, true);
   }
 
   private async readSkillCatalog(scope: Pick<GatewayActionScope, "transport" | "signal">,
@@ -11347,7 +11467,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async createRemoteHost(targetId: string, draft: RemoteHostDraft): Promise<RemoteHostView> {
     const client = createClient(RemoteHostService, this.requireTransport());
     const response = await client.createRemoteHost({
-      requestId: randomUuid(),
+      requestId: draft.reviewedTrust?.requestId ?? randomUuid(),
       targetId,
       hostId: draft.id.trim() || randomUuid(),
       hostname: draft.hostname.trim(),
@@ -11355,11 +11475,37 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       user: draft.user.trim(),
       authenticationMode: protoRemoteHostAuthentication(draft.authentication),
       ...(draft.authentication === "nodeKey" ? { nodeKey: draft.nodeKey } : {}),
+      ...(draft.reviewedTrust ? { reviewedTrust: {
+        hostKey: { algorithm: draft.reviewedTrust.algorithm, sha256Fingerprint: draft.reviewedTrust.sha256Fingerprint },
+        expectedTargetRevision: { value: draft.reviewedTrust.expectedTargetRevision }
+      } } : {}),
       ...(draft.authentication === "privateKey"
         ? { credentialReferenceId: draft.credentialReferenceId?.trim() ?? "" }
         : {})
     }, remoteHostRpcOptions(this.#abort?.signal));
     return requireRemoteHost(response.host);
+  }
+
+  async listSetupSshEnrollments(targetId: string, signal: AbortSignal) {
+    return (await createClient(RemoteHostService, this.setupTransport()).listSetupSshEnrollments({ targetId },
+      remoteHostRpcOptions(this.#abort?.signal, signal))).enrollments;
+  }
+
+  async requestSetupSshEnrollment(host: import("@joko/contracts").SetupSshHost, publicKey: string, id: string, signal: AbortSignal) {
+    const { enrollment } = await createClient(RemoteHostService, this.setupTransport()).requestSetupSshEnrollment({
+      enrollmentId: id, targetId: host.sourceTargetId, hostId: host.hostId, expectedHostRevision: host.sourceHostRevision, publicKey
+    }, remoteHostRpcOptions(this.#abort?.signal, signal));
+    if (!enrollment || enrollment.enrollmentId !== id || enrollment.hostId !== host.hostId || enrollment.targetId !== host.sourceTargetId
+      || enrollment.hostFingerprint !== host.hostKeyFingerprint) throw new GatewayError("The source did not confirm the original SSH enrollment.");
+    return enrollment;
+  }
+
+  async resolveSetupSshEnrollment(id: string, approve: boolean, signal: AbortSignal) {
+    const { enrollment } = await createClient(RemoteHostService, this.setupTransport()).resolveSetupSshEnrollment({
+      enrollmentId: id, approve
+    }, remoteHostRpcOptions(this.#abort?.signal, signal));
+    if (!enrollment || enrollment.enrollmentId !== id) throw new GatewayError("The source did not confirm the original SSH enrollment.");
+    return enrollment;
   }
 
   async updateRemoteHost(
@@ -12063,18 +12209,38 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return this.#transportFactory(this.#profile.origin, this.#authKey);
   }
 
-  private readSetupSnapshot(inspectComputer: boolean, signal: AbortSignal) {
-    return createClient(SettingsService, this.setupTransport()).getSetupSettingsOverrides({ inspectComputer, includeLocalModelPackages: true }, { signal, timeoutMs: 15_000 });
+  private readSetupSnapshot(inspectComputer: boolean, signal: AbortSignal, includeBuiltinToolDefaults = false) {
+    return createClient(SettingsService, this.setupTransport()).getSetupSettingsOverrides({ inspectComputer, includeLocalModelPackages: true, includeBuiltinToolDefaults }, { signal, timeoutMs: 15_000 });
   }
 
-  async readSetupOverrides(signal: AbortSignal, requireSetupItems = false) {
-    const result = await this.readSetupSnapshot(requireSetupItems, signal);
+  async readSetupOverrides(signal: AbortSignal, requireSetupItems = false, receiving = false) {
+    const result = await this.readSetupSnapshot(requireSetupItems, signal, receiving);
     if (requireSetupItems && result.hasSetupItems !== true) return undefined;
     return result.overrides;
   }
 
   async inspectSetupDestination(signal: AbortSignal) {
     return (await this.readSetupSnapshot(true, signal)).newComputer === true;
+  }
+
+  prepareSetupMcpCredentials(transferId: string, sourceServerId: string, server: import("@joko/contracts").SetupMcpServer, signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).prepareSetupMcpCredentialTransfer({ transferId, sourceServerId, server }, { signal, timeoutMs: 15_000 });
+  }
+
+  requestSetupMcpCredentials(offer: import("@joko/contracts").SetupMcpCredentialOffer, signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).requestSetupMcpCredentialTransfer({ offer }, { signal, timeoutMs: 15_000 });
+  }
+
+  async listSetupMcpCredentialReviews(signal: AbortSignal) {
+    return (await createClient(SettingsService, this.setupTransport()).listSetupMcpCredentialTransfers({}, { signal, timeoutMs: 15_000 })).reviews;
+  }
+
+  async resolveSetupMcpCredentialReview(id: string, approve: boolean, signal: AbortSignal) {
+    return (await createClient(SettingsService, this.setupTransport()).resolveSetupMcpCredentialTransfer({ transferId: id, approve }, { signal, timeoutMs: 15_000 })).review;
+  }
+
+  applySetupMcpCredentials(transferId: string, sealed: import("@joko/contracts").SetupMcpCredentialCiphertext, signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).applySetupMcpCredentialTransfer({ transferId, sealed }, { signal, timeoutMs: 30_000 });
   }
 
   async applySetupSettingsGroup(group: import("./setup-migration.js").SetupGroupPreview, operationId: string, signal: AbortSignal) {

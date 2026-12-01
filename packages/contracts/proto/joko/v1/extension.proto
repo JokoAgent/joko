@@ -843,3 +843,29 @@ message ExtensionProjectPolicyMutation {
   string project_id = 1;
   Revision expected_revision = 2;
 }
+
+message SetupExtensionBinding {
+  string name = 1;
+  uint32 ordinal = 2;
+  // Only present on a receiving catalog read.
+  string receiver_extension_id = 3;
+  Revision receiver_extension_revision = 4;
+  // Reports readiness of an installed binding without projecting accounts or setup fields.
+  optional bool setup_ready = 5;
+}
+
+message SetupExtensionReceivingOwner {
+  bool installed = 1;
+  bool can_toggle = 2;
+}
+
+message SetupExtensionPackage {
+  string backend_id = 1;
+  optional string package_name = 2;
+  optional string version = 3;
+  bool enabled = 4;
+  repeated SetupExtensionBinding bindings = 5;
+  optional string git_market_name = 6;
+  optional string package_content_revision = 7;
+  SetupExtensionReceivingOwner receiver = 8;
+}

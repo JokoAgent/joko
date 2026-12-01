@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
+import { validateHeaderValue } from "node:http";
 import { isAbsolute, resolve } from "node:path";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -108,6 +109,28 @@ export interface McpHttpServerInput extends McpServerBase {
 }
 
 export type McpServerInput = McpStdioServerInput | McpHttpServerInput;
+
+const MAX_SETUP_MCP_HEADERS = 8;
+const MAX_SETUP_MCP_HEADER_BYTES = 16 * 1024;
+export interface SetupMcpHeaderValue {
+  readonly name: string;
+  readonly value: string;
+  readonly expiresAt?: number;
+}
+
+function mcpCredentialTransferRevision(witness: string): bigint {
+  const revision = BigInt("0x" + witness.slice("sha256:".length, "sha256:".length + 16));
+  return revision === 0n ? 1n : revision;
+}
+
+export function setupMcpCredentialEndpoint(value: string): boolean {
+  try {
+    const url = new URL(value), name = url.hostname.replace(/\.$/u, "");
+    return url.protocol === "https:" && !url.search && !url.hash && !url.username && !url.password
+      && !["localhost", "0.0.0.0", "[::]", "[::1]"].includes(name) && !name.endsWith(".localhost")
+      && !/^(?:127\.|\[::ffff:7f[\da-f]{2}:)/u.test(name);
+  } catch { return false; }
+}
 
 export interface McpToolDescriptor {
   readonly serverId: string;
@@ -709,6 +732,70 @@ export class McpRouter {
     return this.#descriptor(this.#requireServer(serverId));
   }
 
+  portableSetupServers() {
+    this.#assertInitialized();
+    return [...this.#servers.values()].sort((a, b) => a.input.id.localeCompare(b.input.id, "en")).flatMap(server => {
+      const { input } = server;
+      if (input.transport === "stdio") return [];
+      try {
+        const url = new URL(input.endpoint);
+        const credentialsRequired = Boolean(url.username || url.password || url.search || url.hash || input.credentialBindings.length);
+        url.username = ""; url.password = ""; url.search = ""; url.hash = "";
+        const endpoint = url.href;
+        validateMcpEndpoint(endpoint);
+        if (endpoint.length > 2_048 || !/^[a-z0-9][a-z0-9._-]{0,127}$/iu.test(input.id)
+          || !input.displayName.trim() || input.displayName.length > 256 || /[\0-\x1f\x7f]/u.test(input.displayName)) return [];
+        if ([endpoint, decodeURIComponent(endpoint), input.displayName, input.id].some(value => this.#redactText(value) !== value)) return [];
+        const headers = this.#setupHeaderAuthority(server);
+        const credentialTransferRevision = headers ? mcpCredentialTransferRevision(operationBodyHash({ version: server.version, headers })) : undefined;
+        return [{ id: input.id, displayName: input.displayName, endpoint, transport: input.transport, enabled: input.enabled, credentialsRequired, credentialTransferRevision }];
+      } catch {
+        return [];
+      }
+    }).slice(0, 64);
+  }
+
+  /** Source-only authority. The witness retires on a catalog edit or credential rotation. */
+  setupMcpCredentialAuthority(serverId: string) {
+    this.#assertInitialized();
+    const selected = this.#servers.get(serverId);
+    if (!selected) return undefined;
+    const headers = this.#setupHeaderAuthority(selected);
+    if (!headers) return undefined;
+    const witness = operationBodyHash({ version: selected.version, headers });
+    const recheck = () => {
+      if (this.#servers.get(serverId) !== selected ||
+        operationBodyHash({ version: selected.version, headers: this.#setupHeaderAuthority(selected) }) !== witness) {
+        throw new Error("The original MCP credential binding changed.");
+      }
+    };
+    return { witness, read: (): SetupMcpHeaderValue[] => {
+      recheck();
+      const values = headers.map(({ name, reference, expiresAt }) => {
+        const value = this.#credentials.resolve(reference);
+        validateHeaderValue(name, value);
+        if (!value || Buffer.byteLength(value, "utf8") > MAX_SETUP_MCP_HEADER_BYTES) throw new Error("The MCP header is outside the transfer limit.");
+        return { name, value, expiresAt };
+      });
+      recheck();
+      return values;
+    } };
+  }
+
+  #setupHeaderAuthority(server: StoredMcpServer) {
+    const { input } = server;
+    if (input.transport === "stdio" || !setupMcpCredentialEndpoint(input.endpoint)
+      || input.credentialBindings.length === 0 || input.credentialBindings.length > MAX_SETUP_MCP_HEADERS) return undefined;
+    const headers = [];
+    for (const binding of input.credentialBindings) {
+      const credential = this.#credentials.find(binding.credentialReferenceId);
+      if (binding.target !== "header" || binding.name.length > 128 || credential?.configured !== true
+        || (credential.kind !== "header_secret" && credential.kind !== "api_key")) return undefined;
+      headers.push({ name: binding.name, reference: binding.credentialReferenceId, generation: credential.generation, expiresAt: credential.expiresAt });
+    }
+    return headers.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase(), "en"));
+  }
+
   /** Register an in-process Tool Provider without persisting it as MCP configuration. */
   setNativeToolAdmission(admit: (sessionId: string, serverId: string, toolName: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<NativeBridgeToolAdmission>,
     localCodexApproval?: (sessionId: string, targetId: string, serverId: string, toolName: string) => boolean): void {
@@ -792,14 +879,16 @@ export class McpRouter {
     })).sort((a, b) => a.id.localeCompare(b.id, "en"));
   }
 
-  async upsert(input: McpServerInput, expectedVersion?: bigint, assertCurrent?: () => void): Promise<McpServerDescriptor> {
+  async upsert(input: McpServerInput, expectedVersion?: bigint, assertCurrent?: () => void,
+    commitCatalog?: (persist: () => void) => void): Promise<McpServerDescriptor> {
     this.#assertInitialized();
     if (unsafeStdioArguments(input)) throw new Error(MCP_STDIO_ARGUMENT_CREDENTIAL_ERROR);
     await validateServerInput(input);
-    if (this.#bridgeToolProviders.has(input.id)) throw new Error("MCP server ID is reserved by a service Tool Provider.");
     return this.#mutate(async () => {
       assertCurrent?.();
+      if (this.#bridgeToolProviders.has(input.id)) throw new Error("MCP server ID is reserved by a service Tool Provider.");
       const existing = this.#servers.get(input.id);
+      const previousState = this.#states.get(input.id);
       if (expectedVersion !== undefined && existing !== undefined && BigInt(existing.version) !== expectedVersion) {
         throw new Error("MCP server changed concurrently.");
       }
@@ -814,15 +903,16 @@ export class McpRouter {
       this.#servers.set(input.id, next);
       this.#states.set(input.id, { state: input.enabled ? "starting" : "disabled", generation });
       try {
-        this.#persist();
+        if (commitCatalog) {
+          let persisted = false;
+          commitCatalog(() => { this.#persist(); persisted = true; });
+          if (!persisted) throw new Error("The MCP catalog transaction did not apply the change.");
+        } else this.#persist();
       } catch (error) {
-        if (existing === undefined) {
-          this.#servers.delete(input.id);
-          this.#states.delete(input.id);
-        } else {
-          this.#servers.set(input.id, existing);
-          this.#states.set(input.id, this.#stateForRuntime(existing));
-        }
+        if (existing === undefined) this.#servers.delete(input.id);
+        else this.#servers.set(input.id, existing);
+        if (previousState === undefined) this.#states.delete(input.id);
+        else this.#states.set(input.id, previousState);
         this.#lastGeneration -= 1;
         throw error;
       }
@@ -3183,7 +3273,7 @@ async function assertCanonicalDirectory(path: string, label: string): Promise<vo
   if (!samePath(canonical, path)) throw new Error(`${label} contains a path alias or junction.`);
 }
 
-function assertHeaderName(name: string): void {
+export function assertHeaderName(name: string): void {
   if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u.test(name)) throw new Error("MCP credential header name is invalid.");
   if (["host", "content-length", "connection", "transfer-encoding", "mcp-session-id"].includes(name.toLowerCase())) {
     throw new Error("MCP credential binding targets a reserved header.");

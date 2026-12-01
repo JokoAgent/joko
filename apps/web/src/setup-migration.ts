@@ -1,5 +1,7 @@
 import { create, equals, toBinary, toJsonString } from "@bufbuild/protobuf";
 import {
+  SetupBuiltinTool, SetupBuiltinToolSettingSchema, SetupBuiltinToolSettingsSchema, type SetupBuiltinToolSettings,
+  SetupCredentialHintsSchema, type SetupCredentialHints,
   AgentResourceSettingsPatchSchema, ApplySetupSettingsGroupMutationSchema, CollaborationSettingsPatchSchema, GitSafetySettingsPatchSchema,
   BackendMemoryKind, GitSafetyMode, ManagedProcessPriority, ModelKeySchema, ModelRouteRefListSchema, OperationState, ProviderDisplayOrderSchema,
   SetupBackendMemorySettingSchema, SetupCompactionSettingsSchema, SetupGoalSettingsSchema, SetupMemorySettingsSchema, SetupModelPriceOverridesSchema, SetupModelVisibilitySchema,
@@ -18,7 +20,7 @@ import { sha256HexSync } from "./web-crypto.js";
 
 type SettingsGroup = Exclude<ApplySetupSettingsGroupMutation["group"], { case: undefined }>;
 export type SetupGroupId = SettingsGroup["case"];
-export const isDesktopSetupGroupId = (id: SetupGroupId | undefined) => id === "autoUpdate" || id === "updateChannel" || id === "menubar" || id === "windowBehavior" || id === "appearance" || id === "rendererPreferences";
+export const isDesktopSetupGroupId = (id: SetupGroupId | undefined) => id === "autoUpdate" || id === "updateChannel" || id === "menubar" || id === "windowBehavior" || id === "appearance" || id === "rendererPreferences" || id === "keepAwake";
 export const setupGroupTitles = {
   agentResource: "settings.agentResource.title", collaboration: "settings.collaboration.title", gitSafety: "settings.gitSafety.title",
   silentEncryptedRetry: "settings.silentEncryptedRetry.label", sessionRuntimeFallback: "settings.sessionRuntimeFallback.label",
@@ -29,6 +31,9 @@ export const setupGroupTitles = {
   autoUpdate: "settings.aboutAutoUpdateLabel", updateChannel: "settings.betaChannel.title", menubar: "desktopMenuBar.title",
   windowBehavior: "settings.setupMigration.windowBehavior", appearance: "settings.appearance",
   rendererPreferences: "settings.setupMigration.rendererPreferences",
+  keepAwake: "settings.keepAwake",
+  remoteControl: "settings.setupMigration.remoteControl",
+  builtinTools: "settings.toolPolicies.title",
   goal: "settings.goalDefaults.title", compaction: "settings.claudeCompaction.title", providerOrder: "settings.providerOrder"
 } as const satisfies Record<SetupGroupId, MessageKey>;
 export const setupGroupIds = Object.keys(setupGroupTitles) as SetupGroupId[];
@@ -38,6 +43,7 @@ type FieldValue = MessageKey | number | boolean | { readonly text: string } | { 
 export interface SetupFieldPreview {
   readonly label: MessageKey;
   readonly backend?: string;
+  readonly builtinTool?: SetupBuiltinTool;
   readonly incoming: FieldValue;
   readonly local?: FieldValue;
   readonly status: "ready" | "same" | "keep" | "unavailable";
@@ -50,25 +56,70 @@ export interface SetupGroupPreview {
 }
 type BoundSetupGroup = SetupGroupPreview & { readonly intentDigest: string };
 export interface SetupGroupOperation { readonly groupId: SetupGroupId; readonly operationId: string; readonly intentDigest?: string }
+export interface ReviewedSetupSshHost {
+  readonly host: import("@joko/contracts").SetupSshHost;
+  enroll(key: { id: string; expectedFingerprint: string }, submit: boolean, signal: AbortSignal):
+    Promise<import("@joko/contracts").SetupSshEnrollment | undefined>;
+}
+export type SetupLocalPermission = "computerAutomation" | "remoteDesktop";
 export type SetupGroupReceipt = { readonly state: "pending" | "failed" | "missing" } |
   { readonly state: "succeeded"; readonly appliedFields: number; readonly retainedFields: number };
 export interface SetupMigrationPlan {
   readonly partial: boolean;
   readonly groups: readonly BoundSetupGroup[];
   readonly skills?: import("./setup-skill-migration.js").SetupSkillsPreview;
+  readonly extensions?: import("./setup-extension-migration.js").SetupExtensionsPreview;
+  readonly gitSources?: import("./setup-extension-git.js").SetupGitPreview;
+  readonly mcpServers?: import("./setup-mcp-migration.js").SetupMcpPreview;
+  readonly providers?: import("./setup-provider-migration.js").SetupProviderPreview;
+  readonly sshHosts?: readonly import("@joko/contracts").SetupSshHost[];
+  reviewSshHost?(host: import("@joko/contracts").SetupSshHost, signal: AbortSignal): Promise<void>;
+  readonly credentialChecklist?: SetupCredentialHints;
+  readonly localPermissionChecklist?: readonly SetupLocalPermission[];
+  selectBuiltinTools?(tools: readonly SetupBuiltinTool[]): BoundSetupGroup | undefined;
   apply(ids: readonly SetupGroupId[], signal: AbortSignal,
-    progress: (id: SetupGroupId, receipt: SetupGroupReceipt | Error) => void): Promise<void>;
+    progress: (id: SetupGroupId, receipt: SetupGroupReceipt | Error) => void,
+    builtinTools?: readonly SetupBuiltinTool[]): Promise<void>;
 }
 export interface SetupMigrationApi {
   readonly owner: string;
   readonly destination: ConnectionProfile;
   readonly sources: readonly ConnectionProfile[];
   readonly skillOperations?: import("./setup-skill-migration.js").SetupSkillOperations;
+  readonly extensionOperations?: import("./setup-market-operation.js").SetupMarketOperations<import("./setup-extension-migration.js").SetupExtensionOperation>;
+  readonly gitOperations?: import("./setup-market-operation.js").SetupMarketOperations<import("./setup-extension-git.js").SetupGitOperation>;
+  readonly mcpOperations?: import("./setup-market-operation.js").SetupMarketOperations<import("./setup-mcp-migration.js").SetupMcpOperation>;
+  readonly mcpCredentialReviews?: import("./setup-mcp-migration.js").SetupMcpCredentialReviews;
+  readonly providerOperations?: import("./setup-market-operation.js").SetupMarketOperations<import("./setup-provider-migration.js").SetupProviderOperation>;
+  openSshSettings?(): void;
+  openExtensionSetup?(extensionId: string): void;
+  openCredentialSettings?(section: "providers" | "messaging"): void;
+  openLocalPermissionSettings?(item: SetupLocalPermission): void;
   firstPreview?(signal: AbortSignal, visible: () => boolean): Promise<import("./setup-first-preview.js").FirstSetupPreview | undefined>;
   preview(id: string, signal: AbortSignal, requireSetupItems?: boolean): Promise<SetupMigrationPlan>;
   pending(): Promise<readonly SetupGroupOperation[]>;
   check(original: SetupGroupOperation, signal: AbortSignal): Promise<SetupGroupReceipt>;
   retryDesktop?(original: SetupGroupOperation, signal: AbortSignal): Promise<SetupGroupReceipt>;
+}
+
+function previewBuiltinTools(source: SetupBuiltinToolSettings, local?: SetupBuiltinToolSettings): SetupGroupPreview {
+  const labels = new Map<SetupBuiltinTool, MessageKey>([
+    [SetupBuiltinTool.DOCUMENTS, "settings.setupMigration.builtinDocuments"],
+    [SetupBuiltinTool.SSH, "settings.setupMigration.builtinSsh"],
+    [SetupBuiltinTool.COLLABORATION, "settings.collaboration.title"]
+  ]);
+  const fields: SetupFieldPreview[] = [];
+  const value = create(SetupBuiltinToolSettingsSchema);
+  for (const { tool, enabled } of source.entries) {
+    const label = labels.get(tool);
+    if (!label || enabled === undefined) continue;
+    const target = local?.entries.find(row => row.tool === tool);
+    const current = target?.enabled ?? target?.productDefaultEnabled;
+    const status = current === undefined ? "unavailable" : current === enabled ? "same" : target?.enabled !== undefined ? "keep" : "ready";
+    fields.push({ label, builtinTool: tool, incoming: enabled, local: current, status });
+    if (status === "ready") value.entries.push(create(SetupBuiltinToolSettingSchema, { tool, enabled }));
+  }
+  return { id: "builtinTools", fields, mutation: { case: "builtinTools", value } };
 }
 
 function previewFields<T extends object, K extends keyof T>(source: T | undefined, local: T | undefined, patch: T, fields: readonly {
@@ -107,8 +158,27 @@ function hasWindowBehavior(value: SetupDesktopWindowBehaviorSetting | undefined)
 
 export function hasDesktopSetupSettings(source: SetupSettingsOverrides) {
   return source.autoUpdate?.enabled !== undefined || source.updateChannel?.enabled !== undefined
+    || source.keepAwake?.enabled === true || source.remoteControl?.enabled === true
     || hasMenubarSettings(source.menubar) || hasWindowBehavior(source.windowBehavior) || hasAppearance(source.appearance)
     || hasRendererPreferences(source.rendererPreferences);
+}
+
+export function setupCredentialChecklist(source?: SetupCredentialHints, target?: SetupCredentialHints): SetupCredentialHints | undefined {
+  if (!source || !target) return undefined;
+  const nativeProviders = source.nativeProviders.filter(provider => !target.nativeProviders.some(local =>
+    local.backendId === provider.backendId && local.providerId === provider.providerId && local.kind === provider.kind));
+  const messagingChannels = source.messagingChannels.filter(channel => !target.messagingChannels.includes(channel));
+  if (nativeProviders.length || messagingChannels.length) return create(SetupCredentialHintsSchema, { nativeProviders, messagingChannels });
+}
+
+export function setupLocalPermissionChecklist(source: SetupSettingsOverrides, receiver: {
+  computerAutomationAvailable: boolean;
+  remoteDesktopAvailable: boolean;
+}): readonly SetupLocalPermission[] {
+  const items: SetupLocalPermission[] = [];
+  if (source.computerAutomationEnabled === true && receiver.computerAutomationAvailable) items.push("computerAutomation");
+  if (source.remoteDesktopEnabled === true && receiver.remoteDesktopAvailable) items.push("remoteDesktop");
+  return items;
 }
 
 function hasRendererPreferences(value?: SetupRendererPreferences): value is SetupRendererPreferences {
@@ -377,6 +447,15 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
       ownerDeviceId: target?.ownerDeviceId ?? "", enabled: row.status === "ready" ? incoming.enabled : undefined
     }) } });
   }
+  for (const id of ["keepAwake", "remoteControl"] as const) {
+    const incoming = source[id], target = local[id];
+    if (!incoming?.ownerDeviceId || incoming.enabled !== true) continue;
+    const row = togglePreview("common.enabled", true, target?.enabled === true ? true : undefined,
+      target?.ownerDeviceId ? undefined : "settings.desktopOnly");
+    groups.push({ id, fields: [row], mutation: { case: id, value: create(SetupDesktopToggleSettingSchema, {
+      ownerDeviceId: target?.ownerDeviceId ?? "", enabled: row.status === "ready" ? true : undefined
+    }) } });
+  }
   if (hasMenubarSettings(source.menubar)) groups.push(previewMenubar(source.menubar, local.menubar));
   if (hasWindowBehavior(source.windowBehavior)) groups.push(previewWindowBehavior(source.windowBehavior, local.windowBehavior));
   if (hasAppearance(source.appearance)) groups.push(previewAppearance(source.appearance, local.appearance));
@@ -424,6 +503,7 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
     groups.push({ id: "providerOrder", fields: [row], mutation: { case: "providerOrder", value: incoming } });
   }
   if (source.modelPriceOverrides?.entries.length) groups.push(previewModelPrices(source.modelPriceOverrides, local.modelPriceOverrides, catalog));
+  if (source.builtinTools?.entries.length) groups.push(previewBuiltinTools(source.builtinTools, local.builtinTools));
   if (source.goal) {
     const patch = create(SetupGoalSettingsSchema), fields: SetupFieldPreview[] = [];
     for (const [field, label] of [["maximumTurns", "objective.maximumTurns"], ["tokenBudget", "objective.tokenBudget"],
@@ -466,25 +546,42 @@ export function createSetupMigrationPlan(options: {
   readSource: (signal: AbortSignal) => Promise<SetupSettingsOverrides>;
   submit: (group: BoundSetupGroup, signal: AbortSignal, expiresAt: number) => Promise<SetupGroupReceipt>;
 }): SetupMigrationPlan {
-  const groups = planSetupGroups(options.source, options.destination, options.destinationModels).map(group => {
+  function bind(group: SetupGroupPreview): BoundSetupGroup {
     const mutation = create(ApplySetupSettingsGroupMutationSchema, { group: group.mutation });
     const intent = JSON.stringify([options.sourceOwner, toJsonString(ApplySetupSettingsGroupMutationSchema, mutation)]);
     return { ...group, intentDigest: sha256HexSync(new TextEncoder().encode(intent)) };
-  });
+  }
+  const groups = planSetupGroups(options.source, options.destination, options.destinationModels).map(bind);
+  function selectBuiltinTools(tools: readonly SetupBuiltinTool[]): BoundSetupGroup | undefined {
+    const group = groups.find(group => group.id === "builtinTools");
+    if (group?.mutation.case !== "builtinTools" || !tools.length) return undefined;
+    const entries = group.mutation.value.entries.filter(entry => tools.includes(entry.tool));
+    if (entries.length !== tools.length) return undefined;
+    return bind({ ...group, mutation: { case: "builtinTools", value: create(SetupBuiltinToolSettingsSchema, { entries }) } });
+  }
   const expiresAt = Date.now() + 30 * 60_000;
   let used = false;
-  return { groups, partial: options.source.partial || Boolean(options.destination?.partial), async apply(ids, signal, progress) {
+  return { groups, selectBuiltinTools, partial: options.source.partial || Boolean(options.destination?.partial), async apply(ids, signal, progress, builtinTools) {
     function current() {
       signal.throwIfAborted(); options.assertCurrent();
       if (Date.now() >= expiresAt) throw new Error("The settings preview expired. Preview the source again.");
     }
     current();
-    const selected = groups.filter(group => ids.includes(group.id) && group.fields.some(field => field.status === "ready"));
+    const selected = groups.flatMap(group => {
+      if (!ids.includes(group.id) || !group.fields.some(field => field.status === "ready")) return [];
+      if (group.id !== "builtinTools" || builtinTools === undefined) return [group];
+      const selectedTools = selectBuiltinTools(builtinTools);
+      return selectedTools ? [selectedTools] : [];
+    });
     if (used || !selected.length || selected.length !== ids.length) throw new Error("Choose groups from a fresh settings preview.");
     used = true;
     const fresh = await options.readSource(signal);
     current();
-    if (!equals(SetupSettingsOverridesSchema, options.source, fresh)) throw new Error("The source settings changed. Preview them again.");
+    const groupsOnly = (snapshot: SetupSettingsOverrides) => ({ ...snapshot, customProviders: undefined, mcpServers: undefined,
+      sshHosts: undefined, credentialHints: undefined });
+    if (!equals(SetupSettingsOverridesSchema, groupsOnly(options.source), groupsOnly(fresh))) {
+      throw new Error("The source settings changed. Preview them again.");
+    }
     for (const group of selected) {
       current();
       try { const receipt = await options.submit(group, signal, expiresAt); current(); progress(group.id, receipt); }

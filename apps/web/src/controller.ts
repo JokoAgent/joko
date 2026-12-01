@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
+import { equals, toBinary } from "@bufbuild/protobuf";
 import { cachedInboxForProfile } from "./task-inbox-sources.js";
 import { webEntrySupported } from './desktop-linkspan-binding.js';
 import { activateConnectionEntry, activeConnectionEntry, connectionEntryViews, initialConnectionEntries, mergeConnectionEntryDirectory,
   prepareEntryAndSave, prepareSelectedConnectionEntry, readConnectionEntryDirectory, resolvePreparedConnection, verifyConnectionEntry, entryReadiness, entryTransportUnavailable, acceptInvitedConnectionEntry, entriesNeedingRenewal,
   type ConnectionEntryOwner, type ConnectionEntryView, type SavedConnectionEntries } from '@joko/connection-transport/entries';
-import { DeviceKind, taskLinkSourceProfileId } from '@joko/contracts';
+import { DeviceKind, SetupMcpCredentialOfferSchema, SetupMcpCredentialTransferState, SetupMcpServerSchema, SetupSshEnrollmentState, SetupSshHostSchema, taskLinkSourceProfileId } from '@joko/contracts';
 import { translate } from "./i18n.js";
 import { createConnectTransport } from '@joko/connection-transport';
 import { DeviceAuthorizationReceiver, parseDeviceInvitation, bindDeviceInvitationTransport, type DeviceAuthorizationPort, type DeviceAuthorizationOwner } from '@joko/connection-transport/device-authorization';
@@ -17,8 +18,13 @@ import { nativeTaskStatusAvatar } from "./native-task-status-avatar.js";
 import { readDesktopMenuBarUsage, type DesktopMenuBarSource, type DesktopMenuBarUsage } from "./desktop-menu-bar.js";
 import { bindPortableSessionImportApi } from "./portable-session-import-connection.js";
 import { copyPortableTask, taskCopyDestination, taskCopySourceSupported, type TaskCopyApi, type TaskCopyChannel, type TaskCopySelection } from "./task-copy-ui.js";
-import { createSetupMigrationPlan, hasDesktopSetupSettings, isDesktopSetupGroupId, rendererPreferenceReview, setupGroupReceipt, type SetupGroupOperation, type SetupMigrationApi } from "./setup-migration.js";
+import { createSetupMigrationPlan, hasDesktopSetupSettings, isDesktopSetupGroupId, rendererPreferenceReview, setupCredentialChecklist, setupGroupReceipt, setupLocalPermissionChecklist, type ReviewedSetupSshHost, type SetupGroupOperation, type SetupMigrationApi } from "./setup-migration.js";
+import { desktopRemoteDesktopApi } from "./desktop-remote-desktop.js";
 import { createSetupSkillOperations, createSetupSkillsPreview } from "./setup-skill-migration.js";
+import { createSetupExtensionOperations, createSetupExtensionsPreview } from "./setup-extension-migration.js";
+import { createSetupGitOperations, createSetupGitPreview } from "./setup-extension-git.js";
+import { createSetupMcpOperations, createSetupMcpPreview, type SetupMcpCredentialProgress } from "./setup-mcp-migration.js";
+import { createSetupProviderOperations, createSetupProviderPreview, type SetupProviderPreview } from "./setup-provider-migration.js";
 import { resourceKindsForBackend } from "./resource-capabilities.js";
 import { encodeRendererPreferences } from "@joko/contracts";
 import { memoryTidyReceipt, type MemoryTidyApi } from "./memory-tidy.js";
@@ -68,7 +74,7 @@ import {
   withPersonalizationPrompt
 } from "./local-state.js";
 import { isLoopbackHostname, normalizeOrchestratorOrigin } from "./connection-origin.js";
-import { persistentWebSecretEncryptionAvailable, randomUuid, sha256Hex } from "./web-crypto.js";
+import { persistentWebSecretEncryptionAvailable, randomUuid, sha256Hex, sha256HexSync } from "./web-crypto.js";
 import { normalizeNavigationWidth, type NavigationLayout } from "./navigation-layout.js";
 import type { RecentProject } from "./recent-projects.js";
 import { parseWorkspaceFilesHash, workspaceFilesHash } from "./workspace-files-navigation.js";
@@ -326,6 +332,8 @@ export interface AppController extends OperationApi {
   openMachineSession(profileId: string, sessionId: string, messageTarget?: MachineSessionMessageTarget): Promise<void>;
   readonly taskCopy?: TaskCopyApi;
   readonly setupMigration?: SetupMigrationApi;
+  readonly setupSshHost?: ReviewedSetupSshHost;
+  finishSetupSshHost?(selection: ReviewedSetupSshHost): void;
   readonly memoryTidy?: MemoryTidyApi;
   refreshPartnerSource?(sourceKey: string): Promise<void>;
   openSourcePartner?(sourceKey: string, partnerId: string, destination: "session" | "settings" | "preparation"): Promise<void>;
@@ -3256,6 +3264,10 @@ export function useAppController(): AppController {
         return receipt;
       } };
   }, [artifactGateway, catalogGateway, linkGatewayGeneration, state.activeProfile, state.connectionState]);
+  const [setupSshSelection, setSetupSshSelection] = useState<{ owner: string; generation: number; selection: ReviewedSetupSshHost }>();
+  const finishSetupSshHost = useCallback((selection: ReviewedSetupSshHost) => {
+    setSetupSshSelection(current => current?.selection === selection ? undefined : current);
+  }, []);
   const setupMigration = useMemo<SetupMigrationApi | undefined>(() => {
     const destination = state.activeProfile;
     if (!destination || state.sessionAccess || state.connectionState !== "connected" || !state.snapshot.settings.setupOverrides
@@ -3297,13 +3309,68 @@ export function useAppController(): AppController {
       claim: row => local.writeSetupSkillOperation(destination, row, "claim"), finish: row => local.writeSetupSkillOperation(destination, row, "finish"),
       read: (id, signal) => artifactGateway.readSetupSettingsOperation!(id, signal), submit: (row, signal) => artifactGateway.submitSetupSkill!(row, signal)
     }) : undefined;
-    const api: SetupMigrationApi = { owner: JSON.stringify([owner, linkGatewayGeneration]), destination, sources, check, skillOperations,
+    const extensionOperations = artifactGateway.submitSetupExtension && artifactGateway.readSetupExtensionPackages ? createSetupExtensionOperations({
+      connectionId: destination.id, current: assertDestination, pending: () => local.pendingSetupExtensions(destination),
+      claim: row => local.writeSetupExtensionOperation(destination, row, "claim"), finish: row => local.writeSetupExtensionOperation(destination, row, "finish"),
+      read: (id, signal) => artifactGateway.readSetupSettingsOperation!(id, signal), submit: (row, signal) => artifactGateway.submitSetupExtension!(row, signal)
+    }) : undefined;
+    const gitOperations = artifactGateway.submitSetupGitSource && artifactGateway.readSetupGitSource ? createSetupGitOperations({
+      connectionId: destination.id, current: assertDestination, pending: () => local.pendingSetupGitSources(destination),
+      claim: row => local.writeSetupGitSource(destination, row, "claim"), finish: row => local.writeSetupGitSource(destination, row, "finish"),
+      read: (id, signal) => artifactGateway.readSetupSettingsOperation!(id, signal), submit: (row, signal) => artifactGateway.submitSetupGitSource!(row, signal)
+    }) : undefined;
+    const mcpOperations = artifactGateway.submitSetupMcp && artifactGateway.readSetupMcpIds ? createSetupMcpOperations({
+      connectionId: destination.id, current: assertDestination, pending: () => local.pendingSetupMcpServers(destination),
+      claim: row => local.writeSetupMcpServer(destination, row, "claim"), finish: row => local.writeSetupMcpServer(destination, row, "finish"),
+      read: (id, signal) => artifactGateway.readSetupSettingsOperation!(id, signal), submit: (row, signal) => artifactGateway.submitSetupMcp!(row, signal)
+    }) : undefined;
+    const providerOperations = artifactGateway.submitSetupProvider && artifactGateway.readSetupProviderDestination ? createSetupProviderOperations({
+      connectionId: destination.id, current: assertDestination, pending: () => local.pendingSetupProviders(destination),
+      claim: row => local.writeSetupProvider(destination, row, "claim"), finish: row => local.writeSetupProvider(destination, row, "finish"),
+      read: (id, signal) => artifactGateway.readSetupSettingsOperation!(id, signal), submit: (row, signal) => artifactGateway.submitSetupProvider!(row, signal)
+    }) : undefined;
+    const api: SetupMigrationApi = { owner: JSON.stringify([owner, linkGatewayGeneration]), destination, sources, check, skillOperations, extensionOperations, gitOperations, mcpOperations, providerOperations,
+      mcpCredentialReviews: destination.managedLocal && artifactGateway.listSetupMcpCredentialReviews && artifactGateway.resolveSetupMcpCredentialReview ? {
+        async list(signal) {
+          assertDestination(); signal.throwIfAborted();
+          try {
+            const value = await artifactGateway.listSetupMcpCredentialReviews!(signal);
+            assertDestination(); signal.throwIfAborted();
+            return value;
+          } catch (error) {
+            assertDestination(); signal.throwIfAborted();
+            if (ConnectError.from(error).code !== Code.Unimplemented) throw error;
+            return undefined;
+          }
+        },
+        async decide(id, approve, signal) {
+          assertDestination(); signal.throwIfAborted();
+          const value = await artifactGateway.resolveSetupMcpCredentialReview!(id, approve, signal);
+          assertDestination(); signal.throwIfAborted();
+          return value;
+        }
+      } : undefined,
       retryDesktop: (original, signal) => check(original, signal, true),
+      openSshSettings: () => { assertDestination(); navigate({ kind: "settings" }, { exactHash: "#/settings/connections/remoteHosts" }); },
+      openExtensionSetup: extensionId => {
+        assertDestination();
+        navigate({ kind: "tools", profileId: destination.id, tab: "extensions", extensionId });
+      },
+      openCredentialSettings: section => { assertDestination(); navigate({ kind: "settings" }, { exactHash: `#/settings/${section}` }); },
+      openLocalPermissionSettings: item => {
+        assertDestination();
+        if (item === "remoteDesktop" && (!destination.managedLocal || !desktopRemoteDesktopApi())) return;
+        navigate({ kind: "settings" }, { exactHash: item === "remoteDesktop" ? "#/settings/connections/remoteDesktop" : "#/settings/automation" });
+      },
       firstPreview: state.setupEntryGeneration !== linkGatewayGeneration ? undefined : async (signal, visible) => {
         const current = () => { signal.throwIfAborted(); assertDestination(); };
         current();
         if (!sources.length || !visible() || await local.hasSeenSetupPreview(destination) || (await local.pendingSetupSettingsGroups(destination)).length
           || (await skillOperations?.pending())?.length
+          || (await extensionOperations?.pending())?.length
+          || (await gitOperations?.pending())?.length
+          || (await mcpOperations?.pending())?.length
+          || (await providerOperations?.pending())?.length
           || !await artifactGateway.inspectSetupDestination?.(signal)) return;
         const preview = await firstPortablePreview(api, signal, current, id => state.machinePresenceByProfile[id] === "offline");
         current();
@@ -3349,10 +3416,14 @@ export function useAppController(): AppController {
         const readSourceSkills = (requestSignal: AbortSignal) => fromSource(requestSignal, async remote => remote.readSetupGlobalSkills?.(requestSignal));
         const incoming = await readSource(signal, requireSetupItems); assertCurrent();
         const snapshot = snapshotRef.current;
+        const remoteDesktopOnThisComputer = destination.managedLocal === true && desktopRemoteDesktopApi() !== undefined;
         let destinationOverrides = snapshot.settings.setupOverrides;
         if ((hasDesktopSetupSettings(incoming)
-          || incoming.modelCatalogOverrides?.localModels || incoming.modelCatalogOverrides?.baseModels) && artifactGateway.readSetupOverrides) {
-          destinationOverrides = await artifactGateway.readSetupOverrides(signal) ?? destinationOverrides;
+          || incoming.remoteDesktopEnabled === true && remoteDesktopOnThisComputer
+          || incoming.modelCatalogOverrides?.localModels || incoming.modelCatalogOverrides?.baseModels
+          || incoming.credentialHints?.nativeProviders.length || incoming.credentialHints?.messagingChannels.length
+          || incoming.builtinTools?.entries.length) && artifactGateway.readSetupOverrides) {
+          destinationOverrides = await artifactGateway.readSetupOverrides(signal, false, true) ?? destinationOverrides;
           assertCurrent(); signal.throwIfAborted();
         }
         const priceModels: { backendId: string; providerId: string; modelId: string }[] = [];
@@ -3369,6 +3440,11 @@ export function useAppController(): AppController {
             for (const route of routes) if (route) priceModels.push(route);
           }
           assertCurrent(); signal.throwIfAborted();
+        }
+        for (const group of ["keepAwake", "remoteControl"] as const) {
+          if (destinationOverrides?.[group] && (!destination.managedLocal || destination.deviceId !== destinationOverrides[group].ownerDeviceId)) {
+            destinationOverrides = { ...destinationOverrides, [group]: undefined };
+          }
         }
         if (destinationOverrides?.rendererPreferences) {
           const target = destinationOverrides.rendererPreferences;
@@ -3388,7 +3464,99 @@ export function useAppController(): AppController {
             activeBackends: new Set(snapshot.backends.filter(backend => resourceKindsForBackend(backend).includes("skill")).map(backend => backend.id)),
             market: artifactGateway, operations: skillOperations, readSource: readSourceSkills, readDestination, assertCurrent }, signal);
         }
-        return { skills, ...createSetupMigrationPlan({ sourceOwner: remoteMachineProfileKey(source), source: incoming, destination: destinationOverrides, readSource, assertCurrent,
+        let extensions: import("./setup-extension-migration.js").SetupExtensionsPreview | undefined;
+        let gitSources: import("./setup-extension-git.js").SetupGitPreview | undefined;
+        if (extensionOperations) {
+          const readPluginSource = (signal: AbortSignal) => fromSource(signal, remote => remote.readSetupExtensionPackages!(false, signal));
+          const readDestination = (signal: AbortSignal) => artifactGateway.readSetupExtensionPackages!(true, signal);
+          const [source, destination] = await Promise.all([readPluginSource(signal), readDestination(signal)]);
+          assertCurrent();
+          const backends = new Set(snapshot.backends.filter(backend => resourceKindsForBackend(backend).includes("package")).map(backend => backend.id));
+          extensions = createSetupExtensionsPreview({ source, destination, activeBackends: backends,
+            market: artifactGateway, operations: extensionOperations, readSource: readPluginSource, readDestination, assertCurrent });
+          if (gitOperations && source && destination) gitSources = await createSetupGitPreview({
+            packages: extensions.items, backends, registry: artifactGateway, operations: gitOperations, source: readPluginSource, current: assertCurrent,
+            origins: (selections, locations, signal) => fromSource(signal, remote =>
+              Promise.all(selections.map(selected => remote.readSetupGitSource!(selected, locations, signal))))
+          }, signal);
+        }
+        const mcpServers = mcpOperations && incoming.mcpServers?.entries.length
+          ? createSetupMcpPreview(incoming.mcpServers.entries, await artifactGateway.readSetupMcpIds!(signal),
+              async requestSignal => (await readSource(requestSignal)).mcpServers?.entries,
+              requestSignal => artifactGateway.readSetupMcpIds!(requestSignal), mcpOperations, assertCurrent,
+              destination.managedLocal && artifactGateway.prepareSetupMcpCredentials && artifactGateway.applySetupMcpCredentials
+                ? async (server, id, requestSignal): Promise<SetupMcpCredentialProgress> => {
+                    const check = () => { assertCurrent(); requestSignal.throwIfAborted(); };
+                    check();
+                    const { offer, applied } = await artifactGateway.prepareSetupMcpCredentials!(id, source.serverId, server, requestSignal);
+                    check();
+                    if (!offer?.server || offer.sourceServerId !== source.serverId || offer.destinationServerId !== destination.serverId
+                      || !equals(SetupMcpServerSchema, offer.server, server)) throw new Error("The receiving credential review changed.");
+                    if (applied) return { state: "applied" };
+                    const { review, sealed } = await fromSource(requestSignal, async remote => {
+                      if (!remote.requestSetupMcpCredentials) throw new Error("The source node does not support MCP credential transfer.");
+                      return remote.requestSetupMcpCredentials(offer, requestSignal);
+                    });
+                    check();
+                    const code = sha256HexSync(toBinary(SetupMcpCredentialOfferSchema, offer, { writeUnknownFields: false })).slice(0, 8).toUpperCase();
+                    if (!review?.server || review.transferId !== offer.transferId || review.confirmationCode !== code
+                      || !equals(SetupMcpServerSchema, review.server, server)) throw new Error("The source returned a different credential review.");
+                    if (!sealed || review.state !== SetupMcpCredentialTransferState.APPROVED) return { state: "review", review };
+                    const receipt = await artifactGateway.applySetupMcpCredentials!(offer.transferId, sealed, requestSignal);
+                    check();
+                    if (receipt.transferId !== offer.transferId || receipt.mcpServerId !== server.mcpServerId) {
+                      throw new Error("The receiving node returned a different MCP transfer receipt.");
+                    }
+                    return { state: "applied" };
+                  } : undefined)
+          : undefined;
+        let providers: SetupProviderPreview | undefined;
+        if (providerOperations && incoming.customProviders?.entries.length) {
+          const entries = incoming.customProviders.entries;
+          const backendIds = [...new Set(entries.flatMap(entry => entry.configuration?.runtimes.map(runtime => runtime.backendId) ?? []))];
+          const readDestination = (signal: AbortSignal) => artifactGateway.readSetupProviderDestination!(backendIds, signal);
+          providers = createSetupProviderPreview(entries, await readDestination(signal),
+            async requestSignal => (await readSource(requestSignal)).customProviders?.entries, readDestination, providerOperations, assertCurrent);
+        }
+        assertCurrent(); signal.throwIfAborted();
+        return { skills, extensions, gitSources, mcpServers, providers, sshHosts: incoming.sshHosts?.entries,
+          credentialChecklist: setupCredentialChecklist(incoming.credentialHints, destinationOverrides?.credentialHints),
+          localPermissionChecklist: setupLocalPermissionChecklist(incoming, {
+            computerAutomationAvailable: snapshot.settings.computerAutomation.support !== "notImplemented",
+            remoteDesktopAvailable: remoteDesktopOnThisComputer && destinationOverrides?.remoteDesktopEnabled !== undefined
+          }),
+          async reviewSshHost(selected, requestSignal) {
+            const fresh = await readSource(requestSignal);
+            assertCurrent(); requestSignal.throwIfAborted();
+            if (!/^SHA256:[A-Za-z0-9+/]{43}$/u.test(selected.hostKeyFingerprint)
+              || !incoming.sshHosts?.entries.some(row => equals(SetupSshHostSchema, row, selected))
+              || !fresh.sshHosts?.entries.some(row => equals(SetupSshHostSchema, row, selected))) {
+              throw new Error("The source SSH host changed. Preview the source again.");
+            }
+            const ids = new Map<string, string>();
+            const expiresAt = Date.now() + 30 * 60_000;
+            setSetupSshSelection({ owner, generation: linkGatewayGeneration, selection: { host: selected, async enroll(key, submit, signal) {
+              assertCurrent(); signal.throwIfAborted();
+              if (Date.now() >= expiresAt) throw new Error("The SSH host review expired. Preview the source again.");
+              return fromSource(signal, async remote => {
+                if (!remote.listSetupSshEnrollments || !remote.requestSetupSshEnrollment) return undefined;
+                const list = await remote.listSetupSshEnrollments(selected.sourceTargetId, signal);
+                const existing = list.find(row => row.hostId === selected.hostId && row.hostFingerprint === selected.hostKeyFingerprint
+                  && row.keyFingerprint === key.expectedFingerprint);
+                if (!submit || existing && existing.state !== SetupSshEnrollmentState.DENIED) return existing;
+                const publicKey = await artifactGateway.readSshPublicKey(key.id, key.expectedFingerprint, signal);
+                assertCurrent(); signal.throwIfAborted();
+                const known = ids.get(key.expectedFingerprint);
+                const id = known && existing?.state !== SetupSshEnrollmentState.DENIED ? known : randomUuid();
+                ids.set(key.expectedFingerprint, id);
+                const receipt = await remote.requestSetupSshEnrollment(selected, publicKey, id, signal);
+                if (receipt.keyFingerprint !== key.expectedFingerprint) throw new Error("The source returned a different SSH key fingerprint.");
+                return receipt;
+              });
+            } } });
+            navigate({ kind: "settings" }, { exactHash: "#/settings/connections/remoteHosts", signal: requestSignal });
+          },
+          ...createSetupMigrationPlan({ sourceOwner: remoteMachineProfileKey(source), source: incoming, destination: destinationOverrides, readSource, assertCurrent,
           destinationModels: { models: snapshot.models.filter(model => model.available && model.routingEnabled !== false),
             auxiliaryRoutes: snapshot.settings.auxiliaryText.options.filter(option => option.available).map(option => option.route),
             subagents: snapshot.settings.subagentModels, priceModels,
@@ -3432,7 +3600,7 @@ export function useAppController(): AppController {
       } };
     return api;
   }, [state.activeProfile, state.connectionState, state.profiles, state.sessionAccess, state.setupEntryGeneration, state.machinePresenceByProfile, Boolean(state.snapshot.settings.setupOverrides),
-    artifactGateway, catalogGateway, linkGatewayGeneration, machineCacheRevoked, currentMachineCacheOwner, revokeMachineCache]);
+    artifactGateway, catalogGateway, linkGatewayGeneration, machineCacheRevoked, currentMachineCacheOwner, navigate, revokeMachineCache]);
   const modelPriceApi = useMemo<Pick<AppController, "getModelPriceOverride" | "setModelPriceOverride" | "resetModelPriceOverride">>(() => ({
     getModelPriceOverride: async (...args) => {
       const value = await catalogGateway().getModelPriceOverride(...args);
@@ -3925,6 +4093,12 @@ export function useAppController(): AppController {
       connectRemoteHost: async (...args: Parameters<OperationApi["connectRemoteHost"]>) => original().connectRemoteHost(...args),
       disconnectRemoteHost: async (...args: Parameters<OperationApi["disconnectRemoteHost"]>) => original().disconnectRemoteHost(...args),
       testRemoteHostConnection: async (...args: Parameters<OperationApi["testRemoteHostConnection"]>) => original().testRemoteHostConnection(...args),
+      listSetupSshEnrollments: artifactGateway?.listSetupSshEnrollments
+        ? async (...args: Parameters<NonNullable<OperationApi["listSetupSshEnrollments"]>>) => original().listSetupSshEnrollments!(...args)
+        : undefined,
+      resolveSetupSshEnrollment: artifactGateway?.resolveSetupSshEnrollment
+        ? async (...args: Parameters<NonNullable<OperationApi["resolveSetupSshEnrollment"]>>) => original().resolveSetupSshEnrollment!(...args)
+        : undefined,
       clearRemoteHostTrust: async (...args: Parameters<OperationApi["clearRemoteHostTrust"]>) => original().clearRemoteHostTrust(...args),
       probeRemoteBackendRuntime: async (...args: Parameters<OperationApi["probeRemoteBackendRuntime"]>) => original().probeRemoteBackendRuntime(...args),
       installRemoteBackendRuntime: (...args: Parameters<OperationApi["installRemoteBackendRuntime"]>) => original().installRemoteBackendRuntime(...args),
@@ -4429,6 +4603,10 @@ export function useAppController(): AppController {
     openMachineSession,
     taskCopy,
     setupMigration,
+    setupSshHost: setupSshSelection !== undefined && state.connectionState === "connected" && state.activeProfile !== undefined
+      && setupSshSelection.owner === remoteMachineProfileKey(state.activeProfile) && setupSshSelection.generation === linkGatewayGeneration
+      ? setupSshSelection.selection : undefined,
+    finishSetupSshHost,
     memoryTidy,
     openSourcePartner,
     refreshPartnerSource: (sourceKey) => partnerDirectoryRef.current!.refresh(sourceKey),
@@ -5301,7 +5479,7 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [portableImportApi, taskCopy, taskDeletion, setupMigration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function upsertMachineCache(caches: readonly MachineCacheView[], cache: MachineCacheView): readonly MachineCacheView[] {

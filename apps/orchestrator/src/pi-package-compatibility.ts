@@ -115,6 +115,7 @@ export type PiPackageWarning =
 
 export interface PiPackageInspection {
   readonly name: string;
+  readonly packageNameDeclared?: boolean;
   readonly version?: string;
   readonly resources: readonly PiPackageResourceDetail[];
   readonly runtimeRequirements: readonly PiPackageRuntimeRequirement[];
@@ -131,6 +132,7 @@ export interface PiPackageInspection {
  * user later adopts the package. */
 export interface PiPackageCatalogInspection {
   readonly name: string;
+  readonly packageNameDeclared?: boolean;
   readonly version?: string;
   readonly author?: string;
   readonly description: string;
@@ -416,6 +418,7 @@ export async function inspectPiPackageCompatibility(
     if (resources.length === 0) warnings.push("no-resources");
     return completePackageInspection({
       name: boundedDisplay(typeof manifest.name === "string" && manifest.name.trim() !== "" ? manifest.name : basename(source)),
+      packageNameDeclared: typeof manifest.name === "string" && manifest.name === boundedDisplay(manifest.name),
       ...(typeof manifest.version === "string" && manifest.version.trim() !== ""
         ? { version: boundedDisplay(manifest.version, 128) }
         : {}),
@@ -480,6 +483,7 @@ export async function inspectPiPackageCatalog(packagePath: string): Promise<PiPa
       : undefined;
   return {
     name: boundedDisplay(typeof manifest.name === "string" && manifest.name.trim() !== "" ? manifest.name : basename(source)),
+    packageNameDeclared: typeof manifest.name === "string" && manifest.name === boundedDisplay(manifest.name),
     ...(typeof manifest.version === "string" && manifest.version.trim() !== ""
       ? { version: boundedDisplay(manifest.version, 128) }
       : {}),

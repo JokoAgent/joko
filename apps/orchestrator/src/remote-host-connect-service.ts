@@ -3,8 +3,10 @@ import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@conn
 import * as contract from "@joko/contracts";
 import { isRemoteSshError } from "@joko/remote-ssh";
 import {
+  AuthorizationError,
   InvalidStateTransitionError,
   NotFoundError,
+  OperationConflictError,
   RevisionConflictError,
   StoreClosedError,
   StoreError,
@@ -25,6 +27,7 @@ import {
   type RemoteHostRegistryChange
 } from "./remote-host-registry.js";
 import { inspectRemoteHostDirectory, listRemoteHostDirectories, validateRemoteHostDirectoryPath } from "./remote-host-directory-browser.js";
+import type { SetupSshEnrollmentOwner, SetupSshRequester } from "./setup-ssh-enrollment.js";
 
 const DEFAULT_PAGE_SIZE = 100;
 const MAXIMUM_PAGE_SIZE = 500;
@@ -32,6 +35,8 @@ const MAXIMUM_WATCH_BACKLOG = 256;
 
 export interface RemoteHostRpcOwner {
   readonly connectionId: string;
+  readonly authKeyDigest?: string;
+  readonly localDesktop?: boolean;
 }
 
 export type RemoteHostRevocationSubscription = (
@@ -48,7 +53,8 @@ export function createRemoteHostConnectService(
   authenticate: (context: HandlerContext) => RemoteHostRpcOwner,
   onRevoked?: RemoteHostRevocationSubscription,
   now: () => number = Date.now,
-  runtimeSetup?: RemoteBackendRuntimeSetupManager
+  runtimeSetup?: RemoteBackendRuntimeSetupManager,
+  enrollment?: SetupSshEnrollmentOwner
 ): ServiceImpl<typeof contract.RemoteHostService> {
   const captureOwner = (context: HandlerContext) => {
     const { connectionId } = authenticate(context);
@@ -79,7 +85,34 @@ export function createRemoteHostConnectService(
       return result;
     } finally { observation.close(); }
   };
+  const setupOwner = (context: HandlerContext): SetupSshRequester => {
+    const owner = authenticate(context);
+    context.signal.throwIfAborted();
+    if (!enrollment || !owner.authKeyDigest) throw new ConnectError("SSH setup is unavailable.", Code.Unimplemented);
+    return { connectionId: owner.connectionId, authKeyDigest: owner.authKeyDigest, localDesktop: owner.localDesktop === true };
+  };
   return {
+    requestSetupSshEnrollment: (request, context) => remoteHostRpc(async () => {
+      const owner = setupOwner(context);
+      return { enrollment: enrollment!.request(owner, { id: publicIdentity(request.enrollmentId, "enrollment_id"),
+        targetId: publicIdentity(request.targetId, "target_id"), hostId: publicHostAlias(request.hostId),
+        expectedRevision: fromProtoRevision(request.expectedHostRevision, "expected_host_revision"), publicKey: request.publicKey }) };
+    }),
+    getSetupSshEnrollment: (request, context) => remoteHostRpc(async () => {
+      const owner = setupOwner(context);
+      return { enrollment: enrollment!.read(owner, publicIdentity(request.enrollmentId, "enrollment_id")) };
+    }),
+    listSetupSshEnrollments: (request, context) => remoteHostRpc(async () => {
+      const owner = setupOwner(context);
+      return { enrollments: enrollment!.list(owner, publicIdentity(request.targetId, "target_id")) };
+    }),
+    resolveSetupSshEnrollment: (request, context) => remoteHostRpc(async () => {
+      const owner = setupOwner(context), observation = observeOwner(context, captureOwner(context));
+      try {
+        const row = await enrollment!.resolve(owner, publicIdentity(request.enrollmentId, "enrollment_id"), request.approve, observation.signal);
+        observation.assertCurrent(); return { enrollment: row };
+      } finally { observation.close(); }
+    }),
     getRemoteHostCapabilities: async (request, context) => remoteHostRpc(async () => {
       authenticate(context);
       const targetId = publicIdentity(request.targetId, "target_id");
@@ -326,27 +359,38 @@ export function createRemoteHostConnectService(
     }),
 
     createRemoteHost: async (request, context) => remoteHostRpc(async () => {
-      authenticate(context);
-      publicIdentity(request.requestId, "request_id");
+      const owner = authenticate(context);
+      const requestId = publicIdentity(request.requestId, "request_id");
       const authenticationMode = publicAuthenticationMode(request.authenticationMode);
       const credentialReferenceId = request.credentialReferenceId === undefined
         ? undefined
         : publicCredentialReference(request.credentialReferenceId);
       assertPublicAuthentication(authenticationMode, credentialReferenceId, request.nodeKey);
-      const host = requireRegistry(registry).create({
+      const input = {
         targetId: publicIdentity(request.targetId, "target_id"),
         id: publicHostAlias(request.hostId),
         hostname: publicHostname(request.hostname),
         ...(request.port === 0 ? {} : { port: publicPort(request.port) }),
         user: publicUser(request.user),
-        source: "manual",
+        source: "manual" as const,
         authenticationMode,
         ...(request.nodeKey === undefined ? {} : { nodeKey: { id: request.nodeKey.id, expectedFingerprint: request.nodeKey.expectedFingerprint } }),
         ...(credentialReferenceId === undefined
           ? {}
           : { credentialReferenceId }),
         createdAt: now()
-      });
+      };
+      const reviewed = request.reviewedTrust;
+      if (reviewed && (authenticationMode !== "node_key" || !request.nodeKey || !owner.authKeyDigest
+        || !reviewed.hostKey || !reviewed.expectedTargetRevision)) {
+        throw new ConnectError("Choose a receiving node key and a reviewed host fingerprint.", Code.InvalidArgument);
+      }
+      const authority = requireRegistry(registry);
+      context.signal.throwIfAborted();
+      const host = reviewed ? authority.createWithReviewedTrust({ ...input, authenticationMode: "node_key" },
+        fromProtoRevision(reviewed.expectedTargetRevision!, "reviewed_trust.expected_target_revision"),
+        { algorithm: reviewed.hostKey!.algorithm, fingerprint: reviewed.hostKey!.sha256Fingerprint },
+        { requestId, ...owner, authKeyDigest: owner.authKeyDigest! }) : authority.create(input);
       return create(contract.CreateRemoteHostResponseSchema, { host: toProtoRemoteHost(host) });
     }),
 
@@ -860,6 +904,8 @@ function remoteHostConnectError(error: unknown): ConnectError {
     return new ConnectError("The Remote Host request was cancelled.", Code.Canceled);
   }
   if (error instanceof NotFoundError) return new ConnectError("Remote Host was not found.", Code.NotFound);
+  if (error instanceof AuthorizationError) return new ConnectError("The original Remote Host request belongs to a different connection.", Code.PermissionDenied);
+  if (error instanceof OperationConflictError) return new ConnectError("The original Remote Host request has a different body.", Code.AlreadyExists);
   if (error instanceof RevisionConflictError) {
     return new ConnectError("Remote Host changed; reload it and retry.", Code.Aborted);
   }

@@ -584,6 +584,7 @@ export interface RemoteHostDraft {
   readonly authentication: RemoteHostAuthenticationView;
   readonly credentialReferenceId?: string;
   readonly nodeKey?: { readonly id: string; readonly expectedFingerprint: string };
+  readonly reviewedTrust?: RemoteHostKeyIdentityView & { readonly expectedTargetRevision: bigint; readonly requestId: string };
 }
 
 export interface RemoteHostCapabilitiesView {
@@ -7169,6 +7170,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   connectRemoteHost(targetId: string, hostId: string, expectedRevision: bigint): Promise<RemoteHostView>;
   disconnectRemoteHost(targetId: string, hostId: string, expectedRevision: bigint): Promise<RemoteHostView>;
   testRemoteHostConnection(targetId: string, hostId: string, expectedRevision: bigint): Promise<RemoteHostTestView>;
+  listSetupSshEnrollments?(targetId: string, signal: AbortSignal): Promise<readonly import("@joko/contracts").SetupSshEnrollment[]>;
+  resolveSetupSshEnrollment?(id: string, approve: boolean, signal: AbortSignal): Promise<import("@joko/contracts").SetupSshEnrollment>;
   clearRemoteHostTrust(targetId: string, hostId: string, expectedRevision: bigint, replacement: RemoteHostKeyIdentityView): Promise<RemoteHostView>;
   probeRemoteBackendRuntime(targetId: string, hostId: string, expectedTargetRevision: bigint, expectedHostRevision: bigint, signal?: AbortSignal): Promise<RemoteBackendRuntimeView>;
   installRemoteBackendRuntime(targetId: string, hostId: string, expectedTargetRevision: bigint, expectedHostRevision: bigint, reinstall: boolean, signal?: AbortSignal): AsyncIterable<RemoteBackendRuntimeInstallEventView>;
