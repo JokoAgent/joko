@@ -1692,14 +1692,27 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         throw new GatewayError("The original engine account provider is unavailable.");
       }
     };
+    const checked = (pool: import("@joko/contracts").PluginEngineAccountPool | undefined, backendId: string, providerId?: string) => {
+      if (!pool || pool.backendId !== backendId || providerId && pool.providerId !== providerId || !pool.authority) throw new GatewayError("The engine account pool is unavailable.");
+      return pool;
+    };
     return {
       ownerKey: JSON.stringify([profile.id, profile.serverId, profile.origin]),
-      read: async (backendId, refresh, signal, sessionId, providerId) => {
+      read: async (backendId, refresh, signal, sessionId, providerId, refreshAccountId) => {
         current(backendId, signal, true, sessionId ? undefined : providerId);
-        const { pool } = await client.getPluginEngineAccounts({ backendId, refresh, sessionId, providerId }, { signal: AbortSignal.any([signal, lifetime.signal]) });
+        const { pool } = await client.getPluginEngineAccounts({ backendId, refresh, sessionId, providerId, refreshAccountId }, { signal: AbortSignal.any([signal, lifetime.signal]) });
         current(backendId, signal, true, sessionId ? undefined : providerId);
-        if (!pool || pool.backendId !== backendId || providerId && pool.providerId !== providerId || !pool.authority) throw new GatewayError("The engine account pool is unavailable.");
-        return pool;
+        return checked(pool, backendId, providerId);
+      },
+      watch: async function* (backendId, signal, sessionId, providerId) {
+        current(backendId, signal, true, sessionId ? undefined : providerId);
+        const options = { signal: AbortSignal.any([signal, lifetime.signal]) };
+        try {
+          for await (const { pool } of client.watchPluginEngineAccounts({ backendId, sessionId, providerId }, options)) {
+            current(backendId, signal, true, sessionId ? undefined : providerId);
+            yield checked(pool, backendId, providerId);
+          }
+        } catch (error) { if (ConnectError.from(error).code !== Code.Unimplemented) throw error; }
       },
       receipt: async (backendId, operationId, signal, providerId) => {
         current(backendId, signal, false);

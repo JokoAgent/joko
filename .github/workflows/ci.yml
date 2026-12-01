@@ -109,8 +109,25 @@ jobs:
       - *regression_temp
       - *regression_linkspan
       - *regression_build
+      - &portable_browser
+        name: Prepare the mounted Web and installed browser
+        id: portable_browser
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) browser="$(cygpath -m '/c/Program Files/Google/Chrome/Application/chrome.exe')" ;;
+            macOS) browser='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' ;;
+            Linux) browser="$(command -v google-chrome)" ;;
+          esac
+          test -f "$browser"
+          test -f apps/web/dist/index.html || pnpm --filter @joko/web build
+          echo "browser=$browser" >> "$GITHUB_OUTPUT"
+          node -e "require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, 'web='+require('node:path').resolve('apps/web/dist')+'\n')"
       - name: Verify portable group settings and original receipts on two paired nodes
-        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
+        env: &mounted_env
+          JOKO_BROWSER_EXECUTABLE: ${{ steps.portable_browser.outputs.browser }}
+          JOKO_MOUNTED_WEB_DIR: ${{ steps.portable_browser.outputs.web }}
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/runtime-governance-settings.test.ts src/setup-silent-stop-auto-resume.test.ts src/model-catalog-image-input.test.ts src/model-catalog-base-display.test.ts src/model-source-catalog.test.ts src/local-model-catalog-settings.test.ts src/local-model-catalog-validation.test.ts src/managed-model-runtime-controller.test.ts
@@ -122,14 +139,6 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-migration.test.ts src/setup-first-preview.test.ts src/desktop-menu-bar.test.tsx src/dev/VisualHarness.personalization.test.tsx src/dev/VisualHarness.tool-policy.test.tsx
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/menu-bar.test.ts test/native-menu-bar-build.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-skill-migration.test.ts src/components/SkillMarketTools.test.tsx src/gateway.skill.test.ts
-          export JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
-          case "$RUNNER_OS" in
-            Windows) export JOKO_BROWSER_EXECUTABLE="$(cygpath -m '/c/Program Files/Google/Chrome/Application/chrome.exe')" ;;
-            macOS) export JOKO_BROWSER_EXECUTABLE='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' ;;
-            Linux) export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" ;;
-          esac
-          test -f "$JOKO_BROWSER_EXECUTABLE"
-          test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.partner-source.test.tsx -t 'Partner directory read from a retained view'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-migration.e2e.test.ts src/setup-first-preview.e2e.test.ts src/setup-media-model-display.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-desktop-updates.e2e.test.ts
@@ -263,8 +272,10 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-acp-adapter.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/acp-clock.log"
-      - name: Check the packaged ACP engine and its task history
-        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+      - *portable_browser
+      - name: Check the packaged ACP engine, task history and account windows
+        env: *mounted_env
+        if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
         shell: bash
         run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/extension-acp.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/acp.log"
       - name: Check server access receipts after a settings remount

@@ -114,6 +114,7 @@ service BackendService {
   rpc GetProviderAccountResetState(GetProviderAccountResetStateRequest) returns (GetProviderAccountResetStateResponse);
   rpc GetProviderAccountBalance(GetProviderAccountBalanceRequest) returns (GetProviderAccountBalanceResponse);
   rpc GetPluginEngineAccounts(GetPluginEngineAccountsRequest) returns (GetPluginEngineAccountsResponse);
+  rpc WatchPluginEngineAccounts(WatchPluginEngineAccountsRequest) returns (stream WatchPluginEngineAccountsResponse);
   rpc BeginPluginEngineLoginInput(BeginPluginEngineLoginInputRequest) returns (BeginPluginEngineLoginInputResponse);
   rpc ManagePluginEngineAccount(ManagePluginEngineAccountRequest) returns (ManagePluginEngineAccountResponse);
   rpc GetUsageHistory(GetUsageHistoryRequest) returns (GetUsageHistoryResponse);

@@ -2602,13 +2602,43 @@ export function createConnectServices(application: OrchestratorApplication, proj
     getPluginEngineAccounts: (request, context) => readAuthorized(context, async (owner, signal) => {
       const receipt = request.operationId === undefined ? undefined : readEngineAccountReceipt(dependencies.store, owner, request.backendId, request.operationId, request.providerId);
       if (request.operationId !== undefined) return { receipt };
-      try { return { pool: await engineAccounts(request.backendId).view(request.refresh, request.sessionId, signal, request.providerId) }; }
+      try { return { pool: await engineAccounts(request.backendId).view(request.refresh, request.sessionId, signal, request.providerId, request.refreshAccountId) }; }
       catch (error) {
         signal.throwIfAborted();
         if (error instanceof ConnectError) throw error;
         throw new ConnectError("The engine account provider or task selection changed.", Code.FailedPrecondition);
       }
     }),
+    watchPluginEngineAccounts: async function* (request, context) {
+      const connection = authenticate(context), pool = engineAccounts(request.backendId);
+      const owner = captureConnectionRevocation(dependencies.connections, connection);
+      const signal = AbortSignal.any([owner.signal, context.signal]);
+      const changes = new AsyncEventQueue<true>(signal, 1);
+      let revision = 0, previous: contract.PluginEngineAccountPool | undefined;
+      const stop = pool.onChanged(() => { revision++; changes.push(true); });
+      changes.push(true);
+      try {
+        while (await changes.next()) {
+          const before = revision;
+          let next: contract.PluginEngineAccountPool;
+          try {
+            const view = await pool.view(false, request.sessionId, signal, request.providerId);
+            next = createProtoMessage(contract.PluginEngineAccountPoolSchema, view);
+          } catch {
+            dependencies.connections.fence(connection); signal.throwIfAborted();
+            if (before !== revision) continue;
+            throw new ConnectError("The engine account provider or task selection changed.", Code.FailedPrecondition);
+          }
+          dependencies.connections.fence(connection); signal.throwIfAborted();
+          if (engineAccounts(request.backendId) !== pool) throw new ConnectError("The original engine account approval changed.", Code.FailedPrecondition);
+          if (!previous || !equals(contract.PluginEngineAccountPoolSchema, previous, next)) {
+            previous = next;
+            yield createProtoMessage(contract.WatchPluginEngineAccountsResponseSchema, { pool: next });
+          }
+        }
+        dependencies.connections.fence(connection);
+      } finally { stop(); changes.close(); owner.dispose(); }
+    },
     beginPluginEngineLoginInput: (request, context) => {
       const owner = authenticate(context);
       return beginEngineAccountInput(engineAccounts(request.selection?.backendId ?? ""), owner, request);

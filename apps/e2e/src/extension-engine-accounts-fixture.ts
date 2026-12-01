@@ -1,7 +1,8 @@
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { create } from "@bufbuild/protobuf";
 import { expect } from "vitest";
-import { OperationState, RunState, type PluginEngineAccountPool } from "@joko/contracts";
+import { EntityKind, OperationMutationSchema, OperationState, RunState, type PluginEngineAccountPool } from "@joko/contracts";
 import { Code } from "@connectrpc/connect";
 import type { E2eClients } from "./connect-clients.js";
 import { waitFor } from "./fixture.js";
@@ -20,11 +21,16 @@ createInterface({ input: process.stdin }).on("line", line => {
   const { id, method, params } = JSON.parse(line);
   if (params.harnessId !== "fixture") throw new Error("Wrong engine.");
   const file = params.accountDir && join(params.accountDir, "identity");
+  const browserState = params.accountDir && join(params.accountDir, "browser-state");
+  const observed = browserState && existsSync(browserState) ? readFileSync(browserState, "utf8") : "";
   if (method === "accountStatus") {
+    if (observed === "status-unavailable") return respond(id, null);
     const name = file && existsSync(file) ? readFileSync(file, "utf8") : file ? undefined : "Original";
-    return respond(id, { state: name ? "signed-in" : "signed-out", identity: { name, token: "never-public" }, plan: "Plan", models: ["alpha", "beta", "gamma", "delta"],
+    return respond(id, { state: name && observed !== "signed-out" ? "signed-in" : "signed-out", identity: { name, token: "never-public" }, plan: "Plan", models: ["alpha", "beta", "gamma", "delta"],
+      ...(observed === "verify" ? { verification: { url: "https://verify.example/identity" } } : {}),
       fingerprint: "never-return-this-" + name });
   }
+  if (method === "usage" && (observed === "verify" || observed === "signed-out")) return respond(id, null);
   if (method === "usage") return respond(id, { updatedAt: Date.now(), windows: [
     { label: "All models", remainingPercent: file ? 63.5 : 0, resetsAt: Date.now() + 120000, windowMinutes: 60 },
     { label: "Restricted model", models: ["restricted"], remainingPercent: 0 }
@@ -75,6 +81,33 @@ export async function exerciseEngineAccounts(fixture: RealPiSystemFixture, owner
   const pool = await read();
   expect(pool.accounts).toHaveLength(2);
   expect(pool.accounts[1]).toMatchObject({ id: done!.accountId, identity: "Independent identity", quota: { windows: [{ remainingPercent: 63.5 }, { remainingPercent: 0 }] } });
+  const browserState = join(fixture.rootDirectory, "data", "extension-acp", "accounts", backendId, done!.accountId, "browser-state");
+  const watching = new AbortController();
+  const changes = other.clients.backend.watchPluginEngineAccounts({ backendId, providerId: backendId }, {
+    signal: AbortSignal.any([watching.signal, AbortSignal.timeout(25_000)])
+  })[Symbol.asyncIterator]();
+  try {
+    expect((await changes.next()).value?.pool).toEqual(pool);
+    for (const [nativeState, expectedState] of [["verify", "verification-required"], ["signed-out", "signed-out"], ["ready", "signed-in"]] as const) {
+      await writeFile(browserState, nativeState);
+      const refreshed = (await api.getPluginEngineAccounts({ backendId, refreshAccountId: done!.accountId })).pool!;
+      expect(refreshed.accounts[0]?.quota?.observedAt).toEqual(pool.accounts[0]?.quota?.observedAt);
+      const checked = refreshed.accounts.find(account => account.id === done!.accountId)!;
+      expect(checked.state).toBe(expectedState);
+      expect(checked.verificationUrl).toBe(nativeState === "verify" ? "https://verify.example/identity" : "");
+      expect(checked.quota?.windows[0]?.remainingPercent).toBe(nativeState === "ready" ? 63.5 : undefined);
+      expect((await changes.next()).value?.pool).toEqual(refreshed);
+    }
+    const observedConnection = (await clients.connection.getConnection({ connectionId: other.connectionId })).connection!;
+    const loggedOut = await submit(clients.operation, connectionId, create(OperationMutationSchema, {
+      preconditions: [{ entity: { kind: EntityKind.CONNECTION, id: other.connectionId }, expectedRevision: observedConnection.version?.revision }],
+      payload: { case: "logoutConnection", value: { connectionId: other.connectionId } }
+    }));
+    expect(loggedOut.state, loggedOut.error?.message).toBe(OperationState.SUCCEEDED);
+    await expect(changes.next()).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(other.clients.backend.watchPluginEngineAccounts({ backendId })[Symbol.asyncIterator]().next())
+      .rejects.toMatchObject({ code: Code.Unauthenticated });
+  } finally { watching.abort(); }
   expect(JSON.stringify(pool, (_, val) => typeof val === "bigint" ? val.toString() : val)).not.toMatch(/never-public|never-return-this|private-fixture-input|accountDir/u);
   await expect(api.managePluginEngineAccount({ selection: stale, action: { case: "removeAccountId", value: done!.accountId } })).rejects.toMatchObject({ code: Code.FailedPrecondition });
   const browser = select(pool, "start-engine-browser");
