@@ -117,8 +117,13 @@ export class AppConnection {
               requestInit,
               fetch: request,
               eventSourceInit: {
-                fetch: (input, init) =>
-                  request(input, { ...init, headers: { ...this.config.headers, ...init?.headers } }),
+                fetch: (input, init) => {
+                  const headers = new Headers(this.config.headers);
+                  if (init?.headers !== undefined) {
+                    new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+                  }
+                  return request(input, { ...init, headers });
+                },
               },
             })
           : new StreamableHTTPClientTransport(url, { requestInit, fetch: request });
