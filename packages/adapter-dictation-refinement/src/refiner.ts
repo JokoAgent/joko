@@ -53,8 +53,8 @@ export class ManagedDictationRefiner implements VoiceRefiner {
   }
 
   async refine(input: RefinementRequest): Promise<RefinementResult> {
-    const basedOnText = normalizeText(input.text);
-    if (basedOnText.length === 0 || basedOnText.length > MAXIMUM_INPUT_CHARACTERS || input.signal.aborted) {
+    const normalized = normalizeText(input.text);
+    if (normalized.length === 0 || normalized.length > MAXIMUM_INPUT_CHARACTERS || input.signal.aborted) {
       return { accepted: false, reason: "unavailable" };
     }
     let output: string;
@@ -64,7 +64,7 @@ export class ManagedDictationRefiner implements VoiceRefiner {
         user: JSON.stringify({
           instructions: this.#instructions,
           ...(input.locale === undefined ? {} : { sourceLanguage: input.locale }),
-          dictationText: basedOnText,
+          dictationText: normalized,
           ...(this.#dictionaryTerms.length === 0 ? {} : { dictionaryTerms: this.#dictionaryTerms })
         }),
         maxTokens: 4_096,
@@ -75,9 +75,9 @@ export class ManagedDictationRefiner implements VoiceRefiner {
     }
     const refinedText = parseOutput(output);
     if (refinedText === undefined) return { accepted: false, reason: "invalid_output" };
-    if (refinedText === basedOnText) return { accepted: false, reason: "unchanged" };
-    if (refinementDiverged(basedOnText, refinedText)) return { accepted: false, reason: "unsafe" };
-    return { accepted: true, basedOnText, refinedText };
+    if (refinedText === normalizeOutputText(input.text)) return { accepted: false, reason: "unchanged" };
+    if (refinementDiverged(normalized, refinedText)) return { accepted: false, reason: "unsafe" };
+    return { accepted: true, basedOnText: input.text, refinedText };
   }
 }
 

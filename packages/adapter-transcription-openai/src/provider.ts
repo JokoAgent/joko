@@ -161,6 +161,7 @@ export class OpenAiTranscriptionProvider implements AsrProvider {
         method: "POST",
         headers,
         body: form,
+        redirect: "error",
         signal: controller.signal
       });
       const body = await readBoundedText(response, MAXIMUM_RESPONSE_BYTES);

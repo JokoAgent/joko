@@ -17,8 +17,12 @@ interface Socks5ProxyTarget {
   readonly safeUrl: string;
 }
 
+export interface Socks5DispatcherOptions {
+  readonly webSocket?: { readonly maxPayloadSize?: number; readonly maxFragments?: number };
+}
+
 /** Create an undici dispatcher whose SOCKS5 CONNECT request always carries the upstream hostname. */
-export function createSocks5Dispatcher(proxyUrl: string): Dispatcher {
+export function createSocks5Dispatcher(proxyUrl: string, options?: Socks5DispatcherOptions): Dispatcher {
   const proxy = parseSocks5Proxy(proxyUrl);
   const tlsConnector = buildConnector({ timeout: HANDSHAKE_TIMEOUT_MS });
   const connect: buildConnector.connector = (options, callback) => {
@@ -37,7 +41,7 @@ export function createSocks5Dispatcher(proxyUrl: string): Dispatcher {
           null
         ));
   };
-  return new Agent({ connect });
+  return new Agent({ connect, ...(options?.webSocket === undefined ? {} : { webSocket: options.webSocket }) });
 }
 
 /** Testable private transport primitive; destination DNS is deliberately delegated to the proxy. */

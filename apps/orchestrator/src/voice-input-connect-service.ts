@@ -218,35 +218,47 @@ export function createVoiceInputConnectService(
       });
     }),
     adviseVoiceInputDictionaryEdit: async (request, context) => voiceRpc(async () => {
-      authenticate(context);
-      const result = await requireSettings(settings).adviseDictionaryEdit({
-        beforeText: request.beforeText,
-        afterText: request.afterText,
-        ...(request.rawTranscriptText === undefined ? {} : { rawTranscriptText: request.rawTranscriptText }),
-        ...(request.locale === undefined ? {} : { locale: request.locale }),
-        existingEntries: request.existingEntries.map((entry) => ({
-          term: entry.term,
-          source: entry.source === contract.VoiceInputDictionaryEntrySource.AUTOMATIC ? "automatic" : "manual",
-          frequency: entry.frequency,
-          aliases: entry.aliases.map((alias) => ({ text: alias.text, count: alias.count }))
-        })),
-        existingCandidates: request.existingCandidates.map((candidate) => ({
-          term: candidate.term,
-          evidenceCount: candidate.evidenceCount,
-          aliases: candidate.aliases.map((alias) => ({ text: alias.text, count: alias.count }))
-        }))
-      }, context.signal);
-      return create(contract.AdviseVoiceInputDictionaryEditResponseSchema, {
-        actions: result.actions.map((action) => create(contract.VoiceInputDictionaryLearningActionSchema, {
-          action: toProtoDictionaryAction(action.action),
-          term: action.term,
-          aliases: [...action.aliases],
-          termType: toProtoDictionaryTermType(action.type),
-          confidence: action.confidence === "high"
-            ? contract.VoiceInputDictionaryLearningConfidence.HIGH
-            : contract.VoiceInputDictionaryLearningConfidence.MEDIUM
-        }))
-      });
+      const owner = authenticate(context);
+      const revoked = new AbortController();
+      const unsubscribe = onRevoked?.(owner.connectionId, () => revoked.abort());
+      const signal = AbortSignal.any([context.signal, revoked.signal, ...(shutdownSignal === undefined ? [] : [shutdownSignal])]);
+      try {
+        if (signal.aborted) throw new ConnectError("Voice dictionary advice was cancelled.", Code.Canceled);
+        const result = await requireSettings(settings).adviseDictionaryEdit({
+          beforeText: request.beforeText,
+          afterText: request.afterText,
+          ...(request.rawTranscriptText === undefined ? {} : { rawTranscriptText: request.rawTranscriptText }),
+          ...(request.locale === undefined ? {} : { locale: request.locale }),
+          existingEntries: request.existingEntries.map((entry) => ({
+            term: entry.term,
+            source: entry.source === contract.VoiceInputDictionaryEntrySource.AUTOMATIC ? "automatic" : "manual",
+            frequency: entry.frequency,
+            aliases: entry.aliases.map((alias) => ({ text: alias.text, count: alias.count }))
+          })),
+          existingCandidates: request.existingCandidates.map((candidate) => ({
+            term: candidate.term,
+            evidenceCount: candidate.evidenceCount,
+            aliases: candidate.aliases.map((alias) => ({ text: alias.text, count: alias.count }))
+          }))
+        }, signal);
+        if (signal.aborted) throw new ConnectError("Voice dictionary advice was cancelled.", Code.Canceled);
+        if (authenticate(context).connectionId !== owner.connectionId) {
+          throw new ConnectError("Voice dictionary authority changed.", Code.PermissionDenied);
+        }
+        return create(contract.AdviseVoiceInputDictionaryEditResponseSchema, {
+          actions: result.actions.map((action) => create(contract.VoiceInputDictionaryLearningActionSchema, {
+            action: toProtoDictionaryAction(action.action),
+            term: action.term,
+            aliases: [...action.aliases],
+            termType: toProtoDictionaryTermType(action.type),
+            confidence: action.confidence === "high"
+              ? contract.VoiceInputDictionaryLearningConfidence.HIGH
+              : contract.VoiceInputDictionaryLearningConfidence.MEDIUM
+          }))
+        });
+      } finally {
+        unsubscribe?.();
+      }
     }),
     startVoiceInput: async (request, context) => voiceRpc(async () => {
       const owner = authenticate(context);

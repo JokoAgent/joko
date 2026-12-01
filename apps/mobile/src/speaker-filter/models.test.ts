@@ -18,8 +18,11 @@ vi.mock("expo-file-system", () => {
     }
     bytes() { return fixture.files.get(this.uri)!.bytes; }
     delete() { fixture.files.delete(this.uri); }
-    move(destination: File) {
-      fixture.files.set(destination.uri, fixture.files.get(this.uri)!);
+    async move(destination: File) {
+      await Promise.resolve();
+      const source = fixture.files.get(this.uri);
+      if (!source) throw new Error(`Missing move source: ${this.uri}`);
+      fixture.files.set(destination.uri, source);
       this.delete();
     }
     static downloadFileAsync = fixture.download;
@@ -76,4 +79,20 @@ it("reports cumulative byte progress, cancels its transfer and only loads verifi
   expect(fixture.load).toHaveBeenCalledExactlyOnceWith({ vad: vadName, embedding: embeddingName });
   fixture.files.delete(embeddingName);
   await expect(prepareMobileSpeakerModels()).rejects.toThrow(/download verified/iu);
+});
+
+it("awaits asynchronous File.move for the non-embedding VAD model before verifying and publishing", async () => {
+  fixture.files.clear();
+  fixture.files.set(embeddingName, {
+    size: 28_281_164,
+    hash: "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2"
+  });
+  fixture.download.mockImplementationOnce(async (_url, target) => {
+    fixture.files.set(target.uri, { ...vad });
+    return target;
+  });
+  const progress = vi.fn();
+  await downloadMobileSpeakerModels(new AbortController().signal, progress);
+  expect(fixture.files.get(vadName)).toEqual(vad);
+  await expect(mobileSpeakerModelsPresent()).resolves.toBe(true);
 });

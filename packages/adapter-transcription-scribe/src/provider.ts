@@ -517,17 +517,27 @@ export function validateScribeTranscriptionRoute(input: ScribeTranscriptionRoute
   };
 }
 
-export async function probeScribeTranscriptionRoute(route: ScribeTranscriptionRoute): Promise<ScribeTranscriptionProbeResult> {
+export async function probeScribeTranscriptionRoute(
+  route: ScribeTranscriptionRoute,
+  options: { readonly signal?: AbortSignal } = {}
+): Promise<ScribeTranscriptionProbeResult> {
+  if (options.signal?.aborted) return { ok: false, reason: "network" };
   let provider: ScribeTranscriptionProvider | undefined;
+  const onAbort = (): void => { void provider?.stop().catch(() => undefined); };
+  options.signal?.addEventListener("abort", onAbort, { once: true });
   try {
     provider = new ScribeTranscriptionProvider(route);
+    if (options.signal?.aborted) return { ok: false, reason: "network" };
     await provider.start({ runId: `probe-${randomUUID()}`, mimeType: "audio/pcm" });
     return { ok: true };
   } catch (error) {
     const code = error instanceof ScribeTranscriptionError ? error.code : "protocol";
     return { ok: false, reason: code === "authentication" ? "authenticationFailed" : code === "timeout" ? "timeout"
       : code === "network" ? "network" : code === "route" ? "routeUnavailable" : "serviceError" };
-  } finally { await provider?.stop(); }
+  } finally {
+    options.signal?.removeEventListener("abort", onAbort);
+    await provider?.stop().catch(() => undefined);
+  }
 }
 
 function timeout(value: number): number {
