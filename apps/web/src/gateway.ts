@@ -1129,9 +1129,39 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   requestSetupMcpCredentials?(offer: import("@joko/contracts").SetupMcpCredentialOffer, signal: AbortSignal):
     Promise<import("@joko/contracts").RequestSetupMcpCredentialTransferResponse>;
   listSetupMcpCredentialReviews?(signal: AbortSignal): Promise<readonly import("@joko/contracts").SetupMcpCredentialTransferReview[]>;
+  listSetupMcpCredentialReceipts?(signal: AbortSignal): Promise<import("./setup-credential-migration.js").SetupCredentialImportList>;
   resolveSetupMcpCredentialReview?(id: string, approve: boolean, signal: AbortSignal): Promise<import("@joko/contracts").SetupMcpCredentialTransferReview | undefined>;
   applySetupMcpCredentials?(transferId: string, sealed: import("@joko/contracts").SetupMcpCredentialCiphertext, signal: AbortSignal):
     Promise<import("@joko/contracts").ApplySetupMcpCredentialTransferResponse>;
+  prepareSetupProviderCredentials?(transferId: string, sourceServerId: string, provider: import("@joko/contracts").SetupProvider, signal: AbortSignal):
+    Promise<import("@joko/contracts").PrepareSetupProviderCredentialTransferResponse>;
+  requestSetupProviderCredentials?(offer: import("@joko/contracts").SetupProviderCredentialOffer, signal: AbortSignal):
+    Promise<import("@joko/contracts").RequestSetupProviderCredentialTransferResponse>;
+  listSetupProviderCredentialReviews?(signal: AbortSignal): Promise<readonly import("@joko/contracts").SetupProviderCredentialTransferReview[]>;
+  listSetupProviderCredentialReceipts?(signal: AbortSignal): Promise<import("./setup-credential-migration.js").SetupCredentialImportList>;
+  resolveSetupProviderCredentialReview?(id: string, approve: boolean, signal: AbortSignal): Promise<import("@joko/contracts").SetupProviderCredentialTransferReview | undefined>;
+  applySetupProviderCredentials?(transferId: string, sealed: import("@joko/contracts").SetupProviderCredentialCiphertext, signal: AbortSignal):
+    Promise<import("@joko/contracts").ApplySetupProviderCredentialTransferResponse>;
+  prepareSetupBuiltinCredential?(transferId: string, sourceServerId: string, credential: import("@joko/contracts").SetupBuiltinCredential, signal: AbortSignal):
+    Promise<import("@joko/contracts").PrepareSetupBuiltinCredentialTransferResponse>;
+  requestSetupBuiltinCredential?(offer: import("@joko/contracts").SetupBuiltinCredentialOffer, signal: AbortSignal):
+    Promise<import("@joko/contracts").RequestSetupBuiltinCredentialTransferResponse>;
+  listSetupBuiltinCredentialReviews?(signal: AbortSignal): Promise<readonly import("@joko/contracts").SetupBuiltinCredentialTransferReview[]>;
+  listSetupBuiltinCredentialReceipts?(signal: AbortSignal): Promise<import("./setup-credential-migration.js").SetupCredentialImportList>;
+  resolveSetupBuiltinCredentialReview?(id: string, approve: boolean, signal: AbortSignal): Promise<import("@joko/contracts").SetupBuiltinCredentialTransferReview | undefined>;
+  applySetupBuiltinCredential?(transferId: string, sealed: import("@joko/contracts").SetupBuiltinCredentialCiphertext, signal: AbortSignal):
+    Promise<import("@joko/contracts").ApplySetupBuiltinCredentialTransferResponse>;
+  prepareSetupPluginCredential?(transferId: string, sourceServerId: string, credential: import("@joko/contracts").SetupPluginCredential, signal: AbortSignal):
+    Promise<import("@joko/contracts").PrepareSetupPluginCredentialTransferResponse>;
+  requestSetupPluginCredential?(offer: import("@joko/contracts").SetupPluginCredentialOffer, signal: AbortSignal):
+    Promise<import("@joko/contracts").RequestSetupPluginCredentialTransferResponse>;
+  listSetupPluginCredentialReviews?(signal: AbortSignal): Promise<readonly import("@joko/contracts").SetupPluginCredentialTransferReview[]>;
+  listSetupPluginCredentialReceipts?(signal: AbortSignal): Promise<import("./setup-credential-migration.js").SetupCredentialImportList>;
+  resumeSetupCredentialTransfer?(kind: import("@joko/contracts").SetupCredentialTransferKind, id: string, signal: AbortSignal):
+    Promise<import("@joko/contracts").SetupCredentialImportReceipt | undefined>;
+  resolveSetupPluginCredentialReview?(id: string, approve: boolean, signal: AbortSignal): Promise<import("@joko/contracts").SetupPluginCredentialTransferReview | undefined>;
+  applySetupPluginCredential?(transferId: string, sealed: import("@joko/contracts").SetupPluginCredentialCiphertext, signal: AbortSignal):
+    Promise<import("@joko/contracts").ApplySetupPluginCredentialTransferResponse>;
   readSetupProviderDestination?(backendIds: readonly string[], signal: AbortSignal): Promise<SetupProviderDestination>;
   submitSetupProvider?(original: SetupProviderOperation, signal: AbortSignal): Promise<Operation>;
   submitSetupExtension?(original: SetupExtensionOperation, signal: AbortSignal): Promise<Operation>;
@@ -12235,12 +12265,92 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return (await createClient(SettingsService, this.setupTransport()).listSetupMcpCredentialTransfers({}, { signal, timeoutMs: 15_000 })).reviews;
   }
 
+  async listSetupMcpCredentialReceipts(signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).listSetupMcpCredentialTransfers({}, { signal, timeoutMs: 15_000 });
+  }
+
   async resolveSetupMcpCredentialReview(id: string, approve: boolean, signal: AbortSignal) {
     return (await createClient(SettingsService, this.setupTransport()).resolveSetupMcpCredentialTransfer({ transferId: id, approve }, { signal, timeoutMs: 15_000 })).review;
   }
 
   applySetupMcpCredentials(transferId: string, sealed: import("@joko/contracts").SetupMcpCredentialCiphertext, signal: AbortSignal) {
     return createClient(SettingsService, this.setupTransport()).applySetupMcpCredentialTransfer({ transferId, sealed }, { signal, timeoutMs: 30_000 });
+  }
+
+  prepareSetupProviderCredentials(transferId: string, sourceServerId: string, provider: import("@joko/contracts").SetupProvider, signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).prepareSetupProviderCredentialTransfer({ transferId, sourceServerId, provider }, { signal, timeoutMs: 15_000 });
+  }
+
+  requestSetupProviderCredentials(offer: import("@joko/contracts").SetupProviderCredentialOffer, signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).requestSetupProviderCredentialTransfer({ offer }, { signal, timeoutMs: 15_000 });
+  }
+
+  async listSetupProviderCredentialReviews(signal: AbortSignal) {
+    return (await createClient(SettingsService, this.setupTransport()).listSetupProviderCredentialTransfers({}, { signal, timeoutMs: 15_000 })).reviews;
+  }
+
+  async listSetupProviderCredentialReceipts(signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).listSetupProviderCredentialTransfers({}, { signal, timeoutMs: 15_000 });
+  }
+
+  async resolveSetupProviderCredentialReview(id: string, approve: boolean, signal: AbortSignal) {
+    return (await createClient(SettingsService, this.setupTransport()).resolveSetupProviderCredentialTransfer({ transferId: id, approve }, { signal, timeoutMs: 15_000 })).review;
+  }
+
+  applySetupProviderCredentials(transferId: string, sealed: import("@joko/contracts").SetupProviderCredentialCiphertext, signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).applySetupProviderCredentialTransfer({ transferId, sealed }, { signal, timeoutMs: 30_000 });
+  }
+
+  prepareSetupBuiltinCredential(transferId: string, sourceServerId: string, credential: import("@joko/contracts").SetupBuiltinCredential, signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).prepareSetupBuiltinCredentialTransfer({ transferId, sourceServerId, credential }, { signal, timeoutMs: 15_000 });
+  }
+
+  requestSetupBuiltinCredential(offer: import("@joko/contracts").SetupBuiltinCredentialOffer, signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).requestSetupBuiltinCredentialTransfer({ offer }, { signal, timeoutMs: 15_000 });
+  }
+
+  async listSetupBuiltinCredentialReviews(signal: AbortSignal) {
+    return (await createClient(SettingsService, this.setupTransport()).listSetupBuiltinCredentialTransfers({}, { signal, timeoutMs: 15_000 })).reviews;
+  }
+
+  async listSetupBuiltinCredentialReceipts(signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).listSetupBuiltinCredentialTransfers({}, { signal, timeoutMs: 15_000 });
+  }
+
+  async resolveSetupBuiltinCredentialReview(id: string, approve: boolean, signal: AbortSignal) {
+    return (await createClient(SettingsService, this.setupTransport()).resolveSetupBuiltinCredentialTransfer({ transferId: id, approve }, { signal, timeoutMs: 15_000 })).review;
+  }
+
+  applySetupBuiltinCredential(transferId: string, sealed: import("@joko/contracts").SetupBuiltinCredentialCiphertext, signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).applySetupBuiltinCredentialTransfer({ transferId, sealed }, { signal, timeoutMs: 30_000 });
+  }
+
+  prepareSetupPluginCredential(transferId: string, sourceServerId: string, credential: import("@joko/contracts").SetupPluginCredential, signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).prepareSetupPluginCredentialTransfer({ transferId, sourceServerId, credential }, { signal, timeoutMs: 15_000 });
+  }
+
+  requestSetupPluginCredential(offer: import("@joko/contracts").SetupPluginCredentialOffer, signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).requestSetupPluginCredentialTransfer({ offer }, { signal, timeoutMs: 15_000 });
+  }
+
+  async listSetupPluginCredentialReviews(signal: AbortSignal) {
+    return (await createClient(SettingsService, this.setupTransport()).listSetupPluginCredentialTransfers({}, { signal, timeoutMs: 15_000 })).reviews;
+  }
+
+  async listSetupPluginCredentialReceipts(signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).listSetupPluginCredentialTransfers({}, { signal, timeoutMs: 15_000 });
+  }
+
+  async resumeSetupCredentialTransfer(kind: import("@joko/contracts").SetupCredentialTransferKind, id: string, signal: AbortSignal) {
+    return (await createClient(SettingsService, this.setupTransport()).resumeSetupCredentialTransfer({ kind, transferId: id }, { signal, timeoutMs: 30_000 })).receipt;
+  }
+
+  async resolveSetupPluginCredentialReview(id: string, approve: boolean, signal: AbortSignal) {
+    return (await createClient(SettingsService, this.setupTransport()).resolveSetupPluginCredentialTransfer({ transferId: id, approve }, { signal, timeoutMs: 15_000 })).review;
+  }
+
+  applySetupPluginCredential(transferId: string, sealed: import("@joko/contracts").SetupPluginCredentialCiphertext, signal: AbortSignal) {
+    return createClient(SettingsService, this.setupTransport()).applySetupPluginCredentialTransfer({ transferId, sealed }, { signal, timeoutMs: 30_000 });
   }
 
   async applySetupSettingsGroup(group: import("./setup-migration.js").SetupGroupPreview, operationId: string, signal: AbortSignal) {

@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmod, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { validateHeaderValue } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import {
@@ -13,11 +14,12 @@ import {
 } from "@joko/adapter-pi";
 import { isGeminiChatEndpoint, publicProviderCatalogId } from "@joko/contracts";
 import { isSameOriginModelEndpoint } from "@joko/core";
-import type { OperationalStore } from "@joko/store";
+import { operationBodyHash, type OperationalStore } from "@joko/store";
 
 import { CredentialVault, type EncryptedCredential } from "./credential-vault.js";
 import { isOwnedGgufProvider } from "./managed-gguf-provider.js";
 import { isOwnedProvider as isOwnedOllamaProvider } from "./local-model-runtime-coordinator.js";
+import { setupCredentialHttpsEndpoint } from "./setup-credential-exchange.js";
 import type { LocalModelCatalogSettings } from "./local-model-catalog-settings.js";
 import { accountBalanceIntegration, PROVIDER_ACCOUNT_BALANCE_CAPABILITY, type AccountBalanceIdentity } from "./provider-account-balance.js";
 import {
@@ -55,6 +57,7 @@ export interface CredentialDescriptor {
 
 interface StoredCredential extends Omit<CredentialDescriptor, "configured" | "generation" | "error"> {
   readonly sealed: EncryptedCredential;
+  readonly setupTransferDigest?: string;
 }
 
 interface CredentialFile {
@@ -404,7 +407,7 @@ export class CredentialManager {
     if (input.expiresAt !== undefined && (!Number.isSafeInteger(input.expiresAt) || input.expiresAt <= now)) {
       throw new Error("Replacement credential expiry must be in the future.");
     }
-    const { expiresAt: _previousExpiry, ...withoutExpiry } = current;
+    const { expiresAt: _previousExpiry, setupTransferDigest: _previousImport, ...withoutExpiry } = current;
     const updated: StoredCredential = {
       ...withoutExpiry,
       ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
@@ -481,10 +484,10 @@ export class CredentialManager {
     });
   }
 
-  /** Exposes an imported header to ordinary MCP credential management after its catalog commit. */
-  releaseImportedMcpCredential(credentialReferenceId: string): void {
+  /** Exposes an imported credential to its ordinary catalog owner after the receiving commit. */
+  releaseImportedSetupCredential(credentialReferenceId: string, kind: "api_key" | "header_secret", providerId?: string): void {
     const reference = normalizeReference(credentialReferenceId);
-    this.#assertManagedReservation(reference, "header_secret", undefined);
+    this.#assertManagedReservation(reference, kind, providerId);
     this.#requireRecord(reference);
     this.#managedReferences.delete(reference);
   }
@@ -558,6 +561,8 @@ export class CredentialManager {
     readonly kind: CredentialKind;
     readonly providerId?: string;
     readonly expiresAt?: number;
+    /** A setup import may fill an empty declared slot or recover its own write. */
+    readonly setupTransfer?: { readonly digest: string; assertCurrent(): void };
   }): Promise<boolean> {
     this.#assertInitialized();
     const reference = normalizeReference(input.credentialReferenceId);
@@ -573,8 +578,14 @@ export class CredentialManager {
     if (input.expiresAt !== undefined && (!Number.isSafeInteger(input.expiresAt) || input.expiresAt <= now)) {
       throw new Error("Managed credential expiry must be in the future.");
     }
+    const transfer = input.setupTransfer;
+    if (transfer && (input.expectedSecret !== undefined || !/^[a-f0-9]{64}$/u.test(transfer.digest))) {
+      throw new Error("A setup credential import must identify an original write into an empty slot.");
+    }
     return this.#mutate(async () => {
+      transfer?.assertCurrent();
       const current = this.#records.get(reference);
+      if (transfer && current?.setupTransferDigest === transfer.digest) return true;
       const matches = input.expectedSecret === undefined
         ? current === undefined
         : current !== undefined
@@ -586,6 +597,7 @@ export class CredentialManager {
         kind: input.kind,
         ...(providerId === undefined ? {} : { providerId }),
         ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+        ...(transfer === undefined ? {} : { setupTransferDigest: transfer.digest }),
         lastRefreshedAt: now,
         createdAt: current?.createdAt ?? now,
         updatedAt: now,
@@ -601,6 +613,11 @@ export class CredentialManager {
       }
       return true;
     });
+  }
+
+  ownsSetupTransferWrite(credentialReferenceId: string, digest: string): boolean {
+    this.#assertInitialized();
+    return this.#records.get(normalizeReference(credentialReferenceId))?.setupTransferDigest === digest;
   }
 
   async deleteManagedSecretIfCurrent(
@@ -1428,6 +1445,66 @@ export class ProviderCatalogManager {
     this.#assertInitialized();
     return this.#configurations([...this.#entries.values()].filter(entry => entry.kind !== "managed"
       && !this.#nativeEntries.has(entry.provider.id)).map(entry => this.#descriptor(entry)));
+  }
+
+  /** Captures only credentials owned by the exact custom runtime routes under review. */
+  setupProviderCredentialAuthority(providerId: string) {
+    this.#assertInitialized();
+    const capture = () => {
+      if (this.#nativeEntries.has(providerId)) return undefined;
+      const entries = [...this.#entries.values()].filter(entry => entry.provider.id === providerId)
+        .sort((a, b) => a.backendId.localeCompare(b.backendId, "en"));
+      if (!entries.length || entries.length > 8) return undefined;
+      const runtimes = [];
+      let total = 0;
+      for (const entry of entries) {
+        const { provider, credentialBindings, credentialOrigin, modelsEndpoint, kind, backendId, version } = entry;
+        if (kind !== "api_key" && kind !== "custom_endpoint" || entry.nativeCredentialReferenceId !== undefined || !provider.baseUrl
+          || [provider.baseUrl, modelsEndpoint, ...provider.models.map(model => model.baseUrl)]
+            .some(url => url !== undefined && !setupCredentialHttpsEndpoint(url))) return undefined;
+        const apiKeyEnvironment = provider.apiKeyEnv;
+        const headers = Object.entries(provider.headers ?? {}).map(([headerName, { env: environmentName }]) => ({ headerName, environmentName }))
+          .sort((a, b) => a.headerName.localeCompare(b.headerName, "en"));
+        const names = [...providerEnvironmentNames(provider)].sort((a, b) => a.localeCompare(b, "en"));
+        total += names.length;
+        if (total > 24 || names.length > 8 || headers.length > 8 || Object.keys(credentialBindings).length !== names.length
+          || (provider.keyless ? names.length !== 0 || provider.authHeader === true : !names.length || credentialOrigin !== new URL(provider.baseUrl).origin)) {
+          return undefined;
+        }
+        const slots = [];
+        for (const environmentName of names) {
+          const reference = credentialBindings[environmentName];
+          const credential = reference && this.#credentials.find(reference);
+          if (!reference || !credential || !credential.configured || credential.providerId !== undefined && credential.providerId !== providerId
+            || (credential.kind !== "api_key" && credential.kind !== "header_secret")
+            || (environmentName === apiKeyEnvironment && credential.kind !== "api_key")) return undefined;
+          slots.push({ environmentName, reference, generation: credential.generation, kind: credential.kind,
+            expiresAt: credential.expiresAt });
+        }
+        runtimes.push({ backendId, version, credentialOrigin, apiKeyEnvironment, headers, slots });
+      }
+      return total > 0 ? runtimes : undefined;
+    };
+    const selected = capture();
+    if (!selected) return undefined;
+    const witness = operationBodyHash(selected);
+    const assertCurrent = () => {
+      if (operationBodyHash(capture()) !== witness) throw new Error("The original Provider credential binding changed.");
+    };
+    return { witness, read: () => {
+      assertCurrent();
+      const result = selected.map(({ backendId, apiKeyEnvironment, headers, slots }) => ({
+        backendId, apiKeyEnvironment, headers,
+        secrets: slots.map(({ environmentName, reference, kind, expiresAt }) => {
+          const value = this.#credentials.resolve(reference);
+          if (!value || Buffer.byteLength(value, "utf8") > 16 * 1024) throw new Error("The Provider credential is outside the transfer limit.");
+          validateHeaderValue("Authorization", value);
+          return { environmentName, kind, value, expiresAt };
+        })
+      }));
+      assertCurrent();
+      return result;
+    } };
   }
 
   #configurations(descriptors: readonly ProviderDescriptor[]): readonly ProviderConfigurationDescriptor[] {
@@ -2824,6 +2901,10 @@ function validateStoredCredential(value: unknown): StoredCredential {
   const kind = stringProperty(value, "kind") as CredentialKind;
   validateCredentialKind(kind);
   const sealed = value["sealed"];
+  const setupTransferDigest = value["setupTransferDigest"];
+  if (setupTransferDigest !== undefined && (typeof setupTransferDigest !== "string" || !/^[a-f0-9]{64}$/u.test(setupTransferDigest))) {
+    throw new Error("Credential transfer receipt is malformed.");
+  }
   if (!isRecord(sealed) || sealed["algorithm"] !== "aes-256-gcm") throw new Error("Credential ciphertext is malformed.");
   for (const key of ["nonce", "ciphertext", "tag"] as const) if (typeof sealed[key] !== "string") throw new Error("Credential ciphertext is malformed.");
   return {
@@ -2833,6 +2914,7 @@ function validateStoredCredential(value: unknown): StoredCredential {
     ...(typeof value["providerId"] === "string" ? { providerId: nonBlank(value["providerId"], "Provider ID") } : {}),
     ...(typeof value["expiresAt"] === "number" ? { expiresAt: safeInteger(value["expiresAt"], "Credential expiry") } : {}),
     ...(typeof value["lastRefreshedAt"] === "number" ? { lastRefreshedAt: safeInteger(value["lastRefreshedAt"], "Credential refresh time") } : {}),
+    ...(setupTransferDigest === undefined ? {} : { setupTransferDigest }),
     createdAt: safeInteger(numberProperty(value, "createdAt"), "Credential creation time"),
     updatedAt: safeInteger(numberProperty(value, "updatedAt"), "Credential update time"),
     sealed: sealed as unknown as EncryptedCredential

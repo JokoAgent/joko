@@ -1002,6 +1002,7 @@ message SetupSettingsOverrides {
   // Read-only setup hints. System permissions are configured at their original settings.
   optional bool computer_automation_enabled = 29;
   optional bool remote_desktop_enabled = 30;
+  optional bool android_automation_enabled = 31;
   // An unreadable or oversized group was omitted from this snapshot.
   bool partial = 64;
 }
@@ -1091,7 +1092,33 @@ message RequestSetupMcpCredentialTransferResponse {
 }
 
 message ListSetupMcpCredentialTransfersRequest {}
-message ListSetupMcpCredentialTransfersResponse { repeated SetupMcpCredentialTransferReview reviews = 1; }
+message ListSetupMcpCredentialTransfersResponse {
+  repeated SetupMcpCredentialTransferReview reviews = 1;
+  repeated SetupCredentialImportReceipt received = 2;
+  repeated SetupCredentialImportReceipt pending = 3;
+}
+
+// A receiving record owned by the original managed Desktop connection.
+message SetupCredentialImportReceipt {
+  string transfer_id = 1;
+  string item_id = 2;
+  string display_name = 3;
+  string source_server_id = 4;
+}
+
+enum SetupCredentialTransferKind {
+  SETUP_CREDENTIAL_TRANSFER_KIND_UNSPECIFIED = 0;
+  SETUP_CREDENTIAL_TRANSFER_KIND_MCP = 1;
+  SETUP_CREDENTIAL_TRANSFER_KIND_PROVIDER = 2;
+  SETUP_CREDENTIAL_TRANSFER_KIND_BUILTIN = 3;
+  SETUP_CREDENTIAL_TRANSFER_KIND_PLUGIN = 4;
+}
+
+message ResumeSetupCredentialTransferRequest {
+  SetupCredentialTransferKind kind = 1;
+  string transfer_id = 2;
+}
+message ResumeSetupCredentialTransferResponse { SetupCredentialImportReceipt receipt = 1; }
 
 message ResolveSetupMcpCredentialTransferRequest {
   string transfer_id = 1;
@@ -1116,10 +1143,83 @@ message SetupProvider {
   bool local_only = 3;
   bool address_changed = 4;
   bool native_sign_in_required = 5;
+  // Present for a source with a complete, exact Vault binding on reviewed HTTPS routes.
+  Revision credential_transfer_revision = 6;
 }
 
 message SetupProviders {
   repeated SetupProvider entries = 1;
+}
+
+message SetupProviderCredentialOffer {
+  string transfer_id = 1;
+  string source_server_id = 2;
+  string destination_server_id = 3;
+  string destination_public_key = 4;
+  SetupProvider provider = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+enum SetupProviderCredentialTransferState {
+  SETUP_PROVIDER_CREDENTIAL_TRANSFER_STATE_UNSPECIFIED = 0;
+  SETUP_PROVIDER_CREDENTIAL_TRANSFER_STATE_PENDING = 1;
+  SETUP_PROVIDER_CREDENTIAL_TRANSFER_STATE_APPROVED = 2;
+  SETUP_PROVIDER_CREDENTIAL_TRANSFER_STATE_DECLINED = 3;
+  SETUP_PROVIDER_CREDENTIAL_TRANSFER_STATE_EXPIRED = 4;
+}
+
+message SetupProviderCredentialTransferReview {
+  string transfer_id = 1;
+  SetupProvider provider = 2;
+  string requester_device_name = 3;
+  string confirmation_code = 4;
+  SetupProviderCredentialTransferState state = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+message SetupProviderCredentialCiphertext {
+  string source_public_key = 1;
+  string iv = 2;
+  string authentication_tag = 3;
+  bytes ciphertext = 4;
+}
+
+message PrepareSetupProviderCredentialTransferRequest {
+  string transfer_id = 1;
+  string source_server_id = 2;
+  SetupProvider provider = 3;
+}
+message PrepareSetupProviderCredentialTransferResponse {
+  SetupProviderCredentialOffer offer = 1;
+  bool applied = 2;
+}
+
+message RequestSetupProviderCredentialTransferRequest { SetupProviderCredentialOffer offer = 1; }
+message RequestSetupProviderCredentialTransferResponse {
+  SetupProviderCredentialTransferReview review = 1;
+  SetupProviderCredentialCiphertext sealed = 2;
+}
+
+message ListSetupProviderCredentialTransfersRequest {}
+message ListSetupProviderCredentialTransfersResponse {
+  repeated SetupProviderCredentialTransferReview reviews = 1;
+  repeated SetupCredentialImportReceipt received = 2;
+  repeated SetupCredentialImportReceipt pending = 3;
+}
+
+message ResolveSetupProviderCredentialTransferRequest {
+  string transfer_id = 1;
+  bool approve = 2;
+}
+message ResolveSetupProviderCredentialTransferResponse { SetupProviderCredentialTransferReview review = 1; }
+
+message ApplySetupProviderCredentialTransferRequest {
+  string transfer_id = 1;
+  SetupProviderCredentialCiphertext sealed = 2;
+}
+message ApplySetupProviderCredentialTransferResponse {
+  string transfer_id = 1;
+  string provider_id = 2;
 }
 
 message SetupSshHost {
@@ -1152,6 +1252,169 @@ message SetupCredentialHints {
   repeated SetupNativeProviderCredentialHint native_providers = 1;
   // Stable channel names. Account identifiers, credentials and routes stay local.
   repeated string messaging_channels = 2;
+  repeated SetupBuiltinCredential builtin_credentials = 3;
+  repeated SetupPluginCredential plugin_credentials = 4;
+}
+
+enum SetupBuiltinCredentialKind {
+  SETUP_BUILTIN_CREDENTIAL_KIND_UNSPECIFIED = 0;
+  SETUP_BUILTIN_CREDENTIAL_KIND_GEMINI_IMAGE = 1;
+  SETUP_BUILTIN_CREDENTIAL_KIND_OPENAI_IMAGE = 2;
+}
+
+message SetupBuiltinCredential {
+  SetupBuiltinCredentialKind kind = 1;
+  string backend_id = 2;
+  string display_name = 3;
+  bool saved = 4;
+  Revision credential_transfer_revision = 5;
+}
+
+message SetupBuiltinCredentialOffer {
+  string transfer_id = 1;
+  string source_server_id = 2;
+  string destination_server_id = 3;
+  string destination_public_key = 4;
+  SetupBuiltinCredential credential = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+enum SetupBuiltinCredentialTransferState {
+  SETUP_BUILTIN_CREDENTIAL_TRANSFER_STATE_UNSPECIFIED = 0;
+  SETUP_BUILTIN_CREDENTIAL_TRANSFER_STATE_PENDING = 1;
+  SETUP_BUILTIN_CREDENTIAL_TRANSFER_STATE_APPROVED = 2;
+  SETUP_BUILTIN_CREDENTIAL_TRANSFER_STATE_DECLINED = 3;
+  SETUP_BUILTIN_CREDENTIAL_TRANSFER_STATE_EXPIRED = 4;
+}
+
+message SetupBuiltinCredentialTransferReview {
+  string transfer_id = 1;
+  SetupBuiltinCredential credential = 2;
+  string requester_device_name = 3;
+  string confirmation_code = 4;
+  SetupBuiltinCredentialTransferState state = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+message SetupBuiltinCredentialCiphertext {
+  string source_public_key = 1;
+  string iv = 2;
+  string authentication_tag = 3;
+  bytes ciphertext = 4;
+}
+
+message PrepareSetupBuiltinCredentialTransferRequest {
+  string transfer_id = 1;
+  string source_server_id = 2;
+  SetupBuiltinCredential credential = 3;
+}
+message PrepareSetupBuiltinCredentialTransferResponse {
+  SetupBuiltinCredentialOffer offer = 1;
+  bool applied = 2;
+}
+message RequestSetupBuiltinCredentialTransferRequest { SetupBuiltinCredentialOffer offer = 1; }
+message RequestSetupBuiltinCredentialTransferResponse {
+  SetupBuiltinCredentialTransferReview review = 1;
+  SetupBuiltinCredentialCiphertext sealed = 2;
+}
+message ListSetupBuiltinCredentialTransfersRequest {}
+message ListSetupBuiltinCredentialTransfersResponse {
+  repeated SetupBuiltinCredentialTransferReview reviews = 1;
+  repeated SetupCredentialImportReceipt received = 2;
+  repeated SetupCredentialImportReceipt pending = 3;
+}
+message ResolveSetupBuiltinCredentialTransferRequest {
+  string transfer_id = 1;
+  bool approve = 2;
+}
+message ResolveSetupBuiltinCredentialTransferResponse { SetupBuiltinCredentialTransferReview review = 1; }
+message ApplySetupBuiltinCredentialTransferRequest {
+  string transfer_id = 1;
+  SetupBuiltinCredentialCiphertext sealed = 2;
+}
+message ApplySetupBuiltinCredentialTransferResponse {
+  string transfer_id = 1;
+  SetupBuiltinCredentialKind kind = 2;
+}
+
+message SetupPluginCredential {
+  string backend_id = 1;
+  string package_name = 2;
+  string market_name = 3;
+  string content_revision = 4;
+  string binding_name = 5;
+  string field_key = 6;
+  string display_name = 7;
+  string declaration_sha256 = 8;
+  bool saved = 9;
+  Revision credential_transfer_revision = 10;
+}
+
+message SetupPluginCredentialOffer {
+  string transfer_id = 1;
+  string source_server_id = 2;
+  string destination_server_id = 3;
+  string destination_public_key = 4;
+  SetupPluginCredential credential = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+enum SetupPluginCredentialTransferState {
+  SETUP_PLUGIN_CREDENTIAL_TRANSFER_STATE_UNSPECIFIED = 0;
+  SETUP_PLUGIN_CREDENTIAL_TRANSFER_STATE_PENDING = 1;
+  SETUP_PLUGIN_CREDENTIAL_TRANSFER_STATE_APPROVED = 2;
+  SETUP_PLUGIN_CREDENTIAL_TRANSFER_STATE_DECLINED = 3;
+  SETUP_PLUGIN_CREDENTIAL_TRANSFER_STATE_EXPIRED = 4;
+}
+
+message SetupPluginCredentialTransferReview {
+  string transfer_id = 1;
+  SetupPluginCredential credential = 2;
+  string requester_device_name = 3;
+  string confirmation_code = 4;
+  SetupPluginCredentialTransferState state = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+message SetupPluginCredentialCiphertext {
+  string source_public_key = 1;
+  string iv = 2;
+  string authentication_tag = 3;
+  bytes ciphertext = 4;
+}
+
+message PrepareSetupPluginCredentialTransferRequest {
+  string transfer_id = 1;
+  string source_server_id = 2;
+  SetupPluginCredential credential = 3;
+}
+message PrepareSetupPluginCredentialTransferResponse {
+  SetupPluginCredentialOffer offer = 1;
+  bool applied = 2;
+}
+message RequestSetupPluginCredentialTransferRequest { SetupPluginCredentialOffer offer = 1; }
+message RequestSetupPluginCredentialTransferResponse {
+  SetupPluginCredentialTransferReview review = 1;
+  SetupPluginCredentialCiphertext sealed = 2;
+}
+message ListSetupPluginCredentialTransfersRequest {}
+message ListSetupPluginCredentialTransfersResponse {
+  repeated SetupPluginCredentialTransferReview reviews = 1;
+  repeated SetupCredentialImportReceipt received = 2;
+  repeated SetupCredentialImportReceipt pending = 3;
+}
+message ResolveSetupPluginCredentialTransferRequest {
+  string transfer_id = 1;
+  bool approve = 2;
+}
+message ResolveSetupPluginCredentialTransferResponse { SetupPluginCredentialTransferReview review = 1; }
+message ApplySetupPluginCredentialTransferRequest {
+  string transfer_id = 1;
+  SetupPluginCredentialCiphertext sealed = 2;
+}
+message ApplySetupPluginCredentialTransferResponse {
+  string transfer_id = 1;
+  string item_id = 2;
 }
 
 // An empty message advertises a supported toggle with no explicit choice.

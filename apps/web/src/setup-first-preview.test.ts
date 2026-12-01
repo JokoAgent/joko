@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { GitSafetyMode, SetupSettingsOverridesSchema } from "@joko/contracts";
+import { GitSafetyMode, SetupBuiltinCredentialSchema, SetupPluginCredentialSchema, SetupSettingsOverridesSchema } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { firstPortablePreview } from "./setup-first-preview.js";
 import { createSetupMigrationPlan } from "./setup-migration.js";
@@ -28,4 +28,22 @@ it("reads at most three available sources without applying settings or disclosin
   await expect(firstPortablePreview({ sources: profiles, preview: async () => { valid = false; return ready; } }, signal,
     () => { if (!valid) throw new Error("Destination changed"); }, () => false)).rejects.toThrow("Destination changed");
   expect(submit).not.toHaveBeenCalled();
+});
+
+it("offers a first preview for an approved-transfer candidate and skips unavailable or already saved credentials", async () => {
+  const transfer = vi.fn(async () => ({ state: "applied" as const }));
+  const builtin = create(SetupBuiltinCredentialSchema, { displayName: "Image key" });
+  const plugin = create(SetupPluginCredentialSchema, { displayName: "Plugin key" });
+  const unchanged = plan(true), signal = new AbortController().signal;
+  for (const candidate of [
+    { ...unchanged, builtinCredentials: [{ credential: builtin, status: "ready" as const, transfer }] },
+    { ...unchanged, pluginCredentials: [{ credential: plugin, status: "ready" as const, transfer }] }
+  ]) {
+    const preview = vi.fn(async (id: string) => id === "available" ? candidate : { ...unchanged,
+      builtinCredentials: [{ credential: builtin, status: "unavailable" as const }],
+      pluginCredentials: [{ credential: plugin, status: "saved" as const }] });
+    await expect(firstPortablePreview({ sources: profiles, preview }, signal, () => {}, id => id === "offline"))
+      .resolves.toEqual({ sourceId: "available", plan: candidate });
+  }
+  expect(transfer).not.toHaveBeenCalled();
 });

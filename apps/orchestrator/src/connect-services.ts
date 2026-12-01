@@ -206,7 +206,7 @@ import type {
   ProviderDescriptor as NativeProviderDescriptor,
   ProviderLoginFlow as NativeProviderLoginFlow
 } from "./credential-manager.js";
-import { discoveredManagedModel, ProviderAuthUnsupportedError, type ProviderModelWithdrawalReview } from "./credential-manager.js";
+import { discoveredManagedModel, ProviderAuthUnsupportedError, validateProviderConfiguration, type ProviderModelWithdrawalReview } from "./credential-manager.js";
 import { publicDiscoveryDefaults } from "./provider-model-metadata.js";
 import { fetchProviderModels, ProviderModelDiscoveryError, safeDiscoveryBaseUrl } from "./provider-model-discovery.js";
 import type { DiagnosticsBundleService } from "./diagnostics-bundle.js";
@@ -535,6 +535,8 @@ import { PORTABLE_IMPORT_DRAFT_TTL_MS, PortableSessionExportTooLargeError } from
 import { TaskCopyHost, type PreparedTaskCopy, type TaskCopyReceipt } from "./task-copy-host.js";
 import type { RemoteHostRegistry } from "./remote-host-registry.js";
 import { SetupSshEnrollmentOwner } from "./setup-ssh-enrollment.js";
+import { setupCredentialRevision } from "./setup-credential-exchange.js";
+import { setupBuiltinCredentialHints } from "./setup-builtin-credential-transfer.js";
 import type { RemoteBackendRuntimeSetupManager } from "./remote-backend-runtime-setup.js";
 import { createVoiceInputConnectService } from "./voice-input-connect-service.js";
 import type { VoiceInputCoordinator } from "./voice-input-coordinator.js";
@@ -4980,13 +4982,43 @@ export function createConnectServices(application: OrchestratorApplication, proj
     }
   } satisfies ServiceImpl<typeof contract.CredentialService>;
 
-  const setupMcpCredentialActor = (context: HandlerContext) => {
+  const setupCredentialActor = (context: HandlerContext) => {
     const connection = authenticate(context);
-    if (!application.setupMcpCredentials) throw new ConnectError("MCP credential transfer is unavailable.", Code.Unimplemented);
     return { connection, localDesktop: dependencies.connections.isLocalDesktopHostConnection(connection), assertCurrent: () => {
       context.signal.throwIfAborted();
       dependencies.connections.fence(connection);
     } };
+  };
+  const setupMcpCredentialActor = (context: HandlerContext) => {
+    const actor = setupCredentialActor(context);
+    if (!application.setupMcpCredentials) throw new ConnectError("MCP credential transfer is unavailable.", Code.Unimplemented);
+    return actor;
+  };
+  const setupProviderCredentials = application.setupProviderCredentials?.({
+    readSource: id => setupProviderCatalog(dependencies, id)?.entries[0],
+    validate(configuration) {
+      const entry = providerEntryFromProto(configuration);
+      assertProviderRuntimeSupport(dependencies, entry);
+      validateProviderConfiguration(entry);
+      return entry;
+    },
+    async refresh(id, backends) {
+      clearManagedProviderRateLimit(dependencies, id);
+      await refreshManagedProviderBackends(dependencies, backends);
+      dependencies.messageSearch?.reconcileAvailability();
+    }
+  });
+  const requireSetupProviderCredentials = () => {
+    if (!setupProviderCredentials) throw new ConnectError("Provider credential transfer is unavailable.", Code.Unimplemented);
+    return setupProviderCredentials;
+  };
+  const requireSetupBuiltinCredentials = () => {
+    if (!application.setupBuiltinCredentials) throw new ConnectError("Built-in credential transfer is unavailable.", Code.Unimplemented);
+    return application.setupBuiltinCredentials;
+  };
+  const requireSetupPluginCredentials = () => {
+    if (!application.setupPluginCredentials) throw new ConnectError("Plugin credential transfer is unavailable.", Code.Unimplemented);
+    return application.setupPluginCredentials;
   };
   const settings = {
     getSettings: async (_request, context) => {
@@ -4999,6 +5031,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const overrides = setupSettingsOverrides(dependencies, { portable: true, includeLocalModelPackages: request.includeLocalModelPackages,
         includeBuiltinToolDefaults: request.includeBuiltinToolDefaults });
       if (overrides) {
+        if (overrides.credentialHints && application.setupPluginCredentials) {
+          try {
+            reconcileExtensionCatalog(dependencies);
+            overrides.credentialHints.pluginCredentials = application.setupPluginCredentials.hints();
+          } catch { overrides.partial = true; }
+        }
         const owner = dependencies.devicePeers.captureDesktopSetup(connection);
         Object.assign(overrides, await desktopSetupSnapshot(dependencies.devicePeers, connection, context.signal, owner));
         if (owner) {
@@ -5012,11 +5050,13 @@ export function createConnectServices(application: OrchestratorApplication, proj
         }
       }
       dependencies.connections.fence(connection);
+      const hints = overrides?.credentialHints;
       return { overrides,
         ...(request.inspectComputer ? setupComputerFacts(dependencies, overrides?.builtinTools?.entries.some(row => row.enabled !== undefined)
           || overrides?.keepAwake?.enabled === true || overrides?.remoteControl?.enabled === true
           || overrides?.computerAutomationEnabled === true || overrides?.remoteDesktopEnabled === true
-          || Boolean(overrides?.credentialHints?.nativeProviders.length || overrides?.credentialHints?.messagingChannels.length)) : {}) };
+          || Boolean(hints?.nativeProviders.length || hints?.messagingChannels.length
+            || hints?.builtinCredentials.some(row => row.saved) || hints?.pluginCredentials.some(row => row.saved))) : {}) };
     },
     prepareSetupMcpCredentialTransfer: async (request, context) => {
       const actor = setupMcpCredentialActor(context);
@@ -5028,7 +5068,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     listSetupMcpCredentialTransfers: async (_request, context) => {
       const actor = setupMcpCredentialActor(context);
-      return { reviews: application.setupMcpCredentials!.list(actor) };
+      return application.setupMcpCredentials!.list(actor);
     },
     resolveSetupMcpCredentialTransfer: async (request, context) => {
       const actor = setupMcpCredentialActor(context);
@@ -5037,6 +5077,81 @@ export function createConnectServices(application: OrchestratorApplication, proj
     applySetupMcpCredentialTransfer: async (request, context) => {
       const actor = setupMcpCredentialActor(context);
       return application.setupMcpCredentials!.apply(actor, request);
+    },
+    prepareSetupProviderCredentialTransfer: async (request, context) => {
+      const actor = setupCredentialActor(context);
+      return requireSetupProviderCredentials().prepare(actor, request);
+    },
+    requestSetupProviderCredentialTransfer: async (request, context) => {
+      const actor = setupCredentialActor(context);
+      return requireSetupProviderCredentials().request(actor, request.offer);
+    },
+    listSetupProviderCredentialTransfers: async (_request, context) => {
+      const actor = setupCredentialActor(context);
+      return requireSetupProviderCredentials().list(actor);
+    },
+    resolveSetupProviderCredentialTransfer: async (request, context) => {
+      const actor = setupCredentialActor(context);
+      return { review: requireSetupProviderCredentials().resolve(actor, request.transferId, request.approve) };
+    },
+    applySetupProviderCredentialTransfer: async (request, context) => {
+      const actor = setupCredentialActor(context);
+      return requireSetupProviderCredentials().apply(actor, request);
+    },
+    prepareSetupBuiltinCredentialTransfer: async (request, context) => {
+      const actor = setupCredentialActor(context);
+      return requireSetupBuiltinCredentials().prepare(actor, request);
+    },
+    requestSetupBuiltinCredentialTransfer: async (request, context) => {
+      const actor = setupCredentialActor(context);
+      return requireSetupBuiltinCredentials().request(actor, request.offer);
+    },
+    listSetupBuiltinCredentialTransfers: async (_request, context) => {
+      const actor = setupCredentialActor(context);
+      return requireSetupBuiltinCredentials().list(actor);
+    },
+    resolveSetupBuiltinCredentialTransfer: async (request, context) => {
+      const actor = setupCredentialActor(context);
+      return { review: requireSetupBuiltinCredentials().resolve(actor, request.transferId, request.approve) };
+    },
+    applySetupBuiltinCredentialTransfer: async (request, context) => {
+      const actor = setupCredentialActor(context);
+      return requireSetupBuiltinCredentials().apply(actor, request);
+    },
+    prepareSetupPluginCredentialTransfer: async (request, context) => {
+      const actor = setupCredentialActor(context);
+      return requireSetupPluginCredentials().prepare(actor, request);
+    },
+    requestSetupPluginCredentialTransfer: async (request, context) => {
+      const actor = setupCredentialActor(context);
+      return requireSetupPluginCredentials().request(actor, request.offer);
+    },
+    listSetupPluginCredentialTransfers: async (_request, context) => {
+      const actor = setupCredentialActor(context);
+      return requireSetupPluginCredentials().list(actor);
+    },
+    resolveSetupPluginCredentialTransfer: async (request, context) => {
+      const actor = setupCredentialActor(context);
+      return { review: requireSetupPluginCredentials().resolve(actor, request.transferId, request.approve) };
+    },
+    applySetupPluginCredentialTransfer: async (request, context) => {
+      const actor = setupCredentialActor(context);
+      return requireSetupPluginCredentials().apply(actor, request);
+    },
+    resumeSetupCredentialTransfer: async (request, context) => {
+      const actor = setupCredentialActor(context);
+      switch (request.kind) {
+        case contract.SetupCredentialTransferKind.MCP:
+          if (!application.setupMcpCredentials) throw new ConnectError("MCP credential transfer is unavailable.", Code.Unimplemented);
+          return { receipt: await application.setupMcpCredentials.resume(actor, request.transferId) };
+        case contract.SetupCredentialTransferKind.PROVIDER:
+          return { receipt: await requireSetupProviderCredentials().resume(actor, request.transferId) };
+        case contract.SetupCredentialTransferKind.BUILTIN:
+          return { receipt: await requireSetupBuiltinCredentials().resume(actor, request.transferId) };
+        case contract.SetupCredentialTransferKind.PLUGIN:
+          return { receipt: await requireSetupPluginCredentials().resume(actor, request.transferId) };
+        default: throw invalidArgument("Choose the original credential transfer kind.");
+      }
     },
     previewProviderModels: async (request, context) => {
       const connection = authenticate(context);
@@ -11262,10 +11377,11 @@ function mapProviderModelConfiguration(item: PiManagedModel): contract.ProviderM
   });
 }
 
-function setupProviderCatalog(dependencies: ConnectServiceDependencies): contract.SetupProviders | undefined {
+function setupProviderCatalog(dependencies: ConnectServiceDependencies, providerId?: string): contract.SetupProviders | undefined {
   const catalog = dependencies.providers;
   if (!catalog) return undefined;
-  const entries = catalog.listPortableConfigurations().slice().sort((a, b) => a.providerId.localeCompare(b.providerId, "en")).flatMap(item => {
+  const entries = catalog.listPortableConfigurations().filter(item => providerId === undefined || item.providerId === providerId)
+    .sort((a, b) => a.providerId.localeCompare(b.providerId, "en")).flatMap(item => {
     const identity = { providerId: item.providerId, displayName: item.displayName, kind: protoProviderKind(item.kind), enabled: item.enabled };
     const localOnly = item.kind === "local_keyless" || item.runtimes.some(({ provider }) => {
       if (!provider.baseUrl) return false;
@@ -11280,7 +11396,8 @@ function setupProviderCatalog(dependencies: ConnectServiceDependencies): contrac
       url.username = ""; url.password = ""; url.search = ""; url.hash = "";
       return url.href;
     };
-    const runtimes = localOnly || nativeSignInRequired ? [] : item.runtimes.map(runtime => createProtoMessage(contract.ProviderRuntimeConfigurationSchema, {
+    const runtimes = localOnly || nativeSignInRequired ? [] : [...item.runtimes]
+      .sort((a, b) => a.backendId.localeCompare(b.backendId, "en")).map(runtime => createProtoMessage(contract.ProviderRuntimeConfigurationSchema, {
       backendId: runtime.backendId, apiCompatibility: protoProviderApi(runtime.provider.api),
       endpoint: runtime.provider.baseUrl ? clean(runtime.provider.baseUrl) : "",
       keyless: runtime.provider.keyless ?? false, authHeader: runtime.provider.authHeader ?? false,
@@ -11294,6 +11411,10 @@ function setupProviderCatalog(dependencies: ConnectServiceDependencies): contrac
     const entry = createProtoMessage(contract.SetupProviderSchema, { configuration: { ...identity, runtimes },
       localOnly, nativeSignInRequired, addressChanged, credentialsRequired: item.runtimes.some(({ provider }) =>
         provider.keyless !== true || Object.keys(provider.headers ?? {}).length > 0) });
+    if (!localOnly && !nativeSignInRequired && !addressChanged && entry.credentialsRequired) {
+      const authority = catalog.setupProviderCredentialAuthority(item.providerId);
+      if (authority) entry.credentialTransferRevision = createProtoMessage(contract.RevisionSchema, { value: setupCredentialRevision(authority.witness) });
+    }
     const safeText = (value: string) => !containsRecognizedCredential(value)
       && (dependencies.credentials === undefined || dependencies.credentials.redactText(value) === value);
     // Test the portable fields before returning them. Catalog credentials and
@@ -15228,7 +15349,8 @@ function setupSettingsOverrides(
         const credential = row.credentialReferenceId ? credentials.find(row.credentialReferenceId) : undefined;
         return credential?.configured === true && credential.generation === row.credentialGeneration ? [row.channel] : [];
       }))].sort();
-      return create(contract.SetupCredentialHintsSchema, { nativeProviders, messagingChannels });
+      return create(contract.SetupCredentialHintsSchema, { nativeProviders, messagingChannels,
+        builtinCredentials: setupBuiltinCredentialHints({ store, credentials }), pluginCredentials: [] });
     }) : undefined,
     sshHosts: portable ? readGroup(() => {
       if (!dependencies.remoteHosts) return undefined;
@@ -15254,6 +15376,7 @@ function setupSettingsOverrides(
     }),
     collaboration: readGroup(() => (governance?.collaboration ?? repository.collaborationSnapshot()).overrides),
     computerAutomationEnabled: portable ? readGroup(() => dependencies.computerAutomation?.enabled()) : undefined,
+    androidAutomationEnabled: portable ? readGroup(() => dependencies.androidAutomation?.enabled()) : undefined,
     gitSafety: readGroup(() => {
       const { mode } = (governance?.gitSafety ?? repository.gitSafetySnapshot()).overrides;
       return { mode: mode === undefined ? undefined : toProtoGitSafetyMode(mode) };

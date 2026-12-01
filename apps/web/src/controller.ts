@@ -6,7 +6,11 @@ import { webEntrySupported } from './desktop-linkspan-binding.js';
 import { activateConnectionEntry, activeConnectionEntry, connectionEntryViews, initialConnectionEntries, mergeConnectionEntryDirectory,
   prepareEntryAndSave, prepareSelectedConnectionEntry, readConnectionEntryDirectory, resolvePreparedConnection, verifyConnectionEntry, entryReadiness, entryTransportUnavailable, acceptInvitedConnectionEntry, entriesNeedingRenewal,
   type ConnectionEntryOwner, type ConnectionEntryView, type SavedConnectionEntries } from '@joko/connection-transport/entries';
-import { DeviceKind, SetupMcpCredentialOfferSchema, SetupMcpCredentialTransferState, SetupMcpServerSchema, SetupSshEnrollmentState, SetupSshHostSchema, taskLinkSourceProfileId } from '@joko/contracts';
+import { DeviceKind, equalSetupProviderReview, SetupMcpCredentialOfferSchema, SetupMcpCredentialTransferState, SetupMcpServerSchema,
+  SetupBuiltinCredentialOfferSchema, SetupBuiltinCredentialSchema, SetupBuiltinCredentialTransferState,
+  SetupPluginCredentialOfferSchema, SetupPluginCredentialSchema, SetupPluginCredentialTransferState, setupPluginCredentialId,
+  SetupProviderCredentialOfferSchema, SetupProviderCredentialTransferState,
+  SetupSshEnrollmentState, SetupSshHostSchema, taskLinkSourceProfileId } from '@joko/contracts';
 import { translate } from "./i18n.js";
 import { createConnectTransport } from '@joko/connection-transport';
 import { DeviceAuthorizationReceiver, parseDeviceInvitation, bindDeviceInvitationTransport, type DeviceAuthorizationPort, type DeviceAuthorizationOwner } from '@joko/connection-transport/device-authorization';
@@ -24,7 +28,11 @@ import { createSetupSkillOperations, createSetupSkillsPreview } from "./setup-sk
 import { createSetupExtensionOperations, createSetupExtensionsPreview } from "./setup-extension-migration.js";
 import { createSetupGitOperations, createSetupGitPreview } from "./setup-extension-git.js";
 import { createSetupMcpOperations, createSetupMcpPreview, type SetupMcpCredentialProgress } from "./setup-mcp-migration.js";
-import { createSetupProviderOperations, createSetupProviderPreview, type SetupProviderPreview } from "./setup-provider-migration.js";
+import { createSetupProviderOperations, createSetupProviderPreview, type SetupProviderCredentialProgress, type SetupProviderPreview } from "./setup-provider-migration.js";
+import {
+  exchangeSetupCredential, setupBuiltinCredentialItems, setupCredentialReceipts, setupCredentialReviews, setupPluginCredentialItems,
+  type SetupBuiltinCredentialProgress, type SetupPluginCredentialProgress
+} from "./setup-credential-migration.js";
 import { resourceKindsForBackend } from "./resource-capabilities.js";
 import { encodeRendererPreferences } from "@joko/contracts";
 import { memoryTidyReceipt, type MemoryTidyApi } from "./memory-tidy.js";
@@ -3330,25 +3338,37 @@ export function useAppController(): AppController {
       read: (id, signal) => artifactGateway.readSetupSettingsOperation!(id, signal), submit: (row, signal) => artifactGateway.submitSetupProvider!(row, signal)
     }) : undefined;
     const api: SetupMigrationApi = { owner: JSON.stringify([owner, linkGatewayGeneration]), destination, sources, check, skillOperations, extensionOperations, gitOperations, mcpOperations, providerOperations,
-      mcpCredentialReviews: destination.managedLocal && artifactGateway.listSetupMcpCredentialReviews && artifactGateway.resolveSetupMcpCredentialReview ? {
-        async list(signal) {
-          assertDestination(); signal.throwIfAborted();
-          try {
-            const value = await artifactGateway.listSetupMcpCredentialReviews!(signal);
-            assertDestination(); signal.throwIfAborted();
-            return value;
-          } catch (error) {
-            assertDestination(); signal.throwIfAborted();
-            if (ConnectError.from(error).code !== Code.Unimplemented) throw error;
-            return undefined;
-          }
-        },
-        async decide(id, approve, signal) {
-          assertDestination(); signal.throwIfAborted();
-          const value = await artifactGateway.resolveSetupMcpCredentialReview!(id, approve, signal);
-          assertDestination(); signal.throwIfAborted();
-          return value;
-        }
+      mcpCredentialReviews: destination.managedLocal && artifactGateway.listSetupMcpCredentialReviews && artifactGateway.resolveSetupMcpCredentialReview
+        ? setupCredentialReviews(assertDestination, {
+          list: signal => artifactGateway.listSetupMcpCredentialReviews!(signal),
+          decide: (id, approve, signal) => artifactGateway.resolveSetupMcpCredentialReview!(id, approve, signal)
+        }) : undefined,
+      providerCredentialReviews: destination.managedLocal && artifactGateway.listSetupProviderCredentialReviews && artifactGateway.resolveSetupProviderCredentialReview
+        ? setupCredentialReviews(assertDestination, {
+          list: signal => artifactGateway.listSetupProviderCredentialReviews!(signal),
+          decide: (id, approve, signal) => artifactGateway.resolveSetupProviderCredentialReview!(id, approve, signal)
+        }) : undefined,
+      builtinCredentialReviews: destination.managedLocal && artifactGateway.listSetupBuiltinCredentialReviews && artifactGateway.resolveSetupBuiltinCredentialReview
+        ? setupCredentialReviews(assertDestination, {
+          list: signal => artifactGateway.listSetupBuiltinCredentialReviews!(signal),
+          decide: (id, approve, signal) => artifactGateway.resolveSetupBuiltinCredentialReview!(id, approve, signal)
+        }) : undefined,
+      pluginCredentialReviews: destination.managedLocal && artifactGateway.listSetupPluginCredentialReviews && artifactGateway.resolveSetupPluginCredentialReview
+        ? setupCredentialReviews(assertDestination, {
+          list: signal => artifactGateway.listSetupPluginCredentialReviews!(signal),
+          decide: (id, approve, signal) => artifactGateway.resolveSetupPluginCredentialReview!(id, approve, signal)
+        }) : undefined,
+      readCredentialImportReceipts: destination.managedLocal && (artifactGateway.listSetupMcpCredentialReceipts
+        || artifactGateway.listSetupProviderCredentialReceipts || artifactGateway.listSetupBuiltinCredentialReceipts || artifactGateway.listSetupPluginCredentialReceipts)
+        ? signal => setupCredentialReceipts(signal, assertDestination, () => artifactGateway.listSetupMcpCredentialReceipts?.(signal),
+          () => artifactGateway.listSetupProviderCredentialReceipts?.(signal), () => artifactGateway.listSetupBuiltinCredentialReceipts?.(signal),
+          () => artifactGateway.listSetupPluginCredentialReceipts?.(signal)) : undefined,
+      resumeCredentialImport: destination.managedLocal && artifactGateway.resumeSetupCredentialTransfer ? async ({ kind, receipt }, signal) => {
+        assertDestination(); signal.throwIfAborted();
+        const resumed = await artifactGateway.resumeSetupCredentialTransfer!(kind, receipt.transferId, signal);
+        assertDestination(); signal.throwIfAborted();
+        if (!resumed || resumed.transferId !== receipt.transferId || resumed.sourceServerId !== receipt.sourceServerId || resumed.itemId !== receipt.itemId
+          || resumed.displayName !== receipt.displayName) throw new Error("The confirmed credential transfer does not match the receiving record.");
       } : undefined,
       retryDesktop: (original, signal) => check(original, signal, true),
       openSshSettings: () => { assertDestination(); navigate({ kind: "settings" }, { exactHash: "#/settings/connections/remoteHosts" }); },
@@ -3422,6 +3442,7 @@ export function useAppController(): AppController {
           || incoming.remoteDesktopEnabled === true && remoteDesktopOnThisComputer
           || incoming.modelCatalogOverrides?.localModels || incoming.modelCatalogOverrides?.baseModels
           || incoming.credentialHints?.nativeProviders.length || incoming.credentialHints?.messagingChannels.length
+          || incoming.credentialHints?.builtinCredentials?.length || incoming.credentialHints?.pluginCredentials?.length
           || incoming.builtinTools?.entries.length) && artifactGateway.readSetupOverrides) {
           destinationOverrides = await artifactGateway.readSetupOverrides(signal, false, true) ?? destinationOverrides;
           assertCurrent(); signal.throwIfAborted();
@@ -3516,13 +3537,70 @@ export function useAppController(): AppController {
           const backendIds = [...new Set(entries.flatMap(entry => entry.configuration?.runtimes.map(runtime => runtime.backendId) ?? []))];
           const readDestination = (signal: AbortSignal) => artifactGateway.readSetupProviderDestination!(backendIds, signal);
           providers = createSetupProviderPreview(entries, await readDestination(signal),
-            async requestSignal => (await readSource(requestSignal)).customProviders?.entries, readDestination, providerOperations, assertCurrent);
+            async requestSignal => (await readSource(requestSignal)).customProviders?.entries, readDestination, providerOperations, assertCurrent,
+            destination.managedLocal && artifactGateway.prepareSetupProviderCredentials && artifactGateway.applySetupProviderCredentials
+              ? async (provider, id, requestSignal): Promise<SetupProviderCredentialProgress> => {
+                const check = () => { assertCurrent(); requestSignal.throwIfAborted(); };
+                check();
+                const { offer, applied } = await artifactGateway.prepareSetupProviderCredentials!(id, source.serverId, provider, requestSignal);
+                check();
+                if (!offer?.provider || offer.sourceServerId !== source.serverId || offer.destinationServerId !== destination.serverId
+                  || !equalSetupProviderReview(offer.provider, provider)) throw new Error("The receiving Provider credential review changed.");
+                if (applied) return { state: "applied" };
+                const { review, sealed } = await fromSource(requestSignal, async remote => {
+                  if (!remote.requestSetupProviderCredentials) throw new Error("The source node does not support Provider credential transfer.");
+                  return remote.requestSetupProviderCredentials(offer, requestSignal);
+                });
+                check();
+                const code = sha256HexSync(toBinary(SetupProviderCredentialOfferSchema, offer, { writeUnknownFields: false })).slice(0, 8).toUpperCase();
+                if (!review?.provider || review.transferId !== offer.transferId || review.confirmationCode !== code
+                  || !equalSetupProviderReview(review.provider, provider)) throw new Error("The source returned a different Provider credential review.");
+                if (!sealed || review.state !== SetupProviderCredentialTransferState.APPROVED) return { state: "review", review };
+                const receipt = await artifactGateway.applySetupProviderCredentials!(offer.transferId, sealed, requestSignal);
+                check();
+                if (receipt.transferId !== offer.transferId || receipt.providerId !== provider.configuration?.providerId) {
+                  throw new Error("The receiving node returned a different Provider transfer receipt.");
+                }
+                return { state: "applied" };
+              } : undefined);
         }
+        const builtinCredentials = destination.managedLocal && artifactGateway.prepareSetupBuiltinCredential && artifactGateway.applySetupBuiltinCredential
+          ? setupBuiltinCredentialItems(incoming.credentialHints?.builtinCredentials ?? [], destinationOverrides?.credentialHints?.builtinCredentials ?? [],
+            (credential, id, requestSignal): Promise<SetupBuiltinCredentialProgress> => exchangeSetupCredential(
+              credential, source.serverId, destination.serverId, String(credential.kind), () => { assertCurrent(); requestSignal.throwIfAborted(); }, {
+                prepare: () => artifactGateway.prepareSetupBuiltinCredential!(id, source.serverId, credential, requestSignal),
+                request: offer => fromSource(requestSignal, async remote => {
+                  if (!remote.requestSetupBuiltinCredential) throw new Error("The source node does not support built-in credential transfer.");
+                  return remote.requestSetupBuiltinCredential(offer, requestSignal);
+                }),
+                async apply(transferId, sealed) {
+                  const receipt = await artifactGateway.applySetupBuiltinCredential!(transferId, sealed, requestSignal);
+                  return { transferId: receipt.transferId, itemId: String(receipt.kind) };
+                },
+                equal: (a, b) => equals(SetupBuiltinCredentialSchema, a, b),
+                encode: offer => toBinary(SetupBuiltinCredentialOfferSchema, offer, { writeUnknownFields: false }),
+                approved: SetupBuiltinCredentialTransferState.APPROVED
+              })) : undefined;
+        const pluginCredentials = destination.managedLocal && artifactGateway.prepareSetupPluginCredential && artifactGateway.applySetupPluginCredential
+          ? setupPluginCredentialItems(incoming.credentialHints?.pluginCredentials ?? [], destinationOverrides?.credentialHints?.pluginCredentials ?? [],
+            (credential, id, requestSignal): Promise<SetupPluginCredentialProgress> => exchangeSetupCredential(
+              credential, source.serverId, destination.serverId, setupPluginCredentialId(credential), () => { assertCurrent(); requestSignal.throwIfAborted(); }, {
+                prepare: () => artifactGateway.prepareSetupPluginCredential!(id, source.serverId, credential, requestSignal),
+                request: offer => fromSource(requestSignal, async remote => {
+                  if (!remote.requestSetupPluginCredential) throw new Error("The source node does not support plugin credential transfer.");
+                  return remote.requestSetupPluginCredential(offer, requestSignal);
+                }),
+                apply: (transferId, sealed) => artifactGateway.applySetupPluginCredential!(transferId, sealed, requestSignal),
+                equal: (a, b) => equals(SetupPluginCredentialSchema, a, b),
+                encode: offer => toBinary(SetupPluginCredentialOfferSchema, offer, { writeUnknownFields: false }),
+                approved: SetupPluginCredentialTransferState.APPROVED
+              })) : undefined;
         assertCurrent(); signal.throwIfAborted();
-        return { skills, extensions, gitSources, mcpServers, providers, sshHosts: incoming.sshHosts?.entries,
+        return { skills, extensions, gitSources, mcpServers, providers, builtinCredentials, pluginCredentials, sshHosts: incoming.sshHosts?.entries,
           credentialChecklist: setupCredentialChecklist(incoming.credentialHints, destinationOverrides?.credentialHints),
           localPermissionChecklist: setupLocalPermissionChecklist(incoming, {
             computerAutomationAvailable: snapshot.settings.computerAutomation.support !== "notImplemented",
+            androidAutomationAvailable: snapshot.settings.androidAutomation.support === "supported",
             remoteDesktopAvailable: remoteDesktopOnThisComputer && destinationOverrides?.remoteDesktopEnabled !== undefined
           }),
           async reviewSshHost(selected, requestSignal) {

@@ -19,6 +19,8 @@ export async function firstPortablePreview(api: Pick<SetupMigrationApi, "sources
       || plan.mcpServers?.items.some(server => server.ready)
       || plan.providers?.items.some(provider => provider.status === "ready")
       || plan.sshHosts?.length
+      || plan.builtinCredentials?.some(row => row.transfer !== undefined)
+      || plan.pluginCredentials?.some(row => row.transfer !== undefined)
       || plan.credentialChecklist
       || plan.localPermissionChecklist?.length
       || plan.gitSources?.items.length) return { sourceId: source.id, plan };

@@ -2144,7 +2144,7 @@ describe("Connect typed feature boundaries", () => {
         transport: configCase === "sse" ? "sse" : "streamable_http",
         endpoint: "https://mcp.example.test/events",
         credentialBindings: [{ target: "header", name: "Authorization", credentialReferenceId: "credential-reference-mcp" }]
-      }), 4n, expect.any(Function));
+      }), 4n, expect.any(Function), expect.any(Function));
       const saved = await invoke<{ servers: contract.McpServerDescriptor[] }>(services.tool.listMcpServers, {});
       expect(saved.servers[0]).toMatchObject({ transport, transportConfig: { case: configCase, value: { endpoint: "https://mcp.example.test/events" } } });
       const calls = mcpUpsert.mock.calls.length;

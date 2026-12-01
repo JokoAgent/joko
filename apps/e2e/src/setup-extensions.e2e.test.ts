@@ -1,11 +1,13 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { create, fromBinary, type MessageInitShape } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
-import { CompletePairingResponseSchema, ExtensionPackageAction, ExtensionSetupState, ExtensionSourceLocationSchema, GetSetupExtensionGitSourceRequestSchema, OperationMutationSchema, OperationState, SubmitOperationRequestSchema,
+import { CompletePairingResponseSchema, CredentialKind, ExtensionPackageAction, ExtensionSetupState, ExtensionSourceLocationSchema, GetSetupExtensionGitSourceRequestSchema,
+  OperationMutationSchema, OperationState, SetupPluginCredentialSchema, SetupPluginCredentialTransferState, SubmitOperationRequestSchema,
+  SetupCredentialTransferKind, setupPluginCredentialId,
   type SubmitOperationRequest } from "@joko/contracts";
 import { chromium } from "playwright-core";
 import { expect, it, vi } from "vitest";
@@ -30,7 +32,7 @@ vi.mock("../../orchestrator/src/source-git-executor.js", async original => {
 });
 
 const git = promisify(execFile), widget = "@fixture/widget", market = "fixture-plugin-market";
-async function writeCatalog(root: string, version: string, form: boolean, local = false, setup = false) {
+async function writeCatalog(root: string, version: string, form: boolean, local = false, setup = false, userCredentials = false) {
   const folder = join(root, "fixture-directory"), entries = ["first.js", "second.js"];
   await Promise.all([mkdir(join(root, ".agents", "plugins"), { recursive: true }), mkdir(folder, { recursive: true })]);
   if (setup) await mkdir(join(folder, "view"));
@@ -40,7 +42,11 @@ async function writeCatalog(root: string, version: string, form: boolean, local 
     ...((form || setup) && { joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{ entry: entries[0],
       ...(form && { library: { schemaVersion: 1 }, form: true }),
       ...(setup && { runtime: { html: "view/index.html", tools: [{ name: "fixture_info", description: "Read fixture information",
-        inputSchema: { type: "object" }, readOnly: true }], network: { hosts: ["api.fixture.invalid"] } } }) }] } } }) })),
+        inputSchema: { type: "object" }, readOnly: true }], network: { hosts: ["api.fixture.invalid"],
+        ...(userCredentials && { secrets: [
+          { key: "api_token", label: "Fixture access token", source: "user", inject: { header: "Authorization", format: "Bearer {value}" } },
+          { key: "tenant_key", label: "Fixture tenant key", source: "user", inject: { header: "X-Fixture-Tenant", format: "{value}" } }
+        ] }) } } }) }] } } }) })),
     ...entries.map(name => writeFile(join(folder, name), "export default function plugin() {}\n")),
     ...(setup ? [writeFile(join(folder, "view", "index.html"), "<!doctype html><title>Fixture</title>")] : [])]);
   if (!local) {
@@ -75,6 +81,117 @@ async function toggle(owner: PairedClient, resourceId: string, enabled: boolean)
 }
 const gitSource = (url: string): NonNullable<MessageInitShape<typeof ExtensionSourceLocationSchema>["kind"]> =>
   ({ case: "git", value: { repositoryUrl: url } });
+
+function managed(node: RealPiSystemFixture): PairedClient {
+  const identity = node.application.connections.issueTrustedDesktopConnection({ desktopInstanceId: randomUUID(), desktopDeviceId: randomUUID(),
+    defaultDeviceName: "Plugin setup Desktop", platform: process.platform, appVersion: "0.1.0", desktopHostAuthKey: randomBytes(32).toString("base64url") });
+  node.application.connections.confirmTrustedDesktopConnection(identity.connection.id, identity.authKey);
+  return { deviceId: identity.connection.deviceId, connectionId: identity.connection.id,
+    authKey: identity.authKey, clients: node.clients(identity.authKey) };
+}
+
+const firstBinding = async (owner: PairedClient) => (await owner.clients.extension.listExtensions({ installed: true })).extensions.find(entry => entry.name === "first.js")!;
+
+async function savePluginKey(node: RealPiSystemFixture, owner: PairedClient, key: string, value: string) {
+  let binding = await firstBinding(owner);
+  await change(owner, { case: "beginExtensionSetup", value: { extensionId: binding.extensionId, expectedRevision: binding.revision } });
+  binding = await firstBinding(owner);
+  const attemptId = binding.setup!.attemptId, fieldId = "network-secret:" + key;
+  const ticket = (await owner.clients.extension.beginExtensionSetupCredentialUpload({
+    extensionId: binding.extensionId, attemptId, fieldId, kind: CredentialKind.HEADER_SECRET
+  })).ticket!;
+  const uploaded = await fetch(new URL(ticket.relativeEndpoint, node.baseUrl), { method: "PUT", headers: {
+    authorization: "Bearer " + owner.authKey, "content-type": "application/octet-stream"
+  }, body: Buffer.from(value) });
+  expect(uploaded.ok).toBe(true);
+  await change(owner, { case: "commitExtensionSetupCredential", value: { extensionId: binding.extensionId, expectedRevision: binding.revision,
+    attemptId, fieldId, credentialUploadTicketId: ticket.ticketId } });
+}
+
+it("imports an approved user key only into the exact installed plugin field and adopts it through the normal setup attempt after restart", { timeout: 180_000 }, async () => {
+  const source = await RealPiSystemFixture.start();
+  let destination = await RealPiSystemFixture.start();
+  const origin = "https://plugin-credential-fixture.invalid/catalog.git";
+  try {
+    const root = join(source.rootDirectory, "credential-plugin-catalog");
+    repositories.set(origin, root);
+    await writeCatalog(root, "1.0.0", false, false, true, true);
+    const from = managed(source), to = managed(destination), requester = await source.pair("Plugin credential receiver");
+    const [left, right] = await Promise.all([add(from, { kind: gitSource(origin) }), add(to, { kind: gitSource(origin) })]);
+    await Promise.all([install(from, left.sourceId), install(to, right.sourceId)]);
+    const value = "original-controlled-plugin-user-value";
+    await savePluginKey(source, from, "api_token", value);
+    await savePluginKey(source, from, "tenant_key", "different-source-tenant-key");
+    await savePluginKey(destination, to, "tenant_key", "original-receiving-tenant-key");
+    const hints = async (actor: PairedClient) => (await actor.clients.settings.getSetupSettingsOverrides({})).overrides?.credentialHints?.pluginCredentials ?? [];
+    const sourceRows = await hints(requester);
+    expect(sourceRows).toHaveLength(2);
+    const credential = sourceRows.find(row => row.fieldKey === "api_token")!;
+    expect(credential).toMatchObject({ packageName: widget, marketName: market, bindingName: "first.js", saved: true });
+    expect(credential.credentialTransferRevision?.value).toBeGreaterThan(0n);
+    expect(Buffer.from(toBinary(SetupPluginCredentialSchema, credential)).includes(value)).toBe(false);
+    const receivingHints = await hints(to);
+    expect(receivingHints).toMatchObject([{ fieldKey: "api_token", saved: false }, { fieldKey: "tenant_key", saved: true }]);
+    const receivingTenant = receivingHints.find(row => row.fieldKey === "tenant_key");
+    const transferId = randomUUID(), begin = { transferId, sourceServerId: source.application.serverId, credential };
+    await expect(to.clients.settings.prepareSetupPluginCredentialTransfer({ ...begin, credential: {
+      ...credential, declarationSha256: "a".repeat(64)
+    } })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(to.clients.settings.prepareSetupPluginCredentialTransfer({ ...begin, credential: sourceRows.find(row => row.fieldKey === "tenant_key") }))
+      .rejects.toMatchObject({ code: Code.AlreadyExists });
+    const offer = (await to.clients.settings.prepareSetupPluginCredentialTransfer(begin)).offer!;
+    expect((await requester.clients.settings.requestSetupPluginCredentialTransfer({ offer })).sealed).toBeUndefined();
+    await expect(requester.clients.settings.resolveSetupPluginCredentialTransfer({ transferId, approve: true })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect((await from.clients.settings.resolveSetupPluginCredentialTransfer({ transferId, approve: true })).review?.state)
+      .toBe(SetupPluginCredentialTransferState.APPROVED);
+    const sealed = (await requester.clients.settings.requestSetupPluginCredentialTransfer({ offer })).sealed!;
+    expect(Buffer.from(sealed.ciphertext).includes(value)).toBe(false);
+    const vault = destination.application.credentials!, write = vault.compareAndSetManagedSecret.bind(vault);
+    let ref = "", generation: string | undefined;
+    const lostWrite = vi.spyOn(vault, "compareAndSetManagedSecret").mockImplementationOnce(async input => {
+      expect(await write(input)).toBe(true);
+      ref = input.credentialReferenceId; generation = vault.find(ref)?.generation;
+      throw new Error("The plugin credential write reply was lost.");
+    });
+    try { await expect(to.clients.settings.applySetupPluginCredentialTransfer({ transferId, sealed })).rejects.toBeDefined(); }
+    finally { lostWrite.mockRestore(); }
+    expect(ref).toMatch(/^extension-network:/u);
+    expect((await to.clients.settings.listSetupPluginCredentialTransfers({})).received).toEqual([]);
+    const directory = destination.rootDirectory;
+    await destination.close({ removeRoot: false });
+    destination = await RealPiSystemFixture.start({ rootDirectory: directory });
+    const receiver = { ...to, clients: destination.clients(to.authKey) };
+    expect(destination.application.credentials!.list().some(row => row.credentialReferenceId === ref)).toBe(false);
+    const waiting = (await receiver.clients.settings.listSetupPluginCredentialTransfers({})).pending;
+    expect(waiting).toMatchObject([{ transferId, itemId: setupPluginCredentialId(credential) }]);
+    const resumed = await receiver.clients.settings.resumeSetupCredentialTransfer({ kind: SetupCredentialTransferKind.PLUGIN, transferId });
+    expect(resumed.receipt).toEqual(waiting[0]);
+    const receipt = await receiver.clients.settings.applySetupPluginCredentialTransfer({ transferId, sealed });
+    expect(receipt).toMatchObject({ transferId, itemId: setupPluginCredentialId(credential) });
+    expect(destination.application.credentials!.find(ref)?.generation).toBe(generation);
+    expect(destination.application.credentials!.resolve(ref)).toBe(value);
+    expect((await receiver.clients.settings.listSetupPluginCredentialTransfers({})).received).toMatchObject([{ transferId, itemId: receipt.itemId }]);
+    let target = await firstBinding(receiver);
+    expect(target.setup?.state).not.toBe(ExtensionSetupState.READY);
+    await change(receiver, { case: "beginExtensionSetup", value: { extensionId: target.extensionId, expectedRevision: target.revision } });
+    target = await firstBinding(receiver);
+    expect(target.setup?.fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ fieldId: "network-secret:api_token", configured: true }),
+      expect.objectContaining({ fieldId: "network-secret:tenant_key", configured: true }),
+      expect.objectContaining({ fieldId: "permission-confirmation", configured: false })
+    ]));
+    const attemptId = target.setup!.attemptId;
+    await change(receiver, { case: "submitExtensionSetupInteraction", value: { extensionId: target.extensionId, expectedRevision: target.revision,
+      attemptId, fieldId: "permission-confirmation", value: { case: "confirmed", value: true } } });
+    target = await firstBinding(receiver);
+    await change(receiver, { case: "completeExtensionSetup", value: { extensionId: target.extensionId, expectedRevision: target.revision, attemptId } });
+    expect((await firstBinding(receiver)).setup?.state).toBe(ExtensionSetupState.READY);
+    expect((await hints(receiver)).find(row => row.fieldKey === "tenant_key")).toEqual(receivingTenant);
+    await savePluginKey(source, from, "api_token", "new-source-plugin-key");
+    await expect(requester.clients.settings.requestSetupPluginCredentialTransfer({ offer })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(await receiver.clients.settings.applySetupPluginCredentialTransfer({ transferId, sealed })).toEqual(receipt);
+  } finally { repositories.delete(origin); await Promise.allSettled([source.close({ removeRoot: true }), destination.close({ removeRoot: true })]); }
+});
 
 it("reconstructs earlier Git entries from the immutable cache and installed manifest after restart, keeping directory names manual", { timeout: 150_000 }, async () => {
   let node = await RealPiSystemFixture.start();
@@ -163,7 +280,8 @@ mounted("discovers a selected missing Git source, restores only its add-source r
     await change(from, { case: "completeExtensionSetup", value: { extensionId: originalSetup.extensionId, expectedRevision: originalSetup.revision, attemptId } });
     const selected = (await from.clients.extension.listSetupExtensionPackages({})).packages[0]!;
     expect(selected.bindings).toMatchObject([{ name: "first.js", setupReady: true, receiverExtensionId: "" },
-      { name: "second.js", setupReady: undefined, receiverExtensionId: "" }]);
+      { name: "second.js", receiverExtensionId: "" }]);
+    expect(selected.bindings[1]).not.toHaveProperty("setupReady");
     const selection = { backendId: "pi", packageName: widget, gitMarketName: market, installedContentRevision: selected.packageContentRevision! };
     const availability = await from.clients.extension.getSetupExtensionGitSource(selection);
     expect(availability.available).toBe(true); expect(availability.source).toBeUndefined();

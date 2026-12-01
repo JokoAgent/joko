@@ -1,10 +1,11 @@
 import type { SetupMarketOperations } from "../setup-market-operation.js";
 import type { SetupProviderOperation, SetupProviderPreview } from "../setup-provider-migration.js";
 import { SetupMigrationMarket } from "./SetupMigrationMarket.js";
+import { ReceiveSetupCredentials } from "./SetupCredentialTransfer.js";
 import type { Translator } from "./types.js";
 
-export function SetupMigrationProviders({ owner, preview, operations, t }: {
-  owner: string; preview?: SetupProviderPreview; operations: SetupMarketOperations<SetupProviderOperation>; t: Translator;
+export function SetupMigrationProviders({ owner, preview, operations, onReceivingResult, t }: {
+  owner: string; preview?: SetupProviderPreview; operations: SetupMarketOperations<SetupProviderOperation>; onReceivingResult(): void; t: Translator;
 }) {
   const items = (preview?.items ?? []).map(({ id, name, status }) => ({
     key: id, name, actionable: status === "ready",
@@ -14,7 +15,7 @@ export function SetupMigrationProviders({ owner, preview, operations, t }: {
     title={t("settings.setupProviders.title")} reviewLabel={t("settings.setupProviders.review")}
     retryLabel={t("settings.setupProviders.retry")} confirmedLabel={t("settings.setupProviders.confirmed")}
     reviewItem={async (item, signal) => {
-      const { provider, credentialsRequired, addressChanged, close, apply } = await preview!.review(item.key, signal);
+      const { provider, credentialsRequired, addressChanged, close, apply, transferCredentials } = await preview!.review(item.key, signal);
       return { item, detail: <>
         <p><code>{provider.providerId}</code></p>
         {provider.runtimes.map(runtime => <details key={runtime.backendId} open>
@@ -24,9 +25,10 @@ export function SetupMigrationProviders({ owner, preview, operations, t }: {
           <ul>{runtime.models.map(model => <li key={model.modelId}><code>{model.modelId}</code>{model.endpoint && <> · <code>{model.endpoint}</code></>}</li>)}</ul>
         </details>)}
         {addressChanged && <p>{t("settings.setupProviders.addressChanged")}</p>}
-        <p>{t(credentialsRequired ? "settings.setupProviders.credentials" : provider.enabled
-          ? "settings.setupProviders.enabled" : "settings.setupProviders.disabled")}</p>
-      </>, confirmLabel: t("settings.setupProviders.add"), close,
+        {transferCredentials ? <ReceiveSetupCredentials transfer={transferCredentials} onReceivingResult={onReceivingResult} section="settings.setupProviders" t={t} />
+          : <p>{t(credentialsRequired ? "settings.setupProviders.credentials" : provider.enabled
+            ? "settings.setupProviders.enabled" : "settings.setupProviders.disabled")}</p>}
+      </>, confirmLabel: t(transferCredentials ? "settings.setupProviders.addWithoutCredentials" : "settings.setupProviders.add"), close,
         async apply(signal) { return [await apply(signal)]; }
       };
     }} />;

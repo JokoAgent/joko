@@ -1,7 +1,8 @@
-import { create, equals, fromBinary, isMessage, toBinary } from "@bufbuild/protobuf";
-import { EntityVersionSchema, ModelInputModality, OperationMutationSchema, ProviderConfigurationField, ProviderConfigurationSchema, ProviderKind, SetupProviderSchema,
-  type ProviderConfiguration, type ProviderRuntimeConfiguration, type ProviderRuntimeSupport, type SetupProvider } from "@joko/contracts";
+import { create, fromBinary, isMessage, toBinary } from "@bufbuild/protobuf";
+import { EntityVersionSchema, equalSetupProviderReview, ModelInputModality, OperationMutationSchema, ProviderConfigurationField, ProviderConfigurationSchema, ProviderKind,
+  type ProviderConfiguration, type ProviderRuntimeConfiguration, type ProviderRuntimeSupport, type SetupProvider, type SetupProviderCredentialTransferReview } from "@joko/contracts";
 import { createSetupMarketOperations, type SetupMarketJournal, type SetupMarketOperations } from "./setup-market-operation.js";
+import type { SetupCredentialProgress, SetupCredentialReviews } from "./setup-credential-migration.js";
 import { randomUuid } from "./web-crypto.js";
 
 export interface SetupProviderOperation {
@@ -78,8 +79,11 @@ export interface SetupProviderPreviewItem {
 export interface SetupProviderPreview {
   items: readonly SetupProviderPreviewItem[];
   review(id: string, signal: AbortSignal): Promise<{ provider: ProviderConfiguration; credentialsRequired: boolean; addressChanged: boolean;
-    apply(signal: AbortSignal): ReturnType<SetupMarketOperations<SetupProviderOperation>["submit"]>; close(): void }>;
+    apply(signal: AbortSignal): ReturnType<SetupMarketOperations<SetupProviderOperation>["submit"]>;
+    transferCredentials?(signal: AbortSignal): Promise<SetupProviderCredentialProgress>; close(): void }>;
 }
+export type SetupProviderCredentialProgress = SetupCredentialProgress<SetupProviderCredentialTransferReview>;
+export type SetupProviderCredentialReviews = SetupCredentialReviews<SetupProviderCredentialTransferReview>;
 
 export interface SetupProviderDestination {
   ids: ReadonlySet<string>;
@@ -111,7 +115,8 @@ export function createSetupProviderPreview(
   entries: readonly SetupProvider[], destination: SetupProviderDestination,
   readSource: (signal: AbortSignal) => Promise<readonly SetupProvider[] | undefined>,
   readDestination: (signal: AbortSignal) => Promise<SetupProviderDestination>,
-  operations: SetupMarketOperations<SetupProviderOperation>, assertCurrent: () => void
+  operations: SetupMarketOperations<SetupProviderOperation>, assertCurrent: () => void,
+  transfer?: (provider: SetupProvider, transferId: string, signal: AbortSignal) => Promise<SetupProviderCredentialProgress>
 ): SetupProviderPreview {
   const source = new Map<string, SetupProvider>();
   const items = entries.flatMap(entry => {
@@ -138,7 +143,7 @@ export function createSetupProviderPreview(
       const [from, to] = await Promise.all([readSource(signal), readDestination(signal)]);
       current(signal);
       const still = from?.find(entry => entry.configuration?.providerId === id);
-      if (!still || !equals(SetupProviderSchema, original, still) || to.ids.has(id) || !to.supports(configuration)) {
+      if (!still || !equalSetupProviderReview(original, still) || to.ids.has(id) || !to.supports(configuration)) {
         throw new Error("The original Provider or the receiving configuration changed. Preview the source again.");
       }
     };
@@ -146,7 +151,15 @@ export function createSetupProviderPreview(
     const { credentialsRequired, addressChanged } = original;
     const provider = fromBinary(ProviderConfigurationSchema, toBinary(ProviderConfigurationSchema, configuration, { writeUnknownFields: false }));
     provider.enabled = configuration.enabled && !credentialsRequired && !addressChanged && providerSetupCanEnable(configuration);
-    return { provider, credentialsRequired, addressChanged, close: () => { active = false; }, async apply(signal) {
+    const transferId = transfer && original.credentialTransferRevision ? randomUuid() : undefined;
+    return { provider, credentialsRequired, addressChanged, close: () => { active = false; },
+      transferCredentials: transferId && transfer ? async signal => {
+        current(signal);
+        const progress = await transfer(original, transferId, signal);
+        current(signal);
+        return progress;
+      } : undefined,
+      async apply(signal) {
       await requireOriginal(signal);
       return operations.submit({ provider, itemKey: id, name: provider.displayName, expiresAt, operationId: randomUuid() }, signal);
     } };

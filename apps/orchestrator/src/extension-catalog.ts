@@ -292,6 +292,12 @@ export class ExtensionCatalogManager {
         this.#recoveryPersistencePending = true;
       }
     }
+    for (const credential of this.#credentials.list()) {
+      if (!/^extension-network:[a-f0-9]{64}$/u.test(credential.credentialReferenceId) || credential.providerId !== undefined
+        || (credential.kind !== "header_secret" && credential.kind !== "api_key")) continue;
+      this.#credentials.reserveManagedSecret({ credentialReferenceId: credential.credentialReferenceId, kind: credential.kind });
+      this.#managedCredentialReferences.add(credential.credentialReferenceId);
+    }
     this.#initialized = true;
   }
 
@@ -541,6 +547,19 @@ export class ExtensionCatalogManager {
       connectionId: input.connectionId
     });
     return ticket;
+  }
+
+  reserveImportedNetworkCredential(extensionId: string, revision: bigint, fieldKey: string, kind: "api_key" | "header_secret"): string {
+    const definition = this.#requireDefinition(extensionId);
+    this.#requireRecord(extensionId, revision);
+    const field = requireSetupRequirement(definition, "network-secret:" + fieldKey);
+    if (!definition.installed || definition.binding.kind !== "resource" || field.kind !== "secret"
+      || !field.credentialReferenceId || !field.credentialKinds?.includes(kind)) {
+      throw new Error("The current installed plugin does not own the reviewed credential field.");
+    }
+    this.#credentials.reserveManagedSecret({ credentialReferenceId: field.credentialReferenceId, kind });
+    this.#managedCredentialReferences.add(field.credentialReferenceId);
+    return field.credentialReferenceId;
   }
 
   async commitSetupCredential(input: {

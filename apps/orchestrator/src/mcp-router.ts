@@ -41,6 +41,7 @@ import { AppConnection, type AppServerConfig } from "./mcp-apps/connection.js";
 import type { McpAppCapture, McpAppCaptureInput } from "./mcp-apps/manager.js";
 import type { McpModelChannel } from "./mcp-apps/server-proxy.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
+import { setupCredentialHttpsEndpoint, setupCredentialRevision } from "./setup-credential-exchange.js";
 
 export const MCP_BRIDGE_RESPONSE_MAXIMUM_BYTES = 2 * 1024 * 1024;
 export const MCP_STDIO_ARGUMENT_CREDENTIAL_ERROR = "MCP command arguments cannot contain credentials. Use an environment credential binding.";
@@ -116,20 +117,6 @@ export interface SetupMcpHeaderValue {
   readonly name: string;
   readonly value: string;
   readonly expiresAt?: number;
-}
-
-function mcpCredentialTransferRevision(witness: string): bigint {
-  const revision = BigInt("0x" + witness.slice("sha256:".length, "sha256:".length + 16));
-  return revision === 0n ? 1n : revision;
-}
-
-export function setupMcpCredentialEndpoint(value: string): boolean {
-  try {
-    const url = new URL(value), name = url.hostname.replace(/\.$/u, "");
-    return url.protocol === "https:" && !url.search && !url.hash && !url.username && !url.password
-      && !["localhost", "0.0.0.0", "[::]", "[::1]"].includes(name) && !name.endsWith(".localhost")
-      && !/^(?:127\.|\[::ffff:7f[\da-f]{2}:)/u.test(name);
-  } catch { return false; }
 }
 
 export interface McpToolDescriptor {
@@ -747,7 +734,7 @@ export class McpRouter {
           || !input.displayName.trim() || input.displayName.length > 256 || /[\0-\x1f\x7f]/u.test(input.displayName)) return [];
         if ([endpoint, decodeURIComponent(endpoint), input.displayName, input.id].some(value => this.#redactText(value) !== value)) return [];
         const headers = this.#setupHeaderAuthority(server);
-        const credentialTransferRevision = headers ? mcpCredentialTransferRevision(operationBodyHash({ version: server.version, headers })) : undefined;
+        const credentialTransferRevision = headers ? setupCredentialRevision(operationBodyHash({ version: server.version, headers })) : undefined;
         return [{ id: input.id, displayName: input.displayName, endpoint, transport: input.transport, enabled: input.enabled, credentialsRequired, credentialTransferRevision }];
       } catch {
         return [];
@@ -784,7 +771,7 @@ export class McpRouter {
 
   #setupHeaderAuthority(server: StoredMcpServer) {
     const { input } = server;
-    if (input.transport === "stdio" || !setupMcpCredentialEndpoint(input.endpoint)
+    if (input.transport === "stdio" || !setupCredentialHttpsEndpoint(input.endpoint)
       || input.credentialBindings.length === 0 || input.credentialBindings.length > MAX_SETUP_MCP_HEADERS) return undefined;
     const headers = [];
     for (const binding of input.credentialBindings) {
