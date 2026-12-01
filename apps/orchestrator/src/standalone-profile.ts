@@ -15,14 +15,36 @@ import { fileURLToPath } from "node:url";
 import { isLoopbackHost } from "./config.js";
 import { discoverCodexExecutable } from "./codex-executable.js";
 import { assertProviderRuntimeFields, providerEntryFromProto } from "./connect-services.js";
-import { validateProviderConfiguration } from "./credential-manager.js";
+import { validateProviderConfiguration, type ManagedProviderRuntimeInput } from "./credential-manager.js";
 import { readTaskInput, requireStandalonePlatform, writeStandaloneJson } from "./standalone-files.js";
+import { readStandaloneProfilePrompt, rebaseStandalonePromptFile } from "./standalone-profile-prompt.js";
 import { defaultInputPolicy, selectStandaloneFeatures, standaloneBackendFeatures, standaloneDeployment, type StandaloneFeatures } from "./standalone-deployment.js";
 import { standaloneTurnLimit } from "./standalone-input.js";
 import { discoverStandaloneCatalog, standaloneTransports } from "./standalone-catalog.js";
 import { generateFromPackage } from "./standalone-generate.js";
+import { hostInstructionsDigest } from "./answer-delivery-prompt.js";
+import { standaloneCompactionThreshold, type StandaloneCompaction } from "./standalone-compaction.js";
+import { standaloneMemorySelection } from "./standalone-memory.js";
+import { normalizePiSkillRoots } from "./project-skill-roots.js";
+import { readStandaloneMcpServers, standaloneMcpBindings, standaloneMcpProfileEvidence, type StandaloneMcpServer } from "./standalone-mcp-config.js";
 
 export const standaloneDefaultTimeoutMs = 30 * 60_000;
+
+export function requireStandaloneSelectedModel(selected: string | undefined): string {
+  if (!selected) throw new Error("Choose a chat model with --model when the selected Backend declares multiple models.");
+  return selected;
+}
+
+/** Identify the configured route without disclosing private endpoint paths or credential bindings. */
+export function standaloneConfiguredRoute(runtime: Pick<ManagedProviderRuntimeInput, "provider" | "requestPath">, modelId: string) {
+  const model = runtime.provider.models.find(candidate => candidate.id === modelId);
+  const baseUrl = model?.baseUrl ?? runtime.provider.baseUrl;
+  const providerProtocol = model?.api ?? runtime.provider.api;
+  if (!model || !baseUrl || !providerProtocol) throw new Error("The selected chat model has no configured inference route.");
+  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+  return { providerProtocol, baseUrlSource: model.baseUrl ? "model" : "provider", baseUrlSha256: digest(new URL(baseUrl).href),
+    ...(runtime.requestPath ? { requestPathSha256: digest(runtime.requestPath) } : {}) } as const;
+}
 
 async function readProfileDocument(file: string): Promise<JsonValue> {
   const document = await readTaskInput(file);
@@ -30,26 +52,45 @@ async function readProfileDocument(file: string): Promise<JsonValue> {
   catch { throw new Error("The standalone profile or package manifest must contain valid JSON."); }
 }
 
-export async function readStandaloneProfile(file: string, model?: string, credentialReferenceId = "", backend?: string) {
-  return resolveStandaloneProfile(await readProfileDocument(file), model, credentialReferenceId, backend);
+export async function readStandaloneProfile(file: string, model?: string, credentialReferenceId = "", backend?: string, bundleDirectory?: string) {
+  const selected = resolveStandaloneProfile(await readProfileDocument(file), model, credentialReferenceId, backend);
+  if (selected.expectedHostInstructionsDigest !== undefined && selected.expectedHostInstructionsDigest !== hostInstructionsDigest) {
+    throw new Error("The installed host instructions differ from the digest pinned in the deployment profile.");
+  }
+  const systemPrompt = await readStandaloneProfilePrompt(file, selected.systemPromptFile, selected.expectedSystemPromptDigest, bundleDirectory);
+  return { ...selected, systemPrompt };
 }
 
 function resolveStandaloneProfile(document: JsonValue, model?: string, credentialReferenceId = "", backend?: string) {
   let input: ProviderConfiguration;
   let features: StandaloneFeatures = { projectContext: false, inputPolicy: defaultInputPolicy };
   let defaults: NonNullable<ReturnType<typeof standaloneDeployment.parse>["defaultModels"]> = [];
+  let mcpServers: StandaloneMcpServer[] | undefined;
+  let expectedAgentVersion: string | undefined;
+  let expectedHostInstructionsDigest: string | undefined;
+  let systemPromptFile: string | undefined, expectedSystemPromptDigest: string | undefined;
+  let compaction: StandaloneCompaction | undefined;
   let deployment = false;
   try {
     if (document && typeof document === "object" && Object.hasOwn(document, "schemaVersion")) {
       const settings = standaloneDeployment.parse(document);
       input = fromJson(ProviderConfigurationSchema, settings.provider);
+      expectedAgentVersion = settings.expectedAgentVersion;
+      expectedHostInstructionsDigest = settings.expectedHostInstructionsDigest;
+      systemPromptFile = settings.systemPromptFile;
+      expectedSystemPromptDigest = settings.expectedSystemPromptDigest;
+      compaction = settings.compaction;
       defaults = settings.defaultModels ?? [];
-      features = { projectContext: settings.projectContext, inputPolicy: settings.inputPolicy, ...(settings.piProjectSkills ? { piProjectSkills: true } : {}) };
+      mcpServers = settings.mcpServers;
+      features = { projectContext: settings.projectContext, inputPolicy: settings.inputPolicy, ...(settings.piProjectSkills ? { piProjectSkills: true } : {}),
+        ...(settings.piProjectSkillRoots !== undefined && { piProjectSkillRoots: settings.piProjectSkillRoots }),
+        ...(settings.makerMemory !== undefined && { makerMemory: settings.makerMemory }), ...(settings.nativeMemory !== undefined && { nativeMemory: settings.nativeMemory }) };
       deployment = true;
     } else {
       input = fromJson(ProviderConfigurationSchema, document);
     }
   } catch { throw new Error("Choose a valid v1 standalone deployment profile or ProviderConfiguration."); }
+  if (expectedAgentVersion !== undefined && input.runtimes.length !== 1) throw new Error("A pinned agent version requires exactly one Backend in the deployment profile.");
   if (new Set(input.runtimes.map(runtime => runtime.backendId)).size !== input.runtimes.length) throw new Error("Duplicate Backend in provider profile.");
   if (new Set(defaults.map(route => route.backendId)).size !== defaults.length || defaults.some(route => route.providerId !== input.providerId
     || !input.runtimes.some(runtime => runtime.backendId === route.backendId && runtime.models.some(model => model.modelId === route.modelId)))) {
@@ -59,20 +100,34 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
   const runtime = backend === undefined ? input.runtimes[0] : input.runtimes.find(item => item.backendId === backend);
   const backendId = runtime?.backendId;
   if (!runtime || (backendId !== "pi" && backendId !== "codex" && backendId !== "claude-code")) throw new Error("Choose a declared Pi, Codex or Claude Code Backend.");
+  if (mcpServers) readStandaloneMcpServers(mcpServers, backendId);
+  if (compaction) standaloneCompactionThreshold(compaction, backendId);
+  const memory = standaloneMemorySelection(features.makerMemory, features.nativeMemory, backendId);
   const defaultModelId = defaults.find(route => route.backendId === backendId)?.modelId;
-  if (features.piProjectSkills && backendId !== "pi") throw new Error("Project Pi skills require the Pi Backend.");
+  if ((features.piProjectSkills || features.piProjectSkillRoots !== undefined) && backendId !== "pi") throw new Error("Project Pi skills require the Pi Backend.");
+  if (features.piProjectSkillRoots !== undefined) {
+    features.piProjectSkillRoots = normalizePiSkillRoots(features.piProjectSkillRoots);
+    if (features.piProjectSkills && !features.piProjectSkillRoots.length) throw new Error("Enable at least one project Skill root.");
+  }
   const invalidModel = "Choose a provider profile with a supported chat model and a private API key environment name.";
-  if (runtime.headers.length || runtime.credentialReferenceId || runtime.keyless || !/^[A-Z_][A-Z0-9_]{0,127}$/u.test(runtime.apiKeyEnvironment)) throw new Error(invalidModel);
+  if (runtime.headers.length || runtime.credentialReferenceId) throw new Error(invalidModel);
+  if (runtime.keyless) {
+    if (backendId !== "pi" || runtime.apiKeyEnvironment || runtime.credentialOrigin || runtime.authHeader) {
+      throw new Error("A standalone keyless Pi Provider cannot bind inference credentials or authentication headers.");
+    }
+  } else if (!/^[A-Z_][A-Z0-9_]{0,127}$/u.test(runtime.apiKeyEnvironment)) throw new Error(invalidModel);
   let endpoint: URL;
   try { endpoint = new URL(runtime.endpoint); } catch { throw new Error("The profile endpoint must be a valid URL."); }
   if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash || (runtime.credentialOrigin && runtime.credentialOrigin !== endpoint.origin)
     || (endpoint.protocol !== "https:" && (endpoint.protocol !== "http:" || !isLoopbackHost(endpoint.hostname)))) {
     throw new Error("The profile endpoint must use HTTPS or loopback HTTP, with credentials supplied by the environment.");
   }
-  const profile = create(ProviderConfigurationSchema, { providerId: input.providerId, displayName: input.displayName, kind: ProviderKind.API_KEY, enabled: true,
+  const profile = create(ProviderConfigurationSchema, { providerId: input.providerId, displayName: input.displayName,
+    kind: runtime.keyless ? ProviderKind.LOCAL_KEYLESS : ProviderKind.API_KEY, enabled: true,
     version: create(EntityVersionSchema, { revision: { value: 0n } }),
-    runtimes: [{ ...runtime, credentialReferenceId, credentialOrigin: endpoint.origin }] });
+    runtimes: [{ ...runtime, ...(runtime.keyless ? {} : { credentialReferenceId, credentialOrigin: endpoint.origin }) }] });
   let modelIds: string[], protocol: string, selectedModelId: string | undefined;
+  let configuredRoute: ReturnType<typeof standaloneConfiguredRoute> | undefined;
   try {
     const entry = providerEntryFromProto(profile);
     const provider = entry.runtimes[0]!.provider;
@@ -89,7 +144,8 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
     }
     modelIds = provider.models.filter(isManagedChatModel).map(candidate => candidate.id);
     selectedModelId = model ?? defaultModelId ?? (modelIds.length === 1 ? modelIds[0] : undefined);
-    protocol = provider.models.find(candidate => candidate.id === selectedModelId)?.api ?? provider.api;
+    configuredRoute = selectedModelId && modelIds.includes(selectedModelId) ? standaloneConfiguredRoute(entry.runtimes[0]!, selectedModelId) : undefined;
+    protocol = configuredRoute?.providerProtocol ?? provider.api;
   } catch {
     throw new Error("The declared Provider configuration or model metadata is invalid for the " + backendId + " runtime.");
   }
@@ -97,11 +153,18 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
   if (modelIds.some(id => id === "*" || id === "latest")) throw new Error("The standalone profile requires exact chat model IDs.");
   const hash = createHash("sha256").update(toBinary(ProviderConfigurationSchema, input));
   if (deployment) hash.update("\0standalone-v1\0" + JSON.stringify(features));
+  if (expectedAgentVersion !== undefined) hash.update("\0agent-version\0" + expectedAgentVersion);
+  if (expectedHostInstructionsDigest !== undefined) hash.update("\0host-instructions\0" + expectedHostInstructionsDigest);
+  if (systemPromptFile !== undefined) hash.update("\0system-prompt\0" + JSON.stringify({ systemPromptFile, expectedSystemPromptDigest }));
+  if (compaction) hash.update("\0compaction\0" + JSON.stringify(compaction));
+  if (mcpServers?.length) hash.update("\0mcp-servers\0" + JSON.stringify(mcpServers));
   if (defaults.length) hash.update("\0default-models\0" + JSON.stringify(defaults.sort((a, b) => a.backendId.localeCompare(b.backendId))));
-  return { profile, modelIds, defaultModelId, selectedModelId, protocol, backendId, features, deployment, profileDigest: hash.digest("hex") };
+  return { profile, modelIds, defaultModelId, selectedModelId, configuredRoute, protocol, backendId, features, mcpServers,
+    expectedAgentVersion, expectedHostInstructionsDigest, systemPromptFile, expectedSystemPromptDigest, compaction, memory, deployment, profileDigest: hash.digest("hex") };
 }
 
-export function standaloneApiKey(profile: ProviderConfiguration): string {
+export function standaloneApiKey(profile: ProviderConfiguration): string | undefined {
+  if (profile.runtimes[0]!.keyless) return undefined;
   const key = process.env[profile.runtimes[0]!.apiKeyEnvironment];
   if (!key?.trim() || Buffer.byteLength(key) > 4096) throw new Error("The profile's API key environment value is unavailable or too large.");
   return key;
@@ -118,7 +181,15 @@ async function verifyPublishedPiVersion(): Promise<string> {
   throw new Error("The installed Pi CLI did not report its published package version.");
 }
 
-export async function verifyStandaloneRuntime(backendId: string): Promise<{ agentPackage: string; agentVersion: string; executable?: string }> {
+export async function verifyStandaloneRuntime(backendId: string, expectedAgentVersion?: string) {
+  const observed = await probeStandaloneRuntime(backendId);
+  if (expectedAgentVersion !== undefined && expectedAgentVersion !== observed.agentVersion) {
+    throw new Error("The native executable version differs from the version pinned in the deployment profile.");
+  }
+  return observed;
+}
+
+async function probeStandaloneRuntime(backendId: string): Promise<{ agentPackage: string; agentVersion: string; executable?: string }> {
   if (backendId === "pi") return { agentPackage: PUBLISHED_PI_PACKAGE_NAME, agentVersion: await verifyPublishedPiVersion() };
   if (backendId !== "codex" && backendId !== "claude-code") throw new Error("Unsupported standalone runtime.");
   const codex = backendId === "codex";
@@ -167,24 +238,32 @@ type StandaloneProfileCommand = "profile" | "doctor" | "verify-agent" | "capabil
 export async function runStandaloneProfileCommand(command: StandaloneProfileCommand, args: string[]): Promise<void> {
   const doctor = command === "doctor" || command === "verify-agent";
   const validate = command === "profile";
-  const generationUsage = "joko-orchestrator profile generate --manifest <file> --backend <id> --output <profile.json> [--model <id> | --default-model <id>] [--effort <level>] [--features attachments,projectContext,piProjectSkills]"
+  const generationUsage = "joko-orchestrator profile generate --manifest <file> --backend <id> --output <profile.json> [--model <id> | --default-model <id>] [--effort <level>] [--features attachments,projectContext,piProjectSkills,makerMemory,nativeMemory]"
     + "\nOn a Provider profile, --default-model saves the selected chat model while keeping the Backend's other models available."
-    + "\nFor a standalone package manifest, supply --provider <id> [--provider-name <name>] --base-url <url> --api <protocol> --api-key-env-var <name> --model <id>. Custom Pi models also require --context-limit N --max-output-tokens N. On package input, --effort declares a reasoning model with that default. On an existing Provider, choose a level supported by its selected model.";
+    + "\nDeployment profiles may declare systemPromptFile beside the profile or as an absolute path, and optionally expectedSystemPromptDigest (SHA-256). A bundle: resource requires --bundle-dir <directory>."
+    + "\nChoose makerMemory or nativeMemory with --features, or declare both booleans in a deployment. Codex and Claude support one memory owner at a time. On Pi, nativeMemory controls compaction digests when Maker Memory is enabled. These settings belong to this task's private service."
+    + '\nA Pi deployment can set piProjectSkillRoots, for example [".agents/skills","experiments/skills"]. Custom roots are relative to the Git checkout. Only SKILL.md packages inside the registered working directory can be approved. The .pi/skills and .agents/skills selectors use that working directory.'
+    + '\nPi and Claude deployment profiles can declare "compaction": { "enabled": true, "thresholdPct": 80 }. Use a percentage from 50 to 95. Pi requires whole percentages. A disabled override leaves the native threshold in effect.'
+    + "\nUse --mcp-config <services.json> to bind explicit Streamable HTTP services to this task. Each entry declares id, transport http, url and optional bearerTokenEnvVar or headerEnvVars. Use dedicated credential variables. Keep system paths, the shell and runtime home variables available to the Backend."
+    + "\nFor a standalone package manifest, supply --provider <id> [--provider-name <name>] --base-url <url> --api <protocol> --model <id>. Use --api-key-env-var <name> or declare a credential-free Pi Provider with --keyless. Custom Pi models also require --context-limit N --max-output-tokens N. On package input, --effort declares a reasoning model with that default. On an existing Provider, choose a level supported by its selected model.";
   if (validate && args[0] === "generate") {
     const option = { type: "string" } as const;
     const { values } = parseArgs({ args: args.slice(1), options: { manifest: option, backend: option, model: option, "default-model": option,
-      features: option, effort: option, output: option, provider: option, "provider-name": option, "base-url": option, api: option,
-      "api-key-env-var": option, "context-limit": option, "max-output-tokens": option, help: { type: "boolean" } } });
+      features: option, effort: option, output: option, provider: option, "provider-name": option, "base-url": option, api: option, "mcp-config": option, "bundle-dir": option,
+      "api-key-env-var": option, keyless: { type: "boolean" }, "context-limit": option, "max-output-tokens": option, help: { type: "boolean" } } });
     if (values.help) { process.stdout.write(generationUsage + "\n"); return; }
     if (!values.manifest || !values.backend || !values.output) throw new Error(generationUsage);
     requireStandalonePlatform();
     const manifest = await readProfileDocument(values.manifest);
     const packaged = manifest !== null && typeof manifest === "object" && Object.hasOwn(manifest, "capabilityCatalog");
     if (values["default-model"] !== undefined && (packaged || values.model !== undefined)) throw new Error(generationUsage);
-    if (!packaged && [values.provider, values["provider-name"], values["base-url"], values.api, values["api-key-env-var"], values["context-limit"],
+    if (!packaged && [values.provider, values["provider-name"], values["base-url"], values.api, values["api-key-env-var"], values.keyless, values["context-limit"],
       values["max-output-tokens"]].some(value => value !== undefined)) throw new Error("Route options require a standalone package manifest.");
     const input = packaged ? generateFromPackage(manifest, { ...values, backend: values.backend }) : manifest;
     const selected = resolveStandaloneProfile(input, values.model ?? values["default-model"], "", values.backend);
+    await readStandaloneProfilePrompt(values.manifest, selected.systemPromptFile, selected.expectedSystemPromptDigest, values["bundle-dir"]);
+    const systemPromptFile = rebaseStandalonePromptFile(selected.systemPromptFile, values.manifest, values.output);
+    const mcpServers = values["mcp-config"] === undefined ? selected.mcpServers : readStandaloneMcpServers(await readProfileDocument(values["mcp-config"]), selected.backendId);
     const runtime = selected.profile.runtimes[0]!;
     if (values.model !== undefined) runtime.models = runtime.models.filter(candidate => candidate.modelId === values.model);
     if (!packaged && values.effort !== undefined) {
@@ -195,44 +274,59 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
     const provider = toJson(ProviderConfigurationSchema, selected.profile);
     if (!packaged && values.effort !== undefined) resolveStandaloneProfile(provider, values.model, "", values.backend);
     const features = selectStandaloneFeatures(values.features, selected.features);
+    standaloneMemorySelection(features.makerMemory, features.nativeMemory, selected.backendId);
     if (features.piProjectSkills && selected.backendId !== "pi") throw new Error("Project Pi skills require the Pi Backend.");
+    if (features.piProjectSkills && features.piProjectSkillRoots?.length === 0) throw new Error("Enable at least one project Skill root.");
     const savedModelId = values["default-model"] ?? (values.model === undefined || values.model === selected.defaultModelId ? selected.defaultModelId : undefined);
     const defaultModels = savedModelId === undefined ? undefined : [{ backendId: selected.backendId, providerId: selected.profile.providerId, modelId: savedModelId }];
-    await writeStandaloneJson(values.output, selected.deployment || values.features !== undefined || defaultModels
-      ? { schemaVersion: 1, provider, ...features, defaultModels } : provider);
+    await writeStandaloneJson(values.output, selected.deployment || values.features !== undefined || defaultModels || mcpServers
+      ? { schemaVersion: 1, provider, ...features, defaultModels, mcpServers, expectedAgentVersion: selected.expectedAgentVersion,
+        expectedHostInstructionsDigest: selected.expectedHostInstructionsDigest, systemPromptFile, expectedSystemPromptDigest: selected.expectedSystemPromptDigest,
+        compaction: selected.compaction } : provider);
     const sourceDigest = packaged ? createHash("sha256").update(JSON.stringify(manifest)).digest("hex") : selected.profileDigest;
     process.stdout.write(JSON.stringify({ ok: true, backendId: selected.backendId, sourceDigest, output: values.output }) + "\n");
     return;
   }
-  const usage = `joko-orchestrator ${validate ? "profile validate" : command} --profile <provider.json> [--backend <id>] [--model <id>]${doctor ? " [--output-dir <new-directory>]" : ""}`
+  const usage = `joko-orchestrator ${validate ? "profile validate" : command} --profile <provider.json> [--backend <id>] [--model <id>] [--bundle-dir <directory>]${doctor ? " [--output-dir <new-directory>]" : ""}`
     + (validate ? "\n" + generationUsage : command === "capabilities" ? "\njoko-orchestrator capabilities --manifest <standalone-manifest.json>" : "");
   if (validate && args[0] !== "validate" && args[0] !== "--help") throw new Error(usage);
   const { values } = parseArgs({ args: validate && args[0] === "validate" ? args.slice(1) : args, options: {
-    profile: { type: "string" }, manifest: { type: "string" }, model: { type: "string" }, backend: { type: "string" }, help: { type: "boolean" }, "output-dir": { type: "string" }
+    profile: { type: "string" }, manifest: { type: "string" }, model: { type: "string" }, backend: { type: "string" }, help: { type: "boolean" }, "output-dir": { type: "string" },
+    "bundle-dir": { type: "string" }
   } });
   if (values.help) { process.stdout.write(usage + "\n"); return; }
   if (values.manifest !== undefined) {
-    if (command !== "capabilities" || [values.profile, values.backend, values.model, values["output-dir"]].some(value => value !== undefined)) throw new Error(usage);
+    if (command !== "capabilities" || [values.profile, values.backend, values.model, values["output-dir"], values["bundle-dir"]].some(value => value !== undefined)) throw new Error(usage);
     requireStandalonePlatform();
     process.stdout.write(JSON.stringify(discoverStandaloneCatalog(await readProfileDocument(values.manifest))) + "\n");
     return;
   }
   if (!values.profile || !doctor && values["output-dir"] !== undefined) throw new Error(usage);
   requireStandalonePlatform();
-  const { profile, modelIds, defaultModelId, selectedModelId, profileDigest, backendId, protocol, features } = await readStandaloneProfile(values.profile, values.model, "", values.backend);
+  const { profile, modelIds, defaultModelId, selectedModelId, configuredRoute, profileDigest, backendId, protocol, features, mcpServers, expectedAgentVersion, compaction, systemPrompt, memory }
+    = await readStandaloneProfile(values.profile, values.model, "", values.backend, values["bundle-dir"]);
   const key = process.env[profile.runtimes[0]!.apiKeyEnvironment];
   const publicId = (id: string) => redactSecrets(key ? id.replaceAll(key, "[REDACTED]") : id);
-  const identity = { profileDigest, backendId, providerId: publicId(profile.providerId) };
+  const identity = { profileDigest, hostInstructionsDigest, backendId, providerId: publicId(profile.providerId),
+    ...(systemPrompt && { systemPromptDigest: systemPrompt.digest }),
+    ...memory,
+    requiredCredentialSource: profile.runtimes[0]!.keyless ? "none" : "environment",
+    ...(expectedAgentVersion === undefined ? {} : { expectedAgentVersion }),
+    ...(compaction && { compaction }),
+    ...(mcpServers?.length ? { mcpServers: standaloneMcpProfileEvidence(mcpServers) } : {}),
+    ...(selectedModelId ? { selectedModelId: publicId(selectedModelId), configuredRoute } : { requiresModelSelection: true }) };
   const agentPackage = backendId === "pi" ? PUBLISHED_PI_PACKAGE_NAME : backendId === "codex" ? "@openai/codex" : CLAUDE_AGENT_SDK_PACKAGE;
   let report: object;
   if (doctor) {
+    requireStandaloneSelectedModel(selectedModelId);
     standaloneApiKey(profile);
-    const { agentVersion } = await verifyStandaloneRuntime(backendId);
+    if (mcpServers) standaloneMcpBindings(mcpServers, process.env);
+    const { agentVersion } = await verifyStandaloneRuntime(backendId, expectedAgentVersion);
     if (values["output-dir"] !== undefined) {
       try { await checkNewOutputDirectory(values["output-dir"]); }
       catch { throw new Error("Choose a new standalone output directory with a writable parent."); }
     }
-    report = { ok: true, ...identity, checks: { agentPackage, agentVersion, authEnvironment: true,
+    report = { ok: true, ...identity, checks: { agentPackage, agentVersion, authEnvironment: !profile.runtimes[0]!.keyless,
       endpointConfigured: true, outputDirectory: values["output-dir"] ? "available" : "not-requested" } };
   } else if (validate) {
     report = { ok: true, ...identity };
@@ -244,8 +338,9 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
     report = { ...identity, contractVersion: 1, platform: "linux-x64", transport, providerProtocol: protocol, ...(defaultEffort ? { defaultEffort } : {}),
       supportedModelIds: modelIds.map(publicId), ...(defaultModelId && { defaultModelId: publicId(defaultModelId) }),
       permissionMode: "ask", trustWorkspaceByDefault: false, supportedFeatures: standaloneBackendFeatures(backendId), ...features,
+      customMcp: { transports: ["streamable-http"], credentials: "environment", perServerTimeouts: backendId === "pi" },
       inputModalities: ["text", ...(features.inputPolicy.attachments ? ["file", ...(images ? ["image"] : [])] : [])],
-      ...(command === "compatibility-report" ? { agentPackage, requiredCredentialSource: "environment",
+      ...(command === "compatibility-report" ? { agentPackage,
         nodeVersion: process.versions.node, outputDirectory: "new-private-directory" } : {}),
       maxTurns: standaloneTurnLimit, timeoutOwners: ["headless", "external"], defaultTurnTimeoutMs: standaloneDefaultTimeoutMs, artifacts: ["result.json", "trace.jsonl"] };
   }

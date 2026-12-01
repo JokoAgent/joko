@@ -18,6 +18,7 @@ export {
   CLAUDE_MANAGED_AGENT_SERVER,
   CLAUDE_MANAGED_AGENT_TOOL,
   CLAUDE_MANAGED_AGENT_TOOL_NAME,
+  claudeMcpServerName,
   claudeInputDispatchFence,
   type ClaudeRemoteDerivationCleanup,
   type ClaudeRemoteDerivationCleanupCatalog,

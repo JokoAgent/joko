@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CLAUDE_AGENT_SDK_CLI_VERSION } from "./cli-version.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createProductMcpModelServers, type ClaudeSdkMcpModelServer } from "./mcp-model-server.js";
 export type { ClaudeSdkMcpModelServer } from "./mcp-model-server.js";
@@ -40,10 +41,7 @@ import {
 
 export const CLAUDE_AGENT_SDK_PACKAGE = "@anthropic-ai/claude-agent-sdk";
 export const CLAUDE_AGENT_SDK_VERSION = "0.3.321";
-/** The fixed SDK package metadata binds its bundled executable to this exact
- * CLI version. This is authoritative only while no executable override is
- * supplied; an override must still prove its own version through a live init. */
-export const CLAUDE_AGENT_SDK_CLI_VERSION = "2.1.321";
+export { CLAUDE_AGENT_SDK_CLI_VERSION };
 export const CLAUDE_MANAGED_AGENT_SERVER = "joko_managed_subagent";
 export const CLAUDE_MANAGED_AGENT_TOOL = "delegate";
 export const CLAUDE_MANAGED_AGENT_TOOL_NAME = `mcp__${CLAUDE_MANAGED_AGENT_SERVER}__${CLAUDE_MANAGED_AGENT_TOOL}`;

@@ -2882,11 +2882,14 @@ function sameBridgeToolPolicyDeclaration(
 }
 
 export class SdkMcpClientFactory implements McpClientFactory {
-  constructor(private readonly connectionTimeoutMs = 30_000) {
+  constructor(private readonly connectionTimeoutMs = 30_000, private readonly requestTimeoutMs?: number) {
     if (!Number.isSafeInteger(connectionTimeoutMs) || connectionTimeoutMs <= 0) throw new Error("MCP connection timeout must be positive.");
+    if (requestTimeoutMs !== undefined && (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs <= 0)) throw new Error("MCP request timeout must be positive.");
   }
 
   async connect(input: McpClientFactoryInput): Promise<McpClientConnection> {
+    const requestOptions = (signal?: AbortSignal) => this.requestTimeoutMs === undefined
+      ? signal === undefined ? undefined : { signal } : { signal, timeout: this.requestTimeoutMs };
     let appConnection: AppConnection | undefined;
     const client = new Client({ name: "joko-orchestrator", version: "0.1.0" }, {
       capabilities: input.config.transport === "stdio" ? {} : { extensions: { [MCP_APPS_EXTENSION]: { mimeTypes: [RESOURCE_MIME_TYPE] } } }
@@ -2939,7 +2942,7 @@ export class SdkMcpClientFactory implements McpClientFactory {
     try {
       input.assertCurrent?.();
       await Promise.race([
-        client.connect(transport),
+        client.connect(transport, { timeout: this.connectionTimeoutMs }),
         new Promise<never>((_resolve, reject) => {
           timeout = setTimeout(() => reject(new Error("MCP connection timed out.")), this.connectionTimeoutMs);
         })
@@ -2963,7 +2966,7 @@ export class SdkMcpClientFactory implements McpClientFactory {
         if (client.getServerCapabilities()?.tools === undefined) return { tools: [] };
         const result = await client.listTools(
           cursor === undefined ? undefined : { cursor },
-          signal === undefined ? undefined : { signal }
+          requestOptions(signal)
         );
         return {
           tools: result.tools,
@@ -2971,7 +2974,7 @@ export class SdkMcpClientFactory implements McpClientFactory {
         };
       },
       async callTool(name, arguments_, signal) {
-        const result = await client.callTool({ name, arguments: { ...arguments_ } }, undefined, signal === undefined ? undefined : { signal });
+        const result = await client.callTool({ name, arguments: { ...arguments_ } }, undefined, requestOptions(signal));
         if ("toolResult" in result) return { content: [{ type: "text", text: JSON.stringify(result.toolResult) }], isError: false };
         return {
           content: result.content,
@@ -2982,7 +2985,7 @@ export class SdkMcpClientFactory implements McpClientFactory {
       },
       async readResource(uri, signal) {
         if (client.getServerCapabilities()?.resources === undefined) throw new Error("MCP server does not support reading result resources.");
-        return client.readResource({ uri }, { signal });
+        return client.readResource({ uri }, requestOptions(signal));
       },
       close: async () => { await appConnection?.close(); await client.close(); }
     };

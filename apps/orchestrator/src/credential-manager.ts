@@ -3252,6 +3252,8 @@ function secretFragments(secret: string): readonly string[] {
   } catch {
     // Ordinary API keys and opaque strings are already covered as a whole.
   }
+  const bearer = /^Bearer ([^\s]+)$/iu.exec(secret);
+  if (bearer) fragments.add(bearer[1]!);
   return [...fragments].sort((left, right) => right.length - left.length);
 }
 

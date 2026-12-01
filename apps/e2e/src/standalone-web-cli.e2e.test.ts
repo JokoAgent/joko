@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 
 import { create, fromBinary, fromJson, type JsonValue, type MessageInitShape } from "@bufbuild/protobuf";
 import {
-  ListRuntimeCommandsRequestSchema, MessageRole, ModelInputModality, OperationMutationSchema, OperationState, OwnerSnapshotScopeSchema,
+  ANSWER_DELIVERY_PROMPT, ListRuntimeCommandsRequestSchema, MessageRole, ModelInputModality, OperationMutationSchema, OperationState, OwnerSnapshotScopeSchema,
   ProviderApiCompatibility, ProviderConfigurationSchema, ProviderKind, RunState, RunUsageSummarySchema,
   SessionSnapshotScopeSchema, SnapshotScopeSchema, SubmitOperationRequestSchema
 } from "@joko/contracts";
@@ -18,6 +18,7 @@ import { chromium, type BrowserContext, type Page, type Request } from "playwrig
 import { expect, it } from "vitest";
 
 import { createE2eClients } from "./connect-clients.js";
+import { standaloneMcpFixture, standaloneMcpResponder } from "./standalone-mcp-fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import {
   REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture, startLocalProvider, type CapturedProviderRequest
@@ -33,7 +34,10 @@ const secondPrompt = "Confirm this recovered task can accept a second input.";
 const controlledReply = "Controlled local Provider reply through the production Pi CLI.";
 
 const taskIt = process.env.JOKO_STANDALONE_WEB_CLI === "1" && process.platform === "linux" && process.arch === "x64" ? it : it.skip;
-it("loads the standalone project's exact Skill revisions through a trusted native Pi Session", { timeout: 120_000 }, async () => {
+it.each([
+  { selector: "default roots", roots: undefined, expected: ["standalone-agent-rule", "standalone-pi-rule"] },
+  { selector: "deployment roots", roots: [".agents/skills", "experiments/skills", "experiments/skills/standalone-custom-rule"], expected: ["standalone-agent-rule", "standalone-custom-rule"] }
+])("loads the standalone project's exact Skill revisions through a trusted native Pi Session ($selector)", { timeout: 120_000 }, async ({ roots, expected }) => {
   const { approveStandaloneProjectSkills, standaloneProjectSkillReceipt } = await import(new URL("../../orchestrator/src/standalone-project-skills.ts", import.meta.url).href);
   const fixture = await RealPiSystemFixture.start({ enableInternalServer: true });
   try {
@@ -44,7 +48,7 @@ it("loads the standalone project's exact Skill revisions through a trusted nativ
         const operation = await submit(clients.operation, connectionId, create(OperationMutationSchema, mutation));
         expect(operation.state, operation.error?.message).toBe(OperationState.SUCCEEDED);
         return operation.result?.payload;
-      });
+      }, roots);
     const prepareSkill = async (directory: string, name: string) => {
       const root = join(fixture.workspaceDirectory, directory, "skills", name);
       await mkdir(root, { recursive: true });
@@ -52,6 +56,10 @@ it("loads the standalone project's exact Skill revisions through a trusted nativ
     };
     await prepareSkill(".pi", "standalone-pi-rule");
     await prepareSkill(".agents", "standalone-agent-rule");
+    await prepareSkill("experiments", "standalone-custom-rule");
+    await writeFile(join(fixture.workspaceDirectory, "experiments", "skills", "SKILL.md"),
+      "---\nname: enclosing-directory\ndescription: Do not grant the enclosing directory as a package.\n---\n");
+    if (roots) execFileSync("git", ["init", "--quiet"], { cwd: fixture.workspaceDirectory });
     await mkdir(join(fixture.workspaceDirectory, ".pi", "prompts"));
     await writeFile(join(fixture.workspaceDirectory, ".pi", "prompts", "ambient.md"), "Unselected project prompt.");
     await expect(approve()).rejects.toThrow("trusted");
@@ -61,7 +69,7 @@ it("loads the standalone project's exact Skill revisions through a trusted nativ
     }));
     expect(trust.state, trust.error?.message).toBe(OperationState.SUCCEEDED);
     const approved = await approve();
-    expect(approved.map(skill => skill.name).sort()).toEqual(["standalone-agent-rule", "standalone-pi-rule"]);
+    expect(approved.map(skill => skill.name).sort()).toEqual(expected);
     expect(fixture.application.piResources!.list({ targetId: target.targetId }).map(item => item.kind)).toEqual(["skill", "skill"]);
     const created = await submit(clients.operation, connectionId, createSessionMutation({
       backendId: "pi", targetId: target.targetId, providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID
@@ -74,9 +82,11 @@ it("loads the standalone project's exact Skill revisions through a trusted nativ
     const runId = queueRunIdFrom(await submit(clients.operation, connectionId, sendInputMutation(sessionId, generation, "List available project rules.")));
     await pollOwned(() => clients.run.getRun({ runId }), response => response.run?.state === RunState.SUCCEEDED, "native standalone project rule response", 40_000);
     const messages = JSON.stringify(fixture.providerRequests.at(-1)?.body.messages);
-    expect(messages).toContain("Description for standalone-agent-rule.");
-    expect(messages).toContain("Description for standalone-pi-rule.");
+    for (const name of ["standalone-agent-rule", "standalone-pi-rule", "standalone-custom-rule"]) {
+      expect(messages.includes(`Description for ${name}.`)).toBe(expected.includes(name));
+    }
     expect(messages).not.toContain("Unselected project prompt.");
+    expect(messages).not.toContain("Do not grant the enclosing directory as a package.");
   } finally { await fixture.close(); }
 });
 
@@ -122,11 +132,12 @@ it("records the admitted trial inputs while the native Pi read tool uses the liv
   try {
     const ws = fixture.application.config.workspace;
     const profilePath = join(fixture.rootDirectory, "trial-provider.json");
+    const modelEndpoint = `http://127.0.0.1:${fixture.providerPort}/v1`;
     await writeFile(profilePath, JSON.stringify({ providerId: "working-tree", displayName: "Trial workspace", runtimes: [{
-      backendId: "pi", apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: `http://127.0.0.1:${fixture.providerPort}/v1`,
-      apiKeyEnvironment: "JOKO_FIXTURE_KEY", models: [{ modelId: REAL_PI_MODEL_ID, contextWindowTokens: "16384", maximumOutputTokens: "1024" }]
+      backendId: "pi", apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: modelEndpoint + "/unused",
+      apiKeyEnvironment: "JOKO_FIXTURE_KEY", models: [{ modelId: REAL_PI_MODEL_ID, endpoint: modelEndpoint, contextWindowTokens: "16384", maximumOutputTokens: "1024" }]
     }] }));
-    const { profile, profileDigest } = await readStandaloneProfile(profilePath, REAL_PI_MODEL_ID, "cred_standalone_working_tree");
+    const { profile, profileDigest, configuredRoute } = await readStandaloneProfile(profilePath, REAL_PI_MODEL_ID, "cred_standalone_working_tree");
     const manifest = { schemaVersion: 1, board: "same-model-harness", dataset: { name: "tree", revision: "operator-v1", taskIds: ["read"] },
       variants: [{ id: "pi", supportedModelIds: [REAL_PI_MODEL_ID] }], modelIds: [REAL_PI_MODEL_ID], repetitions: 1, seed: 1 };
     const trial = frozenTrialDefinition(manifest, evaluationPlan(manifest, "plain").cells[0].cellId);
@@ -143,10 +154,13 @@ it("records the admitted trial inputs while the native Pi read tool uses the liv
       }
     }, 40_000, signal, JSON.stringify);
     expect(result.status).toBe("completed");
+    expect(configuredRoute).toEqual({ providerProtocol: "openai-completions", baseUrlSource: "model", baseUrlSha256: sha(modelEndpoint) });
+    expect(result.configuredRoute).toEqual(configuredRoute);
     expect(result.modelIdentity).toEqual({ observedModels: [REAL_PI_MODEL_ID], actualModelId: REAL_PI_MODEL_ID, modelSource: "native-event",
       requestIds: [], requestIdsSource: "unknown", upstreamProvider: null, upstreamProviderSource: "unknown", gatewayAttested: false, truncated: false });
     const { clients } = await fixture.pair("Read original trial identities");
     const session = (await clients.session.getSession({ sessionId: result.sessionId })).session!;
+    expect(session.model?.model).toMatchObject({ providerId: result.providerId, modelId: result.modelId });
     const target = (await clients.target.getTarget({ targetId: session.targetId })).target!;
     expect(result.workspace).toEqual({ workspaceId: target.workspaceId, targetId: session.targetId, trusted: ws.trusted, treeSnapshot: "unobserved" });
     expect(result.frozenTurns).toEqual([{ textSha256: sha(prompt), attachments: [
@@ -155,9 +169,151 @@ it("records the admitted trial inputs while the native Pi read tool uses the liv
     expect(JSON.stringify(result)).not.toContain(JSON.stringify(ws.root).slice(1, -1));
     const messages = fixture.providerRequests.map(request => JSON.stringify(request.body.messages));
     expect(messages).toHaveLength(2);
+    expect(fixture.providerRequests.every(request => request.url === "/v1/chat/completions" && request.body.model === REAL_PI_MODEL_ID)).toBe(true);
     expect(messages[0]).not.toContain(ambient);
     expect(messages[1]).toContain(ambient);
   } finally { await fixture.close(); }
+});
+
+it.each(["initialize", "call"] as const)("uses the selected Pi MCP deadline for an outstanding %s request", { timeout: 20_000 }, async stage => {
+  const { standaloneMcpFactory } = await import(new URL("../../orchestrator/src/standalone-mcp-runtime.ts", import.meta.url).href);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const remote = await standaloneMcpFixture({ [stage]: gate });
+  let close: (() => Promise<void>) | undefined;
+  try {
+    const factory = standaloneMcpFactory("pi", [{ ...remote.entry, startupTimeoutMs: stage === "initialize" ? 750 : 5_000, requestTimeoutMs: 750 }]);
+    const connecting = factory.connect({ config: { id: remote.entry.id, displayName: "Deadline fixture", enabled: true, transport: "streamable_http",
+      endpoint: remote.entry.url, credentialBindings: [{ target: "header", name: "Authorization", credentialReferenceId: "bearer" },
+        { target: "header", name: "X-Project-Key", credentialReferenceId: "project" }] }, generation: 1,
+      credentials: { "header:Authorization": "Bearer " + remote.bearer, "header:X-Project-Key": remote.header }, onClose: () => {}, onError: () => {} });
+    if (stage === "initialize") {
+      await expect(connecting).rejects.toThrow(/timed?\s*out/iu);
+      expect(remote.methods).toContain("POST");
+      expect(remote.calls).toEqual([]);
+    } else {
+      const connection = await connecting;
+      close = () => connection.close();
+      expect(await connection.listTools()).toMatchObject({ tools: [{ name: "mark" }] });
+      await expect(connection.callTool("mark", { value: "outstanding" })).rejects.toThrow(/timed?\s*out/iu);
+      expect(remote.calls).toEqual(["outstanding"]);
+    }
+  } finally { release(); await close?.(); await remote.close(); }
+});
+
+const verifiedCodex = process.env.GITHUB_ACTIONS === "true" ? process.env.JOKO_CODEX_HOSTED_TEST_BINARY : undefined;
+const standaloneMcpBackends = ["pi", "claude-code", ...(verifiedCodex ? ["codex"] : [])];
+it.each(standaloneMcpBackends)("fences an external standalone MCP tool to its native %s approval and retires the service's header credentials", { timeout: 110_000 }, async backendId => {
+  const { connectStandaloneTask } = await import(new URL("../../orchestrator/src/standalone-task-connection.ts", import.meta.url).href);
+  const { executeStandaloneTask } = await import(new URL("../../orchestrator/src/standalone-task.ts", import.meta.url).href);
+  const { readStandaloneProfile } = await import(new URL("../../orchestrator/src/standalone-profile.ts", import.meta.url).href);
+  const { standaloneMcpBindings } = await import(new URL("../../orchestrator/src/standalone-mcp-config.ts", import.meta.url).href);
+  const { provisionStandaloneMcp } = await import(new URL("../../orchestrator/src/standalone-mcp-runtime.ts", import.meta.url).href);
+  const remote = await standaloneMcpFixture();
+  const anthropic = backendId === "claude-code", modelId = anthropic ? "claude-sonnet-4-6" : REAL_PI_MODEL_ID;
+  const fixture = await RealPiSystemFixture.start({ enableInternalServer: true, standaloneRuntime: true,
+    codexExecutable: backendId === "codex" ? verifiedCodex : undefined, providerApi: anthropic ? "anthropic-messages" : "openai-completions",
+    providerResponder: standaloneMcpResponder("after-approval") });
+  try {
+    const file = join(fixture.rootDirectory, "mcp-profile.json");
+    const provider = { providerId: "scored-inference", displayName: "Standalone inference", runtimes: [{ backendId,
+      apiCompatibility: anthropic ? "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES" : "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS",
+      endpoint: `http://127.0.0.1:${fixture.providerPort}` + (anthropic ? "" : "/v1"), apiKeyEnvironment: "FIXTURE_KEY",
+      models: [{ modelId, contextWindowTokens: "64000", maximumOutputTokens: "4096" }] }] };
+    await writeFile(file, JSON.stringify({ schemaVersion: 1, provider, mcpServers: [remote.entry] }));
+    const { mcpServers, profile } = await readStandaloneProfile(file, modelId, "cred_mcp_standalone");
+    const signal = new AbortController().signal, owner = connectStandaloneTask(fixture.application, signal);
+    const mcp = await provisionStandaloneMcp(owner, standaloneMcpBindings(mcpServers, remote.environment), backendId);
+    const prompts: string[] = [];
+    try {
+      const targetId = fixture.application.config.workspace.id + (backendId === "pi" ? "" : ":" + backendId);
+      const { result, trace } = await executeStandaloneTask(fixture.application, targetId, profile, modelId, "separate-inference-key",
+        { turns: [{ text: "Use the marker tool.", attachments: [] }], maximumBytes: 1024, prompt: undefined, piProjectSkills: false, trial: undefined,
+          profileDigest: "", projectContext: { status: "disabled" }, agentVersion: "", openOutput: async () => {}, mcp,
+          askMcp: async (request: string, choices: string[]) => {
+            prompts.push(request);
+            expect(remote.calls).toEqual([]);
+            expect(choices).toContain("allow");
+            return "allow";
+          } }, 45_000, signal, JSON.stringify, owner);
+      const originalInteractions = fixture.application.store.listInteractions({ sessionId: result.sessionId }).map(item => ({ kind: item.payload.kind,
+        tool: item.payload.kind === "permission" ? item.payload.toolName : undefined, state: item.status, attemptId: item.attemptId, runId: item.runId }));
+      expect(prompts, JSON.stringify({ status: result.status, nativeStates: result.turns, interactions: originalInteractions })).toHaveLength(1);
+      expect(JSON.parse(prompts[0]!)).toMatchObject({ serverId: remote.entry.id, toolName: "mark", sessionId: result.sessionId,
+        runId: result.turns[0].runId, attemptId: result.turns[0].attemptId });
+      expect(result).toMatchObject({ status: "completed", mcpServers: [{ id: remote.entry.id, toolCount: 1, catalogSha256: expect.stringMatching(/^[a-f0-9]{64}$/u) }] });
+      expect(remote.calls).toEqual(["after-approval"]);
+      const wire = JSON.stringify(fixture.providerRequests);
+      expect(wire).toContain("__mark");
+      expect(wire).toContain("Recorded user approval.");
+      expect(wire + trace + prompts.join("")).not.toContain(remote.bearer);
+      expect(wire + trace + prompts.join("")).not.toContain(remote.header);
+    } finally { await mcp.close(); }
+    expect(fixture.application.credentials!.list().filter(item => item.providerId === remote.entry.id)).toEqual([]);
+    expect(fixture.application.mcpRouter!.list().some(server => server.id === remote.entry.id)).toBe(false);
+    await expect(fixture.application.mcpRouter!.callTool({ serverId: remote.entry.id, toolName: "mark", arguments: { value: "retired" },
+      expectedGeneration: Number(mcp.receipts[0].runtimeGeneration) })).rejects.toThrow();
+    expect(remote.calls).toEqual(["after-approval"]);
+  } finally { await fixture.close(); await remote.close(); }
+});
+
+taskIt.each(standaloneMcpBackends)("selects a standalone MCP service in the installed profile and asks before the native %s tool can run", { timeout: 180_000 }, async backendId => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-standalone-mcp-cli-")));
+  const remote = await standaloneMcpFixture();
+  const staged = process.env.JOKO_STANDALONE_ORCHESTRATOR_ENTRY?.trim(), executable = staged || process.execPath;
+  const loader = staged ? [] : ["--import", import.meta.resolve("tsx"), standaloneCliEntry];
+  const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root, FIXTURE_INFERENCE_KEY: "separate-inference-key",
+    JOKO_CODEX_EXECUTABLE: backendId === "codex" ? verifiedCodex : undefined,
+    JOKO_DATA_DIR: join(root, "regular-service"), ...remote.environment };
+  const invoke = async (...args: string[]) => JSON.parse((await promisify(execFile)(executable, [...loader, ...args], { cwd: root, env, timeout: 60_000 })).stdout);
+  const requests: CapturedProviderRequest[] = [];
+  let server: Server | undefined;
+  try {
+    const anthropic = backendId === "claude-code", modelId = anthropic ? "claude-sonnet-4-6" : REAL_PI_MODEL_ID;
+    server = await startLocalProvider(requests, undefined, undefined, [], standaloneMcpResponder("from-cli"), anthropic ? "anthropic-messages" : "openai-completions");
+    const runtime = { backendId, apiCompatibility: anthropic ? "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES" : "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS",
+      endpoint: "http://127.0.0.1:" + (server.address() as AddressInfo).port + (anthropic ? "" : "/v1"), apiKeyEnvironment: "FIXTURE_INFERENCE_KEY",
+      models: [{ modelId, contextWindowTokens: "64000", maximumOutputTokens: "4096" }] };
+    await writeFile(join(root, "provider.json"), JSON.stringify({ providerId: "trial-inference", displayName: "Scored runtime", runtimes: [runtime] }));
+    const deadlines = backendId === "pi" ? { startupTimeoutMs: 8_000, requestTimeoutMs: 12_000 } : {};
+    await writeFile(join(root, "mcp.json"), JSON.stringify([{ ...remote.entry, ...deadlines }]));
+    await invoke("profile", "generate", "--manifest", "provider.json", "--backend", backendId, "--mcp-config", "mcp.json", "--output", "deployment.json");
+    const doctor = await invoke("doctor", "--profile", "deployment.json");
+    expect(doctor).toMatchObject({ ok: true, mcpServers: [{ id: remote.entry.id, ...deadlines }] });
+    expect(remote.methods).toEqual([]);
+    const args = ["run-task", "--profile", "deployment.json", "--task", "Use the marker tool.", "--timeout-ms", "45000"];
+    await expect(invoke(...args, "--output-dir", "unattended")).rejects.toMatchObject({ code: 1 });
+    expect(JSON.parse(await readFile(join(root, "unattended", "result.json"), "utf8"))).toMatchObject({ status: "action-required" });
+    expect(remote.calls).toEqual([]);
+    let prompt = "";
+    const answered = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+      const child = execFile(executable, [...loader, ...args, "--output-dir", "approved", "--interactive"], { cwd: root, env, timeout: 75_000, encoding: "utf8" },
+        (error, stdout, stderr) => { if (error) reject(error); else resolve({ stdout, stderr }); });
+      let sent = false;
+      child.stderr!.on("data", (chunk: Buffer | string) => {
+        prompt += chunk.toString();
+        if (!sent && prompt.includes("for this call: ")) {
+          sent = true;
+          child.stdin!.end("allow\n");
+        }
+      });
+    });
+    const result = JSON.parse(answered.stdout);
+    expect(result).toMatchObject({ status: "completed", mcpServers: [{ ...doctor.mcpServers[0], toolCount: 1, runtimeGeneration: expect.any(String) }] });
+    expect(result).toEqual(JSON.parse(await readFile(join(root, "approved", "result.json"), "utf8")));
+    expect(answered.stderr).toContain(result.turns[0].attemptId);
+    expect(remote.calls).toEqual(["from-cli"]);
+    const wire = JSON.stringify(requests) + answered.stdout + answered.stderr + await readFile(join(root, "approved", "trace.jsonl"), "utf8");
+    expect(wire).toContain("Recorded user approval.");
+    expect(wire).not.toContain(remote.bearer);
+    expect(wire).not.toContain(remote.header);
+    expect((await readdir(root)).filter(name => name.startsWith("joko-task-run-"))).toEqual([]);
+    await expect(stat(env.JOKO_DATA_DIR)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    if (server) { server.closeAllConnections(); await new Promise<void>(resolve => server!.close(() => resolve())); }
+    await remote.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 taskIt("checks installed standalone profiles, runtime credentials and output readiness before any task", { timeout: 180_000 }, async () => {
@@ -180,6 +336,7 @@ taskIt("checks installed standalone profiles, runtime credentials and output rea
     });
     expect(help.stdout).toContain("profile validate");
     expect(help.stdout).toContain("verify-agent");
+    expect(help.stdout).toContain("version");
     const input = { providerId: "standalone-profile", displayName: "Standalone profile", runtimes: [{
       backendId: "pi", apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: "http://127.0.0.1:1/v1",
       apiKeyEnvironment: "JOKO_STANDALONE_FIXTURE_KEY", models: [{ modelId: "text-model" }, { modelId: "speech-model", mode: "audio_speech" }]
@@ -195,6 +352,15 @@ taskIt("checks installed standalone profiles, runtime credentials and output rea
     })).stdout);
     const packageManifest = join(dirname(staged || standaloneCliEntry), "standalone-manifest.json");
     const installedManifest = JSON.parse(await readFile(packageManifest, "utf8"));
+    const hostDigest = createHash("sha256").update(ANSWER_DELIVERY_PROMPT).digest("hex");
+    expect(installedManifest.hostInstructionsDigest).toBe(hostDigest);
+    const metadata = JSON.parse(await readFile(resolve(dirname(packageManifest), "..", "package.json"), "utf8"));
+    const version = JSON.parse((await promisify(execFile)(staged || process.execPath, [...loader, "version"], {
+      cwd: root, timeout: 30_000, encoding: "utf8", env: { PATH: process.env.PATH, JOKO_DATA_DIR: join(root, "service") }
+    })).stdout);
+    expect(version).toEqual({ name: metadata.name, version: metadata.version, backends: installedManifest.capabilityCatalog.harnesses.map((entry: { backend: string }) => entry.backend) });
+    expect(version.version).toBe(installedManifest.version);
+    await expect(stat(join(root, "service"))).rejects.toMatchObject({ code: "ENOENT" });
     for (const command of Object.values(installedManifest.commands) as { path: string; sha256: string }[]) {
       const binary = await readFile(resolve(dirname(packageManifest), "..", command.path));
       expect(command.sha256).toBe(createHash("sha256").update(binary).digest("hex"));
@@ -203,24 +369,37 @@ taskIt("checks installed standalone profiles, runtime credentials and output rea
     expect(discovered.harnesses.map((item: { backend: string; status: string }) => [item.backend, item.status]))
       .toEqual([["pi", "SUPPORTED"], ["codex", "SUPPORTED"], ["claude-code", "SUPPORTED"]]);
     expect(discovered.features.attachments).toMatchObject({ supported: true, default: false });
+    const piVersion = discovered.harnesses.find((entry: { backend: string }) => entry.backend === "pi").agentVersion;
+    for (const entry of discovered.harnesses) expect(entry.agentVersion).toMatch(/^\d+\.\d+\.\d+/u);
     const generated = join(root, "generated.json");
     const route = ["--backend", "pi", "--provider", "standalone-profile", "--base-url", "http://127.0.0.1:1/v1", "--api", "openai-completions",
       "--api-key-env-var", "JOKO_STANDALONE_FIXTURE_KEY", "--model", "custom", "--context-limit", "16384", "--max-output-tokens", "1024", "--output", generated];
     expect(discovered.harnesses.map((item: { features: string[] }) => item.features.includes("piProjectSkills"))).toEqual([true, false, false]);
     expect(await packageCommand("profile", "generate", "--manifest", packageManifest, ...route, "--features", "attachments,piProjectSkills", "--effort", "low")).toMatchObject({ ok: true, backendId: "pi" });
     expect(await packageCommand("capabilities", "--profile", generated)).toMatchObject({ supportedModelIds: ["custom"],
-      inputModalities: ["text", "file"], inputPolicy: { attachments: true }, piProjectSkills: true, defaultEffort: "low" });
+      inputModalities: ["text", "file"], inputPolicy: { attachments: true }, piProjectSkills: true, defaultEffort: "low", expectedAgentVersion: piVersion });
     await expect(packageCommand("run-task", "--profile", generated, "--task", "Check my project", "--output-dir", output))
       .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("--trust-workspace") });
     await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
     const original = await readFile(generated, "utf8");
+    expect(JSON.parse(original).expectedHostInstructionsDigest).toBe(hostDigest);
     await expect(packageCommand("profile", "generate", "--manifest", packageManifest, ...route, "--effort", "ultra")).rejects.toMatchObject({ code: 1 });
     await expect(packageCommand("profile", "generate", "--manifest", profile, "--backend", "pi", "--model", "text-model", "--effort", "high", "--output", generated))
       .rejects.toMatchObject({ code: 1 });
     expect(await readFile(generated, "utf8")).toBe(original);
-    const derived = join(root, "derived.json");
-    await packageCommand("profile", "generate", "--manifest", generated, "--backend", "pi", "--effort", "medium", "--output", derived);
-    expect(await packageCommand("capabilities", "--profile", derived)).toMatchObject({ supportedModelIds: ["custom"], defaultEffort: "medium" });
+    await mkdir(join(root, "derived"));
+    const derived = join(root, "derived", "profile.json");
+    const customized = join(root, "customized.json");
+    const compaction = { enabled: true, thresholdPct: 78 };
+    const customInstructions = "Keep the deployment instructions bound to the operator's original file.";
+    const expectedSystemPromptDigest = createHash("sha256").update(customInstructions).digest("hex");
+    await writeFile(join(root, "custom.md"), customInstructions);
+    const piProjectSkillRoots = [".agents/skills"];
+    await writeFile(customized, JSON.stringify({ ...JSON.parse(original), compaction, piProjectSkillRoots, systemPromptFile: "custom.md", expectedSystemPromptDigest }));
+    await packageCommand("profile", "generate", "--manifest", customized, "--backend", "pi", "--effort", "medium", "--output", derived);
+    expect(await packageCommand("capabilities", "--profile", derived)).toMatchObject({ supportedModelIds: ["custom"], defaultEffort: "medium", expectedAgentVersion: piVersion,
+      compaction, piProjectSkillRoots, systemPromptDigest: expectedSystemPromptDigest });
+    expect(JSON.parse(await readFile(derived, "utf8"))).toMatchObject({ expectedHostInstructionsDigest: hostDigest, piProjectSkillRoots, systemPromptFile: "../custom.md", expectedSystemPromptDigest });
     const otherManifest = join(root, "future.json");
     installedManifest.capabilityCatalog.features.futureTool = { type: "boolean", control: "profile", default: false };
     installedManifest.capabilityCatalog.harnesses[0].features.push("futureTool");
@@ -234,8 +413,8 @@ taskIt("checks installed standalone profiles, runtime credentials and output rea
       providerProtocol: "openai-completions", platform: "linux-x64", artifacts: ["result.json", "trace.jsonl"] });
     await expect(invoke(["doctor"])).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("API key environment value") });
     const diagnostic = await invoke(["doctor"], ["--output-dir", output], true);
-    expect(diagnostic).toMatchObject({ ok: true, profileDigest: validation.profileDigest, checks: {
-      agentPackage: "@earendil-works/pi-coding-agent", agentVersion: expect.stringMatching(/^\d+\.\d+\.\d+/u), authEnvironment: true, outputDirectory: "available"
+    expect(diagnostic).toMatchObject({ ok: true, profileDigest: validation.profileDigest, hostInstructionsDigest: hostDigest, checks: {
+      agentPackage: "@earendil-works/pi-coding-agent", agentVersion: piVersion, authEnvironment: true, outputDirectory: "available"
     } });
     expect(await invoke(["verify-agent"], ["--output-dir", output], true)).toEqual(diagnostic);
     await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
@@ -245,6 +424,23 @@ taskIt("checks installed standalone profiles, runtime credentials and output rea
     await expect(invoke(["profile", "validate"], ["--model", "speech-model"])).rejects.toMatchObject({ code: 1 });
     await writeFile(profile, JSON.stringify({ ...input, runtimes: [{ ...input.runtimes[0], endpoint: "https://user:private@example.invalid/v1" }] }));
     await expect(invoke(["profile", "validate"])).rejects.toMatchObject({ code: 1, stderr: expect.not.stringContaining("user:private") });
+    await writeFile(profile, JSON.stringify({ ...JSON.parse(original), expectedAgentVersion: "0.0.0" }));
+    await expect(invoke(["verify-agent"], [], true)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("version pinned") });
+    const rejected = join(root, "stale-run");
+    await expect(invoke(["run-task"], ["--task", "Check my project", "--trust-workspace", "--output-dir", rejected], true))
+      .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("version pinned") });
+    await expect(stat(rejected)).rejects.toMatchObject({ code: "ENOENT" });
+    await writeFile(profile, JSON.stringify({ ...JSON.parse(original), expectedHostInstructionsDigest: "0".repeat(64) }));
+    await expect(invoke(["doctor"], [], true)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("installed host instructions") });
+    await expect(invoke(["run-task"], ["--task", "Check my project", "--trust-workspace", "--output-dir", rejected], true))
+      .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("installed host instructions") });
+    await expect(stat(rejected)).rejects.toMatchObject({ code: "ENOENT" });
+    await writeFile(profile, JSON.stringify({ ...JSON.parse(original), systemPromptFile: "bundle:custom.md", expectedSystemPromptDigest }));
+    expect(await invoke(["doctor"], ["--bundle-dir", root], true)).toMatchObject({ systemPromptDigest: expectedSystemPromptDigest });
+    await writeFile(join(root, "custom.md"), "A different deployment instruction.");
+    await expect(invoke(["run-task"], ["--bundle-dir", root, "--task", "Check my project", "--trust-workspace", "--output-dir", rejected], true))
+      .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("expectedSystemPromptDigest") });
+    await expect(stat(rejected)).rejects.toMatchObject({ code: "ENOENT" });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -424,12 +620,17 @@ for (const backendId of ["codex", "claude-code"] as const) {
       server = await startLocalProvider(requests, undefined, undefined, [], () => rejectRequest ? { kind: "invalidRequest" } : { kind: "text", text },
         anthropic ? "anthropic-messages" : "openai-completions");
       const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
-      const runtime = { backendId, endpoint: anthropic ? origin : origin + "/v1", apiKeyEnvironment: "JOKO_NATIVE_FIXTURE_KEY",
+      const modelEndpoint = anthropic ? origin : origin + "/v1";
+      const runtime = { backendId, endpoint: origin + "/unused-runtime", apiKeyEnvironment: "JOKO_NATIVE_FIXTURE_KEY",
         apiCompatibility: anthropic ? "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES" : "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS",
-        models: [{ modelId: REAL_PI_MODEL_ID }, { modelId: "other-model" }] };
+        models: [{ modelId: REAL_PI_MODEL_ID, endpoint: modelEndpoint }, { modelId: "other-model" }] };
       await writeFile(join(root, "manifest.json"), JSON.stringify({ providerId: "standalone-local", displayName: "Standalone",
         runtimes: [runtime, { ...runtime, backendId: "pi", apiKeyEnvironment: "UNSET_OTHER_KEY" }] }));
       await expect(invoke("profile", "validate", "--profile", "manifest.json")).rejects.toMatchObject({ code: 1 });
+      expect(await invoke("capabilities", "--profile", "manifest.json", "--backend", backendId)).toMatchObject({ requiresModelSelection: true });
+      for (const command of ["doctor", "verify-agent"]) {
+        await expect(invoke(command, "--profile", "manifest.json", "--backend", backendId)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("--model") });
+      }
       expect(await invoke("profile", "generate", "--manifest", "manifest.json", "--backend", backendId, "--model", REAL_PI_MODEL_ID,
         "--features", "attachments,projectContext", "--output", "profile.json")).toMatchObject({ ok: true, backendId });
       expect(await invoke("capabilities", "--profile", "profile.json")).toMatchObject({ backendId, supportedModelIds: [REAL_PI_MODEL_ID],
@@ -440,9 +641,19 @@ for (const backendId of ["codex", "claude-code"] as const) {
         .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("--model") });
       await invoke("profile", "generate", "--manifest", "manifest.json", "--backend", backendId, "--default-model", REAL_PI_MODEL_ID,
         "--features", "attachments,projectContext", "--output", "with-default.json");
-      expect(await invoke("capabilities", "--profile", "with-default.json")).toMatchObject({ defaultModelId: REAL_PI_MODEL_ID,
-        supportedModelIds: [REAL_PI_MODEL_ID, "other-model"] });
-      await invoke("profile", "validate", "--profile", "with-default.json", "--model", "other-model");
+      const operatorPrompt = "Follow the standalone operator's private checklist.";
+      const systemPromptDigest = createHash("sha256").update(operatorPrompt).digest("hex");
+      await writeFile(join(root, "private-checklist.md"), operatorPrompt);
+      const defaultFile = join(root, "with-default.json");
+      await writeFile(defaultFile, JSON.stringify({ ...JSON.parse(await readFile(defaultFile, "utf8")), systemPromptFile: "bundle:private-checklist.md",
+        makerMemory: false, nativeMemory: true }));
+      const saved = await invoke("capabilities", "--profile", "with-default.json", "--bundle-dir", root);
+      expect(saved).toMatchObject({ defaultModelId: REAL_PI_MODEL_ID, selectedModelId: REAL_PI_MODEL_ID, supportedModelIds: [REAL_PI_MODEL_ID, "other-model"],
+        makerMemory: false, nativeMemory: true,
+        configuredRoute: { providerProtocol: anthropic ? "anthropic-messages" : "openai-completions", baseUrlSource: "model",
+          baseUrlSha256: createHash("sha256").update(new URL(modelEndpoint).href).digest("hex") } });
+      expect(await invoke("profile", "validate", "--profile", "with-default.json", "--bundle-dir", root, "--model", "other-model")).toMatchObject({ selectedModelId: "other-model",
+        configuredRoute: { baseUrlSource: "provider", baseUrlSha256: createHash("sha256").update(runtime.endpoint).digest("hex") } });
       expect(requests).toHaveLength(0);
       const knowledge = "Use the native workspace index for this experiment.";
       await mkdir(join(workspace, ".joko", "project-knowledge"), { recursive: true });
@@ -455,7 +666,7 @@ for (const backendId of ["codex", "claude-code"] as const) {
       await expect(invoke("run-task", "--profile", "manifest.json", ...flags)).rejects.toMatchObject({ stderr: expect.stringContaining("Enable attachments") });
       await expect(invoke("run-task", "--profile", "profile.json", ...flags)).rejects.toMatchObject({ stderr: expect.stringContaining("requires --trust-workspace") });
       expect(requests).toHaveLength(0);
-      const taskFlags = ["run-task", "--profile", "with-default.json", "--working-dir", workspace, "--turns-file", "turns.json", "--timeout-ms", "45000", "--trust-workspace"];
+      const taskFlags = ["run-task", "--profile", "with-default.json", "--bundle-dir", root, "--working-dir", workspace, "--turns-file", "turns.json", "--timeout-ms", "45000", "--trust-workspace"];
       let rejected: { sessionId: string; turns: { attemptId: string }[] } | undefined;
       if (anthropic) {
         await writeFile(join(root, "evaluation.json"), JSON.stringify({ schemaVersion: 1, board: "same-model-harness", dataset: { name: "native", revision: "1", taskIds: ["task"] },
@@ -474,15 +685,20 @@ for (const backendId of ["codex", "claude-code"] as const) {
         taskFlags.push("--retry-from", "rejected/result.json");
       }
       const result = await invoke(...taskFlags, "--output-dir", output);
-      expect(result).toMatchObject({ backendId, status: "completed", modelId: REAL_PI_MODEL_ID, turns: [{ state: "completed", text }] });
+      expect(result).toMatchObject({ backendId, status: "completed", modelId: REAL_PI_MODEL_ID, configuredRoute: saved.configuredRoute, turns: [{ state: "completed", text }] });
       if (rejected) {
         expect(result).toMatchObject({ retryCount: 1, replacesTrialAttemptId: rejected.sessionId });
         expect(result.sessionId).not.toBe(rejected.sessionId);
         expect(result.turns[0].attemptId).not.toBe(rejected.turns[0]!.attemptId);
       }
       expect(result.projectContext).toEqual({ status: "injected", digest: createHash("sha256").update(knowledge).digest("hex") });
+      expect(result.hostInstructionsDigest).toBe(createHash("sha256").update(ANSWER_DELIVERY_PROMPT).digest("hex"));
+      expect(result.systemPromptDigest).toBe(systemPromptDigest);
+      expect(result.memory).toEqual({ status: "configured", makerEnabled: false, requestedBackendMemory: true, backendKind: "native-auto-memory", effectiveBackendMemory: true });
+      expect(JSON.stringify(result)).not.toContain(operatorPrompt);
       expect(requests.some(req => req.body.model === REAL_PI_MODEL_ID && (req.headers["x-api-key"] === key || req.headers.authorization === "Bearer " + key)
-        && JSON.stringify(req.body).includes(knowledge) && JSON.stringify(req.body).includes("native-note.md"))).toBe(true);
+        && JSON.stringify(req.body).includes(operatorPrompt) && JSON.stringify(req.body).includes(knowledge) && JSON.stringify(req.body).includes("native-note.md")
+        && JSON.stringify(req.body).includes(JSON.stringify(ANSWER_DELIVERY_PROMPT).slice(1, -1)))).toBe(true);
       expect(JSON.parse(await readFile(join(output, "result.json"), "utf8"))).toEqual(result);
       expect(await readFile(join(output, "trace.jsonl"), "utf8")).not.toContain(key);
       await expect(stat(env.CODEX_HOME)).rejects.toMatchObject({ code: "ENOENT" });
@@ -519,9 +735,13 @@ taskIt("runs two sequential Pi BYOM turns and writes local receipts from the pro
     const skill = join(workspace, ".agents", "skills", "standalone-pi-rule");
     await mkdir(skill, { recursive: true });
     await writeFile(join(skill, "SKILL.md"), "---\nname: standalone-pi-rule\ndescription: Use the standalone packaged project rule.\n---\n\nFollow the selected rule.\n");
+    const unselected = join(workspace, ".pi", "skills", "unselected-pi-rule");
+    await mkdir(unselected, { recursive: true });
+    await writeFile(join(unselected, "SKILL.md"), "---\nname: unselected-pi-rule\ndescription: Unselected project rule description.\n---\n");
     await writeFile(turns, JSON.stringify(["First owned standalone prompt",
       { text: "Second owned standalone prompt", attachments: [{ type: "image", path: "pixel.png", mimeType: "image/png" }] }]));
-    await writeFile(profile, JSON.stringify({ schemaVersion: 1, piProjectSkills: true, inputPolicy: { attachments: true, workspaceOnly: true }, provider: {
+    await writeFile(profile, JSON.stringify({ schemaVersion: 1, piProjectSkills: true, piProjectSkillRoots: [".agents/skills"], compaction: { enabled: true, thresholdPct: 78 },
+      inputPolicy: { attachments: true, workspaceOnly: true }, provider: {
       providerId: "standalone-fixture", displayName: "Standalone fixture", runtimes: [{
       backendId: "pi", apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: `http://127.0.0.1:${address.port}/v1`,
       apiKeyEnvironment: "JOKO_STANDALONE_FIXTURE_KEY", models: [{ modelId: REAL_PI_MODEL_ID, displayName: "Fixture model",
@@ -546,6 +766,7 @@ taskIt("runs two sequential Pi BYOM turns and writes local receipts from the pro
     expect(requests.every(request => request.headers.authorization === `Bearer ${secret}`)).toBe(true);
     expect(requests.map(request => request.body.reasoning_effort)).toEqual(["low", "low"]);
     expect(requests.every(request => JSON.stringify(request.body.messages).includes("Use the standalone packaged project rule."))).toBe(true);
+    expect(requests.every(request => !JSON.stringify(request.body.messages).includes("Unselected project rule description."))).toBe(true);
     expect(JSON.stringify(requests[1]!.body["messages"])).toEqual(expect.stringContaining("First owned standalone prompt"));
     expect(JSON.stringify(requests[1]!.body["messages"])).toEqual(expect.stringContaining(firstText));
     expect(JSON.stringify(requests[1]!.body["messages"])).toEqual(expect.stringContaining("Second owned standalone prompt"));
@@ -553,10 +774,11 @@ taskIt("runs two sequential Pi BYOM turns and writes local receipts from the pro
     const resultText = await readFile(join(output, "result.json"), "utf8"), trace = await readFile(join(output, "trace.jsonl"), "utf8");
     const result = JSON.parse(resultText) as { sessionId: string; turns: { runId: string }[] };
     expect(JSON.parse(invocation.stdout)).toEqual(result);
-    expect(result).toMatchObject({ version: 1, status: "completed", effortId: "low", timeoutOwner: "headless", timeoutMs: 20000, traceTruncated: true, sessionId: expect.any(String), turns: [
+    expect(result).toMatchObject({ version: 1, status: "completed", effortId: "low", timeoutOwner: "headless", timeoutMs: 20000, traceTruncated: true,
+      compaction: { status: "configured", requestedPercent: 78, thresholdPercent: 78 }, sessionId: expect.any(String), turns: [
       { state: "completed", text: `${firstText} [REDACTED]` }, { state: "completed", text: secondText }
     ] });
-    expect(result).toMatchObject({ piProjectSkills: { runtimeGeneration: expect.any(String), skills: [{ name: "standalone-pi-rule", discoveredRevision: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u) }] } });
+    expect(result).toMatchObject({ piProjectSkills: { roots: [".agents/skills"], runtimeGeneration: expect.any(String), skills: [{ name: "standalone-pi-rule", discoveredRevision: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u) }] } });
     expect(new Set(result.turns.map(turn => turn.runId)).size).toBe(2);
     const lines = trace.trimEnd().split("\n");
     expect(lines.every(line => Buffer.byteLength(line) + 1 <= 32_768)).toBe(true);
