@@ -726,7 +726,7 @@ const desktopRemoteDesktopViewerPrewarm = new DesktopRemoteDesktopViewerPrewarmS
 const mainWindowContentsByWindow = new WeakMap<BrowserWindow, WebContents>();
 const mainWindowDocuments = new DesktopMainDocumentOccurrenceAuthority<WebContents>(() => randomUUID());
 const desktopExtensionOAuth = new DesktopExtensionOAuthHost({ assertSource: assertTrustedIpcSender, readAuthKey: readCredential,
-  quitting: () => quitting, isCurrentDocument: (contents, occurrence) => mainWindowDocuments.isCurrent(contents, occurrence), openExternal: url => shell.openExternal(url) });
+  quitting: () => quitting, isCurrentDocument: (contents, occurrence) => mainWindowDocuments.isCurrent(contents, occurrence), openExternal: openExternalSafely });
 const desktopDeepLinkDelivery = new DesktopDeepLinkDeliveryBuffer();
 const desktopInboundOpenIntentFence = new DesktopInboundOpenIntentFence();
 const desktopTaskSharingInvitations = new DesktopTaskSharingInvitationBuffer();
@@ -895,15 +895,23 @@ interface DedicatedHardwareCatalogOwner {
   readonly contents: WebContents;
   readonly documentOccurrence: string;
 }
+interface DedicatedHardwarePreviewOwner {
+  readonly contents: WebContents;
+  readonly previewOccurrence: string;
+}
 type NativeGamepadClientOwner = DesktopNativeGamepadDocumentOwner<WebContents>;
-type DedicatedHardwareControllerOwner = WebContents | DedicatedHardwareCatalogOwner;
+type DedicatedHardwareControllerOwner = DedicatedHardwarePreviewOwner | DedicatedHardwareCatalogOwner;
 let dedicatedHardwareController: DedicatedHardwareMainController<DedicatedHardwareControllerOwner> | undefined;
 let dedicatedHardwareCatalogOwner: DedicatedHardwareCatalogOwner | undefined;
 let dedicatedHardwarePrimaryVisible = false;
 let dedicatedHardwareActions: DedicatedHardwareMainActionRuntime<BrowserWindow> | undefined;
 let dedicatedHardwareSystemVoiceController: SystemFrontmostVoiceController | undefined;
 const dedicatedHardwareTaskFocusFence = new DedicatedHardwareTaskFocusFence<WebContents>();
-const dedicatedHardwareWindowLifecycles = new WeakMap<WebContents, { readonly retire: () => void }>();
+const dedicatedHardwareWindowLifecycles = new WeakMap<WebContents, {
+  readonly retire: () => void;
+  readonly currentPreviewOwner: () => DedicatedHardwarePreviewOwner;
+}>();
+const downloadBlockedSessions = new WeakSet<Electron.Session>();
 let dedicatedHardwarePowerLifecycleInstalled = false;
 const dedicatedHardwarePermissionRecovery = createDedicatedHardwarePermissionRecovery({
   platform: process.platform,
@@ -1585,7 +1593,7 @@ function createWindow(): void {
     platform: process.platform,
     systemLocale: () => applicationMenuLocale,
     buildMenu: (template) => Menu.buildFromTemplate([...template]),
-    openExternal: (url) => shell.openExternal(url)
+    openExternal: openExternalSafely
   });
   const electronSession = window.webContents.session;
   electronSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) =>
@@ -1621,13 +1629,19 @@ function createWindow(): void {
   });
   electronSession.setDevicePermissionHandler(() => false);
   window.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
-  electronSession.on("will-download", (event) => event.preventDefault());
+  if (!downloadBlockedSessions.has(electronSession)) {
+    downloadBlockedSessions.add(electronSession);
+    electronSession.on("will-download", (event) => event.preventDefault());
+  }
   window.webContents.on("will-attach-webview", (event) => event.preventDefault());
   window.webContents.on("select-bluetooth-device", (event, _devices, callback) => {
     event.preventDefault();
     callback("");
   });
-  window.webContents.setWindowOpenHandler(({ url, frameName, features, postBody }) => {
+  window.webContents.setWindowOpenHandler(({ url, frameName, features, postBody, referrer }) => {
+    if (referrer.url !== "" && !isAllowedPrimaryWindowNavigation(referrer.url, navigationPolicy)) {
+      return { action: "deny" };
+    }
     if (isInspectorWindowOpenRequest(url, frameName) &&
       features === INSPECTOR_WINDOW_FEATURES && postBody === undefined) {
       if (inspectorWindows.size >= 8 || [...inspectorWindows.values()].some(entry => entry.frameName === frameName)) {
@@ -1675,7 +1689,9 @@ function createWindow(): void {
     return { action: "deny" };
   });
   window.webContents.on("did-create-window", (childWindow, details) => {
-    if (!isInspectorWindowOpenRequest(details.url, details.frameName) || inspectorWindows.size >= 8 ||
+    const opener = childWindow.webContents.opener;
+    if (opener !== window.webContents.mainFrame || !isAllowedPrimaryWindowNavigation(opener.url, navigationPolicy) ||
+      !isInspectorWindowOpenRequest(details.url, details.frameName) || inspectorWindows.size >= 8 ||
       [...inspectorWindows.values()].some(entry => entry.frameName === details.frameName)) {
       childWindow.destroy();
       return;
@@ -5942,9 +5958,10 @@ async function openConversationApplicationWindow(
       platform: process.platform,
       systemLocale: () => applicationMenuLocale,
       buildMenu: (template) => Menu.buildFromTemplate([...template]),
-      openExternal: (url) => shell.openExternal(url)
+      openExternal: openExternalSafely
     });
-    window.webContents.setWindowOpenHandler(({ url }) => {
+    window.webContents.setWindowOpenHandler(({ url, referrer }) => {
+      if (referrer.url !== "" && !allowsNavigation(referrer.url)) return { action: "deny" };
       if (isSafeExternalUrl(url)) void openExternalSafely(url).catch(() => undefined);
       return { action: "deny" };
     });
@@ -6106,7 +6123,8 @@ async function openExtensionApplicationWindow(
     }
   });
   windowContents.on("will-prevent-unload", notifyDesktopQuitBlocked);
-  windowContents.setWindowOpenHandler(({ url }) => {
+  windowContents.setWindowOpenHandler(({ url, referrer }) => {
+    if (referrer.url !== "" && !isAllowedExtensionWindowNavigation(referrer.url, owner, navigationPolicy)) return { action: "deny" };
     if (isSafeExternalUrl(url)) void openExternalSafely(url).catch(() => undefined);
     return { action: "deny" };
   });
@@ -6274,9 +6292,10 @@ async function openRuntimeProcessMonitorWindowNow(
     platform: process.platform,
     systemLocale: () => applicationMenuLocale,
     buildMenu: (template) => Menu.buildFromTemplate([...template]),
-    openExternal: (url) => shell.openExternal(url)
+    openExternal: openExternalSafely
   });
-  window.webContents.setWindowOpenHandler(({ url }) => {
+  window.webContents.setWindowOpenHandler(({ url, referrer }) => {
+    if (referrer.url !== "" && !isRuntimeProcessMonitorNavigation(referrer.url)) return { action: "deny" };
     if (isSafeExternalUrl(url)) void openExternalSafely(url).catch(() => undefined);
     return { action: "deny" };
   });
@@ -7055,7 +7074,7 @@ function installInspectorWindowSecurity(childWindow: BrowserWindow, owner: Brows
     platform: process.platform,
     systemLocale: () => applicationMenuLocale,
     buildMenu: (template) => Menu.buildFromTemplate([...template]),
-    openExternal: (url) => shell.openExternal(url)
+    openExternal: openExternalSafely
   });
 
   // The child hosts only DOM owned by the main renderer's React portal. It
@@ -9766,9 +9785,12 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.dedicatedHardwareSetPreview, (event, ...parameters: unknown[]) => {
     if (parameters.length !== 1) throw new TypeError("Dedicated hardware preview requires one request.");
     const request = parseDedicatedHardwarePreviewRequest(parameters[0]);
-    assertDedicatedHardwareSender(event, { focused: request.enabled });
+    const ownerWindow = assertDedicatedHardwareSender(event, { focused: request.enabled });
+    installDedicatedHardwareWindowLifecycle(ownerWindow);
+    const previewOwner = dedicatedHardwareWindowLifecycles.get(event.sender)?.currentPreviewOwner();
+    if (previewOwner === undefined) throw new Error("Dedicated hardware preview owner is unavailable.");
     dedicatedHardwareTaskFocusFence.clear();
-    requireDedicatedHardwareController().setPreview(request.model, event.sender, request.enabled);
+    requireDedicatedHardwareController().setPreview(request.model, previewOwner, request.enabled);
   });
   ipcMain.handle(DESKTOP_CHANNELS.dedicatedHardwarePublishTasks, (event, ...parameters: unknown[]) => {
     assertDedicatedHardwareSender(event, { mainOnly: true });
@@ -9800,7 +9822,7 @@ function registerIpc(): void {
     return dedicatedHardwarePermissionRecovery.openSettings();
   });
   ipcMain.on(DESKTOP_CHANNELS.nativeTaskStatusGetAvailability, (event) => {
-    event.returnValue = nativeTaskStatusSupported;
+    event.returnValue = isTrustedDesktopIpcSender(event) ? nativeTaskStatusSupported : false;
   });
   ipcMain.handle(DESKTOP_CHANNELS.nativeTaskStatusGetSettings, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
@@ -11280,7 +11302,8 @@ async function initializeDedicatedHardwareInput(): Promise<void> {
       broadcastDedicatedHardwareState(state);
     },
     onPreviewInput: (owner, previewInput) => {
-      const contents = "documentOccurrence" in owner ? owner.contents : owner;
+      const contents = owner.contents;
+      if ("previewOccurrence" in owner && dedicatedHardwareWindowLifecycles.get(contents)?.currentPreviewOwner() !== owner) return;
       const window = dedicatedHardwareWindowForContents(contents);
       if (window === undefined || !isDedicatedHardwareActionWindowReady(window)) return;
       contents.send(DESKTOP_CHANNELS.dedicatedHardwarePreviewInput, previewInput);
@@ -11487,28 +11510,35 @@ function isDedicatedHardwareGlobalVoiceReady(): boolean {
 function installDedicatedHardwareWindowLifecycle(window: BrowserWindow): void {
   const contents = window.webContents;
   if (dedicatedHardwareWindowLifecycles.has(contents)) return;
-  let retired = false;
-  const onNavigation = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean): void => {
-    if (isMainFrame && !isInPlace) retire();
-  };
-  const onProcessGone = (): void => retire();
-  const onDestroyed = (): void => retire();
-  const retire = (): void => {
-    if (retired) return;
-    retired = true;
-    contents.removeListener("did-start-navigation", onNavigation);
-    contents.removeListener("render-process-gone", onProcessGone);
-    contents.removeListener("destroyed", onDestroyed);
-    if (dedicatedHardwareWindowLifecycles.get(contents)?.retire === retire) {
-      dedicatedHardwareWindowLifecycles.delete(contents);
+  let destroyed = false;
+  let previewOwner: DedicatedHardwarePreviewOwner = Object.freeze({ contents, previewOccurrence: randomUUID() });
+  const retireDocument = (permanent: boolean): void => {
+    if (destroyed) return;
+    const previousOwner = previewOwner;
+    if (permanent) {
+      destroyed = true;
+      contents.removeListener("did-start-navigation", onNavigation);
+      contents.removeListener("render-process-gone", onProcessGone);
+      contents.removeListener("destroyed", onDestroyed);
+      if (dedicatedHardwareWindowLifecycles.get(contents)?.retire === retire) {
+        dedicatedHardwareWindowLifecycles.delete(contents);
+      }
+    } else {
+      previewOwner = Object.freeze({ contents, previewOccurrence: randomUUID() });
     }
-    dedicatedHardwareController?.retireOwner(contents);
+    dedicatedHardwareController?.retireOwner(previousOwner);
     dedicatedHardwareActions?.retireWindow(window);
     dedicatedHardwareTaskFocusFence.retireOwner(contents);
   };
-  dedicatedHardwareWindowLifecycles.set(contents, { retire });
+  const onNavigation = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean): void => {
+    if (isMainFrame && !isInPlace) retireDocument(false);
+  };
+  const onProcessGone = (): void => retireDocument(false);
+  const onDestroyed = (): void => retireDocument(true);
+  const retire = (): void => retireDocument(true);
+  dedicatedHardwareWindowLifecycles.set(contents, { retire, currentPreviewOwner: () => previewOwner });
   contents.on("did-start-navigation", onNavigation);
-  contents.once("render-process-gone", onProcessGone);
+  contents.on("render-process-gone", onProcessGone);
   contents.once("destroyed", onDestroyed);
 }
 

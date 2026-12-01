@@ -320,4 +320,25 @@ describe("dedicated hardware main controller", () => {
       keymap: { phase: "occupied", backupAvailable: true, failure: null }
     });
   });
+
+  it("retires per-document object preview owners without blocking a successor token on the same window", async () => {
+    const owner = harness();
+    const controller = createDedicatedHardwareMainController<{ readonly id: number }>({
+      store: owner.store,
+      host: owner.host,
+      input: owner.input
+    });
+    await controller.initialize();
+    await controller.setSettings("codex-micro", {
+      ...createDefaultDedicatedHardwareSettings("codex-micro"),
+      enabled: true
+    });
+    owner.setConnection("codex-micro", "connected");
+    const firstDoc = { id: 1 };
+    const secondDoc = { id: 2 };
+    controller.setPreview("codex-micro", firstDoc, true);
+    controller.retireOwner(firstDoc);
+    expect(() => controller.setPreview("codex-micro", firstDoc, true)).toThrow(/retired/u);
+    expect(() => controller.setPreview("codex-micro", secondDoc, true)).not.toThrow();
+  });
 });

@@ -40,7 +40,13 @@ it("admits one exact callback with declared HTTPS CORS and never echoes the auth
 });
 it("rejects forged offers and an occupied port without disturbing the owning listener", async () => {
   const f = await fixture();
-  for (const patch of [{ callbackUrl: "http://192.168.1.2:5555/callback" }, { callbackUrl: f.offer.callbackUrl + "?code=private" }, { state: "invalid" }, { authorizeUrl: f.offer.authorizeUrl.replace("https:", "http:") }]) {
+  for (const patch of [
+    { callbackUrl: "http://192.168.1.2:5555/callback" },
+    { callbackUrl: f.offer.callbackUrl + "?code=private" },
+    { state: "invalid" },
+    { authorizeUrl: f.offer.authorizeUrl.replace("https:", "http:") },
+    { authorizeUrl: `${f.offer.authorizeUrl}\r\n` }
+  ]) {
     expect(() => validateExtensionOAuthOffer({ ...f.offer, ...patch })).toThrow();
   }
   const listener = await listenForExtensionOAuth(f.offer, async () => {}, () => {}); cleanups.push(listener.close);

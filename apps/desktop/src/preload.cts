@@ -403,7 +403,7 @@ const desktopCapabilities = Object.freeze([
   "projects.directoryPicker",
   "extension.libraryGestures",
   "voice.globalDictation",
-  "window.activationClick"
+  ...((process.platform === "win32" || process.platform === "darwin") ? ["window.activationClick" as const] : [])
 ] as const);
 
 const themeArgument = process.argv.findLast(arg => arg.startsWith("--joko-window-theme="))?.slice("--joko-window-theme=".length);

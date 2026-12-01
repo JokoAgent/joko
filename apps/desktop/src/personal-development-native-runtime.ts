@@ -88,8 +88,27 @@ export async function personalRuntimeDigest(root: string): Promise<string> {
   await visit(root); return hash.digest("hex");
 }
 export async function verifyPersonalNativeRuntime(runtime: PersonalNativeRuntime): Promise<void> {
-  if (!isAbsolute(runtime.runtimeDirectory) || !isAbsolute(runtime.executable) || (await lstat(runtime.executable)).isSymbolicLink()
-    || !(await lstat(runtime.executable)).isFile() || await personalRuntimeDigest(runtime.runtimeDirectory) !== runtime.runtimeDigest) throw new Error("Native runtime identity changed.");
+  if (!isAbsolute(runtime.runtimeDirectory) || !isAbsolute(runtime.executable)) {
+    throw new Error("Native runtime identity changed.");
+  }
+  const [directoryInfo, executableInfo] = await Promise.all([
+    lstat(runtime.runtimeDirectory),
+    lstat(runtime.executable)
+  ]);
+  if (directoryInfo.isSymbolicLink() || !directoryInfo.isDirectory()
+    || executableInfo.isSymbolicLink() || !executableInfo.isFile()) {
+    throw new Error("Native runtime identity changed.");
+  }
+  const [canonicalDirectory, canonicalExecutable] = await Promise.all([
+    realpath(runtime.runtimeDirectory),
+    realpath(runtime.executable)
+  ]);
+  const rel = relative(canonicalDirectory, canonicalExecutable);
+  if (canonicalDirectory !== runtime.runtimeDirectory || canonicalExecutable !== runtime.executable
+    || rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)
+    || await personalRuntimeDigest(canonicalDirectory) !== runtime.runtimeDigest) {
+    throw new Error("Native runtime identity changed.");
+  }
 }
 export async function describeOriginalPersonalRuntime(input: { readonly executable: string; readonly appPath: string;
   readonly development: boolean; readonly version: string; readonly schemaPath: string }): Promise<PersonalNativeRuntime> {

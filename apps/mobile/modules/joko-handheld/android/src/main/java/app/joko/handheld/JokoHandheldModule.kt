@@ -103,7 +103,10 @@ class JokoHandheldModule : Module() {
   private fun install() {
     val activity = appContext.currentActivity ?: return
     val current = activity.window ?: return
-    if (window !== current || current.callback !== callback) {
+    val existing = callback
+    if (window === current && existing != null && existing.active && isCallbackInstalled(current.callback, existing)) {
+      // Our active callback is still installed (possibly wrapped by AppCompat/dialog chrome).
+    } else {
       removeWindowCallback()
       val base = current.callback ?: return
       val wrapped = HandheldCallback(base)
@@ -121,9 +124,28 @@ class JokoHandheldModule : Module() {
     }
   }
 
+  private fun isCallbackInstalled(head: Window.Callback?, target: HandheldCallback): Boolean {
+    var cursor = head
+    var depth = 0
+    while (cursor != null && depth < 16) {
+      if (cursor === target) return true
+      cursor = when (cursor) {
+        is HandheldCallback -> cursor.base
+        else -> runCatching {
+          cursor.javaClass.getMethod("getWrapped").invoke(cursor) as? Window.Callback
+        }.getOrNull()
+      }
+      depth += 1
+    }
+    return false
+  }
+
   private fun removeWindowCallback() {
     val old = callback
-    if (old != null && window?.callback === old) window?.callback = old.base
+    if (old != null) {
+      old.active = false
+      if (window?.callback === old) window?.callback = old.base
+    }
     window = null
     callback = null
   }
@@ -181,14 +203,18 @@ class JokoHandheldModule : Module() {
   }
 
   private inner class HandheldCallback(val base: Window.Callback) : Window.Callback by base {
+    @Volatile var active = true
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
-      foreground = hasFocus
-      if (!hasFocus) resetInput() else reconcileDisplay()
+      if (active) {
+        foreground = hasFocus
+        if (!hasFocus) resetInput() else reconcileDisplay()
+      }
       base.onWindowFocusChanged(hasFocus)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-      if (!enabled || !foreground || event.device?.isVirtual != false || !KeyEvent.isGamepadButton(event.keyCode)) return base.dispatchKeyEvent(event)
+      if (!active || !enabled || !foreground || event.device?.isVirtual != false || !KeyEvent.isGamepadButton(event.keyCode)) return base.dispatchKeyEvent(event)
       if (event.keyCode == keyCaptureRelease) {
         if (event.action == KeyEvent.ACTION_UP) keyCaptureRelease = null
         return true
