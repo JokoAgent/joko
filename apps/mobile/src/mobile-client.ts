@@ -400,7 +400,6 @@ import {
   type MobileRemoteAppCommandInvocation
 } from "./mobile-app-commands";
 import type { MobileVoiceTransport } from "./mobile-voice-input";
-import type { MobileVoiceDictionaryTransport } from "./mobile-voice-dictionary-service";
 import { mobileReadOnlyDictionaryScope, type MobileReadOnlyDictionaryTransport } from "./mobile-voice-dictionary-readonly";
 import type { MobileVoiceDictionaryReadOnlyCache } from "./mobile-voice-dictionary-readonly-cache";
 import {
@@ -13593,63 +13592,6 @@ export class MobileClient {
           return this.network.getVoiceInputServiceSettings(credential, current);
         } finally { this.#releaseMutation(action); }
       })
-    };
-  }
-
-  voiceDictionaryTransport(): MobileVoiceDictionaryTransport | undefined {
-    const credential = this.#credential;
-    const authorityKey = this.#automationOwnerKey();
-    if (!credential || !authorityKey || this.#disposed) return undefined;
-    const connectionEpoch = this.#connectionAttemptEpoch;
-    const ownerKey = `${authorityKey}\u001f${connectionEpoch}\u001fvoice-dictionary`;
-    let retired = false;
-    const isCurrent = (): boolean => !retired && !this.#disposed && this.#credential === credential
-      && this.#connectionAttemptEpoch === connectionEpoch && this.#automationOwnerKey() === authorityKey;
-    const owned = async <T>(signal: AbortSignal | undefined, effect: () => Promise<T>): Promise<T> => {
-      const assertCurrent = (): void => {
-        if (signal?.aborted || !isCurrent()) throw new Error("Voice dictionary authority changed or the request was cancelled.");
-      };
-      assertCurrent();
-      const unsubscribe = this.subscribe(() => { if (!isCurrent()) retired = true; });
-      try {
-        const result = await effect();
-        assertCurrent();
-        return result;
-      } finally { unsubscribe(); }
-    };
-    const subscribe = this.subscribe.bind(this);
-    const ownedStream = <T>(signal: AbortSignal, effect: (signal: AbortSignal) => AsyncIterable<T>): AsyncIterable<T> => (async function* () {
-      const request = new AbortController();
-      const cancel = (): void => request.abort();
-      const assertCurrent = (): void => {
-        if (signal.aborted || request.signal.aborted || !isCurrent()) throw new Error("Voice dictionary authority changed or the request was cancelled.");
-      };
-      assertCurrent();
-      signal.addEventListener("abort", cancel, { once: true });
-      const unsubscribe = subscribe(() => { if (!isCurrent()) { retired = true; request.abort(); } });
-      try {
-        for await (const value of effect(request.signal)) { assertCurrent(); yield value; }
-        assertCurrent();
-      } finally { request.abort(); unsubscribe(); signal.removeEventListener("abort", cancel); }
-    })();
-    return {
-      ownerKey, isCurrent,
-      getVoiceInputDictionary: (signal) => owned(signal, () => this.network.getVoiceInputDictionary(credential, signal)),
-      watchVoiceInputDictionary: (signal) => ownedStream(signal, (current) => this.network.watchVoiceInputDictionary(credential, current)),
-      getVoiceInputDictionaryPeerStatus: (signal) => owned(signal, () => this.network.getVoiceInputDictionaryPeerStatus(credential, signal)),
-      watchVoiceInputDictionaryPeerStatus: (signal) => ownedStream(signal, (current) => this.network.watchVoiceInputDictionaryPeerStatus(credential, current)),
-      grantVoiceInputDictionaryPeer: (revision, id, fingerprint, signal) => owned(signal, () => this.network.grantVoiceInputDictionaryPeer(credential, revision, id, fingerprint, signal)),
-      revokeVoiceInputDictionaryPeer: (id, revision, signal) => owned(signal, () => this.network.revokeVoiceInputDictionaryPeer(credential, id, revision, signal)),
-      syncVoiceInputDictionaryNow: (revision, id, signal) => owned(signal, () => this.network.syncVoiceInputDictionaryNow(credential, revision, id, signal)),
-      configureVoiceInputDictionaryListener: (revision, listener, signal) => owned(signal, () => this.network.configureVoiceInputDictionaryListener(credential, revision, listener, signal)),
-      getVoiceInputDictionaryPeerInvitation: (signal) => owned(signal, () => this.network.getVoiceInputDictionaryPeerInvitation(credential, signal)),
-      grantVoiceInputDictionaryDirectPeer: (revision, invitation, fingerprint, signal) => owned(signal, () => this.network.grantVoiceInputDictionaryDirectPeer(credential, revision, invitation, fingerprint, signal)),
-      clearVoiceInputDictionaryPeerRoute: (revision, id, signal) => owned(signal, () => this.network.clearVoiceInputDictionaryPeerRoute(credential, revision, id, signal)),
-      setVoiceInputDictionarySyncEnabled: (revision, enabled, signal) => owned(signal, () => this.network.setVoiceInputDictionarySyncEnabled(credential, revision, enabled, signal)),
-      addVoiceInputDictionaryTerms: (revision, terms, signal) => owned(signal, () => this.network.addVoiceInputDictionaryTerms(credential, revision, terms, signal)),
-      editVoiceInputDictionaryEntry: (revision, id, text, aliases, signal) => owned(signal, () => this.network.editVoiceInputDictionaryEntry(credential, revision, id, text, aliases, signal)),
-      deleteVoiceInputDictionaryEntry: (revision, id, signal) => owned(signal, () => this.network.deleteVoiceInputDictionaryEntry(credential, revision, id, signal)),
-      applyVoiceInputDictionaryLearning: (revision, actions, signal) => owned(signal, () => this.network.applyVoiceInputDictionaryLearning(credential, revision, actions, signal))
     };
   }
 

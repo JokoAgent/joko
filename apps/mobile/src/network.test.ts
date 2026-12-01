@@ -100,24 +100,9 @@ import {
   VoiceInputDictionaryTermType,
   VoiceInputDictionarySnapshotSchema,
   GetVoiceInputDictionaryResponseSchema,
-  WatchVoiceInputDictionaryResponseSchema,
-  WatchVoiceInputDictionaryPeerStatusResponseSchema,
   WatchVoiceInputDictionaryReadOnlyResponseSchema,
-  VoiceInputDictionaryPeerPhase,
-  SetVoiceInputDictionarySyncEnabledResponseSchema,
-  AddVoiceInputDictionaryTermsResponseSchema,
-  EditVoiceInputDictionaryEntryResponseSchema,
-  DeleteVoiceInputDictionaryEntryResponseSchema,
   ApplyVoiceInputDictionaryLearningResponseSchema,
-  AddVoiceInputDictionaryTermsRequestSchema,
   ApplyVoiceInputDictionaryLearningRequestSchema,
-  ConfigureVoiceInputDictionaryListenerResponseSchema,
-  ConfigureVoiceInputDictionaryListenerRequestSchema,
-  GetVoiceInputDictionaryPeerInvitationResponseSchema,
-  GrantVoiceInputDictionaryDirectPeerResponseSchema,
-  GrantVoiceInputDictionaryDirectPeerRequestSchema,
-  ClearVoiceInputDictionaryPeerRouteResponseSchema,
-  ClearVoiceInputDictionaryPeerRouteRequestSchema,
   WorkspaceEntrySchema,
   WorkspaceChangeSetSchema, WorkspaceRewindPreviewSchema, RewindSafety,
   ListWorkspaceChangeSetsRequestSchema, ListWorkspaceChangeSetsResponseSchema,
@@ -1578,77 +1563,29 @@ describe("mobile voice ephemeral requests", () => {
         { contextData: [{ text: " first\r\nsecond " }] })).toEqual({ requestId: "context", mimeType: "audio/pcm", refinementInstructions: "refine", recognitionContext: { contextData: [{ text: "first\nsecond" }] } });
     } finally { fetcher.mockRestore(); }
   });
-  it("uses generated direct-route requests with separate revision and fingerprint confirmation and validates the public invitation", async () => {
-    const listener = { listenPort: 43_121, host: "self.example", port: 44_121 };
-    const status = { available: true, configurationRevision: 4n, nodeId: "node-a", fingerprint: "a".repeat(64), enabled: true,
-      phase: VoiceInputDictionaryPeerPhase.WAITING, listener,
-      peers: [{ peerId: "node-b", revision: 3n, displayName: "Peer", fingerprint: "b".repeat(64), online: false,
-        grantedAt: { seconds: 1n }, route: { host: "peer.example", port: 43_121 } }] };
-    let invitation = JSON.stringify({ version: 1, nodeId: "node-a", displayName: "Node", publicKey: "MCowBQYDK2VuAyEA" + "A".repeat(43) + "=",
-      fingerprint: "a".repeat(64), host: listener.host, port: listener.port });
-    const calls: Array<{ method: string; body: Uint8Array }> = [];
-    const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "direct-profile", origin: "https://node.example", serverId: "node-a", connectionId: "direct-connection",
-      deviceId: "direct-phone", displayName: "Phone", authKey: "direct-test-key" };
-    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const request = new Request(input, init);
-      expect(request.headers.get("authorization")).toBe("Bearer direct-test-key");
-      const method = request.url.slice(request.url.lastIndexOf("/") + 1);
-      calls.push({ method, body: new Uint8Array(await request.arrayBuffer()) });
-      const responses = {
-        ConfigureVoiceInputDictionaryListener: toBinary(ConfigureVoiceInputDictionaryListenerResponseSchema, create(ConfigureVoiceInputDictionaryListenerResponseSchema, { status })),
-        GetVoiceInputDictionaryPeerInvitation: toBinary(GetVoiceInputDictionaryPeerInvitationResponseSchema, create(GetVoiceInputDictionaryPeerInvitationResponseSchema, { invitation })),
-        GrantVoiceInputDictionaryDirectPeer: toBinary(GrantVoiceInputDictionaryDirectPeerResponseSchema, create(GrantVoiceInputDictionaryDirectPeerResponseSchema, { status })),
-        ClearVoiceInputDictionaryPeerRoute: toBinary(ClearVoiceInputDictionaryPeerRouteResponseSchema, create(ClearVoiceInputDictionaryPeerRouteResponseSchema, { status }))
-      };
-      const bytes = responses[method as keyof typeof responses];
-      if (!bytes) throw new Error("Unexpected direct dictionary RPC.");
-      return new Response(bytes, { status: 200, headers: { "content-type": "application/proto" } });
-    });
-    try {
-      await expect(mobileNetwork.configureVoiceInputDictionaryListener(credential, 3n, listener)).resolves.toMatchObject({ listener, peers: [{ online: false, route: { host: "peer.example", port: 43_121 } }] });
-      await expect(mobileNetwork.getVoiceInputDictionaryPeerInvitation(credential)).resolves.toBe(invitation);
-      await mobileNetwork.grantVoiceInputDictionaryDirectPeer(credential, 4n, invitation, "a".repeat(64));
-      await mobileNetwork.clearVoiceInputDictionaryPeerRoute(credential, 4n, "node-b");
-      await mobileNetwork.configureVoiceInputDictionaryListener(credential, 4n, undefined);
-      expect(fromBinary(ConfigureVoiceInputDictionaryListenerRequestSchema, calls[0]!.body)).toMatchObject({ expectedConfigurationRevision: 3n, listener });
-      expect(fromBinary(GrantVoiceInputDictionaryDirectPeerRequestSchema, calls[2]!.body)).toMatchObject({ expectedConfigurationRevision: 4n, invitation, expectedFingerprint: "a".repeat(64) });
-      expect(fromBinary(ClearVoiceInputDictionaryPeerRouteRequestSchema, calls[3]!.body)).toMatchObject({ expectedConfigurationRevision: 4n, peerId: "node-b" });
-      expect(fromBinary(ConfigureVoiceInputDictionaryListenerRequestSchema, calls[4]!.body).listener).toBeUndefined();
-      invitation = JSON.stringify({ version: 1, authKey: "private" });
-      await expect(mobileNetwork.getVoiceInputDictionaryPeerInvitation(credential)).rejects.toThrow(/invalid/u);
-    } finally { fetch.mockRestore(); }
-  });
-  it.each(["content", "sharing", "readonly"] as const)("decodes the generated %s stream and cancels its HTTP owner after a duplicate sequence or consumer return", async (kind) => {
+  it("decodes the generated readonly stream and cancels its HTTP owner after a duplicate sequence or consumer return", async () => {
     const signals: AbortSignal[] = [];
     const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "voice-profile", origin: "https://node.example", serverId: "voice-server", connectionId: "voice-connection", deviceId: "voice-device", displayName: "Voice phone", authKey: "voice-test-key" };
-    const content = create(WatchVoiceInputDictionaryResponseSchema, { sequence: 1n, dictionary: dictionaryWireSnapshot() });
-    const sharing = create(WatchVoiceInputDictionaryPeerStatusResponseSchema, { sequence: 1n, status: { available: true,
-      configurationRevision: 3n, nodeId: "voice-server", fingerprint: "a".repeat(64), enabled: true, phase: VoiceInputDictionaryPeerPhase.WAITING } });
     const readonly = create(WatchVoiceInputDictionaryReadOnlyResponseSchema, { sequence: 1n, dictionary: {
       revision: 4n, syncEnabled: false, entries: [], stateVector: { versions: [{ nodeId: "a", stamp: "0000000001.0000.a" }] }
     } });
-    const message = kind === "content" ? toBinary(WatchVoiceInputDictionaryResponseSchema, content)
-      : kind === "sharing" ? toBinary(WatchVoiceInputDictionaryPeerStatusResponseSchema, sharing)
-        : toBinary(WatchVoiceInputDictionaryReadOnlyResponseSchema, readonly);
+    const message = toBinary(WatchVoiceInputDictionaryReadOnlyResponseSchema, readonly);
     const frame = new Uint8Array(5 + message.byteLength);
     new DataView(frame.buffer).setUint32(1, message.byteLength); frame.set(message, 5);
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const request = new Request(input, init); signals.push(request.signal);
       expect(request.headers.get("authorization")).toBe("Bearer voice-test-key");
-      expect(request.url).toMatch(kind === "content" ? /\/WatchVoiceInputDictionary$/u
-        : kind === "sharing" ? /\/WatchVoiceInputDictionaryPeerStatus$/u : /\/WatchVoiceInputDictionaryReadOnly$/u);
+      expect(request.url).toMatch(/\/WatchVoiceInputDictionaryReadOnly$/u);
       return new Response(new ReadableStream<Uint8Array>({ start(controller) {
         controller.enqueue(frame); controller.enqueue(frame);
         request.signal.addEventListener("abort", () => controller.close(), { once: true });
       } }), { status: 200, headers: { "content-type": "application/connect+proto" } });
     });
     const request = new AbortController();
-    const watch = () => kind === "content" ? mobileNetwork.watchVoiceInputDictionary(credential, request.signal)
-      : kind === "sharing" ? mobileNetwork.watchVoiceInputDictionaryPeerStatus(credential, request.signal)
-        : mobileNetwork.watchVoiceInputDictionaryReadOnly(credential, request.signal);
+    const watch = () => mobileNetwork.watchVoiceInputDictionaryReadOnly(credential, request.signal);
     try {
       const stream = watch()[Symbol.asyncIterator]();
-      await expect(stream.next()).resolves.toMatchObject({ done: false, value: kind === "sharing" ? { configurationRevision: 3n } : { revision: 4n } });
+      await expect(stream.next()).resolves.toMatchObject({ done: false, value: { revision: 4n } });
       await expect(stream.next()).rejects.toThrow(/invalid/u);
       expect(signals[0]!.aborted).toBe(true);
       const resumed = watch()[Symbol.asyncIterator]();
@@ -1658,14 +1595,10 @@ describe("mobile voice ephemeral requests", () => {
       expect(fetch).toHaveBeenCalledTimes(2);
     } finally { request.abort(); fetch.mockRestore(); }
   });
-  it("maps all generated dictionary RPCs with one credential and semantic expected revisions", async () => {
+  it("maps active mobile dictionary RPCs with one credential and semantic expected revisions", async () => {
     const dictionary = dictionaryWireSnapshot();
     const responses = [
       ["GetVoiceInputDictionary", toBinary(GetVoiceInputDictionaryResponseSchema, create(GetVoiceInputDictionaryResponseSchema, { dictionary }))],
-      ["SetVoiceInputDictionarySyncEnabled", toBinary(SetVoiceInputDictionarySyncEnabledResponseSchema, create(SetVoiceInputDictionarySyncEnabledResponseSchema, { dictionary }))],
-      ["AddVoiceInputDictionaryTerms", toBinary(AddVoiceInputDictionaryTermsResponseSchema, create(AddVoiceInputDictionaryTermsResponseSchema, { dictionary }))],
-      ["EditVoiceInputDictionaryEntry", toBinary(EditVoiceInputDictionaryEntryResponseSchema, create(EditVoiceInputDictionaryEntryResponseSchema, { dictionary }))],
-      ["DeleteVoiceInputDictionaryEntry", toBinary(DeleteVoiceInputDictionaryEntryResponseSchema, create(DeleteVoiceInputDictionaryEntryResponseSchema, { dictionary }))],
       ["ApplyVoiceInputDictionaryLearning", toBinary(ApplyVoiceInputDictionaryLearningResponseSchema, create(ApplyVoiceInputDictionaryLearningResponseSchema, { dictionary }))]
     ] as const;
     const requests: Array<{ method: string; body: Uint8Array }> = [];
@@ -1683,14 +1616,9 @@ describe("mobile voice ephemeral requests", () => {
       await expect(mobileNetwork.getVoiceInputDictionary(credential)).resolves.toMatchObject({
         revision: 4n, syncEnabled: true, dictionary: { entries: [{ id: "dictionary-one", text: "Joko", source: "manual", frequency: 2 }] }, refinementTerms: ["Joko"]
       });
-      await mobileNetwork.setVoiceInputDictionarySyncEnabled(credential, 4n, false);
-      await mobileNetwork.addVoiceInputDictionaryTerms(credential, 4n, ["Joko Core"]);
-      await mobileNetwork.editVoiceInputDictionaryEntry(credential, 4n, "dictionary-one", "Joko Core", ["jo ko"]);
-      await mobileNetwork.deleteVoiceInputDictionaryEntry(credential, 4n, "dictionary-one");
       await mobileNetwork.applyVoiceInputDictionaryLearning(credential, 4n, actions);
       expect(requests.map((request) => request.method)).toEqual(responses.map(([method]) => method));
-      expect(fromBinary(AddVoiceInputDictionaryTermsRequestSchema, requests[2]!.body)).toMatchObject({ expectedRevision: 4n, terms: ["Joko Core"] });
-      const learning = fromBinary(ApplyVoiceInputDictionaryLearningRequestSchema, requests[5]!.body);
+      const learning = fromBinary(ApplyVoiceInputDictionaryLearningRequestSchema, requests[1]!.body);
       expect(learning).toMatchObject({ expectedRevision: 4n, actions: [{ action: VoiceInputDictionaryLearningActionType.ADD_CANDIDATE, termType: VoiceInputDictionaryTermType.PRODUCT_NAME, confidence: VoiceInputDictionaryLearningConfidence.HIGH }] });
       expect(Object.keys(learning).sort()).toEqual(["$typeName", "actions", "expectedRevision"]);
     } finally { fetch.mockRestore(); }

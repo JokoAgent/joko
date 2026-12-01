@@ -55,7 +55,7 @@ import {
   type VoiceInputServiceSettings, type TestVoiceInputConnectionResponse,
   VoiceInputDictionaryEntrySource, VoiceInputDictionaryLearningActionType,
   VoiceInputDictionaryLearningConfidence, VoiceInputDictionaryTermType,
-  nextVoiceDictionaryWatchSequence, projectVoiceDictionaryPeerStatus, readVoiceDictionaryPeerInvitation, type VoiceDictionaryPeerListener, type VoiceDictionaryPeerStatusView,
+  nextVoiceDictionaryWatchSequence,
   projectVoiceDictionaryReadOnly, type VoiceDictionaryReadOnlyView,
   WorktreeEligibility, WorktreeService,
   TransferDirection, WorkspaceEntryListingPolicy, WorkspaceFileChangeKind, WorkspaceService,
@@ -545,20 +545,6 @@ export interface MobileNetwork {
   getVoiceInputDictionary(credential: PairedCredential, signal?: AbortSignal): Promise<MobileVoiceDictionarySnapshot>;
   getVoiceInputDictionaryReadOnly(credential: PairedCredential, signal?: AbortSignal): Promise<VoiceDictionaryReadOnlyView>;
   watchVoiceInputDictionaryReadOnly(credential: PairedCredential, signal: AbortSignal): AsyncIterable<VoiceDictionaryReadOnlyView>;
-  getVoiceInputDictionaryPeerStatus(credential: PairedCredential, signal?: AbortSignal): Promise<VoiceDictionaryPeerStatusView>;
-  watchVoiceInputDictionary(credential: PairedCredential, signal: AbortSignal): AsyncIterable<MobileVoiceDictionarySnapshot>;
-  watchVoiceInputDictionaryPeerStatus(credential: PairedCredential, signal: AbortSignal): AsyncIterable<VoiceDictionaryPeerStatusView>;
-  grantVoiceInputDictionaryPeer(credential: PairedCredential, expectedConfigurationRevision: bigint, peerId: string, expectedFingerprint: string, signal?: AbortSignal): Promise<VoiceDictionaryPeerStatusView>;
-  revokeVoiceInputDictionaryPeer(credential: PairedCredential, peerId: string, expectedGrantRevision: bigint, signal?: AbortSignal): Promise<VoiceDictionaryPeerStatusView>;
-  syncVoiceInputDictionaryNow(credential: PairedCredential, expectedConfigurationRevision: bigint, peerId: string | undefined, signal?: AbortSignal): Promise<VoiceDictionaryPeerStatusView>;
-  configureVoiceInputDictionaryListener(credential: PairedCredential, expectedConfigurationRevision: bigint, listener: VoiceDictionaryPeerListener | undefined, signal?: AbortSignal): Promise<VoiceDictionaryPeerStatusView>;
-  getVoiceInputDictionaryPeerInvitation(credential: PairedCredential, signal?: AbortSignal): Promise<string>;
-  grantVoiceInputDictionaryDirectPeer(credential: PairedCredential, expectedConfigurationRevision: bigint, invitation: string, expectedFingerprint: string, signal?: AbortSignal): Promise<VoiceDictionaryPeerStatusView>;
-  clearVoiceInputDictionaryPeerRoute(credential: PairedCredential, expectedConfigurationRevision: bigint, peerId: string, signal?: AbortSignal): Promise<VoiceDictionaryPeerStatusView>;
-  setVoiceInputDictionarySyncEnabled(credential: PairedCredential, expectedRevision: bigint, enabled: boolean, signal?: AbortSignal): Promise<MobileVoiceDictionarySnapshot>;
-  addVoiceInputDictionaryTerms(credential: PairedCredential, expectedRevision: bigint, terms: readonly string[], signal?: AbortSignal): Promise<MobileVoiceDictionarySnapshot>;
-  editVoiceInputDictionaryEntry(credential: PairedCredential, expectedRevision: bigint, entryId: string, text: string, aliases: readonly string[], signal?: AbortSignal): Promise<MobileVoiceDictionarySnapshot>;
-  deleteVoiceInputDictionaryEntry(credential: PairedCredential, expectedRevision: bigint, entryId: string, signal?: AbortSignal): Promise<MobileVoiceDictionarySnapshot>;
   applyVoiceInputDictionaryLearning(credential: PairedCredential, expectedRevision: bigint, actions: readonly MobileVoiceDictionaryLearningAction[], signal?: AbortSignal): Promise<MobileVoiceDictionarySnapshot>;
   adviseVoiceInputDictionaryEdit(credential: PairedCredential, draft: MobileVoiceDictionaryAdviceDraft,
     signal?: AbortSignal): Promise<{ readonly actions: readonly MobileVoiceDictionaryLearningAction[] }>;
@@ -3390,10 +3376,6 @@ export const mobileNetwork: MobileNetwork = {
       .getVoiceInputDictionary({}, options(signal));
     return projectMobileVoiceDictionarySnapshot(response.dictionary);
   },
-  async getVoiceInputDictionaryPeerStatus(credential, signal) {
-    const response = await createClient(VoiceInputService, credentialTransport(credential)).getVoiceInputDictionaryPeerStatus({}, options(signal));
-    return projectVoiceDictionaryPeerStatus(response.status);
-  },
   async getVoiceInputDictionaryReadOnly(credential, signal) {
     const response = await createClient(VoiceInputService, credentialTransport(credential))
       .getVoiceInputDictionaryReadOnly({}, options(signal));
@@ -3412,83 +3394,6 @@ export const mobileNetwork: MobileNetwork = {
         yield projectVoiceDictionaryReadOnly(response.dictionary);
       }
     } finally { cancel(); signal.removeEventListener("abort", cancel); }
-  },
-  async grantVoiceInputDictionaryPeer(credential, expectedConfigurationRevision, peerId, expectedFingerprint, signal) {
-    const response = await createClient(VoiceInputService, credentialTransport(credential)).grantVoiceInputDictionaryPeer({ expectedConfigurationRevision, peerId, expectedFingerprint }, options(signal));
-    return projectVoiceDictionaryPeerStatus(response.status);
-  },
-  async *watchVoiceInputDictionary(credential, signal) {
-    let sequence = 0n;
-    const request = new AbortController();
-    const cancel = (): void => request.abort();
-    if (signal.aborted) cancel(); else signal.addEventListener("abort", cancel, { once: true });
-    try {
-      const stream = createClient(VoiceInputService, credentialTransport(credential)).watchVoiceInputDictionary({}, options(request.signal));
-      for await (const response of stream) {
-        request.signal.throwIfAborted();
-        sequence = nextVoiceDictionaryWatchSequence(response.sequence, sequence);
-        yield projectMobileVoiceDictionarySnapshot(response.dictionary);
-      }
-    } finally { cancel(); signal.removeEventListener("abort", cancel); }
-  },
-  async *watchVoiceInputDictionaryPeerStatus(credential, signal) {
-    let sequence = 0n;
-    const request = new AbortController();
-    const cancel = (): void => request.abort();
-    if (signal.aborted) cancel(); else signal.addEventListener("abort", cancel, { once: true });
-    try {
-      const stream = createClient(VoiceInputService, credentialTransport(credential)).watchVoiceInputDictionaryPeerStatus({}, options(request.signal));
-      for await (const response of stream) {
-        request.signal.throwIfAborted();
-        sequence = nextVoiceDictionaryWatchSequence(response.sequence, sequence);
-        yield projectVoiceDictionaryPeerStatus(response.status);
-      }
-    } finally { cancel(); signal.removeEventListener("abort", cancel); }
-  },
-  async revokeVoiceInputDictionaryPeer(credential, peerId, expectedGrantRevision, signal) {
-    const response = await createClient(VoiceInputService, credentialTransport(credential)).revokeVoiceInputDictionaryPeer({ peerId, expectedGrantRevision }, options(signal));
-    return projectVoiceDictionaryPeerStatus(response.status);
-  },
-  async syncVoiceInputDictionaryNow(credential, expectedConfigurationRevision, peerId, signal) {
-    const response = await createClient(VoiceInputService, credentialTransport(credential)).syncVoiceInputDictionaryNow({ expectedConfigurationRevision, ...(peerId === undefined ? {} : { peerId }) }, options(signal));
-    return projectVoiceDictionaryPeerStatus(response.status);
-  },
-  async configureVoiceInputDictionaryListener(credential, expectedConfigurationRevision, listener, signal) {
-    const response = await createClient(VoiceInputService, credentialTransport(credential)).configureVoiceInputDictionaryListener({ expectedConfigurationRevision, listener }, options(signal));
-    return projectVoiceDictionaryPeerStatus(response.status);
-  },
-  async getVoiceInputDictionaryPeerInvitation(credential, signal) {
-    const response = await createClient(VoiceInputService, credentialTransport(credential)).getVoiceInputDictionaryPeerInvitation({}, options(signal));
-    readVoiceDictionaryPeerInvitation(response.invitation);
-    return response.invitation;
-  },
-  async grantVoiceInputDictionaryDirectPeer(credential, expectedConfigurationRevision, invitation, expectedFingerprint, signal) {
-    const response = await createClient(VoiceInputService, credentialTransport(credential)).grantVoiceInputDictionaryDirectPeer({ expectedConfigurationRevision, invitation, expectedFingerprint }, options(signal));
-    return projectVoiceDictionaryPeerStatus(response.status);
-  },
-  async clearVoiceInputDictionaryPeerRoute(credential, expectedConfigurationRevision, peerId, signal) {
-    const response = await createClient(VoiceInputService, credentialTransport(credential)).clearVoiceInputDictionaryPeerRoute({ expectedConfigurationRevision, peerId }, options(signal));
-    return projectVoiceDictionaryPeerStatus(response.status);
-  },
-  async setVoiceInputDictionarySyncEnabled(credential, expectedRevision, enabled, signal) {
-    const response = await createClient(VoiceInputService, credentialTransport(credential))
-      .setVoiceInputDictionarySyncEnabled({ expectedRevision, enabled }, options(signal));
-    return projectMobileVoiceDictionarySnapshot(response.dictionary);
-  },
-  async addVoiceInputDictionaryTerms(credential, expectedRevision, terms, signal) {
-    const response = await createClient(VoiceInputService, credentialTransport(credential))
-      .addVoiceInputDictionaryTerms({ expectedRevision, terms: [...terms] }, options(signal));
-    return projectMobileVoiceDictionarySnapshot(response.dictionary);
-  },
-  async editVoiceInputDictionaryEntry(credential, expectedRevision, entryId, text, aliases, signal) {
-    const response = await createClient(VoiceInputService, credentialTransport(credential))
-      .editVoiceInputDictionaryEntry({ expectedRevision, entryId, text, aliases: [...aliases] }, options(signal));
-    return projectMobileVoiceDictionarySnapshot(response.dictionary);
-  },
-  async deleteVoiceInputDictionaryEntry(credential, expectedRevision, entryId, signal) {
-    const response = await createClient(VoiceInputService, credentialTransport(credential))
-      .deleteVoiceInputDictionaryEntry({ expectedRevision, entryId }, options(signal));
-    return projectMobileVoiceDictionarySnapshot(response.dictionary);
   },
   async applyVoiceInputDictionaryLearning(credential, expectedRevision, actions, signal) {
     const response = await createClient(VoiceInputService, credentialTransport(credential))
