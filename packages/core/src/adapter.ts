@@ -588,6 +588,8 @@ export interface NativeTextInferenceInput {
   readonly system: string;
   readonly user: string;
   readonly timeoutMs: number;
+  /** Set by the node's global maintenance scheduler for its multi-Home review. */
+  readonly purpose?: "memory_tidy";
   readonly signal: AbortSignal;
   readonly backendInstanceGeneration: number;
   readonly assertCurrent: () => void;
@@ -597,6 +599,12 @@ export interface NativeTextInferenceInput {
   readonly maxTokens?: number;
   /** Immutable message attachments; no filesystem reference or tool authority. */
   readonly images?: readonly { readonly data: Uint8Array; readonly mimeType: string }[];
+}
+
+export const NATIVE_TEXT_INFERENCE_STANDARD_MAX_TIMEOUT_MS = 90_000;
+export function validNativeTextInferenceTimeout(input: Pick<NativeTextInferenceInput, "purpose" | "timeoutMs">): boolean {
+  const maximum = input.purpose === "memory_tidy" ? 12 * 60_000 : NATIVE_TEXT_INFERENCE_STANDARD_MAX_TIMEOUT_MS;
+  return Number.isSafeInteger(input.timeoutMs) && input.timeoutMs >= 1_000 && input.timeoutMs <= maximum;
 }
 
 export function modelAutoCompactionThreshold(context: AdapterContext, providerId?: string, modelId?: string): number | undefined {

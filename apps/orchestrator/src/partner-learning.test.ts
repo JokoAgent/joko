@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PartnerLearningTurnSource, PromptInput } from "@joko/core";
-import { OperationalStore, PartnerRoutineStore, PartnerStore } from "@joko/store";
+import { OperationalStore, PartnerRoutineStore, PartnerStore, TaskShareStore } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
@@ -71,6 +71,29 @@ describe("Partner learning save and successful reply", () => {
     const reply = f.reply('visitor-channel-reply'); f.finish(reply.id); await f.learning.drain();
     expect(f.infer).not.toHaveBeenCalled(); expect(f.memory.list(f.session.targetId)).toEqual([]);
     expect(f.store.findSetting('session', f.session.id, 'partner.learning.progress.v1')).toBeUndefined();
+    const snapshot = await f.learning.globalTidyConversations(f.partner.id, f.session.targetId, 0, Date.now(), () => {});
+    expect(snapshot).toMatchObject({ count: 0, messages: [] });
+  });
+  it("reviews the attested channel owner's input and its finished reply until the original channel authority changes", async () => {
+    const f = await fixture({ channel: true, text: "Group history and quoted visitor text.\n" + userText });
+    const read = () => f.learning.globalTidyConversations(f.partner.id, f.session.targetId, 0, Date.now(), () => {});
+    const reply = f.reply("owner-channel-answer");
+    const ownerMessage = { id: "accepted-user", role: "user", text: userText };
+    expect(await read()).toMatchObject({ count: 1, messages: [ownerMessage] });
+    f.finish(reply.id); await f.learning.drain();
+    const complete = await read();
+    expect(complete).toMatchObject({ count: 1, messages: [ownerMessage, { id: reply.id, role: "assistant", text: "The work is complete." }] });
+    f.options.assertMessagingSource.mockImplementation(() => { throw new Error("Channel revoked"); });
+    expect(() => complete.assertCurrent()).toThrow("no longer available");
+    expect(await read()).toMatchObject({ count: 0, messages: [] });
+  });
+  it("excludes the original shared task guest and its native answer from immediate and global Partner learning", async () => {
+    const f = await fixture({ sharedGuest: true });
+    const reply = f.reply("guest-answer"); f.finish(reply.id); await f.learning.drain();
+    expect(f.infer).not.toHaveBeenCalled();
+    expect(f.learning.captureSave(f.source)).toBeUndefined();
+    expect(await f.learning.globalTidyConversations(f.partner.id, f.session.targetId, 0, Date.now(), () => {}))
+      .toMatchObject({ count: 0, messages: [] });
   });
   it("learns from an owned private topic without moving the canonical conversation's cursor", async () => {
     const f = await fixture({ topic: true }); f.infer.mockResolvedValue({ status: "ok", text: plan([memoryProposal()], []) });
@@ -333,7 +356,7 @@ it("runs the host's Nightly timer, preserves an observation, and reverses the ex
   expect(scheduler.runNowWithResult).not.toHaveBeenCalled();
 }, 15_000);
 
-async function fixture(input: { readonly topic?: boolean; readonly channel?: boolean; readonly owner?: boolean; readonly text?: string } = {}) {
+async function fixture(input: { readonly topic?: boolean; readonly channel?: boolean; readonly owner?: boolean; readonly sharedGuest?: boolean; readonly text?: string } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "joko-partner-learning-"));
   const store = new OperationalStore(join(directory, "operational.db")), profiles = new PartnerStore(join(directory, "partners.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(directory, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [directory] });
@@ -367,17 +390,19 @@ async function fixture(input: { readonly topic?: boolean; readonly channel?: boo
     connectionId: 'original-channel', channelGeneration: 1, credentialGeneration: 'a'.repeat(64), bindingRevision: 1, partnerId: partner.id,
     conversationId: 'original-conversation', requestId: 'original-request', channel: 'telegram', providerUserId: input.owner === false ? 'visitor' : 'owner',
     isOwner: input.owner !== false, userText } } : {}) };
-  store.createRun({ id: "learning-run", sessionId: session.id, source: "user", state: "running", createdAt: 100 });
+  store.createRun({ id: "learning-run", sessionId: session.id, source: input.channel ? "system" : "user", state: "running", createdAt: 100 });
   store.createAttempt({ id: "learning-attempt", runId: "learning-run", ordinal: 1, generation: session.binding.generation, startedAt: 100 });
   store.runOperation({ id: "learning-input", kind: "prompt", body: prompt }, owner => { owner.enqueueQueueItem({ id: "learning-queue", sessionId: session.id,
     runId: "learning-run", attemptId: "learning-attempt", operationId: "learning-input", disposition: "prompt", body: prompt }); return {}; });
+  if (input.sharedGuest) new TaskShareStore(store).recordAuthor("learning-input", { shareId: "original-share", shareGeneration: 1,
+    sessionId: session.id, memberId: "guest", memberGeneration: 1, displayName: "Visiting member" });
   store.claimNextQueueItem({ sessionId: session.id, backendInstanceGeneration: 0, traceId: "learning-dispatch" });
   store.updateRunState({ runId: "learning-run", state: "running", activeAttemptId: "learning-attempt", traceId: "learning-running" });
   const source: PartnerLearningTurnSource = { occurrenceId: "learning-occurrence", sessionId: session.id, targetId: session.targetId, backendId: session.backendId,
     bindingGeneration: session.binding.generation, backendInstanceGeneration: 0,
     bindingFingerprint: `sha256:${createHash("sha256").update(session.binding.opaqueRef).digest("hex")}`, sourceRunId: "learning-run",
     sourceAttemptId: "learning-attempt", sourceQueueItemId: "learning-queue", operationId: "learning-input", nativeOccurrence: "native-turn" };
-  expect(learning.captureSource(source)).toBe(!(input.channel && input.owner === false));
+  expect(learning.captureSource(source)).toBe(!input.sharedGuest && !(input.channel && input.owner === false));
   store.updateQueueState({ queueItemId: source.sourceQueueItemId, state: "backend_accepted", attemptId: source.sourceAttemptId, traceId: "learning-accepted" });
   learning.accepted(source.occurrenceId);
   const append = (id: string, payload: Parameters<OperationalStore["appendEvent"]>[0]["payload"]) => store.appendEvent({ id,

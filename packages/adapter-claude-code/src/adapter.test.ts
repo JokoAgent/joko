@@ -208,11 +208,12 @@ describe("ClaudeCodeAdapter", () => {
       }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
     } finally { await adapter.dispose(); }
   });
-  test.each([false, true])("uses a temporary tool-free native Query for exact-model text/image review and retires it (images=%s)", async withImage => {
+  test.each([{ withImage: false, tidy: false }, { withImage: true, tidy: false }, { withImage: false, tidy: true }])("uses a temporary tool-free native Query for exact-model review and retires it (images=$withImage, tidy=$tidy)", async ({ withImage, tidy }) => {
     const sdk = new FakeSdkRuntime(), adapter = adapterFor(sdk), allowed = vi.fn();
     try {
       const result = adapter.inferNativeText({ system: "Review the action", user: "Exact action", providerId: "claude-code", modelId: "model-a", images: withImage ? [{ data: new Uint8Array([1, 2, 3]), mimeType: "image/png" }] : [],
-        maxTokens: 1500, backendInstanceGeneration: INSTANCE_GENERATION, signal: new AbortController().signal, timeoutMs: 10_000, assertCurrent: () => {}, assertModelAllowed: allowed });
+        maxTokens: 1500, backendInstanceGeneration: INSTANCE_GENERATION, signal: new AbortController().signal,
+        ...(tidy ? { purpose: "memory_tidy", timeoutMs: 12 * 60_000 } : { timeoutMs: 10_000 }), assertCurrent: () => {}, assertModelAllowed: allowed });
       await eventually(() => sdk.queries.length === 1);
       const query = sdk.queries[0]!;
       expect(query.params.options).toMatchObject({ model: "model-a", persistSession: false, tools: [], agents: {}, skills: [], settingSources: [], strictMcpConfig: true, mcpServers: {}, additionalDirectories: [] });

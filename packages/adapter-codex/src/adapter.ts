@@ -19,6 +19,7 @@ import {
   SESSION_REWIND_SERVICE_NODE_ONLY_OPTION,
   snapshotNativeSkills,
   nativeTextInferenceImages,
+  validNativeTextInferenceTimeout,
   modelAutoCompactionThreshold,
   modelImageInputOverride,
   assertHostedExecution,
@@ -3209,7 +3210,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     this.#assertOpen();
     this.#hosted?.assertModel(input.providerId, input.modelId);
     if (input.backendInstanceGeneration !== this.#instanceGeneration) throw nativeAuthenticationObservationStale();
-    if (!Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1_000 || input.timeoutMs > 90_000
+    if (!validNativeTextInferenceTimeout(input)
       || input.system.length > 80_000 || input.user.length > 300_000) throw new RangeError("Native text inference input is invalid.");
     if ((input.providerId === undefined) !== (input.modelId === undefined)) {
       throw new Error("The selected native text model is unavailable on this Backend.");
@@ -3255,19 +3256,30 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       let finish: (value: Result) => void = () => {};
       const result = new Promise<Result>(resolve => { finish = resolve; });
       const aborted = () => finish({ failed: true });
+      let lastText = "", finalText: string | undefined;
+      const readMessage = (item: unknown) => {
+        if (!isJsonObject(item) || item["type"] !== "agentMessage" || typeof item["text"] !== "string") return;
+        const text = item["text"].length <= 24_000 ? item["text"].trim() : "";
+        if (item["phase"] === "final_answer") finalText = text;
+        else if (item["phase"] == null) lastText = text;
+      };
       signal.addEventListener("abort", aborted, { once: true });
       try {
         subscription = await host.subscribe(threadId, hostGeneration, {
           onNotification: (method, params) => {
             if (!isJsonObject(params)) return;
-            if (method === "turn/started" && isJsonObject(params["turn"])) turnId = optionalString(params["turn"]["id"]);
-            if (method === "item/completed" && isJsonObject(params["item"])) {
-              const item = params["item"];
-              if (item["type"] === "agentMessage" && typeof item["text"] === "string") {
-                finish(item["text"].length <= 24_000 ? { text: item["text"].trim() } : { failed: true });
-              }
+            const turn = params["turn"];
+            if (method === "turn/started" && isJsonObject(turn)) turnId ??= optionalString(turn["id"]);
+            if (method === "item/completed" && turnId && params["turnId"] === turnId) readMessage(params["item"]);
+            if (method === "turn/completed" && isJsonObject(turn)) {
+              const completedTurn = optionalString(turn["id"]);
+              if (!completedTurn || turnId && turnId !== completedTurn) return;
+              turnId ??= completedTurn;
+              if (turn["status"] !== "completed" || turn["error"] != null) { finish({ failed: true }); return; }
+              if (Array.isArray(turn["items"])) for (const item of turn["items"]) readMessage(item);
+              finish({ text: finalText ?? lastText });
             }
-            if (method === "turn/completed" || (method === "error" && params["willRetry"] !== true)) finish({ failed: true });
+            if (method === "error" && params["willRetry"] !== true) finish({ failed: true });
           },
           onRequest: async () => { finish({ failed: true }); return undefined; },
           onDisconnect: () => { finish({ failed: true }); }
@@ -3275,8 +3287,12 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         assertDispatch();
         const images = nativeTextInferenceImages(input);
         if (images.length && !this.#models.some(candidate => candidate.providerId === input.providerId && candidate.modelId === model && candidate.supportsImages)) throw new Error("The selected model does not accept images.");
-        await host.request("turn/start", { threadId, input: [{ type: "text", text: input.user }, ...images.map(image => ({ type: "image", url: `data:${image.mimeType};base64,${Buffer.from(image.data).toString("base64")}` }))] },
+        const dispatched = await host.request("turn/start", { threadId, input: [{ type: "text", text: input.user }, ...images.map(image => ({ type: "image", url: `data:${image.mimeType};base64,${Buffer.from(image.data).toString("base64")}` }))] },
           { signal, mutation: true, beforeDispatch: assertDispatch });
+        const startedTurn = objectValue(objectValue(dispatched.value, "temporary text turn")["turn"]!, "temporary text turn");
+        const dispatchedId = stringValue(startedTurn["id"], "temporary text turn ID");
+        if (turnId && turnId !== dispatchedId) throw new Error("The native text inference turn changed.");
+        turnId = dispatchedId;
         const answer = await result;
         assertDispatch();
         if (!("text" in answer) || !answer.text) throw new Error("Native text inference produced no answer.");

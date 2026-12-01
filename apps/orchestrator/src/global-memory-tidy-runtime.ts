@@ -78,7 +78,7 @@ export function createGlobalMemoryTidy(options: {
         if (!current || appDefaultModelRouteId(current) !== routeId || !appDefaults.catalog().some(route =>
           appDefaultModelRouteId(route) === routeId && route.instanceGeneration === generation)) throw new Error("The memory tidy model route changed.");
       };
-      return infer(backendId, { system: instructions, user, providerId, modelId, backendInstanceGeneration: generation, timeoutMs, maxTokens: 6_000, signal, assertCurrent,
+      return infer(backendId, { system: instructions, user, purpose: "memory_tidy", providerId, modelId, backendInstanceGeneration: generation, timeoutMs, maxTokens: 6_000, signal, assertCurrent,
         assertModelAllowed: (provider, model) => {
           if (provider !== providerId || model !== modelId) throw new Error("The memory tidy model route changed.");
           assertCurrent();

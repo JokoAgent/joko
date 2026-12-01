@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { validInputMentionRanges, type PromptInput } from "@joko/core";
+import { NATIVE_TEXT_INFERENCE_STANDARD_MAX_TIMEOUT_MS, validInputMentionRanges, type PromptInput } from "@joko/core";
 import type { HostedAgentCall } from "./hosted-agent-run.js";
 import type { HostedAgentOpen } from "./hosted-agent-host.js";
 import type { HostedNativeInferenceRequest } from "@joko/adapter-hosted";
@@ -74,7 +74,7 @@ const replySchema = z.discriminatedUnion("ok", [z.strictObject({ ok: z.literal(t
   z.strictObject({ ok: z.literal(false), code: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/u) })]);
 const inferenceSchema = z.strictObject({ requestId: id, backendId: id, backendInstanceGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   providerId: id, modelId: id, system: z.string().max(80_000), user: z.string().max(300_000),
-  timeoutMs: z.number().int().min(1_000).max(90_000), maxTokens: z.number().int().min(1).max(65_536).optional(),
+  timeoutMs: z.number().int().min(1_000).max(NATIVE_TEXT_INFERENCE_STANDARD_MAX_TIMEOUT_MS), maxTokens: z.number().int().min(1).max(65_536).optional(),
   images: z.array(z.strictObject({ mimeType: z.string().regex(/^image\/(?:png|jpeg|gif|webp)$/u),
     data: z.string().min(4).max(7_000_000).regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u) })).max(40).optional()
 });

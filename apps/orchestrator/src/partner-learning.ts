@@ -1,5 +1,5 @@
 import type { PartnerLearningReceipt, PartnerLearningTurnSource } from "@joko/core";
-import type { MakerMemoryEntry, OperationalStore, PartnerLearningTurnRecord, PartnerStore, PersistedEvent, QueueItemRecord } from "@joko/store";
+import { TaskShareStore, type MakerMemoryEntry, type OperationalStore, type PartnerLearningTurnRecord, type PartnerStore, type PersistedEvent, type QueueItemRecord } from "@joko/store";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
 import type { MakerMemoryController } from "./maker-memory.js";
 import type { PartnerLearningSaveCapture } from "./mcp-router.js";
@@ -27,11 +27,12 @@ interface LearningProgress {
 
 /** Learning observes the existing write Owners and never grants a new tool or caller permission. */
 export class PartnerLearningManager {
+  readonly #shares: TaskShareStore;
   readonly #jobs = new Map<string, Promise<void>>();
   readonly #controllers = new Set<AbortController>();
   #disposed = false;
 
-  constructor(readonly options: PartnerLearningManagerOptions) {}
+  constructor(readonly options: PartnerLearningManagerOptions) { this.#shares = new TaskShareStore(options.store); }
 
   #owner(source: PartnerLearningTurnSource, partnerId?: string, canonical = false, association = false) {
     if (this.#disposed) throw new Error("Learning owner is unavailable.");
@@ -44,6 +45,7 @@ export class PartnerLearningManager {
       || partnerId !== undefined && link.partnerId !== partnerId) throw new Error("Learning source is unavailable.");
     const profile = partners.getPartner(link.partnerId);
     const queue = store.getQueueItem(source.sourceQueueItemId);
+    if (this.#shares.getAuthorForOperation(queue.operationId)) throw new Error("Shared task guests do not own Partner learning.");
     if (queue.body.messagingOrigin && (!queue.body.messagingOrigin.isOwner || queue.body.messagingOrigin.partnerId !== profile.id)) throw new Error('Only the original owner message can be learned.');
     if (queue.body.messagingOrigin) {
       if (!this.options.assertMessagingSource) throw new Error('The owner message authority is unavailable.');
@@ -147,50 +149,64 @@ export class PartnerLearningManager {
   }
 
   async globalTidyConversations(partnerId: string, targetId: string, since: number, through: number, assertOwner: () => void) {
-    const { store, partners, profiles } = this.options;
-    const records: { event: PersistedEvent; message: PartnerLearningReviewMessage }[] = [];
-    const source = (event: PersistedEvent): PartnerLearningReviewMessage | undefined => {
+    const { store, profiles } = this.options;
+    const source = (event: PersistedEvent) => {
       if (!event.sessionId || !event.runId || event.targetId !== targetId || event.payload.type !== "message_complete" || event.payload.role !== "user") return;
       const link = profiles.getSessionLink(event.sessionId);
       if (link?.partnerId !== partnerId || !["canonical", "history", "topic", "channel"].includes(link.role)) return;
-      const session = store.getSession(event.sessionId).descriptor;
-      if (session.targetId !== targetId || session.remoteWorkspace || session.deletedAt !== undefined || store.findRun(event.runId)?.descriptor.source !== "user") return;
+      const session = store.getSession(event.sessionId).descriptor, run = store.findRun(event.runId)?.descriptor;
+      if (session.targetId !== targetId || session.remoteWorkspace || session.deletedAt !== undefined || run?.sessionId !== session.id) return;
       const queue = store.findQueueItemByRunId(event.sessionId, event.runId);
       if (!queue) return;
       const origin = queue.body.messagingOrigin;
-      if (origin && (!origin.isOwner || origin.partnerId !== partnerId || !this.options.assertMessagingSource)) return;
-      if (origin) {
-        try { this.options.assertMessagingSource!(queue); } catch { return; }
-      }
+      if (origin && origin.partnerId !== partnerId || run.source !== "user" && !(run.source === "system" && origin)) return;
       if (!store.findVisibleSessionMessageOrigin({ sessionId: event.sessionId, eventId: event.id, role: "user" })) return;
-      return this.#reviewMessage(event)?.message;
+      const user = this.#reviewMessage(event)?.message;
+      if (!user?.text.trim()) return;
+      const reply = run.state === "completed" ? store.findLatestAssistantReplyForRuns(session.id, [run.id]) : undefined;
+      const inputEntry = event.payload.nativeHistory?.identity?.entryId;
+      // Reconciled Pi history can retain the original Run and entry while its
+      // user event has no Attempt. In that case the native parent proves the pair.
+      const sameAttempt = event.attemptId && reply?.attemptId ? event.attemptId === reply.attemptId
+        : inputEntry && reply?.payload.type === "message_complete" && reply.payload.nativeHistory?.identity?.parentEntryId === inputEntry;
+      const answer = reply && reply.globalCursor > event.globalCursor && reply.emittedAt <= through
+        && reply.generation === event.generation && reply.backendId === event.backendId && reply.targetId === targetId && sameAttempt
+        && store.findVisibleSessionMessageOrigin({ sessionId: session.id, eventId: reply.id, role: "assistant" })
+        ? this.#reviewMessage(reply)?.message : undefined;
+      return { event, user, answer: answer?.text.trim() ? answer : undefined };
     };
-    // Admission evidence stays on each original active history. The automatic
-    // eligibility threshold and the amount of private text sent are bounded.
-    for (const { session, link, available } of partners.listSessions(partnerId, true)) {
-      if (!available || !session || session.targetId !== targetId || session.remoteWorkspace || !["canonical", "history", "topic", "channel"].includes(link.role)) continue;
-      let before: bigint | undefined;
-      while (records.length < 30) {
-        assertOwner();
-        const page = store.listEvents({ sessionId: session.id, emittedFrom: since + 1, emittedBefore: through + 1, beforeCursor: before,
-          order: "desc", limit: 128, messageCompleteOnly: true, activeNativeTimeline: true });
-        for (const event of page) {
-          const message = source(event);
-          if (message?.text.trim()) records.push({ event, message });
-          if (records.length === 30) break;
-        }
-        if (page.length < 128) break;
-        before = page.at(-1)!.globalCursor;
-        await new Promise<void>(resolve => setImmediate(resolve));
+    const records: NonNullable<ReturnType<typeof source>>[] = [];
+    let before: bigint | undefined;
+    while (records.length < 30) {
+      assertOwner();
+      const page = store.listEvents({ targetId, emittedFrom: since + 1, emittedBefore: through + 1, beforeCursor: before,
+        order: "desc", limit: 128, messageCompleteOnly: true });
+      for (const event of page) {
+        const record = source(event);
+        if (record) records.push(record);
+        if (records.length === 30) break;
       }
-      if (records.length === 30) break;
+      if (page.length < 128 || records.length === 30) break;
+      before = page.at(-1)!.globalCursor;
+      await new Promise<void>(resolve => setImmediate(resolve));
     }
+    // Keep the most recent owner inputs across all linked tasks. A reply is
+    // optional context and can only accompany its own admitted input.
+    const users = partnerLearningSnapshotBudget(records.map(record => record.user), 12_000);
+    const userIds = new Set(users.map(message => message.id));
+    const remaining = 12_000 - users.reduce((used, message) => used + JSON.stringify(message).length, 0);
+    const answers = partnerLearningSnapshotBudget(records.flatMap(({ user, answer }) => userIds.has(user.id) && answer ? [answer] : []), remaining);
+    const answerIds = new Set(answers.map(message => message.id));
     return {
       count: records.length,
-      messages: partnerLearningSnapshotBudget(records.map(record => record.message), 12_000),
+      messages: records.filter(({ user }) => userIds.has(user.id)).flatMap(({ user, answer }) => answer && answerIds.has(answer.id) ? [user, answer] : [user]),
       assertCurrent: () => {
         assertOwner();
-        if (records.some(({ event, message }) => source(event)?.text !== message.text)) throw new Error("An original conversation is no longer available for memory tidy.");
+        for (const { event, user, answer } of records) {
+          const current = source(event);
+          if (current?.user.text !== user.text || answer && answerIds.has(answer.id)
+            && (current.answer?.id !== answer.id || current.answer.text !== answer.text)) throw new Error("An original conversation is no longer available for memory tidy.");
+        }
       }
     };
   }
@@ -205,6 +221,7 @@ export class PartnerLearningManager {
         || nativeBindingFingerprint(session.binding.opaqueRef) !== source.bindingFingerprint
         || !store.findVisibleSessionMessageOrigin({ sessionId: source.sessionId, eventId: turn.completionEventId })) return false;
       const queue = store.getQueueItem(source.sourceQueueItemId);
+      if (this.#shares.getAuthorForOperation(queue.operationId)) return false;
       if (queue.body.messagingOrigin) {
         if (!queue.body.messagingOrigin.isOwner || queue.body.messagingOrigin.partnerId !== turn.partnerId || !this.options.assertMessagingSource) return false;
         this.options.assertMessagingSource(queue);
@@ -396,9 +413,11 @@ export class PartnerLearningManager {
 
   #reviewMessage(event: PersistedEvent, clip = true) {
     const queue = event.sessionId && event.runId ? this.options.store.findQueueItemByRunId(event.sessionId, event.runId) : undefined;
+    if (queue && this.#shares.getAuthorForOperation(queue.operationId)) return undefined;
     const origin = queue?.body.messagingOrigin;
-    if (origin) {
-      if (!origin.isOwner) return undefined;
+    if (queue && origin) {
+      if (!origin.isOwner || !this.options.assertMessagingSource) return undefined;
+      try { this.options.assertMessagingSource(queue); } catch { return undefined; }
       const record = reviewMessage(event, clip);
       // The actual owner utterance is evidence. Group history, quotes and
       // other speakers appended to the model prompt are not owner evidence.
