@@ -139,7 +139,7 @@ jobs:
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'uses the bound Claude model catalog image correction'
           pnpm --filter @joko/web exec vitest run src/components/ObjectiveIndicator.test.tsx src/components/NewSessionPage.command-palette.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-migration.test.ts src/setup-first-preview.test.ts src/desktop-menu-bar.test.tsx src/dev/VisualHarness.personalization.test.tsx src/dev/VisualHarness.tool-policy.test.tsx
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.partner-source.test.tsx -t 'Partner directory read from a retained view'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.partner-source.test.tsx -t 'retained view after disconnect'
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/menu-bar.test.ts test/native-menu-bar-build.test.ts test/device-boolean-settings.test.ts test/keep-awake-settings-coordinator.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-skill-migration.test.ts src/setup-extension-migration.test.ts src/setup-extension-git.test.ts src/components/SkillMarketTools.test.tsx src/gateway.skill.test.ts
       - name: Verify settings and configuration receipts on two paired nodes
@@ -403,6 +403,7 @@ jobs:
         run: |
           pnpm --filter @joko/contracts exec node --test test/contract-surface.test.mjs 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/contracts.log"
           pnpm --filter @joko/orchestrator exec vitest run src/partner-home-runtime.test.ts -t 'keeps the original affair readable' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/partner-home.log"
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnersPage.test.tsx -t 'acknowledged Home move' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/partner-home-web.log"
       - name: Check service and dependency types
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

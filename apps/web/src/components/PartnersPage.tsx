@@ -855,6 +855,21 @@ export function PartnerSettingsDialog({ partner, partners, directory, snapshot, 
       if (token === aliveRef.current && expectedOwner === ownerRef.current) setSaveError(errorMessage(error, t("partners.reloadFailed")));
     }
   };
+
+  const finishHomeMove = async (sessionId: string): Promise<void> => {
+    const token = aliveRef.current;
+    const current = () => token === aliveRef.current && ownerRef.current === ownerKey;
+    try {
+      const profile = await controller.getPartner(baseline.id);
+      if (!current()) return;
+      setBaseline(profile); setDraft(editorDraft(profile)); onActivityUpdated(profile);
+      if (profile.canonicalSessionId === sessionId) controller.navigate({ kind: "session", sessionId });
+    } catch (error) {
+      if (current()) setSaveError(errorMessage(error, t("partners.reloadFailed")));
+    } finally {
+      if (current()) setHomeVisible(false);
+    }
+  };
   const status = conflict ? t("partners.conflict") : saveError !== undefined ? t("partners.notSaved") : saving ? t("partners.saving") : dirty ? t("partners.unsaved") : saved ? t("partners.saved") : t("partners.unsaved");
   return <Modal open title={t(initialSection === "profile" ? "partners.settingsTitle" : "partners.workspaceTitle", { name: partner.displayName })} description={section === "profile" ? t("partners.settingsBody") : t("partners.workspaceBody")} size="large" onClose={close} showClose={showClose} closeLabel={t("common.close")}>
     <Modal open={pendingLeave} dialogRole="alertdialog" title={t("partners.leave.title")} description={t("partners.leave.body")} onClose={() => finishLeave(false)}>
@@ -892,12 +907,7 @@ export function PartnerSettingsDialog({ partner, partners, directory, snapshot, 
         foreground={restartForeground} partner={restartVisible ? baseline : undefined} pending={[]} t={t}
         onClose={() => setRestartVisible(false)} onBusyChange={setRestartBusy} onChanged={() => undefined} />
       {baseline.lifecycle === "active" && baseline.initializationState === "ready" && baseline.canonicalSessionId && <Button disabled={saving || dirty || avatarPreparing || conflict || restartBusy || connectionsVisible} onClick={() => setHomeVisible(true)}>{partnerHomeMessages(controller.state.effectiveLocale).title}</Button>}
-      {homeVisible && <PartnerHomeDialog api={homeApi} partnerId={baseline.id} revision={baseline.revision} inputHandoff={baseline.capabilities.inputHandoff !== false} initialDestination={initialHomeDestination} locale={controller.state.effectiveLocale} onClose={() => setHomeVisible(false)} onChanged={() => {
-        void controller.getPartner(baseline.id).then(profile => { if (ownerRef.current === ownerKey) {
-          setBaseline(profile); setDraft(editorDraft(profile)); onActivityUpdated(profile); setHomeVisible(false);
-          if (profile.canonicalSessionId) controller.navigate({ kind: "session", sessionId: profile.canonicalSessionId });
-        } });
-      }} />}
+      {homeVisible && <PartnerHomeDialog api={homeApi} partnerId={baseline.id} revision={baseline.revision} inputHandoff={baseline.capabilities.inputHandoff !== false} initialDestination={initialHomeDestination} locale={controller.state.effectiveLocale} onClose={() => setHomeVisible(false)} onChanged={sessionId => { void finishHomeMove(sessionId); }} />}
       {baseline.canonicalSessionId && <details><summary>{partnerMessagingMessages(controller.state.effectiveLocale).title}</summary>
         <PartnerMessagingPanel key={`messaging:${ownerKey}:${baseline.id}`} controller={controller} ownerKey={ownerKey} partner={baseline} />
       </details>}

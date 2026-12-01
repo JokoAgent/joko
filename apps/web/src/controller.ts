@@ -5223,12 +5223,12 @@ export function useAppController(): AppController {
     partnerConnectionsApi: (partnerId, ownerKey) => gateway().partnerConnectionsApi(partnerId, ownerKey),
     partnerImportApi: ownerKey => gateway().partnerImportApi(ownerKey),
     partnerHomeApi: ownerKey => gateway().partnerHomeApi(ownerKey),
-    readPartnerWorkingStatus: (partnerId, status, locale, signal) => gateway().readPartnerWorkingStatus(partnerId, status, locale, signal),
+    readPartnerWorkingStatus: async (partnerId, status, locale, signal) => gateway().readPartnerWorkingStatus(partnerId, status, locale, signal),
     getPartner: (partnerId, signal) => gateway().getPartner(partnerId, signal),
     createPartner: (expectedDirectoryRevision, draft, requestId, signal) =>
       gateway().createPartner(expectedDirectoryRevision, draft, requestId, signal),
     getPartnerCreation: (requestId, signal) => gateway().getPartnerCreation(requestId, signal),
-      readPartnerAvatar: (partnerId, revision, image, signal) => gateway().readPartnerAvatar(partnerId, revision, image, signal),
+    readPartnerAvatar: async (partnerId, revision, image, signal) => gateway().readPartnerAvatar(partnerId, revision, image, signal),
     retirePartnerCreation: (requestId, signal) => gateway().retirePartnerCreation(requestId, signal),
     updatePartner: (partnerId, expectedRevision, patch, signal) =>
       gateway().updatePartner(partnerId, expectedRevision, patch, signal),
@@ -5263,7 +5263,7 @@ export function useAppController(): AppController {
     controlPartnerSessionTask: (partnerId, revision, task, action, signal) => gateway().controlPartnerSessionTask(partnerId, revision, task, action, signal),
     markPartnerRead: (partnerId, throughCursor, signal) => gateway().markPartnerRead(partnerId, throughCursor, signal),
     listPartnerPrivateThreads: (partnerId, signal) => gateway().listPartnerPrivateThreads(partnerId, signal),
-    getPartnerPrivateThread: (partnerId, threadId, signal) =>
+    getPartnerPrivateThread: async (partnerId, threadId, signal) =>
       gateway().getPartnerPrivateThread(partnerId, threadId, signal),
     markPartnerPrivateThreadRead: (partnerId, threadId, throughSequence, signal) =>
       gateway().markPartnerPrivateThreadRead(partnerId, threadId, throughSequence, signal),
@@ -5272,11 +5272,11 @@ export function useAppController(): AppController {
       gateway().getPartnerDelegation(partnerId, delegationId, signal),
     cancelPartnerDelegation: (partnerId, delegationId, expectedRevision, signal) =>
       gateway().cancelPartnerDelegation(partnerId, delegationId, expectedRevision, signal),
-    getPartnerWorkbench: (partnerId, signal) => gateway().getPartnerWorkbench(partnerId, signal),
+    getPartnerWorkbench: async (partnerId, signal) => gateway().getPartnerWorkbench(partnerId, signal),
     addPartnerWorkbenchProject: (owner, expectedRevision, path, signal) => gateway().addPartnerWorkbenchProject(owner, expectedRevision, path, signal),
     removePartnerWorkbenchProject: (owner, expectedRevision, path, signal) => gateway().removePartnerWorkbenchProject(owner, expectedRevision, path, signal),
     setPartnerWorkbenchJudgment: (owner, expectedRevision, judgment, signal) => gateway().setPartnerWorkbenchJudgment(owner, expectedRevision, judgment, signal),
-    getPartnerWorkbenchDetail: (owner, taskId, signal) => gateway().getPartnerWorkbenchDetail(owner, taskId, signal),
+    getPartnerWorkbenchDetail: async (owner, taskId, signal) => gateway().getPartnerWorkbenchDetail(owner, taskId, signal),
     resolvePartnerWorkbenchReference: (owner, ref, signal) => gateway().resolvePartnerWorkbenchReference(owner, ref, signal),
     readPartnerWorkbenchDocument: (owner, path, signal) => gateway().readPartnerWorkbenchDocument(owner, path, signal),
     listCollaborationGoals: (sessionId, includeArchived, signal) =>
