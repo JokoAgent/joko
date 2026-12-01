@@ -1739,6 +1739,12 @@ try {
         await waitUntil(async () => {
           try { await readFile(`/proc/${metadata.child.pid}/stat`); return false; } catch { return true; }
         });
+        // Child exit can precede the janitor's durable cleanup receipt.
+        const reapedPath = join(fixture.managedRoot, "sessions", fixture.identity, "reaped.json");
+        await waitUntil(() => lstat(reapedPath).then(stat => stat.isFile(), (error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+          return false;
+        }));
         const result = await startRejectedBridge(fixture, secondValue);
         expect(result).toEqual({
           ok: false,
