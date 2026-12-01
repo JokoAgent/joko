@@ -2,8 +2,10 @@ import { clone, create } from "@bufbuild/protobuf";
 import { CollaborationGoalTreeSchema, CollaborationGoalStatus, CollaborationWorkerStatus, PermissionMode, encodeModelSpeed, type CollaborationService } from "@joko/contracts";
 import type { Client } from "@connectrpc/connect";
 import { describe, expect, it, vi } from "vitest";
+import { CollaborationInterruptStopOutcome, PairedWorkerSchema, PairedWorkerOperationState, GetPairedWorkerOperationResponseSchema } from "@joko/contracts";
+import { mobilePairedActions, mobilePairedOperation, mobilePairedOutcome, ownsMobilePairedOperation, pairedWorkerUpdate, validPairedOperation } from "./mobile-paired-workers";
 import { createMobileCollaborationRpc, mobileWorkerInitialTask, mobileWorkerLabel, normalizeMobileWorkerForm, projectMobileCollaborationTree, type MobileWorkerForm, type MobileWorkerTarget } from "./mobile-collaboration";
-import { MobileWorkerStorage } from "./mobile-worker-storage";
+import { MobileWorkerStorage, mobileWorkerFormIdentity } from "./mobile-worker-storage";
 
 const tree = () => create(CollaborationGoalTreeSchema, {
   goal: { goalId: "goal", leadId: "lead", leadSessionId: "task", backendId: "backend", targetId: "target", sessionGeneration: 7n,
@@ -15,6 +17,38 @@ const tree = () => create(CollaborationGoalTreeSchema, {
 });
 const form = { role: "developer", targetId: "target", initialTask: "", permissionMode: PermissionMode.AUTO };
 describe("mobile collaboration contract and local recovery", () => {
+  it("binds paired commands to the selected Worker and separates its execution route from the original action receipt", () => {
+    const worker = create(PairedWorkerSchema, { workerId: "paired", deviceId: "device", deviceName: "Executing computer", label: "Reviewer", role: "review", state: "ready",
+      project: { serverId: "server", targetId: "project", backendId: "pi", providerId: "private-provider", modelId: "model" },
+      revision: { value: 8n }, executionDeviceReachable: true, executionTurnRunning: false });
+    const goal = create(CollaborationGoalTreeSchema, { goal: { goalId: "goal", leadSessionId: "lead" } }).goal!;
+    expect(mobilePairedActions({ ...worker, executionDeviceReachable: undefined })).toEqual([]);
+    expect(mobilePairedActions({ ...worker, executionDeviceReachable: false })).not.toContain("interrupt");
+    const state = { ...worker, state: "sending" };
+    expect(mobilePairedActions(state)).toContain("retry");
+    for (const action of [{ kind: "send", message: " original " }, { kind: "interrupt", message: " replacement " }, { kind: "release" }, { kind: "archive" }, { kind: "retry" }] as const) {
+      const request = pairedWorkerUpdate(goal, action.kind === "retry" ? state : worker, action, "operation");
+      expect(request).toMatchObject({ operationId: "operation", goalId: "goal", callerLeadSessionId: "lead", command: { case: "update", value: { workerId: "paired",
+        expectedRevision: { value: 8n }, action: { case: action.kind, value: action.kind === "send" || action.kind === "interrupt" ? action.message.trim() : true } } } });
+      const owner = { deviceId: "phone", profileId: "saved", connectionId: "conn", serverId: "lead-node", origin: "https://lead.local" };
+      const record = mobilePairedOperation(request, owner);
+      expect(validPairedOperation(record)).toBe(true);
+      expect(validPairedOperation({ ...record, message: "private" })).toBe(false);
+      expect(validPairedOperation({ ...record, ownerDigest: undefined })).toBe(false);
+      for (const other of [{ deviceId: "other-phone" }, { profileId: "replaced" }, { serverId: "another-node" }, { origin: "https://another.local" }]) {
+        expect(ownsMobilePairedOperation(record, { ...owner, ...other })).toBe(false);
+      }
+      const pinned = { ...owner, endpointPublicKey: "verified-key" }, pinnedRecord = mobilePairedOperation(request, pinned);
+      expect(ownsMobilePairedOperation(pinnedRecord, { ...pinned, origin: "https://verified-second-route.local" })).toBe(true);
+      expect(ownsMobilePairedOperation(pinnedRecord, { ...pinned, endpointPublicKey: "replaced-key" })).toBe(false);
+      const applied = create(GetPairedWorkerOperationResponseSchema, { operationId: "operation", workerId: "paired", state: PairedWorkerOperationState.APPLIED, queueItemId: "q",
+        ...(action.kind === "interrupt" && { interruptReceipt: { operationId: "operation", queueItemId: "q", stopOutcome: CollaborationInterruptStopOutcome.UNCONFIRMED } }) });
+      expect(mobilePairedOutcome(applied, "operation", record)).toBe("applied");
+      expect(() => mobilePairedOutcome({ ...applied, workerId: "unrelated" }, "operation", record)).toThrow("Another Worker");
+      if (action.kind === "interrupt") expect(() => mobilePairedOutcome({ ...applied, interruptReceipt: undefined }, "operation", record)).toThrow("did not confirm");
+    }
+    expect(() => pairedWorkerUpdate(goal, { ...worker, state: "released" }, { kind: "send", message: "late" }, "late-operation")).toThrow("cannot accept");
+  });
   it("normalizes optional tasks without turning pending lead text into a worker assignment", () => {
     expect(normalizeMobileWorkerForm({ ...form, role: "  reviewer  " })).toMatchObject({ role: "reviewer", initialTask: "" });
     expect(mobileWorkerInitialTask("", "Lead input")).toBe("");
@@ -60,11 +94,37 @@ describe("mobile collaboration contract and local recovery", () => {
     expect((await storage.defaults("profile", [catalog], target.id))?.model).toEqual(model);
     expect((await storage.defaults("profile", [{ ...catalog, models: [{ ...route, supportsUltrafastMode: false }] }], target.id))?.model)
       .toEqual({ ...model, fastMode: false });
-    const identity = { profileId: "profile", connectionId: "connection", serverId: "node", sessionId: "task", generation: "7" };
+    const identity = mobileWorkerFormIdentity({ profileId: "profile", connectionId: "connection", serverId: "node", deviceId: "phone",
+      origin: "https://node.local", displayName: "Phone" }, "task", "7");
     await storage.save(identity, { ...form, initialTask: "Recover this work" });
     expect(await storage.read(identity)).toMatchObject({ initialTask: "Recover this work" });
     expect(await storage.read({ ...identity, generation: "8" })).toBeUndefined();
     await storage.clear({ ...identity, connectionId: "replacement" }); expect(await storage.read(identity)).toBeDefined();
     await storage.clear(identity); expect(await storage.read(identity)).toBeUndefined();
+  });
+  it("isolates old forms, route changes and later saves before applying the original receipt", async () => {
+    const values = new Map<string, string>();
+    const driver = { getItem: async (key: string) => values.get(key) ?? null, setItem: async (key: string, value: string) => { values.set(key, value); },
+      removeItem: async (key: string) => { values.delete(key); } };
+    const original = { profileId: "same", connectionId: "same", serverId: "same", deviceId: "same", origin: "https://node.local", displayName: "Phone", endpointPublicKey: "node-key" };
+    const own = mobileWorkerFormIdentity(original, "task", "7"), other = mobileWorkerFormIdentity({ ...original, endpointPublicKey: "another-key" }, "task", "7");
+    const legacy = { profileId: own.profileId, connectionId: own.connectionId, serverId: own.serverId, sessionId: own.sessionId, generation: own.generation };
+    const oldKey = "joko.mobile.worker-form.v1.same.task", storage = new MobileWorkerStorage(driver);
+    const old = JSON.stringify({ version: 1, identity: legacy, input: { ...form, initialTask: "Old private assignment" } });
+    values.set(oldKey, old);
+    expect(await storage.read(own)).toBeUndefined(); expect(await storage.read(other)).toBeUndefined();
+    await storage.clear(other); expect(values.get(oldKey)).toBe(old);
+    const scoped = { ...form, sourceScope: JSON.stringify([own.ownerDigest, "lead", "worker"]), initialTask: "Proven old assignment" };
+    values.set(oldKey, JSON.stringify({ version: 1, identity: legacy, input: scoped }));
+    expect(await storage.read(other)).toBeUndefined(); expect(await storage.read(own)).toEqual(scoped); expect(values.has(oldKey)).toBe(false);
+    await storage.bind(own, scoped, "first");
+    const reconnect = mobileWorkerFormIdentity({ ...original, origin: "https://verified-other-route.local" }, "task", "7");
+    expect(await storage.read(reconnect)).toEqual(scoped);
+    const later = { ...form, initialTask: "Later private assignment" }, foreign = { ...form, initialTask: "Another user" };
+    await storage.save(own, later); await storage.save(other, foreign);
+    await new MobileWorkerStorage(driver).clear(reconnect, "first");
+    expect(await storage.read(own)).toEqual(later); expect(await storage.read(other)).toEqual(foreign);
+    await storage.bind(own, later, "second"); await storage.clear(own, "second");
+    expect(await storage.read(own)).toBeUndefined(); expect(await storage.read(other)).toEqual(foreign);
   });
 });

@@ -2,9 +2,11 @@ import { Host } from "@expo/ui";
 import { BottomSheet, Button, Form, Group, Picker, ProgressView, Section, Text, TextField, useNativeState } from "@expo/ui/swift-ui";
 import { mobileModelSpeedChoices } from "./MobileModelSpeedControl";
 import { accessibilityLabel, buttonStyle, disabled, font, foregroundStyle, frame, lineLimit, onLongPressGesture, pickerStyle, presentationDragIndicator, tag } from "@expo/ui/swift-ui/modifiers";
-import { CollaborationWorkerStatus } from "@joko/contracts";
+import { CollaborationWorkerStatus, type PairedWorker } from "@joko/contracts";
+import { useState } from "react";
+import { mobilePairedActions } from "./mobile-paired-workers";
 import type { MobileCollaborationNativeSheetProps } from "./MobileCollaborationNativeSheet";
-import { mobileWorkerFormValid, mobileCollaborationCapacity, mobileWorkerStatus } from "./MobileCollaborationView";
+import { mobileWorkerFormValid, mobileCollaborationCapacity, mobileWorkerStatus, mobilePairedActionLabel, mobilePairedStatus } from "./MobileCollaborationView";
 import { mobileWorkerRoles, type MobileWorkerForm } from "./mobile-collaboration";
 import { mobileCollaborationCopy } from "./mobile-collaboration-messages";
 import { mobilePermissionModeLabel } from "./mobile-runtime-controls";
@@ -47,11 +49,30 @@ function Content(props: MobileCollaborationNativeSheetProps) {
           {!!worker.error?.message && <Text modifiers={[foregroundStyle(props.colors.negative)]}>{worker.error.message}</Text>}
           {action(`${copy.archive} · ${worker.label}`, () => props.onArchive(worker))}
         </Group>)}
-      </Section><Section>{action(copy.create, props.onCreate, props.targets.length === 0)}{action(copy.end, props.onEnd)}</Section>
+        {view.tree?.pairedWorkers.filter(worker => worker.state !== "archived").map(worker => <NativePairedWorker key={worker.workerId} worker={worker} {...props} />)}
+      </Section><Section>{action(copy.create, props.onCreate, !props.targets.length && !props.devices?.length)}{action(copy.end, props.onEnd)}</Section>
     </>}
-    {!props.loading && props.showForm && (props.form ? <WorkerForm {...props} form={props.form} /> : <Section><Text>{copy.unavailable}</Text></Section>)}
+    {!props.loading && props.showForm && <>
+      {(!!props.devices?.length || !!props.selectedDevice) && <Section title={copy.executionComputer}>
+        <Picker label={copy.executionComputer} selection={props.selectedDevice ?? ""} onSelectionChange={id => props.onDevice?.(id)} modifiers={[pickerStyle("menu"), disabled(block)]}>
+          <Text modifiers={[tag("")]}>{copy.leadComputer}</Text>{props.devices?.map(device => <Text key={device.route!.targetDeviceId} modifiers={[tag(device.route!.targetDeviceId)]}>{device.displayName || device.route!.targetDeviceId}</Text>)}
+        </Picker></Section>}
+      {props.form ? <WorkerForm {...props} form={props.form} /> : <Section><Text>{copy.unavailable}</Text></Section>}
+    </>}
     {!props.configure && <Section>{action(copy.refresh, props.onRefresh, props.loading)}</Section>}
   </Form>;
+}
+function NativePairedWorker(props: MobileCollaborationNativeSheetProps & { readonly worker: PairedWorker }) {
+  const { worker, locale } = props, [message, setMessage] = useState(""), [sent, setSent] = useState(0), copy = mobileCollaborationCopy(locale);
+  const actions = props.onPaired ? mobilePairedActions(worker) : [], blocked = props.busy || props.disabled;
+  return <Group><Text>{worker.label} · {worker.role}</Text><Text modifiers={[foregroundStyle(props.colors.muted)]}>{mobilePairedStatus(worker, locale)}</Text>
+    <Text>{worker.project?.modelId}{worker.openedProfile?.workingDirectory ? ` · ${worker.openedProfile.workingDirectory}` : ""}</Text>
+    {actions.includes("send") && <NativeField key={sent} label={`${copy.pairedSend} · ${worker.label}`} value={message} disabled={blocked} multiline onChange={setMessage} />}
+    {actions.map(kind => <Button key={kind} label={mobilePairedActionLabel(kind, locale)} modifiers={[disabled(blocked || (kind === "send" || kind === "interrupt") && !message.trim())]}
+      onPress={() => { void props.onPaired?.(worker, kind === "send" || kind === "interrupt" ? { kind, message } : { kind }).then(applied => {
+        if (applied && (kind === "send" || kind === "interrupt")) { setMessage(current => current === message ? "" : current); setSent(value => value + 1); }
+      }); }} />)}
+  </Group>;
 }
 function WorkerForm(props: MobileCollaborationNativeSheetProps & { readonly form: MobileWorkerForm }) {
   const { form, locale } = props, copy = mobileCollaborationCopy(locale), block = props.busy || props.disabled;
@@ -68,10 +89,12 @@ function WorkerForm(props: MobileCollaborationNativeSheetProps & { readonly form
       {!target && <Text modifiers={[tag(form.targetId)]}>{form.targetId}</Text>}
       {props.targets.map(value => <Text key={value.id} modifiers={[tag(value.id)]}>{value.backendName} · {value.name}</Text>)}
     </Picker></Section>
+    {target?.placement?.supportsWorkingDirectory && <Section title={copy.workingDirectory}><NativeField key={target.placement.deviceId + form.targetId}
+      label={copy.workingDirectory} value={form.workingDirectory ?? ""} disabled={block} maxLength={4096} onChange={workingDirectory => patch({ workingDirectory })} /></Section>}
     <Section title={copy.model}><Picker label={copy.model} selection={model?.key ?? (form.model ? "retained" : "default")} onSelectionChange={value => {
       const route = target?.models.find(item => item.key === value); patch({ model: route ? { providerId: route.providerId, modelId: route.modelId, fastMode: false } : undefined });
     }} modifiers={[pickerStyle("menu"), disabled(block)]}>
-      <Text modifiers={[tag("default")]}>{copy.defaultModel}</Text>
+      {!target?.placement && <Text modifiers={[tag("default")]}>{copy.defaultModel}</Text>}
       {form.model && !model && <Text modifiers={[tag("retained")]}>{form.model.providerId} · {form.model.modelId}</Text>}
       {target?.models.map(value => <Text key={value.key} modifiers={[tag(value.key)]}>{value.providerName} · {value.displayName}</Text>)}
     </Picker>
@@ -100,10 +123,10 @@ function WorkerForm(props: MobileCollaborationNativeSheetProps & { readonly form
     </Section>
   </>;
 }
-function NativeField(props: { readonly label: string; readonly value: string; readonly disabled: boolean; readonly multiline?: boolean; readonly onChange: (value: string) => void }) {
+function NativeField(props: { readonly label: string; readonly value: string; readonly disabled: boolean; readonly multiline?: boolean; readonly maxLength?: number; readonly onChange: (value: string) => void }) {
   const value = useNativeState(props.value);
   return <TextField text={value} onTextChange={text => {
-    const next = text.slice(0, props.multiline ? 32_000 : 32); if (next !== text) value.set(next); props.onChange(next);
+    const next = text.slice(0, props.maxLength ?? (props.multiline ? 32_000 : 32)); if (next !== text) value.set(next); props.onChange(next);
   }} placeholder={props.label} axis={props.multiline ? "vertical" : "horizontal"}
     modifiers={[accessibilityLabel(props.label), disabled(props.disabled), ...(props.multiline ? [lineLimit({ min: 3, max: 6 })] : [])]} />;
 }

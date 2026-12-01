@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { acceptedInputTrace } from "./input-trace.js";
 import { readWorkerWorkspaceBinding } from "./collaboration-worker-workspace.js";
+import { sessionPairedWorkerOrigin } from "./paired-worker-binding.js";
 import { readProvisionalSession } from "./session-prewarm.js";
 import { sessionTaskActivity } from "./session-task-activity.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
@@ -190,6 +191,7 @@ export function sessionProjectionContext(
   const localWorkspace = readWorkerWorkspaceBinding(store, session.descriptor.id);
   return {
     ...(options.sideChatSourceAllowed === undefined ? {} : { sideChatSourceAllowed: options.sideChatSourceAllowed }),
+    pairedWorkerOrigin: sessionPairedWorkerOrigin(store, session.descriptor.id),
     inboxSnoozeAllowed: options.inboxSnoozeAllowed,
     ...(session.descriptor.deletedAt !== undefined ? {} : { provisionalDraftId: readProvisionalSession(store, session.descriptor.id)?.draftId }),
     ...(localWorkspace === undefined ? {} : { localWorkspace: { workspaceId: localWorkspace.workspaceId, path: localWorkspace.path } }),

@@ -4,11 +4,15 @@ import { CollaborationGoalStatus, CollaborationGoalTreeSchema, CollaborationWork
   type CollaborationGoal, type CollaborationGoalAccess, type CollaborationGoalTree, type CollaborationSettings, type CollaborationService,
   type CollaborationWorker, type CollaborationReportOrigin } from "@joko/contracts";
 import type { MobileModelControlSelection, MobileModelRoute } from "./mobile-runtime-controls";
+import { mobileExecutionDevices, mobileExecutionTargets, validWorkerPlacement, type MobileWorkerPlacement, type MobilePairedAction } from "./mobile-paired-workers";
+import type { DevicePeerDescriptor, DevicePeerRouteIdentity, ManagePairedWorkerRequest, ManagePairedWorkerResponse, PairedWorker } from "@joko/contracts";
 import { resolveMobileNewTaskDefaultModelAuthority, resolveMobileNewTaskExecutionAuthority } from "./mobile-runtime-controls";
 import { TargetState, type Snapshot } from "@joko/contracts";
 
 export const mobileWorkerRoles = ["developer", "designer", "reviewer", "tester", "merger"] as const;
 export interface MobileWorkerForm {
+  readonly placement?: MobileWorkerPlacement;
+  readonly workingDirectory?: string;
   readonly sourceScope?: string;
   readonly role: string;
   readonly targetId: string;
@@ -17,11 +21,12 @@ export interface MobileWorkerForm {
   readonly initialTask: string;
 }
 export interface MobileWorkerTarget {
+  readonly placement?: MobileWorkerPlacement;
   readonly id: string;
   readonly name: string;
   readonly backendId: string;
   readonly backendName: string;
-  readonly models: readonly MobileModelRoute[];
+  readonly models: readonly Pick<MobileModelRoute, "key" | "providerId" | "providerName" | "modelId" | "displayName" | "efforts" | "canSetFastMode" | "supportsFastMode" | "supportsUltrafastMode">[];
   readonly defaultModel?: MobileModelControlSelection;
   readonly permissionModes: readonly PermissionMode[];
   readonly canSetEffort: boolean;
@@ -41,6 +46,9 @@ export interface MobileCollaborationApi {
   readonly writable: boolean;
   readonly targets: readonly MobileWorkerTarget[];
   readonly initialTargetId: string;
+  devices?(view: MobileCollaborationView, signal: AbortSignal): Promise<readonly DevicePeerDescriptor[]>;
+  projects?(view: MobileCollaborationView, device: DevicePeerRouteIdentity, signal: AbortSignal): Promise<readonly MobileWorkerTarget[]>;
+  controlPaired?(view: MobileCollaborationView, worker: PairedWorker, action: MobilePairedAction, signal: AbortSignal): Promise<MobileCollaborationView>;
   restore(signal: AbortSignal): Promise<MobileWorkerForm | undefined>;
   load(signal: AbortSignal): Promise<MobileCollaborationView>;
   enable(form: MobileWorkerForm, signal: AbortSignal): Promise<MobileCollaborationView>;
@@ -71,6 +79,9 @@ export function mobileWorkerInitialTask(initialTask: string, pendingLeadInput: s
   return `${task}\n\nPending Lead input:\nThe Lead has not sent this input yet, so it is not available in Lead session history. Use it only as context for the Worker task above; do not treat it as a replacement task.\n${context}`;
 }
 export interface MobileCollaborationRpc {
+  devices?(goal: CollaborationGoal, signal: AbortSignal): Promise<readonly DevicePeerDescriptor[]>;
+  projects?(goal: CollaborationGoal, device: DevicePeerRouteIdentity, signal: AbortSignal): Promise<readonly MobileWorkerTarget[]>;
+  managePaired?(request: ManagePairedWorkerRequest, signal: AbortSignal): Promise<ManagePairedWorkerResponse>;
   list(signal: AbortSignal): Promise<readonly CollaborationGoalAccess[]>;
   get(goalId: string, signal: AbortSignal): Promise<CollaborationGoalTree>;
   createGoal(id: string, title: string, objective: string, signal: AbortSignal): Promise<CollaborationGoalTree>;
@@ -87,17 +98,23 @@ export function normalizeMobileWorkerForm(value: MobileWorkerForm): MobileWorker
     throw new Error("Review the worker role, route and initial task.");
   }
   if (value.sourceScope !== undefined && (typeof value.sourceScope !== "string" || !value.sourceScope || value.sourceScope.length > 64_000 || value.sourceScope.includes("\0"))) throw new Error("The confirmed collaboration source is invalid.");
+  if (value.placement !== undefined && (!validWorkerPlacement(value.placement) || !value.model)) throw new Error("The selected execution computer and model are invalid.");
+  if (value.workingDirectory !== undefined && (typeof value.workingDirectory !== "string" || value.workingDirectory.length > 4_096
+    || value.workingDirectory && (!value.placement?.supportsWorkingDirectory || /[\u0000-\u001f]/u.test(value.workingDirectory)
+      || !/^(?:\/|[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/iu.test(value.workingDirectory)))) throw new Error("Enter an absolute directory on the selected execution computer.");
   if (value.model && (!identity(value.model.providerId) || !identity(value.model.modelId)
     || value.model.effortId !== undefined && !identity(value.model.effortId)
     || typeof value.model.fastMode !== "boolean" && value.model.fastMode !== "ultrafast")) {
     throw new Error("The selected worker model is invalid.");
   }
   return { role: value.role.trim(), targetId: value.targetId, permissionMode: value.permissionMode,
-    initialTask: value.initialTask.trim(), ...(value.model === undefined ? {} : { model: { ...value.model } }), ...(value.sourceScope ? { sourceScope: value.sourceScope } : {}) };
+    initialTask: value.initialTask.trim(), ...(value.placement && { placement: { ...value.placement } }), ...(value.workingDirectory && { workingDirectory: value.workingDirectory }),
+    ...(value.model === undefined ? {} : { model: { ...value.model } }), ...(value.sourceScope ? { sourceScope: value.sourceScope } : {}) };
 }
 
-export function mobileWorkerLabel(role: string, workers: readonly CollaborationWorker[]): string {
-  const base = role.trim().slice(0, 32), used = new Set(workers.map(worker => worker.label.toLowerCase()));
+export function mobileWorkerLabel(role: string, workers: readonly Pick<CollaborationWorker, "label">[]): string {
+  const base = role.trim().toLowerCase().replace(/[^a-z0-9_-]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 24) || "worker";
+  const used = new Set(workers.map(worker => worker.label.toLowerCase()));
   if (!used.has(base.toLowerCase())) return base;
   for (let suffix = 2; suffix <= 10_000; suffix++) { const label = `${base}-${suffix}`; if (!used.has(label.toLowerCase())) return label; }
   throw new Error("No worker label is available in this team.");
@@ -148,6 +165,14 @@ export function projectMobileCollaborationTree(value: CollaborationGoalTree | un
     }
   }
   if (goal.leadSessionId !== viewerSessionId && !value.workers.some(worker => worker.sessionId === viewerSessionId)) throw new Error("The collaboration belongs to another task.");
+  const pairedIds = new Set<string>();
+  for (const worker of value.pairedWorkers) {
+    if (goal.leadSessionId !== viewerSessionId || !identity(worker.workerId) || !identity(worker.deviceId) || ids.has(worker.workerId)
+      || pairedIds.has(worker.workerId) || !revision(worker.revision) || !text(worker.label, 128) || !text(worker.role, 128) || !worker.project
+      || ![worker.project.serverId, worker.project.targetId, worker.project.backendId, worker.project.modelId, worker.project.providerId].every(identity)
+      || !["opening", "ready", "sending", "releasing", "archiving", "released", "archived"].includes(worker.state)) throw new Error("The paired Worker does not belong to this Lead.");
+    pairedIds.add(worker.workerId);
+  }
   const focused = value.workers.filter(worker => worker.focused);
   if (value.focusedWorkerId === undefined ? focused.length !== 0 : focused.length !== 1 || focused[0]!.workerId !== value.focusedWorkerId) throw new Error("The collaboration focus is invalid.");
   for (const entry of value.queue) {
@@ -177,6 +202,26 @@ export function createMobileCollaborationRpc(rpc: Client<typeof CollaborationSer
     return { ...scope, workerId: worker.workerId, expectedRevision: worker.revision };
   };
   return {
+    async devices(goal, signal) {
+      if (goal.leadSessionId !== sessionId || goal.sessionGeneration !== sessionGeneration) throw new Error("Only the original Lead can select an execution computer.");
+      const response = await rpc.listCollaborationExecutionTargets(lead(goal, signal), { signal }); assertCurrent(signal); return mobileExecutionDevices(response);
+    },
+    async projects(goal, device, signal) {
+      if (goal.leadSessionId !== sessionId || goal.sessionGeneration !== sessionGeneration) throw new Error("Only the original Lead can select an execution computer.");
+      const response = await rpc.listCollaborationExecutionTargets({ ...lead(goal, signal), device }, { signal }); assertCurrent(signal);
+      return mobileExecutionTargets(response, device);
+    },
+    async managePaired(request, signal) {
+      assertCurrent(signal);
+      if (request.callerLeadSessionId !== sessionId || !request.command.case) throw new Error("The Worker action belongs to another Lead.");
+      const response = await rpc.managePairedWorker(request, { signal }); assertCurrent(signal);
+      const open = request.command.case === "open" ? request.command.value : request.command.case === "openInDirectory" ? request.command.value.open : undefined;
+      if (!response.worker || request.command.case === "update" && response.worker.workerId !== request.command.value.workerId
+        || open && (response.worker.deviceId !== open.device?.targetDeviceId || response.worker.label !== open.label)) {
+        throw new Error("The response belongs to another Worker.");
+      }
+      return response;
+    },
     async list(signal) {
       assertCurrent(signal); const response = await rpc.listCollaborationGoals({ sessionId, includeArchived: true }, { signal }); assertCurrent(signal);
       const ids = new Set<string>();

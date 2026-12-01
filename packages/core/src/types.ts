@@ -378,6 +378,10 @@ export interface NativeSteerTarget extends NativeTurnOwner {
   readonly runId: RunId;
   readonly nativeTurnId: string;
   readonly allowManualPause: boolean;
+  readonly workerReport?: true;
+  readonly assignmentWorkerId?: string;
+  /** Present when the Lead selected a previously admitted queue item for this turn. */
+  readonly queueSelectionOperationId?: string;
 }
 
 export interface PromptInput {

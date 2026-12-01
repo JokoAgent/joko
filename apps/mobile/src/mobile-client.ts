@@ -4,7 +4,10 @@ import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./
 import { extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
 import { ExtensionPackageAction } from "@joko/contracts";
-import { COLLABORATION_WORKER_HARD_LIMIT_CODE, ErrorInfoSchema } from "@joko/contracts";
+import { COLLABORATION_WORKER_HARD_LIMIT_CODE, PAIRED_WORKER_SELECTION_CHANGED_CODE, ErrorInfoSchema, type ManagePairedWorkerRequest } from "@joko/contracts";
+import { assertExecutionSelection, mobileExecutionDevices, mobileExecutionTargets, mobilePairedOperation, mobilePairedOutcome, ownsMobilePairedOperation, pairedOwnerDigest, pairedWorkerOpen, pairedWorkerUpdate,
+  placementRoute, type MobileWorkerDiscovery, type MobileWorkerPlacement } from "./mobile-paired-workers";
+import { CollaborationDraftLeadSchema, type DevicePeerRouteIdentity } from "@joko/contracts";
 import { projectProviderGroupRebalance, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
 import { assertMobileExtensionPackagePreview, type MobileExtensionPackagePreview } from "./mobile-extension-packages";
 import { currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected, type ExtensionLibraryFileMatch } from "@joko/connection-transport";
@@ -33,9 +36,10 @@ import { CreateRemoteTargetMutationSchema, CreateDevicePeerTargetMutationSchema 
 import { resolveMobileSharedContextControls } from "./mobile-context-controls";
 import { normalizeMobileObjectiveInput, type MobileObjectiveInput, type MobileObjectiveApi, type MobileObjectiveLimits } from "./mobile-objective";
 import { MobileObjectiveRecovery, type MobileObjectiveRecoveryIdentity } from "./mobile-objective-recovery";
-import { mobileWorkerTargets, mobileWorkerLabel, mobileWorkerInitialTask, normalizeMobileWorkerForm,
+import { mobileWorkerTargets, mobileWorkerInitialTask, normalizeMobileWorkerForm,
   type MobileCollaborationApi, type MobileCollaborationView, type MobileWorkerForm } from "./mobile-collaboration";
-import { MobileWorkerStorage, type MobileWorkerFormIdentity } from "./mobile-worker-storage";
+import { createMobileWorkerWithAvailableLabel, mobileWorkerLabelRefusal } from "./mobile-worker-label";
+import { MobileWorkerStorage, mobileWorkerFormIdentity, workerFormSourceMatches } from "./mobile-worker-storage";
 import { CollaborationSessionRole, CollaborationGoalStatus, CollaborationWorkerStatus, type CollaborationGoalTree, type CollaborationSettings } from "@joko/contracts";
 import { MobileAttachmentCamera } from "./mobile-attachment-camera";
 import { MobilePhotoLibrary } from "./mobile-photo-library";
@@ -4699,7 +4703,7 @@ export class MobileClient {
       selectedId: selected,
       activeProfileId: profile.profileId,
       automaticProfileId: this.#automaticProfileId,
-      pending: this.#allPending.filter((item) => item.connectionId === profile.connectionId && item.taskJoinId === undefined),
+      pending: this.#allPending.filter((item) => ownsPendingOperation(item, profile) && item.taskJoinId === undefined),
       older: [],
       window: undefined,
       before: undefined,
@@ -5527,7 +5531,7 @@ export class MobileClient {
     this.#activeProfileId = credential.profileId;
     this.#lastAuthenticatedAt = this.now();
     if (priorProfileId !== credential.profileId) this.#durableSnapshotAt = undefined;
-    const ownedPending = this.#allPending.filter((item) => item.connectionId === credential.connectionId && item.taskJoinId === undefined);
+    const ownedPending = this.#allPending.filter((item) => ownsPendingOperation(item, credential) && item.taskJoinId === undefined);
     this.#set({
       status: "connected",
       busy: false,
@@ -5821,7 +5825,7 @@ export class MobileClient {
     catch (error) { cleanupFailures.push(`task outbox: ${message(error)}`); }
     try { await this.storage.saveSelection(profileId); }
     catch (error) { cleanupFailures.push(`task selection: ${message(error)}`); }
-    try { await this.#dropPendingConnections([profile.connectionId]); }
+    try { await this.#dropPendingConnections([profile]); }
     catch (error) { cleanupFailures.push(`operation receipts: ${message(error)}`); }
     const offlineCacheFailure = await this.#clearOfflineCache(profileId);
     if (offlineCacheFailure) cleanupFailures.push(`offline content: ${offlineCacheFailure}`);
@@ -6578,19 +6582,21 @@ export class MobileClient {
     }
   }
 
-  async #persistPending(pending: PendingOperation, change: "add" | "accept" | "remove", epoch?: number): Promise<boolean> {
-    const ownsView = () => this.#credential?.connectionId === pending.connectionId
+  async #persistPending(pending: PendingOperation, change: "add" | "accept" | "remove", epoch?: number, legacyWorkerReceipt?: PendingOperation): Promise<boolean> {
+    const ownsView = () => ownsPendingOperation(pending, this.#credential)
       && this.#joinedTask?.source.joined.joinId === pending.taskJoinId;
     const current = () => epoch === undefined || (this.#current(epoch) && ownsView());
     const matches = (item: PendingOperation) => item.connectionId === pending.connectionId
-      && item.taskJoinId === pending.taskJoinId && item.operationId === pending.operationId;
+      && item.taskJoinId === pending.taskJoinId && item.operationId === pending.operationId
+      && item.pairedOperation?.ownerDigest === pending.pairedOperation?.ownerDigest && item.collaborationOwnerDigest === pending.collaborationOwnerDigest;
     const update = (items: readonly PendingOperation[]): PendingOperation[] => {
       if (change === "remove") return items.filter(item => !matches(item));
       if (change === "accept") return items.map(item => matches(item) ? { ...item, state: "accepted" } : item);
-      return items.some(matches) ? [...items] : [...items, pending];
+      const retained = legacyWorkerReceipt ? items.filter(item => item !== legacyWorkerReceipt) : items;
+      return retained.some(matches) ? [...retained] : [...retained, pending];
     };
     const write = this.#pendingWrite.then(async () => {
-      if (!current()) return false;
+      if (!current() || legacyWorkerReceipt && !this.#allPending.includes(legacyWorkerReceipt)) return false;
       const merged = update(this.#allPending);
       await this.storage.savePending(merged);
       this.#allPending = merged;
@@ -6602,10 +6608,9 @@ export class MobileClient {
     return write;
   }
 
-  async #dropPendingConnections(connectionIds: readonly string[]): Promise<void> {
-    const removed = new Set(connectionIds);
+  async #dropPendingConnections(profiles: readonly MobileConnectionProfile[]): Promise<void> {
     const write = this.#pendingWrite.then(async () => {
-      const next = this.#allPending.filter((item) => !removed.has(item.connectionId));
+      const next = this.#allPending.filter((item) => !profiles.some(profile => ownsPendingOperation(item, profile)));
       if (next.length === this.#allPending.length) return;
       await this.storage.savePending(next);
       this.#allPending = next;
@@ -6667,7 +6672,7 @@ export class MobileClient {
     if (this.#partnerRosterNavigation?.sessionId !== sessionId) this.#partnerRosterNavigation = undefined;
     this.#joinedTask?.lifetime.abort(); this.#joinedTask = undefined;
     this.#set({ taskSource: { kind: "own" }, pending: this.#allPending.filter(item =>
-      item.connectionId === this.#credential?.connectionId && item.taskJoinId === undefined) });
+      ownsPendingOperation(item, this.#credential) && item.taskJoinId === undefined) });
     const profileId = this.#activeProfileId;
     if (!profileId) throw new Error("Reconnect to a saved Joko node before selecting a task.");
     const offline = this.#state.status === "offline" && this.#hasOfflineProjection(profileId);
@@ -10859,7 +10864,12 @@ export class MobileClient {
     const worktreeInput = worktree === undefined ? undefined : normalizeMobileNewTaskWorktree(worktree);
     const objectiveInput = objective === undefined ? undefined : normalizeMobileObjectiveInput(objective);
     const workerForm = collaboration === undefined ? undefined : normalizeMobileWorkerForm(collaboration);
-    if (workerForm && (!this.newTaskCollaborationOwnerKey(targetId) || workerForm.sourceScope !== this.newTaskCollaborationScope(targetId, workerForm.targetId))) throw new Error("The collaboration projects or saved node changed. Confirm the retained configuration again.");
+    if (workerForm && (!this.newTaskCollaborationOwnerKey(targetId) || workerForm.sourceScope !== this.newTaskCollaborationScope(targetId, workerForm.targetId, workerForm.placement))) throw new Error("The collaboration projects or saved node changed. Confirm the retained configuration again.");
+    if (workerForm?.placement) {
+      const preview = this.newTaskWorkerExecution(targetId);
+      if (!preview) throw new Error("The original Worker execution selection is unavailable.");
+      assertExecutionSelection(workerForm, await preview.projects(placementRoute(workerForm.placement), this.#abort!.signal));
+    }
     if (!input.text.trim() && input.attachments.length === 0 && objectiveInput === undefined) {
       throw new Error("Enter a first message or attach a file for this task.");
     }
@@ -11069,18 +11079,21 @@ export class MobileClient {
     let collaborationError: string | undefined;
     if (submission.collaboration && !submission.collaborationHandled) {
       const epoch = this.#epoch, signal = this.#abort!.signal, credential = this.#ready();
-      const recoveryIdentity: MobileWorkerFormIdentity = { profileId: identity.profileId, connectionId: submission.connectionId,
-        serverId: submission.serverId, sessionId: submission.sessionId, generation: submission.runtimeGeneration };
+      const api = this.#collaborationApi(true);
+      if (credential.profileId !== identity.profileId || credential.connectionId !== submission.connectionId || credential.serverId !== submission.serverId
+        || !this.newTaskCollaborationDraft(submission.collaboration) || api?.sessionId !== submission.sessionId || api.generation.toString() !== submission.runtimeGeneration) {
+        this.#set({ error: "Reconnect the original Worker form and task before continuing." });
+        return { created: true, sent: false, definitive: false, sessionId: submission.sessionId };
+      }
+      const recoveryIdentity = mobileWorkerFormIdentity(credential, submission.sessionId, submission.runtimeGeneration);
       // Mark this one preparation attempt before any service side effect. Restart only observes receipts.
       submission = await this.newTaskDrafts!.markCollaborationHandled(identity, submission.createOperationId);
       try {
-        if (credential.profileId !== identity.profileId || credential.connectionId !== submission.connectionId || credential.serverId !== submission.serverId) throw new Error("The retained collaboration belongs to another saved node.");
+        if (!this.#current(epoch) || signal.aborted || this.#credential !== credential) return { created: true, sent: false, definitive: false, sessionId: submission.sessionId };
         const form = normalizeMobileWorkerForm({ ...submission.collaboration!, initialTask: mobileWorkerInitialTask(submission.collaboration!.initialTask, submission.input.text) });
         await this.workerStorage()?.save(recoveryIdentity, form);
         if (!this.#current(epoch) || signal.aborted) return { created: true, sent: false, definitive: false, sessionId: submission.sessionId };
-        const api = this.#collaborationApi(true);
-        if (form.sourceScope !== this.newTaskCollaborationScope(submission.targetId, form.targetId)) throw new Error("The configured collaboration projects changed before creation. Review the retained worker form.");
-        if (!api || api.sessionId !== submission.sessionId || api.generation.toString() !== submission.runtimeGeneration) throw new Error("The original created task must reconnect before enabling its team.");
+        if (form.sourceScope !== this.newTaskCollaborationScope(submission.targetId, form.targetId, form.placement)) throw new Error("The configured collaboration projects changed before creation. Review the retained worker form.");
         await api.enable(form, signal);
       } catch (error) {
         if (!this.#current(epoch) || signal.aborted) return { created: true, sent: false, definitive: false, sessionId: submission.sessionId };
@@ -14216,9 +14229,39 @@ export class MobileClient {
     const key = this.#newTaskAuthorityKey(targetId);
     return key && this.network.collaborationRpc ? `${key}\u001fcollaboration-create\u001f${this.#epoch}` : undefined;
   }
-  newTaskCollaborationScope(targetId: string, workerTargetId: string): string | undefined {
+  newTaskCollaborationScope(targetId: string, workerTargetId: string, placement?: MobileWorkerPlacement): string | undefined {
+    const credential = this.#credential;
+    if (!credential) return;
+    const source = pairedOwnerDigest(credential);
+    if (placement) {
+      const lead = this.#newTaskAuthorityKey(targetId);
+      return lead && JSON.stringify([source, lead, workerTargetId, placement]);
+    }
     const lead = this.#newTaskAuthorityKey(targetId), worker = this.#newTaskAuthorityKey(workerTargetId);
-    return lead && worker ? JSON.stringify([lead, worker]) : undefined;
+    return lead && worker ? JSON.stringify([source, lead, worker]) : undefined;
+  }
+  newTaskCollaborationDraft(form?: MobileWorkerForm): MobileWorkerForm | undefined {
+    return form && this.#credential && workerFormSourceMatches(form.sourceScope, pairedOwnerDigest(this.#credential)) ? form : undefined;
+  }
+  newTaskWorkerExecution(targetId: string): MobileWorkerDiscovery | undefined { return this.#draftWorkerExecution(targetId); }
+  #draftWorkerExecution(targetId: string, session?: { id: string; generation: bigint }): MobileWorkerDiscovery | undefined {
+    const preview = this.network.previewWorkerExecution, key = this.newTaskCollaborationOwnerKey(targetId), credential = this.#credential, owner = this.#state.owner;
+    if (!preview || !key || !credential || !owner || !this.network.getPairedWorkerOperation) return;
+    const target = uniqueValue(owner.targets, item => item.targetId === targetId);
+    const backend = uniqueValue(owner.backends, item => item.backendId === target?.backendId);
+    if (!target?.version?.revision || !backend?.entityVersion) return;
+    const lead = create(CollaborationDraftLeadSchema, { targetId, expectedTargetRevision: target.version.revision, backendId: backend.backendId,
+      expectedBackendGeneration: backend.entityVersion.generation, ...(session && { sessionId: session.id, expectedSessionGeneration: session.generation }) });
+    const current = (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      if (this.newTaskCollaborationOwnerKey(targetId) !== key || this.#credential !== credential
+        || session && (this.#state.selectedId !== session.id || this.#selectedSession()?.nativeBinding?.runtimeGeneration !== session.generation)) throw new Error("The original Lead project changed.");
+    };
+    const read = async (device: DevicePeerRouteIdentity | undefined, signal: AbortSignal) => {
+      current(signal); const result = await preview.call(this.network, credential, lead, device, signal); current(signal); return result;
+    };
+    return { devices: async signal => mobileExecutionDevices(await read(undefined, signal)),
+      projects: async (device, signal) => mobileExecutionTargets(await read(device, signal), device) };
   }
   workerTargets() { return mobileWorkerTargets(this.#state.owner); }
   workerStorage(): MobileWorkerStorage | undefined { return this.newTaskDrafts ? new MobileWorkerStorage(this.newTaskDrafts.driver) : undefined; }
@@ -14229,8 +14272,7 @@ export class MobileClient {
     const session = this.#selectedSession(), credential = this.#credential;
     if (!key || !factory || !session || !credential) return undefined;
     const generation = session.nativeBinding!.runtimeGeneration, ownerSignal = this.#abort!.signal;
-    const identity: MobileWorkerFormIdentity = { profileId: credential.profileId, connectionId: credential.connectionId,
-      serverId: credential.serverId, sessionId: session.sessionId, generation: generation.toString() };
+    const identity = mobileWorkerFormIdentity(credential, session.sessionId, generation.toString());
     const storage = this.workerStorage(), targets = this.workerTargets();
     const assert = (signal: AbortSignal): void => this.#assertCollaborationOwner(key, signal);
     const rpc = factory.call(this.network, credential, session.sessionId, generation, assert);
@@ -14254,9 +14296,10 @@ export class MobileClient {
       }
       return form;
     };
-    const write = async <T>(signal: AbortSignal, effect: (fresh: MobileCollaborationView, request: AbortSignal) => Promise<T>): Promise<T> => {
+    const write = async <T>(signal: AbortSignal, effect: (fresh: MobileCollaborationView, request: AbortSignal) => Promise<T>, retryWorkerId?: string): Promise<T> => {
       const request = requestSignal(signal); assert(request);
-      if (session.archived || session.state === SessionState.CLOSING || this.#state.pending.some(value => value.sessionId === session.sessionId && value.kind.startsWith("collaboration-"))) {
+      if (session.archived || session.state === SessionState.CLOSING || this.#state.pending.some(value => value.sessionId === session.sessionId && value.kind.startsWith("collaboration-")
+        && !(retryWorkerId && value.kind === "collaboration-paired" && value.pairedOperation?.workerId === retryWorkerId && value.pairedOperation.action !== "retry"))) {
         throw new Error("Check the current collaboration operation before changing this task.");
       }
       if (await this.partnerConversationTransport()?.resolve(request)) throw new Error("Partner tasks have their own collaboration controls.");
@@ -14274,35 +14317,71 @@ export class MobileClient {
     };
     const saveForm = async (form: MobileWorkerForm, signal: AbortSignal): Promise<void> => {
       await storage?.save(identity, form); assert(signal);
+      if (form.placement) return;
       const target = targets.find(value => value.id === form.targetId)!;
       await storage?.remember(credential.profileId, target, form); assert(signal);
     };
-    const createWorker = async (tree: CollaborationGoalTree, form: MobileWorkerForm, signal: AbortSignal, settings?: CollaborationSettings): Promise<MobileCollaborationView> => {
-      const label = mobileWorkerLabel(form.role, tree.workers), backendId = targets.find(value => value.id === form.targetId)!.backendId;
+    const submitWorker = async (tree: CollaborationGoalTree, label: string, form: MobileWorkerForm, signal: AbortSignal, settings?: CollaborationSettings): Promise<MobileCollaborationView> => {
+      if (form.placement) {
+        if (!rpc.projects || !rpc.managePaired) throw new Error("The original execution computer is unavailable.");
+        assertExecutionSelection(form, await rpc.projects(tree.goal!, placementRoute(form.placement), signal)); assert(signal);
+        const command = pairedWorkerOpen(tree.goal!, form, label, this.newId());
+        await storage?.bind(identity, form, command.operationId); assert(signal);
+        await this.#submitPairedWorker(key, command, rpc.managePaired, signal);
+        assert(signal); return load(signal);
+      }
+      validateForm(form);
+      const backendId = targets.find(value => value.id === form.targetId)!.backendId;
+      const operationId = this.newId(); await storage?.bind(identity, form, operationId); assert(signal);
       const result = await this.#recordCollaborationEffect("collaboration-create", key, signal,
         async (id, request) => {
           const value = await rpc.createWorker(tree.goal!, form, label, id, request), worker = value.workers.find(candidate => candidate.label === label);
           if (!worker || worker.route?.backendId !== backendId || worker.route.targetId !== form.targetId) throw new Error("The created worker belongs to another backend or project.");
           if (worker.status === CollaborationWorkerStatus.FAILED) throw new Error(worker.error?.message || "The worker could not start. Review its current state before retrying.");
           return value;
-        });
-      await storage?.clear(identity); assert(signal);
+        }, operationId);
+      await storage?.clear(identity, operationId); assert(signal);
       return { role: "lead", tree: result, ...(settings ? { settings } : {}) };
     };
+    const createWorker = (tree: CollaborationGoalTree, form: MobileWorkerForm, signal: AbortSignal, settings?: CollaborationSettings) =>
+      createMobileWorkerWithAvailableLabel(form.role, tree, async () => {
+        const fresh = await load(signal); assert(signal); lead(fresh); return fresh.tree!;
+      }, (team, label) => submitWorker(team, label, form, signal, settings));
     return { ownerKey: key, sessionId: session.sessionId, generation, profileId: credential.profileId, targets,
       initialTargetId: session.targetId, writable: !session.archived && session.state !== SessionState.CLOSING,
       restore: async signal => { const request = requestSignal(signal); assert(request); const value = await storage?.read(identity); assert(request); return value; },
       load: signal => load(requestSignal(signal)),
+      ...(rpc.devices && rpc.projects && rpc.managePaired && this.network.getPairedWorkerOperation ? {
+        devices: async (shown, signal) => { const request = requestSignal(signal); assert(request);
+          if (shown.role === "ordinary") return this.#draftWorkerExecution(session.targetId, { id: session.sessionId, generation })?.devices(request) ?? [];
+          lead(shown); return rpc.devices!(shown.tree!.goal!, request); },
+        projects: async (shown, device, signal) => { const request = requestSignal(signal); assert(request);
+          if (shown.role === "ordinary") return this.#draftWorkerExecution(session.targetId, { id: session.sessionId, generation })?.projects(device, request) ?? [];
+          lead(shown); return rpc.projects!(shown.tree!.goal!, device, request); },
+        controlPaired: (shown, worker, action, signal) => write(signal, async (fresh, request) => {
+          sameGoal(shown, fresh); lead(fresh);
+          const current = fresh.tree!.pairedWorkers.find(item => item.workerId === worker.workerId && item.deviceId === worker.deviceId && item.revision?.value === worker.revision?.value);
+          if (!current) throw new Error("The selected Worker changed. Refresh its team.");
+          await this.#submitPairedWorker(key, pairedWorkerUpdate(fresh.tree!.goal!, current, action, this.newId()), rpc.managePaired!, request);
+          return load(request);
+        }, action.kind === "retry" ? worker.workerId : undefined)
+      } : {}),
       enable: (input, signal) => write(signal, async (fresh, request) => {
         if (fresh.role !== "ordinary") throw new Error("This task already belongs to a team. Refresh its current state.");
         if ([SessionState.CLOSED, SessionState.ARCHIVED].includes(session.state)) throw new Error("Reopen this task before enabling collaboration.");
-        const form = validateForm(input); await saveForm(form, request);
+        const form = input.placement ? normalizeMobileWorkerForm(input) : validateForm(input);
+        if (form.placement) {
+          const preview = this.#draftWorkerExecution(session.targetId, { id: session.sessionId, generation });
+          if (!preview) throw new Error("The original Worker execution selection is unavailable.");
+          assertExecutionSelection(form, await preview.projects(placementRoute(form.placement), request)); assert(request);
+        }
+        await saveForm(form, request);
         const tree = await this.#recordCollaborationEffect("collaboration-enable", key, request, (id, current) => rpc.createGoal(id,
           session.displayName || "Task collaboration", "Coordinate the lead task and its workers.", current));
         return createWorker(tree, form, request, fresh.settings);
       }),
       create: (shown, input, signal) => write(signal, async (fresh, request) => {
-        sameGoal(shown, fresh); lead(fresh); const form = validateForm(input); await saveForm(form, request);
+        sameGoal(shown, fresh); lead(fresh); const form = input.placement ? normalizeMobileWorkerForm(input) : validateForm(input); await saveForm(form, request);
         return createWorker(fresh.tree!, form, request, fresh.settings);
       }),
       archive: (shown, worker, signal) => write(signal, async (fresh, request) => {
@@ -14345,18 +14424,63 @@ export class MobileClient {
       } };
   }
   #collaborationOwnerKey(): string | undefined {
+    if (this.#selectedSession()?.pairedWorkerOrigin) return undefined;
     const key = this.#objectiveOwnerKey(); return key ? `${key}\u001fcollaboration` : undefined;
   }
   #assertCollaborationOwner(key: string, signal: AbortSignal): void {
     signal.throwIfAborted();
     if (this.#collaborationOwnerKey() !== key) throw new Error("The collaboration task or connection changed.");
   }
-  async #recordCollaborationEffect<T>(kind: Extract<PendingOperation["kind"], `collaboration-${string}`>, key: string,
-    signal: AbortSignal, effect: (id: string, signal: AbortSignal) => Promise<T>): Promise<T> {
+  async #submitPairedWorker(key: string, command: ManagePairedWorkerRequest, manage: (request: ManagePairedWorkerRequest, signal: AbortSignal) => Promise<unknown>, signal: AbortSignal): Promise<void> {
     this.#assertCollaborationOwner(key, signal);
-    const epoch = this.#epoch, credential = this.#ready(), requestId = this.newId();
+    const epoch = this.#epoch, credential = this.#ready(), read = this.network.getPairedWorkerOperation;
+    if (!read) throw new Error("The original Worker receipt service is unavailable.");
+    const original = mobilePairedOperation(command, credential), lookup = { goalId: command.goalId, callerLeadSessionId: command.callerLeadSessionId,
+      operationId: command.operationId, requestDigest: original.requestDigest };
+    // Older services cannot read this ledger. Confirm the method before issuing a write.
+    if (await read.call(this.network, credential, lookup, signal)) throw new Error("The Worker operation identity is already in use.");
+    this.#assertCollaborationOwner(key, signal);
+    const pending: PendingOperation = { kind: "collaboration-paired", sessionId: command.callerLeadSessionId, pairedOperation: original,
+      operationId: command.operationId, connectionId: credential.connectionId, sourceGeneration: this.#selectedSession()!.nativeBinding!.runtimeGeneration.toString(), state: "unknown" };
+    this.#set({ pending: [...this.#state.pending, pending] });
+    try { if (!await this.#persistPending(pending, "add", epoch)) throw new Error("The original Worker connection changed."); }
+    catch (error) { if (this.#current(epoch)) this.#set({ pending: this.#state.pending.filter(value => value !== pending) }); throw error; }
+    let issued = false;
+    try { this.#assertCollaborationOwner(key, signal); issued = true; await manage(command, signal); }
+    catch (error) {
+      if (!issued || original.action === "open" && mobileWorkerLabelRefusal(error) || error instanceof ConnectError && error.findDetails(ErrorInfoSchema).some(detail => detail.code === PAIRED_WORKER_SELECTION_CHANGED_CODE
+        || error.code === Code.ResourceExhausted && detail.code === COLLABORATION_WORKER_HARD_LIMIT_CODE)) {
+        if (this.#current(epoch)) await this.#persistPending(pending, "remove", epoch);
+        throw error;
+      }
+    }
+    this.#assertCollaborationOwner(key, signal);
+    const outcome = await this.#checkPairedWorker(pending, credential, epoch, signal);
+    if (outcome !== "applied") throw new Error(outcome === "rejected" ? "The execution computer rejected the original Worker." : "Check the original Worker operation before sending it again.");
+  }
+  async #checkPairedWorker(pending: PendingOperation, credential: PairedCredential, epoch: number, signal?: AbortSignal): Promise<"pending" | "applied" | "rejected"> {
+    const original = pending.pairedOperation;
+    if (!original || !pending.sessionId || !pending.sourceGeneration || this.#joinedTask || !ownsPendingOperation(pending, credential)
+      || !this.#current(epoch) || credential !== this.#credential || signal?.aborted) return "pending";
+    const result = await this.network.getPairedWorkerOperation?.(credential, { operationId: pending.operationId, goalId: original.goalId,
+      callerLeadSessionId: pending.sessionId, requestDigest: original.requestDigest }, signal);
+    if (!result || !this.#current(epoch) || credential !== this.#credential) return "pending";
+    const outcome = mobilePairedOutcome(result, pending.operationId, original);
+    if (outcome !== "pending") {
+      if (original.action === "open" && outcome === "applied") {
+        await this.workerStorage()?.clear(mobileWorkerFormIdentity(credential, pending.sessionId, pending.sourceGeneration), pending.operationId);
+      }
+      if (!this.#current(epoch)) return "pending";
+      await this.#persistPending(pending, "remove", epoch);
+    }
+    return outcome;
+  }
+  async #recordCollaborationEffect<T>(kind: Extract<PendingOperation["kind"], `collaboration-${string}`>, key: string,
+    signal: AbortSignal, effect: (id: string, signal: AbortSignal) => Promise<T>, requestId = this.newId()): Promise<T> {
+    this.#assertCollaborationOwner(key, signal);
+    const epoch = this.#epoch, credential = this.#ready();
     const pending: PendingOperation = { kind, sessionId: this.#state.selectedId!, sourceGeneration: this.#selectedSession()!.nativeBinding!.runtimeGeneration.toString(),
-      operationId: requestId, connectionId: credential.connectionId, state: "unknown" };
+      operationId: requestId, connectionId: credential.connectionId, collaborationOwnerDigest: pairedOwnerDigest(credential), state: "unknown" };
     this.#set({ pending: [...this.#state.pending, pending] });
     try { if (!await this.#persistPending(pending, "add", epoch)) throw new Error("The collaboration connection changed while its receipt was saved."); }
     catch (error) { if (this.#current(epoch)) this.#set({ pending: this.#state.pending.filter(item => item !== pending) }); throw error; }
@@ -14369,7 +14493,7 @@ export class MobileClient {
     } catch (error) {
       const capacityRejected = kind === "collaboration-create" && error instanceof ConnectError && error.code === Code.ResourceExhausted
         && error.findDetails(ErrorInfoSchema).some(detail => detail.code === COLLABORATION_WORKER_HARD_LIMIT_CODE);
-      if ((!dispatched || capacityRejected) && this.#current(epoch)) {
+      if ((!dispatched || capacityRejected || kind === "collaboration-create" && mobileWorkerLabelRefusal(error)) && this.#current(epoch)) {
         await this.#persistPending(pending, "remove", epoch);
       }
       throw error;
@@ -18348,7 +18472,7 @@ export class MobileClient {
       }
     }
     let receiptCleanupError: string | undefined;
-    try { await this.#dropPendingConnections(targets.map((profile) => profile.connectionId)); }
+    try { await this.#dropPendingConnections(targets); }
     catch (error) { receiptCleanupError = message(error); }
     this.#profiles = this.#profiles.filter((profile) => !removed.has(profile.profileId));
     const saved = this.#profiles.map((profile) => {
@@ -18664,9 +18788,26 @@ export class MobileClient {
     if (!credential || !this.#current(epoch)) return;
     await this.#replayOfflineInbox(credential, epoch);
     if (!this.#current(epoch)) return;
+    if (!this.#joinedTask && this.newTaskDrafts) {
+      const forms = this.workerStorage()!;
+      for (const legacy of this.#allPending) {
+        if (legacy.kind !== "collaboration-create" || legacy.collaborationOwnerDigest !== undefined || legacy.connectionId !== credential.connectionId
+          || legacy.taskJoinId !== undefined || !legacy.sessionId || !legacy.sourceGeneration) continue;
+        const owner = mobileWorkerFormIdentity(credential, legacy.sessionId, legacy.sourceGeneration);
+        const confirmed = await forms.confirmsOperation(owner, legacy.operationId).catch(() => false);
+        if (!this.#current(epoch) || credential !== this.#credential || this.#joinedTask) return;
+        if (confirmed) await this.#persistPending({ ...legacy, collaborationOwnerDigest: owner.ownerDigest }, "add", epoch, legacy);
+      }
+    }
     for (const pending of this.#state.pending) {
-      if (pending.connectionId !== credential.connectionId || this.#preparingInteractionReceipts.has(pending)) continue;
+      if (!this.#current(epoch) || credential !== this.#credential) return;
+      if (!ownsPendingOperation(pending, credential) || this.#preparingInteractionReceipts.has(pending)) continue;
       try {
+        if (pending.kind === "collaboration-paired") {
+          const outcome = await this.#checkPairedWorker(pending, credential, epoch, this.#abort?.signal);
+          if (outcome === "rejected" && this.#current(epoch)) this.#set({ error: "The execution computer rejected the original Worker." });
+          continue;
+        }
         const operation = pending.kind.startsWith("objective-") || pending.kind.startsWith("collaboration-")
           ? await this.network.getServiceOperation?.(credential, pending.operationId, this.#abort?.signal)
           : await this.network.getOperation(credential, pending.operationId, this.#abort?.signal);
@@ -18680,8 +18821,7 @@ export class MobileClient {
               if (!this.#current(epoch)) return;
             }
             if (operation.state === OperationState.SUCCEEDED && pending.kind === "collaboration-create" && this.newTaskDrafts) {
-              await this.workerStorage()!.clear({ profileId: credential.profileId, connectionId: credential.connectionId, serverId: credential.serverId,
-                sessionId: pending.sessionId!, generation: pending.sourceGeneration! });
+              await this.workerStorage()!.clear(mobileWorkerFormIdentity(credential, pending.sessionId!, pending.sourceGeneration!), pending.operationId);
               if (!this.#current(epoch)) return;
             }
             if (await this.#persistPending(pending, "remove", epoch) && operation.state !== OperationState.SUCCEEDED) {
@@ -18965,7 +19105,7 @@ export class MobileClient {
       profile,
       automatic,
       credentialState,
-      this.#allPending.filter((item) => item.connectionId === profile.connectionId),
+      this.#allPending.filter((item) => ownsPendingOperation(item, profile)),
       error
     );
   }
@@ -19317,6 +19457,13 @@ function upsertProfile(
     ...profiles.filter((candidate) => candidate.profileId !== profile.profileId && candidate.connectionId !== profile.connectionId),
     profile
   ];
+}
+
+function ownsPendingOperation(operation: PendingOperation, profile: MobileConnectionProfile | undefined): boolean {
+  if (!profile || operation.connectionId !== profile.connectionId) return false;
+  if (operation.kind === "collaboration-paired") return !!operation.pairedOperation && ownsMobilePairedOperation(operation.pairedOperation, profile);
+  if (operation.kind.startsWith("collaboration-")) return operation.collaborationOwnerDigest === pairedOwnerDigest(profile);
+  return true;
 }
 
 function credentialMatchesProfile(credential: PairedCredential, profile: MobileConnectionProfile): boolean {

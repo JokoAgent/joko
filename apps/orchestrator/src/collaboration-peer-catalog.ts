@@ -6,7 +6,7 @@ import { isTargetDeleted, type ConnectionRecord } from "@joko/store";
 import { fromProtoRouteIdentity, toProtoPeer } from "./device-peer-connect-service.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 import type { HostedAgentSettings } from "./hosted-agent-settings.js";
-import { pairedWorkerCommand, pairedWorkerReceiptQuery, pairedWorkerSettlementQuery, type PairedWorkerExecution } from "./paired-worker-execution.js";
+import { pairedWorkerActivityQuery, pairedWorkerBoundProfileQuery, pairedWorkerCommand, pairedWorkerInterruptQuery, pairedWorkerOpenProfileQuery, pairedWorkerReceiptQuery, pairedWorkerSettlementQuery, type PairedWorkerExecution } from "./paired-worker-execution.js";
 
 const required = ["collaboration_workers", "native_agents", "files", "process"] as const;
 const catalogBytes = 2 * 1024 * 1024;
@@ -28,10 +28,22 @@ export function withCollaborationWorkerCatalog(base: DevicePeerNativeAgentPort, 
         assertRoute();
         const owner = [execution.controllerServerId, principal.controllerDeviceId] as const;
         const observe = method === contract.HostedAgentPeerMethod.WORKER_SETTLEMENT;
-        const command = observe && pairedWorkerReceiptQuery.safeParse(input);
-        const receipt = command && command.success ? { receipt: execution.owner.commandReceipt(...owner, command.data.command, execution.desktop?.deviceId) }
-          : observe ? execution.owner.settlement(...owner, pairedWorkerSettlementQuery.parse(input), execution.desktop?.deviceId)
-          : await execution.owner.execute(...owner, pairedWorkerCommand.parse(input), assertRoute, execution.desktop?.deviceId);
+        let receipt;
+        if (observe && input && typeof input === "object" && "kind" in input && input.kind === "turn_activity") {
+          receipt = await execution.owner.turnActivity(...owner, pairedWorkerActivityQuery.parse(input), signal, execution.desktop?.deviceId);
+        } else if (observe && input && typeof input === "object" && "kind" in input && input.kind === "interrupt_target") {
+          receipt = execution.owner.interruptPlan(...owner, pairedWorkerInterruptQuery.parse(input), execution.desktop?.deviceId);
+        } else if (observe && input && typeof input === "object" && "kind" in input && input.kind === "open_profile") {
+          receipt = execution.owner.openProfile(...owner, pairedWorkerOpenProfileQuery.parse(input).command, execution.desktop?.deviceId);
+        } else if (observe && input && typeof input === "object" && "kind" in input && input.kind === "bound_profile") {
+          receipt = execution.owner.boundProfile(...owner, pairedWorkerBoundProfileQuery.parse(input), execution.desktop?.deviceId);
+        } else if (observe && input && typeof input === "object" && "kind" in input && input.kind === "command_receipt") {
+          receipt = { receipt: execution.owner.commandReceipt(...owner, pairedWorkerReceiptQuery.parse(input).command, execution.desktop?.deviceId) };
+        } else if (observe) {
+          receipt = execution.owner.settlement(...owner, pairedWorkerSettlementQuery.parse(input), execution.desktop?.deviceId);
+        } else {
+          receipt = await execution.owner.execute(...owner, pairedWorkerCommand.parse(input), assertRoute, execution.desktop?.deviceId, principal.workerSource);
+        }
         assertRoute(); return new TextEncoder().encode(JSON.stringify(receipt));
       }
       if (method !== contract.HostedAgentPeerMethod.WORKER_CATALOG) return base.invoke(method, request, signal, principal);
@@ -53,21 +65,29 @@ export function withCollaborationWorkerCatalog(base: DevicePeerNativeAgentPort, 
         if (backend.nodeId !== nodeId) continue;
         const instance = settings.store.getBackend(backend.backendId).descriptor;
         if (instance.health === "unavailable" || BigInt(instance.instanceGeneration) !== backend.instanceGeneration) continue;
+        const effort = instance.capabilities.get("model.effort")?.supported === true;
+        const speed = instance.capabilities.get("model.fast_mode")?.supported === true;
+        const modes = instance.capabilities.get("permission.modes");
+        const permissionModes = modes?.supported ? Object.entries(contract.pairedWorkerPermissionModes)
+          .filter(([name]) => modes.options?.includes(name)).map(([, value]) => value) : [];
         const models = backend.providers.filter(provider => provider.connected && provider.remoteInvocationEnabled)
           .flatMap(provider => provider.models.flatMap(model => model.available && model.key?.modelId && model.key.providerId === provider.providerId
-            ? [{ providerId: provider.providerId, modelId: model.key.modelId, displayName: model.displayName }] : []));
+            ? [{ providerId: provider.providerId, modelId: model.key.modelId, displayName: model.displayName,
+              effortIds: effort ? model.effortLevels.map(level => level.effortId) : [],
+              supportsFastMode: speed && model.supportsFastMode, supportsUltrafastMode: speed && model.supportsUltrafastMode }] : []));
         if (!models.length) continue;
         for (const target of settings.store.listTargets(backend.backendId)) {
           if (!target.descriptor.trusted || target.descriptor.remoteWorkspace || isTargetDeleted(target)) continue;
           const entry = create(contract.CollaborationExecutionTargetSchema, { targetId: target.descriptor.id, displayName: target.descriptor.displayName,
-            revision: { value: target.revision }, backendId: backend.backendId, backendGeneration: backend.instanceGeneration, models });
+            revision: { value: target.revision }, backendId: backend.backendId, backendGeneration: backend.instanceGeneration, models, permissionModes });
           bytes += toBinary(contract.CollaborationExecutionTargetSchema, entry).byteLength + 5;
           if (bytes > catalogBytes) throw new Error("The execution computer's Worker catalog exceeds the response limit.");
           targets.push(entry);
         }
       }
       const result = toBinary(contract.CollaborationExecutionCatalogSchema, create(contract.CollaborationExecutionCatalogSchema, {
-        serverId: nodeId, targets, supportsWorkerCommands: execution !== undefined
+        serverId: nodeId, targets, supportsWorkerCommands: execution !== undefined,
+        supportsWorkerDirectory: execution?.owner.host.supportsLocalWorkerWorkspace?.() === true
       }));
       if (result.byteLength > catalogBytes) throw new Error("The execution computer's Worker catalog exceeds the response limit.");
       return result;
@@ -97,5 +117,5 @@ export async function listCollaborationExecutionTargets(peers: DevicePeerOwner, 
     && target.revision && target.revision.value > 0n && target.models.length && target.models.every(model => model.modelId && model.providerId))) {
     throw new ConnectError("Invalid Worker catalog identities.", Code.DataLoss);
   }
-  return create(contract.ListCollaborationExecutionTargetsResponseSchema, { catalog });
+  return create(contract.ListCollaborationExecutionTargetsResponseSchema, { catalog, supportsWorkerDirectory: catalog.supportsWorkerCommands && catalog.supportsWorkerDirectory });
 }

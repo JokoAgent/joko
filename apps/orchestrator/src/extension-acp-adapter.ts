@@ -243,6 +243,12 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     return this.state(session);
   }
 
+  readLiveTurnRunning(binding: NativeSessionBinding, context: AdapterContext): boolean {
+    const session = this.exactSession(context);
+    this.nativeId(binding, context);
+    return session.turn !== undefined;
+  }
+
   override async inspectSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState> {
     const session = this.exactSession(context);
     this.nativeId(binding, context);

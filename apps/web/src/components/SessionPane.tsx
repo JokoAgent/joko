@@ -107,6 +107,7 @@ import {
 } from "./backend-control-capabilities.js";
 import { sessionDerivationOriginRoute } from "./session-derivation-origin.js";
 import { CollaborationGoalPanel } from "./CollaborationGoalPanel.js";
+import { PairedWorkerOriginMark } from "./PairedWorkerOriginMark.js";
 import { PortableReplacementCleanupNotice } from "./PortableReplacementCleanupNotice.js";
 import {
   ObjectiveIndicator,
@@ -2567,13 +2568,14 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           {!navigationOpen && <IconButton className="mobile-panel-toggle" label={t("a11y.openNavigation")} onClick={onOpenNavigation}><Menu aria-hidden="true" /></IconButton>}
           <div className="session-heading">
             <div className="breadcrumbs"><span>{navigationProjectName}</span><span aria-hidden="true">/</span><button type="button" disabled={guest} onClick={onRename}>{session.name}</button><TaskTagDots tags={session.taskTags} t={t} /></div>
+            {!guest && <PairedWorkerOriginMark origin={session.pairedWorkerOrigin} t={t} />}
             <div className="session-heading__status"><StatusDot state={session.state === "retrying" ? "running" : session.state} label={session.state === "retrying" ? "running" : session.state} /><span>{sessionStateLabel(session.state, t)}</span>{displayBranch !== undefined && <Pill className="session-heading__branch" title={t("codeHost.branchBadge", { branch: displayBranch })} aria-label={t("codeHost.branchBadge", { branch: displayBranch })}><GitBranch aria-hidden="true" />{displayBranch}</Pill>}{session.nativeLeafId !== undefined && <Pill><GitBranch aria-hidden="true" />{shortId(session.nativeLeafId)}</Pill>}</div>
           </div>
         </div>
         <div className="session-header__actions">
           {canStop && running && session.activeRunId !== undefined && <Button className="session-header__abort" tone="danger" disabled={stopInFlight} onClick={stopRun}><CircleStop aria-hidden="true" />{t("controls.abort")}</Button>}
           {!reviewReadOnly && session.state === "error" && session.retryRunId !== undefined && <Button onClick={() => runAction("retry", () => controller.retry(session.retryRunId as string))}><RotateCcw aria-hidden="true" />{t("common.retry")}</Button>}
-          {!guest && controller.state.connectionState === "connected" && <IconButton
+          {!guest && !session.pairedWorkerOrigin && controller.state.connectionState === "connected" && <IconButton
             buttonRef={collaborationButtonRef}
             label={t("collaboration.open")}
             aria-expanded={collaborationOpen}
@@ -2678,7 +2680,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         models={models}
         locale={controller.state.effectiveLocale}
         ownerKey={collaborationOwnerKey}
-        open={collaborationOpen && presentation !== "filesRail" && controller.state.connectionState === "connected"}
+        open={collaborationOpen && !guest && !session.pairedWorkerOrigin && presentation !== "filesRail" && controller.state.connectionState === "connected"}
         readOnly={reviewReadOnly}
         onClose={() => {
           setCollaborationOpen(false);

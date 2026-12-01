@@ -1,5 +1,6 @@
 import "./protobuf-text-encoding.js";
 export * from "./model-speed.js";
+export * from "./paired-worker-options.js";
 export * from "./provider-catalog-endpoint.js";
 export * from "./provider-interface-catalog.js";
 export * from "./session-context-budget.js";
@@ -35,6 +36,9 @@ export * from "./gen/joko/v1/capability_pb.js";
 export * from "./gen/joko/v1/code_host_pb.js";
 export * from "./gen/joko/v1/collaboration_pb.js";
 export const COLLABORATION_WORKER_HARD_LIMIT_CODE = "WORKER_HARD_LIMIT_REACHED";
+export const COLLABORATION_WORKER_DUPLICATE_LABEL_CODE = "DUPLICATE_LABEL";
+export const COLLABORATION_WORKER_CREATING_LABEL_CODE = "WORKER_CREATION_IN_PROGRESS";
+export const PAIRED_WORKER_SELECTION_CHANGED_CODE = "PAIRED_WORKER_SELECTION_CHANGED";
 export * from "./gen/joko/v1/common_pb.js";
 export * from "./gen/joko/v1/connection_entry_pb.js";
 export * from "./gen/joko/v1/device_authorization_pb.js";

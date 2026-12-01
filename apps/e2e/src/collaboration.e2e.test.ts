@@ -1,12 +1,16 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import {
+  BlobDisposition,
   CollaborationDispatchStatus,
   CollaborationGoalStatus,
   CollaborationSettingsPatchSchema,
   CollaborationWorkerStatus,
+  InputPartSchema,
   OperationMutationSchema,
   OperationState,
   PermissionMode,
@@ -19,7 +23,7 @@ import {
 } from "@joko/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createSessionMutation, pauseQueueMutation, resolvePermissionMutation, resumeQueueMutation, sessionIdFrom, submit } from "./operations.js";
+import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resolvePermissionMutation, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import {
   REAL_PI_MODEL_ID,
   REAL_PI_PROVIDER_ID,
@@ -50,7 +54,8 @@ describe("Collaboration Goal production chain", () => {
       const idFrom = (index: number) => /\bqueue-[0-9a-f]{24}\b/u.exec(JSON.stringify(results[index]?.content))?.[0] ?? "missing-receipt";
       const args = next === 1 ? { queued_message_id: idFrom(0), message: "Corrected finding" }
         : next === 3 ? { queued_message_ids: [idFrom(0), idFrom(2)], message: "Consolidated findings" }
-        : next === 5 ? { queued_message_id: idFrom(4) } : { message: ["First finding", "", "Second finding", "", "Duplicate finding"][next]! };
+        : next === 5 ? { queued_message_id: idFrom(4) } : { message: ["First finding", "", "Second finding", "", "Duplicate finding"][next]!,
+          ...(next === 0 && { delivery: "steer" }) };
       return { kind: "tool", name: prefix + action, callId: "local-report-" + next, arguments: { worker_id: workerId, ...args } };
     } });
     const real = fixture, store = real.application.store;
@@ -87,12 +92,287 @@ describe("Collaboration Goal production chain", () => {
     expect(JSON.stringify(real.providerRequests[0]?.body["tools"])).toContain(prefix + "merge_queued_reports");
     const queue = store.listQueueItems({ sessionId: leadSessionId });
     const survivor = queue.find(item => item.state === "accepted")!;
+    expect(survivor.disposition).toBe("prompt");
     expect(queue).toHaveLength(3);
     expect(queue.filter(item => item.state === "cancelled")).toHaveLength(2);
     expect(survivor.body.text).toBe("[From Verifier]\nConsolidated findings");
     expect((await submit(paired.clients.operation, paired.connectionId, resumeQueueMutation(await control()))).state).toBe(OperationState.SUCCEEDED);
     await waitFor(async () => store.getQueueItem(survivor.id).state, state => state === "completed", "the Lead to accept the final Worker report");
     expect(real.providerRequests.some(request => JSON.stringify(request.body["messages"]).includes("[From Verifier]\\nConsolidated findings"))).toBe(true);
+  });
+
+  it("uses the installed native Worker's explicit steer only in the original running Lead turn", { timeout: 150_000 }, async () => {
+    let finish!: () => void, holding = false;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    async function* foregroundText() {
+      holding = true;
+      yield "Reviewing. ";
+      await gate;
+    }
+    const prompt = "Review the original foreground input.", finding = "Checked the foreground result.";
+    fixture = await RealPiSystemFixture.start({ enableInternalServer: true, providerResponder: ({ request }) => {
+      const messages = request.body["messages"] as Array<{ role: string; content: unknown }>;
+      const history = JSON.stringify(messages);
+      const workerId = /Your worker_id is [^a-z0-9]*(worker:[0-9a-f-]+)/u.exec(history)?.[1];
+      if (workerId && !messages.some(message => message.role === "tool")) return { kind: "tool", name: "mcp__joko_collaboration__send_to_lead",
+        callId: "native-report-steer", arguments: { worker_id: workerId, message: finding, delivery: "steer" } };
+      if (!workerId && !holding && history.includes(prompt)) {
+        return { kind: "text", text: "Foreground response.", textDeltas: foregroundText() };
+      }
+      return { kind: "text", text: "Received the verification." };
+    } });
+    const real = fixture, store = real.application.store;
+    try {
+      const paired = await real.pair("Worker report delivery");
+      expect((await submit(paired.clients.operation, paired.connectionId, create(OperationMutationSchema, {
+        payload: { case: "setWorkspaceTrust", value: { workspaceId: "workspace-real-pi", trusted: true } }
+      }))).state).toBe(OperationState.SUCCEEDED);
+      const sessionId = sessionIdFrom(await submit(paired.clients.operation, paired.connectionId, createSessionMutation({
+        backendId: "pi", targetId: "workspace-real-pi", displayName: "Report Lead", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
+        effortId: "off", permissionMode: PermissionMode.AUTO
+      })));
+      const lead = (await paired.clients.session.getSession({ sessionId })).session!;
+      const generation = lead.nativeBinding!.runtimeGeneration;
+      const tree = (await paired.clients.collaboration.createCollaborationGoal({ operationId: "steer-report-goal", leadSessionId: sessionId,
+        expectedSessionGeneration: generation, title: "Verify the original turn", objective: "Check same-turn report delivery." })).tree!;
+      expect((await submit(paired.clients.operation, paired.connectionId, sendInputMutation(sessionId, generation, prompt))).state).toBe(OperationState.SUCCEEDED);
+      const original = await waitFor(async () => store.listQueueItems({ sessionId })[0]!, item => holding && item?.state === "backend_accepted", "the Lead's original streaming Pi turn");
+      const worker = (await createWorker(paired, tree, "Reporter", "review", "Send the checked result into the current Lead turn.")).worker!;
+      const workerSession = required(worker.sessionId, "Worker Session");
+      const delivered = await waitFor(async () => {
+        const approval = store.listInteractions({ sessionId: workerSession, status: "open" })[0];
+        if (approval) {
+          expect(approval.payload).toMatchObject({ kind: "permission", toolName: expect.stringContaining("send_to_lead") });
+          expect((await submit(paired.clients.operation, paired.connectionId, resolvePermissionMutation({
+            connectionId: paired.connectionId, interactionId: approval.id, generation: BigInt(approval.generation)
+          }))).state).toBe(OperationState.SUCCEEDED);
+        }
+        return store.listQueueItems({ sessionId }).find(item => item.body.text.includes(finding));
+      }, item => item !== undefined && ["backend_accepted", "completed", "failed", "dispatch_unknown"].includes(item.state), "native receipt for the same-turn report", 50_000);
+      expect(delivered).toMatchObject({ backendAcceptedAt: expect.any(Number), disposition: "steer", body: { nativeSteerTarget: {
+        queueItemId: original.id, attemptId: original.attemptId, runId: original.runId, workerReport: true
+      } } });
+      expect(store.getQueueItem(original.id).state).toBe("backend_accepted");
+      const toolReceipt = await waitFor(async () => store.listEvents({ sessionId: workerSession, limit: 500 })
+        .flatMap(event => event.payload.type === "tool_result" && event.payload.callId === "native-report-steer" ? [event.payload] : [])[0],
+        value => value !== undefined, "the native Worker's original tool receipt");
+      expect(toolReceipt?.isError, toolReceipt?.output).toBe(false);
+      expect(toolReceipt!.output).toContain(delivered!.id);
+      expect(toolReceipt!.output).toContain("steered");
+      finish();
+      await waitFor(async () => store.getQueueItem(delivered!.id), row => row.state === "completed", "the Lead to settle its native steer");
+      expect(store.listQueueItems({ sessionId })).toHaveLength(2);
+      await waitFor(async () => real.providerRequests.some(request => JSON.stringify(request.body["messages"]).includes("[From Reporter]\\n" + finding)),
+        Boolean, "the native model to receive the original same-turn report");
+    } finally { finish(); }
+  });
+
+  it("uses the installed native Lead to correct the Worker's original assignment and retain a later message while paused", { timeout: 150_000 }, async () => {
+    let release!: () => void, holding = false, workerId = "", selectedQueueId = "";
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const initial = "Inspect the first draft.", correction = "Check the revised draft instead.", later = "Verify the final paragraph.";
+    async function* workerOutput() { holding = true; yield "Reading the draft. "; await gate; }
+    fixture = await RealPiSystemFixture.start({ enableInternalServer: true, providerResponder: ({ request }) => {
+      const messages = request.body["messages"] as Array<{ role: string; content: unknown }>;
+      if (JSON.stringify(messages).includes("Your worker_id is")) {
+        if (!holding && JSON.stringify(messages).includes(initial)) return { kind: "text", text: "Draft reviewed.", textDeltas: workerOutput() };
+      } else if (messages.at(-1)?.role === "user" && workerId) {
+        const last = JSON.stringify(messages.at(-1)?.content);
+        if (last.includes("Try the paused original.") || last.includes("Deliver the selected original.")) {
+          return { kind: "tool", name: "mcp__joko_collaboration__call_tool", callId: last.includes("paused original") ? "lead-select-paused" : "lead-select-live",
+            arguments: { name: "steer_queued_message", args: { worker_id: workerId, queued_message_id: selectedQueueId } } };
+        }
+        if (last.includes("Inspect the waiting work.") || last.includes("Move the selected work.")) {
+          const inspect = last.includes("Inspect the waiting work.");
+          return { kind: "tool", name: "mcp__joko_collaboration__call_tool", callId: inspect ? "lead-inspect" : "lead-move",
+            arguments: { name: inspect ? "get_worker_queue_status" : "move_queued_message",
+              args: inspect ? { worker_id: workerId } : { worker_id: workerId, queued_message_id: selectedQueueId, position: 10 } } };
+        }
+        const message = last.includes("Send the correction.") ? correction : last.includes("Send the paused note.") ? later : undefined;
+        if (message) return { kind: "tool", name: "mcp__joko_collaboration__call_tool", callId: message === correction ? "lead-correction" : "lead-paused",
+          arguments: { name: "send_to_worker", args: { worker_id: workerId, message, delivery: "steer" } } };
+      }
+      return { kind: "text", text: "Review recorded." };
+    } });
+    const real = fixture, store = real.application.store;
+    try {
+      const paired = await real.pair("Native Lead assignments");
+      const send = (mutation: Parameters<typeof submit>[2]) => submit(paired.clients.operation, paired.connectionId, mutation);
+      expect((await send(create(OperationMutationSchema, {
+        payload: { case: "setWorkspaceTrust", value: { workspaceId: "workspace-real-pi", trusted: true } }
+      }))).state).toBe(OperationState.SUCCEEDED);
+      const leadId = sessionIdFrom(await send(createSessionMutation({ backendId: "pi", targetId: "workspace-real-pi", displayName: "Draft Lead",
+        providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effortId: "off", permissionMode: PermissionMode.AUTO })));
+      const generation = (await paired.clients.session.getSession({ sessionId: leadId })).session!.nativeBinding!.runtimeGeneration;
+      const tree = (await paired.clients.collaboration.createCollaborationGoal({ operationId: "native-correction-goal", leadSessionId: leadId,
+        expectedSessionGeneration: generation, title: "Verify drafts", objective: "Review the original assignment." })).tree!;
+      const worker = (await createWorker(paired, tree, "Reviewer", "review", initial)).worker!;
+      workerId = worker.workerId;
+      const sessionId = worker.sessionId!, attempt = await waitFor(async () => store.listQueueItems({ sessionId })[0]!,
+        item => holding && item?.state === "backend_accepted", "the original Worker's streaming Pi turn");
+      const control = () => paired.clients.queue.getQueueControl({ sessionId }).then(response => response.queueControl!);
+      const receipt = (callId: string) => waitFor(async () => {
+        const approval = store.listInteractions({ sessionId: leadId, status: "open" })[0];
+        if (approval) {
+          expect(approval.payload).toMatchObject({ kind: "permission", toolName: expect.stringContaining("call_tool") });
+          expect((await send(resolvePermissionMutation({ connectionId: paired.connectionId, interactionId: approval.id,
+            generation: BigInt(approval.generation) }))).state).toBe(OperationState.SUCCEEDED);
+        }
+        return store.listEvents({ sessionId: leadId, limit: 500 })
+          .flatMap(event => event.payload.type === "tool_result" && event.payload.callId === callId ? [event.payload] : [])[0];
+      }, value => value !== undefined, "the native Lead's " + callId + " receipt");
+      expect((await send(sendInputMutation(leadId, generation, "Send the correction."))).state).toBe(OperationState.SUCCEEDED);
+      const first = await receipt("lead-correction");
+      expect(first?.isError, first?.output).toBe(false);
+      const steered = store.listQueueItems({ sessionId }).find(item => item.body.text === correction)!;
+      expect(first!.output).toContain(steered.id);
+      expect(first!.output).toContain('"steered"');
+      expect(steered.body.nativeSteerTarget).toMatchObject({ assignmentWorkerId: workerId, queueItemId: attempt.id, runId: attempt.runId, attemptId: attempt.attemptId });
+      expect(store.getQueueItem(attempt.id).state).toBe("backend_accepted");
+      expect((await send(pauseQueueMutation(await control()))).state).toBe(OperationState.SUCCEEDED);
+      expect((await send(sendInputMutation(leadId, generation, "Send the paused note."))).state).toBe(OperationState.SUCCEEDED);
+      const second = await receipt("lead-paused");
+      expect(second?.isError, second?.output).toBe(false);
+      const pending = store.listQueueItems({ sessionId }).find(item => item.body.text === later)!;
+      expect(second!.output).toContain(pending.id);
+      expect(second!.output).toMatch(/"delivery"\s*:\s*"queue"/u);
+      expect(pending).toMatchObject({ state: "accepted", disposition: "prompt" });
+      expect(pending.body.nativeSteerTarget).toBeUndefined();
+      selectedQueueId = pending.id;
+      const ownerText = "A separate note from the device owner.";
+      expect((await send(sendInputMutation(sessionId, BigInt(store.getSession(sessionId).descriptor.binding.generation), ownerText))).state).toBe(OperationState.SUCCEEDED);
+      expect((await send(sendInputMutation(leadId, generation, "Inspect the waiting work."))).state).toBe(OperationState.SUCCEEDED);
+      const inspected = await receipt("lead-inspect");
+      expect(inspected?.isError, inspected?.output).toBe(false);
+      expect(inspected!.output).toContain(ownerText);
+      expect(inspected!.output).toContain(pending.id);
+      expect((await send(sendInputMutation(leadId, generation, "Move the selected work."))).state).toBe(OperationState.SUCCEEDED);
+      const moved = await receipt("lead-move");
+      expect(moved?.isError, moved?.output).toBe(false);
+      expect(moved!.output).toContain(pending.id);
+      expect(store.listQueueItems({ sessionId, states: ["accepted"] }).map(item => item.body.text)).toEqual([ownerText, later]);
+      expect((await send(sendInputMutation(leadId, generation, "Try the paused original."))).state).toBe(OperationState.SUCCEEDED);
+      const held = await receipt("lead-select-paused");
+      expect(held?.isError, held?.output).toBe(false);
+      expect(held!.output).toContain("INPUT_BOUNDARY_BUSY");
+      expect(store.getQueueItem(pending.id)).toMatchObject({ state: "accepted", disposition: "prompt" });
+      expect((await send(resumeQueueMutation(await control()))).state).toBe(OperationState.SUCCEEDED);
+      expect((await send(sendInputMutation(leadId, generation, "Deliver the selected original."))).state).toBe(OperationState.SUCCEEDED);
+      const selected = await receipt("lead-select-live");
+      expect(selected?.isError, selected?.output).toBe(false);
+      expect(selected!.output).toContain('"steered"');
+      expect(selected!.output).toContain(pending.id);
+      const delivered = store.getQueueItem(pending.id);
+      expect(delivered).toMatchObject({ operationId: pending.operationId, runId: pending.runId, body: { text: later,
+        nativeSteerTarget: { queueItemId: attempt.id, attemptId: attempt.attemptId, assignmentWorkerId: workerId, queueSelectionOperationId: expect.any(String) } } });
+      expect(store.getOperation(pending.operationId).body).not.toHaveProperty("prompt.nativeSteerTarget");
+      expect(store.listQueueItems({ sessionId, states: ["accepted"] }).map(item => item.body.text)).toEqual([ownerText]);
+      release();
+      await waitFor(async () => real.providerRequests.some(request => JSON.stringify(request.body["messages"]).includes(correction)
+        && JSON.stringify(request.body["messages"]).includes("Your worker_id is")), Boolean, "the model to receive the same-turn correction");
+      await waitFor(async () => store.listQueueItems({ sessionId }).find(item => item.body.text === ownerText)?.state,
+        state => state === "completed", "the separate owner input to finish after the original turn");
+      expect(store.listQueueItems({ sessionId })).toHaveLength(4);
+    } finally { release(); }
+  });
+
+  it("uses the installed native Lead to attach original prompt and checkout images to local Workers", { timeout: 150_000 }, async () => {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+    const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+    const forward = "Review both attached examples.";
+    const turn = "Forward the two approved images.";
+    const outsideTurn = "Try sending the file outside the checkout.";
+    const createTurn = "Create a worker to inspect the checkout image.";
+    const batchTurn = "Create a review pair with one prepared image.";
+    const initial = "Inspect the first assignment's attached example.";
+    let workerId = "", diskPath = "", outsidePath = "";
+    fixture = await RealPiSystemFixture.start({ enableInternalServer: true, providerSupportsImages: true, providerResponder: ({ request }) => {
+      const last = JSON.stringify((request.body["messages"] as Array<{ role: string; content: unknown }>).at(-1));
+      if (last?.includes(createTurn)) return { kind: "tool", name: "mcp__joko_collaboration__create_worker", callId: "native-create-with-image",
+        arguments: { label: "Initial image reviewer", role: "review", assignment: initial, images: [diskPath] } };
+      if (last?.includes(batchTurn)) return { kind: "tool", name: "mcp__joko_collaboration__create_workers", callId: "native-batch-with-image",
+        arguments: { workers: [{ label: "First in batch", role: "review", assignment: initial, images: [diskPath] },
+          { label: "Second in batch", role: "verify" }] } };
+      if (last?.includes(turn) || last?.includes(outsideTurn)) {
+        const outside = last.includes(outsideTurn);
+        return { kind: "tool", name: "mcp__joko_collaboration__send_to_worker", callId: outside ? "outside-checkout" : "native-forward-images",
+          arguments: { worker_id: workerId, message: forward, images: outside ? [outsidePath] : ["input:1", diskPath] } };
+      }
+      return { kind: "text", text: "Examples reviewed." };
+    } });
+    const real = fixture, store = real.application.store;
+    diskPath = join(real.workspaceDirectory, "second.gif");
+    outsidePath = join(real.rootDirectory, "outside.gif");
+    await Promise.all([writeFile(diskPath, gif), writeFile(outsidePath, gif)]);
+    const paired = await real.pair("Original image owner");
+    const send = (mutation: Parameters<typeof submit>[2]) => submit(paired.clients.operation, paired.connectionId, mutation);
+    expect(await send(create(OperationMutationSchema, {
+      payload: { case: "setWorkspaceTrust", value: { workspaceId: "workspace-real-pi", trusted: true } }
+    }))).toMatchObject({ state: OperationState.SUCCEEDED });
+    const leadId = sessionIdFrom(await send(createSessionMutation({ backendId: "pi", targetId: "workspace-real-pi", displayName: "Image Lead",
+      providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effortId: "off", permissionMode: PermissionMode.AUTO })));
+    const generation = (await paired.clients.session.getSession({ sessionId: leadId })).session!.nativeBinding!.runtimeGeneration;
+    const tree = (await paired.clients.collaboration.createCollaborationGoal({ operationId: "native-images-goal", leadSessionId: leadId,
+      expectedSessionGeneration: generation, title: "Verify images", objective: "Review the original attached examples." })).tree!;
+    const worker = (await createWorker(paired, tree, "Image reviewer", "review", "")).worker!;
+    workerId = worker.workerId;
+    const sessionId = worker.sessionId!;
+    const control = () => paired.clients.queue.getQueueControl({ sessionId }).then(response => response.queueControl!);
+    expect(await send(pauseQueueMutation(await control()))).toMatchObject({ state: OperationState.SUCCEEDED });
+
+    const upload = (await paired.clients.artifact.beginBlobUpload({ fileName: "first.png", mediaType: "image/png",
+      byteSize: BigInt(png.length), sha256Hex: sha(png), disposition: BlobDisposition.ATTACHMENT })).upload!;
+    expect((await fetch(new URL(upload.ticket!.relativeEndpoint, real.baseUrl), { method: "PUT",
+      headers: { authorization: `Bearer ${paired.authKey}`, "content-type": "application/octet-stream" }, body: png })).status).toBe(201);
+    const source = (await paired.clients.artifact.completeBlobUpload({ uploadId: upload.uploadId })).blob!;
+    const withImage = sendInputMutation(leadId, generation, turn);
+    if (withImage.payload.case !== "sendInput") throw new Error("Missing test input.");
+    withImage.payload.value.input!.parts.push(create(InputPartSchema, { content: { case: "image", value: { blob: source } } }));
+    const receipt = async (id: string, runId: string, tool = "send_to_worker") => waitFor(async () => {
+      const open = store.listInteractions({ sessionId: leadId, status: "open" })[0];
+      if (open) {
+        expect(open.payload).toMatchObject({ kind: "permission", toolName: expect.stringContaining(tool) });
+        expect(await send(resolvePermissionMutation({ connectionId: paired.connectionId, interactionId: open.id, generation: BigInt(open.generation) })))
+          .toMatchObject({ state: OperationState.SUCCEEDED });
+      }
+      const observed = store.listEvents({ sessionId: leadId, order: "desc", limit: 150 })
+        .flatMap(event => event.runId === runId && event.payload.type === "tool_result" && event.payload.callId === id ? [event.payload] : [])[0];
+      if (!observed || store.getRun(runId).descriptor.endedAt === undefined) return undefined;
+      return observed;
+    }, event => event?.type === "tool_result", "the native image handoff and completed Lead turn " + id, 55_000);
+
+    const originalRun = queueRunIdFrom(await send(withImage));
+    const accepted = await receipt("native-forward-images", originalRun);
+    expect(accepted, JSON.stringify(accepted)).toMatchObject({ isError: false });
+    const [item] = store.listQueueItems({ sessionId, states: ["accepted"] });
+    expect(item?.body.images.map(image => image.blob.sha256)).toEqual([sha(png), sha(gif)]);
+    expect(item?.body.images[0]?.blob.id).not.toBe(source.blobId);
+    for (const { blob } of item!.body.images) expect(store.findArtifact(blob.id)).toMatchObject({ runId: item!.runId, sessionId });
+    expect(store.findQueueItemByRunId(leadId, originalRun)?.body.images).toMatchObject([{ blob: { id: source.blobId, sha256: sha(png) } }]);
+    expect(store.findArtifact(source.blobId)?.sessionId).toBeUndefined();
+    expect(accepted).toMatchObject({ output: expect.not.stringContaining(diskPath) });
+
+    const refused = await receipt("outside-checkout", queueRunIdFrom(await send(sendInputMutation(leadId, generation, outsideTurn))));
+    expect(refused).toMatchObject({ isError: true, output: expect.not.stringContaining(outsidePath) });
+    expect(store.listQueueItems({ sessionId })).toHaveLength(1);
+    const first = await receipt("native-create-with-image", queueRunIdFrom(await send(sendInputMutation(leadId, generation, createTurn))), "create_worker");
+    const batch = await receipt("native-batch-with-image", queueRunIdFrom(await send(sendInputMutation(leadId, generation, batchTurn))), "create_workers");
+    expect(first, first?.output).toMatchObject({ isError: false });
+    expect(batch, batch?.output).toMatchObject({ isError: false });
+    const workers = store.listCollaborationWorkers({ goalId: tree.goal!.goalId });
+    for (const label of ["Initial image reviewer", "First in batch"]) {
+      const created = workers.find(candidate => candidate.label === label)!;
+      const [input] = store.listQueueItems({ sessionId: created.sessionId });
+      expect(input?.body).toMatchObject({ text: initial, images: [{ blob: { sha256: sha(gif) } }] });
+      expect(store.findArtifact(input!.body.images[0]!.blob.id)).toMatchObject({ sessionId: created.sessionId, runId: input!.runId });
+    }
+    expect(store.listQueueItems({ sessionId: workers.find(candidate => candidate.label === "Second in batch")!.sessionId })).toEqual([]);
+    await writeFile(diskPath, "changed after the receiver accepted its image");
+    expect(await send(resumeQueueMutation(await control()))).toMatchObject({ state: OperationState.SUCCEEDED });
+    await waitFor(async () => store.getQueueItem(item!.id).state, state => state === "completed", "the exact queued image assignment to complete");
+    expect(real.providerRequests.map(call => JSON.stringify(call.body["messages"])).some(body =>
+      body.includes(forward) && body.includes(png.toString("base64")) && body.includes(gif.toString("base64")))).toBe(true);
   });
 
   it("persists limits, routed workers, contiguous Queue CAS, release/wake, completion, stop, archive, and restart recovery", { timeout: 180_000 }, async () => {

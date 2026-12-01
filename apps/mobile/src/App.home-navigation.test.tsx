@@ -3,11 +3,11 @@ import { act, createElement, forwardRef, useEffect, useImperativeHandle, useRef,
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
-import { SessionSchema, SessionState, SnapshotSchema, SnapshotScopeSchema, OwnerSnapshotScopeSchema, SessionSnapshotScopeSchema,
+import { SessionSchema, SessionState, SessionPairedWorkerOriginSchema, SnapshotSchema, SnapshotScopeSchema, OwnerSnapshotScopeSchema, SessionSnapshotScopeSchema,
   ServerInfoSchema, RevisionSchema, EventCursorSchema, EventSchema, MessageRole, PartnerLearningKind, PartnerLearningAction,
   SessionAttentionKind, SessionAttentionSchema, SessionTitleSuggestionStatus, SuggestSessionTitleResponseSchema, TaskTagColor, TaskTagSchema,
   TargetState, CapabilitySupport, CapabilitySchema, CapabilityManifestSchema, BackendDescriptorSchema, NativeSessionBindingSchema,
-  TargetSchema, ToolCallState, WorkspaceDescriptorSchema, WorkspaceKind, capabilityNames } from "@joko/contracts";
+  PermissionMode, TargetSchema, ToolCallState, WorkspaceDescriptorSchema, WorkspaceKind, capabilityNames } from "@joko/contracts";
 import { profilePartner } from "./test/mobile-partner-profile";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { MobileClient, MobileState } from "./mobile-client";
@@ -105,6 +105,7 @@ const newTaskDrafts = new MobileNewTaskDraftStore({ getItem: async key => newTas
   setItem: async (key, value) => { newTaskDraftValues.set(key, value); }, removeItem: async key => { newTaskDraftValues.delete(key); } });
 const newTaskFlush = vi.spyOn(newTaskDrafts, "flush");
 const createNewTask = vi.fn<MobileClient["create"]>(async () => ({ created: false, sent: false, definitive: true }));
+const projectNewTaskWorker = vi.fn<MobileClient["newTaskCollaborationDraft"]>();
 const taskModelGroupTransport = vi.fn<MobileClient["taskModelGroupTransport"]>();
 const onBack = vi.fn(), onSearchFocus = vi.fn(), onNavigated = vi.fn();
 let dimensions = { width: 390, height: 844, scale: 1, fontScale: 1 };
@@ -159,6 +160,7 @@ const client = new Proxy({
   taskHeaderSourceKey: () => state.status === "connected" && state.selectedId ? `${state.activeProfileId}/${state.selectedId}/${headerSourceEpoch}` : undefined,
   readTaskHeaderRole: async () => observedHeaderRole,
   taskCollaborationApi: () => collaborationApi,
+  newTaskCollaborationDraft: projectNewTaskWorker,
   newTaskModels: () => empty,
   taskModelGroupTransport,
   refreshNewTaskGroupMedia: async () => {},
@@ -509,6 +511,31 @@ it("does not reposition the already mounted task list when the selected task cha
   expect(scrollHomeTo).not.toHaveBeenCalled();
 });
 
+it("keeps a different source's new-task Worker form out of the phone screen and the create request", async () => {
+  state = { ...state, node: { serverId: "node", displayName: "Node", version: "1", apiVersion: "v1", health: 1, pairingEnabled: true },
+    owner: create(SnapshotSchema, { ...state.owner!, backends: [create(BackendDescriptorSchema, { backendId: "backend", capabilities: { capabilities: [
+      create(CapabilitySchema, { name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED })] } })],
+      targets: state.owner!.targets.map(target => create(TargetSchema, { ...target, state: TargetState.ACTIVE })) }) };
+  const form = { targetId: "project", role: "private reviewer", initialTask: "Private Worker assignment", permissionMode: PermissionMode.ASK, sourceScope: "original" };
+  const identity = { profileId: "profile" };
+  newTaskDrafts.save(identity, { targetId: "project", name: "Review", input: plainTextMobileComposerDraft("Lead input"), collaboration: form });
+  await newTaskDrafts.flush(identity);
+  const screen = () => createElement(NewTaskScreen, { colors, state, locale: "en", onBack, onCreated: onNew, onImportedExistingTask() {}, showIncomingShareEmpty: false });
+  projectNewTaskWorker.mockReset();
+  await act(async () => root.render(screen()));
+  expect(host.textContent).not.toContain("Collaboration configured"); expect(host.textContent).not.toContain(form.initialTask);
+  await press(message("newTask.createAndSend"));
+  expect(createNewTask).not.toHaveBeenCalled(); expect(newTaskDrafts.readSync(identity)?.collaboration).toEqual(form);
+  projectNewTaskWorker.mockImplementation(value => value);
+  try {
+    await act(async () => root.render(screen()));
+    expect(button("Collaboration configured")).toBeDefined();
+    await press(message("newTask.createAndSend"));
+    await vi.waitFor(() => expect(createNewTask).toHaveBeenCalledOnce());
+    expect(createNewTask.mock.calls[0]?.[4]).toEqual(form);
+  } finally { projectNewTaskWorker.mockReset(); }
+});
+
 it.each([false, true])("restores and submits the Worktree branch with a selected model group (%s) and clears project choices on change", async withGroup => {
   const consoleError = vi.spyOn(console, "error");
   onTestFinished(() => consoleError.mockRestore());
@@ -566,6 +593,16 @@ async function renderTask(patch: Partial<TaskProps> = {}): Promise<void> {
 async function closeTaskDrawer(): Promise<void> { await act(async () => finishDrawerClose?.()); }
 
 describe("actual Home navigation hosts", () => {
+  it("shows a remote Worker's original computer and retained origin after collaboration ends", async () => {
+    const owner = state.owner!;
+    const withOrigin = (released: boolean) => create(SnapshotSchema, { ...owner, sessions: owner.sessions.map(session =>
+      session.sessionId === "other" ? create(SessionSchema, { ...session, pairedWorkerOrigin: create(SessionPairedWorkerOriginSchema, {
+        source: { deviceName: "Lead laptop", leadTitle: "Design" }, released }) }) : session) });
+    await render({ state: { ...state, owner: withOrigin(false) } });
+    expect(button("Open task Beta").textContent).toContain("Worker for Lead laptop");
+    await render({ state: { ...state, owner: withOrigin(true) } });
+    expect(button("Open task Beta").textContent).toContain("Collaboration ended · Lead laptop");
+  });
   it("waits for the synced task body to be visible in the foreground and retires an unfinished dwell", async () => {
     const projection = unreadTaskProjection();
     state = { ...state, owner: projection.owner, detail: projection.detail };

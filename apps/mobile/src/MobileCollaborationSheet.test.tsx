@@ -2,7 +2,8 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { CollaborationGoalTreeSchema, CollaborationGoalStatus, CollaborationWorkerStatus, PermissionMode } from "@joko/contracts";
+import { CollaborationGoalTreeSchema, CollaborationGoalStatus, CollaborationWorkerStatus, DevicePeerDescriptorSchema, ListCollaborationExecutionTargetsResponseSchema, PermissionMode } from "@joko/contracts";
+import { mobileExecutionTargets } from "./mobile-paired-workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MobileCollaborationApi, MobileCollaborationView } from "./mobile-collaboration";
 import { Platform } from "react-native";
@@ -52,6 +53,47 @@ async function render(value: MobileCollaborationApi) { await act(async () => roo
 async function press(label: string) { const button = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(value => value.getAttribute("aria-label") === label);
   expect(button, label).toBeDefined(); await act(async () => button!.click()); }
 describe("mobile collaboration native form controller", () => {
+  it("previews a new task's execution computer without creating a Goal and rechecks the selected project before retaining the form", async () => {
+    vi.spyOn(Platform, "OS", "get").mockReturnValue("android");
+    const local = api(), device = create(DevicePeerDescriptorSchema, { displayName: "Remote E", route: { targetDeviceId: "E", relationId: "C-E",
+      targetDeviceRevision: { value: 2n }, relationRevision: { value: 3n }, routeGeneration: 4n } });
+    const catalog = create(ListCollaborationExecutionTargetsResponseSchema, { catalog: { serverId: "E", supportsWorkerCommands: true, targets: [{ targetId: "target", displayName: "E project", backendId: "remote",
+      backendGeneration: 1n, revision: { value: 5n }, models: [{ providerId: "E-provider", modelId: "E-model" }] }] } });
+    expect(mobileExecutionTargets({ ...catalog, catalog: { ...catalog.catalog!, supportsWorkerCommands: false } }, device.route!)).toEqual([]);
+    const execution = { devices: vi.fn(async () => [device]), projects: vi.fn(async () => mobileExecutionTargets(catalog, device.route!)) }, submit = vi.fn(async () => undefined);
+    await act(async () => root.render(createElement(MobileCollaborationSheet, { visible: true, colors, locale: "en", disabled: false, onClose() {},
+      configure: { ownerKey: "new-lead", profileId: "phone", initialTargetId: "target", targets: local.targets, execution, submit } })));
+    await press("Remote E"); expect(submit).not.toHaveBeenCalled();
+    catalog.catalog!.targets[0]!.revision!.value += 1n;
+    await press("Confirm"); expect(submit).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("project or model changed");
+    await press("Remote E"); await press("Confirm");
+    expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetId: "target", placement: expect.objectContaining({ serverId: "E", targetRevision: "6" }),
+      model: { providerId: "E-provider", modelId: "E-model", fastMode: false } }));
+  });
+  it.each(["android", "ios"] as const)("selects the execution computer's project and model for a Lead on %s", async platform => {
+    vi.spyOn(Platform, "OS", "get").mockReturnValue(platform);
+    const device = create(DevicePeerDescriptorSchema, { displayName: "Execution computer E", route: { targetDeviceId: "E", relationId: "C-E",
+      targetDeviceRevision: { value: 2n }, relationRevision: { value: 3n }, routeGeneration: 4n } });
+    const target = mobileExecutionTargets(create(ListCollaborationExecutionTargetsResponseSchema, { supportsWorkerDirectory: true,
+      catalog: { serverId: "server-E", supportsWorkerCommands: true, targets: [{ targetId: "target", displayName: "Project on E", backendId: "native-E", backendGeneration: 6n, revision: { value: 5n },
+        models: [{ providerId: "provider-E", modelId: "model-E", displayName: "E model", effortIds: ["high"], supportsUltrafastMode: true }], permissionModes: [PermissionMode.BYPASS_PERMISSIONS] }] } }), device.route!);
+    const tree = create(CollaborationGoalTreeSchema, { goal: { goalId: "goal", leadSessionId: "lead", status: CollaborationGoalStatus.ACTIVE } });
+    const value = api({ role: "lead", tree });
+    value.devices = vi.fn(async () => [device]); value.projects = vi.fn(async () => target);
+    await render(value); await press("Create worker");
+    if (platform === "ios") {
+      const choose = async (label: string, key: string) => act(() => { const picker = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+        picker.value = key; picker.dispatchEvent(new Event("change", { bubbles: true })); });
+      await choose("Execution computer", "E"); await choose("Speed", "ultrafast");
+    } else { await press("Execution computer E"); await press("Ultrafast"); }
+    await press("Create worker");
+    expect(value.projects).toHaveBeenCalledWith(expect.objectContaining({ role: "lead" }), device.route, expect.any(AbortSignal));
+    expect(value.create).toHaveBeenCalledWith(expect.objectContaining({ tree }), expect.objectContaining({ targetId: "target",
+      placement: { deviceId: "E", relationId: "C-E", deviceRevision: "2", relationRevision: "3", routeGeneration: "4", targetRevision: "5", backendGeneration: "6",
+        backendId: "native-E", serverId: "server-E", supportsWorkingDirectory: true }, model: { providerId: "provider-E", modelId: "model-E", fastMode: "ultrafast" }, permissionMode: PermissionMode.ASK }), expect.any(AbortSignal));
+    expect(value.enable).not.toHaveBeenCalled();
+  });
   it.each(["android", "ios"] as const)("submits Ultrafast on %s for a worker route that has no ordinary Fast tier", async platform => {
     vi.spyOn(Platform, "OS", "get").mockReturnValue(platform);
     const value = api();

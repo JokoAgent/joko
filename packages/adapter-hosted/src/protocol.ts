@@ -53,6 +53,7 @@ export type HostedNativeCommand =
   | { readonly kind: "derive"; readonly derivationKind: "fork" | "clone"; readonly sessionId: string; readonly targetId: string; readonly nativeSessionId: string; readonly entryId?: string;
       readonly completedSnapshot?: { readonly kind: "completed_assistant"; readonly nativeBoundaryId: string } }
   | { readonly kind: "state" }
+  | { readonly kind: "turn_activity" }
   | { readonly kind: "idle_release"; readonly idleMinutes: number }
   | { readonly kind: "idle_release_status"; readonly releaseCallId: string }
   | { readonly kind: "send"; readonly input: PromptInput; readonly durableFence: boolean; readonly newGroupRound?: boolean }

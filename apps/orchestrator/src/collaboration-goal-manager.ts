@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { assertExtensionWorkerPlan, isExtensionTaskControlled } from "./extension-tasks.js";
 import { activeIncomingWorkers, incomingPairedWorker } from "./paired-worker-execution.js";
-import { activePairedWorkerCount, pairedWorkers, publicPairedWorker, type OutgoingPairedWorker } from "./paired-worker-controller.js";
+import { assertPairedWorkerLabelAvailable } from "./collaboration-worker-label.js";
+import { collaborationInputDelivery } from "./collaboration-input-delivery.js";
+import type { CollaborationImageHandoff } from "./collaboration-image-handoff.js";
+import { activePairedWorkerCount, pairedReportStillAuthorized, pairedWorkers, publicPairedWorker, type OutgoingPairedWorker, type WorkerReachability } from "./paired-worker-controller.js";
 
-import { toPublicError, type PermissionMode, type PromptInput, type PublicError, type SessionDescriptor } from "@joko/core";
+import { redactSecrets, toPublicError, type PermissionMode, type PromptInput, type PublicError, type SessionDescriptor } from "@joko/core";
 import {
   createWorkerCapacityController,
   type CollaborationSettings,
@@ -59,6 +62,7 @@ export interface CollaborationGoalAccessView {
 }
 
 export type CollaborationGoalManagerErrorCode =
+  | "PAIRED_WORKER_SELECTION_CHANGED"
   | "COLLABORATION_WORKER_CREATE_UNKNOWN"
   | "COLLABORATION_WORKER_WAKE_UNKNOWN"
   | "COLLABORATION_WORKER_STOP_UNKNOWN"
@@ -81,7 +85,8 @@ export interface CollaborationGoalManagerOptions {
     SessionHost,
     "createServiceSession" | "enqueueServiceInput" | "resume" | "abort" |
     "closeIfActive" | "isSessionActive"
-  > & Partial<Pick<SessionHost, "captureToolWorkspace" | "supportsLocalWorkerWorkspace" | "collaborationGroupForSession" | "assertGroupWorkerCurrent">>;
+  > & Partial<Pick<SessionHost, "captureToolWorkspace" | "supportsLocalWorkerWorkspace" | "collaborationGroupForSession" | "assertGroupWorkerCurrent"
+    | "currentQueueDrain" | "collaborationQueueAuthor" | "captureCollaborationSteer" | "dispatchSelectedCollaborationSteer">>;
   readonly readSettings: () => CollaborationSettings;
   readonly now?: () => number;
   readonly idFactory?: () => string;
@@ -96,6 +101,14 @@ interface WorkerRouteInput {
   readonly fastMode: boolean | "ultrafast";
   readonly permissionMode: PermissionMode;
   readonly planMode: boolean;
+}
+
+interface LeadQueueSelection {
+  operationId: string;
+  goalId: string;
+  leadId: string;
+  workerRef?: string;
+  queueItemId: string;
 }
 class WorkerModelComputerUnavailable extends Error {}
 
@@ -194,28 +207,53 @@ export class CollaborationGoalManager {
     return led.map((goal) => ({ goal, role: "lead" }));
   }
 
-  getTreeForSession(goalId: string, viewerSessionId: string): CollaborationGoalTreeView {
+  getTreeForSession(goalId: string, viewerSessionId: string, reachable?: WorkerReachability): CollaborationGoalTreeView {
     this.#assertOpen();
     const goal = this.#store.getCollaborationGoal(goalId);
     const worker = this.#store.findCollaborationWorkerBySession(viewerSessionId);
     if (goal.leadSessionId !== viewerSessionId && worker?.goalId !== goal.id) {
       throw new AuthorizationError("The Session does not belong to this collaboration Goal.");
     }
-    const tree = this.getTree(goal.id);
+    const tree = this.getTree(goal.id, viewerSessionId === goal.leadSessionId ? reachable : undefined);
     return viewerSessionId === goal.leadSessionId ? tree : { ...tree, pairedWorkers: [] };
   }
 
-  getTree(goalId: string): CollaborationGoalTreeView {
+  getTree(goalId: string, reachable?: WorkerReachability): CollaborationGoalTreeView {
     this.#assertOpen();
     const goal = this.#store.getCollaborationGoal(goalId);
     for (const worker of this.#store.listCollaborationWorkers({ goalId, includeArchived: true })) {
       this.#reconcileWorker(worker.id);
     }
-    return this.#tree(goal.id);
+    return this.#tree(goal.id, reachable);
   }
 
   captureLeadForExecutionDevice(goalId: string, leadSessionId: string): () => void {
     return this.#captureLeadForDevice(goalId, leadSessionId);
+  }
+
+  captureDraftLeadForExecutionDevice(draft: import("@joko/contracts").CollaborationDraftLead): () => void {
+    if (!draft.targetId || !draft.backendId || !draft.expectedTargetRevision?.value || (draft.sessionId === undefined) !== (draft.expectedSessionGeneration === undefined)) {
+      throw new StoreError("Select the original Lead project and backend before reading execution computers.");
+    }
+    const current = () => {
+      this.#assertOpen();
+      const target = this.#store.getTarget(draft.targetId), backend = this.#store.getBackend(draft.backendId).descriptor;
+      if (target.revision !== draft.expectedTargetRevision!.value || isTargetDeleted(target) || !target.descriptor.trusted || target.descriptor.remoteWorkspace
+        || target.descriptor.backendId !== backend.id || backend.health === "unavailable" || BigInt(backend.instanceGeneration) !== draft.expectedBackendGeneration) {
+        throw new AuthorizationError("The original Lead project or backend is no longer available.");
+      }
+      if (draft.sessionId !== undefined) {
+        const session = this.#store.getSession(draft.sessionId).descriptor;
+        if (session.archived || session.deletedAt !== undefined || session.targetId !== draft.targetId || session.backendId !== draft.backendId
+          || BigInt(session.binding.generation) !== draft.expectedSessionGeneration || !this.ownsRuntimeRoute(session) || isExtensionTaskControlled(this.#store, session.id)
+          || incomingPairedWorker(this.#store, session.id) || this.#store.findCollaborationWorkerBySession(session.id)
+          || this.#store.listCollaborationGoals({ leadSessionId: session.id, statuses: ["active"] }).length) {
+          throw new AuthorizationError("Only the current ordinary Lead task can preview its execution computers.");
+        }
+        this.#assertWorkerAdmission?.(session.id);
+      }
+    };
+    current(); return current;
   }
 
   captureLeadForPairedReceipt(worker: OutgoingPairedWorker): () => void {
@@ -280,8 +318,6 @@ export class CollaborationGoalManager {
     readonly maximumWorkers?: number;
   }): CollaborationGoalTreeView {
     this.#assertOpen();
-    const incoming = incomingPairedWorker(this.#store, input.leadSessionId);
-    if (incoming && incoming.state !== "released" && incoming.state !== "archived") throw new AuthorizationError("An executing Worker cannot lead a nested Goal.");
     const goalId = collaborationId("goal", this.#idFactory());
     const execution = this.#store.runOperation(
       {
@@ -289,8 +325,9 @@ export class CollaborationGoalManager {
         kind: "create_collaboration_goal",
         body: { ...input, maximumWorkers: input.maximumWorkers ?? null }
       },
-      (store) => ({
-        goalId: store.createCollaborationGoal({
+      (store) => {
+        if (incomingPairedWorker(store, input.leadSessionId)) throw new AuthorizationError("An executing Worker cannot lead a nested Goal.");
+        const goal = store.createCollaborationGoal({
           id: goalId,
           leadId: collaborationId("lead", this.#idFactory()),
           leadSessionId: input.leadSessionId,
@@ -299,8 +336,9 @@ export class CollaborationGoalManager {
           objective: input.objective,
           ...(input.maximumWorkers === undefined ? {} : { maximumWorkers: input.maximumWorkers }),
           createdAt: this.#now()
-        }).id
-      })
+        });
+        return { goalId: goal.id };
+      }
     );
     return this.#tree(execution.value.goalId);
   }
@@ -388,10 +426,12 @@ export class CollaborationGoalManager {
     readonly assignment: string;
     readonly route: WorkerRouteInput;
     readonly workspace?: WorkerWorkspaceRequest;
+    readonly images?: CollaborationImageHandoff;
     readonly signal?: AbortSignal;
   }): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
     return this.#withLock(`goal:${input.goalId}`, async () => {
       this.#assertOpen();
+      input.images?.assertCurrent();
       const existing = this.#store.findCollaborationWorkerByCreateOperation(input.operationId);
       if (existing !== undefined) {
         this.#assertWorkerOperationBody(input.operationId, createWorkerOperationBody(input));
@@ -415,6 +455,10 @@ export class CollaborationGoalManager {
       if (goal.leadSessionId !== input.callerLeadSessionId || lead.binding.generation !== goal.sessionGeneration) {
         throw new AuthorizationError("The worker must be created by the current Goal lead.");
       }
+      if (input.images && (!input.assignment.trim() || target.descriptor.remoteWorkspace
+        || this.#store.getBackend(target.descriptor.backendId).descriptor.capabilities.get("input.image")?.supported !== true)) {
+        throw new StoreError("Initial images require an assignment and a local Worker Backend that accepts images.");
+      }
       const workspace = await planWorkerWorkspace({ store: this.#store, lead, target: target.descriptor,
         ...(input.signal === undefined ? {} : { signal: input.signal }),
         ...(input.workspace === undefined ? {} : { request: input.workspace }),
@@ -425,20 +469,23 @@ export class CollaborationGoalManager {
       const workerId = collaborationId("worker", this.#idFactory());
       const lease = await this.#capacity.acquire(goal.id, workerId);
       let reserved = false;
+      let staged: Awaited<ReturnType<CollaborationImageHandoff["stage"]>> | undefined;
       try {
         const settings = this.#readSettings();
         input.signal?.throwIfAborted();
+        if (input.images) staged = await input.images.stage();
         const body = createWorkerOperationBody(input);
         const claim = this.#store.claimDeferredEffectOperation<{ readonly workerId: string }>(
           { id: input.operationId, kind: "create_collaboration_worker", body },
           (store) => {
+            input.images?.assertCurrent();
             this.#assertWorkerAdmission?.(input.callerLeadSessionId);
             const goalLimitCountsRuntimes = assertExtensionWorkerPlan(store, input.callerLeadSessionId, input);
             const paired = pairedWorkers(store);
+            assertPairedWorkerLabelAvailable(goal.id, input.label, paired);
             const incomingCount = activeIncomingWorkers(store).length;
             if (paired.length || incomingCount) {
-              const team = paired.filter(({ worker }) => worker.goalId === goal.id && worker.state !== "archived" && !worker.openingRejected);
-              if (team.some(({ worker }) => worker.label.toLowerCase() === input.label.trim().toLowerCase())) throw new StoreError("The Worker label is already in use.");
+              const team = paired.filter(({ worker }) => worker.goalId === goal.id && worker.state !== "archived" && worker.state !== "released" && !worker.openingRejected);
               const local = store.listCollaborationWorkers({ includeArchived: true });
               if (local.filter(occupiesCapacity).length + incomingCount + activePairedWorkerCount(store) >= settings.workerHardLimit
                 || goal.maximumWorkers !== undefined && team.length + local.filter(worker => worker.goalId === goal.id && worker.status !== "archived").length >= goal.maximumWorkers) {
@@ -467,6 +514,7 @@ export class CollaborationGoalManager {
               goalLimitCountsRuntimes,
               createdAt: this.#now()
             });
+            if (staged) store.holdCollaborationInitialImages(workerId, input.images!.digest, staged.images);
           }
         );
         if (!claim.claimed) {
@@ -483,6 +531,8 @@ export class CollaborationGoalManager {
       } catch (error) {
         if (!reserved) this.#capacity.release(lease.leaseId);
         throw error;
+      } finally {
+        if (!reserved) staged?.release();
       }
     });
   }
@@ -508,6 +558,9 @@ export class CollaborationGoalManager {
         this.#assertWorkerAdmission?.(input.callerLeadSessionId);
         assertExtensionWorkerPlan(store, input.callerLeadSessionId, { ...current, existingWorkerId: current.id,
           label: input.label ?? current.label, assignment: input.assignment ?? current.assignment, route: current });
+        if (input.label !== undefined && store.getCollaborationGoal(current.goalId).leadSessionId === input.callerLeadSessionId) {
+          assertPairedWorkerLabelAvailable(current.goalId, input.label, pairedWorkers(store, current.goalId));
+        }
         const worker = store.updateCollaborationWorkerAssignment({
           workerId: input.workerId,
           callerLeadSessionId: input.callerLeadSessionId,
@@ -805,18 +858,26 @@ export class CollaborationGoalManager {
     readonly goalId: string;
     readonly workerId: string;
     readonly callerLeadSessionId: string;
-    readonly expectedWorkerRevision: bigint;
+    readonly expectedWorkerRevision?: bigint;
     readonly expectedSessionGeneration: number;
     readonly message: string;
+    readonly delivery?: "queue" | "steer";
+    readonly assertCurrent?: () => void;
+    readonly images?: CollaborationImageHandoff;
   }): Promise<{ readonly tree: CollaborationGoalTreeView; readonly dispatch: CollaborationDispatchRecord }> {
     return this.#withLock(input.workerId, async () => {
+      input.assertCurrent?.();
+      input.images?.assertCurrent();
+      const worker = this.#store.getCollaborationWorker(input.workerId);
+      const initialImages = input.operationId === serviceOperationId(worker.createOperationId, "initial-assignment")
+        ? this.#store.readCollaborationInitialImages(worker.id) : undefined;
+      const imageSelection = input.images?.digest ?? initialImages?.digest;
       const replay = this.#store.findCollaborationDispatchByOperation(input.operationId);
       if (replay !== undefined) {
-        this.#assertDispatchReplay(replay, input);
+        this.#assertDispatchReplay(replay, input, imageSelection);
         return { tree: this.#tree(replay.goalId), dispatch: replay };
       }
-      const worker = this.#store.getCollaborationWorker(input.workerId);
-      assertWorkerRevision(worker, input.expectedWorkerRevision);
+      if (input.expectedWorkerRevision !== undefined) assertWorkerRevision(worker, input.expectedWorkerRevision);
       if (worker.goalId !== input.goalId || worker.sessionId === undefined) {
         throw new StoreError("The collaboration worker is not bound to the selected Goal.");
       }
@@ -827,48 +888,80 @@ export class CollaborationGoalManager {
       if (goal.status !== "active") throw new InvalidStateTransitionError("collaboration Goal dispatch", goal.status, "active");
       if (worker.runtimeReleased) throw new StoreError("Wake the collaboration worker before sending work.");
       const sessionId = worker.sessionId;
+      if (input.delivery === "steer" || imageSelection) this.#activeWorkerLead(worker, sessionId);
       this.#sessionHost.assertGroupWorkerCurrent?.(sessionId);
       this.#assertWorkerAdmission?.(input.callerLeadSessionId);
-      assertExtensionWorkerPlan(this.#store, input.callerLeadSessionId, { ...worker, existingWorkerId: worker.id, route: this.#store.getSession(sessionId).descriptor });
-      const execution = this.#sessionHost.enqueueServiceInput({
-        operationId: input.operationId,
-        sessionId,
-        prompt: servicePrompt(input.message),
-        source: "system",
-        originSessionId: input.callerLeadSessionId,
-        taskMessageOrigin: { senderSessionId: input.callerLeadSessionId, senderSessionTitle: this.#store.getSession(input.callerLeadSessionId).descriptor.title },
-        onAdmitted: (store, result) => {
-          this.#assertWorkerAdmission?.(input.callerLeadSessionId);
-          assertExtensionWorkerPlan(store, input.callerLeadSessionId, { ...worker, existingWorkerId: worker.id, route: store.getSession(sessionId).descriptor });
-          const dispatch = store.createCollaborationDispatch({
-            goalId: input.goalId,
-            workerId: input.workerId,
-            callerLeadSessionId: input.callerLeadSessionId,
-            expectedWorkerRevision: worker.revision,
-            expectedSessionGeneration: input.expectedSessionGeneration,
-            operationId: input.operationId,
-            message: input.message,
-            createdAt: this.#now()
-          });
-          store.bindCollaborationDispatchQueue({
-            dispatchId: dispatch.id,
-            expectedRevision: dispatch.revision,
-            queueItemId: result.queueItemId,
-            updatedAt: this.#now()
-          });
-        }
-      });
-      const dispatch = this.#store.findCollaborationDispatchByOperation(input.operationId);
-      if (dispatch === undefined) {
-        throw new CollaborationGoalManagerError(
-          "COLLABORATION_WORKER_ROUTE_UNAVAILABLE",
-          `Queue admission ${execution.value.queueItemId} has no collaboration dispatch binding.`
-        );
+      const session = this.#store.getSession(sessionId).descriptor;
+      assertExtensionWorkerPlan(this.#store, input.callerLeadSessionId, { ...worker, existingWorkerId: worker.id, route: session });
+      if (imageSelection && (session.remoteWorkspace || this.#store.getTarget(session.targetId).descriptor.remoteWorkspace)) {
+        throw new AuthorizationError("Images require an original local Worker project.");
       }
-      const lease = this.#leases.get(worker.id);
-      if (lease !== undefined) this.#capacity.markActive(lease.leaseId);
-      return { tree: this.#tree(dispatch.goalId), dispatch };
+      const staged = input.images ? await input.images.stage() : undefined;
+      try {
+        const prompt = servicePrompt(input.message, staged?.images ?? initialImages?.images);
+        const execution = this.#sessionHost.enqueueServiceInput({
+          operationId: input.operationId,
+          sessionId,
+          prompt,
+          ...(input.delivery === "steer" && { assignmentWorkerId: worker.id }),
+          ...(imageSelection && { collaborationImageSelection: imageSelection }),
+          source: "system",
+          originSessionId: input.callerLeadSessionId,
+          taskMessageOrigin: { senderSessionId: input.callerLeadSessionId, senderSessionTitle: this.#store.getSession(input.callerLeadSessionId).descriptor.title },
+          onAdmitted: (store, result) => {
+            input.assertCurrent?.();
+            input.images?.assertCurrent();
+            this.#assertWorkerAdmission?.(input.callerLeadSessionId);
+            const currentWorker = store.getCollaborationWorker(worker.id);
+            if (imageSelection) this.#activeWorkerLead(currentWorker, sessionId);
+            assertExtensionWorkerPlan(store, input.callerLeadSessionId, { ...currentWorker, existingWorkerId: worker.id, route: store.getSession(sessionId).descriptor });
+            if (initialImages) store.adoptCollaborationInitialImages(worker.id, sessionId, result.runId);
+            else for (const { blob } of prompt.images) store.adoptSessionArtifact({ blob, sessionId, runId: result.runId });
+            const dispatch = store.createCollaborationDispatch({
+              goalId: input.goalId,
+              workerId: input.workerId,
+              callerLeadSessionId: input.callerLeadSessionId,
+              expectedWorkerRevision: input.expectedWorkerRevision ?? currentWorker.revision,
+              expectedSessionGeneration: input.expectedSessionGeneration,
+              operationId: input.operationId,
+              message: input.message,
+              createdAt: this.#now()
+            });
+            store.bindCollaborationDispatchQueue({
+              dispatchId: dispatch.id,
+              expectedRevision: dispatch.revision,
+              queueItemId: result.queueItemId,
+              updatedAt: this.#now()
+            });
+          }
+        });
+        const dispatch = this.#store.findCollaborationDispatchByOperation(input.operationId);
+        if (dispatch === undefined) {
+          throw new CollaborationGoalManagerError(
+            "COLLABORATION_WORKER_ROUTE_UNAVAILABLE",
+            `Queue admission ${execution.value.queueItemId} has no collaboration dispatch binding.`
+          );
+        }
+        const lease = this.#leases.get(worker.id);
+        if (lease !== undefined) this.#capacity.markActive(lease.leaseId);
+        return { tree: this.#tree(dispatch.goalId), dispatch };
+      } finally {
+        staged?.release();
+      }
     });
+  }
+
+  assignmentDelivery(dispatch: CollaborationDispatchRecord, assertCaller?: () => void) {
+    const worker = this.#store.getCollaborationWorker(dispatch.workerId);
+    if (!worker.sessionId || !dispatch.queueItemId) throw new StoreError("The Worker assignment receipt is unavailable.");
+    const sessionId = worker.sessionId, queueItemId = dispatch.queueItemId;
+    return collaborationInputDelivery(this.#store, queueItemId, () => {
+      assertCaller?.();
+      const current = this.#store.getCollaborationWorker(worker.id);
+      const goal = this.#activeWorkerLead(current, sessionId);
+      if (goal.leadSessionId !== dispatch.callerLeadSessionId || this.#store.findCollaborationDispatchByQueueItem(queueItemId)?.id !== dispatch.id)
+        throw new AuthorizationError("The Lead cannot read this Worker assignment.");
+    }, this.#sessionHost.currentQueueDrain?.(sessionId));
   }
 
   /** Persist the replacement as the next collaboration Queue item before asking
@@ -912,6 +1005,12 @@ export class CollaborationGoalManager {
         throw new StoreError("Only the active collaboration lead can interrupt a worker.");
       }
       this.#sessionHost.assertGroupWorkerCurrent?.(worker.sessionId);
+      this.#assertWorkerAdmission?.(input.callerLeadSessionId);
+      assertExtensionWorkerPlan(this.#store, input.callerLeadSessionId, {
+        ...worker,
+        existingWorkerId: worker.id,
+        route: this.#store.getSession(worker.sessionId).descriptor
+      });
       const activeRunIds = activeRunsFor(this.#store, worker.sessionId)
         .filter((run) => run.descriptor.state !== "queued")
         .map((run) => run.descriptor.id);
@@ -932,6 +1031,13 @@ export class CollaborationGoalManager {
         originSessionId: input.callerLeadSessionId,
         taskMessageOrigin: { senderSessionId: input.callerLeadSessionId, senderSessionTitle: this.#store.getSession(input.callerLeadSessionId).descriptor.title },
         onAdmitted: (store, result) => {
+          this.#assertWorkerAdmission?.(input.callerLeadSessionId);
+          const currentWorker = store.getCollaborationWorker(admittedWorker.id);
+          assertExtensionWorkerPlan(store, input.callerLeadSessionId, {
+            ...currentWorker,
+            existingWorkerId: admittedWorker.id,
+            route: store.getSession(admittedWorker.sessionId!).descriptor
+          });
           const replacement = store.createCollaborationDispatch({
             goalId: input.goalId,
             workerId: input.workerId,
@@ -984,6 +1090,120 @@ export class CollaborationGoalManager {
     });
   }
 
+  #leadQueueTarget(goalId: string, leadId: string, workerRef?: string) {
+    this.#assertOpen();
+    const goal = this.#store.getCollaborationGoal(goalId);
+    if (goal.status !== "active" || goal.leadSessionId !== leadId) throw new AuthorizationError("Only the active Lead can inspect this queue.");
+    const lead = this.#store.getSession(leadId).descriptor, target = this.#store.getTarget(lead.targetId);
+    if (lead.archived || lead.deletedAt !== undefined || !target.descriptor.trusted || isTargetDeleted(target)
+      || !this.ownsRuntimeRoute(lead) || lead.targetId !== goal.targetId || lead.backendId !== goal.backendId
+      || lead.binding.generation !== goal.sessionGeneration || this.#store.getBackend(lead.backendId).descriptor.instanceGeneration !== goal.backendInstanceGeneration) {
+      throw new AuthorizationError("The original Lead route has changed.");
+    }
+    this.#assertWorkerAdmission?.(leadId);
+    if (!workerRef) return { sessionId: leadId, worker: undefined };
+    const worker = this.#store.findCollaborationWorker(workerRef) ?? this.#store.findCollaborationWorkerBySession(workerRef);
+    if (!worker?.sessionId || worker.goalId !== goalId) throw new AuthorizationError("The original Worker queue is unavailable.");
+    this.#activeWorkerLead(worker, worker.sessionId);
+    return { sessionId: worker.sessionId, worker };
+  }
+
+  #leadQueueMessage(item: QueueItemRecord, goalId: string, leadId: string, worker?: CollaborationWorkerRecord) {
+    if (worker) {
+      const dispatch = this.#store.readQueuedAssignment(item);
+      if (dispatch?.goalId === goalId && dispatch.workerId === worker.id && dispatch.callerLeadSessionId === leadId) {
+        return { source: "lead" as const, content: dispatch.message };
+      }
+    } else {
+      const origin = this.#store.readQueuedReportOrigin(item.id);
+      if (origin?.goalId === goalId && origin.leadSessionId === leadId) {
+        const operation = this.#store.getOperation(item.operationId).body as { pairedWorkerReport?: unknown };
+        const sender = this.#store.findCollaborationWorker(origin.workerId);
+        if (operation.pairedWorkerReport !== undefined ? pairedReportStillAuthorized(this.#store, origin, operation.pairedWorkerReport)
+          : sender?.sessionId === origin.workerSessionId && sender.goalId === goalId) return { source: "worker" as const, content: origin.body };
+      }
+    }
+    const source = this.#sessionHost.collaborationQueueAuthor?.(item);
+    return source && { source, content: item.body.text };
+  }
+
+  leadQueueStatus(goalId: string, leadId: string, workerRef: string | undefined, fromPosition: number) {
+    const { sessionId, worker } = this.#leadQueueTarget(goalId, leadId, workerRef);
+    const filter = { sessionId, states: ["accepted", "dispatching", "dispatch_unknown"] as const };
+    const count = this.#store.countQueueItems(filter);
+    const page = this.#store.listQueueItems({ ...filter, offset: fromPosition, limit: 50 });
+    const queue = [];
+    let bytes = 0, position = Math.min(fromPosition, count);
+    for (const item of page) {
+      const message = this.#leadQueueMessage(item, goalId, leadId, worker);
+      if (message) {
+        const entry = { queued_message_id: item.id, position, source: message.source, content: redactSecrets(message.content).slice(0, 32_000), consuming: item.state !== "accepted" };
+        const size = Buffer.byteLength(JSON.stringify(entry));
+        if (queue.length && bytes + size > 48_000) break;
+        bytes += size;
+        queue.push(entry);
+      }
+      position++;
+    }
+    const control = this.#store.getQueueControl(sessionId);
+    const working = this.#store.listRuns({ sessionId, states: ["running", "waiting", "retrying", "dispatch_unknown"], limit: 1 }).length > 0;
+    return { worker_id: worker?.id ?? null, worker_session_id: sessionId, status: worker?.status ?? "lead", is_working: working,
+      will_queue: working || control.paused || control.interactionLocked || count > 0, queue_paused: control.paused,
+      queued_count: count, queue, next_position: position < count ? position : null };
+  }
+
+  #ownedWaitingMessage(input: LeadQueueSelection, sessionId: string, worker?: CollaborationWorkerRecord) {
+    const item = this.#store.getQueueItem(input.queueItemId);
+    const message = item.sessionId === sessionId && this.#leadQueueMessage(item, input.goalId, input.leadId, worker);
+    if (!message || (message.source !== "lead" && message.source !== "worker")) throw new AuthorizationError("Only an original collaboration message can be changed.");
+    if (item.state !== "accepted" || this.#store.findQueueItemByRunId(sessionId, item.runId)?.id !== item.id) throw new StoreError("This message is no longer waiting.");
+    return item;
+  }
+
+  moveLeadQueueMessage(input: LeadQueueSelection & { position: number }) {
+    const { sessionId, worker } = this.#leadQueueTarget(input.goalId, input.leadId, input.workerRef);
+    const { operationId, ...body } = input;
+    return this.#store.runOperation({ id: operationId, kind: "move_collaboration_queue_item", body }, store => {
+      const item = this.#ownedWaitingMessage(input, sessionId, worker);
+      const moved = store.reorderQueueItem({ queueItemId: item.id, expectedRevision: item.revision,
+        traceId: operationId, placement: { position: input.position } });
+      return { worker_id: worker?.id ?? null, queued_message_id: item.id, position: moved.position };
+    }).value;
+  }
+
+  async steerLeadQueueMessage(input: LeadQueueSelection, assertCaller: () => void) {
+    const { sessionId, worker } = this.#leadQueueTarget(input.goalId, input.leadId, input.workerRef);
+    const { operationId, ...body } = input;
+    const receipt = { queued_message_id: input.queueItemId, worker_id: worker?.id ?? null };
+    const admission = this.#store.runOperation<{ queueItemId: string; selectedBodyHash?: string; reason?: string }>(
+      { id: operationId, kind: "steer_collaboration_queue_item", body }, store => {
+        assertCaller();
+        const item = this.#ownedWaitingMessage(input, sessionId, worker);
+        if (item.disposition !== "prompt" || item.body.nativeSteerTarget) throw new StoreError("This input is already being delivered.");
+        if (!worker && !store.currentCollaborationReport(item, (origin, source) => pairedReportStillAuthorized(store, origin, source))) {
+          throw new AuthorizationError("The original report binding is no longer current.");
+        }
+        if (item.editLocked) return { queueItemId: item.id, reason: "INPUT_BOUNDARY_BUSY" };
+        const choice = this.#sessionHost.captureCollaborationSteer?.(sessionId, worker?.id);
+        if (!choice || "reason" in choice) return { queueItemId: item.id, reason: choice?.reason ?? "STEER_UNSUPPORTED" };
+        const updated = store.editCollaborationQueueBody(item, { ...item.body, disposition: "steer",
+          nativeSteerTarget: { ...choice.target, queueSelectionOperationId: operationId } }, operationId);
+        return { queueItemId: item.id, selectedBodyHash: updated.bodyHash };
+      });
+    if (admission.value.reason) return { ...receipt, delivery: "queued", reason: admission.value.reason };
+    await this.#sessionHost.dispatchSelectedCollaborationSteer?.(operationId);
+    assertCaller();
+    this.#leadQueueTarget(input.goalId, input.leadId, input.workerRef);
+    const settled = this.#store.findSetting<{ delivery: string; reason?: string }>("service", sessionId, "queued-steer-result:" + operationId);
+    if (settled) return { ...receipt, ...settled.value };
+    const item = this.#store.selectedCollaborationSteer(operationId);
+    if (!item) return { ...receipt, delivery: "queued", reason: "INPUT_BOUNDARY_BUSY" };
+    if (item.state === "dispatch_unknown" || item.error?.stateMayHaveChanged) return { ...receipt, delivery: "dispatch_unknown", reason: "STEER_UNCERTAIN" };
+    if (item.backendAcceptedAt !== undefined) return { ...receipt, delivery: "steered" };
+    if (item.state === "cancelled" || item.state === "failed") return { ...receipt, delivery: item.state };
+    return { ...receipt, delivery: "steer_requested" };
+  }
+
   /** Resolve the Lead from this live Worker binding without opening either native Session. */
   leadForWorkerRead(workerId: string, workerSessionId: string) {
     this.#assertOpen();
@@ -1020,6 +1240,7 @@ export class CollaborationGoalManager {
     readonly expectedWorkerSessionGeneration: number;
     readonly message: string;
     readonly sourceDispatchId?: string;
+    readonly delivery?: "queue" | "steer";
   }): EnqueueResult {
     this.#assertOpen();
     const worker = this.#store.getCollaborationWorker(input.workerId);
@@ -1039,6 +1260,7 @@ export class CollaborationGoalManager {
       originSessionId: worker.sessionId,
       collaborationReportOrigin: { goalId: goal.id, workerId: worker.id, leadSessionId: goal.leadSessionId,
         workerSessionId: worker.sessionId, workerLabel: worker.label, body: input.message },
+      ...(input.delivery === "steer" && { workerReportDelivery: "steer" }),
       onAdmitted: (store, receipt) => {
         const current = store.getCollaborationWorker(worker.id);
         const currentGoal = this.#activeWorkerLead(current, input.callerWorkerSessionId);
@@ -1059,6 +1281,18 @@ export class CollaborationGoalManager {
       }
     });
     return execution.value;
+  }
+
+  async workerReportDelivery(workerId: string, workerSessionId: string, queueItemId: string) {
+    const goal = this.#activeWorkerLead(this.#store.getCollaborationWorker(workerId), workerSessionId);
+    const original = this.#store.getQueueItem(queueItemId);
+    const origin = this.#store.readQueuedReportOrigin(queueItemId);
+    if (original.sessionId !== goal.leadSessionId || origin?.workerId !== workerId || origin.workerSessionId !== workerSessionId) {
+      throw new AuthorizationError("The Worker cannot read this report receipt.");
+    }
+    return collaborationInputDelivery(this.#store, queueItemId, () => {
+      this.#activeWorkerLead(this.#store.getCollaborationWorker(workerId), workerSessionId);
+    }, this.#sessionHost.currentQueueDrain?.(goal.leadSessionId));
   }
 
   editDispatch(input: {
@@ -1699,7 +1933,7 @@ export class CollaborationGoalManager {
     return worker;
   }
 
-  #tree(goalId: string): CollaborationGoalTreeView {
+  #tree(goalId: string, reachable?: WorkerReachability): CollaborationGoalTreeView {
     const goal = this.#store.getCollaborationGoal(goalId);
     const workers = this.#store.listCollaborationWorkers({ goalId, includeArchived: true }).map(worker => this.projectWorker(worker));
     const queue = this.#store.listCollaborationDispatches({ goalId }).map((dispatch) => {
@@ -1711,7 +1945,7 @@ export class CollaborationGoalManager {
     return {
       goal,
       workers,
-      pairedWorkers: pairedWorkers(this.#store, goalId).map(publicPairedWorker),
+      pairedWorkers: pairedWorkers(this.#store, goalId).map(row => publicPairedWorker(this.#store, row, reachable?.(row.worker))),
       queue,
       ...(() => {
         const focused = workers.find((worker) => worker.focused && worker.status !== "archived");
@@ -1804,13 +2038,17 @@ export class CollaborationGoalManager {
       readonly callerLeadSessionId: string;
       readonly expectedSessionGeneration: number;
       readonly message: string;
-    }
+      readonly delivery?: "queue" | "steer";
+    },
+    imageSelection?: string
   ): void {
     const worker = this.#store.getCollaborationWorker(input.workerId);
     const goal = this.#store.getCollaborationGoal(input.goalId);
     const operation = this.#store.getOperation(input.operationId ?? dispatch.operationId);
     if (
-      operation.kind !== "service_send_input" || operation.status !== "completed" ||
+      operation.kind !== "service_send_input" || operation.status !== "completed" || !isRecord(operation.body) ||
+      operation.body["assignmentWorkerId"] !== (input.delivery === "steer" ? worker.id : undefined) ||
+      operation.body["collaborationImageSelection"] !== imageSelection ||
       dispatch.operationId !== operation.id || dispatch.goalId !== goal.id ||
       dispatch.workerId !== worker.id || dispatch.callerLeadSessionId !== input.callerLeadSessionId ||
       dispatch.message !== input.message || goal.leadSessionId !== input.callerLeadSessionId ||
@@ -1880,8 +2118,8 @@ export function workerSystemPrompt(goal: CollaborationGoalRecord, worker: Collab
   ].join("\n\n");
 }
 
-function servicePrompt(text: string): PromptInput {
-  return { text, images: [], files: [], mentions: [], disposition: "prompt" };
+function servicePrompt(text: string, images: PromptInput["images"] = []): PromptInput {
+  return { text, images, files: [], mentions: [], disposition: "prompt" };
 }
 
 function createWorkerOperationBody(input: {
@@ -1894,11 +2132,13 @@ function createWorkerOperationBody(input: {
   readonly assignment: string;
   readonly route: WorkerRouteInput;
   readonly workspace?: WorkerWorkspaceRequest;
+  readonly images?: CollaborationImageHandoff;
   readonly signal?: AbortSignal;
 }): unknown {
-  const { signal: _signal, ...logical } = input;
+  const { signal: _signal, images, ...logical } = input;
   return {
     ...logical,
+    ...(images && { initialImageSelection: images.digest }),
     expectedGoalRevision: input.expectedGoalRevision.toString(10),
     parentWorkerId: input.parentWorkerId ?? null
   };

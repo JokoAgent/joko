@@ -12,6 +12,9 @@ message CollaborationExecutionModel {
   string provider_id = 1;
   string model_id = 2;
   string display_name = 3;
+  repeated string effort_ids = 4;
+  bool supports_fast_mode = 5;
+  bool supports_ultrafast_mode = 6;
 }
 
 message CollaborationExecutionTarget {
@@ -21,12 +24,14 @@ message CollaborationExecutionTarget {
   string backend_id = 4;
   uint64 backend_generation = 5;
   repeated CollaborationExecutionModel models = 6;
+  repeated PermissionMode permission_modes = 7;
 }
 
 message CollaborationExecutionCatalog {
   string server_id = 1;
   repeated CollaborationExecutionTarget targets = 2;
   bool supports_worker_commands = 3;
+  bool supports_worker_directory = 4;
 }
 
 // Original execution choices retained by both nodes. The controller device
@@ -39,6 +44,11 @@ message PairedWorkerProject {
   uint64 backend_generation = 5;
   string provider_id = 6;
   string model_id = 7;
+  optional string effort = 8;
+  bool fast_mode = 9;
+  bool ultrafast_mode = 10;
+  // Omission retains the original Worker default of asking for permission.
+  optional PermissionMode permission_mode = 11;
 }
 
 message OpenPairedWorker {
@@ -58,7 +68,13 @@ message PairedWorkerAction {
     bool release = 4;
     bool archive = 5;
     bool retry = 6;
+    string interrupt = 7;
   }
+}
+
+message OpenPairedWorkerInDirectory {
+  OpenPairedWorker open = 1;
+  string working_directory = 2;
 }
 
 message ManagePairedWorkerRequest {
@@ -68,6 +84,8 @@ message ManagePairedWorkerRequest {
   oneof command {
     OpenPairedWorker open = 4;
     PairedWorkerAction update = 5;
+    // Older controllers cannot downgrade this operation to a project-root open.
+    OpenPairedWorkerInDirectory open_in_directory = 6;
   }
 }
 
@@ -83,9 +101,58 @@ message PairedWorker {
   string state = 8;
   Revision revision = 9;
   string last_queue_item_id = 10;
+  // Current execution route as seen by this binding's controller. Omitted
+  // after release or when the caller cannot observe the original relation.
+  optional bool execution_device_reachable = 11;
+  // The execution host confirmed the original open ended without a Worker.
+  bool opening_rejected = 12;
+  PairedWorkerOpenedProfile opened_profile = 13;
+  // Live native turn on the authorized executing Session. Absent when unknown.
+  optional bool execution_turn_running = 14;
+  PairedWorkerInterruptReceipt last_interrupt = 15;
 }
 
-message ManagePairedWorkerResponse { PairedWorker worker = 1; }
+// Recorded by the execution host when the original native Session was admitted.
+message PairedWorkerOpenedProfile {
+  string working_directory = 1;
+  optional string effort = 2;
+  bool fast_mode = 3;
+  bool ultrafast_mode = 4;
+  PermissionMode permission_mode = 5;
+}
+
+message PairedWorkerInterruptReceipt {
+  string operation_id = 1;
+  string queue_item_id = 2;
+  CollaborationInterruptStopOutcome stop_outcome = 3;
+}
+message ManagePairedWorkerResponse {
+  PairedWorker worker = 1;
+  PairedWorkerInterruptReceipt interrupt_receipt = 2;
+}
+
+message GetPairedWorkerOperationRequest {
+  string goal_id = 1;
+  string caller_lead_session_id = 2;
+  string operation_id = 3;
+  // The stored sha256 digest of the canonical base64-encoded ManagePairedWorkerRequest.
+  string request_digest = 4;
+}
+
+enum PairedWorkerOperationState {
+  PAIRED_WORKER_OPERATION_STATE_UNSPECIFIED = 0;
+  PAIRED_WORKER_OPERATION_STATE_PENDING = 1;
+  PAIRED_WORKER_OPERATION_STATE_APPLIED = 2;
+  PAIRED_WORKER_OPERATION_STATE_REJECTED = 3;
+}
+
+message GetPairedWorkerOperationResponse {
+  string operation_id = 1;
+  string worker_id = 2;
+  PairedWorkerOperationState state = 3;
+  optional string queue_item_id = 4;
+  PairedWorkerInterruptReceipt interrupt_receipt = 5;
+}
 
 // Execution node to the original Lead. Only its separately authenticated
 // Device can forward the four Worker tools for a current binding.
@@ -99,8 +166,21 @@ message ForwardPairedWorkerToolRequest {
   bytes arguments_json = 7;
   string request_id = 8;
   string assignment_operation_id = 9;
+  // A root Worker may ask its original Lead to receive a manual report in
+  // the current turn. Older controllers retain the report in the usual queue.
+  bool request_same_turn = 10;
 }
 message ForwardPairedWorkerToolResponse { bytes result_json = 1; }
+
+message CollaborationDraftLead {
+  string target_id = 1;
+  Revision expected_target_revision = 2;
+  string backend_id = 3;
+  uint64 expected_backend_generation = 4;
+  // An existing ordinary task must still own this project and native generation.
+  optional string session_id = 5;
+  optional uint64 expected_session_generation = 6;
+}
 
 message ListCollaborationExecutionTargetsRequest {
   string goal_id = 1;
@@ -108,10 +188,14 @@ message ListCollaborationExecutionTargetsRequest {
   // Omission lists eligible paired devices. Supplying the selected identity
   // reads that execution node's current trusted projects and permitted models.
   DevicePeerRouteIdentity device = 3;
+  // Explicit read-only preview before a Goal exists. Both Goal fields must be empty.
+  CollaborationDraftLead draft_lead = 4;
 }
 message ListCollaborationExecutionTargetsResponse {
   repeated DevicePeerDescriptor devices = 1;
   CollaborationExecutionCatalog catalog = 2;
+  // Both the controller and the selected execution service support this choice.
+  bool supports_worker_directory = 3;
 }
 
 enum CollaborationGoalStatus {
@@ -152,6 +236,8 @@ enum CollaborationInterruptStopOutcome {
   COLLABORATION_INTERRUPT_STOP_OUTCOME_NOT_RUNNING = 2;
   COLLABORATION_INTERRUPT_STOP_OUTCOME_UNCONFIRMED = 3;
   COLLABORATION_INTERRUPT_STOP_OUTCOME_ALREADY_QUEUED = 4;
+  // The execution host acknowledged the stop request before the original Run settled.
+  COLLABORATION_INTERRUPT_STOP_OUTCOME_REQUESTED = 5;
 }
 
 enum CollaborationSessionRole {

@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { WorkerHardLimitError } from "@joko/runtime-governance";
+import { CollaborationWorkerLabelConflictError } from "@joko/store";
 import type {
   CollaborationDispatchRecord,
   CollaborationDispatchStatus,
@@ -43,8 +44,10 @@ export function createCollaborationConnectService<Actor>(
     assertLead: () => void) => Promise<contract.ListCollaborationExecutionTargetsResponse>,
   paired?: {
     authenticateAgent: (context: HandlerContext) => Actor;
+    readGoal?: (actor: Actor, goalId: string, viewerSessionId: string, signal: AbortSignal) => Promise<CollaborationGoalTreeView>;
     manage?: (actor: Actor, request: contract.ManagePairedWorkerRequest, signal: AbortSignal) => Promise<contract.ManagePairedWorkerResponse>;
-    forward?: (actor: Actor, request: contract.ForwardPairedWorkerToolRequest, signal: AbortSignal) => contract.ForwardPairedWorkerToolResponse;
+    readOperation?: (actor: Actor, request: contract.GetPairedWorkerOperationRequest) => contract.GetPairedWorkerOperationResponse;
+    forward?: (actor: Actor, request: contract.ForwardPairedWorkerToolRequest, signal: AbortSignal) => contract.ForwardPairedWorkerToolResponse | Promise<contract.ForwardPairedWorkerToolResponse>;
   }
 ): ServiceImpl<typeof contract.CollaborationService> {
   const owner = (): CollaborationGoalManager => {
@@ -61,6 +64,11 @@ export function createCollaborationConnectService<Actor>(
       if (!manage) throw new ConnectError("Paired Workers are unavailable.", Code.Unimplemented);
       return collaborationRpc(() => manage(actor, request, context.signal));
     },
+    getPairedWorkerOperation: (request, context) => {
+      const actor = authenticate(context);
+      if (!paired?.readOperation) throw new ConnectError("Paired Worker receipts are unavailable.", Code.Unimplemented);
+      return collaborationRpc(() => paired.readOperation!(actor, request));
+    },
     forwardPairedWorkerTool: (request, context) => {
       if (!paired) throw new ConnectError("The executing device's private route authorization is required.", Code.Unauthenticated);
       let actor: Actor;
@@ -73,8 +81,12 @@ export function createCollaborationConnectService<Actor>(
     listCollaborationExecutionTargets: (request, context) => {
       const actor = authenticate(context);
       if (!executionTargets) throw new ConnectError("Execution computer discovery is unavailable.", Code.Unimplemented);
-      return collaborationRpc(() => executionTargets(actor, request, context.signal,
-        owner().captureLeadForExecutionDevice(request.goalId, request.callerLeadSessionId)));
+      return collaborationRpc(() => {
+        if (request.draftLead && (request.goalId || request.callerLeadSessionId)) throw new ConnectError("Select a draft or an existing Goal.", Code.InvalidArgument);
+        const assertLead = request.draftLead ? owner().captureDraftLeadForExecutionDevice(request.draftLead)
+          : owner().captureLeadForExecutionDevice(request.goalId, request.callerLeadSessionId);
+        return executionTargets(actor, request, context.signal, () => { authenticate(context); assertLead(); });
+      });
     },
     listCollaborationGoals: (request, context) => {
       authenticate(context);
@@ -92,10 +104,15 @@ export function createCollaborationConnectService<Actor>(
       }));
     },
     getCollaborationGoal: (request, context) => {
-      authenticate(context);
-      return collaborationRpc(() => create(contract.GetCollaborationGoalResponseSchema, {
-        tree: toProtoTree(owner().getTreeForSession(request.goalId, request.viewerSessionId))
-      }));
+      const actor = authenticate(context);
+      const response = (tree: CollaborationGoalTreeView) => create(contract.GetCollaborationGoalResponseSchema, { tree: toProtoTree(tree) });
+      const read = paired?.readGoal;
+      if (!read) return collaborationRpc(() => response(owner().getTreeForSession(request.goalId, request.viewerSessionId)));
+      return collaborationRpc(async () => {
+        const tree = await read(actor, request.goalId, request.viewerSessionId, context.signal);
+        authenticate(context);
+        return response(tree);
+      });
     },
     createCollaborationGoal: (request, context) => {
       authenticate(context);
@@ -584,10 +601,23 @@ function collaborationRpc<T>(effect: () => T | Promise<T>): T | Promise<T> {
 
 function collaborationConnectError(error: unknown): unknown {
   if (error instanceof ConnectError) return error;
+  if (error instanceof CollaborationWorkerLabelConflictError) {
+    const creating = error.reason === "creating";
+    return new ConnectError(error.message, creating ? Code.Aborted : Code.AlreadyExists, undefined, [{
+      desc: contract.ErrorInfoSchema, value: create(contract.ErrorInfoSchema, { code: creating
+        ? contract.COLLABORATION_WORKER_CREATING_LABEL_CODE : contract.COLLABORATION_WORKER_DUPLICATE_LABEL_CODE })
+    }]);
+  }
   if (error instanceof WorkerHardLimitError) {
     return new ConnectError(error.message, Code.ResourceExhausted, undefined, [{
       desc: contract.ErrorInfoSchema,
       value: create(contract.ErrorInfoSchema, { code: contract.COLLABORATION_WORKER_HARD_LIMIT_CODE })
+    }]);
+  }
+  if (error instanceof CollaborationGoalManagerError && error.code === contract.PAIRED_WORKER_SELECTION_CHANGED_CODE
+    || error instanceof RevisionConflictError && (error.resource === "Paired Worker" || error.resource === "Paired Worker Goal")) {
+    return new ConnectError(error.message, Code.Aborted, undefined, [{
+      desc: contract.ErrorInfoSchema, value: create(contract.ErrorInfoSchema, { code: contract.PAIRED_WORKER_SELECTION_CHANGED_CODE })
     }]);
   }
   if (error instanceof CollaborationGoalManagerError) {

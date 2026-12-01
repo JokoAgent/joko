@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { PermissionMode, type CollaborationWorker } from "@joko/contracts";
+import { PermissionMode, type CollaborationWorker, type DevicePeerDescriptor } from "@joko/contracts";
+import { equals } from "@bufbuild/protobuf";
+import { DevicePeerRouteIdentitySchema } from "@joko/contracts";
+import { assertExecutionSelection, placementRoute, type MobileWorkerDiscovery } from "./mobile-paired-workers";
 import { MobileCollaborationViewContent, mobileWorkerFormValid, type MobileCollaborationViewProps } from "./MobileCollaborationView";
 import { MobileCollaborationNativeSheet } from "./MobileCollaborationNativeSheet";
 import { normalizeMobileWorkerForm, type MobileCollaborationApi, type MobileCollaborationView, type MobileWorkerForm, type MobileWorkerTarget } from "./mobile-collaboration";
@@ -16,7 +19,7 @@ export function MobileCollaborationSheet(props: {
   readonly api?: MobileCollaborationApi;
   readonly storage?: MobileWorkerStorage;
   readonly configure?: { readonly ownerKey: string; readonly profileId: string; readonly targets: readonly MobileWorkerTarget[];
-    readonly initialTargetId: string; readonly initial?: MobileWorkerForm; readonly submit: (form: MobileWorkerForm) => Promise<void> };
+    readonly initialTargetId: string; readonly initial?: MobileWorkerForm; readonly execution?: MobileWorkerDiscovery; readonly submit: (form: MobileWorkerForm) => Promise<void> };
   readonly disabled: boolean;
   readonly colors: MobileInteractionSheetColors;
   readonly locale: MobileSupportedLocale;
@@ -26,6 +29,9 @@ export function MobileCollaborationSheet(props: {
 }) {
   const owner = props.api?.ownerKey ?? props.configure?.ownerKey, copy = mobileCollaborationCopy(props.locale);
   const [view, setView] = useState<MobileCollaborationView>(), [form, setForm] = useState<MobileWorkerForm>();
+  const [devices, setDevices] = useState<readonly DevicePeerDescriptor[]>([]);
+  const [execution, setExecution] = useState<{ device: string; targets: readonly MobileWorkerTarget[] }>();
+  const routing = useRef(0);
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
   const [showForm, setShowForm] = useState(false), [confirmation, setConfirmation] = useState<MobileCollaborationViewProps["confirmation"]>();
   const [refresh, setRefresh] = useState(0), flight = useRef(false), readEpoch = useRef(0), context = useRef({ owner, props }); context.current = { owner, props };
@@ -35,6 +41,7 @@ export function MobileCollaborationSheet(props: {
   useEffect(() => {
     const controller = new AbortController(); request.current = controller; readEpoch.current += 1; let readActive = true;
     setView(undefined); setForm(undefined); setLoading(true); setBusy(false); setError(undefined); setConfirmation(undefined); flight.current = false;
+    routing.current += 1; setDevices([]); setExecution(undefined);
     if (!props.visible || !owner) return () => controller.abort();
     const current = () => mounted.current && !controller.signal.aborted && context.current.owner === owner && context.current.props.visible;
     void (async () => {
@@ -46,6 +53,20 @@ export function MobileCollaborationSheet(props: {
       const target = targets.find(value => value.id === initialTargetId) ?? targets[0];
       const initial = restored ?? (profileId ? await context.current.props.storage?.defaults(profileId, targets, initialTargetId) : undefined)
         ?? (target ? defaultForm(target) : undefined);
+      const discovery = configure?.execution ?? (loaded && loaded.role !== "worker" && api?.devices && api.projects ? {
+        devices: (signal: AbortSignal) => api.devices!(loaded, signal), projects: (device: ReturnType<typeof placementRoute>, signal: AbortSignal) => api.projects!(loaded, device, signal)
+      } : undefined);
+      if (discovery) {
+        const available = await discovery.devices(controller.signal).catch(() => []); if (!current()) return;
+        setDevices(available);
+        if (restored?.placement) {
+          const route = placementRoute(restored.placement);
+          const matching = available.find(device => device.route && equals(DevicePeerRouteIdentitySchema, device.route, route));
+          const projects = matching ? await discovery.projects(route, controller.signal).catch(() => []) : [];
+          if (!current()) return;
+          setExecution({ device: route.targetDeviceId, targets: projects });
+        }
+      }
       if (!current()) return;
       setView(loaded); setForm(initial); setShowForm(!!configure || loaded?.role === "ordinary" || restored !== undefined && loaded?.role === "lead"); setLoading(false);
     })().catch(failure => { if (current()) { setError(errorText(failure, props.locale)); setLoading(false); } }).finally(() => { readActive = false; });
@@ -57,29 +78,52 @@ export function MobileCollaborationSheet(props: {
     }, 5_000) : undefined;
     return () => { controller.abort(); if (timer) clearInterval(timer); };
   }, [owner, props.visible, refresh]);
-  const act = async (effect: (api: MobileCollaborationApi | undefined, signal: AbortSignal) => Promise<MobileCollaborationView | void>, close = false): Promise<void> => {
+  const act = async (effect: (api: MobileCollaborationApi | undefined, signal: AbortSignal) => Promise<MobileCollaborationView | void>, close = false): Promise<boolean> => {
     const original = owner, signal = request.current?.signal;
-    if (!original || !signal || signal.aborted || !props.visible || flight.current || props.disabled || loading) return;
+    if (!original || !signal || signal.aborted || !props.visible || flight.current || props.disabled || loading) return false;
     const current = () => mounted.current && !signal.aborted && context.current.owner === original && context.current.props.visible;
     flight.current = true; readEpoch.current += 1; setBusy(true); setError(undefined); setConfirmation(undefined);
     try {
       const result = await effect(context.current.props.api, signal);
-      if (!current()) return;
+      if (!current()) return false;
       if (result) { setView(result); setShowForm(false); }
       if (close) context.current.props.onClose();
+      return true;
     } catch (failure) {
       if (current()) { setError(errorText(failure, props.locale));
         // Partial enable can have a confirmed Goal even if creating its first worker failed.
-        try { const fresh = await context.current.props.api?.load(signal); if (fresh && current()) { setView(fresh); setShowForm(fresh.role !== "worker"); } } catch { /* Keep the displayed form and error. */ }
+        try { const fresh = await context.current.props.api?.load(signal); if (fresh && current()) { setView(fresh); if (fresh.role === "worker") setShowForm(false); } } catch { /* Keep the displayed form and error. */ }
       }
+      return false;
     } finally { if (current()) { flight.current = false; setBusy(false); } }
   };
+  const targets = execution?.targets ?? props.api?.targets ?? props.configure?.targets ?? [];
+  const onDevice = async (id: string): Promise<void> => {
+    const api = props.api, configure = props.configure, signal = request.current?.signal, token = ++routing.current;
+    const projectsFor = configure?.execution?.projects ?? (view && api?.projects ? (device: ReturnType<typeof placementRoute>, active: AbortSignal) => api.projects!(view, device, active) : undefined);
+    if (!projectsFor || !signal || props.disabled || busy || signal.aborted) return;
+    const before = form, original = owner;
+    const current = () => token === routing.current && mounted.current && context.current.owner === original && !signal.aborted;
+    const replace = (target: MobileWorkerTarget | undefined) => { if (target) setForm({ ...defaultForm(target),
+      ...(before && { role: before.role, initialTask: before.initialTask }) }); };
+    setError(undefined);
+    if (!id) { const local = api ?? configure!; setExecution(undefined); replace(local.targets.find(item => item.id === local.initialTargetId) ?? local.targets[0]); return; }
+    const device = devices.find(item => item.route?.targetDeviceId === id);
+    if (!device?.route) return;
+    setExecution({ device: id, targets: [] });
+    try { const projects = await projectsFor(device.route, signal);
+      if (current()) { setExecution({ device: id, targets: projects }); replace(projects[0]); }
+    } catch (failure) { if (current()) setError(errorText(failure, props.locale)); }
+  };
   const submit = (): void => {
-    const targets = props.api?.targets ?? props.configure?.targets ?? [];
     if (!mobileWorkerFormValid(form, targets) || props.disabled || busy || loading) return;
     const exact = normalizeMobileWorkerForm(form!);
     const execute = () => void act(async (api, signal) => {
-      if (props.configure) { await props.storage?.remember(props.configure.profileId, targets.find(value => value.id === exact.targetId)!, exact);
+      if (props.configure) {
+        if (exact.placement) {
+          if (!props.configure.execution) throw new Error(copy.unavailable);
+          assertExecutionSelection(exact, await props.configure.execution.projects(placementRoute(exact.placement), signal));
+        } else await props.storage?.remember(props.configure.profileId, targets.find(value => value.id === exact.targetId)!, exact);
         signal.throwIfAborted(); await props.configure.submit(exact); return; }
       if (!api || !view) throw new Error(copy.error);
       return view.role === "lead" ? api.create(view, exact, signal) : api.enable(exact, signal);
@@ -96,16 +140,27 @@ export function MobileCollaborationSheet(props: {
     }, shown.role === "worker") });
   };
   const onTarget = (id: string): void => {
-    const targets = context.current.props.api?.targets ?? context.current.props.configure?.targets ?? [], target = targets.find(value => value.id === id);
+    const target = targets.find(value => value.id === id);
     if (!target || !form || props.disabled || busy) return;
     const original = owner, profileId = props.api?.profileId ?? props.configure?.profileId, before = form;
-    const pendingForm = { ...form, ...defaultForm(target), role: form.role, initialTask: form.initialTask }; setForm(pendingForm);
-    if (profileId) void props.storage?.defaults(profileId, [target], id).then(value => {
+    const pendingForm = { ...defaultForm(target), role: form.role, initialTask: form.initialTask }; setForm(pendingForm);
+    if (profileId && !target.placement) void props.storage?.defaults(profileId, [target], id).then(value => {
       if (value && mounted.current && context.current.owner === original && context.current.props.visible) setForm(current => current === pendingForm
         ? { ...value, role: current.role, initialTask: current.initialTask } : current);
     }).catch(failure => { if (mounted.current && context.current.owner === original && context.current.props.visible) setError(errorText(failure, props.locale)); });
   };
-  const content: MobileCollaborationViewProps = { colors: props.colors, locale: props.locale, view, targets: props.api?.targets ?? props.configure?.targets ?? [], form,
+  const content: MobileCollaborationViewProps = { colors: props.colors, locale: props.locale, view, targets, form,
+    devices, selectedDevice: execution?.device, onDevice: id => { void onDevice(id); },
+    onPaired: props.api?.controlPaired && (async (worker, action) => {
+      if (!view || props.disabled || busy) return false;
+      const execute = () => act((api, signal) => api!.controlPaired!(view, worker, action, signal));
+      if (action.kind === "archive" || action.kind === "release") {
+        setConfirmation({ title: action.kind === "archive" ? copy.archive : copy.releaseWorker,
+          body: (action.kind === "archive" ? copy.archiveBody : copy.releaseBody).replace("{name}", worker.label), confirm: () => { void execute(); } });
+        return false;
+      }
+      return execute();
+    }),
     showForm, configure: !!props.configure, loading, busy, disabled: props.disabled || props.api?.writable === false || error !== undefined && view === undefined && !props.configure,
     error, confirmation, onForm: setForm, onTarget, onSubmit: submit, onCreate: () => setShowForm(true), onArchive: archive,
     onOpen: worker => { if (view) void act((api, signal) => api!.openWorker(view, worker, signal), true); },
@@ -125,6 +180,11 @@ export function MobileCollaborationSheet(props: {
     </SafeAreaView></MobileKeyboardAvoidingView></Modal>;
 }
 function defaultForm(target: MobileWorkerTarget): MobileWorkerForm {
+  if (target.placement) {
+    const model = target.models[0]!;
+    return { placement: target.placement, role: "developer", targetId: target.id, permissionMode: PermissionMode.ASK, initialTask: "",
+      model: { providerId: model.providerId, modelId: model.modelId, fastMode: false } };
+  }
   return { role: "developer", targetId: target.id, initialTask: "", permissionMode: target.permissionModes.includes(PermissionMode.AUTO) ? PermissionMode.AUTO : target.permissionModes[0]!,
     ...(target.defaultModel ? { model: target.defaultModel } : {}) };
 }

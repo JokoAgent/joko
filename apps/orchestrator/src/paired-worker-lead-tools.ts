@@ -12,10 +12,13 @@ const counter = z.string().regex(/^(0|[1-9]\d{0,18})$/u);
 const revision = z.strictObject({ value: counter, etag: z.string().max(128).optional() });
 const device = z.strictObject({ targetDeviceId: id, relationId: id, targetDeviceRevision: revision, relationRevision: revision, routeGeneration: counter });
 const catalog = z.strictObject({ device: device.optional() });
+const queueStatus = z.strictObject({ worker_id: id });
 const project = z.strictObject({ serverId: id, targetId: id, targetRevision: revision, backendId: id, backendGeneration: counter, providerId: id, modelId: id });
 const open = z.strictObject({ device, project, expected_goal_revision: counter, label: z.string().trim().min(1).max(64),
-  role: z.string().trim().min(1).max(128), assignment: z.string().trim().max(32_000).optional() });
-const update = z.strictObject({ worker_id: id, expected_revision: counter, action: z.enum(["send", "retry", "release", "archive"]),
+  role: z.string().trim().min(1).max(128), assignment: z.string().trim().max(32_000).optional(),
+  working_directory: z.string().min(1).max(4096).optional().describe("An absolute directory within the selected project on the execution computer, when supported."),
+  effort: id.optional(), speed: z.enum(["standard", "fast", "ultrafast"]).optional() });
+const update = z.strictObject({ worker_id: id, expected_revision: counter, action: z.enum(["send", "interrupt", "retry", "release", "archive"]),
   message: z.string().trim().min(1).max(32_000).optional() });
 
 export function pairedLeadTools(serverId: string): readonly McpToolDescriptor[] {
@@ -23,9 +26,10 @@ export function pairedLeadTools(serverId: string): readonly McpToolDescriptor[] 
     serverId, name, inputSchema: z.toJSONSchema(schema), description, requiresPermission, requiresNativeRoot: true as const
   });
   return [
-    tool("list_execution_targets", catalog, "List computers authorized by the device that sent the current Lead input. Pass a returned device to read its trusted projects and permitted native models.", false),
+    tool("list_execution_targets", catalog, "List computers authorized by the device that sent the current Lead input, including its bound Workers' reachability and live turns when available. Pass a returned device to read its trusted projects and permitted native models.", false),
+    tool("get_paired_worker_queue_status", queueStatus, "Read an original paired Worker's reachability and native turn. Pass the worker ID returned by list_execution_targets.", false),
     tool("create_paired_worker", open, "Create a Worker on the selected computer. Use the exact device and project from list_execution_targets and the current Goal revision.", true),
-    tool("manage_paired_worker", update, "Send an assignment, retry the original operation, release the binding, or archive an idle Worker. Use its last reported revision.", true)
+    tool("manage_paired_worker", update, "Send an assignment, interrupt the original assigned turn with a replacement message, retry the original operation, release the binding, or archive an idle Worker. Use its last reported revision. The interrupt receipt identifies the replacement queue item and the stop outcome.", true)
   ];
 }
 
@@ -52,16 +56,37 @@ export class PairedWorkerLeadTools {
     };
     assertCurrent();
     const scope = { goalId, callerLeadSessionId: context.sessionId };
+    if (name === "get_paired_worker_queue_status") {
+      const selected = queueStatus.parse(args);
+      const tree = await this.controller.readGoal(owner.connection, goalId, context.sessionId, signal);
+      assertCurrent();
+      const worker = tree.pairedWorkers?.find(worker => worker.workerId === selected.worker_id || worker.sessionId === selected.worker_id);
+      if (!worker || worker.executionDeviceReachable === undefined) throw new AuthorizationError("The original execution device is unavailable.");
+      return { worker_id: worker.workerId, worker_session_id: worker.sessionId, status: worker.state,
+        ...(worker.executionTurnRunning !== undefined && { is_working: worker.executionTurnRunning, will_queue: worker.executionTurnRunning }),
+        reachable: worker.executionDeviceReachable, queued_count: 0, queue_paused: false, queue: [], next_position: null };
+    }
     if (name === "list_execution_targets") {
       const choice = catalog.parse(args);
       const result = await listCollaborationExecutionTargets(this.controller.peers, owner.connection,
         create(contract.ListCollaborationExecutionTargetsRequestSchema, { ...scope, device: choice.device && routeIdentity(choice.device) }), signal, assertCurrent);
-      if (!result.catalog) return { devices: result.devices.map(peer => ({ name: peer.displayName, platform: peer.platform,
-        device: toJson(contract.DevicePeerRouteIdentitySchema, peer.route!, { alwaysEmitImplicit: true }) })) };
+      if (!result.catalog) {
+        const tree = await this.controller.readGoal(owner.connection, goalId, context.sessionId, signal);
+        assertCurrent();
+        const workers = (tree.pairedWorkers ?? []).flatMap(worker => worker.executionDeviceReachable === undefined ? [] : [{
+          worker_id: worker.workerId, device_id: worker.deviceId, reachable: worker.executionDeviceReachable,
+          ...(worker.openedProfile && { working_directory: worker.openedProfile.workingDirectory }),
+          ...(worker.executionTurnRunning !== undefined && { is_working: worker.executionTurnRunning, will_queue: worker.executionTurnRunning })
+        }]);
+        return { devices: result.devices.map(peer => ({ name: peer.displayName, platform: peer.platform,
+          device: toJson(contract.DevicePeerRouteIdentitySchema, peer.route!, { alwaysEmitImplicit: true }) })), ...(workers.length > 0 ? { workers } : {}) };
+      }
       return { server_id: result.catalog.serverId, goal_revision: this.controller.store.getCollaborationGoal(goalId).revision.toString(),
-        supports_commands: result.catalog.supportsWorkerCommands,
+        supports_commands: result.catalog.supportsWorkerCommands, supports_working_directory: result.supportsWorkerDirectory,
         targets: result.catalog.targets.map(target => ({
           name: target.displayName,
+          model_options: target.models.map(model => ({ providerId: model.providerId, modelId: model.modelId, efforts: model.effortIds,
+            fast: model.supportsFastMode, ultrafast: model.supportsUltrafastMode })),
           projects: target.models.map(model => ({ serverId: result.catalog!.serverId, backendId: target.backendId, targetId: target.targetId,
             targetRevision: { value: target.revision!.value.toString() }, backendGeneration: target.backendGeneration.toString(), providerId: model.providerId, modelId: model.modelId }))
         })) };
@@ -70,20 +95,23 @@ export class PairedWorkerLeadTools {
     const request = create(contract.ManagePairedWorkerRequestSchema, { ...scope, operationId: `collaboration-tool:${name}:${context.effectIdentity}` });
     if (name === "create_paired_worker") {
       const selection = open.parse(args), project = selection.project;
-      request.command = { case: "open", value: create(contract.OpenPairedWorkerSchema, {
+      request.command = contract.pairedWorkerOpenCommand({
         device: routeIdentity(selection.device), expectedGoalRevision: { value: BigInt(selection.expected_goal_revision) },
         role: selection.role, label: selection.label, initialTask: selection.assignment ?? "",
-        project: { ...project, targetRevision: { value: BigInt(project.targetRevision.value) }, backendGeneration: BigInt(project.backendGeneration) }
-      }) };
+        project: { ...project, targetRevision: { value: BigInt(project.targetRevision.value) }, backendGeneration: BigInt(project.backendGeneration),
+          effort: selection.effort, fastMode: selection.speed === "fast", ultrafastMode: selection.speed === "ultrafast" }
+      }, selection.working_directory);
     } else if (name === "manage_paired_worker") {
       const selection = update.parse(args);
-      if ((selection.action === "send") !== (selection.message !== undefined)) throw new Error("Provide a message only when sending an assignment.");
+      const assigns = selection.action === "send" || selection.action === "interrupt";
+      if (assigns !== (selection.message !== undefined)) throw new Error("Provide a message when sending or replacing an assignment.");
       request.command = { case: "update", value: create(contract.PairedWorkerActionSchema, { workerId: selection.worker_id,
         expectedRevision: { value: BigInt(selection.expected_revision) },
-        action: selection.action === "send" ? { case: "send", value: selection.message! } : { case: selection.action, value: true } }) };
+        action: selection.action === "send" || selection.action === "interrupt" ? { case: selection.action, value: selection.message! } : { case: selection.action, value: true } }) };
     } else throw new Error("Unknown paired Worker action.");
     const result = await this.controller.manage(owner.connection, request, signal);
     assertCurrent();
-    return { worker: toJson(contract.PairedWorkerSchema, result.worker!, { alwaysEmitImplicit: true }) };
+    return { worker: toJson(contract.PairedWorkerSchema, result.worker!, { alwaysEmitImplicit: true }),
+      ...(result.interruptReceipt && { interrupt_receipt: toJson(contract.PairedWorkerInterruptReceiptSchema, result.interruptReceipt) }) };
   }
 }

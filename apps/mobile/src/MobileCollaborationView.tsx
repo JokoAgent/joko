@@ -1,4 +1,4 @@
-import { CollaborationGoalStatus, CollaborationWorkerStatus, PermissionMode, type CollaborationWorker } from "@joko/contracts";
+import { CollaborationGoalStatus, CollaborationInterruptStopOutcome, CollaborationWorkerStatus, PermissionMode, type CollaborationWorker } from "@joko/contracts";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
@@ -7,8 +7,14 @@ import { mobileCollaborationCopy } from "./mobile-collaboration-messages";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileModelSupportsSpeed, mobilePermissionModeLabel } from "./mobile-runtime-controls";
 import { useState } from "react";
+import { mobilePairedActions, sameWorkerPlacement, type MobilePairedAction } from "./mobile-paired-workers";
+import type { DevicePeerDescriptor, PairedWorker } from "@joko/contracts";
 
 export interface MobileCollaborationViewProps {
+  readonly devices?: readonly DevicePeerDescriptor[];
+  readonly selectedDevice?: string;
+  readonly onDevice?: (id: string) => void;
+  readonly onPaired?: (worker: PairedWorker, action: MobilePairedAction) => Promise<boolean>;
   readonly colors: MobileInteractionSheetColors;
   readonly locale: MobileSupportedLocale;
   readonly view?: MobileCollaborationView;
@@ -47,17 +53,34 @@ export function mobileWorkerFormValid(form: MobileWorkerForm | undefined, target
   const target = targets.find(value => value.id === form.targetId), route = target?.models.find(value => value.providerId === form.model?.providerId && value.modelId === form.model?.modelId);
   const defaultSelection = form.model && target?.defaultModel && form.model.providerId === target.defaultModel.providerId && form.model.modelId === target.defaultModel.modelId
     && form.model.effortId === target.defaultModel.effortId && form.model.fastMode === target.defaultModel.fastMode;
-  return !!target && target.permissionModes.includes(form.permissionMode) && (!form.model || defaultSelection || !!route
+  return !!target && sameWorkerPlacement(form.placement, target.placement) && (!form.workingDirectory || target.placement?.supportsWorkingDirectory === true)
+    && target.permissionModes.includes(form.permissionMode) && (!form.model || defaultSelection || !!route
     && (!form.model.effortId || target.canSetEffort && route.efforts.some(value => value.id === form.model!.effortId))
     && (!form.model.fastMode || target.canSetFastMode && route.canSetFastMode !== false && mobileModelSupportsSpeed(route, form.model.fastMode)));
 }
 export function mobileCollaborationCapacity(view: MobileCollaborationView, locale: MobileSupportedLocale): string | undefined {
   if (!view.settings) return undefined;
-  const active = view.tree?.workers.filter(value => !value.runtimeReleased && value.status !== CollaborationWorkerStatus.ARCHIVED).length ?? 0;
+  const active = (view.tree?.workers.filter(value => !value.runtimeReleased && value.status !== CollaborationWorkerStatus.ARCHIVED).length ?? 0)
+    + (view.tree?.pairedWorkers.filter(value => value.state !== "archived" && value.state !== "released").length ?? 0);
   const copy = mobileCollaborationCopy(locale);
   const capacity = view.settings.workerIdleReleaseMinutes === 0 ? copy.capacityWithoutIdleRelease : copy.capacity;
   return capacity.replace("{count}", String(active)).replace("{soft}", String(view.settings.workerSoftLimit))
     .replace("{hard}", String(view.settings.workerHardLimit)).replace("{minutes}", String(view.settings.workerIdleReleaseMinutes));
+}
+export function mobilePairedStatus(worker: PairedWorker, locale: MobileSupportedLocale): string {
+  const copy = mobileCollaborationCopy(locale);
+  const states: Record<string, string> = { ready: copy.active, opening: copy.provisioning, released: copy.released, archived: copy.archived };
+  const state = worker.openingRejected ? copy.failed : states[worker.state] ?? copy.unknown;
+  const presence = worker.executionDeviceReachable === undefined ? "" : ` · ${worker.executionDeviceReachable ? copy.online : copy.offline}`;
+  const turn = worker.executionDeviceReachable && worker.executionTurnRunning !== undefined ? ` · ${worker.executionTurnRunning ? copy.running : copy.idle}` : "";
+  const outcomes: Partial<Record<CollaborationInterruptStopOutcome, string>> = { [CollaborationInterruptStopOutcome.STOPPED]: copy.stoppedTurn,
+    [CollaborationInterruptStopOutcome.NOT_RUNNING]: copy.noTurn, [CollaborationInterruptStopOutcome.REQUESTED]: copy.stopRequested, [CollaborationInterruptStopOutcome.UNCONFIRMED]: copy.stopUnconfirmed };
+  const stopped = worker.lastInterrupt && outcomes[worker.lastInterrupt.stopOutcome];
+  return `${worker.deviceName || worker.deviceId} · ${state}${presence}${turn}${stopped ? ` · ${stopped}` : ""}`;
+}
+export function mobilePairedActionLabel(kind: MobilePairedAction["kind"], locale: MobileSupportedLocale): string {
+  const copy = mobileCollaborationCopy(locale);
+  return { send: copy.pairedSend, interrupt: copy.interruptWorker, retry: copy.retryWorker, release: copy.releaseWorker, archive: copy.archive }[kind];
 }
 export function MobileCollaborationViewContent(props: MobileCollaborationViewProps) {
   const { colors, locale, view, form } = props, copy = mobileCollaborationCopy(locale), disabled = props.busy || props.disabled;
@@ -86,10 +109,32 @@ export function MobileCollaborationViewContent(props: MobileCollaborationViewPro
           {!!worker.error?.message && <Text style={{ color: colors.negative }}>{worker.error.message}</Text>}
         </Pressable>{button(`${copy.archive} · ${worker.label}`, () => props.onArchive(worker))}
       </View>)}
-      {view.tree?.goal?.status === CollaborationGoalStatus.ACTIVE && <>{button(copy.create, props.onCreate, props.targets.length === 0)}{button(copy.end, props.onEnd)}</>}
+      {view.tree?.pairedWorkers.filter(worker => worker.state !== "archived").map(worker => <PairedWorkerRow key={worker.workerId} worker={worker} {...props} />)}
+      {view.tree?.goal?.status === CollaborationGoalStatus.ACTIVE && <>{button(copy.create, props.onCreate, !props.targets.length && !props.devices?.length)}{button(copy.end, props.onEnd)}</>}
     </>}
-    {!props.loading && props.showForm && (form ? <WorkerForm {...props} form={form} /> : <Text style={{ color: colors.muted }}>{copy.unavailable}</Text>)}
+    {!props.loading && props.showForm && <>
+      {(!!props.devices?.length || !!props.selectedDevice) && <View style={styles.stack}><Text style={[styles.label, { color: colors.ink }]}>{copy.executionComputer}</Text>
+        {[{ id: "", name: copy.leadComputer }, ...(props.devices ?? []).map(device => ({ id: device.route!.targetDeviceId, name: device.displayName || device.route!.targetDeviceId }))].map(device =>
+          <Pressable key={device.id} accessibilityRole="button" accessibilityLabel={device.name} accessibilityState={{ selected: device.id === (props.selectedDevice ?? "") }} disabled={disabled}
+            style={styles.button} onPress={() => props.onDevice?.(device.id)}><Text style={{ color: colors.ink }}>{device.name}</Text></Pressable>)}</View>}
+      {form ? <WorkerForm {...props} form={form} /> : <Text style={{ color: colors.muted }}>{copy.unavailable}</Text>}
+    </>}
     {!props.configure && button(copy.refresh, props.onRefresh, props.loading)}
+  </View>;
+}
+function PairedWorkerRow({ worker, colors, locale, busy, disabled, onPaired }: MobileCollaborationViewProps & { readonly worker: PairedWorker }) {
+  const [message, setMessage] = useState(""), copy = mobileCollaborationCopy(locale);
+  const actions = onPaired ? mobilePairedActions(worker) : [];
+  return <View style={[styles.worker, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{worker.label} · {worker.role}</Text>
+    <Text style={{ color: colors.muted }}>{mobilePairedStatus(worker, locale)}</Text>
+    <Text style={{ color: colors.muted }}>{worker.project?.modelId}{worker.openedProfile?.workingDirectory ? ` · ${worker.openedProfile.workingDirectory}` : ""}</Text>
+    {actions.includes("send") && <TextInput accessibilityLabel={`${copy.pairedSend} · ${worker.label}`} value={message} editable={!disabled && !busy} multiline maxLength={32_000}
+      onChangeText={setMessage} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />}
+    {actions.map(kind => <Pressable key={kind} accessibilityRole="button" accessibilityLabel={mobilePairedActionLabel(kind, locale)} disabled={disabled || busy || (kind === "send" || kind === "interrupt") && !message.trim()}
+      onPress={() => { void onPaired?.(worker, kind === "send" || kind === "interrupt" ? { kind, message } : { kind }).then(applied => {
+        if (applied && (kind === "send" || kind === "interrupt")) setMessage(current => current === message ? "" : current);
+      }); }} style={styles.button}>
+      <Text style={{ color: colors.ink }}>{mobilePairedActionLabel(kind, locale)}</Text></Pressable>)}
   </View>;
 }
 function WorkerForm(props: MobileCollaborationViewProps & { readonly form: MobileWorkerForm }) {
@@ -104,6 +149,9 @@ function WorkerForm(props: MobileCollaborationViewProps & { readonly form: Mobil
       onPress={() => { value.select(); setPicker(undefined); }} style={styles.button}><Text style={{ color: colors.ink }}>{value.label}</Text></Pressable>)}
   </View>;
   return <View style={styles.stack}>
+    {target?.placement?.supportsWorkingDirectory && <><Text style={[styles.label, { color: colors.ink }]}>{copy.workingDirectory}</Text>
+      <TextInput accessibilityLabel={copy.workingDirectory} value={form.workingDirectory ?? ""} editable={!disabled} maxLength={4096}
+        onChangeText={workingDirectory => patch({ workingDirectory })} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} /></>}
     <Text style={[styles.label, { color: colors.ink }]}>{copy.role}</Text>
     {choices("role", mobileWorkerRoles.includes(form.role as typeof mobileWorkerRoles[number]) ? copy[form.role as typeof mobileWorkerRoles[number]] : copy.custom,
       [...mobileWorkerRoles.map(role => ({ id: role, label: copy[role], select: () => patch({ role }) })), { id: "custom", label: copy.custom, select: () => patch({ role: "" }) }])}
@@ -113,7 +161,7 @@ function WorkerForm(props: MobileCollaborationViewProps & { readonly form: Mobil
     {choices("target", target ? `${target.backendName} · ${target.name}` : form.targetId, targets.map(value => ({ id: value.id, label: `${value.backendName} · ${value.name}`, select: () => props.onTarget(value.id) })))}
     <Text style={[styles.label, { color: colors.ink }]}>{copy.model}</Text>
     {choices("model", model ? `${model.providerName} · ${model.displayName}` : form.model?.modelId || copy.defaultModel,
-      [{ id: "default", label: copy.defaultModel, select: () => patch({ model: undefined }) }, ...(target?.models ?? []).map(value => ({ id: value.key, label: `${value.providerName} · ${value.displayName}`,
+      [...(target?.placement ? [] : [{ id: "default", label: copy.defaultModel, select: () => patch({ model: undefined }) }]), ...(target?.models ?? []).map(value => ({ id: value.key, label: `${value.providerName} · ${value.displayName}`,
         select: () => patch({ model: { providerId: value.providerId, modelId: value.modelId, fastMode: false } }) }))])}
     {model && target?.canSetEffort && model.efforts.length > 0 && choices("effort", `${copy.effort} · ${form.model?.effortId || copy.defaultModel}`,
       [{ id: "default", label: copy.defaultModel, select: () => patch({ model: { ...form.model!, effortId: undefined } }) }, ...model.efforts.map(value => ({ id: value.id, label: value.label || value.id,

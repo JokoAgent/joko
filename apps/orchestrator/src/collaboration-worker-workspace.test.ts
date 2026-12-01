@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -118,6 +118,51 @@ it("projects its exact approved directory twice while rejecting a fresh project 
     f.store.upsertTarget({ ...project, workspaceRoot: replacement });
     expect(() => workerWorkspaceTarget(f.store, session, projected)).toThrow("project is unavailable");
   } finally { f.store.upsertTarget(project); }
+});
+
+it("keeps a paired Worker's selected project directory pinned when a directory link changes across restart", async () => {
+  const f = await fixture(), target = f.store.getTarget("project").descriptor;
+  const choice = join(f.project, "selected"), elsewhere = join(f.root, "elsewhere");
+  await mkdir(elsewhere);
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  await symlink(f.subproject, choice, linkType);
+  const plan = await planWorkerWorkspace({ store: f.store, target, request: { workingDirectory: choice, createWorktree: false } });
+  if (!plan) throw new Error("Missing execution directory plan.");
+  const opened = await f.host.createServiceSession({ operationId: "paired-directory", serviceKind: "collaboration", targetId: target.id,
+    title: "Selected directory", permissionMode: "ask", fastMode: false, planMode: false, assertServiceScope: () => {},
+    workerWorkspace: { ...plan, pinProjectDirectory: true } });
+  const session = f.store.getSession(opened.value.sessionId);
+  const binding = readWorkerWorkspaceBinding(f.store, session.descriptor.id)!;
+  expect(f.adapter.directories.at(-1)).toBe(f.subproject);
+  expect(binding).toMatchObject({ selectedDirectory: choice, path: f.subproject });
+  await rename(choice, join(f.project, "original-link"));
+  await symlink(elsewhere, choice, linkType);
+  expect(() => f.worktrees.effectiveTarget(session)).toThrow("worker project is unavailable");
+  expect(() => createSideChatWorkspaceReference(f.store, session.descriptor, "child")).toThrow("source changed");
+  const reopened = new WorkspaceService(), coordinator = new SessionWorktreeCoordinator({ store: f.store, workspaces: reopened, storageRoot: join(f.root, "worktrees") });
+  try {
+    await coordinator.initialize();
+    expect(reopened.listRegistrations().some(entry => entry.id === binding.workspaceId)).toBe(false);
+    await expect(reopened.list(binding.workspaceId)).rejects.toThrow("workspace directory changed");
+    await expect(planWorkerWorkspace({ store: f.store, target, request: { workingDirectory: choice, createWorktree: false } })).rejects.toThrow("trust this directory");
+    await rename(choice, join(f.project, "foreign-link"));
+    await rename(join(f.project, "original-link"), choice);
+    expect(reopened.listRegistrations().find(entry => entry.id === binding.workspaceId)?.root).toBe(f.subproject);
+    expect((await reopened.list(binding.workspaceId)).map(entry => entry.name)).toContain("app.txt");
+  } finally { coordinator.dispose(); await reopened.close(); }
+});
+
+it("retains an explicit execution root when a side chat shares the paired Worker's directory", async () => {
+  const f = await fixture(), target = f.store.getTarget("project").descriptor;
+  const plan = await planWorkerWorkspace({ store: f.store, target, request: { workingDirectory: f.project, createWorktree: false } });
+  if (!plan) throw new Error("Missing execution directory plan.");
+  const opened = await f.host.createServiceSession({ operationId: "paired-root", serviceKind: "collaboration", targetId: target.id,
+    title: "Selected root", permissionMode: "ask", fastMode: false, planMode: false, assertServiceScope: () => {},
+    workerWorkspace: { ...plan, pinProjectDirectory: true } });
+  const source = f.store.getSession(opened.value.sessionId).descriptor;
+  expect(createSideChatWorkspaceReference(f.store, source, "root-side-chat")).toMatchObject({
+    path: f.project, selectedDirectory: f.project, inheritedSessionId: source.id, owner: "side_chat"
+  });
 });
 
 it("pins an isolated worker's chosen revision, preserves the subproject and leaves dirty source files behind", { timeout: 30_000 }, async () => {

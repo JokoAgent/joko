@@ -1,0 +1,18 @@
+import type { OperationalStore } from "@joko/store";
+import type { PairedWorkerSourceLabels } from "@joko/contracts";
+import type { IncomingPairedWorker } from "./paired-worker-execution.js";
+
+export const incomingScope = "paired-worker-executions-v1";
+export const sessionBindingKey = "paired-worker-execution-v1";
+export type WorkerSourceLabels = Pick<PairedWorkerSourceLabels, "deviceName" | "leadTitle">;
+
+export function readIndexedWorker(store: OperationalStore, sessionId: string): IncomingPairedWorker | undefined {
+  const index = store.findSetting<string>("service", sessionId, sessionBindingKey);
+  if (index) return store.getSetting<IncomingPairedWorker>("service", incomingScope, index.value).value;
+}
+
+export function sessionPairedWorkerOrigin(store: OperationalStore, sessionId: string) {
+  const binding = readIndexedWorker(store, sessionId);
+  if (!binding || binding.sessionId !== sessionId || binding.openingRejected || binding.state === "opening") return undefined;
+  return { source: binding.source, released: binding.state === "released" || binding.state === "archived" };
+}

@@ -25,7 +25,7 @@ import { createCollaborationConnectService } from "./collaboration-connect-servi
 import { CollaborationGoalManager } from "./collaboration-goal-manager.js";
 import { toProtoRevision } from "./proto-mapper.js";
 import { SessionHost } from "./session-host.js";
-import type { AdapterContext, PromptInput } from "@joko/core";
+import { JokoError, type AdapterContext, type NativeTurnOwner, type PromptInput } from "@joko/core";
 import { mkdtempSync } from "./test-paths.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -44,7 +44,10 @@ describe("CollaborationGoalManager", () => {
       override async send(input: PromptInput, context: AdapterContext) {
         await (input.text === "Unconfirmed manual report" ? unknownTurn : activeTurn); return super.send(input, context);
       }
-    }(PI_LIKE_PROFILE);
+    }({ ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "model.fast_mode"
+      ? { key: capability.key, supported: true } : capability), models: PI_LIKE_PROFILE.models.map(model => ({
+        ...model, supportsFastMode: true, supportsUltrafastMode: true
+      })) });
     const a = await createFixture(), b = await createFixture(DEFAULT_COLLABORATION_SETTINGS, bAdapter);
     cleanups.push(finishTurn, finishUnknown);
     const { goal } = a.manager.createGoal({ operationId: "paired-goal", leadSessionId: a.leadSessionId, expectedSessionGeneration: a.leadGeneration,
@@ -84,7 +87,7 @@ describe("CollaborationGoalManager", () => {
     const request = create(contract.ManagePairedWorkerRequestSchema, { goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId: "remote-create",
       command: { case: "open", value: { expectedGoalRevision: { value: goal.revision }, device: listed.devices[0]!.route, label: "Reviewer", role: "review", initialTask: "",
         project: { serverId: executionId, targetId: target.descriptor.id, targetRevision: { value: target.revision }, backendId: backend.id,
-          backendGeneration: BigInt(backend.instanceGeneration), providerId: model.providerId, modelId: model.modelId } } } });
+          backendGeneration: BigInt(backend.instanceGeneration), providerId: model.providerId, modelId: model.modelId, effort: "medium", ultrafastMode: true } } } });
     const leadProject = a.store.getTarget(goal.targetId);
     a.store.upsertTarget({ ...leadProject.descriptor, remoteWorkspace: { kind: "ssh", hostTargetId: goal.targetId, hostId: "ssh-lead", workspaceRoot: "/project" } }, leadProject.metadata);
     await expect(owner.manage(controller, request, signal())).rejects.toThrow("SSH host");
@@ -92,12 +95,26 @@ describe("CollaborationGoalManager", () => {
     a.store.upsertTarget(leadProject.descriptor, leadProject.metadata);
     const first = (await owner.manage(controller, request, signal())).worker!;
     expect(first.state).toBe("opening"); expect(a.store.findSession(first.sessionId)).toBeUndefined();
+    expect(b.store.getSession(first.sessionId).descriptor).toMatchObject({ effort: "medium", fastMode: "ultrafast", permissionMode: "ask" });
+    const opening = request.command.value as contract.OpenPairedWorker;
+    await expect(owner.manage(controller, create(contract.ManagePairedWorkerRequestSchema, { ...request, operationId: "overlapping-open" }), signal()))
+      .rejects.toMatchObject({ name: "CollaborationWorkerLabelConflictError", reason: "creating" });
+    await expect(a.manager.createWorker(workerInput(goal.id, a.store.getCollaborationGoal(goal.id).revision, a.leadSessionId,
+      { operationId: "local-overlapping-open", label: first.label.toUpperCase(), role: "review", assignment: "" })))
+      .rejects.toMatchObject({ name: "CollaborationWorkerLabelConflictError", reason: "creating" });
+    expect(pairedWorkers(a.store, goal.id)).toHaveLength(1);
+    await expect(owner.manage(controller, create(contract.ManagePairedWorkerRequestSchema, { ...request, command: { case: "open", value: {
+      ...opening, project: { ...opening.project!, ultrafastMode: false, fastMode: true }
+    } } }), signal())).rejects.toThrow("already belongs to another request");
     expect(incomingPairedWorker(b.store, first.sessionId)).toMatchObject({ state: "ready", controllerDeviceId: controller.deviceId, controllerServerId: nodeId });
     expect(() => b.manager.createGoal({ operationId: "nested-goal", leadSessionId: first.sessionId,
       expectedSessionGeneration: b.store.getSession(first.sessionId).descriptor.binding.generation, title: "Nested", objective: "Unauthorized team" })).toThrow("nested Goal");
     peers.retireRoute(lease, "connection_closed"); await owner.close();
     owner = new PairedWorkerController(a.store, peers, a.manager, () => DEFAULT_COLLABORATION_SETTINGS, nodeId, a.host); loseResponse = false; attach();
     await vi.waitFor(() => expect(pairedWorkers(a.store, goal.id)[0]?.worker.state).toBe("ready"));
+    expect((await owner.manage(controller, request, signal())).worker?.openedProfile).toMatchObject({
+      workingDirectory: target.descriptor.workspaceRoot, effort: "medium", fastMode: false, ultrafastMode: true
+    });
     expect(b.store.listSessions().filter(item => item.descriptor.id === first.sessionId)).toHaveLength(1);
     const change = (operationId: string, action: { case: "send"; value: string } | { case: "release" | "archive"; value: true }) =>
       owner.manage(controller, create(contract.ManagePairedWorkerRequestSchema, { goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId,
@@ -109,7 +126,8 @@ describe("CollaborationGoalManager", () => {
       argumentsJson: new TextEncoder().encode(JSON.stringify({ worker_id: first.workerId, message: "Review finished." })) });
     const forward = (actor = agent, req = report) => owner.forward(actor, req, signal(), a.host, () => { throw Error("Unexpected read"); });
     expect(() => forward(different)).toThrow();
-    expect(() => forward(agent, create(contract.ForwardPairedWorkerToolRequestSchema, { ...report, assignmentOperationId: "a-human-turn" }))).toThrow();
+    expect(() => forward(agent, create(contract.ForwardPairedWorkerToolRequestSchema, { ...report, assignmentOperationId: "a-human-turn" })))
+      .toThrow("The paired Worker no longer owns this assignment.");
     const tools = new CollaborationToolBridgeProvider({ store: b.store, manager: b.manager, paired: execution! });
     expect(tools.toolsForSession(first.sessionId).find(tool => tool.name === "send_to_lead")?.requiresNativeRoot).toBe(true);
     const leadTools = new CollaborationToolBridgeProvider({ store: a.store, manager: a.manager });
@@ -130,11 +148,21 @@ describe("CollaborationGoalManager", () => {
     expect(a.store.listQueueItems({ sessionId: goal.leadSessionId })).toHaveLength(0);
     expect(new PairedWorkerExecution(executionId, settings, b.host).settlement(nodeId, controller.deviceId, query))
       .toEqual({ ...query, state: "manual", requestId: report.requestId });
-    execution!.bindBridge(async req => owner.forward(agent, req, signal(), a.host, (tool, values, workerId, leadId) =>
-      leadTools.readBoundLead(tool, values, workerId, leadId, a.host.isSessionActive(leadId))));
+    execution!.bindBridge(async req => {
+      if (req.tool === "send_to_lead") {
+        expect(req.requestSameTurn).toBe(true);
+        expect(JSON.parse(new TextDecoder().decode(req.argumentsJson))).toEqual(args);
+      }
+      // The previous v1 controller reads the same argument bytes and ignores field 10.
+      const oldRequest = create(contract.ForwardPairedWorkerToolRequestSchema, { ...req, requestSameTurn: false });
+      return owner.forward(agent, oldRequest, signal(), a.host, (tool, values, workerId, leadId) =>
+        leadTools.readBoundLead(tool, values, workerId, leadId, a.host.isSessionActive(leadId)));
+    });
     expect((await tools.callTool("call_tool", { name: "lead_status", args: { worker_id: first.workerId } }, signal(), turn)).structuredContent)
       .toMatchObject({ data: { lead_session_id: goal.leadSessionId, worker_id: first.workerId } });
-    expect((await tools.callTool("send_to_lead", args, signal(), { ...turn, assertNativeRoot: () => {} })).isError).toBe(false);
+    const legacy = await tools.callTool("send_to_lead", { ...args, delivery: "steer" }, signal(), { ...turn, assertNativeRoot: () => {} });
+    expect(legacy.isError).toBe(false);
+    expect(legacy.structuredContent).toMatchObject({ data: { delivery: "queue", queue_item_id: expect.any(String) } });
     expect(forward()).toEqual(forward());
     expect(a.store.listQueueItems({ sessionId: goal.leadSessionId })).toHaveLength(1);
     finishTurn();
@@ -145,6 +173,21 @@ describe("CollaborationGoalManager", () => {
     let originalReport!: contract.ForwardPairedWorkerToolRequest;
     execution!.bindBridge(async req => { originalReport = req; throw new Error("Report receipt unavailable"); });
     expect((await tools.callTool("send_to_lead", args, signal(), nativeReport)).isError).toBe(true);
+    const newerRequestId = "c".repeat(64), marker = "paired-manual-report:" + pending.id;
+    let duringRefusal: unknown;
+    const refuse = vi.spyOn(a.host, "enqueueServiceInput").mockImplementationOnce(() => {
+      duringRefusal = b.store.findSetting("service", first.sessionId, marker)?.value;
+      throw new Error("Refused before queue admission.");
+    });
+    execution!.bindBridge(async req => forward(agent, req));
+    try {
+      const result = await tools.callTool("send_to_lead", args, signal(), { ...nativeReport, effectIdentity: newerRequestId });
+      expect(result).toMatchObject({ isError: true, structuredContent: { errorCode: "REPORT_NOT_ADMITTED" } });
+      expect(duringRefusal).toBe(newerRequestId);
+      expect(b.store.findSetting("service", first.sessionId, marker)?.value).toBe(nativeReport.effectIdentity);
+      expect(execution!.settlement(nodeId, controller.deviceId, { ...query, queueItemId: pending.id, operationId: "unconfirmed-assignment" }))
+        .toMatchObject({ state: "manual", requestId: nativeReport.effectIdentity });
+    } finally { refuse.mockRestore(); }
     finishUnknown();
     await vi.waitFor(() => expect(b.store.getRun(pending.runId).descriptor.state).toBe("completed"));
     await owner.close();
@@ -160,17 +203,38 @@ describe("CollaborationGoalManager", () => {
     expect(b.store.getSession(first.sessionId).descriptor.archived).toBe(false);
     await expect(change("archive-after-release", { case: "archive", value: true })).rejects.toThrow();
     const second = create(contract.ManagePairedWorkerRequestSchema, { goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId: "another-open",
-      command: { case: "open", value: { project: (request.command.value as contract.OpenPairedWorker).project,
+      command: { case: "open", value: { project: { ...opening.project!, ultrafastMode: false, fastMode: true },
         role: "review", label: "Archive me",
         expectedGoalRevision: { value: a.store.getCollaborationGoal(goal.id).revision },
         device: (await listCollaborationExecutionTargets(peers, controller, create(contract.ListCollaborationExecutionTargetsRequestSchema,
           { goalId: goal.id, callerLeadSessionId: a.leadSessionId }), signal(), () => {})).devices[0]!.route } } });
+    // A v1 executor can confirm the original open without supporting the profile read.
+    const oldExecutor = vi.spyOn(execution!, "openProfile").mockImplementation(() => { throw new Error("Unsupported observation"); });
     const archiveWorker = (await owner.manage(controller, second, signal())).worker!;
+    expect(oldExecutor).toHaveBeenCalledOnce();
+    expect(archiveWorker.state).toBe("ready");
+    expect(archiveWorker.openedProfile).toBeUndefined();
+    expect((await owner.manage(controller, second, signal())).worker).toEqual(archiveWorker);
+    oldExecutor.mockRestore();
+    expect(b.store.getSession(archiveWorker.sessionId).descriptor).toMatchObject({ effort: "medium", fastMode: true, permissionMode: "ask" });
     const archived = await owner.manage(controller, create(contract.ManagePairedWorkerRequestSchema, { goalId: goal.id, callerLeadSessionId: a.leadSessionId,
       operationId: "confirmed-archive", command: { case: "update", value: { workerId: archiveWorker.workerId, expectedRevision: archiveWorker.revision,
         action: { case: "archive", value: true } } } }), signal());
     expect(archived.worker?.state).toBe("archived"); expect(b.host.isSessionActive(archiveWorker.sessionId)).toBe(false);
     expect(b.store.getSession(archiveWorker.sessionId).descriptor.deletedAt).toBeUndefined();
+    const replacement = await a.manager.createWorker(workerInput(goal.id, a.store.getCollaborationGoal(goal.id).revision, a.leadSessionId,
+      { operationId: "local-reuses-remote-archived-name", label: archiveWorker.label, role: "review", assignment: "" }));
+    expect(replacement.worker.sessionId).not.toBe(archiveWorker.sessionId);
+    const reopen = (operationId: string) => owner.manage(controller, create(contract.ManagePairedWorkerRequestSchema, { ...second, operationId,
+      command: { case: "open", value: { ...second.command.value as contract.OpenPairedWorker, label: archiveWorker.label.toUpperCase(),
+        expectedGoalRevision: create(contract.RevisionSchema, { value: a.store.getCollaborationGoal(goal.id).revision }) } } }), signal());
+    await expect(reopen("remote-collides-with-admitted-local")).rejects.toMatchObject({ name: "CollaborationWorkerLabelConflictError", reason: "duplicate" });
+    const stopped = await a.manager.stopWorker({ operationId: "stop-local-replacement", workerId: replacement.worker.id, callerLeadSessionId: a.leadSessionId,
+      expectedRevision: replacement.worker.revision, expectedSessionGeneration: replacement.worker.sessionGeneration });
+    await a.manager.archiveWorker({ operationId: "archive-local-replacement", workerId: replacement.worker.id, callerLeadSessionId: a.leadSessionId,
+      expectedRevision: stopped.worker.revision });
+    expect((await reopen("remote-reuses-retired-local-label")).worker).toMatchObject({ label: archiveWorker.label.toUpperCase(), state: "ready" });
+    expect(pairedWorkers(a.store, goal.id)).toHaveLength(3);
   });
 
   it("binds execution computer discovery to the active Lead and its trusted project revision", async () => {
@@ -186,6 +250,93 @@ describe("CollaborationGoalManager", () => {
     const target = store.getTarget(goal.targetId);
     store.upsertTarget({ ...target.descriptor, trusted: false }, target.metadata);
     expect(current).toThrow("no longer owns");
+  });
+
+  it.each([
+    ["report", "retired", "new"], ["report", "rejected", "new"], ["report", "unknown", "new"],
+    ["assignment", "retired", "new"], ["assignment", "rejected", "new"],
+    ["assignment", "unknown", "new"], ["assignment", "independent", "new"],
+    ["report", "retired", "selected"], ["report", "rejected", "selected"], ["report", "unknown", "selected"],
+    ["assignment", "retired", "selected"], ["assignment", "rejected", "selected"],
+    ["assignment", "unknown", "selected"], ["assignment", "independent", "selected"]
+  ] as const)("keeps the original %s receipt when the native steer is %s (%s input)", async (direction, outcome, mode) => {
+    let active: AdapterContext | undefined, captures = 0;
+    const sent: string[] = [];
+    const foreground = "Inspect the active task.";
+    const adapter = new class extends FakeBackendAdapter {
+      captureSteerTurnId(sessionId: string, owner: NativeTurnOwner) {
+        if (active?.sessionId !== sessionId || active.inputQueueItemId !== owner.queueItemId || active.inputAttemptId !== owner.attemptId) return undefined;
+        captures++;
+        return outcome === "retired" && captures > 1 ? undefined : "original-foreground-turn";
+      }
+      override async send(input: PromptInput, context: AdapterContext) {
+        if (input.text === foreground) { active = context; return; }
+        sent.push(input.disposition);
+        if (input.disposition === "steer") throw new JokoError({
+          code: "NATIVE_STEER_NOT_ACTIVE", message: "The original turn ended.", phase: "dispatch",
+          retryable: false, stateMayHaveChanged: outcome === "unknown", recovery: "Read the original queue receipt."
+        });
+        await super.send(input, context);
+      }
+    }(PI_LIKE_PROFILE);
+    const { host, manager, store, leadSessionId, leadGeneration } = await createFixture(DEFAULT_COLLABORATION_SETTINGS, adapter);
+    const { goal } = manager.createGoal({ operationId: "report-race-goal", leadSessionId, expectedSessionGeneration: leadGeneration,
+      title: "Verify reports", objective: "Deliver each original input once." });
+    const { worker } = await manager.createWorker(workerInput(goal.id, goal.revision, leadSessionId, {
+      label: "Reviewer", role: "review", assignment: "", operationId: "report-race-worker" }));
+    const receiver = direction === "report" ? leadSessionId : worker.sessionId!;
+    const assignment = { goalId: goal.id, workerId: worker.id, callerLeadSessionId: leadSessionId, expectedSessionGeneration: worker.sessionGeneration!,
+      expectedWorkerRevision: store.getCollaborationWorker(worker.id).revision };
+    const originalId = direction === "assignment" && outcome !== "independent"
+      ? (await manager.sendMessage({ ...assignment, operationId: "foreground-inspection", message: foreground })).dispatch.queueItemId!
+      : host.enqueueServiceInput({ sessionId: receiver, source: "system", operationId: "foreground-inspection",
+        prompt: { text: foreground, disposition: "prompt", images: [], files: [], mentions: [] } }).value.queueItemId;
+    await vi.waitFor(() => expect(store.getQueueItem(originalId).state).toBe("backend_accepted"));
+    const input = { ...assignment, callerWorkerSessionId: worker.sessionId!, expectedWorkerRevision: store.getCollaborationWorker(worker.id).revision,
+      expectedWorkerSessionGeneration: worker.sessionGeneration!, operationId: "report-race-input", message: "Reviewed the task.", delivery: "steer" as const };
+    const send = async (delivery: "queue" | "steer") => {
+      if (direction === "report") {
+        const { queueItemId } = manager.sendWorkerReport({ ...input, delivery });
+        return { queueItemId, delivery: await manager.workerReportDelivery(worker.id, worker.sessionId!, queueItemId) };
+      }
+      const { dispatch } = await manager.sendMessage({ ...input, delivery });
+      return { queueItemId: dispatch.queueItemId!, delivery: await manager.assignmentDelivery(dispatch) };
+    };
+    const selected = mode === "selected" ? await send("queue") : undefined;
+    let message = input.message;
+    if (selected && direction === "report") {
+      message = "Reviewed the task and checked the result.";
+      store.changeWorkerReport({ action: "update", operationId: "edit-report-before-selection", leadSessionId,
+        goalId: goal.id, workerId: worker.id, workerSessionId: worker.sessionId!, ids: [selected.queueItemId], message });
+    }
+    const submit = async () => {
+      if (!selected) return send("steer");
+      const result = await manager.steerLeadQueueMessage({ operationId: "select-original-already-queued", goalId: goal.id, leadId: leadSessionId,
+        ...(direction === "assignment" && { workerRef: worker.id }), queueItemId: selected.queueItemId }, () => {});
+      return { queueItemId: result.queued_message_id, delivery: result.delivery };
+    };
+    const receipt = await submit();
+    expect(receipt.delivery).toBe(outcome === "unknown" ? "dispatch_unknown" : selected ? "queued" : "queue");
+    if (selected) expect(receipt.queueItemId).toBe(selected.queueItemId);
+    const row = store.getQueueItem(receipt.queueItemId);
+    expect(row).toMatchObject(outcome === "unknown" ? { state: "dispatch_unknown", disposition: "steer" } : { state: "accepted", disposition: "prompt" });
+    if (direction === "report") expect(store.readQueuedReportOrigin(row.id)).toMatchObject({ workerId: worker.id, leadSessionId, body: message });
+    else {
+      expect(store.findCollaborationDispatchByQueueItem(row.id)).toMatchObject({ workerId: worker.id, callerLeadSessionId: leadSessionId, message: input.message });
+      await expect(manager.sendMessage({ ...input, delivery: selected ? "steer" : "queue" })).rejects.toThrow("different collaboration input");
+    }
+    expect(await submit()).toEqual(receipt);
+    expect(store.listQueueItems({ sessionId: receiver })).toHaveLength(2);
+    expect(sent).toEqual(outcome === "retired" || outcome === "independent" ? [] : ["steer"]);
+    await active!.emit({ type: "done", outcome: "completed" });
+    if (outcome !== "unknown") {
+      await vi.waitFor(() => expect(store.getQueueItem(row.id).state).toBe("completed"));
+      expect(sent.filter(mode => mode === "prompt")).toHaveLength(1);
+    } else {
+      expect(store.getQueueItem(row.id).state).toBe("dispatch_unknown");
+      expect(sent).toEqual(["steer"]);
+    }
+    if (selected) expect(await submit()).toEqual(receipt);
   });
 
   it("persists a worker report's exact service origin before publishing canonical lead input", async () => {
@@ -882,13 +1033,18 @@ describe("CollaborationGoalManager", () => {
     expect(fixture.host.isSessionActive(sessionId)).toBe(false);
   });
 
-  it("binds the original successfully created worker Session during a cold recovery", async () => {
+  it.each([false, true])("binds the original successfully created worker Session during a cold recovery (initial image=%s)", async withImage => {
     const fixture = await createFixture();
     const goal = fixture.manager.createGoal({ operationId: "worker-committed-session-goal", leadSessionId: fixture.leadSessionId,
       expectedSessionGeneration: fixture.leadGeneration, title: "Continue original creation", objective: "Bind the committed worker session." }).goal;
-    const input = workerInput(goal.id, goal.revision, fixture.leadSessionId, {
-      operationId: "worker-committed-session-create", label: "Verifier", role: "verification", assignment: ""
-    });
+    const expiresAt = Date.now() + 60_000;
+    const originalImage = withImage ? await fixture.artifacts.ingestBytes(Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"),
+      { fileName: "held.gif", mimeType: "image/gif", expiresAt }) : undefined;
+    const images = originalImage && [{ blob: fixture.store.getArtifact(originalImage.id).blob }];
+    const stage = vi.fn(async () => ({ images: images ?? [], release: () => { if (images) fixture.store.releaseArtifactStaging(images.map(image => image.blob.id)); } }));
+    const input = { ...workerInput(goal.id, goal.revision, fixture.leadSessionId, {
+      operationId: "worker-committed-session-create", label: "Verifier", role: "verification", assignment: withImage ? "Inspect the original image." : ""
+    }), ...(images && { images: { digest: operationBodyHash(["original-image-selection"]), stage, assertCurrent: () => {} } }) };
     const sessionOperationId = collaborationWorkerSessionOperationId(input.operationId);
     const directory = dirname(fixture.store.filePath);
     const coldPath = `${fixture.store.filePath}.history-maintenance.work`;
@@ -899,6 +1055,7 @@ describe("CollaborationGoalManager", () => {
       expect(fixture.store.getOperation(input.operationId).status).toBe("started");
       expect(fixture.store.getOperation(sessionOperationId)).toMatchObject({ status: "completed", response: result.value });
       expect(fixture.store.findCollaborationWorkerByCreateOperation(input.operationId)).toMatchObject({ status: "provisioning" });
+      if (images) fixture.store.setQueuePaused({ sessionId: result.value.sessionId, paused: true, traceId: "hold-first-worker-input" });
       const revision = fixture.store.health().revision;
       await expect(fixture.store.createHistoryMaintenanceCopy({ workingPath: coldPath, expectedRevision: revision })).resolves.toBe(true);
       return result;
@@ -917,14 +1074,24 @@ describe("CollaborationGoalManager", () => {
     await artifacts.initialize();
     await host.initialize();
     expect(reopened.getOperation(input.operationId).status).toBe("started");
+    if (originalImage) {
+      expect(reopened.expireArtifacts(expiresAt + 1)).toEqual([]);
+      expect(reopened.findArtifact(originalImage.id)?.sessionId).toBeUndefined();
+    }
     const sessionIds = reopened.listSessions({ includeArchived: true }).map(session => session.descriptor.id);
     await recovered.initialize();
     const worker = recovered.getTree(goal.id).workers[0]!;
-    expect(worker).toMatchObject({ id: original.worker.id, status: "idle", sessionId, sessionGeneration: original.worker.sessionGeneration });
+    expect(worker).toMatchObject({ id: original.worker.id, status: images ? "queued" : "idle", sessionId, sessionGeneration: original.worker.sessionGeneration });
     expect(reopened.getOperation(input.operationId)).toMatchObject({ status: "completed", response: { workerId: worker.id } });
     expect((await recovered.createWorker(input)).worker.id).toBe(worker.id);
     expect(reopened.listSessions({ includeArchived: true }).map(session => session.descriptor.id)).toEqual(sessionIds);
-    expect(reopened.listQueueItems({ sessionId })).toEqual([]);
+    if (!images) expect(reopened.listQueueItems({ sessionId })).toEqual([]);
+    else {
+      const expected = fixture.store.listQueueItems({ sessionId })[0]!;
+      expect(reopened.listQueueItems({ sessionId })).toMatchObject([{ id: expected.id, runId: expected.runId, state: "accepted", body: { images } }]);
+      expect(reopened.findArtifact(images[0]!.blob.id)).toMatchObject({ sessionId, runId: expected.runId });
+      expect(stage).toHaveBeenCalledOnce();
+    }
     expect(nativeCreate).not.toHaveBeenCalled();
   });
 
@@ -1248,7 +1415,7 @@ async function createFixture(settings = DEFAULT_COLLABORATION_SETTINGS, adapter 
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  return { store, host, manager, managers, leadSessionId, leadGeneration };
+  return { store, host, artifacts, manager, managers, leadSessionId, leadGeneration };
 }
 
 function workerInput(

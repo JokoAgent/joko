@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { NativeSessionBinding, PermissionMode } from "@joko/core";
 import { StoreError } from "./errors.js";
 import type { OperationalStore } from "./operational-store.js";
+import { runtimeHandoffWorkspaceRoot } from "./worker-workspace-binding.js";
 
 export const SESSION_RUNTIME_HANDOFF_SCOPE = "session.runtime-handoffs";
 const RUNTIME_CREATION_SCOPE = "session.runtime-creations";
@@ -61,7 +62,7 @@ export class SessionRuntimeHandoffStore {
     try { session = this.store.getSession(input.sessionId).descriptor; } catch { /* Creation is admitted by its durable Operation below. */ }
     if (session !== undefined) {
       if (session.targetId !== input.targetId || session.deletedAt !== undefined || session.archived || session.remoteWorkspace !== undefined
-        || (session.worktree?.path ?? target.descriptor.workspaceRoot) !== input.workspaceRoot) return false;
+        || runtimeHandoffWorkspaceRoot(this.store, session) !== input.workspaceRoot) return false;
       if (session.backendId === input.backendId) return input.generation === session.binding.generation || input.generation === session.binding.generation + 1;
       const pending = this.read(input.sessionId)?.pending, origin = pending?.origin;
       if (pending !== undefined && ["closed", "effect", "ready"].includes(pending.phase) && origin !== undefined

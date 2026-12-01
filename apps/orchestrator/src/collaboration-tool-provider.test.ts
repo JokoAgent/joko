@@ -86,6 +86,48 @@ describe("CollaborationToolBridgeProvider", () => {
     }))).toMatchObject({ errorCode: "STALE_SCOPE" });
   });
 
+  it("moves only the original collaboration input within the selected queue and replays its original position", async () => {
+    const { store, host, provider, leadSessionId } = await createFixture();
+    const lead = (seed: string) => context(store, leadSessionId, seed);
+    await nestedCall(provider, lead("a"), "start_goal", { title: "Queue ownership", objective: "Check the original waiting inputs." });
+    const { worker } = await nestedCall(provider, lead("b"), "create_worker", { label: "Reviewer", role: "review" }) as { worker: PublicWorker };
+    const sessionId = worker.session_id!, scope = { worker_id: worker.id };
+    const connection = store.getConnection("collaboration-tool-test-connection");
+    const prompt = { images: [], files: [], mentions: [], disposition: "prompt" as const, text: "Read this owner note" };
+    store.setQueuePaused({ sessionId, paused: true, traceId: "pause-worker" });
+    const owner = host.enqueueInput({ connection, sessionId, operationId: "owner-note", prompt }).value.queueItemId;
+    const hidden = host.enqueueServiceInput({ sessionId, operationId: "private-service", source: "system", prompt: { ...prompt, text: "Private input" } }).value.queueItemId;
+    await nestedCall(provider, lead("c"), "send_to_worker", { ...scope, message: "Assigned review" });
+    const assignment = store.listQueueItems({ sessionId }).find(item => item.body.text === "Assigned review")!;
+    const status = (workerRef = worker.id, from = 0) => nestedCall(provider, lead("d"), "get_worker_queue_status", { worker_id: workerRef, from_position: from });
+    expect(await status(sessionId)).toMatchObject({ worker_session_id: sessionId, worker_id: worker.id, queue_paused: true, queued_count: 3,
+      queue: [{ queued_message_id: owner, position: 0, source: "user", content: prompt.text }, { queued_message_id: assignment.id, position: 2, source: "lead" }] });
+    const move = (id: string, position: number, seed: string) => rawNestedCall(provider, lead(seed), "move_queued_message", { ...scope, queued_message_id: id, position });
+    expect((await move(owner, 0, "7")).isError).toBe(true);
+    expect((await move(hidden, 0, "8")).isError).toBe(true);
+    const lock = { queueItemId: assignment.id, connectionId: connection.id, lockToken: "assignment-lock-token" };
+    store.setQueueItemEditLock({ ...lock, locked: true });
+    expect((await move(assignment.id, 0, "e")).isError).toBe(true);
+    store.setQueueItemEditLock({ ...lock, locked: false });
+    expect(resultData(await move(assignment.id, 0, "f"))).toEqual({ worker_id: worker.id, queued_message_id: assignment.id, position: 0 });
+    expect(await status(worker.id, 1)).toMatchObject({ queue: [{ position: 1, queued_message_id: owner }], next_position: null });
+    expect(resultData(await move(assignment.id, 99, "1"))).toMatchObject({ position: 2 });
+    expect(resultData(await move(assignment.id, 0, "f"))).toMatchObject({ position: 0 });
+    expect((await move(assignment.id, 1, "f")).isError).toBe(true);
+    expect(store.getQueueItem(assignment.id).position).toBe(2);
+    const replace = store.editQueueItem({ queueItemId: assignment.id, body: { ...assignment.body, text: "Owner replacement" }, traceId: "owner-edit" });
+    store.editQueueItem({ queueItemId: replace.id, body: assignment.body, traceId: "owner-restored-text" });
+    expect((await move(assignment.id, 0, "2")).isError).toBe(true);
+    expect(await status()).toMatchObject({ queue: [{ queued_message_id: owner }] });
+    store.setQueuePaused({ sessionId: leadSessionId, paused: true, traceId: "pause-lead" });
+    const report = resultData(await provider.callTool("send_to_lead", { ...scope, message: "Reviewed." }, undefined,
+      rootContext(store, sessionId, "3"))) as { queued_message_id: string };
+    const reportRef = { queued_message_id: report.queued_message_id };
+    expect(await nestedCall(provider, lead("4"), "get_worker_queue_status", {})).toMatchObject({ worker_id: null, queue: [{ ...reportRef, source: "worker", content: "Reviewed." }] });
+    expect(await nestedCall(provider, lead("5"), "move_queued_message", { ...reportRef, position: 10 })).toEqual({ worker_id: null, ...reportRef, position: 0 });
+    expect((await rawNestedCall(provider, context(store, sessionId, "6"), "move_queued_message", { ...reportRef, position: 0 })).isError).toBe(true);
+  });
+
   it("counts the Lead queue but reveals only the calling Worker's original pending reports", async () => {
     const { store, host, provider, leadSessionId } = await createFixture();
     const lead = context(store, leadSessionId, "a");

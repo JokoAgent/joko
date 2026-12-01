@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 
 import { act, type JSX } from "react";
+import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { ErrorInfoSchema, PAIRED_WORKER_SELECTION_CHANGED_CODE } from "@joko/contracts";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -35,6 +38,62 @@ afterEach(async () => {
 });
 
 describe("CollaborationGoalPanel", () => {
+  it("replays the same interrupt and revision after a lost receipt and releases a definitively stale request", async () => {
+    vi.useFakeTimers();
+    const worker = { id: "worker", deviceId: "peer", deviceName: "Computer", label: "Reviewer", role: "review", sessionId: "remote",
+      revision: 3n, state: "ready" as const, lastQueueItemId: "original", executionDeviceReachable: true, executionTurnRunning: true };
+    let current = tree({ pairedWorkers: [worker] });
+    const stale = new ConnectError("Revision changed", Code.Aborted, undefined, [
+      { desc: ErrorInfoSchema, value: create(ErrorInfoSchema, { code: PAIRED_WORKER_SELECTION_CHANGED_CODE }) }
+    ]);
+    const manage = vi.fn<NonNullable<AppController["managePairedWorker"]>>()
+      .mockRejectedValueOnce(new ConnectError("Receipt lost", Code.Unavailable))
+      .mockImplementationOnce(async () => ({ ...current, interruptOutcome: "stopped" }))
+      .mockRejectedValueOnce(stale)
+      .mockImplementationOnce(async () => ({ ...current, interruptOutcome: "notRunning" }));
+    await render(panel(controller({ getCollaborationGoal: vi.fn(async () => current), managePairedWorker: manage })));
+    const row = required(host.querySelector<HTMLElement>('section[aria-label="Reviewer"]'));
+    const field = required(row.querySelector("textarea"));
+    const clickInterrupt = async () => act(async () => { button("collaboration.interrupt", row).click(); await settle(); });
+    const refresh = async (revision: bigint) => {
+      current = tree({ pairedWorkers: [{ ...worker, executionTurnRunning: false, lastQueueItemId: "later", revision }] });
+      await act(async () => { vi.advanceTimersByTime(2_500); await settle(); });
+    };
+    await act(async () => changeValue(field, "Replace the original task"));
+    await clickInterrupt();
+    expect(field.value).toBe("Replace the original task");
+    await refresh(7n);
+    expect(row.textContent).toContain("session.idle");
+    await clickInterrupt();
+    expect(manage.mock.calls[1]!.slice(0, 3)).toEqual(manage.mock.calls[0]!.slice(0, 3));
+    expect(manage.mock.calls[1]![2]).toMatchObject({ kind: "interrupt", worker: { revision: 3n } });
+    expect(field.value).toBe("");
+    expect(host.textContent).toContain("collaboration.interruptOutcome.stopped");
+    await act(async () => changeValue(field, "Next assignment"));
+    await clickInterrupt();
+    await refresh(9n);
+    await clickInterrupt();
+    expect(manage.mock.calls[3]![1]).not.toBe(manage.mock.calls[2]![1]);
+    expect(manage.mock.calls[3]![2]).toMatchObject({ worker: { revision: 9n } });
+    expect(host.textContent).toContain("collaboration.pairedInterruptIdle");
+  });
+
+  it("shows a live turn and an idle turn separately from the last command and the device connection", async () => {
+    const worker = { deviceId: "peer", deviceName: "Computer", role: "review", sessionId: "remote", revision: 3n,
+      state: "ready" as const, lastQueueItemId: "assignment", executionDeviceReachable: true };
+    const current = tree({ pairedWorkers: [
+      { ...worker, id: "busy", label: "Busy Worker", executionTurnRunning: true },
+      { ...worker, id: "idle", label: "Idle Worker", executionTurnRunning: false },
+      { ...worker, id: "offline", label: "Offline Worker", executionDeviceReachable: false }
+    ] });
+    await render(panel(controller({ getCollaborationGoal: vi.fn(async () => current) })));
+    const row = (label: string) => required(host.querySelector<HTMLElement>('section[aria-label="' + label + '"]')).textContent;
+    expect(row("Busy Worker")).toContain("session.running");
+    expect(row("Idle Worker")).toContain("session.idle");
+    expect(row("Offline Worker")).toContain("machine.offline");
+    expect(row("Offline Worker")).not.toMatch(/session\.(running|idle)/u);
+  });
+
   it("reads only the selected execution computer and retires a late catalog after a selection change", async () => {
     const devices = ["alpha", "beta"].map(targetDeviceId => ({
       name: targetDeviceId, kind: "service" as const, platform: "linux", capabilities: ["collaboration_workers"] as const,
@@ -84,16 +143,21 @@ describe("CollaborationGoalPanel", () => {
     const device = { name: "Build computer", kind: "service" as const, platform: "linux", capabilities: ["collaboration_workers"] as const,
       route: { targetDeviceId: "build-device", relationId: "paired", relationRevision: 4n, targetDeviceRevision: 6n, routeGeneration: 8n } };
     const project = { targetId: "build-project", revision: 3n, displayName: "Build project", backendId: "native", backendGeneration: 2n,
-      models: [{ providerId: "native-provider", modelId: "allowed", displayName: "Remote model" }] };
+      permissionModes: ["ask", "auto"] as const, models: [
+        { providerId: "native-provider", modelId: "allowed", displayName: "Remote model", efforts: ["low", "high"], supportsFast: true, supportsUltrafast: true },
+        { providerId: "native-provider", modelId: "standard", displayName: "Standard model" }] };
     const load = vi.fn<NonNullable<AppController["listCollaborationExecutionTargets"]>>()
       .mockResolvedValueOnce({ devices: [device] })
-      .mockResolvedValueOnce({ devices: [], catalog: { serverId: "build-service", supportsWorkerCommands: true, targets: [project] } });
+      .mockResolvedValueOnce({ devices: [], catalog: { serverId: "build-service", supportsWorkerCommands: true, supportsWorkerDirectory: true, targets: [project] } });
     const confirmed = { id: "worker-at-build", deviceId: device.route.targetDeviceId, deviceName: device.name, label: "Build reviewer",
-      role: "review", sessionId: "remote-session", revision: 3n, state: "ready" as const, lastQueueItemId: "remote-queue" };
+      role: "review", sessionId: "remote-session", revision: 3n, state: "ready" as const, lastQueueItemId: "remote-queue",
+      effort: "high", fastMode: "ultrafast" as const, permissionMode: "auto" as const, executionDeviceReachable: false,
+      workingDirectory: "/projects/bound-review" };
     const manage = vi.fn<NonNullable<AppController["managePairedWorker"]>>()
       .mockRejectedValueOnce(new Error("Receipt lost"))
+      .mockResolvedValueOnce({ ...tree({ pairedWorkers: [{ ...confirmed, state: "released", openingRejected: true }] }), openingRejected: true })
       .mockResolvedValueOnce(tree({ pairedWorkers: [confirmed] }))
-      .mockResolvedValueOnce(tree({ pairedWorkers: [{ ...confirmed, state: "released", revision: 4n }] }));
+      .mockResolvedValueOnce(tree({ pairedWorkers: [{ ...confirmed, state: "released", revision: 4n, executionDeviceReachable: undefined, workingDirectory: undefined }] }));
     const localCreate = vi.fn<AppController["createCollaborationWorker"]>();
     await render(panel(controller({ listCollaborationExecutionTargets: load, managePairedWorker: manage, createCollaborationWorker: localCreate })));
     await act(async () => { button("collaboration.readExecutionComputers").click(); await settle(); });
@@ -105,23 +169,42 @@ describe("CollaborationGoalPanel", () => {
     await pick(0, device.route.targetDeviceId);
     await pick(1, project.targetId);
     await pick(2, JSON.stringify(["native-provider", "allowed"]));
+    await pick(3, "high"); await pick(4, "ultrafast"); await pick(5, "auto");
+    await pick(2, JSON.stringify(["native-provider", "standard"]));
+    expect(section.querySelectorAll("select")).toHaveLength(4);
+    expect(section.querySelectorAll("select")[3]?.value).toBe("ask");
+    expect(section.querySelector('option[value="bypassPermissions"]')).toBeNull();
+    await pick(2, JSON.stringify(["native-provider", "allowed"]));
+    await pick(3, "high"); await pick(4, "ultrafast"); await pick(5, "auto");
     const form = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
     const inputs = form.querySelectorAll("input");
     await act(async () => { changeValue(required(inputs[0]), confirmed.label); changeValue(required(inputs[1]), confirmed.role); });
+    await act(async () => changeValue(required(section.querySelector("input")), "/projects/build/review"));
     for (let attempt = 0; attempt < 2; attempt++) {
       await act(async () => { button("collaboration.addPairedWorker", form).click(); await settle(); });
       if (attempt === 0) expect(host.textContent).toContain("Receipt lost");
     }
     const original = manage.mock.calls[0]!;
     expect(manage.mock.calls[1]!.slice(0, 3)).toEqual(original.slice(0, 3));
+    expect(host.textContent).toContain("collaboration.pairedOpenRejected");
+    expect(required(inputs[0]).value).toBe(confirmed.label);
+    await act(async () => { button("collaboration.addPairedWorker", form).click(); await settle(); });
+    expect(manage.mock.calls[2]![1]).not.toBe(original[1]);
+    expect(manage.mock.calls[2]![2]).toEqual(original[2]);
     expect(original[2]).toEqual({ kind: "open", device: device.route, serverId: "build-service", project,
-      providerId: "native-provider", modelId: "allowed", label: confirmed.label, role: confirmed.role, initialTask: "" });
+      providerId: "native-provider", modelId: "allowed", effort: "high", fastMode: "ultrafast", permissionMode: "auto",
+      label: confirmed.label, role: confirmed.role, initialTask: "", workingDirectory: "/projects/build/review" });
     expect(localCreate).not.toHaveBeenCalled();
     const row = required(host.querySelector<HTMLElement>('section[aria-label="Build reviewer"]'));
     expect(row.textContent).toContain(confirmed.lastQueueItemId);
+    expect(row.querySelector("h4")?.textContent).toContain("machine.offline");
+    expect(row.textContent).toContain("/projects/bound-review");
+    expect(row.textContent).toContain("high · controls.ultrafast · permission.auto");
     await act(async () => { button("collaboration.releaseBinding", row).click(); await settle(); });
-    expect(manage.mock.calls[2]![2]).toEqual({ kind: "release", worker: confirmed });
+    expect(manage.mock.calls[3]![2]).toEqual({ kind: "release", worker: confirmed });
     expect(row.textContent).toContain("collaboration.pairedState.released");
+    expect(row.textContent).not.toContain("machine.offline");
+    expect(row.textContent).not.toContain("/projects/bound-review");
   });
 
   it("submits the chosen project directory and source revision while retaining a failed worker draft", async () => {

@@ -1,4 +1,5 @@
 import type { PairedCredential } from "./network";
+import { validPairedOperation, type MobilePairedOperation } from "./mobile-paired-workers";
 import { parseSavedConnectionEntries, type SavedConnectionEntries } from '@joko/connection-transport/entries';
 import { parseDeviceAuthorizationDraft, parseDeviceTransportRequestDraft, type DeviceTransportRequestDraft, type DeviceAuthorizationDraft } from '@joko/connection-transport/device-authorization';
 import { normalizeEndpointTransport, rememberEndpointTransport, retainIrohRelayRequest, selectEndpointTransport, trustedEndpointTransport, type EndpointTransportKind, type RetainedIrohRelayRequest } from '@joko/connection-transport/trust';
@@ -31,7 +32,7 @@ export interface PendingOperation {
     | "session-shell" | "session-reset" | "session-review" | "session-clone" | "session-fork" | "session-side-chat" | "session-rewind" | "workspace-rewind"
     | "task-tag"
     | "objective-set" | "objective-pause" | "objective-resume" | "objective-clear"
-    | "collaboration-enable" | "collaboration-create" | "collaboration-release" | "collaboration-archive" | "collaboration-end"
+    | "collaboration-enable" | "collaboration-create" | "collaboration-release" | "collaboration-archive" | "collaboration-end" | "collaboration-paired"
     | "schedule-run" | "schedule-enable" | "schedule-run-restart" | "schedule-run-read"
     | "schedule-runs-read" | "schedule-all-read" | "schedule-run-delete"
     | "schedule-create" | "schedule-update" | "schedule-delete" | "schedule-promote"
@@ -40,6 +41,8 @@ export interface PendingOperation {
     | "extension-setup-begin" | "extension-setup-interaction" | "extension-setup-credential"
     | "extension-setup-complete" | "extension-setup-cancel" | "extension-setup-revoke";
   readonly sessionId?: string;
+  readonly collaborationOwnerDigest?: string;
+  readonly pairedOperation?: MobilePairedOperation;
   readonly runId?: string;
   readonly eventId?: string;
   readonly sourceMessageId?: string;
@@ -527,7 +530,7 @@ function isPending(value: unknown): value is PendingOperation {
       "queue-cancel", "queue-edit-lock", "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-resume", "queue-retry",
       "interaction-resolve", "interaction-dismiss", "session-model", "session-permission", "session-plan", "session-compact", "session-stop",
       "task-tag", "objective-set", "objective-pause", "objective-resume", "objective-clear",
-      "collaboration-enable", "collaboration-create", "collaboration-release", "collaboration-archive", "collaboration-end",
+      "collaboration-enable", "collaboration-create", "collaboration-release", "collaboration-archive", "collaboration-end", "collaboration-paired",
       "session-branch", "session-shell", "session-reset", "session-review", "session-clone", "session-fork", "session-side-chat", "session-rewind", "workspace-rewind", "schedule-run", "schedule-enable",
       "schedule-run-restart", "schedule-run-read", "schedule-runs-read", "schedule-all-read",
       "schedule-run-delete", "schedule-create", "schedule-update", "schedule-delete", "schedule-promote",
@@ -601,6 +604,9 @@ function isPending(value: unknown): value is PendingOperation {
   if (String(record.kind).startsWith("objective-") && (!validReceiptIdentity(record.sessionId) || record.sourceGeneration === undefined)) return false;
   if (String(record.kind).startsWith("collaboration-") && (!validReceiptIdentity(record.sessionId) || record.sourceGeneration === undefined
     || record.backendId !== undefined || record.workspaceId !== undefined || record.changeSetId !== undefined)) return false;
+  if (record.collaborationOwnerDigest !== undefined && (!String(record.kind).startsWith("collaboration-") || record.kind === "collaboration-paired"
+    || record.taskJoinId !== undefined || typeof record.collaborationOwnerDigest !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(record.collaborationOwnerDigest))) return false;
+  if (record.kind === "collaboration-paired" ? !validPairedOperation(record.pairedOperation) || record.taskJoinId !== undefined : record.pairedOperation !== undefined) return false;
   if (["session-rewind", "workspace-rewind"].includes(String(record.kind)) && (!validReceiptIdentity(record.sessionId)
     || !validReceiptIdentity(record.eventId) || !validReceiptIdentity(record.targetId) || !validReceiptIdentity(record.backendId)
     || record.sourceGeneration === undefined)) return false;
@@ -639,7 +645,7 @@ function isPending(value: unknown): value is PendingOperation {
   if (!["schedule-create", "schedule-update", "schedule-project-reconcile", "session-rewind", "workspace-rewind", "session-fork", "session-side-chat"].includes(String(record.kind))
     && record.targetId !== undefined) return false;
   if (!["session-rewind", "workspace-rewind", "session-fork", "session-side-chat", "objective-set", "objective-pause", "objective-resume", "objective-clear",
-    "collaboration-enable", "collaboration-create", "collaboration-release", "collaboration-archive", "collaboration-end"].includes(String(record.kind))
+    "collaboration-enable", "collaboration-create", "collaboration-release", "collaboration-archive", "collaboration-end", "collaboration-paired"].includes(String(record.kind))
     && (record.backendId !== undefined || record.sourceGeneration !== undefined || record.workspaceId !== undefined || record.changeSetId !== undefined)) return false;
   if (String(record.kind).startsWith("objective-") && (record.backendId !== undefined || record.workspaceId !== undefined || record.changeSetId !== undefined)) return false;
   if (record.kind === "session-rewind" && (record.workspaceId !== undefined || record.changeSetId !== undefined)) return false;

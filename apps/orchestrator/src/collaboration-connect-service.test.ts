@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
-import { Code, type HandlerContext } from "@connectrpc/connect";
+import { Code, ConnectError, type HandlerContext } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { DEFAULT_COLLABORATION_SETTINGS } from "@joko/runtime-governance";
 import { OperationalStore } from "@joko/store";
@@ -24,6 +24,46 @@ afterEach(async () => {
 });
 
 describe("CollaborationService", () => {
+  it("returns a typed active label conflict and lets a replacement reuse its archived name without rebinding the first Session", async () => {
+    const { manager, leadSessionId, leadGeneration } = await createFixture();
+    const service = createCollaborationConnectService(manager, () => undefined);
+    const { goal } = manager.createGoal({ operationId: "label-goal", leadSessionId, expectedSessionGeneration: leadGeneration, title: "Team", objective: "Review" });
+    const input = (operationId: string, label: string) => create(contract.CreateCollaborationWorkerRequestSchema, {
+      operationId, goalId: goal.id, callerLeadSessionId: leadSessionId,
+      expectedGoalRevision: revision(manager.getTreeForSession(goal.id, leadSessionId).goal.revision),
+      label, role: "review", assignment: "", targetId: "target-one", permissionMode: contract.PermissionMode.ASK
+    });
+    const original = input("first-worker", "Review"), first = (await service.createCollaborationWorker(original, context())).worker!;
+    const error = await Promise.resolve().then(() => service.createCollaborationWorker(create(contract.CreateCollaborationWorkerRequestSchema,
+      { ...original, operationId: "competing-worker", label: "review" }), context()))
+      .catch((value: unknown) => ConnectError.from(value));
+    expect(error).toBeInstanceOf(ConnectError);
+    expect((error as ConnectError).code).toBe(Code.AlreadyExists);
+    expect((error as ConnectError).findDetails(contract.ErrorInfoSchema)).toMatchObject([{ code: "DUPLICATE_LABEL" }]);
+    expect(manager.getTreeForSession(goal.id, leadSessionId).workers).toHaveLength(1);
+    const stopped = await service.stopCollaborationWorker(create(contract.StopCollaborationWorkerRequestSchema, { operationId: "stop-first", workerId: first.workerId,
+      callerLeadSessionId: leadSessionId, expectedRevision: first.revision, expectedSessionGeneration: first.sessionGeneration }), context());
+    await service.archiveCollaborationWorker(create(contract.ArchiveCollaborationWorkerRequestSchema, { operationId: "archive-first",
+      workerId: first.workerId, callerLeadSessionId: leadSessionId, expectedRevision: stopped.worker!.revision }), context());
+    await expect(service.createCollaborationWorker(create(contract.CreateCollaborationWorkerRequestSchema,
+      { ...original, operationId: "stale-archived-name" }), context())).rejects.toMatchObject({ code: Code.Aborted });
+    expect(manager.getTreeForSession(goal.id, leadSessionId).workers[0]?.label).toBe("Review");
+    const replacement = (await service.createCollaborationWorker(input("fresh-worker", "review"), context())).worker!;
+    expect(replacement.label).toBe("review"); expect(replacement.workerId).not.toBe(first.workerId); expect(replacement.sessionId).not.toBe(first.sessionId);
+    const replay = (await service.createCollaborationWorker(original, context())).worker!;
+    expect(replay).toMatchObject({ workerId: first.workerId, sessionId: first.sessionId, status: contract.CollaborationWorkerStatus.ARCHIVED });
+    expect(replay.label).toMatch(/^Review~/u);
+    expect(manager.getTreeForSession(goal.id, leadSessionId).workers).toHaveLength(2);
+    const another = (await service.createCollaborationWorker(input("another-worker", "Author"), context())).worker!;
+    const rename = (operationId: string) => service.updateCollaborationWorker(create(contract.UpdateCollaborationWorkerRequestSchema, {
+      operationId, workerId: another.workerId, callerLeadSessionId: leadSessionId, expectedRevision: another.revision, label: "REVIEW" }), context());
+    await expect(Promise.resolve().then(() => rename("rename-occupied"))).rejects.toMatchObject({ code: Code.AlreadyExists });
+    const released = await service.stopCollaborationWorker(create(contract.StopCollaborationWorkerRequestSchema, { operationId: "stop-replacement", workerId: replacement.workerId,
+      callerLeadSessionId: leadSessionId, expectedRevision: replacement.revision, expectedSessionGeneration: replacement.sessionGeneration }), context());
+    await service.archiveCollaborationWorker(create(contract.ArchiveCollaborationWorkerRequestSchema, { operationId: "archive-replacement",
+      workerId: replacement.workerId, callerLeadSessionId: leadSessionId, expectedRevision: released.worker!.revision }), context());
+    expect((await rename("rename-free")).worker).toMatchObject({ workerId: another.workerId, sessionId: another.sessionId, label: "REVIEW" });
+  });
   it("authenticates and projects the durable Goal, worker route, status tree, and Queue binding", async () => {
     const fixture = await createFixture();
     const authenticate = vi.fn(() => ({ connectionId: "connection-one" }));

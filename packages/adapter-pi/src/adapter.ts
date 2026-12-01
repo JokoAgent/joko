@@ -714,6 +714,7 @@ interface PiNativeUserOccurrence {
 }
 
 interface PiNativeLifecycle {
+  readonly id: string;
   readonly owner: PiNativeLifecycleParticipant;
   readonly participants: PiNativeLifecycleParticipant[];
   readonly pendingSteering: PiNativeLifecycleParticipant[];
@@ -1170,6 +1171,23 @@ export class PiBackendAdapter implements
     }
     await this.#compactAtConfiguredThreshold(runtime, { ...context, binding: runtime.binding });
     return this.inspectSession(runtime.binding, { ...context, binding: runtime.binding });
+  }
+
+  captureSteerTurnId(sessionId: string, owner: import("@joko/core").NativeTurnOwner): string | undefined {
+    const runtime = this.#runtimes.get(sessionId), lifecycle = runtime?.lifecycle;
+    const source = lifecycle?.owner.context;
+    return runtime && !runtime.transport.closed && !runtime.abortRequested && lifecycle?.agentStarted && !lifecycle.settlementReceived
+      && source?.generation === owner.generation && source.inputQueueItemId === owner.queueItemId && source.inputAttemptId === owner.attemptId
+      ? lifecycle.id : undefined;
+  }
+
+  async readLiveTurnRunning(binding: NativeSessionBinding, context: AdapterContext): Promise<boolean | undefined> {
+    const runtime = this.#runtimes.get(context.sessionId);
+    if (!runtime?.ready || runtime.transport.closed || !sameNativeBinding(runtime.binding, binding)) return undefined;
+    const result = await runtime.transport.request({ type: "get_state" }, { signal: context.signal });
+    const state = responseData(result);
+    if (this.#runtimes.get(context.sessionId) === runtime && !runtime.transport.closed && sameNativeBinding(runtime.binding, binding)
+      && isRecord(state) && typeof state.isStreaming === "boolean") return state.isStreaming;
   }
 
   async inspectSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState> {
@@ -1633,6 +1651,7 @@ export class PiBackendAdapter implements
       await this.#compactAtConfiguredThreshold(runtime, context);
       runtime.abortRequested = false;
       lifecycle = {
+        id: randomUUID(),
         owner: participant,
         participants: [participant],
         pendingSteering: [],
@@ -1648,7 +1667,8 @@ export class PiBackendAdapter implements
       runtime.translator.setContext(participant.context);
     } else {
       const activeLifecycle = runtime.lifecycle;
-      if (runtime.abortRequested || activeLifecycle === undefined || activeLifecycle.settlementReceived) {
+      if (runtime.abortRequested || activeLifecycle === undefined || activeLifecycle.settlementReceived
+        || input.nativeSteerTarget && this.captureSteerTurnId(context.sessionId, input.nativeSteerTarget) !== input.nativeSteerTarget.nativeTurnId) {
         throw inactiveContinuationError(input.disposition);
       }
       const state = dispatchState ?? await this.#requestState(runtime, context);

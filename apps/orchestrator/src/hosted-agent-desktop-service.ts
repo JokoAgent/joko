@@ -122,7 +122,8 @@ export class HostedAgentDesktopDelegates {
         if (devicePeerNativeAgentMethodEffect(request.method) === undefined || request.requestBytes.byteLength > DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES) {
           throw new ConnectError("The native request is invalid.", Code.InvalidArgument);
         }
-        const bytes = await entry.port.invoke(request.method, request.requestBytes, context.signal, { controllerDeviceId: request.controllerDeviceId });
+        const bytes = await entry.port.invoke(request.method, request.requestBytes, context.signal, { controllerDeviceId: request.controllerDeviceId,
+          ...(request.method === contract.HostedAgentPeerMethod.WORKER_COMMAND && request.workerSource && { workerSource: request.workerSource }) });
         this.#assertAuthority(entry.authority);
         if (bytes.byteLength > DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES) throw new ConnectError("The native response is too large.", Code.ResourceExhausted);
         return create(contract.InvokeDesktopHostedAgentDelegateResponseSchema, { format: FORMAT, responseBytes: bytes });

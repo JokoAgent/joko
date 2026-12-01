@@ -185,6 +185,13 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
   async inspectSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState> {
     const active = await this.#ready(context, binding); return this.#state(active, context);
   }
+  async readLiveTurnRunning(binding: NativeSessionBinding, context: AdapterContext): Promise<boolean | undefined> {
+    const active = this.#active(context, binding);
+    if (active.idleClosed) return false;
+    if (active.idleRelease) return undefined;
+    const value = await active.connection.client.call(active.runId, randomUUID(), { kind: "turn_activity" }, context.signal);
+    if (this.#active(context, binding) === active && !active.idleRelease && !active.idleClosed && typeof value === "boolean") return value;
+  }
   async detachSession(binding: NativeSessionBinding, context: AdapterContext): Promise<void> { await this.closeSession(binding, context); }
   async closeSession(binding: NativeSessionBinding, context: AdapterContext): Promise<void> {
     this.#parse(binding, context); const pending = this.#opening.get(context.sessionId);

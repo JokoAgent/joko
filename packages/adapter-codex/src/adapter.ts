@@ -1723,6 +1723,13 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     }
   }
 
+  readLiveTurnRunning(binding: NativeSessionBinding, context: AdapterContext): boolean | undefined {
+    const runtime = this.#sessions.get(context.sessionId);
+    if (!runtime || binding.generation !== context.generation || threadIdFromBinding(binding) !== runtime.threadId
+      || !this.#matchesCoreFence(runtime, context) || !this.#isRuntimeCurrent(runtime, runtime.hostGeneration)) return undefined;
+    return runtimeHasProductWork(runtime);
+  }
+
   async inspectSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState> {
     this.#assertOpen();
     this.#assertContextTarget(context, context.target);

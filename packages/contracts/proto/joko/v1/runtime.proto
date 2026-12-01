@@ -420,6 +420,18 @@ message Session {
   optional bool inbox_snooze_allowed = 35;
   // Present when the native engine negotiates an independent catalog for this Session.
   SessionModelCatalog model_catalog = 36;
+  // Execution-owner display metadata from the original authenticated opening.
+  SessionPairedWorkerOrigin paired_worker_origin = 37;
+}
+
+message PairedWorkerSourceLabels {
+  string device_name = 1;
+  string lead_title = 2;
+}
+
+message SessionPairedWorkerOrigin {
+  PairedWorkerSourceLabels source = 1;
+  bool released = 2;
 }
 
 message SessionModelCatalog {

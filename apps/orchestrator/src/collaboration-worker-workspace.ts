@@ -1,13 +1,16 @@
 import { execFile } from "node:child_process";
+import { realpathSync, statSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type { SessionDescriptor, TargetDescriptor } from "@joko/core";
-import { AuthorizationError, StoreError, type OperationalStore } from "@joko/store";
+import { AuthorizationError, StoreError, WORKER_WORKSPACE_BINDING_KEY, readWorkerWorkspaceBinding,
+  type WorkerWorkspaceBinding, type OperationalStore } from "@joko/store";
+
+export { WORKER_WORKSPACE_BINDING_KEY, readWorkerWorkspaceBinding, type WorkerWorkspaceBinding } from "@joko/store";
 
 const execute = promisify(execFile);
 export const WORKER_WORKSPACE_PLAN_KEY = "collaboration.worker-workspace-plan";
-export const WORKER_WORKSPACE_BINDING_KEY = "collaboration.worker-workspace";
 
 export interface WorkerWorkspaceRequest {
   readonly workingDirectory?: string;
@@ -21,6 +24,7 @@ export interface WorkerWorkspacePlan {
   readonly projectRoot: string;
   readonly directory: string;
   readonly realDirectory: string;
+  readonly pinProjectDirectory?: true;
   readonly createWorktree: boolean;
   readonly worktreeRoot?: string;
   readonly relativeDirectory?: string;
@@ -28,17 +32,6 @@ export interface WorkerWorkspacePlan {
   readonly sourceRef?: string;
   readonly sourceCommit?: string;
   readonly inherited?: { readonly sessionId: string; readonly generation: number; readonly worktreeLeaseId?: string };
-}
-export interface WorkerWorkspaceBinding {
-  readonly format: 1;
-  readonly owner?: "side_chat";
-  readonly targetId: string;
-  readonly workspaceId: string;
-  readonly path: string;
-  readonly projectRoot: string;
-  readonly targetRoot: string;
-  readonly inheritedSessionId?: string;
-  readonly inheritedWorktreeLeaseId?: string;
 }
 export interface WorkerWorkspaceView {
   readonly workingDirectory: string;
@@ -50,7 +43,7 @@ export interface WorkerWorkspaceView {
  * Resolve the actual lead checkout before choosing the default Git revision. */
 export async function planWorkerWorkspace(options: {
   readonly store: OperationalStore;
-  readonly lead: SessionDescriptor;
+  readonly lead?: SessionDescriptor;
   readonly target: TargetDescriptor;
   readonly request?: WorkerWorkspaceRequest;
   readonly captureLead?: () => { readonly root: string; readonly remote: boolean; readonly assertCurrent: () => void };
@@ -58,7 +51,7 @@ export async function planWorkerWorkspace(options: {
 }): Promise<WorkerWorkspacePlan | undefined> {
   const { store, lead, target, request } = options;
   options.signal?.throwIfAborted();
-  if (lead.remoteWorkspace !== undefined && request !== undefined) throw new StoreError("Worker project options require a local lead.");
+  if (lead?.remoteWorkspace !== undefined && request !== undefined) throw new StoreError("Worker project options require a local lead.");
   if (request === undefined && options.captureLead === undefined) return undefined;
   if (target.remoteWorkspace !== undefined) {
     if (request !== undefined) throw new StoreError("Worker project options require a local project.");
@@ -66,7 +59,7 @@ export async function planWorkerWorkspace(options: {
   }
   if (!target.trusted) throw new AuthorizationError("The worker project must be trusted.");
   const revision = store.getTarget(target.id).revision.toString();
-  const inherited = target.id === lead.targetId ? options.captureLead?.() : undefined;
+  const inherited = target.id === lead?.targetId ? options.captureLead?.() : undefined;
   if (inherited?.remote) throw new StoreError("A remote lead cannot select a local worker directory.");
   inherited?.assertCurrent();
   const projectRoot = await realpath(target.workspaceRoot);
@@ -101,7 +94,7 @@ export async function planWorkerWorkspace(options: {
   options.signal?.throwIfAborted();
   const plan: WorkerWorkspacePlan = { format: 1, targetId: target.id, targetRevision: revision, projectRoot,
     directory, realDirectory, createWorktree: request?.createWorktree === true, ...worktree,
-    ...(inherited === undefined ? {} : { inherited: { sessionId: lead.id, generation: lead.binding.generation,
+    ...(inherited === undefined || !lead ? {} : { inherited: { sessionId: lead.id, generation: lead.binding.generation,
       ...(lead.worktree === undefined ? {} : { worktreeLeaseId: lead.worktree.leaseId }) } }) };
   assertWorkerWorkspacePlan(store, plan);
   return plan;
@@ -142,23 +135,11 @@ export async function prepareWorkerRuntimeWorkspace(store: OperationalStore, pla
   assertWorkerWorkspacePlan(store, plan);
   return { format: 1, targetId: plan.targetId, workspaceId: worktree?.workspaceId ?? `workspace-worker-${sessionId}`, path, projectRoot: plan.projectRoot,
     targetRoot: store.getTarget(plan.targetId).descriptor.workspaceRoot,
+    ...(plan.pinProjectDirectory && { selectedDirectory: plan.directory }),
     ...(!plan.createWorktree && plan.inherited ? { inheritedSessionId: plan.inherited.sessionId,
       ...(plan.inherited.worktreeLeaseId === undefined ? {} : { inheritedWorktreeLeaseId: plan.inherited.worktreeLeaseId }) } : {}) };
 }
 
-export function readWorkerWorkspaceBinding(store: OperationalStore, sessionId: string): WorkerWorkspaceBinding | undefined {
-  const row = store.findSetting<WorkerWorkspaceBinding>("service", sessionId, WORKER_WORKSPACE_BINDING_KEY)?.value;
-  if (row === undefined) return undefined;
-  if (row.format !== 1 || !row.targetId || !row.workspaceId || !isAbsolute(row.path) || !isAbsolute(row.projectRoot) || !isAbsolute(row.targetRoot)) throw new StoreError("The worker workspace binding is invalid.");
-  if (row.owner !== undefined) {
-    const session = store.findSession(sessionId)?.descriptor;
-    if (row.owner !== "side_chat" || session?.derivationOrigin?.sideChat !== true
-      || session.derivationOrigin.sourceSessionId !== row.inheritedSessionId || session.targetId !== row.targetId) {
-      throw new StoreError("The side chat workspace reference lost its original owner.");
-    }
-  }
-  return row;
-}
 
 /** Call inside the original deferred Product adoption transaction. This is a
  * read-only reference to an existing checkout, never another writable lease. */
@@ -170,14 +151,16 @@ export function createSideChatWorkspaceReference(store: OperationalStore, source
     || current.binding.opaqueRef !== source.binding.opaqueRef || current.binding.generation !== source.binding.generation
     || current.binding.nativeSessionId !== source.binding.nativeSessionId) throw new AuthorizationError("The side chat workspace source changed.");
   const inherited = readWorkerWorkspaceBinding(store, current.id);
+  if (inherited && !workerDirectoryCurrent(inherited)) throw new AuthorizationError("The side chat workspace source changed.");
   const worktree = current.worktree;
   if (worktree?.remote !== undefined || worktree !== undefined && worktree.state !== "active") {
     throw new AuthorizationError("The side chat checkout is unavailable.");
   }
   const path = inherited?.path ?? worktree?.path;
-  if (path === undefined || path === target.workspaceRoot) return undefined;
+  if (path === undefined || path === target.workspaceRoot && inherited?.selectedDirectory === undefined) return undefined;
   const binding: WorkerWorkspaceBinding = { format: 1, owner: "side_chat", targetId: target.id,
-    workspaceId: `side-chat-${childSessionId}`, path, projectRoot: target.workspaceRoot, targetRoot: target.workspaceRoot,
+    workspaceId: `side-chat-${childSessionId}`, path, projectRoot: inherited?.projectRoot ?? target.workspaceRoot, targetRoot: target.workspaceRoot,
+    ...(inherited?.selectedDirectory && { selectedDirectory: inherited.selectedDirectory }),
     inheritedSessionId: source.id,
     ...(worktree === undefined ? inherited?.inheritedWorktreeLeaseId === undefined ? {}
       : { inheritedWorktreeLeaseId: inherited.inheritedWorktreeLeaseId } : { inheritedWorktreeLeaseId: worktree.leaseId }) };
@@ -185,11 +168,12 @@ export function createSideChatWorkspaceReference(store: OperationalStore, source
   return binding;
 }
 
+
 export function workerWorkspaceTarget(store: OperationalStore, session: SessionDescriptor, target: TargetDescriptor): TargetDescriptor {
   const binding = readWorkerWorkspaceBinding(store, session.id);
   if (!binding) return target;
   const project = store.getTarget(session.targetId).descriptor;
-  if (binding.targetId !== session.targetId || target.id !== project.id || !target.trusted || !project.trusted
+  if (!workerDirectoryCurrent(binding) || binding.targetId !== session.targetId || target.id !== project.id || !target.trusted || !project.trusted
     || target.remoteWorkspace !== undefined || project.remoteWorkspace !== undefined || project.workspaceRoot !== binding.targetRoot
     || target.workspaceRoot !== binding.targetRoot && target.workspaceRoot !== binding.path && target.workspaceRoot !== session.worktree?.path) {
     throw new AuthorizationError("The worker project is unavailable.");
@@ -199,6 +183,14 @@ export function workerWorkspaceTarget(store: OperationalStore, session: SessionD
     if (!source || source.worktree?.leaseId !== binding.inheritedWorktreeLeaseId) throw new AuthorizationError("The inherited worker checkout is unavailable.");
   }
   return { ...target, workspaceRoot: binding.path };
+}
+
+export function workerDirectoryCurrent(binding: WorkerWorkspaceBinding): boolean {
+  if (binding.selectedDirectory === undefined) return true;
+  try {
+    return realpathSync.native(binding.targetRoot) === binding.projectRoot && realpathSync.native(binding.selectedDirectory) === binding.path
+      && realpathSync.native(binding.path) === binding.path && workerPathWithin(binding.projectRoot, binding.path) && statSync(binding.path).isDirectory();
+  } catch { return false; }
 }
 
 export function workerPathWithin(root: string, path: string): boolean {

@@ -741,6 +741,8 @@ export interface BackendAdapter {
   /** An idle local runtime actually exited, so the same durable binding can be resumed before dispatch. */
   hasConfirmedIdleSessionExit?(sessionId: SessionId, binding: NativeSessionBinding): boolean;
   inspectSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState>;
+  /** Observe the original live turn without activating or resuming a native Session. */
+  readLiveTurnRunning?(binding: NativeSessionBinding, context: AdapterContext): boolean | undefined | Promise<boolean | undefined>;
   /**
    * Side-effect-free check of one exact old native binding before reconciling an
    * uncertain delete. `absent` must be backed by the adapter's own storage

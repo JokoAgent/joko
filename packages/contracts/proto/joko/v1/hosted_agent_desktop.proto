@@ -3,6 +3,7 @@ syntax = "proto3";
 package joko.v1;
 
 import "joko/v1/hosted_agent.proto";
+import "joko/v1/runtime.proto";
 
 // Main-process-only delegation to this managed Orchestrator's native factories.
 // Every method requires both the revocable owner bearer and the separate
@@ -46,6 +47,7 @@ message InvokeDesktopHostedAgentDelegateRequest {
   string controller_device_id = 3;
   HostedAgentPeerMethod method = 4;
   bytes request_bytes = 5;
+  PairedWorkerSourceLabels worker_source = 6;
 }
 message InvokeDesktopHostedAgentDelegateResponse { uint32 format = 1; bytes response_bytes = 2; }
 message CloseDesktopHostedAgentDelegateRequest { uint32 format = 1; string delegate_id = 2; }

@@ -234,13 +234,11 @@ export class DevicePeerOwner {
   captureBinding(
     controllerDeviceId: string,
     targetDeviceId: string,
-    requiredCapabilities: readonly DevicePeerCapability[] = REQUIRED_SELECTION_CAPABILITIES
+    requiredCapabilities: readonly DevicePeerCapability[] = REQUIRED_SELECTION_CAPABILITIES,
+    expectedRelation?: { readonly relationId: string; readonly relationRevision: string }
   ): DevicePeerAuthority {
-    const controller = this.#store.getDevice(controllerDeviceId);
-    const target = this.#store.getDevice(targetDeviceId);
-    const relation = this.#store.getDeviceControlRelation(controller.id, target.id);
+    const { controller, target, relation } = originalDeviceControlRelation(this.#store, controllerDeviceId, targetDeviceId, expectedRelation);
     const route = this.#routes.getRoute(target.id);
-    if (!relationIsEffective(controller, target, relation)) throw accessRevoked();
     if (route === undefined) throw routeUnavailable();
     if (!hasCapabilities(route.capabilities, requiredCapabilities)) throw capabilityUnavailable();
     return this.#authority(
@@ -575,6 +573,15 @@ function requireAgentDevice(device: DeviceRecord): void {
       "A Device peer route requires one active Desktop or service Device."
     );
   }
+}
+
+export function originalDeviceControlRelation(store: OperationalStore, controllerDeviceId: string, targetDeviceId: string,
+  expected?: { readonly relationId: string; readonly relationRevision: string }) {
+  const controller = store.getDevice(controllerDeviceId), target = store.getDevice(targetDeviceId);
+  const relation = store.getDeviceControlRelation(controller.id, target.id);
+  if (!relationIsEffective(controller, target, relation)) throw accessRevoked();
+  if (expected && (relationId(relation) !== expected.relationId || relation.revision.toString() !== expected.relationRevision)) throw staleAuthority();
+  return { controller, target, relation };
 }
 
 function relationIsEffective(

@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { assertPairedReportBinding } from "./paired-worker-controller.js";
+import { assertPairedReportBinding, pairedReportStillAuthorized } from "./paired-worker-controller.js";
 import { sessionReferenceMessage, truncateUnicodeText } from "./session-reference-text.js";
 import { capabilityNames, codexRetryProgressKind, portableSessionNativeFormat, queuePauseForStopReason, supportedExtraDirectoryAccessModes, taskMessageReferenceHref, validInputMessageReferences } from "@joko/contracts";
 import { MAXIMUM_EDITABLE_PLAN_LENGTH, modelPricesWithOverride, NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD, NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD,
@@ -219,6 +219,7 @@ import {
   type SessionRuntimePatch,
   type SessionRuntimeProfile
 } from "./session-runtime-control.js";
+import type { PairedWorkerRuntimeHandoffs } from "./paired-worker-runtime.js";
 import {
   isSafeSessionRuntimeRecoveryError,
   SESSION_RUNTIME_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS,
@@ -886,6 +887,9 @@ export interface EnqueueServiceInput {
   /** Trusted Partner service authority, persisted on the admitting Operation. */
   readonly partnerPrivateOrigin?: PartnerPrivateMessageOrigin;
   readonly collaborationReportOrigin?: CollaborationReportOrigin;
+  readonly workerReportDelivery?: "steer";
+  readonly assignmentWorkerId?: string;
+  readonly collaborationImageSelection?: string;
   readonly pairedWorkerReport?: { readonly deviceId: string; readonly serverId: string; readonly assignmentOperationId: string };
   readonly taskMessageOrigin?: TaskMessageOrigin;
   readonly overrides?: TurnExecutionOverrides;
@@ -1074,7 +1078,8 @@ export class SessionHost {
   readonly #inputHandoffAdmissions = new WeakSet<PromptInput>();
   #partnerHomeInputGuard: ((sessionId: string) => void) | undefined;
   #messagingQueueGuard: ((item: QueueItemRecord) => void) | undefined;
-  #pairedWorkerQueueGuard?: (item: QueueItemRecord) => void;
+  #pairedWorkerQueueGuard?: (item: QueueItemRecord, claiming?: boolean) => void;
+  #pairedWorkerRuntimeHandoffs?: PairedWorkerRuntimeHandoffs;
   #messagingToolReview: ((item: QueueItemRecord, request: import('@joko/core').NativeToolAuthorizationRequest) => import('@joko/core').NativeToolAuthorizationDecision) | undefined;
   #extensionTaskQueueGuard?: (item: QueueItemRecord) => void;
   #extensionTargetSteerFallback?: ExtensionTargetSteerFallback;
@@ -1193,6 +1198,7 @@ export class SessionHost {
   /** Prepared native snapshots become current only after their exact durable handoff is adopted. */
   readonly #preparedRuntimeHandoffPrompts = new Map<string, {
     readonly identity: string; readonly backendInstanceGeneration: number; readonly baseDigest: string; readonly text: string | undefined;
+    readonly workerResourceEpoch?: bigint;
   }>();
   readonly #resolveServiceRuntimeConfiguration: ((session: SessionDescriptor) => string | undefined) | undefined;
   readonly #prepareManagedProviderRuntime: ((context: AdapterContext) => Promise<void>) | undefined;
@@ -1248,10 +1254,12 @@ export class SessionHost {
     this.#providerGroups = runtime;
     this.#restoreProviderGroupRecoveries();
   }
-  collaborationGroupForSession(session: SessionDescriptor): ProviderGroupRuntime["store"] | undefined {
+  collaborationGroupForSession(session: SessionDescriptor, queuedDeviceMember?: string): ProviderGroupRuntime["store"] | undefined {
     const groups = this.#providerGroups, binding = groups?.store.collaborationBinding(session);
-    if (groups && binding && groups.allowsCollaborationMember(binding.memberKey, binding.backendId, binding.providerId, binding.modelId)) return groups.store;
+    if (groups && binding && groups.allowsCollaborationMember(binding.memberKey, binding.backendId, binding.providerId, binding.modelId, queuedDeviceMember)) return groups.store;
   }
+  collaborationRuntimeSources() { return this.#providerGroups?.sources() ?? []; }
+  setPairedWorkerRuntimeHandoffs(handoffs: PairedWorkerRuntimeHandoffs): void { this.#pairedWorkerRuntimeHandoffs = handoffs; }
   assertGroupWorkerCurrent(sessionId: string): void {
     const worker = this.#store.findCollaborationWorkerBySession(sessionId);
     if (!worker) return;
@@ -2744,6 +2752,19 @@ export class SessionHost {
     return this.#active.has(sessionId) || this.#activating.has(sessionId);
   }
 
+  async readLiveTurnRunning(sessionId: string, signal: AbortSignal): Promise<boolean | undefined> {
+    this.#assertOpen(); signal.throwIfAborted();
+    const stored = this.#store.getSession(sessionId), active = this.#active.get(sessionId);
+    if (!active) {
+      if (this.#activating.has(sessionId) || this.#store.listQueueItems({ sessionId, states: ["dispatching", "backend_accepted", "dispatch_unknown"], limit: 1 }).length) return undefined;
+      return false;
+    }
+    const binding = stored.descriptor.binding, context = this.contextFor(stored);
+    const running = await active.adapter.readLiveTurnRunning?.(binding, { ...context, signal: AbortSignal.any([signal, context.signal]) });
+    signal.throwIfAborted(); this.#assertOpen();
+    if (this.#active.get(sessionId) === active && sameNativeBinding(this.#store.getSession(sessionId).descriptor.binding, binding)) return running;
+  }
+
   sessionRuntimeFallbackEnabled(): boolean {
     this.#assertOpen();
     return this.#sessionRuntimeFallbackEnabled();
@@ -2779,6 +2800,7 @@ export class SessionHost {
     readonly source?: SessionRuntimeMutationSource;
     readonly assertAuthority?: () => void;
     readonly allowNativeProviderHandoff?: boolean;
+    readonly ownerOperationId?: string;
   }): Promise<SessionRuntimeMutationResult> {
     this.#assertOpen();
     if (!Number.isSafeInteger(input.expectedGeneration) || input.expectedGeneration < 0) {
@@ -2812,7 +2834,11 @@ export class SessionHost {
       if (handoff?.phase === "pending" && (input.patch.backendId === stored.descriptor.backendId
         || handoff.nativeProvider && routeExplicit && input.patch.backendId === undefined)) {
         this.#resolveRuntimeHandoffProfile(stored, input.patch, snapshot.effective ?? baseline);
-        this.#runtimeHandoffs.cancel(input.sessionId, snapshot.generation + 1); this.#preparedRuntimeHandoffPrompts.delete(input.sessionId);
+        this.#store.transaction(() => {
+          this.#runtimeHandoffs.cancel(input.sessionId, snapshot.generation + 1);
+          this.#pairedWorkerRuntimeHandoffs?.cancel(input.sessionId, snapshot.generation, input.ownerOperationId);
+        });
+        this.#preparedRuntimeHandoffPrompts.delete(input.sessionId);
         this.#sessionRuntimeControl.cancelPending(input.sessionId); handoff = undefined;
       }
       if (input.patch.backendId !== undefined && (input.patch.backendId !== stored.descriptor.backendId || handoff !== undefined)
@@ -3159,7 +3185,10 @@ export class SessionHost {
     this.#assertOpen();
     const stored = this.#store.getSession(sessionId);
     this.getSessionRuntimeControl(sessionId);
-    this.#runtimeHandoffs.cancel(sessionId, this.#sessionRuntimeControl.snapshot(sessionId, undefined).generation + 1);
+    this.#store.transaction(() => {
+      this.#runtimeHandoffs.cancel(sessionId, this.#sessionRuntimeControl.snapshot(sessionId, undefined).generation + 1);
+      this.#pairedWorkerRuntimeHandoffs?.discard(sessionId);
+    });
     this.#preparedRuntimeHandoffPrompts.delete(sessionId);
     const generation = this.#sessionRuntimeControl.recordUserSelection(sessionId);
     this.#clearSessionRuntimeRecovery(sessionId);
@@ -4075,20 +4104,20 @@ export class SessionHost {
       ? listAllRuns(this.#store, { sessionId, activeOnly: true })
       : [this.#store.getRun(expectedRunId)];
     for (const { descriptor } of runs) {
-      const target = this.captureLocalCodexSteer(session, descriptor);
+      const target = this.captureForegroundSteer(session, descriptor);
       if (target !== undefined) return { ...prompt, nativeSteerTarget: { ...target, allowManualPause } };
     }
-    throw inactiveCodexSteerTarget();
+    throw inactiveSteerTarget();
   }
 
-  private captureLocalCodexSteer(session: StoredSession, run: RunDescriptor): Omit<NonNullable<PromptInput["nativeSteerTarget"]>, "allowManualPause"> | undefined {
+  private captureForegroundSteer(session: StoredSession, run: RunDescriptor, allowServiceInput = false): Omit<NonNullable<PromptInput["nativeSteerTarget"]>, "allowManualPause"> | undefined {
     const { id, backendId, binding } = session.descriptor;
-    if (run.sessionId !== id || run.state !== "running" || run.source !== "user"
+    if (run.sessionId !== id || run.state !== "running" || !allowServiceInput && run.source !== "user"
       || run.parentRunId !== undefined || run.activeAttemptId === undefined) return undefined;
     const original = this.#store.findQueueItemByRunId(id, run.id);
     const active = this.#active.get(id);
     if (original === undefined || original.state !== "backend_accepted" || original.disposition !== "prompt"
-      || original.attemptId !== run.activeAttemptId || active === undefined || !this.isOwnerRunInput(original)
+      || original.attemptId !== run.activeAttemptId || active === undefined || !allowServiceInput && !this.isOwnerRunInput(original)
       || original.backendInstanceGeneration !== active.backendInstanceGeneration
       || this.#store.getBackend(backendId).descriptor.instanceGeneration !== active.backendInstanceGeneration) return undefined;
     const attempt = this.#store.getAttempt(run.activeAttemptId).descriptor;
@@ -4098,29 +4127,74 @@ export class SessionHost {
     return nativeTurnId === undefined ? undefined : { ...owner, runId: run.id, nativeTurnId };
   }
 
-  private isLocalCodexSteerCurrent(sessionId: string, target: NonNullable<PromptInput["nativeSteerTarget"]>): boolean {
+  private isOriginalSteerCurrent(sessionId: string, target: NonNullable<PromptInput["nativeSteerTarget"]>): boolean {
     const session = this.#store.getSession(sessionId);
+    if (target.queueSelectionOperationId) {
+      const selected = this.#store.selectedCollaborationSteer(target.queueSelectionOperationId);
+      if (!selected || selected.sessionId !== sessionId || (target.assignmentWorkerId
+        ? this.#store.readQueuedAssignment(selected)?.workerId !== target.assignmentWorkerId || !this.isCurrentWorkerAssignment(sessionId, target.assignmentWorkerId, selected.id)
+        : !this.#store.currentCollaborationReport(selected, (origin, source) => pairedReportStillAuthorized(this.#store, origin, source)))) return false;
+    }
     const run = this.#store.findRun(target.runId)?.descriptor;
-    const live = run === undefined || !this.isOrdinaryLocalCodexSession(session) ? undefined : this.captureLocalCodexSteer(session, run);
+    const eligible = target.assignmentWorkerId ? this.isCurrentWorkerAssignment(sessionId, target.assignmentWorkerId, target.queueItemId)
+      : target.workerReport ? this.isOrdinaryLocalSession(session) : this.isOrdinaryLocalCodexSession(session);
+    const live = run && eligible ? this.captureForegroundSteer(session, run, Boolean(target.assignmentWorkerId || target.workerReport)) : undefined;
     return live !== undefined && live.queueItemId === target.queueItemId && live.attemptId === target.attemptId
       && live.generation === target.generation && live.nativeTurnId === target.nativeTurnId;
   }
 
-  private failRetiredLocalCodexSteer(item: QueueItemRecord): void {
-    this.#store.transaction(store => {
+  private retireSteer(item: QueueItemRecord): boolean {
+    const retiredOrChanged = this.#store.transaction(store => {
       const current = store.getQueueItem(item.id);
-      if (current.revision !== item.revision || current.state !== "accepted") return;
+      if (current.revision !== item.revision || current.state !== "accepted") return true;
+      const target = current.body.nativeSteerTarget;
+      const collaboration = target?.workerReport || target?.assignmentWorkerId;
+      if (collaboration && (current.editLocked || store.getQueueControl(item.sessionId).interactionLocked)) return false;
       const attempt = current.attemptId === undefined ? undefined : store.getAttempt(current.attemptId).descriptor;
       const currentGeneration = store.getSession(item.sessionId).descriptor.binding.generation;
       const retired = attempt !== undefined && attempt.generation !== currentGeneration;
-      const error = inactiveCodexSteerTarget().publicError;
+      if (!retired && collaboration && this.retainCollaborationInput(current)) return true;
+      const error = inactiveSteerTarget(target).publicError;
       const traceId = `dispatch:${item.id}:original-steer-retired`;
       store.updateQueueState({ queueItemId: item.id, state: "failed", error, traceId,
         ...(retired ? { projectionAttemptId: null } : {}) });
       store.updateRunState({ runId: item.runId, state: "failed", error, traceId, operationId: item.operationId,
         ...(attempt === undefined || retired ? {} : { activeAttemptId: attempt.id }) });
       if (attempt !== undefined) store.finishAttempt(attempt.id, error);
+      return true;
     });
+    if (!retiredOrChanged) this.scheduleQueueLockWakeup(item.sessionId);
+    return retiredOrChanged;
+  }
+
+  private isCurrentWorkerAssignment(sessionId: string, workerId: string, queueItemId: string): boolean {
+    const worker = this.#store.findCollaborationWorkerBySession(sessionId);
+    const dispatch = this.#store.findCollaborationDispatchByQueueItem(queueItemId);
+    if (!worker || worker.id !== workerId || worker.runtimeReleased || ["archived", "stopping", "stopped"].includes(worker.status)
+      || !dispatch || dispatch.workerId !== workerId || dispatch.goalId !== worker.goalId || dispatch.status !== "queued") return false;
+    const goal = this.#store.getCollaborationGoal(worker.goalId);
+    if (goal.status !== "active" || goal.leadSessionId !== dispatch.callerLeadSessionId) return false;
+    for (const [member, id] of [[worker, sessionId], [goal, goal.leadSessionId]] as const) {
+      const session = this.#store.getSession(id).descriptor, target = this.#store.getTarget(session.targetId);
+      if (session.archived || session.deletedAt !== undefined || !target.descriptor.trusted || isTargetDeleted(target)
+        || session.targetId !== member.targetId || session.backendId !== member.backendId || session.binding.generation !== member.sessionGeneration
+        || this.#store.getBackend(member.backendId).descriptor.instanceGeneration !== member.backendInstanceGeneration) return false;
+    }
+    return true;
+  }
+
+  private retainCollaborationInput(item: QueueItemRecord, error?: PublicError): boolean {
+    const id = item.body.nativeSteerTarget?.assignmentWorkerId;
+    if (!id) return this.#store.retainWorkerReportAsPrompt(item, error, (origin, source) => pairedReportStillAuthorized(this.#store, origin, source));
+    const operation = this.#store.getOperation(item.operationId);
+    const dispatch = this.#store.findCollaborationDispatchByQueueItem(item.id);
+    const selection = item.body.nativeSteerTarget?.queueSelectionOperationId;
+    if (operation.kind !== "service_send_input" || !isRecord(operation.body) || (selection
+      ? this.#store.selectedCollaborationSteer(selection)?.id !== item.id || this.#store.readQueuedAssignment(item)?.workerId !== id
+      : operation.body["assignmentWorkerId"] !== id)
+      || !dispatch || operation.body["originSessionId"] !== dispatch.callerLeadSessionId
+      || !this.isCurrentWorkerAssignment(item.sessionId, id, item.id)) return false;
+    return this.#store.retainInactiveServiceSteer(item, error);
   }
 
   /** Called inside the caller's authorized Store transaction; no adapter effects run here. */
@@ -4302,10 +4376,55 @@ export class SessionHost {
   /** Host-owned input admission for service workflows such as a granted
    * Scheduler script capability. The mutation and queue item commit before
    * the adapter is allowed to observe the work. */
+  private collaborationPrompt(input: EnqueueServiceInput): PromptInput {
+    if (!input.workerReportDelivery && !input.assignmentWorkerId) return input.prompt;
+    if (input.source !== "system" || input.prompt.disposition !== "prompt" || (input.assignmentWorkerId
+      ? !input.taskMessageOrigin || !input.onAdmitted || input.workerReportDelivery : !input.collaborationReportOrigin)) {
+      throw new StoreError("Same-turn collaboration input requires its original Worker and Lead.");
+    }
+    const prior = this.#store.findOperation(input.operationId);
+    if (prior) {
+      const body = prior.body as { sessionId?: string; workerReportDelivery?: string; assignmentWorkerId?: string; prompt?: PromptInput };
+      if (prior.kind !== "service_send_input" || body.sessionId !== input.sessionId
+        || body.workerReportDelivery !== input.workerReportDelivery || body.assignmentWorkerId !== input.assignmentWorkerId) {
+        throw new StoreError("The collaboration operation belongs to a different delivery.");
+      }
+      const target = body.prompt?.nativeSteerTarget;
+      return target ? { ...input.prompt, disposition: "steer", nativeSteerTarget: target } : input.prompt;
+    }
+    if (this.#store.countQueueItems({ sessionId: input.sessionId, states: ["accepted"] })) return input.prompt;
+    const result = this.captureCollaborationSteer(input.sessionId, input.assignmentWorkerId);
+    return "target" in result ? { ...input.prompt, disposition: "steer", nativeSteerTarget: result.target } : input.prompt;
+  }
+
+  captureCollaborationSteer(sessionId: string, workerId?: string):
+    { target: NonNullable<PromptInput["nativeSteerTarget"]> } | { reason: "NO_ACTIVE_TURN" | "STEER_UNSUPPORTED" | "INPUT_BOUNDARY_BUSY" } {
+    const session = this.#store.getSession(sessionId), controls = this.#store.getQueueControl(sessionId);
+    const local = workerId ? !session.descriptor.remoteWorkspace && !this.#store.getTarget(session.descriptor.targetId).descriptor.remoteWorkspace
+      : this.isOrdinaryLocalSession(session);
+    if (!local || this.#store.getBackend(session.descriptor.backendId).descriptor.capabilities.get("turn.steer")?.supported !== true) return { reason: "STEER_UNSUPPORTED" };
+    if (controls.paused || controls.interactionLocked || this.#store.findAcceptedNativeSteer(sessionId, false)
+      || this.#store.countQueueItems({ sessionId, states: ["dispatching", "dispatch_unknown"] })
+      || this.#store.listInteractions({ sessionId, status: "open", limit: 1 }).length) return { reason: "INPUT_BOUNDARY_BUSY" };
+    for (const { descriptor } of listAllRuns(this.#store, { sessionId, activeOnly: true })) {
+      const target = this.captureForegroundSteer(session, descriptor, true);
+      if (!target) continue;
+      if (workerId && !this.isCurrentWorkerAssignment(sessionId, workerId, target.queueItemId)) continue;
+      return { target: { ...target, allowManualPause: false, ...(workerId ? { assignmentWorkerId: workerId } : { workerReport: true }) } };
+    }
+    return { reason: "NO_ACTIVE_TURN" };
+  }
+
+  async dispatchSelectedCollaborationSteer(operationId: string): Promise<void> {
+    const selected = this.#store.selectedCollaborationSteer(operationId);
+    if (selected?.state === "accepted") await this.drain(selected.sessionId);
+    else if (selected?.state === "dispatching") await this.currentQueueDrain(selected.sessionId);
+  }
+
   enqueueServiceInput(input: EnqueueServiceInput): OperationExecution<EnqueueResult> {
     this.#assertOpen();
     if (input.prompt.inputHandoffContinuation && !this.#inputHandoffAdmissions.has(input.prompt)) throw new StoreError("Input handoff completion requires its original coordinator scope.");
-    const acceptedPrompt = this.canonicalQueuedPrompt(input.sessionId, input.prompt);
+    const acceptedPrompt = this.canonicalQueuedPrompt(input.sessionId, this.collaborationPrompt(input));
     assertPromptInlineTextRanges(acceptedPrompt);
     this.assertInputCapabilities(input.sessionId, acceptedPrompt);
     const protectedRequestId = input.protectedMessagingRequestId;
@@ -4385,6 +4504,9 @@ export class SessionHost {
           ...(input.silentStopAuthority === undefined ? {} : { silentStopAuthority: input.silentStopAuthority }),
           ...(input.partnerPrivateOrigin === undefined ? {} : { partnerPrivateOrigin: input.partnerPrivateOrigin }),
           ...(input.collaborationReportOrigin === undefined ? {} : { collaborationReportOrigin: input.collaborationReportOrigin }),
+          ...(input.workerReportDelivery && { workerReportDelivery: input.workerReportDelivery }),
+          ...(input.assignmentWorkerId && { assignmentWorkerId: input.assignmentWorkerId }),
+          ...(input.collaborationImageSelection && { collaborationImageSelection: input.collaborationImageSelection }),
           ...(input.pairedWorkerReport === undefined ? {} : { pairedWorkerReport: input.pairedWorkerReport }),
           ...(input.taskMessageOrigin === undefined ? {} : { taskMessageOrigin: input.taskMessageOrigin }),
           ...(input.overrides === undefined ? {} : { overrides: input.overrides })
@@ -5419,6 +5541,16 @@ export class SessionHost {
     const operation = this.#store.findOperation(item.operationId);
     return operation?.connectionId !== undefined && operation.status === "completed"
       && (operation.kind === "sendInput" || operation.kind === "send_input");
+  }
+
+  /** Expose the text of ordinary user and scheduled inputs to the original Lead. */
+  collaborationQueueAuthor(item: QueueItemRecord): "user" | "scheduler" | undefined {
+    if (this.isOwnerRunInput(item)) return "user";
+    if (this.#store.getRun(item.runId).descriptor.source !== "schedule") return undefined;
+    const occurrence = this.#store.findScheduleRunByRunId(item.runId);
+    const schedule = occurrence?.sessionId === item.sessionId && this.#store.findSchedule(occurrence.scheduleId);
+    if (schedule && !isPartnerRoutineSchedule(schedule)) return "scheduler";
+    return undefined;
   }
 
   captureOwnerInputConnection(sessionId: string, input: { id: string; runId: string; attemptId: string }) {
@@ -7194,6 +7326,7 @@ export class SessionHost {
     readonly nativeProvider?: boolean;
     readonly engineAccount?: EngineAccountHandoff;
     readonly pairedAccountQueueItemId?: string;
+    readonly ownerOperationId?: string;
     readonly onStaged?: () => void;
   }, stored: StoredSession, snapshot: SessionRuntimeControlSnapshot): SessionRuntimeMutationResult {
     this.#assertRuntimeHandoffSession(stored);
@@ -7205,6 +7338,7 @@ export class SessionHost {
     const source = input.source ?? "agent";
     this.#store.transaction(() => {
       input.onStaged?.();
+      this.#pairedWorkerRuntimeHandoffs?.stage(stored, snapshot.generation + 1, profile, input.ownerOperationId);
       this.#runtimeHandoffs.stage(input.sessionId, snapshot.generation + 1, profile, source, input.fresh, input.nativeProvider, input.pairedAccountQueueItemId);
       if (input.engineAccount) stageEngineAccountHandoff(this.#store, input.sessionId, input.engineAccount);
     });
@@ -7264,6 +7398,7 @@ export class SessionHost {
       releaseTargetAdmission = this.beginBackendAdmissionEffect(profile.backendId);
       const update = (next: PendingRuntimeHandoff): void => {
         assertAuthority?.(); assertAccountMove();
+        this.#pairedWorkerRuntimeHandoffs?.pending(stored, pending!.generation, profile);
         record = this.#runtimeHandoffs.transition(sessionId, pending!.generation, next); pending = record.pending!;
       };
       if (pending.phase === "pending") {
@@ -7285,13 +7420,15 @@ export class SessionHost {
         if (active !== undefined) {
           const sourcePrompt = this.#serviceRuntimePrompts.get(sessionId), sourceConfiguration = this.#serviceRuntimeConfigurations.get(sessionId);
           const lease = this.beginActiveBackendSideEffect(sessionId, active);
-          update({ ...pending, origin, phase: "effect", effect: "close" });
           try {
-            await active.adapter.closeSession(origin.binding, lease.context); this.assertActiveBackendSideEffectLease(lease);
+            update({ ...pending, origin, phase: "effect", effect: "close" });
+            try {
+              await active.adapter.closeSession(origin.binding, lease.context); this.assertActiveBackendSideEffectLease(lease);
+            } catch (error) {
+              if (!(error instanceof JokoError) || error.publicError.stateMayHaveChanged !== false) this.deleteActiveSession(sessionId, active);
+              throw error;
+            }
             this.deleteActiveSession(sessionId, active);
-          } catch (error) {
-            if (!(error instanceof JokoError) || error.publicError.stateMayHaveChanged !== false) this.deleteActiveSession(sessionId, active);
-            throw error;
           } finally {
             // Closing the old native runtime must not change the source
             // identity that the pending handoff still needs to prove.
@@ -7307,6 +7444,7 @@ export class SessionHost {
       const origin = pending.origin!;
       const assertSource = (): void => {
         assertAuthority?.(); assertAccountMove();
+        this.#pairedWorkerRuntimeHandoffs?.pending(stored, pending!.generation, profile);
         this.#assertOpen(); this.#store.assertSessionRuntimeHandoffSource(sessionId, origin);
         const current = this.#store.getSession(sessionId);
         this.#assertRuntimeHandoffSession(current);
@@ -7332,6 +7470,7 @@ export class SessionHost {
             toLabel: this.#store.getBackend(profile.backendId).descriptor.displayName, sessionId,
             mode: resumed ? "delta" : "full", workStateMessages: all, includeToolResults: true });
         const generation = origin.binding.generation + 1;
+        const workerResourceEpoch = this.#pairedWorkerRuntimeHandoffs?.hasIntent(sessionId) ? this.#resourceCatalogEpoch : undefined;
         const target = { ...this.targetForSession(stored), backendId: profile.backendId };
         const cachedPrompt = this.#serviceRuntimePrompts.get(sessionId);
         const baseDigest = privatePromptDigest(stored.descriptor.appendSystemPrompt);
@@ -7405,14 +7544,18 @@ export class SessionHost {
           await assertCurrent();
         }
         update({ ...pending, phase: "ready" });
-        if (this.#resolveServiceCreationPrompt !== undefined) this.#preparedRuntimeHandoffPrompts.set(sessionId, {
-          identity: JSON.stringify(pending), backendInstanceGeneration: targetBackendGeneration, baseDigest, text: targetPrompt
+        if (this.#resolveServiceCreationPrompt !== undefined || workerResourceEpoch !== undefined) this.#preparedRuntimeHandoffPrompts.set(sessionId, {
+          identity: JSON.stringify(pending), backendInstanceGeneration: targetBackendGeneration, baseDigest, text: targetPrompt,
+          ...(workerResourceEpoch !== undefined && { workerResourceEpoch })
         });
       }
       await assertCurrent();
       const generation = pending.generation;
       stored = this.#store.transaction(store => {
+        const workerIntent = this.#pairedWorkerRuntimeHandoffs?.pending(stored, generation, profile);
         const adopted = store.adoptSessionRuntimeHandoff(sessionId, generation);
+        this.#pairedWorkerRuntimeHandoffs?.adopt(store, workerIntent, adopted);
+        if (workerIntent && this.#providerGroups?.store.binding(sessionId)) this.#providerGroups.service.release(sessionId);
         if (engineMove) accountPool!.adoptHandoff(sessionId, engineMove);
         return adopted;
       });
@@ -7420,6 +7563,11 @@ export class SessionHost {
       if (preparedPrompt?.identity === JSON.stringify(pending) && preparedPrompt.backendInstanceGeneration === targetBackendGeneration) {
         if (preparedPrompt.text === undefined) this.#serviceRuntimePrompts.delete(sessionId);
         else this.#serviceRuntimePrompts.set(sessionId, { baseDigest: preparedPrompt.baseDigest, text: preparedPrompt.text });
+        if (preparedPrompt.workerResourceEpoch !== undefined) {
+          // The exact native generation just inspected here is still live.
+          // After a process restart there is no prepared owner to adopt.
+          this.setActiveSession(sessionId, this.activeSession(adapter, sessionId, targetBackendGeneration, preparedPrompt.workerResourceEpoch));
+        }
       }
       this.#preparedRuntimeHandoffPrompts.delete(sessionId);
       this.#sessionRuntimeControl.settlePending(sessionId, pending.generation);
@@ -15296,6 +15444,7 @@ export class SessionHost {
     const backendInstanceGeneration = this.requireAdapterGeneration(stored.descriptor.backendId, adapter);
     const resourceCatalogEpoch = this.#resourceCatalogEpoch;
     const previousBinding = stored.descriptor.binding;
+    const originalPairedWorker = this.#pairedWorkerRuntimeHandoffs?.coldAttachment(stored) === true;
     const sourceRevision = stored.revision;
     const previousUsage = this.#runtimeUsageReadings.get(sessionId);
     const previousUsageKey = JSON.stringify([stored.descriptor.backendId, previousBinding.generation, nativeBindingFingerprint(previousBinding.opaqueRef)]);
@@ -15320,7 +15469,7 @@ export class SessionHost {
           providerAuthenticationRouteId
         );
       } catch (error) {
-        if (!blankContinuityGapWithoutSideEffects(error)
+        if (originalPairedWorker || !blankContinuityGapWithoutSideEffects(error)
           || !this.#store.nativeBlankRecoveryEligible(sessionId)) throw error;
         const recovered = await this.reprovisionBlankNativeSession(
           stored,
@@ -15330,6 +15479,9 @@ export class SessionHost {
         stored = recovered.stored;
         state = recovered.state;
         reprovisionedBlank = true;
+      }
+      if (originalPairedWorker && (state.binding.opaqueRef !== previousBinding.opaqueRef || state.binding.nativeSessionId !== previousBinding.nativeSessionId)) {
+        throw new StoreError("The original Worker native Session could not be resumed.");
       }
       if (immutableSideChat && !sameNativeBinding(state.binding, stored.descriptor.binding)) {
         throw new StoreError("The native Side Chat did not confirm its original runtime binding.");
@@ -15820,6 +15972,11 @@ export class SessionHost {
     const preparation = this.#dispatchPreparations.get(item.sessionId);
     if (preparation?.queueItemId !== item.id) return undefined;
     return { phase: preparation.phase, settled: preparation.settled };
+  }
+
+  /** Observe admission already in progress without waking a held queue. */
+  currentQueueDrain(sessionId: string): Promise<void> | undefined {
+    return this.#drainSettlements.get(sessionId);
   }
 
   private beginDispatchPreparation(sessionId: string, queueItemId: string): DispatchPreparation {
@@ -16349,11 +16506,18 @@ export class SessionHost {
         ) return;
         let pending = this.nextQueueItemForDispatch(sessionId);
         if (pending === undefined) return;
-        if (pending.body.nativeSteerTarget !== undefined && !this.isLocalCodexSteerCurrent(sessionId, pending.body.nativeSteerTarget)) {
-          this.failRetiredLocalCodexSteer(pending);
+        if (pending.body.nativeSteerTarget !== undefined && !this.isOriginalSteerCurrent(sessionId, pending.body.nativeSteerTarget)) {
+          if (!this.retireSteer(pending)) return;
           continue;
         }
         if (this.localCodexPlanReviewBlocksDispatch(this.#store.getSession(sessionId))) return;
+        // The execution owner's staged Agent must take effect before any
+        // per-turn route, automatic group selection or delivery to the old Agent.
+        if (this.#pairedWorkerRuntimeHandoffs?.hasIntent(sessionId)) {
+          if (!this.#runtimeHandoffs.read(sessionId)?.pending || !await this.#applyPendingSessionRuntimeControl(sessionId, true)) return;
+          continue;
+        }
+        if (this.#pairedWorkerRuntimeHandoffs?.waitsForModelComputer(sessionId, pending.id)) return;
         if (this.#store.findMessagingInboundRequestByRunId(pending.runId)?.protectedContent === true
           && !this.#protectedMessagingPrompts.has(pending.id)) {
           this.#failExpiredApplicationInput(pending, protectedMessagingInputExpired().publicError);
@@ -16469,8 +16633,8 @@ export class SessionHost {
         pending = this.nextQueueItemForDispatch(sessionId);
         if (pending === undefined) return;
         const nativeSteer = pending.body.nativeSteerTarget;
-        if (nativeSteer !== undefined && !this.isLocalCodexSteerCurrent(sessionId, nativeSteer)) {
-          this.failRetiredLocalCodexSteer(pending);
+        if (nativeSteer !== undefined && !this.isOriginalSteerCurrent(sessionId, nativeSteer)) {
+          if (!this.retireSteer(pending)) return;
           continue;
         }
         // Classification/reordering awaited Backend state. Never let its
@@ -16539,12 +16703,14 @@ export class SessionHost {
                 expectedRevision: candidate.revision, traceId: `dispatch:${candidate.id}:settled-follow-up`
               });
             }
-            return store.claimNextQueueItem({
+            const claimed = store.claimNextQueueItem({
               sessionId,
               backendInstanceGeneration: claimBackendInstanceGeneration,
               ...(nativeSteer === undefined ? {} : { nativeSteerQueueItemId: candidate.id }),
               traceId: `dispatch:${candidate.id}`
             });
+            if (claimed) this.#pairedWorkerQueueGuard?.(claimed, true);
+            return claimed;
           });
         } catch (error) { scheduleGate?.release(pending.runId); throw error; }
         if (claimedItem === undefined) {
@@ -16586,7 +16752,7 @@ export class SessionHost {
             }
           }
           dispatchPreparation.cancellation.signal.throwIfAborted();
-          if (nativeSteer !== undefined && !this.isLocalCodexSteerCurrent(sessionId, nativeSteer)) throw inactiveCodexSteerTarget();
+          if (nativeSteer !== undefined && !this.isOriginalSteerCurrent(sessionId, nativeSteer)) throw inactiveSteerTarget(nativeSteer);
           if (active === undefined) throw new Error("Session activation returned no active runtime.");
           this.assertQueueProviderAuthentication(item, this.#store.getSession(sessionId));
           if (
@@ -16864,7 +17030,7 @@ export class SessionHost {
             ? scheduleNativeSubscriptionKey(scheduleAdmission.body["executionSnapshot"]) : undefined;
           const send = () => {
             telegramHistory?.assertCurrent();
-            if (nativeSteer !== undefined && !this.isLocalCodexSteerCurrent(sessionId, nativeSteer)) throw inactiveCodexSteerTarget();
+            if (nativeSteer !== undefined && !this.isOriginalSteerCurrent(sessionId, nativeSteer)) throw inactiveSteerTarget(nativeSteer);
             if (!reviewReadOnly && sending.adapter.sendWithDurableNativeDispatchFence !== undefined) {
               return sending.adapter.sendWithDurableNativeDispatchFence(dispatchBody, sendContext, async (preparation) => {
                 if (scheduleAccountKey !== undefined) {
@@ -17047,11 +17213,12 @@ export class SessionHost {
             this.#providerGroups?.service.turnSettled(sessionId, false);
             this.#providerGroups?.reporter.leasesChanged();
           }
-          if (dispatchPreparation.phase === "sending" && item.disposition === "steer"
-            && error instanceof JokoError && failure.code === "PI_STEER_REQUIRES_ACTIVE_RUN" && !uncertain
-            && this.#extensionTargetSteerFallback !== undefined
+          const collaborationSteer = nativeSteer?.workerReport || nativeSteer?.assignmentWorkerId;
+          if (item.disposition === "steer" && error instanceof JokoError && !uncertain
+            && (collaborationSteer && ["COLLABORATION_REPORT_TURN_ENDED", "COLLABORATION_ASSIGNMENT_TURN_ENDED", "PI_STEER_REQUIRES_ACTIVE_RUN", "NATIVE_STEER_NOT_ACTIVE", "CODEX_ACTIVE_TURN_REQUIRED"].includes(failure.code)
+              || dispatchPreparation.phase === "sending" && failure.code === "PI_STEER_REQUIRES_ACTIVE_RUN" && this.#extensionTargetSteerFallback)
             && this.#store.transaction(store => {
-              if (!this.#extensionTargetSteerFallback?.requeue(item, failure)) return false;
+              if (!(collaborationSteer ? this.retainCollaborationInput(item, failure) : this.#extensionTargetSteerFallback?.requeue(item, failure))) return false;
               removeNativeDispatchRecoveryEntry(store, sessionId, run.descriptor.id);
               return true;
             })) continue;
@@ -18344,7 +18511,7 @@ export class SessionHost {
   }
   setExtensionNativeToolAuthorization(factory: (sessionId: string) => import("@joko/core").NativeToolAuthorization | undefined): void { this.#extensionNativeToolAuthorization = factory; }
   setPartnerHomeInputGuard(guard: (sessionId: string) => void): void { this.#partnerHomeInputGuard = guard; }
-  setPairedWorkerQueueGuard(guard: (item: QueueItemRecord) => void): void { this.#pairedWorkerQueueGuard = guard; }
+  setPairedWorkerQueueGuard(guard: (item: QueueItemRecord, claiming?: boolean) => void): void { this.#pairedWorkerQueueGuard = guard; }
   setMessagingQueueGuard(guard: (item: QueueItemRecord) => void,
     review?: (item: QueueItemRecord, request: import('@joko/core').NativeToolAuthorizationRequest) => import('@joko/core').NativeToolAuthorizationDecision): void {
     this.#messagingQueueGuard = guard; this.#messagingToolReview = review;
@@ -18353,6 +18520,17 @@ export class SessionHost {
 
   async #assertApplicationQueueCurrent(item: QueueItemRecord): Promise<void> {
     this.assertGroupWorkerCurrent(item.sessionId);
+    if (item.body.disposition === "prompt" || item.body.nativeSteerTarget?.assignmentWorkerId) {
+      const dispatch = this.#store.findCollaborationDispatchByQueueItem(item.id);
+      if (dispatch) {
+        const operation = this.#store.getOperation(item.operationId);
+        if (isRecord(operation.body) && operation.body["assignmentWorkerId"] !== undefined
+          && (operation.body["assignmentWorkerId"] !== dispatch.workerId || operation.body["originSessionId"] !== dispatch.callerLeadSessionId
+            || !this.isCurrentWorkerAssignment(item.sessionId, dispatch.workerId, item.id))) {
+          throw new AuthorizationError("The original Lead no longer owns this Worker assignment.");
+        }
+      }
+    }
     this.#pairedWorkerQueueGuard?.(item);
     if (item.body.messagingOrigin) {
       if (!this.#messagingQueueGuard) throw new StoreError('The originating message channel is unavailable.');
@@ -22808,9 +22986,12 @@ export function withSessionReferenceCapability(descriptor: BackendDescriptor): B
   };
 }
 
-function inactiveCodexSteerTarget(): JokoError {
+function inactiveSteerTarget(target?: PromptInput["nativeSteerTarget"]): JokoError {
   return new JokoError({
-    code: "CODEX_ACTIVE_TURN_REQUIRED", message: "The original Codex turn selected for steering is no longer active.",
+    code: target?.assignmentWorkerId ? "COLLABORATION_ASSIGNMENT_TURN_ENDED" : target?.workerReport ? "COLLABORATION_REPORT_TURN_ENDED" : "CODEX_ACTIVE_TURN_REQUIRED",
+    message: target?.assignmentWorkerId ? "The Worker turn selected for this assignment is no longer active."
+      : target?.workerReport ? "The original Lead turn selected for this report is no longer active."
+      : "The original Codex turn selected for steering is no longer active.",
     phase: "dispatch", retryable: false, stateMayHaveChanged: false,
     recovery: "Select the current turn or send the input as a new prompt."
   });

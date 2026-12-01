@@ -56,10 +56,12 @@ export class ProviderGroupRuntime {
   readonly #remoteRunning = new Map<string, number>();
   readonly #options: ProviderGroupRuntimeOptions;
   nodeName(): string { return this.#options.nodeName(); }
-  allowsCollaborationMember(key: string, backendId: string, providerId: string, modelId: string): boolean {
+  allowsCollaborationMember(key: string, backendId: string, providerId: string, modelId: string, queuedDeviceMember?: string): boolean {
     const source = this.sources().find(row => row.key === key && row.backendId === backendId && row.providerId === providerId
-      && row.kind !== "share" && row.available && row.models.some(model => model.modelId === modelId));
+      && row.kind !== "share" && row.models.some(model => model.modelId === modelId));
     if (!source) return false;
+    if (source.kind === "device" && source.remotelyEnabled && source.key === queuedDeviceMember) return true;
+    if (!source.available) return false;
     source.assertCurrent();
     return true;
   }

@@ -184,7 +184,7 @@ const VISIBLE_EVENTS = new Set([
 function denied(): ConnectError { return new ConnectError("The requested data is outside this shared task.", Code.PermissionDenied); }
 export function minimizeSharedTaskSession(session: contract.Session, lease: TaskShareLease): contract.Session {
   if (session.sessionId !== lease.scope.sessionId) throw denied();
-  return create(contract.SessionSchema, { ...session, worktree: undefined, codeHostPullRequests: [],
+  return create(contract.SessionSchema, { ...session, pairedWorkerOrigin: undefined, worktree: undefined, codeHostPullRequests: [],
     nativeBinding: session.nativeBinding === undefined ? undefined : { ...session.nativeBinding, opaqueReference: `shared:${lease.scope.shareId}` } });
 }
 export function minimizeSharedTaskOperation(operation: contract.Operation, lease: TaskShareLease): contract.Operation {

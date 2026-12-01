@@ -400,11 +400,13 @@ export class RealPiSystemFixture {
     this.#closed = true;
     this.#providerResponseGate?.release();
     this.#removePairingListener();
-    await this.#linkspan.close();
-    await this.#publicServer.close();
-    await this.#internalServer?.close();
-    await this.application.close();
-    await closeHttpServer(this.#providerServer);
+    const errors: unknown[] = [];
+    for (const release of [() => this.application.hostedAgentSources?.releaseTransportSessions(), () => this.#linkspan.close(),
+      () => this.#publicServer.close(), () => this.#internalServer?.close(), () => this.application.close(), () => closeHttpServer(this.#providerServer)]) {
+      try { await release(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, "The Pi service fixture could not confirm resource cleanup.");
     if (options.removeRoot ?? this.#removeRootOnClose) {
       await rm(this.rootDirectory, { recursive: true, force: true, maxRetries: 3 });
     }

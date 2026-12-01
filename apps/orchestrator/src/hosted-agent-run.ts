@@ -56,7 +56,7 @@ export interface HostedAgentRunOptions {
 }
 interface CallReceipt { readonly digest: string; readonly result: Promise<unknown>; settled: boolean }
 const READ_ONLY_HOSTED_CALLS = new Set<HostedAgentCall["kind"]>([
-  "state", "commands", "resources", "tools", "tree", "history", "background_output", "workflow_progress"
+  "state", "turn_activity", "commands", "resources", "tools", "tree", "history", "background_output", "workflow_progress"
 ]);
 const MAXIMUM_OBSERVATION_RECEIPTS = 64;
 export class HostedAgentCleanupError extends Error {
@@ -533,6 +533,7 @@ export class HostedAgentRun {
       case "idle_release": return this.#releaseIdle(id, command.idleMinutes, context);
       case "idle_release_status": return this.#idleReleaseStatus(command.releaseCallId);
       case "state": return adapter.inspectSession(this.#binding!, context);
+      case "turn_activity": return await adapter.readLiveTurnRunning?.(this.#binding!, context) ?? null;
       case "send":
         if (this.#options.usage && !this.#usageTurn && !this.#activeProvider && command.input.disposition !== "steer") {
           const state = await adapter.inspectSession(this.#binding!, context); this.#assertCurrent();

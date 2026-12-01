@@ -67,7 +67,7 @@ export async function createDesktopHostedAgentDelegate(options: DesktopHostedAge
         throw new Error("Native Desktop request is invalid.");
       }
       const result = await client.invokeDesktopHostedAgentDelegate({ format: 1, delegateId, method, requestBytes: bytes,
-        controllerDeviceId: authority.controllerDeviceId }, { headers, signal: AbortSignal.any([lifetime.signal, signal]) });
+        controllerDeviceId: authority.controllerDeviceId, workerSource: authority.workerSource }, { headers, signal: AbortSignal.any([lifetime.signal, signal]) });
       lifetime.signal.throwIfAborted(); signal.throwIfAborted(); await assertCurrent();
       if (result.format !== 1 || result.responseBytes.byteLength > DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES) {
         throw new Error("Native Desktop response is invalid.");

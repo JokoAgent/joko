@@ -221,9 +221,8 @@ export async function runNodeDevicePeerAgentRoute(
       releaseBridge = options.bindWorkerBridge(async (request, signal) => {
         const active = AbortSignal.any([signal, routeController.signal]);
         await assertAuthority(options, active);
-        const receipt = await owner.forwardPairedWorkerTool(request, { signal: active });
-        await assertAuthority(options, active);
-        return receipt;
+        try { return await owner.forwardPairedWorkerTool(request, { signal: active }); }
+        finally { await assertAuthority(options, active); }
       });
     }
 

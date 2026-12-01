@@ -76,4 +76,25 @@ describe("worker capacity controller", () => {
     await expect(controller.acquire("goal-3", "worker-3")).rejects.toBeInstanceOf(WorkerHardLimitError);
     await controller.close();
   });
+
+  it("refuses to issue a lease when closed while an acquire sweep is awaiting", async () => {
+    let now = 1_000;
+    let finishRelease!: () => void;
+    const releasing = new Promise<void>((resolve) => { finishRelease = resolve; });
+    const controller = createWorkerCapacityController({
+      readSettings: () => ({ workerSoftLimit: 2, workerHardLimit: 2, workerIdleReleaseMinutes: 1 }),
+      releaseIdleWorker: async () => { await releasing; },
+      now: () => now,
+      idFactory: (() => { let id = 0; return () => `lease-${++id}`; })()
+    });
+    const first = await controller.acquire("owner", "one");
+    controller.markIdle(first.leaseId);
+    now += 60_001;
+    const pendingAcquire = controller.acquire("owner", "two");
+    const closing = controller.close();
+    finishRelease();
+    await expect(pendingAcquire).rejects.toThrow("closed");
+    await closing;
+    expect(controller.snapshot()).toMatchObject({ active: 0, idle: 0 });
+  });
 });
