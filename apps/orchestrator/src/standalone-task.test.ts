@@ -4,10 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create, toJson } from "@bufbuild/protobuf";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
-import { EventSchema, ListSessionTimelineResponseSchema, MessageRole, RunSchema, RunState, RunUsageSummarySchema, SessionService, type Event } from "@joko/contracts";
+import { publicNativeTurnError } from "@joko/adapter-codex";
+import { EventSchema, ListSessionTimelineResponseSchema, MessageRole, NativeMessageIdentitySchema, PartnerPrivateMessageOriginSchema,
+  RunSchema, RunState, RunUsageSummarySchema, SessionService, type Event } from "@joko/contracts";
 import { expect, it } from "vitest";
 import { exportStandaloneTimeline, standaloneTimeout, standaloneTrialUsage, waitForStandaloneTurn } from "./standalone-task.js";
 import { evaluationPlan, evaluationReport, pairedSummary, resolveEvaluationCell } from "./standalone-evaluation.js";
+import { standaloneExecutionClass, standaloneRetryLineage } from "./standalone-trial-retry.js";
+import { standaloneNativeIdentity, standaloneOperatorIdentity, standaloneRecoveredDispatch } from "./standalone-native-identity.js";
+import { NativeResponseIdentities } from "@joko/core";
+import type { OperationalStore, PersistedSessionEvent } from "@joko/store";
 import { discoverStandaloneCatalog, standaloneTransports } from "./standalone-catalog.js";
 import { generateFromPackage } from "./standalone-generate.js";
 import { readStandaloneProfile } from "./standalone-profile.js";
@@ -122,12 +128,143 @@ it("binds scored native trial receipts to the original manifest, model, pair and
   expect(evaluationReport(manifest, [legacy])).toMatchObject({ trialCount: 1, paired: { incompletePairCount: 1 } });
 });
 
+it("keeps native model observations on their original Session, Run and Attempt and separates operator assertions", () => {
+  const scope = { sessionId: "session", targetId: "workspace:claude-code", backendId: "claude-code" };
+  const observed = (model: string, id: string, runId = "first", attemptId = "original"): PersistedSessionEvent => {
+    const response = new NativeResponseIdentities();
+    response.observe(model, id);
+    return { ...scope, id, runId, attemptId, globalCursor: 1n, sequence: 1n, revision: 1n, emittedAt: 1, generation: 1, traceId: "native",
+      payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "answer" }] },
+      metadata: { namespace: scope.backendId, fields: response.metadata() } };
+  };
+  const run = { runId: "first", attemptId: "original", continuations: [{ runId: "recovery", attemptId: "successor" }] };
+  const sample = observed("native-a", "request-a");
+  const privateSample = observed("private-model", "private-request");
+  const privateOrigin = { messageId: "private", threadId: "thread", senderPartnerId: "from", recipientPartnerId: "to", senderDisplayName: "sender" };
+  const store = (events: PersistedSessionEvent[]): Pick<OperationalStore, "listEvents"> => ({ listEvents: () => events });
+  const mixed = store([sample, { ...observed("different-session", "secret"), sessionId: "other" },
+    { ...observed("different-target", "stale"), targetId: "stale" }, observed("wrong-run", "trace", "other"),
+    observed("wrong-attempt", "private", "first", "old"), { ...privateSample, payload: { type: "message_complete", role: "assistant", blocks: [], partnerPrivateOrigin: privateOrigin } },
+    observed("<synthetic>", "generated"), observed("native-a", "request-a", "recovery", "successor")]);
+  expect(standaloneNativeIdentity(mixed, scope, [run])).toEqual({ observedModels: ["native-a"], requestIds: ["request-a"], actualModelId: "native-a",
+    modelSource: "native-event", upstreamProvider: null, upstreamProviderSource: "unknown", requestIdsSource: "native-event", truncated: false, gatewayAttested: false });
+  const different = store([sample, observed("native-b", "request-b", "recovery", "successor")]);
+  expect(standaloneNativeIdentity(different, scope, [run])).toMatchObject({ actualModelId: null, observedModels: ["native-a", "native-b"], modelSource: "unknown" });
+  const recoveredHistory = store([{ ...sample, attemptId: undefined, operationId: "original-operation", metadata: { namespace: "claude-code.native_history", fields: {} },
+    payload: { type: "message_complete", role: "assistant", blocks: [], nativeHistory: { identity: { entryId: "recovered-entry" } },
+      modelSubstitution: { selectedModelId: "requested", actualModelId: "reported-model" } } }]);
+  expect(standaloneNativeIdentity(recoveredHistory, scope, [run]).actualModelId).toBeNull();
+  expect(standaloneNativeIdentity(recoveredHistory, scope, [{ ...run, recoveredDispatch: { operationId: "original-operation", attemptId: "dispatched" } }])).toMatchObject({
+    actualModelId: "reported-model", modelSource: "native-event" });
+  const asserted = standaloneOperatorIdentity({ JOKO_STANDALONE_ACTUAL_MODEL: "claimed", JOKO_STANDALONE_UPSTREAM_PROVIDER: "gateway" });
+  const claims = standaloneNativeIdentity(different, scope, [run], asserted);
+  expect(claims).toMatchObject({ actualModelId: "claimed", modelSource: "operator-asserted", observedModels: ["native-a", "native-b"],
+    upstreamProvider: "gateway", upstreamProviderSource: "operator-asserted", gatewayAttested: false });
+  expect(standaloneNativeIdentity(store([]), scope, [run])).toMatchObject({ actualModelId: null, observedModels: [], requestIds: [], modelSource: "unknown" });
+  const many = new NativeResponseIdentities();
+  for (let index = 0; index < 130; index++) many.observe("model-" + index, "request-" + index);
+  const bounded = standaloneNativeIdentity(store([{ ...sample, metadata: { namespace: scope.backendId, fields: many.metadata() } }]), scope, [run]);
+  expect(bounded).toMatchObject({ actualModelId: null, modelSource: "unknown", truncated: true });
+  expect(bounded.observedModels).toHaveLength(128);
+  expect(bounded.requestIds).toHaveLength(128);
+  expect(() => standaloneOperatorIdentity({ JOKO_STANDALONE_ACTUAL_MODEL: "untrusted\nvalue" })).toThrow("bounded");
+  expect(() => standaloneOperatorIdentity({ JOKO_STANDALONE_UPSTREAM_PROVIDER: "Bearer a-private-access-token" })).toThrow("bounded");
+  const graded = { variantId: "arm", taskId: "t", modelId: "requested", repetition: 1, reward: 1, modelIdentity: claims };
+  expect(pairedSummary([graded]).upstreamProviders).toEqual({ gateway: 1 });
+  expect(() => pairedSummary([{ ...graded, modelIdentity: { ...claims, modelSource: "native-event" } }])).toThrow("evaluation result");
+  expect(() => pairedSummary([{ ...graded, upstreamProvider: "different" }])).toThrow("conflicts");
+});
+
+it("replaces only the original infrastructure attempt and counts every actual cost once for a scored cell", () => {
+  const manifest = { schemaVersion: 1, board: "same-model-harness", dataset: { name: "suite", revision: "fixed", taskIds: ["addition"] },
+    variants: ["pi", "other"].map(id => ({ id, supportedModelIds: ["m"] })), modelIds: ["m"], repetitions: 1, seed: 1, retry: { agent: 0, infra: 1 } };
+  const cell = resolveEvaluationCell(manifest, evaluationPlan(manifest, "paired").cells[0]!.cellId);
+  const scope = { ...cell, profileDigest: "a".repeat(64), trialInputDigest: "b".repeat(64), backendId: "pi", providerId: "gateway" };
+  const source = { version: 1, ...scope, retryCount: 0, status: "interrupted", terminationSignal: "SIGTERM",
+    trialAttemptId: "original", sessionId: "original", costUsd: null, costEstimated: false, inputTokens: 2, outputTokens: null, cacheTokens: null,
+    usageStatus: "PARTIAL", durationMs: 125, turns: [{ runId: "first-run", queueItemId: "first-queue", attemptId: "first-attempt", state: "interrupted" }] };
+  const lineage = standaloneRetryLineage(source, scope, 1);
+  expect(lineage).toMatchObject({ retryCount: 1, replacesTrialAttemptId: "original", replacesReceiptDigest: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+  const replacement = { ...source, ...lineage, trialAttemptId: "new", sessionId: "new", status: "completed", terminationSignal: undefined,
+    turns: [{ runId: "next", queueItemId: "next-queue", state: "completed" }], costUsd: 0.125, inputTokens: 3, usageStatus: "COMPLETE", durationMs: 100, resultClass: "PASSED", reward: 1 };
+  for (const rows of [[source, replacement], [replacement, source]]) {
+    expect(evaluationReport(manifest, rows)).toMatchObject({ trialCount: 1, attemptCount: 2, replacedAttemptCount: 1,
+      byAgent: { pi: { trials: 1, passed: 1 } }, resultClasses: { PASSED: 1 }, paired: { pairCount: 1, incompletePairCount: 1 },
+      totals: { costUsd: null, knownCostUsd: 0.125, costMissingCount: 1, inputTokens: 5, durationMs: 225 } });
+    expect(pairedSummary(rows)).toMatchObject({ totalCostUsd: null, knownCostUsd: 0.125, totalInputTokens: 5, incompletePairCount: 1 });
+  }
+  const cost = (costMicros: bigint, estimated = false) => toJson(RunUsageSummarySchema, create(RunUsageSummarySchema, {
+    estimated, costComplete: true, tokensComplete: true, usage: { costMicros, currencyCode: "USD" } }));
+  const earlier = { ...source, costEstimated: true, turns: [{ ...source.turns[0], state: "completed", usage: cost(250_000n) },
+    { runId: "interrupted-run", queueItemId: "interrupted-queue", attemptId: "interrupted-attempt", state: "interrupted", usage: cost(125_000n, true) }] };
+  const breakdown = { reportedUsd: 0.25, estimatedUsd: 0.125 };
+  for (const original of [earlier, { ...earlier, costEvidence: breakdown }]) {
+    const next = { ...replacement, ...standaloneRetryLineage(original, scope, 1), costEvidence: { reportedUsd: 0.125, estimatedUsd: null },
+      turns: [{ ...replacement.turns[0], usage: cost(125_000n) }] };
+    const nativeCostEvidence = { reportedUsd: 0.375, estimatedUsd: 0.125, partialCostAttemptCount: 1 };
+    expect(evaluationReport(manifest, [next, original])).toMatchObject({ trialCount: 1, attemptCount: 2,
+      totals: { costUsd: null, knownCostUsd: 0.5, costKnownCount: 1, costMissingCount: 1, nativeCostEvidence } });
+    expect(pairedSummary([original, next])).toMatchObject({ totalCostUsd: null, knownCostUsd: 0.5, nativeCostEvidence });
+  }
+  expect(() => pairedSummary([{ ...earlier, reward: 0, costEvidence: { ...breakdown, reportedUsd: 0.375 } }])).toThrow("original native Run usage");
+  expect(() => standaloneRetryLineage({ ...earlier, costEvidence: { ...breakdown, estimatedUsd: null } }, scope, 1)).toThrow("original native Run usage");
+  expect(() => pairedSummary([{ ...earlier, reward: 0, turns: [earlier.turns[0], earlier.turns[0]] }])).toThrow("only once");
+  expect(() => standaloneRetryLineage({ ...source, status: "timed-out" }, scope, 1)).toThrow("infrastructure");
+  expect(() => standaloneRetryLineage(source, scope, 0)).toThrow("exhausted");
+  expect(() => standaloneRetryLineage(replacement, scope, 1)).toThrow("exhausted");
+  expect(() => standaloneRetryLineage(source, { ...scope, trialInputDigest: "c".repeat(64) }, 1)).toThrow("task inputs");
+  expect(() => standaloneRetryLineage({ ...source, trialInputDigest: undefined }, scope, 1)).toThrow("input digest");
+  expect(() => evaluationReport(manifest, [replacement])).toThrow("missing original");
+  expect(() => evaluationReport(manifest, [{ ...replacement, replacesTrialAttemptId: undefined }])).toThrow("original");
+  expect(() => evaluationReport(manifest, [{ ...replacement, retryCount: 0, replacesTrialAttemptId: undefined }])).toThrow("original");
+  expect(() => evaluationReport(manifest, [source, { ...replacement, trialAttemptId: "original" }])).toThrow();
+  expect(() => evaluationReport(manifest, [source, replacement, { ...replacement, trialAttemptId: "rival", sessionId: "rival" }])).toThrow("Duplicate");
+  expect(() => pairedSummary([{ ...source, turns: [{ ...source.turns[0], runId: "changed" }] }, replacement])).toThrow("original trial Attempt");
+  expect(() => pairedSummary([source, { ...replacement, profileDigest: "f".repeat(64) }])).toThrow("frozen cell");
+  expect(() => pairedSummary([source, { ...replacement, turns: [{ ...replacement.turns[0], attemptId: source.turns[0]!.attemptId }] }])).toThrow("own its new native");
+  const withInputs = { ...source, workspace: { workspaceId: "work", targetId: "work:pi", trusted: false, treeSnapshot: "unobserved" },
+    frozenTurns: [{ textSha256: "1".repeat(64), attachments: [{ type: "file", path: "note.txt", mediaType: "text/plain", sha256: "2".repeat(64) }] }] };
+  const child = { ...replacement, ...standaloneRetryLineage(withInputs, scope, 1) };
+  expect(pairedSummary([withInputs, child])).toMatchObject({ incompletePairCount: 1 });
+  expect(() => pairedSummary([{ ...withInputs, frozenTurns: [] }, child])).toThrow("original trial Attempt");
+  expect(() => pairedSummary([{ ...withInputs, workspace: { ...withInputs.workspace, trusted: true } }, child])).toThrow("original trial Attempt");
+  const withIdentity = { ...source, modelIdentity: { actualModelId: "reported-model", upstreamProvider: null, observedModels: ["reported-model"], requestIds: ["request"],
+    modelSource: "native-event", requestIdsSource: "native-event", upstreamProviderSource: "unknown", gatewayAttested: false, truncated: false } };
+  const replacementWithIdentity = { ...replacement, ...standaloneRetryLineage(withIdentity, scope, 1) };
+  expect(() => pairedSummary([{ ...withIdentity, modelIdentity: { ...withIdentity.modelIdentity, requestIds: ["different-request"] } }, replacementWithIdentity])).toThrow("original trial Attempt");
+  expect(standaloneExecutionClass("completed")).toBeUndefined();
+  expect(standaloneExecutionClass("timed-out")).toBe("FAILED_AGENT");
+  expect(standaloneExecutionClass("interrupted", undefined, "SIGTERM")).toBe("ERRORED_INFRA");
+  expect(standaloneExecutionClass("failed", "UPSTREAM_STREAM_INTERRUPTED")).toBe("ERRORED_INFRA");
+  expect(standaloneExecutionClass("failed", "BACKEND_RUN_FAILED")).toBe("FAILED_AGENT");
+  expect(standaloneExecutionClass("unconfirmed")).toBeUndefined();
+  for (const [codexErrorInfo, expected] of [
+    ["unauthorized", "AUTH_REQUIRED"], ["badRequest", "INVALID_REQUEST"], ["usageLimitExceeded", "QUOTA_EXCEEDED"],
+    [{ httpConnectionFailed: { httpStatusCode: 402 } }, "BILLING_ERROR"], [{ responseStreamConnectionFailed: { httpStatusCode: 429 } }, "RATE_LIMITED"],
+    [{ responseStreamDisconnected: { httpStatusCode: 503 } }, "NETWORK_ERROR"]
+  ] as const) {
+    const error = publicNativeTurnError({ codexErrorInfo, message: "A private gateway detail" });
+    expect(error.code).toBe(expected);
+    const failed = { ...source, status: "failed", terminationSignal: undefined, turns: [{ ...source.turns[0], state: "failed", errorCode: error.code }] };
+    expect(standaloneExecutionClass(failed.status, error.code)).toBe("ERRORED_INFRA");
+    expect(standaloneRetryLineage(failed, scope, 1)).toMatchObject({ retryCount: 1, replacesTrialAttemptId: source.sessionId });
+  }
+  for (const code of ["PI_RETRY_EXHAUSTED", "CLAUDE_CODE_MODEL_UNAVAILABLE", "CLAUDE_CODE_BILLING_UNAVAILABLE"]) {
+    expect(standaloneExecutionClass("failed", code)).toBe("ERRORED_INFRA");
+  }
+  for (const codexErrorInfo of ["sessionBudgetExceeded", "contextWindowExceeded", "sandboxError", "cyberPolicy", "unknown"]) {
+    const error = publicNativeTurnError({ codexErrorInfo, message: "Network or billing words in an untrusted message" });
+    expect(standaloneExecutionClass("failed", error.code)).toBe("FAILED_AGENT");
+  }
+});
+
 it("carries native run accounting into frozen receipts including zero USD, partial usage and unknown currencies", () => {
   const turn = (costMicros: bigint, currencyCode: string, estimated = false) => ({ runId: "run", state: "completed", usage: toJson(RunUsageSummarySchema,
     create(RunUsageSummarySchema, { tokensComplete: true, costComplete: true, estimated,
       usage: { inputTokens: 7n, outputTokens: 3n, cacheReadTokens: 4n, cacheWriteTokens: 2n, costMicros, currencyCode } })) });
   const zero = turn(0n, "USD");
-  expect(standaloneTrialUsage([zero], "completed")).toEqual({ inputTokens: 7, outputTokens: 3, cacheTokens: 6, costUsd: 0, costEstimated: false, usageStatus: "COMPLETE" });
+  expect(standaloneTrialUsage([zero], "completed")).toEqual({ inputTokens: 7, outputTokens: 3, cacheTokens: 6, costUsd: 0, costEstimated: false,
+    costEvidence: { reportedUsd: 0, estimatedUsd: null }, usageStatus: "COMPLETE" });
   expect(standaloneTrialUsage([zero, turn(125_000n, "USD", true)], "completed")).toMatchObject({
     inputTokens: 14, outputTokens: 6, cacheTokens: 12, costUsd: 0.125, costEstimated: true, usageStatus: "PARTIAL" });
   const missing = { runId: "unknown", state: "unconfirmed" };
@@ -138,6 +275,11 @@ it("carries native run accounting into frozen receipts including zero USD, parti
     .toMatchObject({ costUsd: 0.012, inputTokens: 14, cacheTokens: 12, outputTokens: 6, usageStatus: "COMPLETE" });
   expect(standaloneTrialUsage([{ ...missing, state: "completed", sourceState: "failed", continuations: [zero] }], "completed"))
     .toMatchObject({ costUsd: null, inputTokens: 7, usageStatus: "PARTIAL" });
+  const live = [turn(250_000n, "USD"), turn(125_000n, "USD", true), turn(4_000_000n, "EUR"), missing];
+  expect(standaloneTrialUsage(live, "interrupted")).toMatchObject({ costUsd: null, costEstimated: true, usageStatus: "PARTIAL",
+    costEvidence: { reportedUsd: 0.25, estimatedUsd: 0.125 } });
+  const unknownZero = { ...zero, usage: toJson(RunUsageSummarySchema, create(RunUsageSummarySchema, { usage: { currencyCode: "USD" }, costComplete: false })) };
+  expect(standaloneTrialUsage([unknownZero, turn(1_000n, "EUR")], "completed")).not.toHaveProperty("costEvidence");
 });
 
 it.each([RunState.FAILED, RunState.SUCCEEDED])("keeps the original trial and exports the last service-owned reply after settlement %s", async sourceState => {
@@ -151,10 +293,36 @@ it.each([RunState.FAILED, RunState.SUCCEEDED])("keeps the original trial and exp
   });
   expect(turn).toMatchObject({ ...original, state: "completed", sourceState: sourceState === RunState.FAILED ? "failed" : "completed", attemptId: "original-attempt",
     continuations: [{ queueItemId: "child-queue", runId: "child", state: "completed", attemptId: "child-attempt" }] });
-  const events = [reply("original", "partial"), reply("child", "recovered answer"), reply("user-retry", "unrelated")];
-  const result = await exportStandaloneTimeline([turn], async () => create(ListSessionTimelineResponseSchema, { events }), JSON.stringify);
+  const foreign = reply("child", "other Session's answer");
+  foreign.identity!.sessionId = "other";
+  const late = reply("child", "stale original Attempt", "old-attempt"), privateReply = reply("child", "private partner reply");
+  const message = privateReply.payload!.kind;
+  if (message.case !== "messageCompleted") throw new Error("Expected a completed assistant reply.");
+  message.value.partnerPrivateOrigin = create(PartnerPrivateMessageOriginSchema, { messageId: "private" });
+  const events = [reply("original", "partial"), reply("child", "recovered answer"), reply("user-retry", "unrelated"), late, foreign, privateReply];
+  const result = await exportStandaloneTimeline(timelineScope, [turn], async () => create(ListSessionTimelineResponseSchema, { events }), JSON.stringify);
   expect(result.turns[0]?.text).toBe("recovered answer");
+  expect(result.trace).not.toContain("other Session's answer");
+  expect(result.trace).not.toContain("private partner reply");
   expect(aborted).toEqual([]);
+});
+
+it("keeps the original dispatched operation when native history settles the queue in another Attempt", async () => {
+  const run = { runId: "run", queueItemId: "queue", attemptId: "settlement", state: "completed" };
+  const queue = { id: "queue", sessionId: "session", runId: "run", attemptId: "sent", operationId: "send", state: "completed" as const };
+  const recoveredDispatch = standaloneRecoveredDispatch("session", run, queue);
+  expect(recoveredDispatch).toEqual({ attemptId: "sent", operationId: "send" });
+  expect(standaloneRecoveredDispatch("session", run, { ...queue, state: "dispatch_unknown" })).toBeUndefined();
+  expect(() => standaloneRecoveredDispatch("session", run, { ...queue, runId: "other" })).toThrow("does not own");
+  const recovered = reply("run", "confirmed by native history", "");
+  recovered.identity!.operationId = "send";
+  if (recovered.payload!.kind.case !== "messageCompleted") throw new Error("Expected a completed assistant reply.");
+  recovered.payload!.kind.value.nativeIdentity = create(NativeMessageIdentitySchema, { entryId: "native-entry" });
+  const unrelated = create(EventSchema, { ...recovered, eventId: "unrelated", identity: { ...recovered.identity!, operationId: "another-operation" } });
+  const events = [reply("run", "original live answer", "sent"), recovered, unrelated, reply("run", "different attempt", "older"), reply("run", "unbound", "")];
+  const read = async () => create(ListSessionTimelineResponseSchema, { events });
+  expect((await exportStandaloneTimeline(timelineScope, [{ ...run, recoveredDispatch }], read, JSON.stringify)).turns[0]?.text).toBe("confirmed by native history");
+  expect((await exportStandaloneTimeline(timelineScope, [run], read, JSON.stringify)).turns[0]?.text).toBeUndefined();
 });
 
 it.each(["external", "headless"])("stops the current recovery child at the original %s turn deadline", async owner => {
@@ -173,6 +341,20 @@ it.each(["external", "headless"])("stops the current recovery child at the origi
   expect(turn).toMatchObject({ runId: "original", state, sourceState: "failed", continuations: [{ runId: "child", attemptId: "child-attempt", state }] });
   expect(new Set(waits).size).toBe(1);
   expect(aborted).toEqual(["child"]);
+});
+
+it("keeps the original deadline when a supervisor signals while the native read is unwinding", async () => {
+  const stop = new AbortController();
+  const turn = await waitForStandaloneTurn("session", { queueItemId: "queue", runId: "run" }, stop.signal, 10, {
+    readRun: async (_id, waiting) => {
+      await new Promise<void>(resolve => waiting.addEventListener("abort", () => { stop.abort("SIGTERM"); resolve(); }, { once: true }));
+      waiting.throwIfAborted();
+      throw new Error("The read did not see its original deadline.");
+    },
+    continuation: () => ({ pending: false }), abortRun: async () => {}
+  });
+  expect(stop.signal.reason).toBe("SIGTERM");
+  expect(turn.state).toBe("timed-out");
 });
 
 it("fences standalone attachments to the selected workspace, policy and declared image model before dispatch", async () => {
@@ -214,8 +396,10 @@ it("fences standalone attachments to the selected workspace, policy and declared
   } finally { await workspaces.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-function reply(runId: string, text: string): Event {
-  return create(EventSchema, { eventId: text, identity: { runId, sessionId: "session" },
+const timelineScope = { backendId: "pi", targetId: "workspace", sessionId: "session" };
+
+function reply(runId: string, text: string, attemptId = runId + "-attempt"): Event {
+  return create(EventSchema, { eventId: text, identity: { ...timelineScope, runId, attemptId },
     payload: { kind: { case: "messageCompleted", value: { role: MessageRole.ASSISTANT,
       blocks: [{ content: { case: "text", value: text } }] } } } });
 }
@@ -231,15 +415,15 @@ async function exportTimeline(events: Event[], runIds: string[]) {
       return { events: events.slice(start, end), nextBeforeCursor: start ? { sequence: BigInt(start) } : undefined };
     }
   })));
-  const outcomes = runIds.map(runId => ({ runId, state: "completed" }));
-  const output = await exportStandaloneTimeline(outcomes,
+  const outcomes = runIds.map(runId => ({ runId, attemptId: runId + "-attempt", state: "completed" }));
+  const output = await exportStandaloneTimeline(timelineScope, outcomes,
     beforeCursor => client.listSessionTimeline({ sessionId: "session", limit: 64, beforeCursor }), JSON.stringify);
   return { ...output, pages };
 }
 
 it.each([2048, 2049])("exports both final answers with %i events in the standalone session", async count => {
   const events = Array.from({ length: count }, (_, i) => create(EventSchema, {
-    eventId: String(i), identity: { sessionId: "session", runId: "second" },
+    eventId: String(i), identity: { ...timelineScope, runId: "second" },
     payload: { kind: { case: "textDelta", value: { delta: "." } } }
   }));
   events[0] = reply("first", "First answer");
@@ -280,7 +464,7 @@ it("keeps a final answer outside the trace line and total byte budgets", async (
 it("keeps the complete reply when an emoji crosses the former 60,000-unit cutoff", async () => {
   const answer = "x".repeat(59_999) + "😀END";
   const output = await exportTimeline([reply("long", answer)], ["long"]);
-  expect(output.turns).toEqual([{ runId: "long", state: "completed", text: answer }]);
+  expect(output.turns).toEqual([{ runId: "long", attemptId: "long-attempt", state: "completed", text: answer }]);
   expect(output.trace).toBe("");
   expect(output.traceTruncated).toBe(true);
 });

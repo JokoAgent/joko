@@ -1,5 +1,6 @@
 import { createHash, type Hash } from "node:crypto";
 import { z } from "zod";
+import { recordedStandaloneCost, selectStandaloneReportAttempts, standaloneModelIdentitySchema } from "./standalone-trial-retry.js";
 
 const id = z.string().refine(value => value.trim().length > 0);
 const ids = z.array(id).refine(values => new Set(values).size === values.length);
@@ -27,7 +28,7 @@ const resultSchema = z.object({
   armIndex: z.int().nonnegative().optional(), reward: score,
   costUsd: z.number().nonnegative().nullish(), durationMs: z.number().nonnegative().nullish(),
   inputTokens: z.int().nonnegative().nullish(), cacheTokens: z.int().nonnegative().nullish(), outputTokens: z.int().nonnegative().nullish(),
-  benchmark: z.string().nullish(), upstreamProvider: z.string().nullish(),
+  benchmark: z.string().nullish(), upstreamProvider: z.string().nullish(), modelIdentity: standaloneModelIdentitySchema.optional(),
   resultClass: z.enum(["PASSED", "FAILED_AGENT", "ERRORED_INFRA", "INVALID_TASK"]).optional(),
   usageStatus: z.enum(["COMPLETE", "PARTIAL", "MISSING"]).optional(),
   usageCompleteness: z.enum(["exact", "lower-bound", "incomplete"]).optional()
@@ -125,12 +126,17 @@ function expandPlan(manifest: Manifest, order: "plain" | "paired" | "scheduled")
 }
 
 export function resolveEvaluationCell(input: unknown, requested: string) {
+  return frozenTrialDefinition(input, requested).cell;
+}
+
+export function frozenTrialDefinition(input: unknown, requested: string) {
   const manifest = readManifest(input);
   const paired = manifest.arms.size === 2 && manifest.board === "same-model-harness";
   const plan = expandPlan(manifest, paired ? "paired" : "plain");
   const cell = plan.cells.find(candidate => candidate.cellId === requested);
   if (!cell) throw new Error("The requested trial cell does not belong to this evaluation manifest.");
-  return { ...cell, manifestDigest: plan.manifestDigest, benchmark: manifest.dataset.name, benchmarkRevision: manifest.dataset.revision };
+  return { cell: { ...cell, manifestDigest: plan.manifestDigest, benchmark: manifest.dataset.name, benchmarkRevision: manifest.dataset.revision },
+    infrastructureRetries: manifest.retry?.infra ?? 1 };
 }
 
 type Stats = { trials: number; passed: number; passRate: number };
@@ -150,18 +156,18 @@ function wilson95(group: Stats) {
 }
 
 function readTrials(input: unknown, manifest?: Manifest) {
-  const parsed = z.array(resultSchema).safeParse(input);
+  if (!Array.isArray(input)) throw new Error("Evaluation results must be an array.");
+  const superseded = selectStandaloneReportAttempts(input, manifest?.retry?.infra ?? 1);
+  // An ungraded infrastructure attempt still consumed its actual resources. It contributes no score.
+  const parsed = z.array(resultSchema).safeParse(input.map((row, i) => superseded.has(i) ? { ...row, reward: row.reward ?? 0 } : row));
   if (!parsed.success) throw new Error("Invalid evaluation result at " + parsed.error.issues[0]?.path.join("."));
   const results = parsed.data;
-  const seen = new Set<string>(), variants = new Set<string>();
+  const variants = new Set<string>();
   const assigned = new Map<string, number>(), armOwners = new Map<number, string>();
   const tasks = new Set(manifest?.dataset.taskIds), models = new Set(manifest?.modelIds);
   const datasetHash = manifest && createHash("sha256").update('{"dataset":' + manifest.datasetIdentity);
   let frozenDigest = manifest?.manifestDigest;
   for (const row of results) {
-    const key = JSON.stringify([row.variantId, row.taskId, row.modelId, row.repetition]);
-    if (seen.has(key)) throw new Error("Duplicate evaluation result cell.");
-    seen.add(key);
     variants.add(row.variantId);
     const arm = manifest?.arms.get(row.variantId);
     if (manifest && (!tasks.has(row.taskId) || !models.has(row.modelId) || !arm?.models.has(row.modelId)
@@ -190,34 +196,48 @@ function readTrials(input: unknown, manifest?: Manifest) {
     assigned.set(variant, index);
     armOwners.set(index, variant);
   }
-  return { results, assigned };
+  return { results, assigned, superseded, costs: input.map(recordedStandaloneCost) };
 }
 
 function summarize(input: unknown, manifest?: Manifest) {
-  const { results, assigned } = readTrials(input, manifest);
+  const { results, assigned, superseded, costs } = readTrials(input, manifest);
   const pairs = new Map<string, Map<number, boolean>>();
   const byBenchmark: Record<string, Stats> = Object.create(null), byAgent: Record<string, Stats> = Object.create(null);
   const upstreamProviders: Record<string, number> = Object.create(null);
   const resultClasses = { PASSED: 0, FAILED_AGENT: 0, ERRORED_INFRA: 0, INVALID_TASK: 0 };
   const usageCompleteness = { exact: 0, "lower-bound": 0, incomplete: 0 };
   let knownCostUsd = 0, costKnownCount = 0, totalDurationMs = 0;
+  let reportedUsd: number | null = null, estimatedUsd: number | null = null, partialCostAttemptCount = 0;
   let totalInputTokens = 0, totalCacheTokens = 0, totalOutputTokens = 0;
-  for (const row of results) {
+  for (const [index, row] of results.entries()) {
     const passed = row.reward === 1;
-    if (!manifest || manifest.arms.size === 2) {
+    if (!superseded.has(index) && (!manifest || manifest.arms.size === 2)) {
       const key = pairId(row), pair = pairs.get(key) ?? new Map<number, boolean>();
       pair.set(assigned.get(row.variantId)!, passed);
       pairs.set(key, pair);
     }
-    countTrial(byAgent, row.variantId, passed);
-    countTrial(byBenchmark, row.benchmark ?? "unknown", passed);
-    if (row.resultClass) resultClasses[row.resultClass]++;
-    if (row.upstreamProvider) upstreamProviders[row.upstreamProvider] = (upstreamProviders[row.upstreamProvider] ?? 0) + 1;
+    if (!superseded.has(index)) {
+      countTrial(byAgent, row.variantId, passed);
+      countTrial(byBenchmark, row.benchmark ?? "unknown", passed);
+      if (row.resultClass) resultClasses[row.resultClass]++;
+    }
+    const observedProvider = row.modelIdentity?.upstreamProvider;
+    if (observedProvider && row.upstreamProvider && observedProvider !== row.upstreamProvider) {
+      throw new Error("The graded result conflicts with the original trial's asserted upstream Provider.");
+    }
+    const upstream = observedProvider ?? row.upstreamProvider;
+    if (upstream) upstreamProviders[upstream] = (upstreamProviders[upstream] ?? 0) + 1;
     const completeness = row.usageCompleteness ?? (row.usageStatus === "COMPLETE" ? "exact" : row.usageStatus === "PARTIAL" ? "lower-bound" : "incomplete");
     usageCompleteness[completeness]++;
+    const observed = costs[index];
+    if (observed?.reportedUsd != null) reportedUsd = (reportedUsd ?? 0) + observed.reportedUsd;
+    if (observed?.estimatedUsd != null) estimatedUsd = (estimatedUsd ?? 0) + observed.estimatedUsd;
     if (row.costUsd != null) {
       costKnownCount++;
       knownCostUsd += row.costUsd;
+    } else if (observed) {
+      partialCostAttemptCount++;
+      knownCostUsd += (observed.reportedUsd ?? 0) + (observed.estimatedUsd ?? 0);
     }
     totalDurationMs += row.durationMs ?? 0;
     totalInputTokens += row.inputTokens ?? 0;
@@ -235,10 +255,12 @@ function summarize(input: unknown, manifest?: Manifest) {
   }
   const costMissingCount = results.length - costKnownCount;
   return {
-    trialCount: results.length,
+    trialCount: results.length - superseded.size,
+    ...(superseded.size ? { attemptCount: results.length, replacedAttemptCount: superseded.size } : {}),
     paired: { pairCount: pairs.size, completePairCount, incompletePairCount: pairs.size - completePairCount,
       bothPass, bothFail, firstArmOnlyPass, secondArmOnlyPass },
     totals: { costUsd: costMissingCount ? null : knownCostUsd, knownCostUsd, costKnownCount, costMissingCount,
+      ...(reportedUsd !== null || estimatedUsd !== null ? { nativeCostEvidence: { reportedUsd, estimatedUsd, partialCostAttemptCount } } : {}),
       durationMs: totalDurationMs, inputTokens: totalInputTokens, cacheTokens: totalCacheTokens, outputTokens: totalOutputTokens },
     byAgent, byBenchmark, resultClasses, usageCompleteness, upstreamProviders,
     confidenceIntervals: Object.fromEntries(Object.entries(byAgent).map(([agent, stats]) => [agent, wilson95(stats)]))
@@ -253,6 +275,7 @@ export function evaluationReport(manifestInput: unknown, results: unknown) {
 export function pairedSummary(results: unknown) {
   const { paired, totals, trialCount: _trialCount, ...stats } = summarize(results);
   return { ...paired, ...stats, totalCostUsd: totals.costUsd, knownCostUsd: totals.knownCostUsd, costKnownCount: totals.costKnownCount,
+    ...(totals.nativeCostEvidence && { nativeCostEvidence: totals.nativeCostEvidence }),
     costMissingCount: totals.costMissingCount, totalDurationMs: totals.durationMs, totalInputTokens: totals.inputTokens,
     totalCacheTokens: totals.cacheTokens, totalOutputTokens: totals.outputTokens };
 }

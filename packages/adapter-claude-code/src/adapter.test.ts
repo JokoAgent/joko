@@ -510,9 +510,15 @@ describe("ClaudeCodeAdapter", () => {
     try {
       const binding = await adapter.createSession(createInput({ modelId: "claude-fable-5" }), contextFor().context);
       const active = contextFor(binding, { operationId: "substitution-turn" });
-      await adapter.send(textPrompt("first"), active.context);
+      const observed: unknown[] = [];
+      await adapter.send(textPrompt("first"), { ...active.context, emit: async (payload, metadata) => {
+        const identity = metadata?.fields["nativeResponseIdentity"];
+        if (typeof identity === "string") observed.push(JSON.parse(identity));
+        await active.context.emit(payload, metadata);
+      } });
       const query = runtime.queries[0]!;
       const reply = assistantMessage(binding.nativeSessionId!, "replacement-reply", [{ type: "text", text: "Done" }]);
+      query.push(childAssistantMessage(binding.nativeSessionId!, "child-only", "separate-agent", [], "private-child-model"));
       query.push({ ...reply, message: { ...reply.message, model: "claude-opus-4-8", usage: { input_tokens: 10, output_tokens: 5 } } });
       query.push({ ...resultMessage(binding.nativeSessionId!, { result: "Done", totalCostUsd: 0.02 }),
         modelUsage: { "claude-opus-4-8": { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } } });
@@ -522,6 +528,7 @@ describe("ClaudeCodeAdapter", () => {
       } }]);
       expect(query.params.options.model).toBe("claude-fable-5");
       expect(query.modelCalls).toEqual([]);
+      expect(observed).toEqual([{ observedModels: ["claude-opus-4-8"], requestIds: [reply.message.id], truncated: false }]);
     } finally { await adapter.dispose(); }
   });
   test("preserves native model metadata presence independently of known capacity estimates", async () => {

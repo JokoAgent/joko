@@ -4,6 +4,7 @@ export * from "./account-rate-limit-resets.js";
 export * from "./audio-artifact.js";
 export * from "./errors.js";
 export * from "./events.js";
+export * from "./native-response-identity.js";
 export * from "./generated-files.js";
 export * from "./managed-provider.js";
 export * from "./native-start-scope.js";
