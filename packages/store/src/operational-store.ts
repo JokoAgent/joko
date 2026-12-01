@@ -14,6 +14,7 @@ import path, { type PlatformPath } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import * as sqliteVec from "sqlite-vec";
 import { SessionRuntimeHandoffStore, type RuntimeHandoffSource } from "./session-runtime-handoff-store.js";
+import { runtimeHandoffWorkspaceRoot } from "./worker-workspace-binding.js";
 import { guardOperationalDatabase, isOperationalSqliteCorruption } from "./operational-sqlite.js";
 import { TaskShareStore, taskShareQueueLockOwner, type TaskShareGuestProof } from "./task-share-store.js";
 import { captureModelPriceReference, parseNativeModelUsage, parseNativeUsageRequests, validateModelPriceOverrideValues, validModelSubstitution } from "@joko/core";
@@ -75,6 +76,7 @@ import { ProviderGroupStore } from "./provider-group-store.js";
 import {
   AsyncTransactionError,
   AuthorizationError,
+  CollaborationWorkerLabelConflictError,
   InvalidStateTransitionError,
   MessageSearchRevisionConflictError,
   NotFoundError,
@@ -111,6 +113,7 @@ import {
   serializeJson
 } from "./serialization.js";
 import {
+  isTargetDeleted,
   remoteHostFailureIsRetryable,
   mobilePushPlatform,
   mobilePushProviderForEnvironment,
@@ -606,6 +609,8 @@ function queueItemSqlFilter(options: QueueItemListOptions): SqlFilter {
 
 type WorkerReportQueueScope = Pick<CollaborationReportOrigin, "goalId" | "workerId" | "leadSessionId" | "workerSessionId">;
 const REPORT_PROOF_KEY = "collaboration-report:";
+const DISPATCH_PROOF_KEY = "collaboration-dispatch-body:";
+const WORKER_INITIAL_IMAGES_KEY = "collaboration-initial-images";
 const REPORT_PENDING_STATES = ["accepted", "dispatching", "dispatch_unknown"] as const;
 const REPORT_ORIGIN_JOIN = `
   JOIN operations AS op ON op.id = item.operation_id AND op.kind = 'service_send_input'
@@ -4824,16 +4829,18 @@ export class OperationalStore {
       const replay = this.findCollaborationWorkerByCreateOperation(input.createOperationId);
       if (replay !== undefined) {
         const original = this.collaborationWorkerReservedRoute(replay.id);
-        assertSameCollaborationWorkerReservation(original ? { ...replay, backendId: original.backendId, providerId: original.providerId,
-          modelId: original.modelId, effort: original.effort } : replay, input);
+        const retired = this.findSetting<string>("service", replay.id, "collaboration.worker-displaced-label.v1")?.value;
+        assertSameCollaborationWorkerReservation({ ...replay, ...(original && { backendId: original.backendId, providerId: original.providerId,
+          modelId: original.modelId, effort: original.effort }), ...(retired !== undefined && { label: retired }) }, input);
         return replay;
       }
       const goal = this.getCollaborationGoal(input.goalId);
       assertCollaborationLead(goal, input.callerLeadSessionId);
-      assertCollaborationRevision("Collaboration Goal", goal.id, goal.revision, input.expectedGoalRevision);
       if (goal.status !== "active") {
         throw new InvalidStateTransitionError("collaboration Goal worker admission", goal.status, "active");
       }
+      const label = this.prepareCollaborationWorkerLabel(goal.id, input.label);
+      assertCollaborationRevision("Collaboration Goal", goal.id, goal.revision, input.expectedGoalRevision);
       this.getOperation(input.createOperationId);
       const backend = this.getBackend(input.backendId);
       const target = this.getTarget(input.targetId);
@@ -4908,7 +4915,7 @@ export class OperationalStore {
         permissionMode,
         boolInt(input.planMode),
         input.createOperationId,
-        collaborationShortText(input.label, "worker label", 64),
+        label,
         collaborationShortText(input.role, "worker role", 128),
         collaborationText(input.assignment, "worker assignment", true),
         boolInt(activeRuntimeCount + 1 >= softLimit),
@@ -4928,6 +4935,36 @@ export class OperationalStore {
       );
       return this.getCollaborationWorker(id);
     });
+  }
+
+  /** Called in the same write transaction as local or paired admission and rename. */
+  prepareCollaborationWorkerLabel(goalId: string, value: string, currentWorkerId?: string): string {
+    const revision = this.requireActiveRevision(), label = collaborationShortText(value, "worker label", 64);
+    const row = this.database.prepare(`
+      SELECT worker.id, worker.label, worker.status, worker.session_id, session.archived, session.deleted_at
+      FROM collaboration_workers worker LEFT JOIN product_sessions session ON session.id = worker.session_id
+      WHERE worker.goal_id = ? AND worker.label = ? COLLATE NOCASE
+    `).get(goalId, label) as Row | undefined;
+    if (!row || row["id"] === currentWorkerId) return label;
+    if (row["status"] !== "archived" && Number(row["archived"]) !== 1 && row["deleted_at"] === null) {
+      throw new CollaborationWorkerLabelConflictError(row["session_id"] === null ? "creating" : "duplicate");
+    }
+
+    // Keep the historical row and its references. The v1 table retains a unique
+    // label even for archived tasks, so displace only the colliding retired name.
+    const id = String(row["id"]), original = String(row["label"]);
+    const occupied = this.database.prepare("SELECT 1 FROM collaboration_workers WHERE goal_id = ? AND label = ? COLLATE NOCASE");
+    let archived: string, sequence = 0;
+    do {
+      const suffix = "~" + createHash("sha256").update(JSON.stringify([id, sequence++])).digest("hex").slice(0, 16);
+      archived = original.slice(0, 64 - suffix.length) + suffix;
+    } while (occupied.get(goalId, archived));
+    if (!this.findSetting("service", id, "collaboration.worker-displaced-label.v1")) {
+      this.setSetting("service", id, "collaboration.worker-displaced-label.v1", original);
+    }
+    this.database.prepare("UPDATE collaboration_workers SET label = ?, updated_at = max(updated_at, ?), revision = ? WHERE id = ?")
+      .run(archived, this.now(), asSqlInteger(revision), id);
+    return label;
   }
 
   findCollaborationWorker(id: string): CollaborationWorkerRecord | undefined {
@@ -5109,7 +5146,7 @@ export class OperationalStore {
         SET label = ?, role = ?, assignment = ?, updated_at = ?, revision = ?
         WHERE id = ? AND revision = ?
       `).run(
-        input.label === undefined ? current.label : collaborationShortText(input.label, "worker label", 64),
+        input.label === undefined ? current.label : this.prepareCollaborationWorkerLabel(current.goalId, input.label, current.id),
         input.role === undefined ? current.role : collaborationShortText(input.role, "worker role", 128),
         input.assignment === undefined
           ? current.assignment
@@ -5409,6 +5446,33 @@ export class OperationalStore {
     return row === undefined ? undefined : collaborationDispatchFromRow(row);
   }
 
+  /** A device edit transfers control of the pending body back to its owner. */
+  readQueuedAssignment(item: QueueItemRecord): CollaborationDispatchRecord | undefined {
+    const dispatch = this.findCollaborationDispatchByQueueItem(item.id);
+    if (dispatch?.status !== "queued" || dispatch.operationId !== item.operationId) return undefined;
+    const op = this.findOperation(item.operationId);
+    if (op?.kind !== "service_send_input" || !isRecord(op.body) || op.body["source"] !== "system"
+      || op.body["originSessionId"] !== dispatch.callerLeadSessionId || op.body["sessionId"] !== item.sessionId || !isRecord(op.body["prompt"])) return undefined;
+    const proof = this.findSetting<{ bodyHash?: string }>("service", item.sessionId, DISPATCH_PROOF_KEY + item.id);
+    if (proof) return proof.value.bodyHash === item.bodyHash ? dispatch : undefined;
+    // Older versions wrote the initial operation and any Lead-edited message atomically.
+    const prompt = op.body["prompt"];
+    return operationBodyHash(prompt) === item.bodyHash || operationBodyHash({ ...prompt, text: dispatch.message }) === item.bodyHash ? dispatch : undefined;
+  }
+
+  /** Only a host-owned operation which already authorized the original row can preserve its collaboration provenance. */
+  editCollaborationQueueBody(item: QueueItemRecord, body: PromptInput, traceId: string, at?: number): QueueItemRecord {
+    return this.transaction(() => {
+      const assignment = this.readQueuedAssignment(item);
+      const report = this.readQueuedReportOrigin(item.id);
+      const prior = report && this.findSetting<{ bodyHash: string; body?: string; dispatchId?: string | null }>("service", item.sessionId, REPORT_PROOF_KEY + item.id)?.value;
+      const updated = this.editQueueItem({ queueItemId: item.id, expectedRevision: item.revision, body, traceId, at });
+      if (assignment) this.setSetting("service", item.sessionId, DISPATCH_PROOF_KEY + item.id, { bodyHash: updated.bodyHash });
+      if (report) this.setSetting("service", item.sessionId, REPORT_PROOF_KEY + item.id, { ...prior, bodyHash: updated.bodyHash });
+      return updated;
+    });
+  }
+
   listCollaborationDispatches(options: {
     readonly goalId?: string;
     readonly workerId?: string;
@@ -5569,13 +5633,7 @@ export class OperationalStore {
         input.expectedQueueRevision
       );
       const at = collaborationTimestamp(input.updatedAt ?? this.now(), "dispatch edit time");
-      this.editQueueItem({
-        queueItemId: queueItem.id,
-        expectedRevision: queueItem.revision,
-        body: { ...queueItem.body, text: message },
-        traceId: input.traceId,
-        at
-      });
+      this.editCollaborationQueueBody(queueItem, { ...queueItem.body, text: message }, input.traceId, at);
       const result = this.database.prepare(`
         UPDATE collaboration_dispatches
         SET message = ?, updated_at = ?, revision = ?
@@ -5717,13 +5775,7 @@ export class OperationalStore {
       );
       const at = collaborationTimestamp(input.updatedAt ?? this.now(), "dispatch merge time");
       const survivor = dispatches[0]!;
-      this.editQueueItem({
-        queueItemId: survivor.queueItem.id,
-        expectedRevision: survivor.queueItem.revision,
-        body: { ...survivor.queueItem.body, text: mergedMessage },
-        traceId: `${input.traceId}:survivor`,
-        at
-      });
+      this.editCollaborationQueueBody(survivor.queueItem, { ...survivor.queueItem.body, text: mergedMessage }, `${input.traceId}:survivor`, at);
       this.database.prepare(`
         UPDATE collaboration_dispatches
         SET message = ?, updated_at = ?, revision = ?
@@ -8938,7 +8990,7 @@ export class OperationalStore {
       || descriptor.remoteWorkspace !== undefined || this.getTarget(source.targetId).revision.toString() !== source.targetRevision
       || !this.getTarget(source.targetId).descriptor.trusted || this.getTarget(source.targetId).descriptor.remoteWorkspace !== undefined
       || JSON.stringify(descriptor.worktree ?? null) !== source.worktreeJson
-      || (descriptor.worktree?.path ?? this.getTarget(source.targetId).descriptor.workspaceRoot) !== source.workspaceRoot
+      || runtimeHandoffWorkspaceRoot(this, descriptor) !== source.workspaceRoot
       || descriptor.permissionMode !== source.permissionMode || descriptor.planMode !== source.planMode
       || this.getBackend(source.backendId).descriptor.instanceGeneration !== source.backendInstanceGeneration
       || this.findPendingSessionLifecycleCleanup(sessionId) !== undefined || this.findPendingContextRebuild(sessionId) !== undefined
@@ -10964,6 +11016,9 @@ export class OperationalStore {
         AND json_type(body_json, '$.collaborationReportOrigin') = 'object'`).get(current.operationId)) {
         this.setSetting("service", current.sessionId, REPORT_PROOF_KEY + current.id, { revoked: true });
       }
+      if (this.findCollaborationDispatchByQueueItem(current.id)) {
+        this.setSetting("service", current.sessionId, DISPATCH_PROOF_KEY + current.id, { revoked: true });
+      }
       const updated = this.getQueueItem(current.id);
       this.appendQueueEvent(updated, this.getSession(updated.sessionId), input.traceId);
       return updated;
@@ -10972,7 +11027,7 @@ export class OperationalStore {
 
   reorderQueueItem(input: {
     readonly queueItemId: string;
-    readonly placement: QueuePlacement;
+    readonly placement: QueuePlacement | { readonly position: number };
     readonly connectionId?: string;
     readonly taskShare?: TaskShareGuestProof;
     readonly lockToken?: string;
@@ -11007,14 +11062,20 @@ export class OperationalStore {
         at,
         input.taskShare === undefined ? undefined : taskShareQueueLockOwner(input.taskShare)
       );
-      const ordered = collectStorePages((offset, limit) => this.listQueueItems({
+      const waiting = collectStorePages((offset, limit) => this.listQueueItems({
         sessionId: current.sessionId,
         states: ["accepted"],
         limit,
         offset
-      })).filter((item) => item.id !== current.id);
+      }));
+      if (!waiting.some(item => item.id === current.id)) throw new NotFoundError("Waiting queue item", current.id);
+      const ordered = waiting.filter(item => item.id !== current.id);
       let index: number;
-      if ("edge" in input.placement) {
+      if ("position" in input.placement) {
+        const { position } = input.placement;
+        if (!Number.isSafeInteger(position) || position < 0) throw new StoreError("Queue position must be a non-negative integer.");
+        index = Math.min(position, ordered.length);
+      } else if ("edge" in input.placement) {
         index = input.placement.edge === "first" ? 0 : ordered.length;
       } else {
         const anchorId = "beforeQueueItemId" in input.placement
@@ -11303,6 +11364,77 @@ export class OperationalStore {
     });
   }
 
+  selectedCollaborationSteer(operationId: string): QueueItemRecord | undefined {
+    const op = this.findOperation<{ queueItemId: string; selectedBodyHash?: string }>(operationId);
+    if (op?.kind !== "steer_collaboration_queue_item" || op.status !== "completed" || !op.response?.selectedBodyHash) return undefined;
+    const item = this.getQueueItem(op.response.queueItemId);
+    return item.body.nativeSteerTarget?.queueSelectionOperationId === operationId && item.bodyHash === op.response.selectedBodyHash ? item : undefined;
+  }
+
+  currentCollaborationReport(current: QueueItemRecord, pairedCurrent?: (origin: CollaborationReportOrigin, source: unknown) => boolean): boolean {
+    const op = this.findOperation(current.operationId);
+    if (op?.kind !== "service_send_input" || !isRecord(op.body)) return false;
+    const origin = this.readQueuedReportOrigin(current.id);
+    if (!origin || origin.leadSessionId !== current.sessionId || op.body["originSessionId"] !== origin.workerSessionId) return false;
+    const goal = this.getCollaborationGoal(origin.goalId);
+    if (goal.leadSessionId !== current.sessionId || goal.status !== "active") return false;
+    const members: [CollaborationGoalRecord | CollaborationWorkerRecord, string][] = [[goal, current.sessionId]];
+    if (op.body["pairedWorkerReport"] !== undefined) {
+      if (!pairedCurrent?.(origin, op.body["pairedWorkerReport"])) return false;
+    } else {
+      const worker = this.findCollaborationWorker(origin.workerId);
+      if (!worker || worker.goalId !== goal.id || worker.sessionId !== origin.workerSessionId || worker.runtimeReleased
+        || ["archived", "stopping", "stopped"].includes(worker.status)) return false;
+      members.push([worker, origin.workerSessionId]);
+    }
+    return members.every(([binding, sessionId]) => {
+      const session = this.getSession(sessionId).descriptor, target = this.getTarget(session.targetId);
+      return !session.archived && session.deletedAt === undefined && target.descriptor.trusted && !isTargetDeleted(target)
+        && session.targetId === binding.targetId && session.backendId === binding.backendId && session.binding.generation === binding.sessionGeneration
+        && this.getBackend(binding.backendId).descriptor.instanceGeneration === binding.backendInstanceGeneration;
+    });
+  }
+
+  /** Only the original, still-authorized report can retain its place after a definite pre-send rejection. */
+  retainWorkerReportAsPrompt(claim: QueueItemRecord, error?: PublicError,
+    pairedCurrent?: (origin: CollaborationReportOrigin, source: unknown) => boolean): boolean {
+    return this.write(() => {
+      const current = this.getQueueItem(claim.id), op = this.findOperation(current.operationId);
+      if (current.revision !== claim.revision || !current.body.nativeSteerTarget?.workerReport || current.disposition !== "steer"
+        || op?.kind !== "service_send_input" || !isRecord(op.body) || (current.body.nativeSteerTarget.queueSelectionOperationId
+          ? !this.selectedCollaborationSteer(current.body.nativeSteerTarget.queueSelectionOperationId) : op.body["workerReportDelivery"] !== "steer")
+        || this.getSession(current.sessionId).descriptor.binding.generation !== current.body.nativeSteerTarget.generation
+        || !this.currentCollaborationReport(current, pairedCurrent)) return false;
+      const proof = this.findSetting<{ bodyHash: string; body?: string; dispatchId?: string | null }>("service", current.sessionId, REPORT_PROOF_KEY + current.id)?.value;
+      if (proof?.bodyHash !== current.bodyHash) return false;
+      if (!this.retainInactiveServiceSteer(current, error)) return false;
+      this.setSetting("service", current.sessionId, REPORT_PROOF_KEY + current.id, { ...proof, bodyHash: this.getQueueItem(current.id).bodyHash });
+      return true;
+    });
+  }
+
+  /** The service owner has verified the original assignment or report inside this transaction. */
+  retainInactiveServiceSteer(current: QueueItemRecord, error?: PublicError): boolean {
+    return this.transaction(() => {
+      const { nativeSteerTarget, ...body } = current.body;
+      if (current.disposition !== "steer" || !nativeSteerTarget) return false;
+      const assignment = this.readQueuedAssignment(current);
+      if (error) {
+        if (!this.requeueInactiveSteer(current, error)) return false;
+      } else {
+        if (current.state !== "accepted" || current.editLocked || this.getQueueControl(current.sessionId).interactionLocked) return false;
+        this.editQueueItem({ queueItemId: current.id, body: { ...body, disposition: "prompt" }, expectedRevision: current.revision,
+          traceId: `dispatch:${current.id}:collaboration-turn-finished` });
+      }
+      if (assignment) this.setSetting("service", current.sessionId, DISPATCH_PROOF_KEY + current.id, { bodyHash: this.getQueueItem(current.id).bodyHash });
+      if (nativeSteerTarget.queueSelectionOperationId) {
+        this.setSetting("service", current.sessionId, "queued-steer-result:" + nativeSteerTarget.queueSelectionOperationId,
+          { delivery: "queued", reason: "NO_ACTIVE_TURN" });
+      }
+      return true;
+    });
+  }
+
   /** The dispatcher has a definite pre-send rejection for this exact system
    * steer. Keep the admitted input and record a fresh Attempt for its prompt. */
   requeueInactiveSteer(claim: QueueItemRecord, error: PublicError): boolean {
@@ -11319,7 +11451,8 @@ export class OperationalStore {
         || attempt.generation !== session.descriptor.binding.generation
         || attempt.backendInstanceGeneration !== item.backendInstanceGeneration
         || this.getBackend(session.descriptor.backendId).descriptor.instanceGeneration !== item.backendInstanceGeneration) return false;
-      const body: PromptInput = { ...item.body, disposition: "prompt" };
+      const { nativeSteerTarget: _inactive, ...input } = item.body;
+      const body: PromptInput = { ...input, disposition: "prompt" };
       const at = this.now();
       const attemptId = `attempt-${randomUUID()}`;
       this.finishAttempt(attempt.id, error, at);
@@ -15539,7 +15672,7 @@ export class OperationalStore {
     if (target.descriptor.deletedAt !== undefined || target.descriptor.archived) {
       throw new StoreError("The Artifact target Session is archived or deleted.");
     }
-    const artifact = this.artifactReferenceRecord(normalizedSourceSessionId, normalizedArtifactId);
+    const artifact = this.getVisibleSessionArtifact(normalizedSourceSessionId, normalizedArtifactId);
     return {
       mentionIndex,
       sourceSessionId: normalizedSourceSessionId,
@@ -15570,7 +15703,7 @@ export class OperationalStore {
       || this.artifactReferenceSessionAuthorityFingerprint(target, false) !== snapshot.targetAuthorityFingerprint) {
       throw new StoreError("The cross-task Artifact authority changed after admission.");
     }
-    const artifact = this.artifactReferenceRecord(snapshot.sourceSessionId, snapshot.artifactId);
+    const artifact = this.getVisibleSessionArtifact(snapshot.sourceSessionId, snapshot.artifactId);
     if (artifact.revision.toString(10) !== snapshot.artifactRevision
       || artifactReferenceRecordFingerprint(artifact) !== snapshot.artifactFingerprint) {
       throw new StoreError("The cross-task Artifact changed after admission.");
@@ -15578,7 +15711,7 @@ export class OperationalStore {
     return artifact;
   }
 
-  private artifactReferenceRecord(sourceSessionId: string, artifactId: string): ArtifactRecord {
+  getVisibleSessionArtifact(sourceSessionId: string, artifactId: string): ArtifactRecord {
     const row = this.database.prepare(`
       SELECT artifact.*
       FROM artifacts AS artifact
@@ -19095,6 +19228,44 @@ export class OperationalStore {
     return this.getArtifact(input.blob.id);
   }
 
+  holdCollaborationInitialImages(workerId: string, digest: string, images: PromptInput["images"]): void {
+    this.requireActiveRevision();
+    const worker = this.getCollaborationWorker(workerId);
+    if (worker.status !== "provisioning" || images.length < 1 || images.length > 8) throw new StoreError("Initial images require the original Worker creation.");
+    for (const { blob } of images) {
+      const current = this.getArtifact(blob.id), expiresAt = (current.metadata as { expiresAt?: unknown }).expiresAt;
+      if (current.sessionId !== undefined || typeof expiresAt !== "number" || expiresAt <= this.now()
+        || operationBodyHash(blob) !== operationBodyHash(current.blob)) throw new StoreError("The initial Worker image is no longer staged.");
+      const saved = this.database.prepare(`
+        UPDATE artifacts SET metadata_json = json_set(metadata_json, '$.collaborationInitialWorkerId', ?), revision = ?
+        WHERE id = ? AND json_type(metadata_json, '$.collaborationInitialWorkerId') IS NULL
+      `).run(worker.id, asSqlInteger(this.requireActiveRevision()), blob.id);
+      if (saved.changes !== 1) throw new StoreError("The initial image already has a Worker owner.");
+    }
+    this.setSetting("service", worker.id, WORKER_INITIAL_IMAGES_KEY, { digest, images });
+  }
+
+  readCollaborationInitialImages(workerId: string) {
+    return this.findSetting<{ digest: string; images: PromptInput["images"] }>("service", workerId, WORKER_INITIAL_IMAGES_KEY)?.value;
+  }
+
+  adoptCollaborationInitialImages(workerId: string, sessionId: string, runId: string): void {
+    this.requireActiveRevision();
+    const worker = this.getCollaborationWorker(workerId);
+    if (worker.sessionId !== sessionId || this.getCollaborationGoal(worker.goalId).status !== "active") {
+      throw new AuthorizationError("The original Worker cannot receive this initial image.");
+    }
+    for (const { blob } of this.readCollaborationInitialImages(workerId)?.images ?? []) {
+      const updated = this.database.prepare(`
+        UPDATE artifacts SET metadata_json = json_set(metadata_json, '$.expiresAt', ?)
+        WHERE id = ? AND session_id IS NULL AND deleted_at IS NULL
+          AND json_extract(metadata_json, '$.collaborationInitialWorkerId') = ?
+      `).run(this.now() + 60_000, blob.id, workerId);
+      if (updated.changes !== 1) throw new StoreError("The original Worker image hold was lost.");
+      this.adoptSessionArtifact({ blob, sessionId, runId });
+    }
+  }
+
   /** Only unadopted staging owned by the caller is made due for normal GC. */
   releaseArtifactStaging(ids: readonly string[]): void {
     this.write(() => {
@@ -19252,6 +19423,11 @@ export class OperationalStore {
         WHERE deleted_at IS NULL
           AND json_type(metadata_json, '$.expiresAt') IN ('integer', 'real')
           AND json_extract(metadata_json, '$.expiresAt') <= ?
+          AND NOT EXISTS (
+            SELECT 1 FROM collaboration_workers AS worker JOIN collaboration_goals AS goal ON goal.id = worker.goal_id
+            WHERE worker.id = json_extract(artifacts.metadata_json, '$.collaborationInitialWorkerId')
+              AND worker.status NOT IN ('failed', 'stopping', 'stopped', 'archived') AND goal.status = 'active'
+          )
       `).run(at, revision, at);
       if (expired.changes === 0) return [];
       return (this.database.prepare(`

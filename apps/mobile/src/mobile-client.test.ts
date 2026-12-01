@@ -7,6 +7,9 @@ import { RemoteHostSchema } from "@joko/contracts";
 import { COLLABORATION_WORKER_HARD_LIMIT_CODE, CollaborationGoalTreeSchema, CollaborationGoalStatus, CollaborationSessionRole, CollaborationWorkerStatus, ErrorInfoSchema } from "@joko/contracts";
 import { SuggestSessionTitleResponseSchema, SessionTitleSuggestionStatus } from "@joko/contracts";
 import type { MobileCollaborationRpc } from "./mobile-collaboration";
+import { mobileExecutionTargets, mobilePairedOperation, pairedOwnerDigest } from "./mobile-paired-workers";
+import { mobileWorkerFormIdentity } from "./mobile-worker-storage";
+import { DevicePeerRouteIdentitySchema, GetPairedWorkerOperationResponseSchema, ListCollaborationExecutionTargetsResponseSchema, PairedWorkerOperationState } from "@joko/contracts";
 import { BackgroundTaskSchema, SubagentRunSchema, SubagentRunDetailSchema, SubagentTranscriptEntrySchema } from "@joko/contracts";
 import { createPartnerMemoryApi, ListPartnerMemoriesResponseSchema, PartnerMemoryKind, ReadPartnerMemoryResponseSchema, UpdatePartnerMemoryResponseSchema, DeletePartnerMemoryResponseSchema,
   GetPartnerMemoryPreferencesResponseSchema, UpdatePartnerMemoryPreferencesResponseSchema } from "@joko/contracts";
@@ -7955,16 +7958,139 @@ describe("native mobile connection and operation ownership", () => {
       expect(await app.taskCollaborationApi()!.restore(new AbortController().signal)).toEqual(form);
       app.dispose();
       const restartedDrafts = { values: drafts.values, newTask: new MobileNewTaskDraftStore(drafts.newTask.driver), composer: new MobileComposerDraftStore(drafts.composer.driver) };
+      const [original] = await storage.loadPending();
+      expect(original!.collaborationOwnerDigest).toBe(pairedOwnerDigest(credential));
+      const { collaborationOwnerDigest: _owner, ...legacy } = original!;
+      const unbound = { ...legacy, operationId: "older-worker-without-matching-form" };
+      const otherCredential = { ...credential, origin: "http://192.168.9.9:4321" };
+      const replacement = memoryStorage(otherCredential).storage;
+      await replacement.savePending([original!, legacy, unbound]);
+      vi.mocked(network.getServiceOperation!).mockClear();
+      const other = client(network, replacement, undefined, undefined, () => `collaboration-request-${++request}`, undefined, restartedDrafts);
+      await other.start(); await other.select("session"); await other.reconcile();
+      expect(other.state.pending).toEqual([]); expect(await other.taskCollaborationApi()!.restore(new AbortController().signal)).toBeUndefined();
+      expect(network.getServiceOperation).not.toHaveBeenCalled(); expect(await replacement.loadPending()).toEqual([original, legacy, unbound]);
+      other.dispose();
+      const otherReceipt = { ...original!, collaborationOwnerDigest: pairedOwnerDigest(otherCredential) };
+      await storage.savePending([legacy, unbound, otherReceipt]);
       const restarted = client(network, storage, undefined, undefined, () => `collaboration-request-${++request}`, undefined, restartedDrafts);
       await restarted.start();
+      expect(restarted.state.pending).toEqual([original]);
+      expect(vi.mocked(network.getServiceOperation!).mock.calls.map(call => call[1])).toEqual([original!.operationId]);
       expect(await restarted.taskCollaborationApi()!.restore(new AbortController().signal)).toEqual(form);
       expect(createGoal).toHaveBeenCalledOnce(); expect(createWorker).toHaveBeenCalledOnce();
       vi.mocked(network.getServiceOperation!).mockImplementation(async (_credential, id) => create(OperationSchema, { operationId: id, state: OperationState.SUCCEEDED }));
       await restarted.reconcile(); expect(restarted.state.pending).toEqual([]); expect(createWorker).toHaveBeenCalledOnce();
+      expect(await storage.loadPending()).toEqual([unbound, otherReceipt]);
       expect(await restarted.taskCollaborationApi()!.restore(new AbortController().signal)).toBeUndefined();
     }
     expect(drafts.newTask.readSync({ profileId: credential.profileId })).toBeNull();
     await expect(app.create("target", "Task", plainTextMobileComposerDraft("input"), undefined, { ...form, sourceScope: "retired" })).rejects.toThrow("Confirm");
+  });
+
+  it.each([false, true])("cold-reads only the original paired execution receipt after the phone loses a dispatch response (later form=%s)", async laterForm => {
+    const owner = clone(SnapshotSchema, snapshot);
+    owner.settings = create(SettingsSnapshotSchema, {});
+    owner.scope = create(SnapshotScopeSchema, { kind: { case: "owner", value: create(OwnerSnapshotScopeSchema, {}) } });
+    const network = projectedNetwork(owner), drafts = memoryDraftStores(), storage = memoryStorage(credential).storage;
+    const tree = create(CollaborationGoalTreeSchema, { goal: { goalId: "goal", leadId: "lead", leadSessionId: "session", status: CollaborationGoalStatus.ACTIVE,
+      revision: { value: 1n }, createdAt: { seconds: 1_792_000_000n } } });
+    const device = create(DevicePeerRouteIdentitySchema, { targetDeviceId: "executing-E", relationId: "C-E", targetDeviceRevision: { value: 2n }, relationRevision: { value: 3n }, routeGeneration: 4n });
+    const targets = mobileExecutionTargets(create(ListCollaborationExecutionTargetsResponseSchema, { supportsWorkerDirectory: true,
+      catalog: { serverId: "E", supportsWorkerCommands: true, targets: [{ targetId: "target", backendId: "backend-E", backendGeneration: 9n, revision: { value: 8n },
+        models: [{ providerId: "provider-E", modelId: "model-E", effortIds: ["high"], supportsUltrafastMode: true }] }] } }), device);
+    const manage = vi.fn<NonNullable<MobileCollaborationRpc["managePaired"]>>().mockRejectedValue(new ConnectError("Original response lost", Code.Unavailable));
+    const projects = vi.fn<NonNullable<MobileCollaborationRpc["projects"]>>().mockResolvedValue(targets);
+    network.collaborationRpc = vi.fn(() => ({ list: async () => [{ role: CollaborationSessionRole.LEAD, goal: tree.goal }], get: async () => tree,
+      devices: vi.fn(), projects, managePaired: manage } as unknown as MobileCollaborationRpc));
+    let response: "missing" | "foreign" | "confirmed" = "missing";
+    network.getPairedWorkerOperation = vi.fn(async () => {
+      if (response === "missing") return;
+      const original = manage.mock.calls[0]![0];
+      return create(GetPairedWorkerOperationResponseSchema, { operationId: original.operationId, state: PairedWorkerOperationState.APPLIED,
+        workerId: response === "foreign" ? "another-worker" : mobilePairedOperation(original, credential).workerId, queueItemId: "original-assignment" });
+    });
+    network.getServiceOperation = vi.fn(async () => undefined);
+    let count = 0; const newId = () => `paired-input-${++count}`;
+    const app = client(network, storage, undefined, undefined, newId, undefined, drafts);
+    await app.start(); await app.select("session");
+    const api = app.taskCollaborationApi()!, signal = new AbortController().signal;
+    const form = { placement: targets[0]!.placement, role: "reviewer", initialTask: "Private first assignment", targetId: "target",
+      workingDirectory: "/trusted/worker", permissionMode: PermissionMode.ASK, model: { providerId: "provider-E", modelId: "model-E", effortId: "high", fastMode: "ultrafast" as const } };
+    await expect(api.create(await api.load(signal), form, signal)).rejects.toThrow("Check the original Worker operation");
+    expect(manage).toHaveBeenCalledOnce();
+    const original = manage.mock.calls[0]![0];
+    expect(original.command).toMatchObject({ case: "openInDirectory", value: { workingDirectory: "/trusted/worker", open: { device, project: { serverId: "E",
+      backendId: "backend-E", backendGeneration: 9n, modelId: "model-E", effort: "high", ultrafastMode: true } } } });
+    const record = mobilePairedOperation(original, credential);
+    const newTaskForm = { ...form, sourceScope: app.newTaskCollaborationScope("target", "target", form.placement)! };
+    expect(app.newTaskCollaborationDraft(newTaskForm)).toEqual(newTaskForm);
+    expect(app.state.pending).toMatchObject([{ kind: "collaboration-paired", operationId: original.operationId, pairedOperation: record }]);
+    expect(JSON.stringify(app.state.pending)).not.toContain(form.initialTask); expect(JSON.stringify(app.state.pending)).not.toContain(form.workingDirectory);
+    app.dispose(); response = "foreign";
+    const replacement = memoryStorage({ ...credential, origin: "http://192.168.9.9:4321" }).storage;
+    await replacement.savePending(await storage.loadPending());
+    const callsBeforeReplacement = vi.mocked(network.getPairedWorkerOperation).mock.calls.length;
+    const other = client(network, replacement, undefined, undefined, newId, undefined, drafts);
+    await other.start(); await other.select("session"); await other.reconcile();
+    expect(other.state.status).toBe("connected"); expect(other.state.pending).toEqual([]);
+    expect(await other.taskCollaborationApi()!.restore(signal)).toBeUndefined();
+    expect(other.newTaskCollaborationDraft(newTaskForm)).toBeUndefined();
+    const submissionsBeforeForeignAttempt = vi.mocked(network.submit).mock.calls.length;
+    await expect(other.create("target", "Replacement", plainTextMobileComposerDraft("New task"), undefined, newTaskForm)).rejects.toThrow("Confirm the retained configuration");
+    expect(vi.mocked(network.submit).mock.calls).toHaveLength(submissionsBeforeForeignAttempt);
+    expect(await replacement.loadPending()).toHaveLength(1);
+    expect(vi.mocked(network.getPairedWorkerOperation).mock.calls).toHaveLength(callsBeforeReplacement);
+    other.dispose();
+    const restarted = client(network, storage, undefined, undefined, newId, undefined, drafts);
+    await restarted.start(); await restarted.select("session"); await restarted.reconcile();
+    expect(restarted.state.pending).toHaveLength(1);
+    expect(restarted.newTaskCollaborationDraft(newTaskForm)).toEqual(newTaskForm);
+    await expect(restarted.taskCollaborationApi()!.create(await restarted.taskCollaborationApi()!.load(signal), form, signal)).rejects.toThrow("Check the current collaboration operation");
+    const restored = restarted.taskCollaborationApi()!, newInput = { ...form, initialTask: "Another assignment in the same generation" };
+    expect(await restored.restore(signal)).toEqual(form);
+    if (laterForm) await restarted.workerStorage()!.save(mobileWorkerFormIdentity(credential, "session", restored.generation.toString()), newInput);
+    response = "confirmed"; await restarted.reconcile();
+    expect(restarted.state.pending).toEqual([]); expect(await restored.restore(signal)).toEqual(laterForm ? newInput : undefined);
+    expect(manage).toHaveBeenCalledOnce(); expect(network.getServiceOperation).not.toHaveBeenCalled();
+    expect(vi.mocked(network.getPairedWorkerOperation).mock.calls.every(([, lookup]) => lookup.operationId === original.operationId && lookup.requestDigest === record.requestDigest && lookup.callerLeadSessionId === "session")).toBe(true);
+    restarted.dispose();
+  });
+
+  it.each(["duplicate", "creating", "unknown"] as const)("uses the original mobile creation receipt to handle a %s label response", async kind => {
+    const owner = clone(SnapshotSchema, snapshot);
+    owner.settings = create(SettingsSnapshotSchema, {});
+    owner.scope = create(SnapshotScopeSchema, { kind: { case: "owner", value: create(OwnerSnapshotScopeSchema, {}) } });
+    const network = projectedNetwork(owner), storage = memoryStorage(credential).storage, drafts = memoryDraftStores();
+    const tree = create(CollaborationGoalTreeSchema, { goal: { goalId: "label-goal", leadId: "lead", leadSessionId: "session",
+      status: CollaborationGoalStatus.ACTIVE, revision: { value: 1n }, createdAt: { seconds: 1_792_000_000n } } });
+    const code = kind === "creating" ? Code.Aborted : Code.AlreadyExists;
+    const refusal = new ConnectError("DUPLICATE_LABEL", code, undefined, kind === "unknown" ? undefined : [{
+      desc: ErrorInfoSchema, value: create(ErrorInfoSchema, { code: kind === "creating" ? "WORKER_CREATION_IN_PROGRESS" : "DUPLICATE_LABEL" })
+    }]);
+    const createWorker = vi.fn<MobileCollaborationRpc["createWorker"]>().mockRejectedValueOnce(refusal).mockImplementation(async (_goal, _form, label) => {
+      const current = clone(CollaborationGoalTreeSchema, tree);
+      current.workers = create(CollaborationGoalTreeSchema, { workers: [{ workerId: "admitted", label, sessionId: "child", status: CollaborationWorkerStatus.IDLE,
+        route: { backendId: "backend", targetId: "target", permissionMode: PermissionMode.ASK } }] }).workers;
+      return current;
+    });
+    network.collaborationRpc = vi.fn(() => ({ list: async () => [{ role: CollaborationSessionRole.LEAD, goal: tree.goal }], get: async () => tree, createWorker } as unknown as MobileCollaborationRpc));
+    let counter = 0;
+    const app = client(network, storage, undefined, undefined, () => `label-${++counter}`, undefined, drafts);
+    await app.start(); await app.select("session"); const api = app.taskCollaborationApi()!, signal = new AbortController().signal;
+    const form = { role: "review", initialTask: "original assignment", targetId: "target", permissionMode: PermissionMode.ASK };
+    const result = api.create(await api.load(signal), form, signal);
+    if (kind === "duplicate") {
+      await expect(result).resolves.toMatchObject({ tree: { workers: [{ label: "review-2" }] } });
+      expect(createWorker.mock.calls.map(([, sent, label]) => [sent.initialTask, label])).toEqual([["original assignment", "review"], ["original assignment", "review-2"]]);
+      expect(new Set(createWorker.mock.calls.map(([, , , op]) => op)).size).toBe(2);
+      expect(await api.restore(signal)).toBeUndefined();
+    } else {
+      await expect(result).rejects.toBe(refusal); expect(createWorker).toHaveBeenCalledOnce();
+      expect(await api.restore(signal)).toEqual(form);
+    }
+    expect(await storage.loadPending()).toHaveLength(kind === "unknown" ? 1 : 0);
+    app.dispose();
   });
 
   it.each([true, false])("settles only a confirmed worker capacity rejection (detail=%s)", async confirmed => {

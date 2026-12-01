@@ -1,5 +1,10 @@
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 const en = {
+  stoppedTurn: "Previous turn stopped", noTurn: "No previous turn was running", stopRequested: "Stop requested", stopUnconfirmed: "Previous turn stop unconfirmed",
+  executionComputer: "Execution computer", leadComputer: "Lead computer", workingDirectory: "Working directory on the execution computer (optional)",
+  pairedSend: "Assign work", interruptWorker: "Interrupt and assign", releaseWorker: "Release worker", releaseBody: "Release {name} from this team?",
+  retryWorker: "Retry original command", offline: "Offline", online: "Online", released: "Released",
+  sourceFrom: "Worker for {device}", sourceEnded: "Collaboration ended · {device}", sourceUnknown: "another computer",
   dispatchTitle: "Assign work to {name}", batchTitle: "Assign work to {count} workers", sendTitle: "Send work to worker", reportTitle: "Worker report",
   reportSource: "From worker {name}", expand: "Expand {name}", collapse: "Collapse {name}", openFailed: "Could not open the reporting task. Try again.",
   title: "Collaboration", enable: "Enable collaboration", create: "Create worker", configure: "Configure collaboration", confirmed: "Collaboration configured",
@@ -18,6 +23,11 @@ const en = {
 };
 type Copy = { readonly [K in keyof typeof en]: string };
 const zhCN: Copy = {
+  stoppedTurn: "原轮次已停止", noTurn: "原先没有正在运行的轮次", stopRequested: "已请求停止", stopUnconfirmed: "原轮次是否停止尚未确认",
+  executionComputer: "执行电脑", leadComputer: "Lead 所在电脑", workingDirectory: "执行电脑上的工作目录（可选）",
+  pairedSend: "派工", interruptWorker: "中断并派工", releaseWorker: "解除 Worker", releaseBody: "要解除 {name} 与团队的绑定吗？",
+  retryWorker: "重试原指令", offline: "离线", online: "在线", released: "已解除",
+  sourceFrom: "来自{device}的协作", sourceEnded: "协作已结束 · {device}", sourceUnknown: "另一台电脑",
   dispatchTitle: "派活给 {name}", batchTitle: "派活给 {count} 个 Worker", sendTitle: "向 Worker 派活", reportTitle: "Worker 回报",
   reportSource: "来自 Worker {name}", expand: "展开{name}", collapse: "收起{name}", openFailed: "无法打开回报任务，请重试。",
   title: "协作", enable: "开启协作", create: "创建 Worker", configure: "配置协作", confirmed: "已配置协作", remove: "移除配置",
@@ -31,6 +41,11 @@ const zhCN: Copy = {
   confirm: "确认", cancel: "取消", close: "关闭", active: "进行中", ended: "已结束", waiting: "等待任务", provisioning: "启动中", idle: "空闲", queued: "已排队", running: "运行中", completed: "已完成", failed: "失败", stopping: "停止中", stopped: "已停止", unknown: "等待确认", archived: "已归档"
 };
 const zhTW: Copy = {
+  stoppedTurn: "原回合已停止", noTurn: "先前沒有執行中的回合", stopRequested: "已要求停止", stopUnconfirmed: "原回合是否停止尚未確認",
+  executionComputer: "執行電腦", leadComputer: "Lead 所在電腦", workingDirectory: "執行電腦上的工作目錄（選填）",
+  pairedSend: "指派工作", interruptWorker: "中斷並指派工作", releaseWorker: "解除 Worker", releaseBody: "解除 {name} 與團隊的連結？",
+  retryWorker: "重試原指令", offline: "離線", online: "上線", released: "已解除",
+  sourceFrom: "來自{device}的協作", sourceEnded: "協作已結束 · {device}", sourceUnknown: "另一台電腦",
   dispatchTitle: "派工給 {name}", batchTitle: "派工給 {count} 個 Worker", sendTitle: "向 Worker 派工", reportTitle: "Worker 回報",
   reportSource: "來自 Worker {name}", expand: "展開{name}", collapse: "收合{name}", openFailed: "無法開啟回報任務，請重試。",
   title: "協作", enable: "開啟協作", create: "建立 Worker", configure: "設定協作", confirmed: "已設定協作", remove: "移除設定",
@@ -44,6 +59,11 @@ const zhTW: Copy = {
   confirm: "確認", cancel: "取消", close: "關閉", active: "進行中", ended: "已結束", waiting: "等待任務", provisioning: "啟動中", idle: "閒置", queued: "已排程", running: "執行中", completed: "已完成", failed: "失敗", stopping: "停止中", stopped: "已停止", unknown: "等待確認", archived: "已封存"
 };
 const ja: Copy = {
+  stoppedTurn: "前のターンは停止済み", noTurn: "実行中のターンなし", stopRequested: "停止要求済み", stopUnconfirmed: "前のターンの停止は未確認",
+  executionComputer: "実行コンピューター", leadComputer: "Lead のコンピューター", workingDirectory: "実行コンピューターの作業ディレクトリ（任意）",
+  pairedSend: "仕事を割り当てる", interruptWorker: "中断して割り当てる", releaseWorker: "Worker を解除", releaseBody: "{name} をチームから解除しますか？",
+  retryWorker: "元のコマンドを再試行", offline: "オフライン", online: "オンライン", released: "解除済み",
+  sourceFrom: "{device} のワーカー", sourceEnded: "協働終了 · {device}", sourceUnknown: "別のコンピューター",
   dispatchTitle: "{name} に作業を割り当て", batchTitle: "{count} 人の Worker に作業を割り当て", sendTitle: "Worker に作業を送信", reportTitle: "Worker の報告",
   reportSource: "Worker {name} から", expand: "{name} を展開", collapse: "{name} を折りたたむ", openFailed: "報告元のタスクを開けませんでした。もう一度お試しください。",
   title: "協働", enable: "協働を有効にする", create: "Worker を作成", configure: "協働を設定", confirmed: "協働設定済み", remove: "設定を削除",
@@ -57,6 +77,11 @@ const ja: Copy = {
   confirm: "確認", cancel: "キャンセル", close: "閉じる", active: "実行中", ended: "終了", waiting: "タスク待機中", provisioning: "起動中", idle: "待機", queued: "キュー", running: "実行中", completed: "完了", failed: "失敗", stopping: "停止中", stopped: "停止済み", unknown: "確認待ち", archived: "アーカイブ済み"
 };
 const ko: Copy = {
+  stoppedTurn: "이전 턴 중지됨", noTurn: "실행 중이던 턴 없음", stopRequested: "중지 요청됨", stopUnconfirmed: "이전 턴 중지 여부 미확인",
+  executionComputer: "실행 컴퓨터", leadComputer: "Lead 컴퓨터", workingDirectory: "실행 컴퓨터의 작업 디렉터리(선택 사항)",
+  pairedSend: "작업 할당", interruptWorker: "중단하고 할당", releaseWorker: "Worker 연결 해제", releaseBody: "팀에서 {name}의 연결을 해제할까요?",
+  retryWorker: "원래 명령 다시 시도", offline: "오프라인", online: "온라인", released: "연결 해제됨",
+  sourceFrom: "{device}의 작업자", sourceEnded: "협업 종료 · {device}", sourceUnknown: "다른 컴퓨터",
   dispatchTitle: "{name}에게 작업 할당", batchTitle: "Worker {count}명에게 작업 할당", sendTitle: "Worker에게 작업 보내기", reportTitle: "Worker 보고",
   reportSource: "Worker {name}의 보고", expand: "{name} 펼치기", collapse: "{name} 접기", openFailed: "보고한 작업을 열 수 없습니다. 다시 시도하세요.",
   title: "협업", enable: "협업 시작", create: "Worker 만들기", configure: "협업 설정", confirmed: "협업 설정됨", remove: "설정 삭제",

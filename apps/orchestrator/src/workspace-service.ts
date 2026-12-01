@@ -638,6 +638,7 @@ export async function readRemoteReviewAheadBehind(
 
 export class WorkspaceService {
   readonly #workspaces = new Map<string, WorkspaceRegistration>();
+  readonly #pinnedDirectoryChecks = new Map<string, () => boolean>();
   readonly #changeStream: WorkspaceChangeStream;
   readonly #ripgrepExecutable: string;
   readonly #gitExecutable: string;
@@ -685,7 +686,7 @@ export class WorkspaceService {
     });
   }
 
-  async register(input: WorkspaceRegistration): Promise<WorkspaceRegistration> {
+  async register(input: WorkspaceRegistration, pinnedDirectoryCurrent?: () => boolean): Promise<WorkspaceRegistration> {
     const previous = this.#workspaces.get(input.id);
     if (input.remote !== undefined) {
       if (this.#remoteDelegate === undefined) throw new Error("Remote workspace files are unavailable.");
@@ -693,14 +694,19 @@ export class WorkspaceService {
       if (previous !== undefined && previous.remote === undefined) {
         await this.#changeStream.workspaceUnregistered(input.id);
       }
+      this.#pinnedDirectoryChecks.delete(input.id);
       this.#workspaces.set(input.id, registration);
       return registration;
     }
-    const root = await canonicalWorkspaceRoot(input.root);
+    // The executing service already captured this canonical root. Retain the original path
+    // during recovery so a missing directory can come back without adopting a replacement.
+    const root = pinnedDirectoryCurrent ? input.root : await canonicalWorkspaceRoot(input.root);
     const registration = { ...input, root };
     if (previous?.remote !== undefined) this.#remoteDelegate?.unregister(input.id);
+    if (pinnedDirectoryCurrent) this.#pinnedDirectoryChecks.set(input.id, pinnedDirectoryCurrent);
+    else this.#pinnedDirectoryChecks.delete(input.id);
     this.#workspaces.set(input.id, registration);
-    await this.#changeStream.workspaceRegistered(registration);
+    if (pinnedDirectoryCurrent?.() !== false) await this.#changeStream.workspaceRegistered(registration);
     return registration;
   }
 
@@ -737,6 +743,7 @@ export class WorkspaceService {
   }
 
   unregister(id: string): void {
+    this.#pinnedDirectoryChecks.delete(id);
     const workspace = this.#workspaces.get(id);
     if (!this.#workspaces.delete(id)) return;
     if (workspace?.remote !== undefined) {
@@ -747,7 +754,7 @@ export class WorkspaceService {
   }
 
   listRegistrations(): readonly WorkspaceRegistration[] {
-    return [...this.#workspaces.values()];
+    return [...this.#workspaces.values()].filter(workspace => this.#pinnedDirectoryChecks.get(workspace.id)?.() !== false);
   }
 
   watchChanges(scope: WorkspaceFileChangeScope, signal?: AbortSignal): AsyncGenerator<WorkspaceFileChangeRecord> {
@@ -881,6 +888,24 @@ export class WorkspaceService {
       throw new WorkspaceFilePreviewError("Workspace file changed before opening the original.", "stale");
     }
     return { absolutePath: original.absolute, metadataRevision };
+  }
+
+  /** The calling task supplies the current trusted checkout and owns the read authority. */
+  async readToolWorkspaceFile(scope: { readonly id: string; readonly root: string }, path: string, maximumBytes: number,
+    request: WorkspaceFileRequestAuthority): Promise<Buffer> {
+    request.assertCurrent();
+    const root = await canonicalWorkspaceRoot(scope.root);
+    const workspace = { id: scope.id, root, displayName: scope.id, trusted: true };
+    const file = await this.#resolveWorkspacePreviewFile(workspace, path);
+    if (file.info.size < 1 || file.info.size > maximumBytes) {
+      throw new WorkspaceFilePreviewError("The image exceeds the workspace attachment budget.", "unsupported");
+    }
+    const snapshot = await this.#readWorkspacePreviewSnapshot(workspace, file, file.info.size, request);
+    if (await canonicalWorkspaceRoot(scope.root) !== root) {
+      throw new WorkspaceFilePreviewError("The workspace changed during attachment preparation.", "stale");
+    }
+    request.assertCurrent();
+    return snapshot.bytes;
   }
 
   async preview(workspaceId: string, path: string, maximumBytes = 2 * 1024 * 1024, maximumFileBytes?: number,
@@ -3488,6 +3513,7 @@ export class WorkspaceService {
   private requireWorkspace(id: string): WorkspaceRegistration {
     const workspace = this.#workspaces.get(id);
     if (workspace === undefined) throw new Error(`Workspace ${id} is not registered.`);
+    if (this.#pinnedDirectoryChecks.get(id)?.() === false) throw new WorkspaceEntryMutationError("The selected workspace directory changed.", "stale");
     return workspace;
   }
 

@@ -469,6 +469,8 @@ message DevicePeerRestoreRemoteDesktopViewerDisplayAction {
 message DevicePeerInvokeHostedAgentAction {
   HostedAgentPeerMethod method = 1;
   bytes request_bytes = 2;
+  // Display only. The Lead service derives these from its own Device and Session.
+  PairedWorkerSourceLabels worker_source = 3;
 }
 
 message DevicePeerHostedAgentResult { bytes response_bytes = 1; }

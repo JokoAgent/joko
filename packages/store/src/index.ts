@@ -5,6 +5,7 @@ export * from "./task-share-store.js";
 export { mobilePushPlatform, mobilePushProviderForEnvironment } from "./types.js";
 export * from "./hosted-agent-store.js";
 export * from "./session-runtime-handoff-store.js";
+export * from "./worker-workspace-binding.js";
 export type { PartnerLearningTurnRecord } from "./partner-learning-shape.js";
 export * from "./partner-workbench-store.js";
 export * from "./voice-dictionary-peer-store.js";

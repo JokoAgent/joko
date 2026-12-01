@@ -304,8 +304,8 @@ it("keeps C's paired Lead, E's project and A's native model independent across a
     if (request.command.case !== "open") throw new Error("Missing original open command.");
     const opening = request.command.value;
     const currentDevices = await listCollaborationExecutionTargets(c.peers, c.connection, create(contract.ListCollaborationExecutionTargetsRequestSchema, scope), signal(), () => {});
-    const anotherOpening = (operationId: string) => create(contract.ManagePairedWorkerRequestSchema, { ...scope, operationId, command: { case: "open", value: {
-      ...opening, label: "Second reviewer", device: currentDevices.devices[0]!.route!, expectedGoalRevision: create(contract.RevisionSchema, { value: c.store.getCollaborationGoal(goal.id).revision }),
+    const anotherOpening = (operationId: string, label = "Second reviewer") => create(contract.ManagePairedWorkerRequestSchema, { ...scope, operationId, command: { case: "open", value: {
+      ...opening, label, device: currentDevices.devices[0]!.route!, expectedGoalRevision: create(contract.RevisionSchema, { value: c.store.getCollaborationGoal(goal.id).revision }),
       initialTask: "This rejected assignment must not run." } } });
     const selected = e.host.collaborationGroupForSession.bind(e.host);
     const withdrawn = vi.spyOn(e.host, "collaborationGroupForSession").mockImplementation(session => session.id === first.sessionId ? selected(session) : undefined);
@@ -339,7 +339,7 @@ it("keeps C's paired Lead, E's project and A's native model independent across a
     const held = pairedWorkers(c.store, goal.id).find(row => row.worker.pending?.operationId === uncertain.operationId)!.worker;
     const heldOnE = incomingPairedWorker(e.store, held.sessionId!)!;
     expect(uncertainClose).toHaveBeenCalledOnce(); expect(held.state).toBe("opening"); expect(heldOnE.state).toBe("opening");
-    await expect(owner.manage(c.connection, anotherOpening("third-worker"), signal())).rejects.toThrow("limit");
+    await expect(owner.manage(c.connection, anotherOpening("third-worker", "Third reviewer"), signal())).rejects.toThrow("limit");
     expect(e.store.findSession(held.sessionId!)).toBeUndefined(); expect(activeIncomingWorkers(e.store)).toHaveLength(2);
     expect(new PairedWorkerExecution(e.id, e.native.settings, e.host).commandReceipt(c.id, c.connection.deviceId, heldOnE.open)).toBeNull();
     const nativeCount = new HostedAgentStore(a.store).list().length;

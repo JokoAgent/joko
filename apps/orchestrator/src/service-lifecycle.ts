@@ -1,5 +1,6 @@
 export interface OrchestratorLifecycleApplication {
   readonly lanDiscovery: { readonly stop: () => Promise<void> };
+  readonly hostedAgentSources?: { readonly releaseTransportSessions: () => Promise<void> };
   readonly close: () => Promise<void>;
 }
 
@@ -33,6 +34,7 @@ export class OrchestratorServiceLifecycle {
   #startupFinished = false;
   #shutdownSignal: string | undefined;
   #closePromise: Promise<void> | undefined;
+  #releaseSourceSessions: Promise<void> | undefined;
   #publicServer: OrchestratorLifecycleServer | undefined;
   #internalServer: OrchestratorLifecycleServer | undefined;
   readonly #transports = new Set<OrchestratorLifecycleServer>();
@@ -95,6 +97,9 @@ export class OrchestratorServiceLifecycle {
       this.#disposeBootstrapOnce();
       this.#stopPairingAnnouncements?.();
       this.#stopPairingAnnouncements = undefined;
+      if (this.#startupFinished && this.#application.hostedAgentSources) {
+        this.#releaseSourceSessions = this.#application.hostedAgentSources.releaseTransportSessions().catch(error => { this.#cleanupErrors.push(error); });
+      }
       for (const transport of this.#transports) this.#closeResource(transport, () => transport.close());
       this.#closeResource(this.#application.lanDiscovery, () => this.#application.lanDiscovery.stop());
       if (this.#internalServer !== undefined) {
@@ -115,7 +120,7 @@ export class OrchestratorServiceLifecycle {
         this.#cleanupErrors.push(error);
       });
       if (this.#cleanupErrors.length > 0) {
-        throw new Error("Orchestrator shutdown could not close all resources.");
+        throw new AggregateError(this.#cleanupErrors, "Orchestrator shutdown could not close all resources.");
       }
     })();
     return this.#closePromise;
@@ -130,7 +135,8 @@ export class OrchestratorServiceLifecycle {
   #closeResource(resource: object, close: () => Promise<void>): void {
     if (this.#closedResources.has(resource)) return;
     this.#closedResources.add(resource);
-    this.#drainPromises.push(Promise.resolve().then(close).catch((error: unknown) => {
+    const ready = resource === this.#application.lanDiscovery ? undefined : this.#releaseSourceSessions;
+    this.#drainPromises.push((ready ?? Promise.resolve()).then(close).catch((error: unknown) => {
       this.#cleanupErrors.push(error);
     }));
   }

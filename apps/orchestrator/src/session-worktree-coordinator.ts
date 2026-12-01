@@ -1,10 +1,10 @@
 import { realpath } from "node:fs/promises";
-import { readWorkerWorkspaceBinding, workerWorkspaceTarget, WORKER_WORKSPACE_PLAN_KEY, WORKER_WORKSPACE_BINDING_KEY,
+import { readWorkerWorkspaceBinding, workerDirectoryCurrent, workerWorkspaceTarget, WORKER_WORKSPACE_PLAN_KEY, WORKER_WORKSPACE_BINDING_KEY,
   type WorkerWorkspaceBinding, type WorkerWorkspacePlan } from "./collaboration-worker-workspace.js";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type { SessionWorktreeBinding, TargetDescriptor } from "@joko/core";
-import { operationBodyHash, type NativeSessionDerivationRecord, type OperationalStore, type StoredSession, type StoredTarget } from "@joko/store";
+import { operationBodyHash, StoreError, type NativeSessionDerivationRecord, type OperationalStore, type StoredSession, type StoredTarget } from "@joko/store";
 import type { RemoteGitCheckoutInspection, RemoteGitCheckoutLease, RemoteGitCheckoutPlan } from "@joko/remote-ssh";
 import {
   EphemeralWorktreeService,
@@ -124,7 +124,7 @@ export class SessionWorktreeCoordinator {
     for (const session of this.#store.listSessions({ includeArchived: false, includeDeleted: false })) {
       const binding = readWorkerWorkspaceBinding(this.#store, session.descriptor.id);
       if (binding) await this.registerWorkerWorkspace(binding, session.descriptor.title,
-        this.#store.getTarget(session.descriptor.targetId).descriptor.trusted);
+        this.#store.getTarget(session.descriptor.targetId).descriptor.trusted, true);
     }
     const localSessions = sessions.filter((session) => session.descriptor.worktree?.remote === undefined);
     const remoteSessions = sessions.filter((session) => session.descriptor.worktree?.remote !== undefined);
@@ -545,8 +545,10 @@ export class SessionWorktreeCoordinator {
     return workerWorkspaceTarget(this.#store, session.descriptor, { ...target, workspaceRoot: worktree.path });
   }
 
-  async registerWorkerWorkspace(binding: WorkerWorkspaceBinding, displayName: string, trusted: boolean): Promise<void> {
-    await this.#workspaces.register({ id: binding.workspaceId, root: binding.path, displayName, trusted });
+  async registerWorkerWorkspace(binding: WorkerWorkspaceBinding, displayName: string, trusted: boolean, restoring = false): Promise<void> {
+    const current = binding.selectedDirectory === undefined ? undefined : () => workerDirectoryCurrent(binding);
+    if (!restoring && current?.() === false) throw new StoreError("The selected Worker directory changed.");
+    await this.#workspaces.register({ id: binding.workspaceId, root: binding.path, displayName, trusted }, current);
   }
 
   unregisterWorkerWorkspace(sessionId: string): void {

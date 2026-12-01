@@ -6,6 +6,7 @@ import Sortable, { type SortableEvent } from "sortablejs";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
+import { translate } from "../i18n.js";
 import { machineCacheFromSnapshot } from "../machine-federation.js";
 import { emptySnapshot, type ExtensionCatalogEntryView, type ScheduleView, type SessionTitleSuggestionView, type SessionView } from "../model.js";
 import { DEFAULT_SIDEBAR_OWNER_LAYOUT, SIDEBAR_DIALOGUE_FILTER_ID, type SidebarDisplayPreferences } from "../sidebar-layout.js";
@@ -29,6 +30,20 @@ afterEach(async () => {
 });
 
 describe("Sidebar organizer display controls", () => {
+  it("shows the original Worker computer and keeps its literal name after collaboration ends", async () => {
+    const snapshot = (released: boolean) => ({ ...emptySnapshot(), revision: 1n,
+      targets: [{ id: "target", backendId: "backend", name: "Project", workspaceId: "workspace", revision: 1n, workspaceName: "Project", trusted: true, pinned: false, archived: false }],
+      sessions: [{ ...session(), pairedWorkerOrigin: { deviceName: "Desk $&", leadTitle: "Lead $1", released } }] });
+    const sidebar = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      snapshot: snapshot(false), t: (key, values) => translate("en", key, values)
+    });
+    const mark = () => sidebar.container.querySelector<HTMLElement>(".session-row [role=img][aria-label]");
+    expect(mark()?.getAttribute("aria-label")).toBe("Worker for Desk $&");
+    expect(mark()?.title).toContain("Lead $1");
+    await sidebar.rerenderSnapshot(snapshot(true));
+    expect(mark()?.getAttribute("aria-label")).toBe("Collaboration ended · Desk $&");
+  });
+
   it("does not promote Side Chat children into an ordinary task list or search result", () => {
     const parent = { id: "parent", archived: false } as SessionView;
     const child = { ...parent, id: "aside", pinned: true, derivationOrigin: { kind: "fork" as const, sideChat: true as const,
@@ -1864,6 +1879,7 @@ describe("Sidebar organizer display controls", () => {
 });
 
 interface SidebarRenderOptions {
+  readonly t?: Translator;
   readonly snapshot?: SidebarProps["snapshot"];
   readonly activeSessionId?: string;
   readonly mode?: SidebarProps["mode"];
@@ -1972,7 +1988,7 @@ async function renderSidebar(
       mode={options.mode ?? "expanded"}
       width={320}
       searchInputRef={createRef<HTMLInputElement>()}
-      t={((key: string) => key) as Translator}
+      t={options.t ?? ((key: string) => key) as Translator}
       probeRuntimeActivity={async () => false}
       onNavigate={options.onNavigate ?? noop}
       onNewTask={options.onNewTask ?? noop}

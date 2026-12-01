@@ -1,7 +1,9 @@
 import { redactSecrets, type PermissionMode, type RunDescriptor, type SessionDescriptor } from "@joko/core";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
-import { incomingPairedWorker, type PairedWorkerExecution } from "./paired-worker-execution.js";
+import { incomingPairedWorker, type IncomingPairedWorker, type PairedWorkerExecution } from "./paired-worker-execution.js";
 import { pairedLeadTools, type PairedWorkerLeadTools } from "./paired-worker-lead-tools.js";
+import { pairedWorkers } from "./paired-worker-controller.js";
+import type { createCollaborationImageHandoff } from "./collaboration-image-handoff.js";
 import { sessionReferenceMessage } from "./session-reference-text.js";
 import { serviceSessionIdForOperation } from "./session-host.js";
 import {
@@ -45,6 +47,11 @@ const REVISION_SCHEMA = Object.freeze({
 });
 const GENERATION_SCHEMA = Object.freeze({ type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const MESSAGE_SCHEMA = Object.freeze({ type: "string", minLength: 1, maxLength: 32_000 });
+const WORKER_MESSAGE_PROPERTIES = Object.freeze({ worker_id: ID_SCHEMA, message: MESSAGE_SCHEMA,
+  delivery: { type: "string", enum: ["queue", "steer"] } });
+const IMAGE_REFERENCES = Object.freeze({ type: "array", minItems: 1, maxItems: 8,
+  items: { type: "string", minLength: 1, maxLength: 4096 },
+  description: "Use input:1 for the first image attached to the original Lead input, an exact image Artifact ID, or an absolute image path in the current trusted checkout." });
 
 type CollaborationToolRole = "any" | "lead" | "worker";
 
@@ -140,10 +147,10 @@ export const COLLABORATION_GOAL_NESTED_TOOLS: readonly CollaborationNestedTool[]
   ),
   nestedTool(
     "send_to_worker",
-    "Durably enqueue additional work for an existing worker. Running workers accept it as later Queue work; do not create a substitute worker.",
+    "Send additional work to an existing worker. By default the message queues. Choose steer to correct the worker's current assignment when its Backend supports same-turn input. To include images, call send_to_worker directly.",
     "lead",
     false,
-    objectSchema({ worker_id: ID_SCHEMA, message: MESSAGE_SCHEMA }, ["worker_id", "message"])
+    objectSchema(WORKER_MESSAGE_PROPERTIES, ["worker_id", "message"])
   ),
   nestedTool(
     "interrupt_worker",
@@ -159,6 +166,12 @@ export const COLLABORATION_GOAL_NESTED_TOOLS: readonly CollaborationNestedTool[]
     true,
     objectSchema({ worker_id: ID_SCHEMA }, ["worker_id"])
   ),
+  nestedTool("get_worker_queue_status", "Read a bound local Worker's waiting queue, or your own incoming queue when worker_id is omitted. Use next_position to continue. Call get_paired_worker_queue_status directly for a paired Worker.",
+    "lead", true, objectSchema({ worker_id: ID_SCHEMA, from_position: GENERATION_SCHEMA })),
+  nestedTool("move_queued_message", "Move an original waiting assignment or report to a zero-based position in the same queue.",
+    "lead", false, objectSchema({ worker_id: ID_SCHEMA, queued_message_id: ID_SCHEMA, position: GENERATION_SCHEMA }, ["queued_message_id", "position"])),
+  nestedTool("steer_queued_message", "Deliver an original waiting assignment or report into its current native turn when supported. The receipt refers to that same queue item.",
+    "lead", false, objectSchema({ worker_id: ID_SCHEMA, queued_message_id: ID_SCHEMA }, ["queued_message_id"])),
   nestedTool(
     "update_queued_message",
     "Replace one unconsumed collaboration message using exact dispatch and Queue revisions.",
@@ -266,7 +279,9 @@ export const COLLABORATION_GOAL_NESTED_TOOLS: readonly CollaborationNestedTool[]
 ]);
 
 const pairedReportTool: McpToolDescriptor = { ...tool("send_to_lead", "Send the root Worker's result for its current original Lead assignment.",
-  objectSchema({ worker_id: ID_SCHEMA, message: MESSAGE_SCHEMA }, ["worker_id", "message"]), true), requiresNativeRoot: true };
+  objectSchema({ worker_id: ID_SCHEMA, message: MESSAGE_SCHEMA,
+    delivery: { type: "string", enum: ["queue", "steer"], description: "Request same-turn delivery to the current Lead, or queue the report (default)." }
+  }, ["worker_id", "message"]), true), requiresNativeRoot: true };
 const workerReportTools: readonly McpToolDescriptor[] = [
   pairedReportTool,
   ...[
@@ -279,6 +294,15 @@ const workerReportTools: readonly McpToolDescriptor[] = [
         ["worker_id", "queued_message_ids", "message"]), true)
   ].map(item => ({ ...item, requiresNativeRoot: true as const }))
 ];
+const workerSpecWithImages = objectSchema({ ...WORKER_SPEC_PROPERTIES, images: IMAGE_REFERENCES }, ["label", "role"]);
+const nativeAttachmentTools = [
+  tool("send_to_worker", "Send additional work and optional images to an original local Worker from the current native Lead.",
+    objectSchema({ ...WORKER_MESSAGE_PROPERTIES, images: IMAGE_REFERENCES }, ["worker_id", "message"]), true),
+  tool("create_worker", "Create one local Worker with optional images for its original assignment.",
+    workerSpecWithImages, true),
+  tool("create_workers", "Create local Workers and include optional images for each original assignment.",
+    objectSchema({ workers: { type: "array", minItems: 2, maxItems: 20, items: workerSpecWithImages } }, ["workers"]), true)
+].map(item => ({ ...item, requiresNativeRoot: true as const }));
 const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   tool(
     LIST_TOOLS,
@@ -312,12 +336,14 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
   readonly #manager: CollaborationGoalManager;
   readonly #paired?: PairedWorkerExecution;
   readonly #leadDevices?: PairedWorkerLeadTools;
+  readonly #captureImages?: ReturnType<typeof createCollaborationImageHandoff>;
 
   constructor(options: { readonly store: OperationalStore; readonly manager: CollaborationGoalManager; readonly paired?: PairedWorkerExecution;
-    readonly leadDevices?: PairedWorkerLeadTools }) {
+    readonly leadDevices?: PairedWorkerLeadTools; readonly captureImages?: ReturnType<typeof createCollaborationImageHandoff> }) {
     this.#store = options.store;
     this.#paired = options.paired;
     this.#leadDevices = options.leadDevices;
+    this.#captureImages = options.captureImages;
     this.#manager = options.manager;
   }
 
@@ -330,7 +356,8 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
   }
 
   toolsForSession(sessionId: string): readonly McpToolDescriptor[] {
-    if (this.#paired && incomingPairedWorker(this.#store, sessionId)) return [...BRIDGE_TOOLS, pairedReportTool];
+    const incoming = incomingPairedWorker(this.#store, sessionId);
+    if (incoming) return this.#paired && (incoming.state === "opening" || incoming.state === "ready") ? [...BRIDGE_TOOLS, pairedReportTool] : [];
     // The first native grant is issued while createServiceSession is still
     // provisioning, before the durable Worker acquires its Session binding.
     const worker = this.#store.findCollaborationWorkerBySession(sessionId)
@@ -338,7 +365,8 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         serviceSessionIdForOperation(collaborationWorkerSessionOperationId(candidate.createOperationId)) === sessionId);
     if (worker) return !worker.runtimeReleased && worker.status !== "stopped" && worker.status !== "stopping" && worker.status !== "archived"
       ? [...BRIDGE_TOOLS, ...workerReportTools] : BRIDGE_TOOLS;
-    return this.#leadDevices && !isExtensionTaskControlled(this.#store, sessionId) ? [...BRIDGE_TOOLS, ...nativeLeadTools] : BRIDGE_TOOLS;
+    if (isExtensionTaskControlled(this.#store, sessionId)) return BRIDGE_TOOLS;
+    return [...BRIDGE_TOOLS, ...(this.#leadDevices ? nativeLeadTools : []), ...(this.#captureImages ? nativeAttachmentTools : [])];
   }
 
   async callTool(
@@ -352,9 +380,12 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       if (context.providerGeneration !== undefined && context.providerGeneration !== this.generation) {
         throw new CollaborationToolError("STALE_SCOPE", "The collaboration Tool snapshot is stale.");
       }
-      const session = this.#requireSession(context);
-      const incoming = incomingPairedWorker(this.#store, session.id);
-      if (incoming && incoming.state !== "released" && incoming.state !== "archived") {
+      const incoming = incomingPairedWorker(this.#store, context.sessionId);
+      const session = this.#requireSession(context, incoming);
+      if (incoming) {
+        if (incoming.state === "released" || incoming.state === "archived") {
+          throw new CollaborationToolError("STALE_SCOPE", "The remote Worker collaboration has ended.");
+        }
         if (!this.#paired) throw new CollaborationToolError("STALE_SCOPE", "The execution service is unavailable.");
         if (name === LIST_TOOLS) return success({ role: "worker", worker_id: incoming.open.workerId, lead_session_id: incoming.open.leadSessionId,
           tools: COLLABORATION_GOAL_NESTED_TOOLS.filter(item => ["read_lead_history", "lead_status", "read_lead"].includes(item.name)),
@@ -365,6 +396,11 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         return success(await this.#paired.forward(incoming, action, args, context, signal ?? AbortSignal.timeout(30_000)));
       }
       if (name === LIST_TOOLS) return this.#listTools(arguments_, session);
+      if (this.#captureImages && nativeAttachmentTools.some(tool => tool.name === name)) {
+        if (!context.assertNativeRoot || isExtensionTaskControlled(this.#store, session.id)) throw new AuthorizationError("The original native Lead is required.");
+        context.assertNativeRoot();
+        return success(await this.#dispatch(name, arguments_, requireLead(this.#requireCollaborationCaller(session)), context, signal, true));
+      }
       if (this.#leadDevices && nativeLeadTools.some(tool => tool.name === name)) {
         const lead = requireLead(this.#requireCollaborationCaller(session));
         return success(await this.#leadDevices.call(name, arguments_, lead.goalId, context, signal ?? new AbortController().signal));
@@ -374,7 +410,10 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         if (!context.assertNativeRoot) throw new CollaborationToolError("NOT_AUTHORIZED", "Only the native root Worker can change its reports.");
         context.assertNativeRoot();
         context.assertCurrent?.();
-        return success(this.#workerReport(name, arguments_, caller, context));
+        const result = await this.#workerReport(name, arguments_, caller, context);
+        signal?.throwIfAborted();
+        context.assertCurrent?.();
+        return success(result);
       }
       if (name !== CALL_TOOL) {
         throw new CollaborationToolError("UNKNOWN_TOOL", "The collaboration Tool is unavailable.");
@@ -416,6 +455,8 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       role,
       active_role: observed ?? "none",
       ...(observed === "lead" && this.#leadDevices ? { native_execution_tools: nativeLeadTools.map(item => ({ name: item.name, input_schema: item.inputSchema })) } : {}),
+      ...(observed === "lead" && this.#captureImages && !isExtensionTaskControlled(this.#store, session.id)
+        ? { native_attachment_tools: nativeAttachmentTools.map(tool => ({ name: tool.name, input_schema: tool.inputSchema })) } : {}),
       ...(observed === "worker" ? { worker_id: this.#store.findCollaborationWorkerBySession(session.id)!.id,
         native_report_tools: workerReportTools.map(item => ({ name: item.name, input_schema: item.inputSchema })) } : {}),
       tools: COLLABORATION_GOAL_NESTED_TOOLS
@@ -435,7 +476,8 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     input: Readonly<Record<string, unknown>>,
     caller: Caller,
     context: BridgeToolCallContext,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    nativeAttachments = false
   ): Promise<unknown> {
     if (name === "get_goal") {
       assertKeys(input, []);
@@ -477,7 +519,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     }
     const lead = requireLead(caller);
     if (name === "create_worker") {
-      return this.#createWorker(input, lead, operationId(context, name), signal);
+      return this.#createWorker(input, lead, operationId(context, name), context, signal, nativeAttachments);
     }
     if (name === "create_workers") {
       assertKeys(input, ["workers"]);
@@ -489,7 +531,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         if (!isRecord(value)) {
           throw new CollaborationToolError("INVALID_ARGS", `workers[${index}] must be an object.`);
         }
-        validateWorkerSpecInput(value);
+        validateWorkerSpecInput(value, nativeAttachments);
         return value;
       });
       const labels = specifications.map((value) => requiredText(value, "label", 64).toLocaleLowerCase("en-US"));
@@ -502,7 +544,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         signal?.throwIfAborted();
         const value = specifications[index]!;
         try {
-          const result = await this.#createWorker(value, lead, `${batchOperationId}:${index}`, signal);
+          const result = await this.#createWorker(value, lead, `${batchOperationId}:${index}`, context, signal, nativeAttachments);
           results.push({ index, ok: true, ...result });
         } catch (error) {
           const mapped = toolError(error);
@@ -559,20 +601,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         ...(workerId === undefined ? {} : { workerId, expectedWorkerRevision: revision })
       }));
     }
-    if (name === "send_to_worker") {
-      assertKeys(input, ["worker_id", "message"]);
-      const worker = this.#ownedWorker(lead, requiredId(input, "worker_id"));
-      const result = await this.#manager.sendMessage({
-        operationId: operationId(context, name),
-        goalId: lead.goalId,
-        workerId: worker.id,
-        callerLeadSessionId: lead.session.id,
-        expectedWorkerRevision: worker.revision,
-        expectedSessionGeneration: requiredWorkerGeneration(worker),
-        message: requiredText(input, "message", 32_000, true)
-      });
-      return { tree: publicTree(result.tree), dispatch: publicDispatch(result.dispatch, result.tree) };
-    }
+    if (name === "send_to_worker") return this.#sendToWorker(input, lead, context, signal, nativeAttachments);
     if (name === "interrupt_worker") {
       assertKeys(input, ["worker_id", "message"]);
       const worker = this.#ownedWorker(lead, requiredId(input, "worker_id"));
@@ -590,6 +619,25 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         dispatch: publicDispatch(result.dispatch, result.tree),
         stop_outcome: result.stopOutcome
       };
+    }
+    if (name === "get_worker_queue_status" || name === "move_queued_message" || name === "steer_queued_message") {
+      const read = name === "get_worker_queue_status";
+      assertKeys(input, read ? ["worker_id", "from_position"] : name === "move_queued_message" ? ["worker_id", "queued_message_id", "position"] : ["worker_id", "queued_message_id"]);
+      const workerRef = optionalId(input["worker_id"], "worker_id");
+      context.assertCurrent?.();
+      const remote = workerRef && pairedWorkers(this.#store, lead.goalId).find(({ worker }) => worker.workerId === workerRef || worker.sessionId === workerRef);
+      if (read) {
+        const from = optionalInteger(input["from_position"], "from_position", 0, Number.MAX_SAFE_INTEGER) ?? 0;
+        if (remote) throw new CollaborationToolError("NATIVE_LEAD_REQUIRED", "Call get_paired_worker_queue_status directly from the original native Lead turn.");
+        return this.#manager.leadQueueStatus(lead.goalId, lead.session.id, workerRef, from);
+      }
+      if (remote) throw new CollaborationToolError("QUEUED_MESSAGE_NOT_FOUND", "This execution device does not expose a waiting queue.");
+      const selection = { operationId: operationId(context, name), goalId: lead.goalId, leadId: lead.session.id,
+        ...(workerRef && { workerRef }), queueItemId: requiredId(input, "queued_message_id") };
+      if (name === "steer_queued_message") return this.#manager.steerLeadQueueMessage(selection, () => { signal?.throwIfAborted(); context.assertCurrent?.(); });
+      const position = optionalInteger(input["position"], "position", 0, Number.MAX_SAFE_INTEGER);
+      if (position === undefined) throw new CollaborationToolError("INVALID_ARGS", "position is required.");
+      return this.#manager.moveLeadQueueMessage({ ...selection, position });
     }
     if (name === "get_worker_queue") {
       assertKeys(input, ["worker_id"]);
@@ -706,13 +754,32 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     throw new CollaborationToolError("UNKNOWN_TOOL", "The requested collaboration action is unavailable.");
   }
 
+  async #sendToWorker(input: Readonly<Record<string, unknown>>, lead: Extract<Caller, { readonly kind: "lead" }>,
+    context: BridgeToolCallContext, signal: AbortSignal | undefined, native: boolean) {
+    assertKeys(input, native ? ["worker_id", "message", "delivery", "images"] : ["worker_id", "message", "delivery"]);
+    const delivery = optionalEnum(input["delivery"], "delivery", ["queue", "steer"] as const);
+    const worker = this.#ownedWorker(lead, requiredId(input, "worker_id"));
+    const message = requiredText(input, "message", 32_000, true);
+    const references = imageReferences(input["images"]);
+    const images = references && this.#captureImages!(references, context, signal ?? new AbortController().signal);
+    const assertCurrent = () => { signal?.throwIfAborted(); context.assertCurrent?.(); if (native) context.assertNativeRoot!(); };
+    const result = await this.#manager.sendMessage({ operationId: operationId(context, "send_to_worker"), goalId: lead.goalId, workerId: worker.id,
+      callerLeadSessionId: lead.session.id, expectedSessionGeneration: requiredWorkerGeneration(worker), message, delivery, assertCurrent,
+      ...(images && { images }) });
+    assertCurrent();
+    return { tree: publicTree(result.tree), dispatch: publicDispatch(result.dispatch, result.tree),
+      ...(delivery && { delivery: await this.#manager.assignmentDelivery(result.dispatch, assertCurrent) }) };
+  }
+
   async #createWorker(
     input: Readonly<Record<string, unknown>>,
     lead: Extract<Caller, { readonly kind: "lead" }>,
     operationIdValue: string,
-    signal?: AbortSignal
+    context: BridgeToolCallContext,
+    signal: AbortSignal | undefined,
+    nativeAttachments: boolean
   ) {
-    validateWorkerSpecInput(input);
+    validateWorkerSpecInput(input, nativeAttachments);
     const currentGoal = this.#manager.getTree(lead.goalId).goal;
     const previous = this.#store.findOperation(operationIdValue);
     const original = previous?.kind === "create_collaboration_worker" && isRecord(previous.body) ? previous.body : undefined;
@@ -738,6 +805,8 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     const workingDirectory = optionalText(input["working_directory"], "working_directory", 32768);
     const worktree = input["worktree"] === undefined ? undefined : requiredRecord(input, "worktree");
     const sourceRef = worktree ? optionalText(worktree["source_ref"], "worktree.source_ref", 1024) : undefined;
+    const references = imageReferences(input["images"]);
+    const images = references && this.#captureImages!(references, context, signal ?? new AbortController().signal);
     const creation = {
       operationId: operationIdValue,
       ...(signal === undefined ? {} : { signal }),
@@ -748,6 +817,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       label: requiredText(input, "label", 64),
       role: requiredText(input, "role", 128),
       assignment: optionalText(input["assignment"], "assignment", 32_000, true) ?? "",
+      ...(images && { images }),
       ...(workingDirectory === undefined && worktree === undefined ? {} : { workspace: {
         ...(workingDirectory === undefined ? {} : { workingDirectory }), createWorktree: worktree !== undefined,
         ...(sourceRef === undefined ? {} : { sourceRef })
@@ -767,7 +837,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       ...(receipt.queueItemId === undefined ? {} : { queued_message_id: receipt.queueItemId }) };
   }
 
-  #workerReport(name: string, input: Readonly<Record<string, unknown>>, caller: Extract<Caller, { kind: "worker" }>, context: BridgeToolCallContext) {
+  async #workerReport(name: string, input: Readonly<Record<string, unknown>>, caller: Extract<Caller, { kind: "worker" }>, context: BridgeToolCallContext) {
     const { worker, session } = caller;
     if (requiredId(input, "worker_id") !== worker.id) throw new CollaborationToolError("NOT_AUTHORIZED", "Only the calling Worker's own reports are available.");
     const lead = this.#manager.leadForWorkerRead(worker.id, session.id);
@@ -775,11 +845,15 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     const dispatchId = this.#reportDispatch(worker, context);
     const op = operationId(context, name);
     if (name === "send_to_lead") {
-      assertKeys(input, ["worker_id", "message"]);
+      assertKeys(input, ["worker_id", "message", "delivery"]);
+      const delivery = input["delivery"];
+      if (delivery !== undefined && delivery !== "queue" && delivery !== "steer") throw new CollaborationToolError("INVALID_ARGS", "Choose queue or steer for the report.");
       const report = this.#manager.sendWorkerReport({ operationId: op, workerId: worker.id, callerWorkerSessionId: session.id,
         expectedWorkerRevision: worker.revision, expectedWorkerSessionGeneration: requiredWorkerGeneration(worker),
-        message: requiredText(input, "message", 32_000, true), ...(dispatchId ? { sourceDispatchId: dispatchId } : {}) });
-      return { ...identity, queued_message_id: report.queueItemId };
+        message: requiredText(input, "message", 32_000, true), delivery, ...(dispatchId ? { sourceDispatchId: dispatchId } : {}) });
+      return { ...identity, queued_message_id: report.queueItemId, ...(delivery && {
+        delivery: await this.#manager.workerReportDelivery(worker.id, session.id, report.queueItemId)
+      }) };
     }
     const action = name === "merge_queued_reports" ? "merge" : name === "update_queued_report" ? "update" : "cancel";
     assertKeys(input, ["worker_id", action === "merge" ? "queued_message_ids" : "queued_message_id", ...(action === "cancel" ? [] : ["message"])]);
@@ -926,14 +1000,15 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     return { order, messages, has_more: hasMore, next_cursor: hasMore && last ? { created_at_ms: last.emittedAt, id: last.id } : null };
   }
 
-  #requireSession(context: BridgeToolCallContext): SessionDescriptor {
+  #requireSession(context: BridgeToolCallContext, incoming?: IncomingPairedWorker): SessionDescriptor {
     const session = this.#store.getSession(context.sessionId).descriptor;
     const target = this.#store.getTarget(context.targetId).descriptor;
     if (!target.trusted) throw new CollaborationToolError("UNTRUSTED_TARGET", "Collaboration tools require a trusted Target.");
-    if (session.targetId !== target.id || !this.#manager.ownsRuntimeRoute(session) ||
-        session.binding.generation !== context.generation || session.archived || session.deletedAt !== undefined) {
+    if (session.targetId !== target.id || session.binding.generation !== context.generation || session.archived || session.deletedAt !== undefined) {
       throw new CollaborationToolError("STALE_SCOPE", "The collaboration Tool scope is stale or unavailable.");
     }
+    if (incoming?.relocatedRuntime && this.#paired) this.#paired.assertExecution(incoming);
+    else if (!this.#manager.ownsRuntimeRoute(session)) throw new CollaborationToolError("STALE_SCOPE", "The collaboration Tool scope is stale or unavailable.");
     return session;
   }
 
@@ -997,7 +1072,8 @@ function publicTree(tree: CollaborationGoalTreeView): Readonly<Record<string, un
     },
     workers: tree.workers.map(publicWorker),
     paired_workers: (tree.pairedWorkers ?? []).map(worker => ({ worker_id: worker.workerId, revision: worker.revision?.value.toString(),
-      label: worker.label, role: worker.role, state: worker.state, device: worker.deviceName, session_id: worker.sessionId || null })),
+      label: worker.label, role: worker.role, state: worker.state, device: worker.deviceName, session_id: worker.sessionId || null,
+      ...(worker.openingRejected ? { opening_rejected: true } : {}) })),
     focused_worker_id: tree.focusedWorkerId ?? null,
     queue: tree.queue.map((entry) => publicDispatch(entry.dispatch, tree, entry.queueItem))
   };
@@ -1138,14 +1214,25 @@ function requiredGeneration(value: number | undefined): number {
   return value;
 }
 
-function validateWorkerSpecInput(input: Readonly<Record<string, unknown>>): void {
+function imageReferences(value: unknown): readonly string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0 || value.length > 8
+    || value.some(reference => typeof reference !== "string" || !reference || reference.length > 4096
+      || reference !== reference.trim() || /[\0-\x1f\x7f]/u.test(reference))) {
+    throw new CollaborationToolError("INVALID_ARGS", "Provide between one and eight exact image references.");
+  }
+  return value;
+}
+
+function validateWorkerSpecInput(input: Readonly<Record<string, unknown>>, nativeAttachments: boolean): void {
   assertKeys(input, [
     "label", "role", "assignment", "parent_worker_id", "target_id", "provider_id", "model_id",
-    "effort", "fast_mode", "permission_mode", "plan_mode", "working_directory", "worktree"
+    "effort", "fast_mode", "permission_mode", "plan_mode", "working_directory", "worktree", ...(nativeAttachments ? ["images"] : [])
   ]);
   requiredText(input, "label", 64);
   requiredText(input, "role", 128);
   optionalText(input["assignment"], "assignment", 32_000, true);
+  imageReferences(input["images"]);
   optionalId(input["parent_worker_id"], "parent_worker_id");
   optionalId(input["target_id"], "target_id");
   const providerId = optionalId(input["provider_id"], "provider_id");

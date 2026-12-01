@@ -85,6 +85,28 @@ describe("Orchestrator service startup lifecycle", () => {
     expect(internalServer.close).not.toHaveBeenCalled();
     expect(fixture.application.close).not.toHaveBeenCalled();
   });
+
+  it.each([true, false])("holds the original Device transports through native lease cleanup, confirmed=%s", async confirmed => {
+    const events: string[] = [], fixture = createFixture(events), gate = deferred<void>();
+    const failure = new Error("Original remote native close was unconfirmed.");
+    const release = vi.fn(async () => { await gate.promise; if (!confirmed) throw failure; });
+    const lifecycle = new OrchestratorServiceLifecycle({ ...fixture.application, hostedAgentSources: { releaseTransportSessions: release } }, fixture.disposeBootstrap);
+    const external = lifecycle.registerPublicServer(server("public", events));
+    const bridge = lifecycle.registerTransport(server("bridge", events));
+    lifecycle.finishStartup();
+    const closing = lifecycle.requestShutdown("SIGTERM");
+    expect(lifecycle.requestShutdown("SIGTERM")).toBe(closing);
+    await Promise.resolve();
+    expect(release).toHaveBeenCalledOnce();
+    expect(fixture.application.lanDiscovery.stop).toHaveBeenCalledOnce();
+    expect(external.close).not.toHaveBeenCalled();
+    expect(bridge.close).not.toHaveBeenCalled();
+    gate.resolve();
+    if (confirmed) await closing;
+    else await expect(closing).rejects.toMatchObject({ errors: [failure] });
+    expect(external.close).toHaveBeenCalledOnce(); expect(bridge.close).toHaveBeenCalledOnce();
+    expect(events.at(-1)).toBe("application");
+  });
 });
 
 function createFixture(events: string[]) {

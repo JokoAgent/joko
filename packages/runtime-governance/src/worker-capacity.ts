@@ -119,6 +119,7 @@ export function createWorkerCapacityController(options: WorkerCapacityController
       const normalizedOwner = boundedIdentifier(ownerId, "Worker owner");
       const normalizedWorker = boundedIdentifier(workerId, "Worker ID");
       await sweep();
+      if (closed) throw new Error("Worker capacity controller is closed.");
       const key = keyOf(normalizedOwner, normalizedWorker);
       const duplicate = workerKeys.get(key);
       if (duplicate !== undefined) return publicLease(leases.get(duplicate)!);

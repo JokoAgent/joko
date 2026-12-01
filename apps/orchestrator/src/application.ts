@@ -269,6 +269,7 @@ import { AppDefaultModelTools } from "./app-default-model-tools.js";
 import { SkillPublicationManager } from "./skill-publication-manager.js";
 import { CollaborationManager } from "./collaboration-manager.js";
 import { CollaborationGoalManager } from "./collaboration-goal-manager.js";
+import { createCollaborationImageHandoff } from "./collaboration-image-handoff.js";
 import { PairedWorkerController } from "./paired-worker-controller.js";
 import { PairedWorkerExecution } from "./paired-worker-execution.js";
 import { PairedWorkerLeadTools } from "./paired-worker-lead-tools.js";
@@ -2644,13 +2645,18 @@ export async function createOrchestratorApplication(
     const route = pairedWorkers.captureDesktop(controllerDeviceId, desktopDeviceId);
     return async (request, signal) => {
       route.assertCurrent();
-      const result = pairedWorkers.forward(route.connection, request, signal, sessionHost,
-        (tool, args, workerId, leadId) => collaborationTools.readBoundLead(tool, args, workerId, leadId, sessionHost.isSessionActive(leadId)));
-      route.assertCurrent(); return result;
+      try {
+        return await pairedWorkers.forward(route.connection, request, signal, sessionHost,
+          (tool, args, workerId, leadId) => collaborationTools.readBoundLead(tool, args, workerId, leadId, sessionHost.isSessionActive(leadId)));
+      } finally { route.assertCurrent(); }
     };
   });
+  const stopPairedWorkerRecovery = devicePeers.onRouteAvailable(deviceId => {
+    void pairedWorkerExecution.resumeModelComputerQueues(async backendId => await hostedAgentSources?.refreshWorkerSource(backendId, deviceId) ?? false);
+  });
   const collaborationTools: CollaborationToolBridgeProvider = new CollaborationToolBridgeProvider({ store, manager: collaborationGoals,
-    paired: pairedWorkerExecution, leadDevices: new PairedWorkerLeadTools(pairedWorkers, sessionHost) });
+    paired: pairedWorkerExecution, leadDevices: new PairedWorkerLeadTools(pairedWorkers, sessionHost),
+    captureImages: createCollaborationImageHandoff(store, sessionHost, artifacts, workspaces) });
   const unregisterCollaborationGoalTools = mcpRouter.registerBridgeToolProvider(collaborationTools);
   const unregisterPartnerTools = mcpRouter.registerBridgeToolProvider(
     new PartnerToolBridgeProvider({ store, partners })
@@ -3850,6 +3856,7 @@ export async function createOrchestratorApplication(
     await attempt(() => providerAccountBalance.dispose());
     await attempt(() => managedModelRuntimeSystem.close());
     await attempt(() => objectives?.close());
+    stopPairedWorkerRecovery();
     await attempt(() => pairedWorkers.close());
     await attempt(() => collaborationGoals.close());
     await attempt(() => messaging.close());
@@ -4127,6 +4134,7 @@ export async function createOrchestratorApplication(
         await attempt(() => providerAccountResets?.dispose());
         serviceCleanups.clear();
         deferredBackendRestarts?.dispose();
+        await attempt(() => hostedAgentSources?.releaseTransportSessions());
         for (const cleanup of cleanups) await attempt(cleanup);
         await attempt(() => serverAccess.close());
         await attempt(() => hostedAgentSources?.stopDiscovery());
@@ -4186,6 +4194,7 @@ export async function createOrchestratorApplication(
         await attempt(() => localBackendRuntimeSetup.close());
         await attempt(() => managedModelRuntimeSystem.close());
         await attempt(() => objectives?.close());
+        stopPairedWorkerRecovery();
         await attempt(() => pairedWorkers.close());
         await attempt(() => collaborationGoals.close());
         await attempt(() => messaging.close());

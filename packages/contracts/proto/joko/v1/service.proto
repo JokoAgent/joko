@@ -429,6 +429,7 @@ service PartnerService {
 service CollaborationService {
   rpc ListCollaborationExecutionTargets(ListCollaborationExecutionTargetsRequest) returns (ListCollaborationExecutionTargetsResponse);
   rpc ManagePairedWorker(ManagePairedWorkerRequest) returns (ManagePairedWorkerResponse);
+  rpc GetPairedWorkerOperation(GetPairedWorkerOperationRequest) returns (GetPairedWorkerOperationResponse);
   rpc ForwardPairedWorkerTool(ForwardPairedWorkerToolRequest) returns (ForwardPairedWorkerToolResponse);
   rpc ListCollaborationGoals(ListCollaborationGoalsRequest) returns (ListCollaborationGoalsResponse);
   rpc GetCollaborationGoal(GetCollaborationGoalRequest) returns (GetCollaborationGoalResponse);

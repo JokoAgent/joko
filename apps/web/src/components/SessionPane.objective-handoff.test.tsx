@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { AppController, ControllerState } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
+import { translate } from "../i18n.js";
 import { emptySnapshot, type BackendView, type SessionView } from "../model.js";
 import { plainTextToComposerDocument } from "../composer-quote-document.js";
 import type { ObjectiveDialogHandoffRequest } from "./ObjectiveIndicator.js";
@@ -80,6 +81,25 @@ it("retires the local handoff request when Objective write access disappears", a
   expect(harness.indicator?.dialogRequest).toBeUndefined();
 });
 
+it("identifies the originating Lead and keeps the original Worker out of nested collaboration after release", async () => {
+  const controller = objectiveController(), handoff = objectiveHandoff(), handled = vi.fn();
+  const origin = { deviceName: "Design computer", leadTitle: "Review the model", released: false };
+  await render(controller, { ...session, pairedWorkerOrigin: origin }, handoff, handled);
+  const note = () => host.querySelector<HTMLElement>(".session-heading [role=note]");
+  const goal = () => host.querySelector(`button[aria-label="${translate("en", "collaboration.open")}"]`);
+  expect(note()?.textContent).toContain("Design computer");
+  expect(note()?.title).toContain("Review the model");
+  expect(goal()).toBeNull();
+  await render(controller, { ...session, pairedWorkerOrigin: { ...origin, released: true } }, handoff, handled);
+  expect(note()?.textContent).toContain("Collaboration ended");
+  expect(goal()).toBeNull();
+  await render(controller, { ...session, pairedWorkerOrigin: { released: false, leadTitle: "", deviceName: "" } }, handoff, handled);
+  expect(note()?.textContent).toContain("another computer");
+  await render(controller, session, handoff, handled);
+  expect(note()).toBeNull();
+  expect(goal()).not.toBeNull();
+});
+
 const session: SessionView = {
   id: "task-one",
   backendId: "backend-one",
@@ -146,6 +166,7 @@ function objectiveController(): AppController {
   };
   return {
     state,
+    listPartners: vi.fn(async () => ({ partners: [] })),
     getPortableReplacementCleanup: vi.fn(async () => undefined),
     exportSession: vi.fn(async () => new Blob()),
     getArtifactUrl: vi.fn(async () => "blob:artifact"),
@@ -180,7 +201,7 @@ async function render(
     inspectorOpen={false}
     objectiveDialogHandoff={handoff}
     onObjectiveDialogHandoffHandled={onHandled}
-    t={(key) => key}
+    t={(key, values) => translate("en", key, values)}
     runAction={(_key, action) => { void action(); }}
     onOpenNavigation={() => undefined}
     onOpenInspector={() => undefined}

@@ -27,6 +27,7 @@ import { ExtensionCardService, ExtensionTaskService, extensionCardFormDeliverySc
 import type { MobileMcpAppApi } from "./mobile-mcp-app-api";
 import { createMobileObjectiveRpc, projectMobileObjectiveLimits, type MobileObjectiveLimits, type MobileObjectiveRpc } from "./mobile-objective";
 import { createMobileCollaborationRpc, type MobileCollaborationRpc } from "./mobile-collaboration";
+import type { CollaborationDraftLead, GetPairedWorkerOperationResponse, ListCollaborationExecutionTargetsResponse } from "@joko/contracts";
 import type { CollaborationSettings } from "@joko/contracts";
 import { mobileTaskHeaderRole, type MobileTaskHeaderRole } from "./mobile-task-header-role";
 import { protoMobilePartnerAvatar, type MobilePartnerAvatarIdentity } from "./mobile-partner-avatar";
@@ -233,6 +234,9 @@ export interface MobileNetwork {
   objectiveRpc?(credential: PairedCredential, sessionId: string, generation: bigint,
     assertCurrent: (signal: AbortSignal) => void): MobileObjectiveRpc;
   getServiceOperation?(credential: PairedCredential, operationId: string, signal?: AbortSignal): Promise<Operation | undefined>;
+  previewWorkerExecution?(credential: PairedCredential, lead: CollaborationDraftLead, device: DevicePeerRouteIdentity | undefined, signal: AbortSignal): Promise<ListCollaborationExecutionTargetsResponse>;
+  getPairedWorkerOperation?(credential: PairedCredential, original: { goalId: string; callerLeadSessionId: string; operationId: string; requestDigest: string },
+    signal?: AbortSignal): Promise<GetPairedWorkerOperationResponse | undefined>;
   collaborationRpc?(credential: PairedCredential, sessionId: string, generation: bigint,
     assertCurrent: (signal: AbortSignal) => void): MobileCollaborationRpc;
   getCollaborationSettings?(credential: PairedCredential, signal?: AbortSignal): Promise<CollaborationSettings>;
@@ -2103,6 +2107,13 @@ export const mobileNetwork: MobileNetwork = {
   collaborationRpc(credential, sessionId, generation, assertCurrent) {
     return createMobileCollaborationRpc(createClient(CollaborationService, credentialTransport(credential)),
       sessionId, generation, assertCurrent);
+  },
+  previewWorkerExecution(credential, lead, device, signal) {
+    return createClient(CollaborationService, credentialTransport(credential)).listCollaborationExecutionTargets({ draftLead: lead, device }, { signal });
+  },
+  async getPairedWorkerOperation(credential, original, signal) {
+    try { return await createClient(CollaborationService, credentialTransport(credential)).getPairedWorkerOperation(original, options(signal)); }
+    catch (error) { if (error instanceof ConnectError && error.code === Code.NotFound) return undefined; throw error; }
   },
   async getCollaborationSettings(credential, signal) {
     const value = (await createClient(SettingsService, credentialTransport(credential)).getSettings({}, options(signal))).settings?.collaboration;

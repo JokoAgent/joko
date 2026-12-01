@@ -161,6 +161,7 @@ import { CodeHostPullRequestSidebarBadge, codeHostPullRequestTooltip } from "./C
 import { dialogueBackends } from "./new-session-options.js";
 import { SidebarHoverCard, type SidebarHoverCardTriggerProps } from "./SidebarHoverCard.js";
 import { TaskTagDot, TaskTagDots, taskTagDisplayName } from "./TaskTags.js";
+import { PairedWorkerOriginMark } from "./PairedWorkerOriginMark.js";
 
 export const CONVERSATION_KEYWORD_DEBOUNCE_MS = 250;
 export const CONVERSATION_HYBRID_DEBOUNCE_MS = 900;
@@ -4784,7 +4785,7 @@ function SessionRow({ session, active, locale, targetName, match, t, priorityCon
         }}
       >
         <MessageSquare className="session-row__agent" aria-hidden="true" />
-        <span className="session-row__copy"><span className="session-row__title-line"><SidebarTitleMarquee title={session.name}><HighlightedText value={session.name} ranges={match?.nameRanges ?? []} /></SidebarTitleMarquee><TaskTagDots tags={session.taskTags} t={t} /></span>{sidebarTaskPinned(session) && session.summary !== undefined && <span className="session-row__summary">{session.summary}</span>}<small>{targetName !== undefined && <><HighlightedText value={targetName} ranges={match?.targetRanges ?? []} /> · </>}{stateLabel}</small></span>
+        <span className="session-row__copy"><span className="session-row__title-line"><SidebarTitleMarquee title={session.name}><HighlightedText value={session.name} ranges={match?.nameRanges ?? []} /></SidebarTitleMarquee><TaskTagDots tags={session.taskTags} t={t} /><PairedWorkerOriginMark origin={session.pairedWorkerOrigin} compact t={t} /></span>{sidebarTaskPinned(session) && session.summary !== undefined && <span className="session-row__summary">{session.summary}</span>}<small>{targetName !== undefined && <><HighlightedText value={targetName} ranges={match?.targetRanges ?? []} /> · </>}{stateLabel}</small></span>
         {sidebarTaskPinned(session) && <Pin className="session-row__pin" aria-label={t("session.pin")} />}
         <span className="session-row__right-slot">{indicator === undefined
           ? infoPieces.map((piece) => <span className={cx("session-row__metadata", `session-row__metadata--${piece.field}`)} key={piece.field}>{piece.field === "pr"

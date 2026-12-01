@@ -98,6 +98,7 @@ export class HostedAgentSources {
   readonly #options: HostedAgentSourcesOptions;
   readonly #entries = new Map<string, SourceEntry>();
   readonly #refreshing = new Map<string, Promise<void>>();
+  readonly #workerRefreshes = new Set<Promise<boolean>>();
   #sharedRefresh: Promise<void> | undefined;
   readonly #pools = new Map<string, Pool>();
   readonly #connectionPools = new Map<string, HostedAgentConnectionPool>();
@@ -108,6 +109,7 @@ export class HostedAgentSources {
   readonly #attachments?: HostedAgentSourceAttachments;
   #closed = false;
   #discoveryClosed = false;
+  #transportShutdown?: Promise<void>;
   constructor(options: HostedAgentSourcesOptions) {
     this.#options = options;
     if (options.resolveFile && options.resolveArtifactMention) this.#attachments = new HostedAgentSourceAttachments({ store: options.store,
@@ -247,28 +249,62 @@ export class HostedAgentSources {
       .finally(() => { if (this.#refreshing.get(connection.deviceId) === refreshing) this.#refreshing.delete(connection.deviceId); });
     this.#refreshing.set(connection.deviceId, refreshing); return refreshing;
   }
+  /** Revalidate a known Worker source using its saved controller's live Device grant. */
+  async refreshWorkerSource(backendId: string, deviceId: string): Promise<boolean> {
+    const entry = this.#entries.get(backendId);
+    if (this.#discoveryClosed || !entry || entry.record.received || entry.record.source.targetDeviceId !== deviceId) return false;
+    const refresh = (async () => {
+      const { catalogs, remoteControlEnabled, assertCurrent } = await this.#pairedCatalog(entry.record.source);
+      if (this.#discoveryClosed) return false;
+      const catalog = catalogs.find(value => value.backendId === entry.record.source.backendId);
+      if (!catalog) { entry.available = false; await this.#options.registry.refresh(entry.id); return false; }
+      await this.#publishPairedCatalog(entry.record.source, entry.record.deviceName, catalog, remoteControlEnabled);
+      assertCurrent();
+      return !this.#discoveryClosed;
+    })();
+    this.#workerRefreshes.add(refresh);
+    try { return await refresh; } finally { this.#workerRefreshes.delete(refresh); }
+  }
   async close(): Promise<void> {
     await this.stopDiscovery(); this.#closed = true;
     await Promise.all([...this.#pools.values()].map(pool => pool.poller.close())); this.#pools.clear();
     for (const pool of this.#connectionPools.values()) pool.close(); this.#connectionPools.clear();
   }
-  async stopDiscovery(): Promise<void> { this.#discoveryClosed = true; await Promise.allSettled([...this.#refreshing.values()]); }
+  /** Existing Source leases must send CLOSE over the captured transport while its Device is still connected. */
+  releaseTransportSessions(): Promise<void> {
+    return this.#transportShutdown ??= (async () => {
+      await this.stopDiscovery();
+      const results = await Promise.allSettled([...this.#entries.keys()].map(id => this.#options.registry.adapter(id)?.dispose()));
+      const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+      if (errors.length) throw new AggregateError(errors, "Native Source shutdown could not confirm all original leases.");
+    })();
+  }
+  async stopDiscovery(): Promise<void> { this.#discoveryClosed = true; await Promise.allSettled([...this.#refreshing.values(), ...this.#workerRefreshes]); }
+  async #pairedCatalog(source: Pick<HostedAgentDeviceSource, "controllerDeviceId" | "targetDeviceId">) {
+    const pool = this.#pool(source);
+    const snapshot = await pool.client.catalog(AbortSignal.timeout(15_000)); pool.assertCurrent();
+    if (snapshot.backends.length > 64) throw new Error("The native source catalog is too large.");
+    const catalogs = snapshot.backends.map(catalog => parseCatalog(toJson(contract.HostedAgentBackendCatalogSchema, catalog), catalog.backendId));
+    if (new Set(catalogs.map(catalog => catalog.backendId)).size !== catalogs.length) throw new Error("The native source catalog has duplicate identities.");
+    return { catalogs, remoteControlEnabled: snapshot.remoteControlEnabled, assertCurrent: pool.assertCurrent };
+  }
+  async #publishPairedCatalog(source: Pick<HostedAgentDeviceSource, "controllerDeviceId" | "targetDeviceId">, deviceName: string,
+    catalog: contract.HostedAgentBackendCatalog, remoteControlEnabled: boolean): Promise<void> {
+    const identity = { ...source, backendId: catalog.backendId }, id = sourceId(identity);
+    const record: SourceRecord = { format: 1, source: identity, deviceName, catalog: toJson(contract.HostedAgentBackendCatalogSchema, catalog), remoteControlEnabled };
+    const prior = this.#entries.get(id), entry = prior ?? { id, record, catalog, available: true };
+    entry.record = record; entry.catalog = catalog; entry.available = true; this.#entries.set(id, entry);
+    this.#options.store.setSetting("service", SCOPE, `source:${id}`, record);
+    if (prior) await this.#options.registry.refresh(id); else await this.#install(entry);
+  }
   async #refresh(connection: ConnectionRecord): Promise<void> {
     const visible = this.#options.peers.listForCapabilities(connection, ["native_agents"]);
     const outcomes = await Promise.allSettled(visible.map(async device => {
-      const source = { controllerDeviceId: connection.deviceId, targetDeviceId: device.targetDeviceId }, pool = this.#pool(source);
-      const snapshot = await pool.client.catalog(AbortSignal.timeout(15_000)); pool.assertCurrent();
-      if (snapshot.backends.length > 64) throw new Error("The native source catalog is too large.");
-      const catalogs = snapshot.backends.map(catalog => parseCatalog(toJson(contract.HostedAgentBackendCatalogSchema, catalog), catalog.backendId));
-      if (new Set(catalogs.map(catalog => catalog.backendId)).size !== catalogs.length) throw new Error("The native source catalog has duplicate identities.");
+      const source = { controllerDeviceId: connection.deviceId, targetDeviceId: device.targetDeviceId };
+      const { catalogs, remoteControlEnabled, assertCurrent } = await this.#pairedCatalog(source);
       for (const catalog of catalogs) {
-        const identity = { ...source, backendId: catalog.backendId }, id = sourceId(identity);
-        const record: SourceRecord = { format: 1, source: identity, deviceName: device.displayName, catalog: toJson(contract.HostedAgentBackendCatalogSchema, catalog),
-          remoteControlEnabled: snapshot.remoteControlEnabled };
-        const prior = this.#entries.get(id), entry = prior ?? { id, record, catalog, available: true };
-        entry.record = record; entry.catalog = catalog; entry.available = true; this.#entries.set(id, entry);
-        this.#options.store.setSetting("service", SCOPE, `source:${id}`, record);
-        if (prior) await this.#options.registry.refresh(id); else await this.#install(entry);
+        assertCurrent();
+        await this.#publishPairedCatalog(source, device.displayName, catalog, remoteControlEnabled);
       }
       return catalogs.map(catalog => sourceId({ ...source, backendId: catalog.backendId }));
     }));
@@ -495,6 +531,7 @@ export class HostedAgentSources {
     this.#connectionPools.set(key, pool); return pool;
   }
   #capture(entry: SourceEntry, runId: string): { readonly pool: Pool; readonly client: HostedAgentConnectClient; readonly assertCurrent: () => void; readonly close: (signal?: AbortSignal) => Promise<void> } {
+    if (this.#transportShutdown) throw new Error("Native Sources are shutting down.");
     const received = entry.record.received;
     if (received) {
       const sharing = this.#options.sharing; if (!sharing || !this.#options.sourceDeviceId) throw new Error("Provider share authority is unavailable.");

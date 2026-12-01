@@ -1,3 +1,5 @@
+import { ConnectError } from "@connectrpc/connect";
+import { ErrorInfoSchema, PAIRED_WORKER_SELECTION_CHANGED_CODE } from "@joko/contracts";
 import {
   Archive,
   Bot,
@@ -26,6 +28,7 @@ import type {
   CollaborationWorkerView,
   Locale,
   ModelView,
+  PairedWorkerActionView,
   PermissionMode,
   SessionView,
   TargetView
@@ -112,7 +115,8 @@ export function CollaborationGoalPanel({
   const targets = controller.state.snapshot.targets.filter((candidate) => candidate.trusted && !candidate.archived);
   const [workerDraft, setWorkerDraft] = useState<WorkerDraft>(() => initialWorkerDraft(session, targets, models));
   const [destination, setDestination] = useState<{ scope: string; selected: WorkerDestination | null }>();
-  const pairedOperation = useRef<{ fingerprint: string; id: string; goal: CollaborationGoalView } | undefined>(undefined);
+  const pairedOperations = useRef(new Map<string, { id: string; goal: CollaborationGoalView; original: PairedWorkerActionView }>());
+  useEffect(() => { pairedOperations.current.clear(); }, [ownerKey]);
   const [workerEdit, setWorkerEdit] = useState<WorkerEditDraft>();
   const [message, setMessage] = useState("");
   const [editingDispatchId, setEditingDispatchId] = useState<string>();
@@ -264,15 +268,35 @@ export function CollaborationGoalPanel({
   const goalActive = tree?.goal.status === "active";
   const executionScope = JSON.stringify([ownerKey, tree?.goal.id, tree?.goal.sessionGeneration.toString()]);
   const remote = destination?.scope === executionScope ? destination.selected : undefined;
-  const runPaired = (action: import("../model.js").PairedWorkerActionView) => {
+  const runPaired = (action: PairedWorkerActionView) => {
     const manage = latestControllerRef.current.managePairedWorker;
     if (!tree || !manage) return Promise.resolve(false);
-    const fingerprint = JSON.stringify([executionScope, action], (_key, value) => typeof value === "bigint" ? value.toString() : value);
-    if (pairedOperation.current?.fingerprint !== fingerprint) pairedOperation.current = { fingerprint, id: crypto.randomUUID(), goal: tree.goal };
-    const { id, goal } = pairedOperation.current;
-    return runMutation("paired-worker", signal => manage(goal, id, action, signal)).then(ok => {
-      if (ok && pairedOperation.current?.id === id) pairedOperation.current = undefined;
-      return ok;
+    const selection = action.kind === "open"
+      ? [action.kind, action.device.targetDeviceId, action.device.relationId, action.serverId, action.project.backendId, action.project.targetId,
+        action.providerId, action.modelId, action.effort, action.fastMode, action.permissionMode, action.label, action.role, action.initialTask]
+      : [action.kind, action.worker.id, action.message];
+    const fingerprint = JSON.stringify([executionScope, selection], (_key, value) => typeof value === "bigint" ? value.toString() : value);
+    const saved = pairedOperations.current.get(fingerprint) ?? { id: crypto.randomUUID(), goal: tree.goal, original: action };
+    pairedOperations.current.set(fingerprint, saved);
+    let rejected = false;
+    let notice: string | undefined;
+    return runMutation("paired-worker", async signal => {
+      try {
+        const next = await manage(saved.goal, saved.id, saved.original, signal);
+        rejected = action.kind === "open" && next.openingRejected === true;
+        if (next.interruptOutcome) notice = t(next.interruptOutcome === "notRunning" ? "collaboration.pairedInterruptIdle" : `collaboration.interruptOutcome.${next.interruptOutcome}`);
+        return next;
+      } catch (error) {
+        if (error instanceof ConnectError && error.findDetails(ErrorInfoSchema).some(detail => detail.code === PAIRED_WORKER_SELECTION_CHANGED_CODE)) {
+          pairedOperations.current.delete(fingerprint);
+        }
+        throw error;
+      }
+    }).then(ok => {
+      if (ok) pairedOperations.current.delete(fingerprint);
+      if (ok && rejected) setActionError(t("collaboration.pairedOpenRejected"));
+      if (ok && notice) setActionNotice(notice);
+      return ok && !rejected;
     });
   };
   const hasActiveGoal = goals.some((goal) => goal.status === "active");

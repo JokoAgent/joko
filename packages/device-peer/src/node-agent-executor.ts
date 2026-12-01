@@ -436,7 +436,8 @@ export class NodeDevicePeerAgentExecutor {
       case "invokeHostedAgent": {
         if (!this.#nativeAgents) throw agentError(DevicePeerFailureCode.CAPABILITY_UNAVAILABLE, false);
         const bytes = await this.#nativeAgents.invoke(command.action.value.method, command.action.value.requestBytes, signal,
-          { controllerDeviceId: command.controllerDeviceId });
+          { controllerDeviceId: command.controllerDeviceId, ...(command.action.value.method === HostedAgentPeerMethod.WORKER_COMMAND
+            && command.action.value.workerSource && { workerSource: command.action.value.workerSource }) });
         if (!(bytes instanceof Uint8Array) || bytes.byteLength > DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES
           || command.action.value.method === HostedAgentPeerMethod.EXTENSION_SYNC && bytes.byteLength > 96 * 1024) throw agentError(DevicePeerFailureCode.INTERNAL, false);
         return { case: "hostedAgent", value: { $typeName: "joko.v1.DevicePeerHostedAgentResult", responseBytes: bytes } };

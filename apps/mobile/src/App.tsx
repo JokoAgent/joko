@@ -1886,6 +1886,9 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
           : listStatusFilter === "archived" ? "home.empty.archived" : "home.empty.default")} colors={colors} />}
       renderItem={({ item, section }) => {
         const attention = mobileSessionAttention(state.owner, item.session);
+        const origin = item.session.pairedWorkerOrigin, collab = mobileCollaborationCopy(locale);
+        const workerSource = origin && (origin.released ? collab.sourceEnded : collab.sourceFrom)
+          .replace("{device}", () => origin.source?.deviceName || collab.sourceUnknown);
         const snooze = taskSnoozeDeadline(mobileTaskSnooze(item.session));
         const subscribed = section.kind === "taskInbox" && mobileTaskFollowsActiveAutomation(state.owner, item.session);
         return <SwipeableSessionRow session={item.session} registry={swipeRegistry} colors={colors} locale={locale}
@@ -1898,7 +1901,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
               accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.openTask", {
               name: item.session.displayName || mobileMessage(locale, "home.untitled")
             })}
-              accessibilityHint={attention === undefined ? undefined : mobileMessage(locale, "home.taskUnread")}
+              accessibilityHint={[attention !== undefined && mobileMessage(locale, "home.taskUnread"), workerSource].filter(Boolean).join(" · ") || undefined}
               accessibilityState={{ selected: item.session.sessionId === currentSessionId }}
               onPress={() => {
                 if (swipeRegistry.closeOpenRow()) return;
@@ -1913,6 +1916,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
                 <Text style={[styles.label, { color: colors.ink }]} numberOfLines={1}>{item.session.displayName
                   || mobileMessage(locale, "home.untitledTask")}</Text>
                 <MobileTaskTagDots tags={item.session.taskTags} locale={locale} dark={colors.dark} />
+                {workerSource && <Text style={[styles.badge, { color: colors.muted }]} numberOfLines={1}>{workerSource}</Text>}
                 {item.session.pinned && <Text style={[styles.badge, { color: colors.ink, backgroundColor: colors.brandBackground }]}>{mobileMessage(locale, "common.pinned")}</Text>}
               </View>
                 <Text style={[styles.caption, { color: colors.muted }]} numberOfLines={1}>{item.navigationName} · {
@@ -2685,6 +2689,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     closeImageEditor();
   }, [closeImageEditor, draft.targetId, profileId, state.status]);
   const ownerReady = identity !== undefined && loadedProfileId === profileId && draftReady;
+  const collaborationForm = client.newTaskCollaborationDraft?.(draft.collaboration);
   const voice = useMobileVoiceInput({
     transport: voiceTransport,
     handheld: true,
@@ -3581,11 +3586,12 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   };
   const submit = (): void => {
     if (!identity || voice.busy) return;
+    if (draft.collaboration && !collaborationForm) { setError(mobileMessage(locale, "newTask.returnActive")); return; }
     const decision = new MobileUploadLeaveDecision();
     uploadLeaveDecisionRef.current?.dispose(); uploadLeaveDecisionRef.current = decision;
     setError("");
     mobileNewTaskDrafts.save(identity, draft);
-    void mobileNewTaskDrafts.flush(identity).then(() => client.create(draft.targetId, draft.name, draft.input, undefined, draft.collaboration, {
+    void mobileNewTaskDrafts.flush(identity).then(() => client.create(draft.targetId, draft.name, draft.input, undefined, collaborationForm, {
       optimisticConversation: true,
       signal: decision.controller.signal, waitForLeaveDecision: () => decision.waitForLeaveDecision(),
       onUploadingChange: uploading => { if (mountedRef.current && uploadLeaveDecisionRef.current === decision) {
@@ -3919,20 +3925,20 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     <Action label={mobileMessage(locale, "objective.new")} colors={colors}
       disabled={!ownerReady || !targetAvailable || state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
       onPress={() => setNewObjectiveVisible(true)} />
-    <Action label={mobileCollaborationCopy(locale)[draft.collaboration ? "confirmed" : "configure"]} colors={colors}
+    <Action label={mobileCollaborationCopy(locale)[collaborationForm ? "confirmed" : "configure"]} colors={colors}
       disabled={!ownerReady || !targetAvailable || !client.newTaskCollaborationOwnerKey?.(draft.targetId) || state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
       onPress={() => setNewCollaborationVisible(true)} />
-    {draft.collaboration && <Action label={mobileCollaborationCopy(locale).remove} colors={colors} disabled={state.busy || retained !== undefined}
+    {collaborationForm && <Action label={mobileCollaborationCopy(locale).remove} colors={colors} disabled={state.busy || retained !== undefined}
       onPress={() => patchDraft({ collaboration: undefined })} />}
     <MobileCollaborationSheet visible={newCollaborationVisible} colors={colors} dark={colors.dark} locale={locale}
       disabled={!ownerReady || !targetAvailable || state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
       onClose={() => setNewCollaborationVisible(false)} storage={client.workerStorage?.()} configure={{
-        ownerKey: client.newTaskCollaborationOwnerKey?.(draft.targetId) ?? "unavailable", profileId: profileId ?? "unavailable",
-        targets: client.workerTargets?.() ?? [], initialTargetId: draft.targetId, initial: draft.collaboration,
+        ownerKey: client.newTaskCollaborationOwnerKey?.(draft.targetId) ?? "unavailable", profileId: profileId ?? "unavailable", execution: client.newTaskWorkerExecution?.(draft.targetId),
+        targets: client.workerTargets?.() ?? [], initialTargetId: draft.targetId, initial: collaborationForm,
         submit: async form => {
           const currentIdentity = identity, source = draftRef.current, key = client.newTaskCollaborationOwnerKey?.(source.targetId);
           if (!currentIdentity || !key || profileIdRef.current !== currentIdentity.profileId) throw new Error(mobileMessage(locale, "newTask.returnActive"));
-          const sourceScope = client.newTaskCollaborationScope?.(source.targetId, form.targetId);
+          const sourceScope = client.newTaskCollaborationScope?.(source.targetId, form.targetId, form.placement);
           if (!sourceScope) throw new Error(mobileMessage(locale, "newTask.returnActive"));
           const next = { ...source, collaboration: { ...form, sourceScope } }; mobileNewTaskDrafts.save(currentIdentity, next); await mobileNewTaskDrafts.flush(currentIdentity);
           if (!mountedRef.current || client.newTaskCollaborationOwnerKey?.(source.targetId) !== key || draftRef.current !== source) throw new Error(mobileMessage(locale, "newTask.returnActive"));

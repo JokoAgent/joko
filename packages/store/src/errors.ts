@@ -5,6 +5,13 @@ export class StoreError extends Error {
   }
 }
 
+export class CollaborationWorkerLabelConflictError extends StoreError {
+  constructor(readonly reason: "creating" | "duplicate") {
+    super(reason === "creating" ? "A Worker with that label is being created." : "A Worker with that label already belongs to this Goal.");
+    this.name = "CollaborationWorkerLabelConflictError";
+  }
+}
+
 export class StoreClosedError extends StoreError {
   constructor() {
     super("The operational store is closed.");

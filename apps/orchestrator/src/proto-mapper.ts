@@ -382,6 +382,7 @@ export interface RunMappingContext {
 }
 
 export interface SessionMappingContext {
+  readonly pairedWorkerOrigin?: { readonly source?: import("./paired-worker-binding.js").WorkerSourceLabels; readonly released: boolean };
   readonly sideChatSourceAllowed?: boolean;
   readonly inboxSnoozeAllowed?: boolean;
   readonly provisionalDraftId?: string;
@@ -752,6 +753,10 @@ export function toProtoSession(record: StoredSession, context: SessionMappingCon
           autoRetry: context.contextState.autoRetry
         }),
     codeHostPullRequests: (context.codeHostPullRequests ?? []).map(toProtoCodeHostPullRequest),
+    pairedWorkerOrigin: context.pairedWorkerOrigin && message<contract.SessionPairedWorkerOrigin>("joko.v1.SessionPairedWorkerOrigin", {
+      released: context.pairedWorkerOrigin.released,
+      source: context.pairedWorkerOrigin.source && message<contract.PairedWorkerSourceLabels>("joko.v1.PairedWorkerSourceLabels", context.pairedWorkerOrigin.source)
+    }),
     modelCatalog: context.modelOptions === undefined ? undefined : message<contract.SessionModelCatalog>("joko.v1.SessionModelCatalog", {
       models: context.modelOptions.map(model => ({ ...toProtoModelDescriptor(session.backendId, model), available: true }))
     }),

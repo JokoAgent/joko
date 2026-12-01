@@ -1542,6 +1542,20 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       && exited.nativeSessionId === binding.nativeSessionId && exited.generation === binding.generation;
   }
 
+  captureSteerTurnId(sessionId: string, owner: import("@joko/core").NativeTurnOwner): string | undefined {
+    const runtime = this.#sessions.get(sessionId), turn = runtime?.activeTurn;
+    return runtime && !runtime.closed && !runtime.externalTermination && turn?.nativeIdentityConfirmed && !turn.stopping && !turn.terminalClaimed
+      && !turn.awaitingNativeContinuation && turn.context.generation === owner.generation && turn.context.inputQueueItemId === owner.queueItemId
+      && turn.context.inputAttemptId === owner.attemptId ? turn.userMessageUuid : undefined;
+  }
+
+  readLiveTurnRunning(binding: NativeSessionBinding, context: AdapterContext): boolean | undefined {
+    const session = this.#sessions.get(context.sessionId);
+    if (!session) return undefined;
+    this.#assertCurrent(session, context, binding);
+    return session.activeTurn !== undefined;
+  }
+
   override async inspectSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState> {
     await this.validateTarget(context.target);
     this.#assertBindingContext(binding, context);
@@ -2348,8 +2362,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       throw claudeCodeError("BACKEND_CAPABILITY_UNAVAILABLE", "The native runtime cannot acknowledge same-turn input safely.", "dispatch");
     }
     const turn = runtime.activeTurn;
-    if (turn === undefined || !turn.nativeIdentityConfirmed || turn.terminalClaimed || turn.stopping
-      || turn.awaitingNativeContinuation) throw steerNotActive();
+    if (turn === undefined || !turn.nativeIdentityConfirmed || turn.terminalClaimed || turn.stopping || turn.awaitingNativeContinuation
+      || input.nativeSteerTarget && this.captureSteerTurnId(context.sessionId, input.nativeSteerTarget) !== input.nativeSteerTarget.nativeTurnId) throw steerNotActive();
     if (runtime.inputPreparation !== undefined || runtime.pendingControl !== undefined || runtime.controlUncertain) {
       throw claudeCodeError("SESSION_BUSY", "Another native input or control is still being admitted.", "dispatch");
     }

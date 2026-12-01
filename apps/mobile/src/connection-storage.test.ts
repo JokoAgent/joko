@@ -323,6 +323,19 @@ describe("current-v1 mobile connection storage", () => {
     await expect(storage.loadPending()).resolves.toEqual(receipts);
   });
 
+  it("reads old Worker markers and accepts a source digest only for the original local collaboration operation", async () => {
+    const memory = drivers();
+    const storage = createMobileStorage(memory.plain, memory.secure);
+    const old = { operationId: "create-worker", connectionId: first.connectionId, kind: "collaboration-create" as const,
+      sessionId: "original-lead", sourceGeneration: "4", state: "unknown" as const };
+    const bound = { ...old, collaborationOwnerDigest: `sha256:${"f".repeat(64)}` };
+    await storage.savePending([old, bound]);
+    await expect(storage.loadPending()).resolves.toEqual([old, bound]);
+    memory.plainValues.set("joko.mobile.pending.v1", JSON.stringify([old, bound, { ...bound, collaborationOwnerDigest: first.origin },
+      { ...bound, taskJoinId: "guest" }, { ...bound, kind: "send" }]));
+    await expect(storage.loadPending()).resolves.toEqual([old, bound]);
+  });
+
   it("reads legacy and complete message-fork receipts without applying their source fields to other operations", async () => {
     const memory = drivers();
     const storage = createMobileStorage(memory.plain, memory.secure);

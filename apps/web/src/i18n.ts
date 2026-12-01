@@ -1565,7 +1565,12 @@ const en = {
   "collaboration.addPairedWorker": "Create on the selected computer",
   "collaboration.releaseBinding": "End collaboration",
   "collaboration.pairedQueueReceipt": "Execution queue receipt",
+  "collaboration.workerFrom": "Worker for {device}",
+  "collaboration.workerFromEnded": "Collaboration ended · {device}",
+  "collaboration.workerSourceUnknown": "another computer",
+  "collaboration.workerSourceDetail": "This computer runs assignments for {lead}. Only replies to Lead assignments are reported to the Lead.",
   "collaboration.pairedState.opening": "Waiting for creation receipt",
+  "collaboration.pairedOpenRejected": "The execution computer confirmed that the Worker could not start.",
   "collaboration.pairedState.ready": "Available",
   "collaboration.pairedState.sending": "Waiting for queue receipt",
   "collaboration.pairedState.releasing": "Waiting for release receipt",
@@ -1612,6 +1617,8 @@ const en = {
   "collaboration.interruptOutcome.notRunning": "No active run was present; the replacement was queued.",
   "collaboration.interruptOutcome.unconfirmed": "The replacement was queued, but stopping the active run could not be confirmed.",
   "collaboration.interruptOutcome.alreadyQueued": "This replacement was already queued.",
+  "collaboration.interruptOutcome.requested": "The execution computer accepted the stop request and queued the replacement.",
+  "collaboration.pairedInterruptIdle": "No original Lead assignment was running. The replacement is queued.",
   "collaboration.queue": "Pending queue",
   "collaboration.queueEmpty": "No pending messages for this worker.",
   "collaboration.queueSelect": "Select queued message",
@@ -10065,7 +10072,12 @@ const zhBase: Record<MessageKey, string> = {
   "collaboration.addPairedWorker": "在所选电脑上创建",
   "collaboration.releaseBinding": "解除协作关系",
   "collaboration.pairedQueueReceipt": "执行机队列回执",
+  "collaboration.workerFrom": "来自{device}的协作",
+  "collaboration.workerFromEnded": "协作已结束 · {device}",
+  "collaboration.workerSourceUnknown": "另一台电脑",
+  "collaboration.workerSourceDetail": "这台电脑执行「{lead}」的派工。只有派工的回复才会回报给 Lead。",
   "collaboration.pairedState.opening": "等待创建回执",
+  "collaboration.pairedOpenRejected": "执行机已确认 Worker 未能启动。",
   "collaboration.pairedState.ready": "可派工",
   "collaboration.pairedState.sending": "等待入队回执",
   "collaboration.pairedState.releasing": "等待解除回执",
@@ -10112,6 +10124,8 @@ const zhBase: Record<MessageKey, string> = {
   "collaboration.interruptOutcome.notRunning": "当前没有运行；替代消息已排队。",
   "collaboration.interruptOutcome.unconfirmed": "替代消息已排队，但无法确认当前运行是否停止。",
   "collaboration.interruptOutcome.alreadyQueued": "该替代消息已在队列中。",
+  "collaboration.interruptOutcome.requested": "执行机已接收停止请求，替代指令已排队。",
+  "collaboration.pairedInterruptIdle": "当时没有运行中的原 Lead 派工，替代指令已排队。",
   "collaboration.queue": "待处理队列",
   "collaboration.queueEmpty": "该 Worker 没有待处理消息。",
   "collaboration.queueSelect": "选择队列消息",
@@ -12128,7 +12142,7 @@ const zh: Record<MessageKey, string> = {
 export function translate(locale: Locale, key: MessageKey, values?: Readonly<Record<string, string | number>>): string {
   let value = presentJokoServiceTerminology(locale === "zh-CN" ? zh[key] : en[key]);
   if (locale === "en-XA") value = pseudoLocalize(value);
-  for (const [name, replacement] of Object.entries(values ?? {})) value = value.replaceAll(`{${name}}`, String(replacement));
+  for (const [name, replacement] of Object.entries(values ?? {})) value = value.replaceAll(`{${name}}`, () => String(replacement));
   return value;
 }
 

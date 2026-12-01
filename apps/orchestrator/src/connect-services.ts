@@ -1763,7 +1763,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
     {
       authenticateAgent: context => authenticateAgentRoute(application.connections, context),
       ...(pairedWorkers && collaborationTools && {
+        readGoal: (actor, goalId, viewerSessionId, signal) => pairedWorkers.readGoal(actor, goalId, viewerSessionId, signal),
         manage: (actor, request, signal) => pairedWorkers.manage(actor, request, signal),
+        readOperation: (actor, request) => pairedWorkers.readOperation(actor, request),
         forward: (actor, request, signal) => pairedWorkers.forward(actor, request, signal, application.sessionHost,
           (tool, args, workerId, leadId) => collaborationTools.readBoundLead(tool, args, workerId, leadId, application.sessionHost.isSessionActive(leadId)))
       })
@@ -19167,7 +19169,7 @@ async function dispatchMutation(
             ...(value.modelId === undefined ? {} : { modelId: value.modelId }),
             ...(value.effort === undefined ? {} : { effort: value.effort }),
             ...(value.fastMode === undefined && value.ultrafastMode === undefined ? {} : { fastMode: contract.decodeModelSpeed(value) }) },
-          assertAuthority: () => dependencies.connections.fence(connection), allowNativeProviderHandoff: true });
+          assertAuthority: () => dependencies.connections.fence(connection), allowNativeProviderHandoff: true, ownerOperationId: operationId });
       });
     }
     case "setSessionModel": {

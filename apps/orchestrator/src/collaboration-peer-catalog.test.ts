@@ -20,7 +20,8 @@ it("reads the executing node's trusted project and permitted native models over 
   const controller = pair("controller"), agent = pair("worker-node");
   leadStore.setDeviceRemoteControlEnabled(agent.deviceId, true);
   const models = ["allowed", "withheld"].map(modelId => ({ providerId: "provider", modelId, displayName: modelId,
-    api: "openai-completions", contextWindow: 2048, maxOutputTokens: 512, supportsImages: false, thinkingLevels: [],
+    api: "openai-completions", contextWindow: 2048, maxOutputTokens: 512, supportsImages: false, thinkingLevels: ["low"],
+    supportsFastMode: false, supportsUltrafastMode: true,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }));
   executionStore.upsertBackend({ id: "native", adapterKind: "native", instanceGeneration: 3, displayName: "Native", version: "1",
     health: "healthy", installationState: "installed", authenticationState: "authenticated", capabilities: new Map(), models, tools: [], diagnostics: [] });
@@ -52,9 +53,19 @@ it("reads the executing node's trusted project and permitted native models over 
     let settings = runtime.settings.update({ kind: "remote_control", enabled: true }, 0n);
     settings = runtime.settings.update({ kind: "provider", backendId: "native", providerId: "provider", enabled: true }, settings.revision);
     runtime.settings.update({ kind: "model_access", backendId: "native", providerId: "provider", modelIds: ["allowed"] }, settings.revision);
-    const { catalog } = await read(route);
+    const { catalog, supportsWorkerDirectory } = await read(route);
+    expect(supportsWorkerDirectory).toBe(false);
+    expect(catalog?.supportsWorkerDirectory).toBe(false);
     expect(catalog).toMatchObject({ serverId: "independent-service", targets: [{ targetId: "trusted", backendGeneration: 3n,
-      models: [{ providerId: "provider", modelId: "allowed" }] }] });
+      permissionModes: [], models: [{ providerId: "provider", modelId: "allowed", effortIds: [], supportsFastMode: false, supportsUltrafastMode: false }] }] });
+    const native = executionStore.getBackend("native").descriptor;
+    executionStore.upsertBackend({ ...native, capabilities: new Map([
+      ["model.effort", { key: "model.effort", supported: true }],
+      ["model.fast_mode", { key: "model.fast_mode", supported: true }],
+      ["permission.modes", { key: "permission.modes", supported: true, options: ["ask", "auto", "acceptEdits"] }]
+    ]) });
+    expect((await read(route)).catalog?.targets).toMatchObject([{ permissionModes: [contract.PermissionMode.ASK, contract.PermissionMode.AUTO],
+      models: [{ modelId: "allowed", effortIds: ["low"], supportsFastMode: false, supportsUltrafastMode: true }] }]);
     expect(JSON.stringify(catalog, (_key, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(root);
     leadStore.setDeviceControlRelation({ controllerDeviceId: controller.deviceId, targetDeviceId: agent.deviceId, inboundAllowed: false });
     await expect(read(route)).rejects.toThrow();

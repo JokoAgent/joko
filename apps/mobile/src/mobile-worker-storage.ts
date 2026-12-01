@@ -1,19 +1,37 @@
-import type { MobilePlainStorageDriver } from "./connection-storage";
+import type { MobileConnectionProfile, MobilePlainStorageDriver } from "./connection-storage";
+import { pairedOwnerDigest } from "./mobile-paired-workers";
 import { PermissionMode } from "@joko/contracts";
 import { normalizeMobileWorkerForm, type MobileWorkerForm, type MobileWorkerTarget } from "./mobile-collaboration";
 import { resolveMobileModelSpeed, type MobileModelControlSelection } from "./mobile-runtime-controls";
 
 export interface MobileWorkerFormIdentity {
+  readonly ownerDigest: string;
   readonly profileId: string;
   readonly connectionId: string;
   readonly serverId: string;
   readonly sessionId: string;
   readonly generation: string;
 }
+export function mobileWorkerFormIdentity(owner: MobileConnectionProfile, sessionId: string, generation: string): MobileWorkerFormIdentity {
+  return { ownerDigest: pairedOwnerDigest(owner), profileId: owner.profileId, connectionId: owner.connectionId, serverId: owner.serverId, sessionId, generation };
+}
 interface WorkerPreferences {
   readonly version: 1;
   readonly backendId?: string;
   readonly selections: Readonly<Record<string, { readonly model?: MobileModelControlSelection; readonly permissionMode: PermissionMode }>>;
+}
+interface StoredWorkerForm {
+  readonly version: 1 | 2;
+  readonly identity: MobileWorkerFormIdentity;
+  readonly input: MobileWorkerForm;
+  readonly operationId?: string;
+}
+const writes = new WeakMap<MobilePlainStorageDriver, Promise<void>>();
+
+export function workerFormSourceMatches(scope: string | undefined, digest: string): boolean {
+  if (!scope) return false;
+  try { const parts: unknown = JSON.parse(scope); return Array.isArray(parts) && parts[0] === digest; }
+  catch { return false; }
 }
 
 /** Preferences never retain role/task text. Recovery forms never authorize a replay. */
@@ -51,19 +69,56 @@ export class MobileWorkerStorage {
       selections: { ...old?.selections, [target.backendId]: { permissionMode: form.permissionMode, ...(form.model ? { model: form.model } : {}) } } }));
   }
   async save(identity: MobileWorkerFormIdentity, input: MobileWorkerForm): Promise<void> {
-    await this.driver.setItem(formKey(identity), JSON.stringify({ version: 1, identity, input: normalizeMobileWorkerForm(input) }));
+    const key = formKey(identity);
+    const value: StoredWorkerForm = { version: 2, identity, input: normalizeMobileWorkerForm(input) };
+    await this.#serialize(async () => { await this.driver.setItem(key, JSON.stringify(value)); });
+  }
+  async bind(identity: MobileWorkerFormIdentity, input: MobileWorkerForm, operationId: string): Promise<void> {
+    validIdentity(operationId);
+    await this.#serialize(async () => {
+      const current = await this.#record(identity);
+      if (!current || JSON.stringify(current.input) !== JSON.stringify(normalizeMobileWorkerForm(input))) throw new Error("The original Worker form changed.");
+      await this.driver.setItem(formKey(identity), JSON.stringify({ ...current, operationId }));
+    });
   }
   async read(identity: MobileWorkerFormIdentity): Promise<MobileWorkerForm | undefined> {
-    const raw = await this.driver.getItem(formKey(identity));
-    if (raw === null) return undefined;
-    if (raw.length > 270_000) throw new Error("The worker recovery form is invalid.");
-    const value = JSON.parse(raw) as { version: number; identity: MobileWorkerFormIdentity; input: MobileWorkerForm };
-    if (value?.version !== 1 || !value.identity || typeof value.identity !== "object") throw new Error("The worker recovery form is invalid.");
-    if (Object.keys(identity).some(field => value.identity[field as keyof MobileWorkerFormIdentity] !== identity[field as keyof MobileWorkerFormIdentity])) return undefined;
-    return normalizeMobileWorkerForm(value.input);
+    return this.#serialize(async () => (await this.#record(identity))?.input);
   }
-  async clear(identity: MobileWorkerFormIdentity): Promise<void> {
-    if (await this.read(identity)) await this.driver.removeItem(formKey(identity));
+  async confirmsOperation(identity: MobileWorkerFormIdentity, operationId: string): Promise<boolean> {
+    validIdentity(operationId);
+    return this.#serialize(async () => (await this.#record(identity))?.operationId === operationId);
+  }
+  async clear(identity: MobileWorkerFormIdentity, operationId?: string): Promise<void> {
+    await this.#serialize(async () => {
+      const current = await this.#record(identity);
+      if (current && (operationId === undefined || operationId === current.operationId)) {
+        await this.driver.removeItem(formKey(identity));
+      }
+    });
+  }
+  async #record(identity: MobileWorkerFormIdentity): Promise<StoredWorkerForm | undefined> {
+    const key = formKey(identity), oldKey = legacyFormKey(identity);
+    const current = await this.driver.getItem(key);
+    const raw = current ?? await this.driver.getItem(oldKey);
+    if (raw === null) return;
+    if (raw.length > 270_000) throw new Error("The worker recovery form is invalid.");
+    const value = JSON.parse(raw) as StoredWorkerForm;
+    if (value?.version !== (current === null ? 1 : 2) || !value.identity || typeof value.identity !== "object") throw new Error("The worker recovery form is invalid.");
+    if (["profileId", "connectionId", "serverId", "sessionId", "generation"].some(field => value.identity[field as keyof MobileWorkerFormIdentity] !== identity[field as keyof MobileWorkerFormIdentity])) return;
+    if (value.identity.ownerDigest !== identity.ownerDigest && !(current === null && value.identity.ownerDigest === undefined
+      && workerFormSourceMatches(value.input?.sourceScope, identity.ownerDigest))) return;
+    if (value.operationId !== undefined) validIdentity(value.operationId);
+    const record = { version: 2 as const, identity, input: normalizeMobileWorkerForm(value.input), operationId: value.operationId };
+    if (current === null) {
+      await this.driver.setItem(key, JSON.stringify(record));
+      await this.driver.removeItem(oldKey);
+    }
+    return record;
+  }
+  #serialize<T>(operation: () => Promise<T>): Promise<T> {
+    const result = (writes.get(this.driver) ?? Promise.resolve()).then(operation);
+    writes.set(this.driver, result.then(() => undefined, () => undefined));
+    return result;
   }
 }
 function preferenceKey(profileId: string): string {
@@ -72,7 +127,10 @@ function preferenceKey(profileId: string): string {
 }
 function formKey(identity: MobileWorkerFormIdentity): string {
   Object.values(identity).forEach(validIdentity);
-  if (!/^[1-9][0-9]*$/u.test(identity.generation)) throw new Error("The worker form runtime is invalid.");
+  if (!/^sha256:[a-f0-9]{64}$/u.test(identity.ownerDigest) || !/^[1-9][0-9]*$/u.test(identity.generation)) throw new Error("The worker form runtime or source is invalid.");
+  return `joko.mobile.worker-form.v2.${encodeURIComponent(identity.ownerDigest)}.${encodeURIComponent(identity.sessionId)}.${identity.generation}`;
+}
+function legacyFormKey(identity: MobileWorkerFormIdentity): string {
   return `joko.mobile.worker-form.v1.${encodeURIComponent(identity.profileId)}.${encodeURIComponent(identity.sessionId)}`;
 }
 function validIdentity(value: string): void {

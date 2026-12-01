@@ -1,6 +1,6 @@
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { materializeImageAttachment } from "./image-attachment.js";
-import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
+import { encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected } from "@joko/connection-transport";
@@ -10231,11 +10231,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (!validCollaborationOwnedIdentity(serverId) || new Set(targets.map(item => item.targetId)).size !== targets.length) {
       throw new GatewayError("The execution computer returned an invalid project catalog.");
     }
-    return { devices, catalog: { serverId, supportsWorkerCommands: response.catalog.supportsWorkerCommands, targets: targets.map(item => {
+    return { devices, catalog: { serverId, supportsWorkerCommands: response.catalog.supportsWorkerCommands, supportsWorkerDirectory: response.supportsWorkerDirectory, targets: targets.map(item => {
       if (!item.revision || item.revision.value < 1n || !validCollaborationOwnedIdentity(item.targetId) || !validCollaborationOwnedIdentity(item.backendId)
         || !item.models.length || item.models.some(model => !model.modelId || !model.providerId)) throw new GatewayError("The Worker project is unavailable.");
       return { targetId: item.targetId, displayName: item.displayName, backendId: item.backendId, revision: item.revision.value,
-        backendGeneration: item.backendGeneration, models: item.models.map(({ modelId, providerId, displayName }) => ({ modelId, providerId, displayName })) };
+        backendGeneration: item.backendGeneration, permissionModes: item.permissionModes.map(pairedWorkerPermission),
+        models: item.models.map(model => ({ modelId: model.modelId, providerId: model.providerId, displayName: model.displayName,
+          efforts: model.effortIds, supportsFast: model.supportsFastMode, supportsUltrafast: model.supportsUltrafastMode })) };
     }) } };
   }
 
@@ -10335,20 +10337,25 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async managePairedWorker(goal: CollaborationGoalView, operationId: string, action: PairedWorkerActionView, signal: AbortSignal) {
     const scope = this.captureActionScope(signal);
     const client = createClient(CollaborationService, scope.transport);
-    const command = action.kind === "open" ? { case: "open" as const, value: {
+    const command = action.kind === "open" ? pairedWorkerOpenCommand({
       expectedGoalRevision: { value: goal.revision }, device: devicePeerRouteMessage(action.device), label: action.label, role: action.role,
       initialTask: action.initialTask, project: { serverId: action.serverId, targetId: action.project.targetId, targetRevision: { value: action.project.revision },
-        backendId: action.project.backendId, backendGeneration: action.project.backendGeneration, providerId: action.providerId, modelId: action.modelId }
-    } } : { case: "update" as const, value: { workerId: action.worker.id, expectedRevision: { value: action.worker.revision },
-      action: action.kind === "send" ? { case: "send" as const, value: action.message ?? "" } :
+        backendId: action.project.backendId, backendGeneration: action.project.backendGeneration, providerId: action.providerId, modelId: action.modelId,
+        effort: action.effort, ...encodeModelSpeed(action.fastMode ?? false), permissionMode: action.permissionMode && pairedWorkerPermissionModes[action.permissionMode] }
+    }, action.workingDirectory) : { case: "update" as const, value: { workerId: action.worker.id, expectedRevision: { value: action.worker.revision },
+      action: action.kind === "send" || action.kind === "interrupt" ? { case: action.kind, value: action.message ?? "" } :
         action.kind === "archive" ? { case: "archive" as const, value: true } :
         action.kind === "release" ? { case: "release" as const, value: true } : { case: "retry" as const, value: true } } };
     const result = await client.managePairedWorker({ operationId, goalId: goal.id, callerLeadSessionId: goal.leadSessionId, command }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     if (!result.worker || action.kind !== "open" && result.worker.workerId !== action.worker.id) throw new GatewayError("The Worker receipt belongs to a different task.");
+    if (action.kind === "interrupt" && (result.interruptReceipt?.operationId !== operationId || !result.interruptReceipt.queueItemId)) {
+      throw new GatewayError("The executing Worker has not confirmed the replacement assignment yet.");
+    }
     const response = await client.getCollaborationGoal({ goalId: goal.id, viewerSessionId: goal.leadSessionId }, { signal: scope.signal });
     scope.signal.throwIfAborted();
-    return mapOwnedCollaborationTree(response.tree, goal.id, goal.leadSessionId);
+    return { ...mapOwnedCollaborationTree(response.tree, goal.id, goal.leadSessionId), openingRejected: result.worker.openingRejected,
+      ...(result.interruptReceipt && { interruptOutcome: collaborationInterruptStopOutcome(result.interruptReceipt.stopOutcome) }) };
   }
 
   async createCollaborationWorker(
@@ -16095,6 +16102,8 @@ function mapSession(
         }),
     ...(remoteWorkspace === undefined ? {} : { remoteWorkspace }),
     name: session.displayName || "Untitled task",
+    ...(session.pairedWorkerOrigin && { pairedWorkerOrigin: { deviceName: session.pairedWorkerOrigin.source?.deviceName ?? "",
+      leadTitle: session.pairedWorkerOrigin.source?.leadTitle ?? "", released: session.pairedWorkerOrigin.released } }),
     ...(session.taskSummary === "" ? {} : { summary: session.taskSummary }),
     state: sessionViewState(session.state, activeRun?.state),
     pinned: session.pinned,
@@ -23503,6 +23512,7 @@ function collaborationInterruptStopOutcome(
     case ProtoCollaborationInterruptStopOutcome.NOT_RUNNING: return "notRunning";
     case ProtoCollaborationInterruptStopOutcome.UNCONFIRMED: return "unconfirmed";
     case ProtoCollaborationInterruptStopOutcome.ALREADY_QUEUED: return "alreadyQueued";
+    case ProtoCollaborationInterruptStopOutcome.REQUESTED: return "requested";
     default: throw new GatewayError("Orchestrator returned an unknown collaboration interrupt outcome.");
   }
 }
@@ -23679,9 +23689,19 @@ function mapCollaborationGoalTree(value: ProtoCollaborationGoalTree | undefined)
   const goal = mapCollaborationGoal(value.goal);
   const pairedWorkers = (value.pairedWorkers ?? []).map(worker => {
     const state = worker.state as PairedWorkerView["state"];
+    const profile = worker.openedProfile ?? worker.project;
     if (!worker.revision || worker.revision.value < 1n || !worker.workerId || !worker.deviceId
       || !["opening", "ready", "sending", "releasing", "archiving", "released", "archived"].includes(state)) throw new GatewayError("Invalid paired Worker state.");
     return { id: worker.workerId, deviceId: worker.deviceId, deviceName: worker.deviceName, label: worker.label, role: worker.role,
+      ...(worker.executionDeviceReachable !== undefined && { executionDeviceReachable: worker.executionDeviceReachable }),
+      ...(worker.executionDeviceReachable === true && worker.executionTurnRunning !== undefined && { executionTurnRunning: worker.executionTurnRunning }),
+      ...(worker.lastInterrupt?.operationId && worker.lastInterrupt.queueItemId && { lastInterrupt: { operationId: worker.lastInterrupt.operationId,
+        queueItemId: worker.lastInterrupt.queueItemId, stopOutcome: collaborationInterruptStopOutcome(worker.lastInterrupt.stopOutcome) } }),
+      ...(worker.openingRejected && { openingRejected: true }),
+      ...(worker.openedProfile?.workingDirectory && { workingDirectory: worker.openedProfile.workingDirectory }),
+      ...(profile?.effort && { effort: profile.effort }),
+      ...(profile && (profile.fastMode || profile.ultrafastMode) && { fastMode: decodeModelSpeed(profile) }),
+      ...(profile?.permissionMode !== undefined && { permissionMode: pairedWorkerPermission(profile.permissionMode) }),
       sessionId: worker.sessionId, revision: worker.revision.value, state, lastQueueItemId: worker.lastQueueItemId };
   });
   if (new Set(pairedWorkers.map(worker => worker.id)).size !== pairedWorkers.length) throw new GatewayError("Duplicate paired Worker identity.");

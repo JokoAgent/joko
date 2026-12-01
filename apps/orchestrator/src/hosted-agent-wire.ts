@@ -31,7 +31,7 @@ const prompt = z.strictObject({ text, images: z.array(z.strictObject({ blob, alt
   automaticContinuation: z.strictObject({ recoveryId: id, sourceRunId: id, attempt: unsigned, maximumAttempts: unsigned, sessionTotal: unsigned }).optional(),
   objectiveContinuation: z.strictObject({ ownerGeneration: unsigned, turn: unsigned }).optional()
 });
-const noArgs = ["state", "abort", "delete", "abort_retry", "commands", "resources", "tools", "tree", "history", "abort_shell"] as const;
+const noArgs = ["state", "turn_activity", "abort", "delete", "abort_retry", "commands", "resources", "tools", "tree", "history", "abort_shell"] as const;
 const callSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("derive"), derivationKind: z.enum(["fork", "clone"]), sessionId: id, targetId: id, nativeSessionId: id, entryId: id.optional(),
     completedSnapshot: z.strictObject({ kind: z.literal("completed_assistant"), nativeBoundaryId: id }).optional() }),
