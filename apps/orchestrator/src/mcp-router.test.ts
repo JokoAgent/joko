@@ -2705,6 +2705,31 @@ describe("McpRouter", () => {
     store.close();
   });
 
+  it("rechecks the exact Session's discovered provider tool before and after each call", async () => {
+    const { store, router } = await fixture();
+    const scope = bridgeScope(1);
+    const descriptor = { serverId: "local_reports", name: "update_report", description: "Update the calling Worker's report",
+      inputSchema: { type: "object" }, requiresPermission: true };
+    let active = true, calls = 0;
+    router.registerBridgeToolProvider({ id: descriptor.serverId, generation: 1, available: true, tools: [],
+      toolsForSession: id => active && id === scope.sessionId ? [descriptor] : [],
+      async callTool() {
+        if (++calls === 2) active = false;
+        return { isError: false, content: [{ type: "text", text: "updated" }] };
+      }
+    });
+    const snapshot = router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp", sessionId: scope.sessionId, targetId: scope.targetId });
+    expect(snapshot.mcpBridge.tools.map(tool => tool.name)).toContain(descriptor.name);
+    const call = () => router.executeBridgeCall({ ...scope, requestId: randomUUID(), authorization: "Bearer " + snapshot.mcpBridge.token,
+      generation: 1, serverId: descriptor.serverId, toolName: descriptor.name });
+    try {
+      expect(await call()).toMatchObject({ isError: false, content: [{ text: "updated" }] });
+      expect(await call()).toMatchObject({ isError: true });
+      expect(await call()).toMatchObject({ isError: true });
+      expect(calls).toBe(2);
+    } finally { await router.dispose(); store.close(); }
+  });
+
   it("retains the discovered output schema in the frozen runtime grant without inventing one", async () => {
     const { store, factory, router } = await fixture();
     const outputSchema = {

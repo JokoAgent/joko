@@ -19,7 +19,7 @@ import {
 } from "@joko/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createSessionMutation, pauseQueueMutation, resumeQueueMutation, sessionIdFrom, submit } from "./operations.js";
+import { createSessionMutation, pauseQueueMutation, resolvePermissionMutation, resumeQueueMutation, sessionIdFrom, submit } from "./operations.js";
 import {
   REAL_PI_MODEL_ID,
   REAL_PI_PROVIDER_ID,
@@ -33,6 +33,66 @@ describe("Collaboration Goal production chain", () => {
   afterEach(async () => {
     await fixture?.close({ removeRoot: true });
     fixture = undefined;
+  });
+
+  it("uses the installed native Worker's report receipts to edit, merge and withdraw before the Lead receives its result", { timeout: 150_000 }, async () => {
+    const assignment = "Consolidate the local verification results.";
+    const prefix = "mcp__joko_collaboration__";
+    const calls = ["send_to_lead", "update_queued_report", "send_to_lead", "merge_queued_reports", "send_to_lead", "cancel_queued_report"];
+    fixture = await RealPiSystemFixture.start({ enableInternalServer: true, providerResponder: ({ request }) => {
+      const messages = request.body["messages"] as Array<{ role: string; content: unknown }>;
+      const history = messages.map(message => typeof message.content === "string" ? message.content : JSON.stringify(message.content)).join("\n");
+      const workerId = /Your worker_id is [^a-z0-9]*(worker:[0-9a-f-]+)/u.exec(history)?.[1];
+      if (!workerId || !history.includes(assignment)) return { kind: "text", text: "Received the verification result." };
+      const results = messages.filter(message => message.role === "tool");
+      const next = results.length, action = calls[next];
+      if (!action) return { kind: "text", text: "Reports sent." };
+      const idFrom = (index: number) => /\bqueue-[0-9a-f]{24}\b/u.exec(JSON.stringify(results[index]?.content))?.[0] ?? "missing-receipt";
+      const args = next === 1 ? { queued_message_id: idFrom(0), message: "Corrected finding" }
+        : next === 3 ? { queued_message_ids: [idFrom(0), idFrom(2)], message: "Consolidated findings" }
+        : next === 5 ? { queued_message_id: idFrom(4) } : { message: ["First finding", "", "Second finding", "", "Duplicate finding"][next]! };
+      return { kind: "tool", name: prefix + action, callId: "local-report-" + next, arguments: { worker_id: workerId, ...args } };
+    } });
+    const real = fixture, store = real.application.store;
+    const paired = await real.pair("Native local Worker reports");
+    const trust = await submit(paired.clients.operation, paired.connectionId, create(OperationMutationSchema, {
+      payload: { case: "setWorkspaceTrust", value: { workspaceId: "workspace-real-pi", trusted: true } }
+    }));
+    expect(trust.state, trust.error?.message).toBe(OperationState.SUCCEEDED);
+    const leadSessionId = sessionIdFrom(await submit(paired.clients.operation, paired.connectionId, createSessionMutation({
+      backendId: "pi", targetId: "workspace-real-pi", displayName: "Report owner", providerId: REAL_PI_PROVIDER_ID,
+      modelId: REAL_PI_MODEL_ID, effortId: "off", permissionMode: PermissionMode.AUTO
+    })));
+    const lead = (await paired.clients.session.getSession({ sessionId: leadSessionId })).session!;
+    const goal = (await paired.clients.collaboration.createCollaborationGoal({ operationId: randomUUID(), leadSessionId,
+      expectedSessionGeneration: lead.nativeBinding!.runtimeGeneration, title: "Verify reports", objective: "Verify local report delivery." })).tree!;
+    const control = () => paired.clients.queue.getQueueControl({ sessionId: leadSessionId }).then(response => response.queueControl!);
+    expect((await submit(paired.clients.operation, paired.connectionId, pauseQueueMutation(await control()))).state).toBe(OperationState.SUCCEEDED);
+    const worker = (await createWorker(paired, goal, "Verifier", "review", assignment)).worker!;
+    const workerSessionId = required(worker.sessionId, "native Worker Session");
+    await waitFor(async () => {
+      const approval = store.listInteractions({ sessionId: workerSessionId, status: "open" })[0];
+      if (approval) {
+        expect(approval.payload).toMatchObject({ kind: "permission", toolName: expect.stringMatching(/^mcp__joko_collaboration__/u) });
+        const approved = await submit(paired.clients.operation, paired.connectionId, resolvePermissionMutation({
+          connectionId: paired.connectionId, interactionId: approval.id, generation: BigInt(approval.generation)
+        }));
+        expect(approved.state, approved.error?.message).toBe(OperationState.SUCCEEDED);
+      }
+      const results = store.listEvents({ sessionId: workerSessionId, order: "asc", limit: 500 })
+        .flatMap(event => event.payload.type === "tool_result" && event.payload.callId.startsWith("local-report-") ? [event.payload] : []);
+      for (const result of results) expect(result.isError, result.output).toBe(false);
+      return results.map(result => result.callId);
+    }, receipts => receipts.length === calls.length, "all six native report receipts", 90_000);
+    expect(JSON.stringify(real.providerRequests[0]?.body["tools"])).toContain(prefix + "merge_queued_reports");
+    const queue = store.listQueueItems({ sessionId: leadSessionId });
+    const survivor = queue.find(item => item.state === "accepted")!;
+    expect(queue).toHaveLength(3);
+    expect(queue.filter(item => item.state === "cancelled")).toHaveLength(2);
+    expect(survivor.body.text).toBe("[From Verifier]\nConsolidated findings");
+    expect((await submit(paired.clients.operation, paired.connectionId, resumeQueueMutation(await control()))).state).toBe(OperationState.SUCCEEDED);
+    await waitFor(async () => store.getQueueItem(survivor.id).state, state => state === "completed", "the Lead to accept the final Worker report");
+    expect(real.providerRequests.some(request => JSON.stringify(request.body["messages"]).includes("[From Verifier]\\nConsolidated findings"))).toBe(true);
   });
 
   it("persists limits, routed workers, contiguous Queue CAS, release/wake, completion, stop, archive, and restart recovery", { timeout: 180_000 }, async () => {
