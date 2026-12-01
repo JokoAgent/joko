@@ -8,7 +8,7 @@ import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePe
 import { chromium, type Browser, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
-import { pairMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
+import { pairMountedNode, routeFixtureDiscovery, waitFor, waitForMountedConnection } from "./fixture.js";
 import { REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 import { appearanceRow, mountAppearanceRenderer, type AppearancePort } from "./setup-appearance-renderer.js";
 
@@ -998,12 +998,17 @@ mounted("imports application preferences only from the reviewing managed documen
 
     const page = targetRenderer.page;
     const renderErrors: string[] = [];
-    page.on("pageerror", error => renderErrors.push(error.message.slice(0, 200)));
-    page.on("console", message => { if (message.type() === "error" && message.text().includes("TypeError")) renderErrors.push(message.text().slice(0, 300)); });
+    page.on("pageerror", error => renderErrors.push((error.stack ?? error.message).slice(0, 1_000)));
+    page.on("console", message => {
+      if (message.type() !== "error") return;
+      renderErrors.push(message.text().slice(0, 400));
+      for (const arg of message.args()) void arg.evaluate(value => value instanceof Error ? value.stack : undefined)
+        .then(stack => { if (stack) renderErrors.push(stack.slice(0, 1_000)); }).catch(() => undefined);
+    });
     await pairBrowserWithDesktop(page, source, from.owner, "Paired source for application preferences");
     await page.getByRole("button", { name: "Disconnect", exact: true }).click();
     const connect = async (document: Page) => {
-      await expect.poll(() => document.locator("body").innerText().then(body => [body.slice(0, 3_000), ...renderErrors].join("\n")), { timeout: 7_000 }).toContain("Connect locally");
+      await expect.poll(() => document.locator("body").innerText().then(body => [body.slice(0, 3_000), ...renderErrors.slice(-12)].join("\n")), { timeout: 7_000 }).toContain("Connect locally");
       await document.getByRole("button", { name: "Connect locally", exact: true }).click();
     };
     const settings = async (document: Page) => {
@@ -1150,6 +1155,8 @@ mounted("copies approved appearance fields between real renderer databases and r
     await targetRenderer.close();
     await targetHost.close();
     targetHost = undefined;
+    // Close the live document before stopping its node. Keep the saved connection and receipt in this context.
+    await page.goto("about:blank");
     const rootDirectory = destination.rootDirectory, port = Number(new URL(destination.baseUrl).port);
     await destination.close({ removeRoot: false });
     destination = await RealPiSystemFixture.start({ rootDirectory, port, webDirectory });
@@ -1167,9 +1174,20 @@ mounted("copies approved appearance fields between real renderer databases and r
     targetRenderer = await mountAppearanceRenderer(targetContext, destination.baseUrl);
     targetHost = await attach(destination, owner, to.hostKey, false, false, undefined, targetRenderer.host);
     await waitFor(() => read(owner), value => value.appearance?.clientStoreId === databaseId, "original reopened renderer database", 20_000);
-    await page.reload();
-    await page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true }).click();
-    await page.locator(".connection-card").waitFor({ state: "hidden" });
+    await page.goto(destination.baseUrl + "/#/settings/general");
+    const savedNode = page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true });
+    await savedNode.waitFor();
+    let verifiedAfterRestart = false;
+    await page.route(destination.baseUrl + "/joko.v1.ConnectionService/GetServerInfo", async route => {
+      // Reproduce a slow first identity response from the reopened node, before sending its saved credential.
+      expect((await route.request().allHeaders()).authorization).toBeUndefined();
+      await new Promise(resolve => setTimeout(resolve, 2_500));
+      verifiedAfterRestart = true;
+      await route.continue();
+    }, { times: 1 });
+    await savedNode.click();
+    await waitForMountedConnection(page);
+    expect(verifiedAfterRestart).toBe(true);
     await page.evaluate(() => { location.hash = "#/settings/general"; });
     await pendingRow.getByRole("button", { name: "Check original receipt" }).click();
     expect(requests).toHaveLength(1);

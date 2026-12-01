@@ -14,7 +14,7 @@ import { DeviceKind, equalSetupProviderReview, SetupMcpCredentialOfferSchema, Se
 import { translate } from "./i18n.js";
 import { createConnectTransport } from '@joko/connection-transport';
 import { DeviceAuthorizationReceiver, parseDeviceInvitation, bindDeviceInvitationTransport, type DeviceAuthorizationPort, type DeviceAuthorizationOwner } from '@joko/connection-transport/device-authorization';
-import { createIrohClientIdentity, createTailcatClientIdentity, isEndpointTrustError, rememberEndpointTrust, replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransportKind, trustedEndpointTransport } from "@joko/connection-transport";
+import { createIrohClientIdentity, createTailcatClientIdentity, endpointIdentityTimeoutMs, isEndpointTrustError, rememberEndpointTrust, replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransportKind, trustedEndpointTransport } from "@joko/connection-transport";
 import type { NativeTaskStatusLiveSource } from "./native-task-status-sources.js";
 import { nativeTaskStatusProfileKey, type NativeTaskStatusRoute } from "./native-task-status-projection.js";
 import type { NativeTaskStatusCompletionSource } from "./native-task-status-completion.js";
@@ -1424,11 +1424,10 @@ export function useAppController(): AppController {
       // Validate the transport boundary before decrypting a persisted bearer
       // credential. A tampered profile must never redirect an Auth Key to
       // public plain HTTP.
-      // A reloaded Desktop document is opening a known managed node. Give its anonymous
-      // identity check the same deadline as a selected direct connection entry.
-      const identity = safeProfile.managedLocal === true
-        ? await probeOrchestratorOrigin(safeProfile.origin, AbortSignal.any([entryAttempt.signal, AbortSignal.timeout(6_000)]))
-        : await probeOrchestratorOrigin(safeProfile.origin);
+      // Reconnecting a saved node verifies the selected transport, including address-and-code profiles.
+      const identity = await probeOrchestratorOrigin(safeProfile.origin, AbortSignal.any([
+        entryAttempt.signal, AbortSignal.timeout(endpointIdentityTimeoutMs(safeProfile.transportKind ?? "https"))
+      ]));
       entryAttempt.signal.throwIfAborted();
       if (gatewayGenerationRef.current !== generation) return false;
       if (safeProfile.serverId !== identity.serverId) {

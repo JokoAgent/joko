@@ -12,7 +12,7 @@ import { CompletePairingResponseSchema, CredentialKind, ExtensionPackageAction, 
 import { chromium } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
-import { pairMountedNode, routeFixtureDiscovery } from "./fixture.js";
+import { pairMountedNode, routeFixtureDiscovery, waitForMountedConnection } from "./fixture.js";
 import { submit } from "./operations.js";
 import { RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -335,7 +335,7 @@ mounted("discovers a selected missing Git source, restores only its add-source r
     const connected = page.getByRole("button", { name: "Disconnect", exact: true });
     const connect = page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true });
     if (await Promise.race([connect.waitFor().then(() => true), connected.waitFor().then(() => false)])) {
-      await connect.click(); await page.locator(".connection-card").waitFor({ state: "hidden" });
+      await connect.click(); await waitForMountedConnection(page);
     }
     await page.evaluate(() => { globalThis.location.hash = "#/settings/general"; });
     await catalogs.getByRole("button", { name: "Check original receipt" }).click();
