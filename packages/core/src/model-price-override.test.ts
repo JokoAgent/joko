@@ -77,4 +77,31 @@ describe("sparse model price overrides", () => {
     expect(baseReference.model.pricing?.tariffs).not.toBe(flash.pricing?.tariffs);
     expect(() => validateModelPriceOverrideValues({ input: Number.NaN })).toThrow();
   });
+
+  it("never invents a 1:1 1h cache-write rate without a positive base 5m rate and rebases only current fields", () => {
+    const oneHourOnly: Pick<ProviderModel, "cost" | "pricing"> = {
+      cost: {},
+      pricing: {
+        source: "providerReference",
+        currencyCode: "USD",
+        tariffs: [{
+          variant: "standard",
+          currencyCode: "USD",
+          effectiveFrom: "2026-01-01",
+          sourceUrl: "https://example.com/pricing",
+          verifiedAt: "2026-01-01",
+          cost: { input: 2, output: 10, cacheWrite1h: 5 }
+        }]
+      }
+    };
+    const baseReference = captureModelPriceReference(oneHourOnly, at);
+    expect(modelPricesWithOverride(oneHourOnly, { values: { cacheWrite: 3 }, baseReference }, { at, cacheWriteTtl: "1h" })?.cost.cacheWrite)
+      .toBeUndefined();
+
+    const bandedOverride = { values: { input: 3 }, baseReference: captureModelPriceReference(model, at) };
+    const droppedCacheRead = { cost: { input: 4, output: 20, cacheWrite: 5 }, pricing: { source: "upstream" as const, currencyCode: "USD" } };
+    const rebased = modelPricesWithOverride(droppedCacheRead, bandedOverride, { at, inputTokens: 101 })?.cost;
+    expect(rebased).toEqual({ input: 6, output: 30, cacheWrite: 10 });
+    expect(rebased?.cacheRead).toBeUndefined();
+  });
 });

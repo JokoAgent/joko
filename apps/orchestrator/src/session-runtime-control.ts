@@ -336,6 +336,7 @@ export function sessionRuntimeRouteKey(profile: Pick<SessionRuntimeProfile, "bac
 
 export function pickSessionRuntimeFallback(input: {
   readonly current: SessionRuntimeProfile;
+  readonly currentApi?: string;
   readonly models: readonly ProviderModel[];
   readonly availableProviderIds: ReadonlySet<string>;
   readonly requireMatchingApi?: boolean;
@@ -347,12 +348,13 @@ export function pickSessionRuntimeFallback(input: {
   if (input.currentHop >= input.maxHops) return undefined;
   const visited = new Set(input.visitedRoutes);
   visited.add(sessionRuntimeRouteKey(input.current));
-  const current = input.models.find(model => model.providerId === input.current.providerId && model.modelId === input.current.modelId);
+  const currentApi = input.currentApi
+    ?? input.models.find(model => model.providerId === input.current.providerId && model.modelId === input.current.modelId)?.api;
   const candidates = input.models.filter((model) =>
       model.modelId === input.current.modelId
       && model.providerId !== input.current.providerId
       && input.availableProviderIds.has(model.providerId)
-      && (!input.requireMatchingApi || current !== undefined && current.api !== "unknown" && current.api !== "" && model.api === current.api));
+      && (!input.requireMatchingApi || currentApi !== undefined && currentApi !== "unknown" && currentApi !== "" && model.api === currentApi));
   for (const candidate of candidates) {
     const route = { backendId: input.current.backendId, providerId: candidate.providerId, modelId: candidate.modelId };
     if (visited.has(sessionRuntimeRouteKey(route))) continue;

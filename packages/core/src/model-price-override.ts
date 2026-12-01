@@ -102,10 +102,10 @@ export function modelPricesWithOverride(model: PriceModel | undefined, override:
     && currentBase?.currencyCode === savedBase.currencyCode && hasBands(saved.model, saved.at) && !hasBands(model, input.at)) {
     const prior = priceAt(saved.model, { ...input, at: saved.at, cacheWriteTtl: "5m" });
     if (prior !== undefined) selected = { currencyCode, cost: Object.fromEntries(
-      Object.entries(prior.cost).map(([key, value]) => {
+      Object.entries(currentBase.cost).map(([key, nextBase]) => {
+        const priorValue = prior.cost[key as keyof ModelTokenPrices];
         const oldBase = savedBase.cost[key as keyof ModelTokenPrices];
-        const nextBase = currentBase.cost[key as keyof ModelTokenPrices];
-        return [key, oldBase !== undefined && oldBase > 0 && nextBase !== undefined ? value / oldBase * nextBase : value];
+        return [key, priorValue !== undefined && oldBase !== undefined && oldBase > 0 ? priorValue / oldBase * nextBase : nextBase];
       })
     ) };
   }
@@ -119,8 +119,9 @@ export function modelPricesWithOverride(model: PriceModel | undefined, override:
   if (override.values.cacheWrite === null) delete cost.cacheWrite1h;
   else if (override.values.cacheWrite !== undefined) {
     // Editing the short TTL price preserves a known long-TTL ratio, not a 1:1 guess.
-    cost.cacheWrite1h = selected?.cost.cacheWrite1h === undefined ? undefined
-      : project(selected.cost.cacheWrite1h, base?.cost.cacheWrite, override.values.cacheWrite);
+    cost.cacheWrite1h = selected?.cost.cacheWrite1h === undefined || base?.cost.cacheWrite === undefined || base.cost.cacheWrite <= 0
+      ? undefined
+      : project(selected.cost.cacheWrite1h, base.cost.cacheWrite, override.values.cacheWrite);
   }
   if (input.cacheWriteTtl === "1h") cost.cacheWrite = cost.cacheWrite1h;
   return { currencyCode, cost };

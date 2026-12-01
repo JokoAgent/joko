@@ -193,14 +193,14 @@ export async function exerciseEngineAccounts(fixture: RealPiSystemFixture, owner
     expect((await restored.backend.managePluginEngineAccount({ selection: selected(await providerPool(split), "set-provider-strategy"),
       action: { case: "strategy", value: "order" } })).receipt?.state).toBe("succeeded");
     expect((await providerPool(split)).strategy).toBe("order");
-    expect((await restored.backend.managePluginEngineAccount({ selection: selected(await providerPool(split), "merge-to-main"),
-      action: { case: "mergeIntoProviderId", value: backendId } })).receipt?.state).toBe("succeeded");
+    const merge = { selection: selected(await providerPool(split), "merge-to-main"), action: { case: "mergeIntoProviderId" as const, value: backendId } };
+    const merged = (await restored.backend.managePluginEngineAccount(merge)).receipt;
+    expect(merged?.state).toBe("succeeded");
     await waitFor(named, result => !result.providers.some(provider => provider.providerId === split), "the merged provider left the new task catalog");
     const alias = (await restored.backend.getPluginEngineAccounts({ backendId, providerId: split, sessionId: splitSession })).pool!;
     expect(alias).toMatchObject({ providerId: split, boundAccountId: accountId, accounts: [{ id: accountId, identity: "Independent identity" }] });
-    expect((await restored.backend.managePluginEngineAccount({ selection: selected(await providerPool(split), "remove-empty-merged-provider"),
-      action: { case: "removeProviderId", value: split } })).receipt?.state).toBe("succeeded");
     await expect(providerPool(split)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect((await restored.backend.managePluginEngineAccount(merge)).receipt).toEqual(merged);
     await expect(submit(restored.operation, connectionId, createSessionMutation({ backendId, targetId, providerId: split, modelId: "default" })))
       .rejects.toMatchObject({ code: Code.FailedPrecondition, rawMessage: "The selected model is not advertised by this Backend instance." });
     expect((await restored.backend.getPluginEngineAccounts({ backendId, providerId: split, sessionId: splitSession })).pool)

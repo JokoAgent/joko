@@ -88,7 +88,7 @@ export class LocalOpenAiPools {
       if (next.length === members.length) return this.get(target);
     }
     const updated = this.store.update(key, next.length > 1 ? {
-      strategy: group.config?.strategy ?? "ordered", autoSwitch: group.config?.autoSwitch ?? true, members: next
+      strategy: group.config?.strategy ?? "least_busy", autoSwitch: group.config?.autoSwitch ?? true, members: next
     } : undefined, revision);
     // Every member is local. Binding releases were persisted by update in this transaction.
     for (const cleanup of updated.cleanup) this.store.acknowledgeCleanup(key, cleanup.id);
