@@ -1569,12 +1569,23 @@ test("public enum wire numbers remain stable", () => {
   }
 });
 
+test("plugin form answers round trip text, unchecked boxes and nested rows", () => {
+  const { entries } = roundTrip(contract.ExtensionFormValuesSchema, { entries: {
+    title: { kind: { case: "text", value: "Original field" } },
+    tasks: { kind: { case: "rows", value: { items: [{ entries: { selected: { kind: { case: "checked", value: false } } } }] } } }
+  } });
+  assert.deepEqual(entries.title.kind, { case: "text", value: "Original field" });
+  assert.equal(entries.tasks.kind.case, "rows");
+  assert.deepEqual(entries.tasks.kind.value.items[0].entries.selected.kind, { case: "checked", value: false });
+});
+
 test("public messages allow only the explicit typed maps and reject Struct or Any", () => {
   const maps = new Map([
     ["joko.v1.ManagedModelRuntimeCatalogModel.descriptions", { kind: "scalar", value: ScalarType.STRING }],
     ["joko.v1.ServerAccessEntry.fields", { kind: "scalar", value: ScalarType.STRING }],
     ["joko.v1.SaveServerAccessEntryRequest.fields", { kind: "scalar", value: ScalarType.STRING }],
-    ["joko.v1.ExtensionLibrarySqlStatement.named_parameters", { kind: "message", value: "joko.v1.ExtensionLibrarySqlValue" }]
+    ["joko.v1.ExtensionLibrarySqlStatement.named_parameters", { kind: "message", value: "joko.v1.ExtensionLibrarySqlValue" }],
+    ["joko.v1.ExtensionFormValues.entries", { kind: "message", value: "joko.v1.ExtensionFormValue" }]
   ]);
   const observedMaps = new Set();
   for (const [exportName, descriptor] of Object.entries(contract)) {

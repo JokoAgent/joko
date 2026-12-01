@@ -307,6 +307,7 @@ import { PartnerImportRuntime } from "./partner-import-runtime.js";
 import { adoptPartnerImportSettings, createPartnerImportEffects, isSavedPackageMissingDefault, preparePartnerImportCreation } from "./partner-import-effects.js";
 import { ExtensionRoutineRuntime } from "./extension-routine-runtime.js";
 import { ExtensionCardRuntime } from "./extension-cards/runtime.js";
+import { ExtensionFormHost } from "./extension-form-host.js";
 import { ExtensionNodeWorkers } from "./extension-cards/node-workers.js";
 import { ExtensionNetworkConnections } from "./extension-cards/network-connections.js";
 import { ExtensionNetworkSettings } from "./extension-cards/network-settings.js";
@@ -605,6 +606,7 @@ export interface OrchestratorApplication {
   readonly extensionSettings?: ExtensionSettingsManager;
   readonly extensionImageModels?: () => ReturnType<ImageGenerationBridgeToolProvider["listModels"]>;
   readonly desktopExtensionContext?: Pick<ExtensionCardRuntime, "desktopHostLocale" | "setDesktopHostLocale">;
+  readonly extensionForms?: ExtensionFormHost;
   readonly extensionDirectoryPicker?: ExtensionDirectoryPicker;
   readonly extensionCards?: ExtensionCardsManager;
   readonly extensionMessageHooks?: Pick<ExtensionCardRuntime, "hasMessageHook" | "screenMessage" | "publishSessionLifecycle">;
@@ -674,6 +676,7 @@ export interface PiSettingsProjectionDefaults {
 export interface OrchestratorApplicationDependencies {
   /** Only an ephemeral Desktop-managed service accepts the native owner's live locale. */
   readonly desktopManagedExtensionContext?: boolean;
+  readonly desktopExtensionForms?: boolean;
   readonly agentImportSources?: { readonly home: string; readonly environment: NodeJS.ProcessEnv };
   /** Private native profile root for a one-shot standalone task. */
   readonly standaloneRuntimeHome?: string;
@@ -2987,7 +2990,8 @@ export async function createOrchestratorApplication(
   extensionOAuthCards = new ExtensionOAuthCards({ cards: extensionCards, settings: extensionOAuth, accounts: extensionOAuthAccounts, store, catalog: extensionCatalog,
     authority: id => extensionCardRuntime?.authority(id), locale: () => persistedLocale(store),
     continueTask: (scope, text, guard) => sessionHost.enqueueExtensionCardMessage(scope.sessionId, scope.extensionId, text, guard) });
-  extensionCardRuntime = new ExtensionCardRuntime({ catalog: extensionCatalog, resources: piResources, store, projects: extensionProjects,
+  const extensionForms = dependencies.desktopExtensionForms ? new ExtensionFormHost() : undefined;
+  extensionCardRuntime = new ExtensionCardRuntime({ catalog: extensionCatalog, resources: piResources, store, projects: extensionProjects, forms: extensionForms,
     nodeWorkers: new ExtensionNodeWorkers({ rootDirectory: join(config.dataDirectory, "extension-node-workers"),
       generation: durableRuntimeGeneration(), supervisor: createDefaultManagedProcessSupervisor(), resources: piResources, redact: value => credentials.redactText(value) }),
     subscriptionTarget: (...args) => sessionHost.extensionMessageHookTarget(...args),
@@ -4012,6 +4016,7 @@ export async function createOrchestratorApplication(
     extensionSettings,
     extensionImageModels: listExtensionImageModels,
     ...(dependencies.desktopManagedExtensionContext ? { desktopExtensionContext: extensionCardRuntime } : {}),
+    extensionForms,
     extensionDirectoryPicker,
     extensionCards,
     extensionMessageHooks: extensionCardRuntime,

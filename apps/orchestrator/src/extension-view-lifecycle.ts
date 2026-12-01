@@ -1,10 +1,23 @@
-/** Page-local close vetoes carry no Host capability or persistence authority. */
 export const EXTENSION_VIEW_LIFECYCLE_ASSET = "__joko_extension_view__.js";
-export const EXTENSION_VIEW_LIFECYCLE_SCRIPT = Buffer.from(String.raw`(() => {
+function lifecycleScript(mobileSettings: boolean): Buffer {
+  return Buffer.from(String.raw`(() => {
   "use strict";
   const guards = new Set();
+  const forms = new Map();
+  const cancelled = () => ({ ok: true, outcome: "cancel" });
   let pending = false;
   Object.defineProperty(window, "jokoView", { value: Object.freeze({
+    form(spec) {
+      if (${mobileSettings}) return Promise.resolve({ ok: false, errorCode: "UNAVAILABLE" });
+      if (forms.size >= 8) return Promise.resolve({ ok: false, errorCode: "BUSY" });
+      const id = "form_" + Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, "0")).join("");
+      return new Promise(resolve => {
+        const timer = setTimeout(() => { forms.delete(id); resolve(cancelled()); }, 610000);
+        forms.set(id, result => { forms.delete(id); clearTimeout(timer); resolve(result); });
+        try { window.parent.postMessage({ type: "joko:extension-form", version: 1, id, spec }, "*"); }
+        catch { forms.get(id)({ ok: false, errorCode: "INVALID_REQUEST" }); }
+      });
+    },
     onBeforeClose(callback) {
       if (typeof callback !== "function" || guards.size >= 16) throw new TypeError("Invalid close handler.");
       guards.add(callback);
@@ -13,6 +26,9 @@ export const EXTENSION_VIEW_LIFECYCLE_SCRIPT = Buffer.from(String.raw`(() => {
   }), configurable: false, writable: false });
   window.addEventListener("message", event => {
     const value = event.data;
+    if (event.source === window.parent && value?.type === "joko:extension-form-result" && value.version === 1) {
+      forms.get(value.id)?.(value.result); return;
+    }
     if (event.source !== window.parent || !value || typeof value !== "object" || value.type !== "joko:extension-close"
       || value.version !== 1 || typeof value.id !== "string" || !/^close_[0-9a-f]{32}$/.test(value.id)
       || Object.keys(value).sort().join(",") !== "id,type,version" || pending) return;
@@ -22,5 +38,10 @@ export const EXTENSION_VIEW_LIFECYCLE_SCRIPT = Buffer.from(String.raw`(() => {
     ).then(allowed => window.parent.postMessage({ type: "joko:extension-close-result", version: 1, id: value.id, allowed }, "*"))
       .finally(() => { pending = false; });
   });
+  window.addEventListener("pagehide", () => { for (const finish of forms.values()) finish(cancelled()); }, { once: true });
   window.parent.postMessage({ type: "joko:extension-close-ready", version: 1 }, "*");
 })();`, "utf8");
+}
+
+export const EXTENSION_VIEW_LIFECYCLE_SCRIPT = lifecycleScript(false);
+export const MOBILE_SETTINGS_LIFECYCLE_SCRIPT = lifecycleScript(true);

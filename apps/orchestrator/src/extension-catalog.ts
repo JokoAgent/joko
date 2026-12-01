@@ -847,9 +847,11 @@ export class ExtensionCatalogManager {
   }
 }
 
-function runtimePermissions(runtime: ExtensionRuntimeDescriptor | undefined): readonly Omit<ExtensionPermissionDescriptor, "granted">[] {
-  if (!runtime) return [];
+function runtimePermissions(runtime: ExtensionRuntimeDescriptor | undefined, form?: true): readonly Omit<ExtensionPermissionDescriptor, "granted">[] {
+  const formPermission = form ? [{ id: "extension-form", label: "Host forms", description: "Asks you to fill out a form in the foreground desktop window.", required: true }] : [];
+  if (!runtime) return formPermission;
   return [
+    ...formPermission,
     ...(runtime.card ? [{ id: "runtime-card", label: "Interactive cards", description: "Publishes inert cards and receives explicit card actions.", required: true }] : []),
     ...(runtime.card?.externalLinks ? [{ id: "runtime-card-links", label: "External card links", description: "Opens card links after owner confirmation.", required: true }] : []),
     ...(runtime.mail ? [{ id: "runtime-mail", label: "Mail drafts", description: "Uses the host mail editor with its provider account adapters.", required: true }] : []),
@@ -963,7 +965,7 @@ function projectDefinitions(
         ...(entry.runtime === undefined ? {} : { runtime: { ...structuredClone(entry.runtime), extensionEntry: entry.extensionRelativePath } }),
         sidebarSupported: entry.mainView !== undefined,
         tools: (entry.runtime?.tools ?? []).map(tool => ({ name: tool.name, description: tool.description, requiresPermission: !tool.readOnly || entry.runtime?.network !== undefined })),
-        permissions: runtimePermissions(entry.runtime),
+        permissions: runtimePermissions(entry.runtime, entry.form),
         recommendations: copyRecommendations(entry.recommendations ?? []),
         setupRequirements: runtimeSetup(extensionId(bindingKey), entry.runtime),
         authorityIdentity,
@@ -1040,7 +1042,7 @@ function projectDefinitions(
         label: api,
         description: `Uses the ${api} runtime extension capability.`,
         required: true
-      })), ...runtimePermissions(detail.runtime),
+      })), ...runtimePermissions(detail.runtime, detail.form),
         ...engineSetup.map(({ id, label, description, required }) => ({ id, label, description, required }))];
       const authorityIdentity = digest({
         bindingKey,

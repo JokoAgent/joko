@@ -6,6 +6,25 @@ import { compiledPreloadSource } from "./support/preload-source.js";
 import { parseDesktopCodeHostLoginScope } from "../src/desktop-code-host-login.js";
 import { parseDesktopNativeTaskStatusSnapshot, parseDesktopNativeTaskStatusVisibleSessionIds } from "../src/native-task-status.js";
 
+it("keeps the form subscription inside the captured secondary application document", async () => {
+  const document = "session-form-document", nonce = "00000000-0000-4000-8000-000000000033";
+  const loaded = loadPreload("", undefined, undefined, undefined, undefined, undefined, undefined, document);
+  expect(loaded.exposed["localAgents"]).toBeUndefined();
+  const forms = loaded.exposed["extensionForms"] as { watch(server: string, nonce: string, listen: (bytes: Uint8Array) => void): Promise<void> };
+  const listen = vi.fn();
+  const watch = forms.watch("local-server", nonce, listen);
+  const deliver = loaded.listeners.get("joko:extension-forms:event")!;
+  const bytes = new Uint8Array([5]);
+  deliver({}, "a-different-document", nonce, bytes);
+  deliver({}, document, "expired-subscription", bytes);
+  deliver({}, document, nonce, bytes);
+  expect(listen).toHaveBeenCalledExactlyOnceWith(bytes);
+  expect(loaded.invoke).toHaveBeenCalledWith("joko:extension-forms:watch", document, "local-server", nonce);
+  await watch;
+  expect(loaded.listeners.has("joko:extension-forms:event")).toBe(false);
+  expect(loadPreload("").exposed["extensionForms"]).toBeUndefined();
+});
+
 it("exposes only the selected Linkspan backends and retains the original document for IPC", async () => {
   const occurrence = "00000000-0000-4000-8000-000000000023";
   const loaded = loadPreload("main-document", undefined, undefined, undefined, undefined, undefined,
@@ -202,7 +221,8 @@ function loadPreload(
   platform: NodeJS.Platform = "win32",
   nativeGamepadOccurrence: unknown = "native-gamepad-document",
   openWithOccurrence: unknown = "00000000-0000-4000-8000-000000000010",
-  linkspanCapture: unknown = false
+  linkspanCapture: unknown = false,
+  formDocument: unknown = null
 ): {
   readonly exposed: Readonly<Record<string, unknown>>;
   readonly deepLinks: DeepLinkApi;
@@ -238,6 +258,10 @@ function loadPreload(
     ipcRenderer: {
       sendSync: (channel: string, ...parameters: unknown[]): unknown => {
         synchronousChannels.push(channel);
+        if (channel === "joko:extension-forms:document") {
+          expect(parameters).toEqual([MAIN_DOCUMENT_CLAIM]);
+          return formDocument;
+        }
         if (channel === "joko:linkspan:document") return linkspanCapture;
         if (channel === "joko:main-document:occurrence:get") {
           expect(parameters).toEqual([MAIN_DOCUMENT_CLAIM]);
@@ -395,6 +419,7 @@ describe("main application preload deep-link occurrence fence", () => {
       "joko:mcp-app:document",
       "joko:linkspan:document",
       "joko:main-document:occurrence:get",
+      "joko:extension-forms:document",
       "joko:files:open-with:document:capture",
       "joko:native-task-status:availability:get",
       "joko:locale:preferred-system:get"
@@ -536,6 +561,7 @@ describe("application preload native gamepad Document occurrence fence", () => {
       "joko:mcp-app:document",
       "joko:linkspan:document",
       "joko:main-document:occurrence:get",
+      "joko:extension-forms:document",
       "joko:native-gamepad:document:capture",
       "joko:native-task-status:availability:get",
       "joko:locale:preferred-system:get"

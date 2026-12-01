@@ -528,6 +528,9 @@ service ExtensionService {
   rpc OpenExtensionSettings(OpenExtensionSettingsRequest) returns (OpenExtensionSettingsResponse);
   // Requires the committed native Desktop host authorization in addition to the connection.
   rpc SetDesktopExtensionHostLocale(SetDesktopExtensionHostLocaleRequest) returns (SetDesktopExtensionHostLocaleResponse);
+  rpc RequestExtensionForm(RequestExtensionFormRequest) returns (RequestExtensionFormResponse);
+  rpc WatchDesktopExtensionForms(WatchDesktopExtensionFormsRequest) returns (stream WatchDesktopExtensionFormsResponse);
+  rpc AnswerDesktopExtensionForm(AnswerDesktopExtensionFormRequest) returns (AnswerDesktopExtensionFormResponse);
   rpc GetExtensionSettingsRoutingData(GetExtensionSettingsRoutingDataRequest) returns (GetExtensionSettingsRoutingDataResponse);
   rpc ListExtensionSettingsAgentModels(ListExtensionSettingsAgentModelsRequest) returns (ListExtensionSettingsAgentModelsResponse);
   rpc ListExtensionSettingsImageModels(ListExtensionSettingsImageModelsRequest) returns (ListExtensionSettingsImageModelsResponse);

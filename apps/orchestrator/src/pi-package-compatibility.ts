@@ -80,6 +80,7 @@ export interface PiExtensionCompatibilityAnalysis {
 }
 
 export interface PiPackageResourceDetail {
+  readonly form?: true;
   readonly kind: PiPackageResourceDetailKind;
   readonly name: string;
   /** Exact package-relative runtime entry for Extension resources. */
@@ -135,6 +136,7 @@ export interface PiPackageCatalogInspection {
   readonly description: string;
   readonly extensions: readonly {
     readonly relativePath: string;
+    readonly form?: true;
     readonly resourceName: string;
     readonly mainView?: ExtensionMainViewDescriptor;
     readonly taskView?: ExtensionTaskViewDescriptor;
@@ -459,6 +461,7 @@ export async function inspectPiPackageCatalog(packagePath: string): Promise<PiPa
     return {
       relativePath,
       resourceName: boundedDisplay(basename(entry)),
+      ...(surface?.form ? { form: true as const } : {}),
       ...(surface?.mainView === undefined ? {} : { mainView: surface.mainView }),
       ...(surface?.taskView === undefined ? {} : { taskView: surface.taskView }),
       ...(surface?.settings === undefined ? {} : { settings: { ...surface.settings } }),
@@ -592,6 +595,7 @@ async function extensionDetail(
     readonly library?: ExtensionLibraryDescriptor;
     readonly routineEvents?: ExtensionRoutineEventsDescriptor;
     readonly runtime?: ExtensionRuntimeDescriptor;
+    readonly form?: true;
     readonly taskEngines?: readonly ExtensionTaskEngineDescriptor[];
     readonly recommendations?: readonly ExtensionRecommendationDescriptor[];
   }
@@ -602,6 +606,7 @@ async function extensionDetail(
       kind: "extension",
       name: boundedDisplay(basename(entry)),
       entryPath,
+      ...(surface?.form && { form: true }),
       ...(surface?.mainView === undefined ? {} : { mainView: surface.mainView }),
       ...(surface?.taskView === undefined ? {} : { taskView: surface.taskView }),
       ...(surface?.settings === undefined ? {} : { settings: { ...surface.settings } }),
@@ -620,6 +625,7 @@ async function extensionDetail(
     return {
       ...basicResourceDetail("extension", basename(entry), "unknown", ["analysis-incomplete"]),
       entryPath,
+      ...(surface?.form && { form: true }),
       ...(surface?.mainView === undefined ? {} : { mainView: surface.mainView }),
       ...(surface?.taskView === undefined ? {} : { taskView: surface.taskView }),
       ...(surface?.settings === undefined ? {} : { settings: { ...surface.settings } }),

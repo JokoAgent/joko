@@ -42,6 +42,7 @@ import { useDesktopMenuBar } from "./desktop-menu-bar.js";
 import { DesktopRemoteDesktopStatus } from "./components/DesktopRemoteDesktopStatus.js";
 import { TaskActivityProvider, TaskActivityBanner } from "./components/TaskActivity.js";
 import { DesktopGlobalVoiceBridge } from "./components/DesktopGlobalVoiceBridge.js";
+import { DesktopExtensionFormHost } from "./components/DesktopExtensionFormHost.js";
 import { RuntimeProcessMonitorBroker } from "./components/RuntimeProcessMonitorBroker.js";
 import { RuntimeProcessMonitorWindow } from "./components/RuntimeProcessMonitorWindow.js";
 import { VisionBridgeToasts } from "./components/VisionBridgeToasts.js";
@@ -286,7 +287,7 @@ function ConnectedAppControllerRoot(): JSX.Element {
     && partnerApplicationWindowIdentity(window.location) === undefined
     && !isExtensionApplicationWindow(window.location);
   const profile = controller.state.connectionState === "connected" ? controller.state.activeProfile : undefined;
-  return <><RuntimeProcessMonitorBroker controller={controller} />{applicationWindowOwner && <DesktopRemoteDesktopViewerBridge controller={controller} />}<StartupUpdateOverlay t={t} />{applicationWindowOwner && <DesktopGlobalVoiceBridge controller={controller} />}<AppWithController controller={controller} /><DesktopWindowControls t={t}
+  return <><RuntimeProcessMonitorBroker controller={controller} />{applicationWindowOwner && <DesktopRemoteDesktopViewerBridge controller={controller} />}<StartupUpdateOverlay t={t} />{applicationWindowOwner && <DesktopGlobalVoiceBridge controller={controller} />}<DesktopExtensionFormHost controller={controller} t={t} /><AppWithController controller={controller} /><DesktopWindowControls t={t}
     performanceOwner={profile && { id: profile.id, key: JSON.stringify([profile.id, profile.serverId, profile.deviceId, profile.origin]) }} /></>;
 }
 

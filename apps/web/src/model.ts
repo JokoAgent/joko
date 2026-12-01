@@ -6753,6 +6753,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   watchExtensionTaskViews(focusedSessionId: string | undefined, signal: AbortSignal,
     onOpen: (event: ExtensionTaskViewOpenView) => void): Promise<void>;
   getExtensionMainViewSurface(surfaceId: string, signal?: AbortSignal, keepAlive?: true): Promise<ExtensionMainViewSurfaceView>;
+  requestExtensionForm(surfaceId: string, spec: import("@joko/contracts").ExtensionFormSpec, signal: AbortSignal): Promise<import("@joko/contracts").RequestExtensionFormResponse>;
   closeExtensionMainView(surfaceId: string, signal?: AbortSignal): Promise<boolean>;
   getExtensionLibraryOverview(extensionId: string, expectedRevision: bigint, signal?: AbortSignal): Promise<ExtensionLibraryOverviewView>;
   validateExtensionLibraryLocation(extensionId: string, expectedRevision: bigint, candidate: string, signal?: AbortSignal): Promise<ExtensionLibraryLocationValidationView>;

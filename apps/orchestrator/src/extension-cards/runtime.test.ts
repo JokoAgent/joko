@@ -5,7 +5,9 @@ import { expect, it, vi } from "vitest";
 import { chromium } from "playwright-core";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
 import { OperationalStore } from "@joko/store";
-import { ExtensionCardService, readMailCard } from "@joko/contracts";
+import { AnswerDesktopExtensionFormRequestSchema, ExtensionCardService, encodeExtensionFormValues, readMailCard, type WatchDesktopExtensionFormsResponse } from "@joko/contracts";
+import { create } from "@bufbuild/protobuf";
+import { ExtensionFormHost } from "../extension-form-host.js";
 import { ConnectionManager } from "../connection-manager.js";
 import { CredentialVault } from "../credential-vault.js";
 import { ExtensionMainViewManager } from "../extension-main-view-manager.js";
@@ -49,7 +51,7 @@ browserIt("runs inspected tools in Chromium, preserves mail edits through sendin
   const revision = `sha256:${"a".repeat(64)}`;
   const taskView = { html: "ui/task/index.html", title: "Task evidence" };
   let enabled = true, alternateEnabled = false, residentTaskViewOnly = false, changed: ((ids: readonly string[]) => void) | undefined, connectionIdentity = "original";
-  const declaration: ExtensionRuntimeDescriptor = parseExtensionRuntime({ html: "ui/logic/index.html", tools: ["card", "mail", "inspect", "network", "read_mail", "transfer", "tasks", "targets", "text", "sync", "missing_handler", "usage"].map(name => ({ name, description: `Fixture ${name}`, inputSchema: { type: "object" }, readOnly: ["inspect", "network", "read_mail"].includes(name) })),
+  const declaration: ExtensionRuntimeDescriptor = parseExtensionRuntime({ form: true, html: "ui/logic/index.html", tools: ["card", "mail", "inspect", "network", "read_mail", "transfer", "tasks", "targets", "text", "sync", "missing_handler", "usage", "edit_form"].map(name => ({ name, description: `Fixture ${name}`, inputSchema: { type: "object" }, readOnly: ["inspect", "network", "read_mail"].includes(name) })),
     card: { externalLinks: true }, mail: true, agent: true, tasks: { hidden: true }, targets: true, deviceSync: true, text: { oneshot: true }, image: ["generate"], showTaskPreferences: false,
     network: { hosts: ["api.example.test"], connections: [{ key: "service", label: "Service", inject: { header: "Authorization", format: "Bearer {value}" } }], secrets: [{ key: "key", label: "Key", inject: { header: "Authorization", format: "Bearer {value}" } }] }, mailReader: { tool: "read_mail", hosts: ["mail.example.test"], markRead: true } });
   const residentDeclaration = parseExtensionRuntime({ html: declaration.html, tools: [] }, true);
@@ -68,8 +70,9 @@ browserIt("runs inspected tools in Chromium, preserves mail edits through sendin
       await mkdir(join(destination, "extensions"), { recursive: true }); await mkdir(join(destination, "ui/logic"), { recursive: true });
       await mkdir(join(destination, "ui/task"), { recursive: true });
       const installedResource = getResource(resourceId);
+      const { form, ...manifestRuntime } = installedResource.resourceDetails[0]!.runtime!;
       await writeFile(join(destination, "package.json"), JSON.stringify({ name: installedResource.packageIdentity, version: "1.0.0", pi: { extensions: ["extensions/main.js"] },
-        joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{ entry: "extensions/main.js", runtime: installedResource.resourceDetails[0]!.runtime, taskView }] } } }));
+        joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{ entry: "extensions/main.js", form, runtime: manifestRuntime, taskView }] } } }));
       await writeFile(join(destination, "extensions/main.js"), "export default function setup() {}\n");
       await writeFile(join(destination, "ui/task/index.html"), "<!doctype html><title>Task evidence</title>");
       await writeFile(join(destination, "ui/logic/index.html"), '<!doctype html><html><head><script src="./runtime.js"></script></head><body></body></html>');
@@ -146,6 +149,8 @@ browserIt("runs inspected tools in Chromium, preserves mail edits through sendin
           if (message.type === 'host-context-changed') localeNotices.push({ event: message, data: await (await fetch('/app-context')).json() });
         });
         joko.tools.register('mail', async message => ({ ok: await compose.present(message, account, structuredClone(saved)), result: { shown: true } }));
+        joko.tools.register('edit_form', async message => ({ ok: true, result: await joko.form({ callId: message.callId, title: 'Choose a label',
+          fields: [{ key: 'name', type: 'text', label: 'Name', maxLength: 3 }] }) }));
         joko.tools.register('inspect', async message => ({ ok: true, result: { writes, sends, saved, taskOutcomes, textOutcomes, mailReads, settingsNotices,
           localeNotices, context: (await (await fetch('/app-context')).json()).context,
           ...(message.arguments.taskViews ? { taskViewActions, peek: await joko.taskView({ peek: true }), malformed: await joko.taskView([]),
@@ -195,7 +200,8 @@ browserIt("runs inspected tools in Chromium, preserves mail edits through sendin
     try { return await openSurface(input); } catch (error) { startupErrors.push(String(error)); throw error; }
   });
   const registration = { id: "target", root, displayName: "Workspace", trusted: true };
-  runtime = new ExtensionCardRuntime({ store, vault, cards: manager, surfaces, projects, taskViews, executablePath: process.env.JOKO_BROWSER_EXECUTABLE,
+  const forms = new ExtensionFormHost();
+  runtime = new ExtensionCardRuntime({ store, vault, cards: manager, surfaces, projects, taskViews, forms, executablePath: process.env.JOKO_BROWSER_EXECUTABLE,
     imageModels: () => [{ id: "image-model", providerId: "image-provider" }],
     deviceSync: { setActive: syncActive, invalidatePlugin: syncInvalidated, request: async (extensionId, input, signal, current) => {
       expect(extensionId).toBe(id); current(); signal.throwIfAborted(); syncRequests.push(input);
@@ -435,10 +441,20 @@ browserIt("runs inspected tools in Chromium, preserves mail edits through sendin
     expect(await mail.previewMail(selected, owner)).toMatchObject({ error: "MAIL_PROVIDER_CHANGED", messageJson: "", readerChoices: [{ displayName: "Fixture mail" }] });
     expect((await provider.callTool("inspect", {}, undefined, context)).structuredContent?.mailReads).toEqual([{ url: mailUrl, markRead: true }]);
 
+    const formEvents: WatchDesktopExtensionFormsResponse[] = [];
+    const stopForms = forms.watch({ documentId: "original-window", connectionId: "desktop", assertCurrent: () => {}, send: event => formEvents.push(event) });
+    try {
+      const editing = provider.callTool("edit_form", {}, undefined, context);
+      await vi.waitFor(() => expect(formEvents[0]).toMatchObject({ extensionName: "Fixture mail", spec: { title: "Choose a label" } }));
+      expect(forms.answer("desktop", create(AnswerDesktopExtensionFormRequestSchema, { documentId: "original-window", requestId: formEvents[0]!.requestId,
+        outcome: "submit", values: encodeExtensionFormValues({ name: "value" }) }))).toBe(true);
+      expect((await editing).structuredContent).toEqual({ ok: true, outcome: "submit", values: { name: "val" } });
+    } finally { stopForms(); }
     const before = publicCards().length;
     connectionIdentity = "changed";
     await expect(provider.callTool("network", {}, undefined, context)).rejects.toThrow();
     expect(manager.get("task", mailId).interactive).toBe(false);
+    await expect(provider.callTool("edit_form", {}, undefined, context)).rejects.toThrow();
     enabled = false; changed?.([id]); expect(provider.available).toBe(false);
     expect(syncInvalidated).toHaveBeenCalledWith(id);
     expect(manager.get("task", mailId).interactive).toBe(false);

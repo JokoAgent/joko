@@ -49,6 +49,7 @@ export interface ExtensionSourceEntryDescriptor {
   readonly settings?: ExtensionSettingsDescriptor;
   readonly library?: ExtensionLibraryDescriptor;
   readonly runtime?: ExtensionRuntimeDescriptor;
+  readonly form?: true;
   readonly recommendations?: readonly ExtensionRecommendationDescriptor[];
   readonly name: string;
   readonly packageName: string;
@@ -780,6 +781,7 @@ async function discoverMarketplace(
           ...(extension.settings === undefined ? {} : { settings: { ...extension.settings } }),
           ...(extension.library === undefined ? {} : { library: { ...extension.library } }),
           ...(extension.runtime === undefined ? {} : { runtime: structuredClone(extension.runtime) }),
+          ...(extension.form && { form: true as const }),
           ...(extension.recommendations === undefined ? {} : { recommendations: copyRecommendations(extension.recommendations) }),
           name: inspection.extensions.length === 1 ? packageLabel : `${packageLabel} · ${basename(extension.relativePath)}`,
           packageName: inspection.name,
@@ -1042,6 +1044,7 @@ function copyEntry(entry: StoredExtensionSourceEntry): ExtensionSourceEntryDescr
     ...(entry.settings === undefined ? {} : { settings: { ...entry.settings } }),
     ...(entry.library === undefined ? {} : { library: { ...entry.library } }),
     ...(entry.runtime === undefined ? {} : { runtime: structuredClone(entry.runtime) }),
+    ...(entry.form && { form: true as const }),
     ...(entry.recommendations === undefined ? {} : { recommendations: copyRecommendations(entry.recommendations) })
   };
 }
@@ -1116,7 +1119,7 @@ function validateStoredSource(value: unknown): StoredExtensionSource {
 function validateStoredEntry(value: unknown): StoredExtensionSourceEntry {
   if (!plainObject(value) || !exactKeys(value, [
     "id", "revision", "contentRevision", "packageContentRevision", "resourceId", "packageRelativePath", "extensionRelativePath", "bindingName", "bindingOrdinal",
-    "mainView", "taskView", "settings", "library", "runtime", "recommendations", "name", "packageName", "version", "author", "description"
+    "mainView", "taskView", "settings", "library", "runtime", "form", "recommendations", "name", "packageName", "version", "author", "description"
   ]) || typeof value.id !== "string" || !ENTRY_ID.test(value.id) || typeof value.revision !== "string" || !CONTENT_REVISION.test(value.revision)
     || typeof value.contentRevision !== "string" || value.contentRevision !== value.revision
     || typeof value.packageContentRevision !== "string" || !CONTENT_REVISION.test(value.packageContentRevision)
@@ -1135,9 +1138,11 @@ function validateStoredEntry(value: unknown): StoredExtensionSourceEntry {
     ? undefined
     : validateExtensionRecommendations(value.recommendations);
   if (recommendations !== undefined && !recommendations.ok) throw new Error("Stored Extension source recommendations are invalid.");
+  if (value.form !== undefined && value.form !== true) throw new Error("Stored Extension form permission is invalid.");
   return {
     ...value,
     ...(value.runtime === undefined ? {} : { runtime: parseExtensionRuntime(value.runtime, value.taskView !== undefined) }),
+    ...(value.form === true && { form: true }),
     ...(recommendations === undefined ? {} : { recommendations: recommendations.items })
   } as unknown as StoredExtensionSourceEntry;
 }

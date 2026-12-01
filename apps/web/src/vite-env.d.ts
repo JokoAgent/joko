@@ -508,6 +508,11 @@ type DesktopRuntimeProcessMonitorResponse = {
 
 interface JokoDesktopApi {
   readonly codeHostLogin?: JokoDesktopCodeHostLogin;
+  readonly extensionForms?: {
+    watch(serverId: string, nonce: string, receive: (bytes: Uint8Array) => void): Promise<void>;
+    close(nonce: string): Promise<void>;
+    answer(nonce: string, bytes: Uint8Array): Promise<boolean>;
+  };
   readonly localAgents?: {
     list(): Promise<{ readonly origin: string; readonly applications: import("@joko/contracts").ListDesktopLocalAgentsResponse }>;
     review(requestId: string): Promise<void>;

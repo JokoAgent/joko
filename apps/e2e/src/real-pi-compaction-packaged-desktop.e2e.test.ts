@@ -28,6 +28,7 @@ import { waitFor } from "./fixture.js";
 import { createE2eClients, type E2eClients } from "./connect-clients.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
+import { exercisePackagedExtensionForms } from "./packaged-extension-forms.js";
 import {
   REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, REAL_PI_RESPONSE_TEXT, RealPiSystemFixture,
   startLocalProvider, type CapturedProviderRequest
@@ -201,10 +202,7 @@ describe("packaged Desktop Pi compaction", () => {
     return page;
   };
 
-  const launchManagedDesktop = async (
-    providerUrl: string,
-    settings: Readonly<Record<string, unknown>>
-  ) => {
+  const connectManagedDesktop = async (settings: Readonly<Record<string, unknown>>) => {
     profileDirectory = await mkdtemp(join(tmpdir(), "joko-pi-desktop-"));
     const piSettingsFile = join(profileDirectory, "pi-settings.json");
     await writeFile(piSettingsFile, JSON.stringify(settings));
@@ -245,6 +243,24 @@ describe("packaged Desktop Pi compaction", () => {
     }).jokoDesktop?.managedOrchestrator?.getStatus());
     expect(managed?.state).toBe("ready");
 
+    const connection = await page.evaluate(async () => {
+      const bridge = (window as Window & { jokoDesktop?: {
+        managedOrchestrator?: { getConnection: () => Promise<{
+          profileId: string; origin: string; serverId: string; deviceId: string
+        } | undefined> };
+        credentials?: { get: (profileId: string) => Promise<string | undefined> };
+      } }).jokoDesktop;
+      const current = await bridge?.managedOrchestrator?.getConnection();
+      const authKey = current === undefined ? undefined : await bridge?.credentials?.get(current.profileId);
+      return current === undefined || authKey === undefined ? undefined : { ...current, authKey };
+    });
+    if (connection === undefined) throw new Error("Managed Desktop did not expose its current test connection.");
+    return { page, connection, clients: createE2eClients(connection.origin, connection.authKey), piSettingsFile };
+  };
+
+  const launchManagedDesktop = async (providerUrl: string, settings: Readonly<Record<string, unknown>>) => {
+    const managedDesktop = await connectManagedDesktop(settings);
+    const { page } = managedDesktop;
     await page.evaluate(() => { window.location.hash = "/settings/providers"; });
     const addProvider = page.getByRole("button", { name: "Add provider", exact: true });
     await addProvider.waitFor({ state: "visible", timeout: 30_000 });
@@ -264,21 +280,16 @@ describe("packaged Desktop Pi compaction", () => {
     await editor.getByLabel("Context window").fill("16384");
     await editor.getByRole("button", { name: "Save", exact: true }).click();
     await editor.waitFor({ state: "hidden", timeout: 30_000 });
-    const connection = await page.evaluate(async () => {
-      const bridge = (window as Window & { jokoDesktop?: {
-        managedOrchestrator?: { getConnection: () => Promise<{
-          profileId: string; origin: string; serverId: string; deviceId: string
-        } | undefined> };
-        credentials?: { get: (profileId: string) => Promise<string | undefined> };
-      } }).jokoDesktop;
-      const current = await bridge?.managedOrchestrator?.getConnection();
-      const authKey = current === undefined ? undefined : await bridge?.credentials?.get(current.profileId);
-      return current === undefined || authKey === undefined ? undefined : { ...current, authKey };
-    });
-    if (connection === undefined) throw new Error("Managed Desktop did not expose its current test connection.");
     recordLifecycle("provider-ready");
-    return { page, connection, clients: createE2eClients(connection.origin, connection.authKey), piSettingsFile };
+    return managedDesktop;
   };
+
+  managedPackagedIt("returns installed plugin forms to their original request across two Desktop windows", { timeout: 150_000 }, async () => {
+    providerServer = await startLocalProvider([]);
+    const port = (providerServer.address() as AddressInfo).port;
+    const { page, connection, clients, piSettingsFile } = await connectManagedDesktop({});
+    await exercisePackagedExtensionForms(desktop!, page, { ...connection, clients, connectionId: connection.profileId }, dirname(piSettingsFile), `http://127.0.0.1:${port}/v1`);
+  });
 
   packagedIt("saves a real portable task only after the original Desktop window confirms a destination", { timeout: 150_000 }, async () => {
     fixture = await RealPiSystemFixture.start({ keepRoot: true });
