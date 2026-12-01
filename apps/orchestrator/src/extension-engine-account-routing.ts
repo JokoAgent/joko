@@ -49,11 +49,9 @@ export class EngineAccountRouting {
     if (strategy === "expiring") {
       winner = selectProviderGroupMember(candidates, "least_busy", { now })!;
     } else if (strategy === "weighted") {
-      const scores = new Map(this.scores.get(providerId));
-      for (const row of candidates) scores.set(row.id, (scores.get(row.id) ?? 0) + row.weight);
-      winner = candidates.reduce((best, row) => scores.get(row.id)! > scores.get(best.id)! ? row : best).id;
-      scores.set(winner, scores.get(winner)! - candidates.reduce((total, row) => total + row.weight, 0));
-      this.scores.set(providerId, scores);
+      const weightScores = new Map(this.scores.get(providerId));
+      winner = selectProviderGroupMember(candidates, "weighted", { now, weightScores })!;
+      this.scores.set(providerId, weightScores);
     } else if (strategy === "rotate" || strategy === "drain") {
       const lastIndex = members.findIndex(row => row.id === last);
       const next = candidates.find(row => members.indexOf(row) > lastIndex) ?? candidates[0]!;

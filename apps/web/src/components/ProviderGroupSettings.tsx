@@ -8,7 +8,7 @@ import { ProviderGroupMemberQuota } from "./ProviderGroupMemberQuota.js";
 import "./provider-group-settings.css";
 
 export const providerGroupSettingsMessageKeys = ["title", "body", "provider", "loading", "loadFailed", "saveFailed", "conflict", "saved", "refresh", "save", "delete", "reloadDraft", "strategy",
-  "leastBusy", "roundRobin", "ordered", "weighted", "autoSwitch", "members", "noCandidates", "unavailable", "capacity", "weight", "paused", "localPause", "moveUp", "moveDown", "invalidNumbers",
+  "leastBusy", "roundRobin", "ordered", "weighted", "drain", "headroom", "lowestCost", "retiredStrategies", "autoSwitch", "members", "noCandidates", "unavailable", "capacity", "weight", "paused", "localPause", "moveUp", "moveDown", "invalidNumbers",
   "usage", "period", "all", "last30Days", "last7Days", "today", "specificDay", "person", "node", "model", "turns", "tokens", "cost", "estimated", "incomplete", "noUsage",
   "accountQuota", "quotaShared", "quotaUnsupported", "quotaOffline", "primaryWindow", "secondaryWindow", "credits", "unlimited", "remaining", "resets", "observed", "extraUsage", "resetCredits",
   "quotaExhausted", "creditsAvailable", "creditsNone", "extraDisabled", "windowMinutes", "localAccounts", "keyAccount", "subscriptionAccount"] as const;
@@ -20,6 +20,11 @@ export interface ProviderGroupSettingsProps {
 }
 interface DraftMember { readonly value: contract.ProviderGroupMember; readonly capacity: string; readonly weight: string; }
 interface Draft { readonly strategy: contract.ProviderGroupStrategy; readonly autoSwitch: boolean; readonly members: readonly DraftMember[]; }
+const retiredStrategies: Partial<Record<contract.ProviderGroupStrategy, ProviderGroupSettingsMessage>> = {
+  [contract.ProviderGroupStrategy.ROUND_ROBIN]: "roundRobin", [contract.ProviderGroupStrategy.WEIGHTED]: "weighted",
+  [contract.ProviderGroupStrategy.DRAIN]: "drain", [contract.ProviderGroupStrategy.MOST_HEADROOM]: "headroom",
+  [contract.ProviderGroupStrategy.LOWEST_COST]: "lowestCost"
+};
 interface Owner { readonly api: ProviderGroupSettingsApi; readonly key: string; readonly abort: AbortController; dirty: boolean; writing: boolean; }
 
 export function ProviderGroupSettings({ api, nodeName, providers, t }: ProviderGroupSettingsProps): JSX.Element | null {
@@ -90,6 +95,7 @@ function GroupPanel({ api, provider, t }: { readonly api: ProviderGroupSettingsA
   }, [api, provider.backendId, provider.providerId, readVersion]);
   const change = (value: Draft) => { if (owner.current) owner.current.dirty = true; setDraft(value); };
   const config = draft && validDraft(draft);
+  const retired = draft && retiredStrategies[draft.strategy];
   const mutate = async (deleting: boolean) => {
     const current = owner.current; if (!current || !snapshot || current.writing || busy || !deleting && !config) return;
     current.writing = true; setBusy(true); setFeedback(undefined);
@@ -112,8 +118,9 @@ function GroupPanel({ api, provider, t }: { readonly api: ProviderGroupSettingsA
     {busy && !draft && <p role="status">{t("settings.providerGroups.loading")}</p>}
     {draft && <div className="settings-card">
       <label className="setting-row"><span className="setting-row__copy"><strong>{t("settings.providerGroups.strategy")}</strong></span><select value={draft.strategy} disabled={busy} onChange={event => change({ ...draft, strategy: Number(event.target.value) })}>
-        <option value={contract.ProviderGroupStrategy.LEAST_BUSY}>{t("settings.providerGroups.leastBusy")}</option><option value={contract.ProviderGroupStrategy.ROUND_ROBIN}>{t("settings.providerGroups.roundRobin")}</option>
-        <option value={contract.ProviderGroupStrategy.ORDERED}>{t("settings.providerGroups.ordered")}</option><option value={contract.ProviderGroupStrategy.WEIGHTED}>{t("settings.providerGroups.weighted")}</option>
+        <option value={contract.ProviderGroupStrategy.LEAST_BUSY}>{t("settings.providerGroups.leastBusy")}</option>
+        <option value={contract.ProviderGroupStrategy.ORDERED}>{t("settings.providerGroups.ordered")}</option>
+        {retired && <optgroup label={t("settings.providerGroups.retiredStrategies")}><option value={draft.strategy}>{t(`settings.providerGroups.${retired}`)}</option></optgroup>}
       </select></label>
       <div className="setting-row provider-group-settings__toggle"><div><strong>{t("settings.providerGroups.autoSwitch")}</strong></div><SwitchControl checked={draft.autoSwitch} disabled={busy} aria-label={t("settings.providerGroups.autoSwitch")}
         onChange={event => change({ ...draft, autoSwitch: event.target.checked })} /></div>
@@ -195,11 +202,11 @@ function formatMicros(value: bigint): string { const fraction = (value % 1_000_0
 function memberDraft(value: contract.ProviderGroupMember): DraftMember {
   return { value, capacity: value.unlimitedCapacity ? "unlimited" : String(value.capacity), weight: String(value.weight) };
 }
-function toDraft(value: contract.ProviderGroupConfig): Draft { return { strategy: value.strategy, autoSwitch: value.autoSwitch, members: value.members.map(memberDraft) }; }
+function toDraft(value: contract.ProviderGroupConfig): Draft { return { strategy: value.pick ?? value.strategy, autoSwitch: value.autoSwitch, members: value.members.map(memberDraft) }; }
 function parseInteger(value: string, maximum: number): number | undefined { const number = Number(value); return /^\d+$/u.test(value) && Number.isSafeInteger(number) && number >= 1 && number <= maximum ? number : undefined; }
 function validDraft(value: Draft): contract.ProviderGroupConfig | undefined {
   if (value.members.some(member => (member.capacity !== "unlimited" && !parseInteger(member.capacity, 16)) || !parseInteger(member.weight, 100))) return undefined;
-  return create(contract.ProviderGroupConfigSchema, { strategy: value.strategy, autoSwitch: value.autoSwitch, members: value.members.map(member => ({
+  return create(contract.ProviderGroupConfigSchema, { ...contract.providerGroupStrategyFields(value.strategy), autoSwitch: value.autoSwitch, members: value.members.map(member => ({
     ...member.value, capacity: member.capacity === "unlimited" ? 4 : Number(member.capacity), unlimitedCapacity: member.capacity === "unlimited", weight: Number(member.weight)
   })) });
 }

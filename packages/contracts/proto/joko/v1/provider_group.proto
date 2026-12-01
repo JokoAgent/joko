@@ -139,6 +139,9 @@ enum ProviderGroupStrategy {
   PROVIDER_GROUP_STRATEGY_ROUND_ROBIN = 2;
   PROVIDER_GROUP_STRATEGY_ORDERED = 3;
   PROVIDER_GROUP_STRATEGY_WEIGHTED = 4;
+  PROVIDER_GROUP_STRATEGY_DRAIN = 5;
+  PROVIDER_GROUP_STRATEGY_MOST_HEADROOM = 6;
+  PROVIDER_GROUP_STRATEGY_LOWEST_COST = 7;
 }
 enum ProviderGroupMemberKind {
   PROVIDER_GROUP_MEMBER_KIND_UNSPECIFIED = 0;
@@ -146,7 +149,11 @@ enum ProviderGroupMemberKind {
   PROVIDER_GROUP_MEMBER_KIND_DEVICE = 2;
   PROVIDER_GROUP_MEMBER_KIND_SHARE = 3;
 }
-message ProviderGroupSummary { ProviderGroupStrategy strategy = 1; bool auto_switch = 2; uint32 member_count = 3; }
+message ProviderGroupSummary {
+  ProviderGroupStrategy strategy = 1; bool auto_switch = 2; uint32 member_count = 3;
+  // The exact selection policy. The original strategy remains readable by older peers.
+  optional ProviderGroupStrategy pick = 4;
+}
 message ProviderGroupReceivedIdentity {
   string join_id = 1; string share_id = 2; string member_id = 3; uint64 generation = 4;
   string host_server_id = 5; string native_backend_id = 6; string provider_id = 7;
@@ -158,7 +165,10 @@ message ProviderGroupMember {
   // With the legacy capacity of 4, true removes the group-level limit.
   optional bool unlimited_capacity = 12;
 }
-message ProviderGroupConfig { ProviderGroupStrategy strategy = 1; bool auto_switch = 2; repeated ProviderGroupMember members = 3; }
+message ProviderGroupConfig {
+  ProviderGroupStrategy strategy = 1; bool auto_switch = 2; repeated ProviderGroupMember members = 3;
+  optional ProviderGroupStrategy pick = 4;
+}
 message ProviderGroupSnapshot { ProviderGroupKey key = 1; uint64 revision = 2; ProviderGroupConfig config = 3; }
 message ProviderGroupCandidate {
   ProviderGroupMember member = 1; string provider_name = 2; string agent_kind = 3;
@@ -181,6 +191,8 @@ message ProviderGroupQuota {
   optional double weekly_reset_at = 4; optional double five_hour_reset_at = 5;
   optional double urgency = 6; bool five_hour_tight = 7;
   optional ProviderGroupQuotaWindow pacing_window = 8;
+  // Remaining percentage of the tightest short window outside its last hour.
+  optional double five_hour_left = 9;
 }
 message ProviderGroupQuotaWindow {
   double used_percent = 1; double window_ms = 2; optional double reset_at = 3;

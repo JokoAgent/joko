@@ -109,7 +109,7 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
       const members = request.agentKind && request.modelId && group.config ? await service.router.directory.members(group.config.members, { agentKind: request.agentKind, modelId: request.modelId,
         ...(request.logicalModelId === undefined ? {} : { logicalModelId: request.logicalModelId }), ownTask: false, fresh: true }, context.signal) : [];
       return create(contract.GetProviderGroupResponseSchema, { group: toGroupSnapshot(group), members: members.map(member => ({ memberKey: member.member.key, available: member.available,
-        reachable: member.reachable, modelId: member.model?.modelId ?? "", quota: member.quota, running: member.running, reason: member.reason ?? "" })) });
+        reachable: member.reachable, modelId: member.model?.modelId ?? "", quota: service.router.quotaWithLoad(member), running: member.running, reason: member.reason ?? "" })) });
     }),
     listProviderGroupCandidates: (request, context) => invoke(context, true, async principal => {
       const candidates = await service.candidates(key(request.key, principal), context.signal);

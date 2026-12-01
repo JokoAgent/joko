@@ -188,11 +188,29 @@ export class ProviderGroupService {
       const member = group.config.members.find(member => member.key === binding.memberKey); if (!member) return;
       const request = this.#request(session, true), status = await this.router.readMember(binding.group, member, request, this.#signal(signal));
       current();
-      const cooling = this.router.store.cooling(binding.group, this.router.now()).some(row => row.memberKey === member.key && (row.modelId === undefined || row.modelId === status.model?.modelId));
-      if (status.available && !cooling) {
+      const cooling = () => this.router.store.cooling(binding.group, this.router.now()).some(row => row.memberKey === member.key && (row.modelId === undefined || row.modelId === status.model?.modelId));
+      if (status.available && !cooling()) {
         status.assertCurrent();
-        if (queueItemId) await this.#rebalanceBeforeSend(sessionId, queueItemId, this.#signal(signal));
-        return;
+        if (status.localAccountKind === "subscription" && status.quota.limited) {
+          if (!group.config.autoSwitch) return;
+          let replacement: ProviderGroupAssignment | undefined;
+          try {
+            replacement = await this.router.pick({ ...session, ...request, group: binding.group, exclude: new Set([member.key]),
+              subscriptionPlanOnly: true }, this.#signal(signal));
+          } catch (error) { if (!(error instanceof ProviderGroupUnavailableError)) throw error; }
+          if (replacement) {
+            try { await this.#adopt(sessionId, replacement, true, current, signal); }
+            finally { replacement.release(); }
+            return;
+          }
+          // A full plan window alone cannot move a live native task to a metered API Key.
+          signal.throwIfAborted(); current(); status.assertCurrent();
+          if (this.snapshot(binding.group).revision !== group.revision || this.router.store.binding(sessionId)?.memberKey !== member.key) throw new ProviderGroupUnavailableError();
+          if (!cooling()) return;
+        } else {
+          if (queueItemId) await this.#rebalanceBeforeSend(sessionId, queueItemId, this.#signal(signal));
+          return;
+        }
       }
       if (!group.config.autoSwitch) {
         const quotaCooling = this.router.store.cooling(binding.group, this.router.now()).filter(row => row.memberKey === member.key && row.cause === "usage-limit"
@@ -398,7 +416,12 @@ export class ProviderGroupService {
       || handoff.profile.fastMode === true && status.model.supportsFastMode !== true
       || handoff.profile.effort !== undefined && !status.model.thinkingLevels.includes(handoff.profile.effort)) throw unknownEffect();
     status.assertCurrent();
-    if (status.quota.limited) throw new ProviderGroupUnavailableError(status.quota.resetAt);
+    if (status.quota.limited && status.localAccountKind !== "subscription") throw new ProviderGroupUnavailableError(status.quota.resetAt);
+    if (status.localAccountKind === "subscription") {
+      const cooled = this.router.store.cooling(handoff.group, this.router.now()).find(row => row.memberKey === member.key
+        && (row.modelId === undefined || row.modelId === handoff.profile.modelId));
+      if (cooled) throw new ProviderGroupUnavailableError(cooled.until);
+    }
     const result = await this.options.sessions.handoff(sessionId, handoff.profile, { beforeSend: false, localAccounts: isLocalOpenAiPool(handoff.group), isCurrent: () => isCurrent(current), recoverGeneration: handoff.generation });
     current(); status.assertCurrent(); if (result !== "committed") throw unknownEffect();
     this.router.store.commitBinding(sessionId, { group: handoff.group, groupRevision: handoff.groupRevision, memberKey: member.key,

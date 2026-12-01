@@ -11,10 +11,11 @@ const roots: Root[] = [];
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); });
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT"); });
 const t: ProviderGroupSettingsTranslator = key => key.split(".").at(-1)!;
-function fixture(kind = contract.ProviderGroupMemberKind.LOCAL, available = true, unlimitedCapacity?: boolean) {
+function fixture(kind = contract.ProviderGroupMemberKind.LOCAL, available = true, unlimitedCapacity?: boolean, savedPick?: contract.ProviderGroupStrategy) {
   const key = { backendId: "native", providerId: "provider" }, member = create(contract.ProviderGroupMemberSchema, { key: "member", kind,
     ...key, nativeBackendId: key.backendId, nodeId: "node", displayName: "This computer", capacity: 4, unlimitedCapacity, weight: 1 });
-  let snapshot = create(contract.ProviderGroupSnapshotSchema, { key, revision: 1n, config: { strategy: contract.ProviderGroupStrategy.LEAST_BUSY, autoSwitch: true, members: [member] } });
+  let snapshot = create(contract.ProviderGroupSnapshotSchema, { key, revision: 1n, config: {
+    ...contract.providerGroupStrategyFields(savedPick ?? contract.ProviderGroupStrategy.LEAST_BUSY), autoSwitch: true, members: [member] } });
   const get = vi.fn(async () => snapshot), update = vi.fn(async (_key: typeof key, revision: bigint, config: contract.ProviderGroupConfig | undefined) => {
     expect(revision).toBe(snapshot.revision); snapshot = create(contract.ProviderGroupSnapshotSchema, { key, revision: revision + 1n, config }); return snapshot;
   });
@@ -66,14 +67,29 @@ it.each([['shared', contract.ProviderGroupMemberKind.SHARE, true], ['offline', c
     expect(container.querySelector('[role="region"]')?.textContent).toContain(available ? 'quotaShared' : 'quotaOffline');
   });
 async function input(element: HTMLInputElement, value: string) { await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(element, value); element.dispatchEvent(new Event("input", { bubbles: true })); }); }
-it("edits all four strategies and exact member bounds and saves one CAS with real incomplete usage", async () => {
+it("offers automatic and ordered selection and saves exact member bounds in one CAS with real incomplete usage", async () => {
   const f = fixture(), { container } = await mount(f), strategy = container.querySelectorAll("select")[1]!;
-  expect([...strategy.options].map(option => option.value)).toEqual(["1", "2", "3", "4"]);
-  await act(async () => { strategy.value = String(contract.ProviderGroupStrategy.WEIGHTED); strategy.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect([...strategy.options].map(option => option.value)).toEqual(["1", "3"]);
+  await act(async () => { strategy.value = String(contract.ProviderGroupStrategy.ORDERED); strategy.dispatchEvent(new Event("change", { bubbles: true })); });
   const numbers = container.querySelectorAll<HTMLInputElement>('input[type="number"]'); await input(numbers[0]!, "17"); expect(button(container, "save").disabled).toBe(true);
   await input(numbers[0]!, "16"); await input(numbers[1]!, "100"); await act(async () => button(container, "save").click());
-  expect(f.update).toHaveBeenCalledOnce(); expect(f.update.mock.calls[0]![2]).toMatchObject({ strategy: contract.ProviderGroupStrategy.WEIGHTED, members: [{ capacity: 16, weight: 100 }] });
+  expect(f.update).toHaveBeenCalledOnce(); expect(f.update.mock.calls[0]![2]).toMatchObject({ strategy: contract.ProviderGroupStrategy.ORDERED,
+    pick: contract.ProviderGroupStrategy.ORDERED, members: [{ capacity: 16, weight: 100 }] });
   expect(container.textContent).toContain("Removed computer"); expect(container.textContent).toContain("1.000001"); expect(container.textContent).toContain("incomplete"); expect(container.textContent).toContain("estimated");
+});
+it.each([contract.ProviderGroupStrategy.ROUND_ROBIN, contract.ProviderGroupStrategy.WEIGHTED, contract.ProviderGroupStrategy.DRAIN,
+  contract.ProviderGroupStrategy.MOST_HEADROOM, contract.ProviderGroupStrategy.LOWEST_COST])("keeps the saved selection %s until the owner explicitly replaces it", async saved => {
+  const f = fixture(contract.ProviderGroupMemberKind.LOCAL, true, undefined, saved), { container } = await mount(f);
+  const strategy = container.querySelectorAll("select")[1]!;
+  expect(strategy.value).toBe(String(saved));
+  expect([...strategy.options].map(option => option.value)).toEqual(["1", "3", String(saved)]);
+  await input(container.querySelector<HTMLInputElement>('input[type="number"]')!, "2");
+  await act(async () => button(container, "save").click());
+  expect(f.update.mock.calls[0]?.[2]).toMatchObject(contract.providerGroupStrategyFields(saved));
+  await act(async () => { strategy.value = "1"; strategy.dispatchEvent(new Event("change", { bubbles: true })); });
+  await act(async () => button(container, "save").click());
+  expect([...strategy.options].map(option => option.value)).toEqual(["1", "3"]);
+  expect(f.update.mock.calls[1]?.[2]?.pick).toBe(contract.ProviderGroupStrategy.LEAST_BUSY);
 });
 it("preserves the user's draft after a CAS conflict and never retries the failed mutation", async () => {
   const f = fixture(); f.update.mockRejectedValueOnce(new ConnectError("Changed", Code.Aborted)); const { container } = await mount(f);

@@ -94,14 +94,30 @@ export async function exerciseSharedAcpQuota(model: RealPiSystemFixture, modelOw
       action: { case: "configure", value: { accountId: independent.accountId, paused: true } } })).receipt?.state).toBe("succeeded");
     expect((await read()).accounts.map(row => row.usage?.primaryWindow?.usedPercent)).toEqual([100]);
     const current = (await sharing.listProviderShares({})).owned.find(row => row.shareId === received.shareId)!;
-    await sharing.setProviderShareVisibility({ operationId: "close-quota", shareId: received.shareId, expectedRevision: current.revision, visibility: { quota: false, usage: false } });
+    const closed = await sharing.setProviderShareVisibility({ operationId: "close-quota", shareId: received.shareId, expectedRevision: current.revision, visibility: { quota: false, usage: false } });
     await home.refreshProviderSharing({});
     expect(await read()).toMatchObject({ quotaStatus: "disabled", accounts: [] });
+    const restricted = await sharing.setProviderShareModelAccess({ operationId: "restrict-plugin-models", shareId: received.shareId, memberId: received.memberId,
+      expectedRevision: closed.share!.revision, memberGeneration: received.generation, access: { modelIds: ["alpha"] } });
+    const member = restricted.share!.members.find(row => row.memberId === received.memberId)!;
+    expect(member.generation).toBeGreaterThan(received.generation);
+    await home.refreshProviderSharing({});
+    expect((await user.clients.backend.listModels({ backendId: received.backendId })).models.map(row => row.key?.modelId)).toEqual(["alpha"]);
     await sharing.setProviderShareMember({ operationId: "revoke-plugin", shareId: received.shareId, memberId: received.memberId,
-      generation: received.generation, action: "remove" });
+      generation: member.generation, action: "remove" });
     expect((await home.refreshProviderSharing({})).received).toMatchObject([{ joinId: received.joinId, state: "removed", models: [] }]);
     await expect(read()).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect((await user.clients.backend.getBackend({ backendId: received.backendId })).backend?.health).toBe(contract.BackendHealth.UNAVAILABLE);
     expect((await user.clients.backend.listBackends({})).backends.find(row => row.backendId === received.backendId)?.health).toBe(contract.BackendHealth.UNAVAILABLE);
+    expect((await user.clients.backend.listModels({ backendId: received.backendId })).models.map(row => row.key?.modelId)).toEqual([]);
+    expect((await user.clients.backend.listProviders({ backendId: received.backendId })).providers.map(row => row.providerId)).toEqual([]);
+    await recipient.close({ removeRoot: false });
+    recipient = await RealPiSystemFixture.start({ taskSharing: true, rootDirectory: recipient.rootDirectory, port: Number(new URL(recipient.baseUrl).port),
+      persistedProviderPort: recipient.providerPort });
+    expect(recipient.application.store.getBackend(received.backendId).descriptor.models).toEqual([]);
+    const reopened = recipient.clients(user.authKey);
+    expect((await reopened.backend.listModels({ backendId: received.backendId })).models).toEqual([]);
+    await expect(reopened.providerSharing.getReceivedProviderShareInsights({ joinId: received.joinId })).rejects.toMatchObject({ code: Code.PermissionDenied });
   } finally {
     await releaseTask?.().catch(() => undefined);
     await recipient.close({ removeRoot: true });

@@ -90,9 +90,15 @@ describe("node model working-context composition", () => {
         expectedSourceRevision: current.sourceRevision, autoCompactionThresholdChange: { case: "autoCompactionThresholdPercent", value: 83 } });
       const clear = node.contexts.clearProviderCompaction.bind(node.contexts);
       vi.spyOn(node.contexts, "clearProviderCompaction").mockImplementationOnce(id => { clear(id); throw new Error("Injected catalog commit failure"); });
+      let respond!: (directory: Response) => void;
+      const request = vi.fn(() => new Promise<Response>(resolve => { respond = resolve; }));
+      const discovery = node.providers.discoverProviderModels(target.backendId, target.providerId, request);
+      await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
       expect((await remove("failed-delete")).operation?.state).toBe(contract.OperationState.FAILED);
       expect(node.providers.listConfigurations().some(item => item.providerId === target.providerId)).toBe(true);
       expect((await read()).autoCompactionThresholdPercent).toBe(83);
+      respond(Response.json({ data: [{ id: target.modelId }, { id: "discovered-after-rollback" }] }));
+      expect((await discovery).addedModelIds).toContain("discovered-after-rollback");
     } finally { await node.close(); }
     node = await openNode(root, 2, true);
     try {

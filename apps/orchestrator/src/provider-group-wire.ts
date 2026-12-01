@@ -7,7 +7,8 @@ import { fromProtoTimestamp, toProtoTimestamp } from "./proto-mapper.js";
 
 export function toGroupStrategy(value: ProviderGroupStrategy): contract.ProviderGroupStrategy {
   return { least_busy: contract.ProviderGroupStrategy.LEAST_BUSY, round_robin: contract.ProviderGroupStrategy.ROUND_ROBIN,
-    ordered: contract.ProviderGroupStrategy.ORDERED, weighted: contract.ProviderGroupStrategy.WEIGHTED }[value];
+    ordered: contract.ProviderGroupStrategy.ORDERED, weighted: contract.ProviderGroupStrategy.WEIGHTED, drain: contract.ProviderGroupStrategy.DRAIN,
+    most_headroom: contract.ProviderGroupStrategy.MOST_HEADROOM, lowest_cost: contract.ProviderGroupStrategy.LOWEST_COST }[value];
 }
 export function fromGroupStrategy(value: contract.ProviderGroupStrategy): ProviderGroupStrategy {
   switch (value) {
@@ -15,6 +16,9 @@ export function fromGroupStrategy(value: contract.ProviderGroupStrategy): Provid
     case contract.ProviderGroupStrategy.ROUND_ROBIN: return "round_robin";
     case contract.ProviderGroupStrategy.ORDERED: return "ordered";
     case contract.ProviderGroupStrategy.WEIGHTED: return "weighted";
+    case contract.ProviderGroupStrategy.DRAIN: return "drain";
+    case contract.ProviderGroupStrategy.MOST_HEADROOM: return "most_headroom";
+    case contract.ProviderGroupStrategy.LOWEST_COST: return "lowest_cost";
     default: throw new Error("Invalid Provider group strategy.");
   }
 }
@@ -34,7 +38,8 @@ export function fromGroupMember(value: contract.ProviderGroupMember): ProviderGr
 }
 export function toGroupSnapshot(value: ProviderGroupSnapshot): contract.ProviderGroupSnapshot {
   return create(contract.ProviderGroupSnapshotSchema, { key: { backendId: value.backendId, providerId: value.providerId }, revision: value.revision,
-    config: value.config === undefined ? undefined : { strategy: toGroupStrategy(value.config.strategy), autoSwitch: value.config.autoSwitch, members: value.config.members.map(toGroupMember) } });
+    config: value.config === undefined ? undefined : { ...contract.providerGroupStrategyFields(toGroupStrategy(value.config.strategy)),
+      autoSwitch: value.config.autoSwitch, members: value.config.members.map(toGroupMember) } });
 }
 export function fromGroupConfig(value: contract.ProviderGroupConfig, previous?: ProviderGroupConfig): ProviderGroupConfig {
   const members = value.members.map(wire => {
@@ -45,7 +50,9 @@ export function fromGroupConfig(value: contract.ProviderGroupConfig, previous?: 
     }
     return member;
   });
-  const config = { strategy: fromGroupStrategy(value.strategy), autoSwitch: value.autoSwitch, members };
+  const saved = previous && contract.providerGroupStrategyFields(toGroupStrategy(previous.strategy));
+  const pick = value.pick ?? (saved?.strategy === value.strategy ? saved.pick : undefined) ?? value.strategy;
+  const config = { strategy: fromGroupStrategy(pick), autoSwitch: value.autoSwitch, members };
   assertProviderGroupConfig(config);
   return config;
 }
