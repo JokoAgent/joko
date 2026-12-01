@@ -130,6 +130,7 @@ jobs:
           esac
           test -f "$JOKO_BROWSER_EXECUTABLE"
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.partner-source.test.tsx -t 'Partner directory read from a retained view'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-migration.e2e.test.ts src/setup-first-preview.e2e.test.ts src/setup-media-model-display.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-desktop-updates.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-skills.e2e.test.ts

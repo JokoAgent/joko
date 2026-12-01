@@ -2,6 +2,11 @@ import { endpointOrigin, normalizeEndpointPublicKey } from './trust.js';
 import type { ByteChannel, OperationOptions } from '@jokoagent/linkspan-core';
 
 export type EndpointTransportKind = 'https' | 'iroh' | 'tailcat' | 'webrtc' | 'http-connect';
+
+export function endpointIdentityTimeoutMs(kind: EndpointTransportKind): number {
+  return kind === 'webrtc' ? 20_000 : 6_000;
+}
+
 /** Private connection material. A tailcat address contains a pre-shared secret. */
 export type EndpointTransport =
   | { readonly kind: 'iroh'; readonly ticket: string; readonly endpointId: string; readonly clientKey?: string; readonly clientEndpointId?: string; readonly relayUrls?: readonly string[]; readonly relayToken?: string; readonly relayTokenExpiresAt?: number; readonly mobileMode?: 'native' | 'relay' }

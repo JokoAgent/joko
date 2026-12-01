@@ -40,6 +40,14 @@ it("rejects a preparing profile whose original home changes after node adoption"
   await act(async () => { await expect(view.app()!.openSourcePartner!(partnerSourceKey(second), "same-partner", "preparation")).rejects.toThrow("relationship changed while connecting"); });
   expect(view.app()!.state.route.kind).toBe("partners"); expect(window.location.hash).toBe("#/partners");
 });
+it("rejects a Partner directory read from a retained view after disconnect", async () => {
+  const view = await mount();
+  const retained = view.app()!;
+  expect((await retained.listPartners()).partners[0]?.canonicalSessionId).toBe("session-node-a");
+  await act(async () => retained.disconnect());
+  expect(view.app()!.state.connectionState).toBe("disconnected");
+  await expect(retained.listPartners()).rejects.toThrow("Connect to Joko before performing this action.");
+});
 
 async function mount(drift = false, initializationState?: "pending" | "error") {
   const reads: string[] = [];
