@@ -25,6 +25,7 @@ import {
   DiagnosticLevel,
   InteractionState,
   LogoutProviderMutationSchema,
+  MessageRole,
   OperationMutationSchema,
   OperationState,
   ProviderLoginFlowState,
@@ -2800,8 +2801,21 @@ it("fences consumed native inputs with lost receipts without blocking sibling Ba
         event.runId === runId && event.attemptId === queue.attemptId && event.payload.type === "done");
       const runUsageEvents = events.filter((event) =>
         event.runId === runId && event.attemptId === queue.attemptId && event.payload.type === "usage");
-      expect(assistantEvents).toHaveLength(1);
-      expect(jsonWithBigints(assistantEvents)).toContain(controlAnswers.get(backendId));
+      // The audit also keeps native history hydrated after the live completion.
+      const liveAnswers = assistantEvents.filter(event => event.metadata?.fields["nativeHydration"] !== true);
+      expect(liveAnswers, `${backendId} sibling live completion`).toHaveLength(1);
+      expect(jsonWithBigints(liveAnswers[0]!.payload)).toContain(controlAnswers.get(backendId));
+      const { snapshot } = await paired.clients.event.getSnapshot({ scope: {
+        kind: { case: "session", value: { sessionId, recentTimelineItems: 200 } }
+      } });
+      const sessionAnswers = snapshot?.timeline.filter(event => event.payload?.kind.case === "messageCompleted"
+        && event.payload.kind.value.role === MessageRole.ASSISTANT);
+      expect(sessionAnswers, `${backendId} baseline and sibling answers`).toHaveLength(2);
+      const visibleAnswers = sessionAnswers!.filter(event => event.identity?.runId === runId);
+      expect(visibleAnswers, `${backendId} sibling visible completion`).toEqual([expect.objectContaining({
+        identity: expect.objectContaining({ sessionId, backendId, runId, attemptId: queue.attemptId })
+      })]);
+      expect(jsonWithBigints(visibleAnswers![0]!.payload)).toContain(controlAnswers.get(backendId));
       expect(
         runUsageEvents.length > 0
         || assistantEvents.some((event) => event.payload.type === "message_complete" && event.payload.usage !== undefined),

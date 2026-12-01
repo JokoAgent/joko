@@ -553,24 +553,29 @@ describe("ClaudeCodeAdapter", () => {
     } finally { await adapter.dispose(); }
   });
   test("applies working context to same UUID Query replacements and retains the active turn budget", async () => {
-    const runtime = new FakeSdkRuntime(), adapter = adapterFor(runtime); let budget: number | undefined = 20_000;
-    const base = { ...contextFor().context, resolveModelWorkingContext: () => budget };
+    const runtime = new FakeSdkRuntime(), adapter = adapterFor(runtime); let budget: number | undefined = 20_000, pct: number | undefined;
+    const base = { ...contextFor().context, resolveModelWorkingContext: () => budget, resolveModelAutoCompactionThreshold: () => pct };
     try {
       const binding = await adapter.createSession(createInput({ providerId: "claude-code", modelId: "model-a" }), base);
       const bound = { ...base, binding, operationId: "context-first" };
       expect(runtime.queries[0]!.params.options.env).toMatchObject({ CLAUDE_CODE_MAX_CONTEXT_TOKENS: "20000", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "20000", CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "18" });
       await adapter.send({ text: "first", images: [], files: [], mentions: [], disposition: "prompt" }, bound);
-      budget = 100_000_000;
+      budget = 100_000_000; pct = 78;
       await expect(adapter.refreshModelWorkingContext(bound)).rejects.toBeDefined();
       expect(runtime.queries).toHaveLength(1);
       runtime.queries[0]!.push(resultMessage(binding.nativeSessionId!, { result: "done", totalCostUsd: 0 }));
       await vi.waitFor(async () => expect((await adapter.inspectSession(binding, bound)).streaming).toBe(false));
       await adapter.refreshModelWorkingContext(bound);
       expect(runtime.retiredQueries).toContain(runtime.queries[0]);
-      expect(runtime.queries[1]!.params.options).toMatchObject({ resume: binding.nativeSessionId, env: { CLAUDE_CODE_MAX_CONTEXT_TOKENS: "100000000", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000000", CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "90" } });
+      expect(runtime.queries[1]!.params.options).toMatchObject({ resume: binding.nativeSessionId, env: { CLAUDE_CODE_MAX_CONTEXT_TOKENS: "100000000", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000000", CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "78" } });
       budget = undefined; await adapter.refreshModelWorkingContext(bound);
       expect(runtime.queries[2]!.params.options.resume).toBe(binding.nativeSessionId);
       expect(runtime.queries[2]!.params.options.env?.["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]).toBeUndefined();
+      expect(runtime.queries[2]!.params.options.env?.["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]).toBe("78");
+      pct = 61; await adapter.refreshModelWorkingContext(bound);
+      expect(runtime.queries[3]!.params.options).toMatchObject({ resume: binding.nativeSessionId, env: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "61" } });
+      budget = 20_000; await adapter.refreshModelWorkingContext(bound);
+      expect(Number(runtime.queries[4]!.params.options.env?.["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"])).toBeCloseTo(12.2);
     } finally { await adapter.dispose(); }
   });
 
@@ -4489,6 +4494,38 @@ describe("ClaudeCodeAdapter", () => {
     expect(query.params.options.abortController.signal.aborted).toBe(true);
     expect(query.interruptCalls).toBe(0);
   });
+
+  test.each(["thinking", "refusal", "zero", "result tail", "different result"] as const)(
+    "classifies the final Claude reply and preserves the native result tail (%s)", async mode => {
+      const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
+      const adapter = adapterFor(runtime);
+      try {
+        const binding = await adapter.createSession(createInput(), contextFor().context);
+        const turn = contextFor(binding, { operationId: "empty-reply" });
+        const emit = vi.fn<AdapterContext["emit"]>(async (event, metadata) => turn.context.emit(event, metadata));
+        await adapter.send(textPrompt("Continue the task."), { ...turn.context, emit });
+        const query = runtime.queries[0]!, id = binding.nativeSessionId!;
+        const prose = mode === "result tail" || mode === "different result";
+        const assistant = assistantMessage(id, "native-answer", prose ? [{ type: "text", text: "First. " }] : [{ type: "thinking", thinking: "thinking only" }]);
+        query.push(assistant);
+        const final = resultMessage(id, { result: mode === "result tail" ? "First. Last." : mode === "different result" ? "Unrelated." : "", totalCostUsd: 0 });
+        query.push(mode === "zero" ? { ...final, modelUsage: {}, usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }
+          : mode === "refusal" ? { ...final, stop_reason: "refusal" } : final);
+        await eventually(() => turn.events.some(event => event.type === "done"));
+        const done = emit.mock.calls.find(([event]) => event.type === "done");
+        expect(done?.[0]).toEqual({ type: "done", outcome: mode === "zero" || mode === "refusal" ? "failed" : "completed" });
+        expect(done?.[1]?.fields["nativeReply"]).toBe(mode === "thinking" ? "empty" : prose ? "visible" : undefined);
+        if (mode === "zero") expect(turn.events).toContainEqual(expect.objectContaining({ type: "error", terminal: true,
+          error: expect.objectContaining({ code: "CLAUDE_CODE_EMPTY_RESPONSE" }) }));
+        if (mode === "refusal") expect(turn.events).toContainEqual(expect.objectContaining({ type: "error", terminal: true,
+          error: expect.objectContaining({ code: "CONTENT_POLICY", retryable: false }) }));
+        if (prose) {
+          const text = turn.events.flatMap(event => event.type === "message_complete" && event.role === "assistant"
+            ? event.blocks.flatMap(block => block.kind === "text" ? [block.text] : []) : []).join("");
+          expect(text).toBe(mode === "result tail" ? "First. Last." : "First. ");
+        }
+      } finally { await adapter.dispose(); }
+    });
 
   test("keeps one Query across turns and translates partial, assistant, and Result authority", async () => {
     const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });

@@ -719,6 +719,10 @@ describe("PiBackendAdapter", () => {
       expect(await reserve()).toBe(32_768 - 8_000);
       expect(processes[0]!.exitCode).toBe(0);
       expect((await adapter.inspectSession(binding, bound)).binding).toEqual(binding);
+      await adapter.refreshModelWorkingContext({ ...bound, resolveModelAutoCompactionThreshold: () => undefined });
+      expect(await reserve()).toBe(32_768 - 12_000);
+      await adapter.refreshModelWorkingContext({ ...bound, resolveModelAutoCompactionThreshold: () => 64 });
+      expect(await reserve()).toBe(32_768 - 10_240);
       threshold = undefined;
       await adapter.refreshModelWorkingContext(bound);
       expect(await reserve()).toBe(32_768 - 12_000);

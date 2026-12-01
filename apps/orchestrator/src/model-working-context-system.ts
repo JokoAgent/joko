@@ -17,6 +17,12 @@ export function composeModelWorkingContext(options: ModelWorkingContextSystemOpt
   return new ModelWorkingContextCoordinator({
     store: options.store,
     currentOwner: options.currentOwner,
+    compactionRoutes: (target, logicalModelId) => options.store.listBackends().flatMap(({ descriptor }) => {
+      if (!descriptor.capabilities.get("model.working_context")?.supported || options.defaultAutoCompactionThreshold?.(descriptor.id) === undefined) return [];
+      return descriptor.models.flatMap(model => model.providerId === target.providerId
+        && (model.logicalId ?? model.modelId) === logicalModelId && (model.declaredOutputModalities?.includes("text") ?? true)
+        ? [{ backendId: descriptor.id, providerId: model.providerId, modelId: model.modelId }] : []);
+    }),
     resolveRoute: target => {
       const configuration = options.providers.listConfigurations().find(item => item.providerId === target.providerId);
       if (configuration?.runtimes.some(runtime => isOwnedGgufProvider(runtime))) return undefined;

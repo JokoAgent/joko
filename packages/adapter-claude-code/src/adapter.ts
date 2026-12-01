@@ -23,6 +23,7 @@ import {
   NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD,
   snapshotNativeSkills,
   nativeTextInferenceImages,
+  modelAutoCompactionThreshold,
   type ApprovedSkillResolver,
   type NativeSkillPolicyResolver,
   type NativeSkillSnapshot,
@@ -488,6 +489,10 @@ interface ActiveTurn {
   frameCount: number;
   projectedCharacters: number;
   childOutputObserved: boolean;
+  visibleParentText?: boolean;
+  lastParentAssistantEmpty?: boolean;
+  sawCompactionBoundary?: boolean;
+  parentRefusal?: boolean;
   parentAssistantMessages: number;
   parentStreamMessages: number;
   parentGenerationDurationMs: number;
@@ -635,6 +640,7 @@ interface NativeRuntime {
   readonly assertRuntimeRetirementCurrent: () => void;
   readonly baseContext: AdapterContext;
   readonly workingContextWindow: number | undefined;
+  readonly compactionPct: number | undefined;
   readonly nativeTasks: ClaudeNativeTaskProjection;
   readonly managedChildren: Map<string, ManagedChildTask>;
   readonly managedChildByToolUseId: Map<string, ManagedChildTask>;
@@ -3418,7 +3424,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     if (runtime.runtimePolicy !== "standard" || runtime.modelId === undefined) return;
     const providerId = runtime.managedRoute?.providerId ?? PROVIDER_ID;
     const desired = readClaudeWorkingContext(context, providerId, runtime.modelId);
-    if (desired === runtime.workingContextWindow) return;
+    const pct = modelAutoCompactionThreshold(context, providerId, runtime.modelId);
+    if (desired === runtime.workingContextWindow && pct === runtime.compactionPct) return;
     await this.#replaceModelRoute(runtime, providerId, runtime.modelId, context, undefined, true);
   }
 
@@ -4078,6 +4085,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         assertRuntimeRetirementCurrent: scoped.assertRetirementCurrent ?? scoped.assertCurrent,
         baseContext: context,
         workingContextWindow: startedQuery.workingContextWindow,
+        compactionPct: startedQuery.compactionPct,
         nativeTasks: new ClaudeNativeTaskProjection({
           sessionId: context.sessionId,
           projection: this.#projection,
@@ -4240,6 +4248,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     readonly nativeMemoryEnabled: boolean | undefined;
     readonly managedEffortSnapshot: ManagedQueryEffortSnapshot | undefined;
     readonly workingContextWindow: number | undefined;
+    readonly compactionPct: number | undefined;
     releaseAuthorization(): void;
   }> {
     let subagentModel: string | undefined;
@@ -4315,12 +4324,18 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       const managedLimitEnvironment = managedRoute === undefined
         ? undefined
         : managedEffortSnapshot!.limitEnvironment;
-      const workingContextWindow = readClaudeWorkingContext(context, managedRoute?.providerId ?? launch.providerId ?? PROVIDER_ID, launch.modelId);
+      const providerId = managedRoute?.providerId ?? launch.providerId ?? PROVIDER_ID;
+      const workingContextWindow = readClaudeWorkingContext(context, providerId, launch.modelId);
+      const compactionPct = modelAutoCompactionThreshold(context, providerId, launch.modelId);
       const workingEnvironment: Record<string, string> = workingContextWindow === undefined ? {} : {
         CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(workingContextWindow),
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(workingContextWindow),
-        CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(90 * Math.min(1, workingContextWindow / 100_000))
+        CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: claudeCompactionPct(workingContextWindow, compactionPct)
       };
+      if (workingContextWindow === undefined && compactionPct !== undefined) {
+        const managedWindow = Number(managedLimitEnvironment?.["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]);
+        workingEnvironment["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = claudeCompactionPct(Number.isFinite(managedWindow) ? managedWindow : undefined, compactionPct);
+      }
       context.assertExtraDirectoriesCurrent?.(launch.additionalDirectories);
       const query = await scoped.runtime.query({
         prompt: gate,
@@ -4403,7 +4418,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
                   ...(nativeMemoryEnabled === undefined
                     ? {}
                     : { autoMemoryEnabled: nativeMemoryEnabled, autoDreamEnabled: nativeMemoryEnabled }),
-                  ...(managedLimitEnvironment === undefined && workingContextWindow === undefined
+                  ...(managedLimitEnvironment === undefined && workingContextWindow === undefined && compactionPct === undefined
                     ? {}
                     : { env: { ...managedLimitEnvironment, ...workingEnvironment } }),
                   ...(launch.fastMode === undefined ? {} : { fastMode: launch.fastMode }),
@@ -4476,6 +4491,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         nativeMemoryEnabled,
         managedEffortSnapshot,
         workingContextWindow,
+        compactionPct,
         releaseAuthorization: () => runtimeAuthorization?.release()
       };
     } catch (error) {
@@ -4784,6 +4800,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     if ((trigger !== "auto" && trigger !== "manual") || tokensBefore === undefined
       || (metadata?.["post_tokens"] !== undefined && tokensAfter === undefined)) return;
     addBoundedIdentity(runtime.systemFrameUuids, uuid);
+    if (turn) turn.sawCompactionBoundary = true;
     if (turn?.manualCompaction && trigger === "manual") turn.manualCompactionBoundary = true;
     if (runtime.explicitCompaction?.initialized && trigger === "manual") runtime.explicitCompaction.boundaryObserved = true;
     if (runtime.nativeCompaction === undefined || runtime.nativeCompaction.boundaryObserved) {
@@ -4835,6 +4852,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     });
     const delta = turn.stream.accept(message, this.#projection);
     if (delta === undefined) return;
+    if (delta.kind === "text" && delta.delta.length > 0) turn.visibleParentText = true;
     const messageId = turn.parentStreamSegment?.messageId;
     if (turn.textStream === undefined && delta.kind === "text" && messageId !== undefined) {
       turn.textStream = { messageId, blockId: delta.blockId };
@@ -4871,9 +4889,20 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     }
     const projected = this.#projection.assistant(message);
     appendTurnBlocks(turn, projected.blocks);
+    if (typeof envelope["parent_agent_id"] !== "string" && projected.blocks.some(block => block.kind === "text" && block.text.length > 0)) {
+      turn.visibleParentText = true;
+    }
     // Exact SDK identities attest calls privately. Display redaction can alter
     // both tool names and call IDs and must never decide native authority.
     const nativeContent = nativeMessage?.["content"];
+    if (Array.isArray(nativeContent) && typeof envelope["parent_agent_id"] !== "string") {
+      turn.lastParentAssistantEmpty = nativeContent.every(value => {
+        const block = record(value);
+        return block?.["type"] === "thinking" || block?.["type"] === "redacted_thinking"
+          || block?.["type"] === "text" && block["text"] === "";
+      });
+    }
+    if (typeof envelope["parent_agent_id"] !== "string") turn.parentRefusal = nativeMessage?.["stop_reason"] === "refusal";
     const entryId = uuid !== undefined && uuidPattern().test(uuid) && error === undefined
       && typeof envelope["parent_agent_id"] !== "string" ? uuid.toLowerCase() : undefined;
     const nativeBlock = Array.isArray(nativeContent) && nativeContent.length === 1 ? record(nativeContent[0]) : undefined;
@@ -5073,6 +5102,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       addBoundedIdentity(turn.seenFrameUuids, uuid);
     }
     // Claim the foreground result before any awaited publication or preparation can enqueue a steer.
+    const stopRequested = turn.stopping || turn.interruptConfirmation !== undefined || turn.context.signal.aborted;
     turn.stopping = true;
     turn.mcpCallCancellation.abort();
     for (const steer of turn.steers.values()) {
@@ -5083,12 +5113,37 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     if (!this.#isTurnCurrent(runtime, turn) || turn.terminalClaimed) return;
     await this.#projectPermissionDenials(runtime, turn, envelope["permission_denials"]);
     if (!this.#isTurnCurrent(runtime, turn) || turn.terminalClaimed) return;
-    const projected = this.#projection.result(envelope, runtime.nativeUsage.observeResult(envelope), turn.assistantError);
+    const refusal = turn.parentRefusal || envelope["stop_reason"] === "refusal";
+    const ordinaryReply = !stopRequested && !turn.manualCompaction && !turn.sawCompactionBoundary && !refusal && turn.steers.size === 0;
+    const apiObserved = turn.parentStreamMessages > 0 || turn.parentAssistantMessages > 0;
+    const emptyBody = !turn.visibleParentText && !envelope["result"] && apiObserved && !turn.seenToolStarts.size
+      && !turn.parentStreamUsage.totalTokens && envelope["subtype"] === "success" && !envelope["is_error"] && !turn.assistantError;
+    const projected = this.#projection.result(envelope, runtime.nativeUsage.observeResult(envelope, ordinaryReply && emptyBody), turn.assistantError);
     const nativeOutput = stringValue(envelope["result"])?.trim();
     const stoppedManualCompaction = turn.manualCompaction && !turn.manualCompactionBoundary && turn.interruptConfirmation !== undefined
       && (turn.manualCompactionCancellation || nativeOutput === "Compaction canceled."
         || nativeOutput === "<local-command-stdout>Compaction canceled.</local-command-stdout>");
-    const result = stoppedManualCompaction && projected.outcome === "completed" ? { ...projected, outcome: "aborted" as const } : projected;
+    let result = stoppedManualCompaction && projected.outcome === "completed" ? { ...projected, outcome: "aborted" as const } : projected;
+    const canObserveEmptyReply = result.outcome === "completed" && ordinaryReply;
+    const parentProse = turn.blocks.filter(block => block.kind === "text").map(block => block.text).join("");
+    const visibleParent = turn.visibleParentText === true || parentProse.length > 0 || (result.fallbackText?.length ?? 0) > 0;
+    const emptyParent = canObserveEmptyReply && !visibleParent && turn.lastParentAssistantEmpty === true;
+    const metered = projected.usage;
+    const previous = runtime.lastUsage;
+    const knownZero = metered?.nativeAccounting?.tokensComplete === true
+      && metered.totalTokens === (previous?.nativeAccounting?.sourceId === metered.nativeAccounting.sourceId ? previous.totalTokens : 0);
+    const counters = record(envelope["usage"]);
+    const explicitlyZero = counters?.["input_tokens"] === 0 && counters["output_tokens"] === 0
+      && (counters["cache_read_input_tokens"] ?? 0) === 0 && (counters["cache_creation_input_tokens"] ?? 0) === 0;
+    if (refusal && result.outcome === "completed" && !stopRequested && !visibleParent) {
+      result = { ...projected, outcome: "failed", error: { code: "CONTENT_POLICY", phase: "stream", retryable: false, stateMayHaveChanged: true,
+        message: "The model provider declined this response.", recovery: "Review the provider response before sending a new request." } };
+    } else if (canObserveEmptyReply && !visibleParent && emptyBody
+      && (knownZero || !metered && explicitlyZero)) {
+      result = { ...projected, outcome: "failed", error: { code: "CLAUDE_CODE_EMPTY_RESPONSE",
+        message: "The model returned an empty response with no token usage.", phase: "stream", retryable: false, stateMayHaveChanged: true,
+        recovery: "Review the task and send a new input to retry." } };
+    }
     if (stoppedManualCompaction && runtime.compacting && runtime.nativeCompaction !== undefined) {
       runtime.compacting = false;
       runtime.nativeCompaction.completed = true;
@@ -5123,10 +5178,9 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       if (usage !== undefined) await this.#emit(runtime, turn, { type: "usage", usage });
       throw nativeCompactionOutcomeUnknown();
     }
-    runtime.lastUsage = usage;
-    const hasText = turn.blocks.some((block) => block.kind === "text");
-    if (!hasText && result.fallbackText !== undefined && result.fallbackText.length > 0) {
-      appendTurnBlocks(turn, [{ kind: "text", text: result.fallbackText }]);
+    if (result.error?.code !== "CLAUDE_CODE_EMPTY_RESPONSE") runtime.lastUsage = usage;
+    if (result.fallbackText && result.fallbackText.startsWith(parentProse) && result.fallbackText.length > parentProse.length) {
+      appendTurnBlocks(turn, [{ kind: "text", text: result.fallbackText.slice(parentProse.length) }]);
     }
     const generation = this.#generationProjection(turn, result.messageUsage, result.durationMs);
     const observedSubstitution = runtime.modelUsageObserver.observe(envelope["modelUsage"], turn.selectedModelId);
@@ -5198,7 +5252,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     await this.#settleSteers(runtime, turn, result.outcome, result.error);
     const restoration = this.#releaseManagedTurnLeases(runtime, turn, true);
     if (restoration !== undefined) await restoration;
-    await this.#emit(runtime, turn, { type: "done", outcome: result.outcome });
+    const nativeReply = result.outcome !== "completed" || !canObserveEmptyReply ? undefined : visibleParent ? "visible" : emptyParent ? "empty" : undefined;
+    await this.#emit(runtime, turn, { type: "done", outcome: result.outcome }, turn.context, nativeReply ? { nativeReply } : undefined);
     if (this.#isTurnCurrent(runtime, turn)) {
       this.#clearNativeContinuation(turn);
       runtime.activeTurn = undefined;
@@ -5237,6 +5292,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     turn.textAssistant = undefined;
     turn.proseBeforeTool = undefined;
     turn.assistantError = undefined;
+    turn.lastParentAssistantEmpty = undefined;
+    turn.parentRefusal = undefined;
     turn.childOutputObserved = false;
     turn.parentAssistantMessages = 0;
     turn.parentStreamMessages = 0;
@@ -5845,7 +5902,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       }, turn.context));
       const route = runtime.managedRoute;
       if (route === undefined || this.#managedProviders === undefined) throw new Error("The managed Provider route is unavailable.");
-      const limitEnvironment = managedQueryLimitEnvironment(child.grant.limits, [child.grant.limits]);
+      const limitEnvironment = managedQueryLimitEnvironment(child.grant.limits, [child.grant.limits],
+        modelAutoCompactionThreshold(turn.context, route.providerId, child.grant.modelId));
       const permissionMode = managedChildPermissionMode(child.input.mode, runtime);
       const gate = new AsyncInputGate<ClaudeSdkUserMessage>();
       child.gate = gate;
@@ -9592,7 +9650,8 @@ function managedModelLimitsCompatible(
 
 function managedQueryLimitEnvironment(
   parent: ManagedModelLimitSnapshot,
-  candidates: readonly ManagedModelLimitSnapshot[]
+  candidates: readonly ManagedModelLimitSnapshot[],
+  compactionPct?: number
 ): Readonly<Record<string, string>> {
   const contextWindows = candidates.flatMap((candidate) => candidate.contextWindow === undefined ? [] : [candidate.contextWindow]);
   const outputLimits = candidates.flatMap((candidate) => candidate.maxOutputTokens === undefined ? [] : [candidate.maxOutputTokens]);
@@ -9607,15 +9666,16 @@ function managedQueryLimitEnvironment(
     // AUTO_COMPACT_WINDOW is the native working-window control. Its 100K floor
     // is compensated with the native percentage override for smaller budgets.
     environment["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = String(parent.contextWindow);
-    environment["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = String(
-      DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT
-        * Math.min(1, parent.contextWindow / NATIVE_AUTO_COMPACT_WINDOW_MINIMUM)
-    );
   }
+  if (parent.contextWindow !== undefined || compactionPct !== undefined) environment["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = claudeCompactionPct(parent.contextWindow, compactionPct);
   if (maxOutputTokens !== undefined) {
     environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(maxOutputTokens);
   }
   return Object.freeze(environment);
+}
+
+function claudeCompactionPct(window: number | undefined, pct = DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT): string {
+  return String(pct * (window === undefined ? 1 : Math.min(1, window / NATIVE_AUTO_COMPACT_WINDOW_MINIMUM)));
 }
 
 function managedModelLimit(value: number, label: string): number | undefined {

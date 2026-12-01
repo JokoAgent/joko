@@ -252,19 +252,20 @@ export async function waitForStandaloneTurn(sessionId: string, original: { runId
       wait.throwIfAborted();
       run = await host.readRun(runId, wait);
       if (!run || run.runId !== runId || run.sessionId !== sessionId) throw new Error("The standalone Run changed ownership.");
-      if (run.state === contract.RunState.FAILED) {
+      if (run.state === contract.RunState.FAILED || run.state === contract.RunState.SUCCEEDED) {
+        const sourceState = run.state === contract.RunState.FAILED ? "failed" : "completed";
         const { pending, child } = host.continuation(runId);
         if (child) {
-          chain.push(receipt("failed"));
+          chain.push(receipt(sourceState));
           if (chain.some(source => source.runId === child.runId)) throw new Error("The standalone recovery chain contains a repeated Run.");
           runId = child.runId;
           queueItemId = child.id;
           run = undefined;
           continue;
         }
-        if (!pending) { state = "failed"; break; }
+        if (!pending) { state = sourceState; break; }
       } else if (stoppedRunStates.has(run.state) || run.state === contract.RunState.DISPATCH_UNKNOWN || run.state === contract.RunState.WAITING) {
-        state = run.state === contract.RunState.SUCCEEDED ? "completed" : run.state === contract.RunState.WAITING ? "action-required"
+        state = run.state === contract.RunState.WAITING ? "action-required"
           : run.state === contract.RunState.DISPATCH_UNKNOWN ? "unconfirmed" : run.state === contract.RunState.ABORTED ? "aborted" : "failed";
         break;
       }

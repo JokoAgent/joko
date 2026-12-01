@@ -5,6 +5,19 @@ import { describe, expect, it } from "vitest";
 import { nativeDispatchFingerprintForUserMessage, projectPiNativeHistory, type PiNativeSessionHistory } from "./native-history.js";
 
 describe("Pi native history projection", () => {
+  it("recognizes only Pi's immediate omission of the failed assistant reply from model context", () => {
+    const reply = { id: "partial", type: "message", data: { message: { role: "assistant", stopReason: "length",
+      content: [{ type: "text", text: "partial output" }] } } };
+    const project = (targetId: string, replacement: unknown) => projectPiNativeHistory("native", {
+      entries: [reply, { id: "edit", parentId: reply.id, type: "context_edit", data: { targetId, replacement } }], leafId: "edit"
+    }).events.find(event => event.payload.type === "message_complete");
+    const original = project(reply.id, null);
+    expect(original?.terminalFailure).toMatchObject({ error: { code: "OUTPUT_LIMIT", retryable: false }, omissionEntryId: "edit" });
+    expect(original?.payload).toMatchObject({ blocks: [{ kind: "text", text: "partial output" }] });
+    expect(project("other", null)?.terminalFailure).not.toHaveProperty("omissionEntryId");
+    expect(project(reply.id, { content: "" })?.terminalFailure).not.toHaveProperty("omissionEntryId");
+  });
+
   it("matches identical native and materialized image content without equating altered inputs", () => {
     const bytes = Buffer.from("fixture pixels");
     const image = { type: "image", data: bytes.toString("base64"), mimeType: "image/PNG" };

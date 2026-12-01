@@ -2761,7 +2761,7 @@ describe("SessionHost", () => {
     expect(adapter.effortSelections).toEqual([]);
   });
 
-  it.each(["ssh", "local profile restore", "local image"] as const)("reconciles protocol-valid native history after service recovery without redispatching (%s)", { timeout: 20_000 }, async location => {
+  it.each(["ssh", "local profile restore", "local image", "truncated reply"] as const)("reconciles protocol-valid native history after service recovery without redispatching (%s)", { timeout: 20_000 }, async location => {
     const directory = mkdtempSync(join(tmpdir(), "joko-host-service-recovery-"));
     const store = new OperationalStore(join(directory, "store.db"));
     const repository = new OperationalArtifactRepository(store);
@@ -2792,7 +2792,8 @@ describe("SessionHost", () => {
       validateRemoteWorkspace: async () => undefined,
       processFactory: (spec) => {
         const processHandle = new HostServiceRecoveryProcess(spec, nativeEntries, { recovering, supportsImages: image !== undefined,
-          appendModelControl: recovering && location === "local profile restore" });
+          outcome: location === "truncated reply" ? "output_limit" : "completed",
+          appendModelControl: recovering && (location === "local profile restore" || location === "truncated reply") });
         processes.push(processHandle);
         return processHandle;
       }
@@ -2866,15 +2867,25 @@ describe("SessionHost", () => {
         expect(control?.runId).toBeUndefined();
       }
       expect(processes[1]!.commands.filter((command: Record<string, unknown>) => command.type === "prompt")).toHaveLength(0);
-      expect(store.getQueueItem(dispatch.value.queueItemId).state).toBe("completed");
-      expect(store.getRun(dispatch.value.runId).descriptor.state).toBe("completed");
-      expect(store.getAttempt(store.getRun(dispatch.value.runId).descriptor.activeAttemptId!).descriptor.error).toBeUndefined();
+      const state = location === "truncated reply" ? "failed" : "completed";
+      expect(store.getQueueItem(dispatch.value.queueItemId).state).toBe(state);
+      const run = store.getRun(dispatch.value.runId).descriptor;
+      expect(run.state).toBe(state);
+      const attempt = store.getAttempt(run.activeAttemptId!).descriptor;
+      if (location === "truncated reply") {
+        expect(run.error).toMatchObject({ code: "OUTPUT_LIMIT", retryable: false, stateMayHaveChanged: true });
+        expect(attempt.error).toEqual(run.error);
+        const reply = store.listEvents({ sessionId, activeNativeTimeline: true }).find(event =>
+          event.pi?.entryId === "service-recovery-assistant" && event.payload.type === "message_complete");
+        expect(reply).toMatchObject({ runId: run.id, operationId: "service-recovery-input" });
+        expect(store.findSetting("session", sessionId, "native.dispatch.recovery")).toBeUndefined();
+      } else expect(attempt.error).toBeUndefined();
       const projectedText = store.listEvents({ sessionId })
         .filter((event) => event.payload.type === "message_complete")
         .flatMap((event) => event.payload.type === "message_complete"
           ? event.payload.blocks.filter((block) => block.kind === "text").map((block) => block.text)
           : []);
-      expect(projectedText.filter((text) => text === "completed while service was unavailable")).toHaveLength(1);
+      expect(projectedText.filter(text => text === (location === "truncated reply" ? "unfinished output" : "completed while service was unavailable"))).toHaveLength(1);
       expect(projectedText).not.toContain("stale replay must remain private");
       if (image !== undefined) {
         const user = store.listEvents({ sessionId, activeNativeTimeline: true }).find(event => event.pi?.entryId === "service-recovery-user" && event.payload.type === "message_complete");
@@ -18418,7 +18429,7 @@ function reviewSeal() {
 interface HostServiceRecoveryProcessOptions {
   readonly supportsImages?: boolean;
   readonly recovering: boolean;
-  readonly outcome?: "completed" | "aborted" | "failed";
+  readonly outcome?: "completed" | "aborted" | "failed" | "output_limit";
   readonly persistNativeTurn?: boolean;
   readonly mutatePrefixOnPrompt?: boolean;
   readonly appendModelControl?: boolean;
@@ -18601,18 +18612,24 @@ class HostServiceRecoveryProcess extends EventEmitter implements PiProcessHandle
             timestamp: new Date(11).toISOString(),
             message: {
               role: "assistant",
-              content: [{ type: "text", text: "completed while service was unavailable" }],
+              content: [{ type: "text", text: outcome === "output_limit" ? "unfinished output" : "completed while service was unavailable" }],
               api: "openai-completions",
               provider: "local",
               model: "test-model",
               usage: hostServiceZeroUsage(),
-              stopReason: outcome === "completed" ? "stop" : outcome === "aborted" ? "aborted" : "error",
+              stopReason: outcome === "completed" ? "stop" : outcome === "aborted" ? "aborted" : outcome === "output_limit" ? "length" : "error",
               timestamp: 11,
               ...(outcome === "failed" ? { errorMessage: "provider failed" } : {})
             }
           };
           this.#entries.push(user, assistant);
           writeFileSync(this.#sessionFile, `${JSON.stringify(user)}\n${JSON.stringify(assistant)}\n`, { flag: "a" });
+          if (outcome === "output_limit") {
+            const omission = { type: "context_edit", id: "omit-partial", parentId: assistant.id, targetId: assistant.id,
+              timestamp: new Date(12).toISOString(), replacement: null };
+            this.#entries.push(omission);
+            writeFileSync(this.#sessionFile, `${JSON.stringify(omission)}\n`, { flag: "a" });
+          }
         }
         this.#success(command);
         return;

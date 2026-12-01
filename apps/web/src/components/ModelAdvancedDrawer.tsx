@@ -55,8 +55,9 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
   const backendIds = [...new Set([...configuration?.runtimes.map(item => item.backendId) ?? [], ...routes.map(route => route.backendId)])];
   const targets = chatRoutes.map(({ backendId, providerId, modelId }) => ({ backendId, providerId, modelId }));
   const target = useMemo((): ModelWorkingContextTarget | undefined => targets.length === 0 ? undefined : { ...targets[0]!, relatedTargets: targets.slice(1) }, [routeKey]);
-  const piTarget = targets.find(route => snapshot.settings.pi.some(settings => settings.backendId === route.backendId));
-  const workingSettingsChanged = piTarget === undefined ? undefined : () => setWorkingSettingsRevision(value => value + 1);
+  const compactionTarget = targets.find(route => snapshot.settings.pi.some(settings => settings.backendId === route.backendId))
+    ?? targets.find(route => snapshot.backends.find(backend => backend.id === route.backendId)?.capabilities.get("model.working_context")?.supported);
+  const workingSettingsChanged = compactionTarget === undefined ? undefined : () => setWorkingSettingsRevision(value => value + 1);
   const act = async (operation: (signal: AbortSignal) => Promise<void>, close = false): Promise<void> => {
     const signal = lifetime.current?.signal;
     if (pendingRef.current || !connected || signal === undefined || signal.aborted) return;
@@ -142,8 +143,8 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
             {runtime?.capabilities.supportsRepositoryModels && installed?.repositoryModel !== undefined ? <ManagedModelContextSettings controller={controller} runtime={runtime} modelId={installed.name} repositoryModel={installed.repositoryModel} disabled={!connected || pending || runtime.capabilities.canConfigure !== true} locale={controller.state.effectiveLocale} /> : <WorkingContextSettings controller={controller} target={target} routes={chatRoutes} ownerKey={ownerKey} disabled={!connected || pending} t={t}
               refreshRevision={workingSettingsRevision} onCommitted={workingSettingsChanged} />}
           </Section>}
-          {piTarget !== undefined && <PiModelCompactionSettings key={JSON.stringify([ownerKey, piTarget])}
-            controller={controller} target={piTarget} disabled={!connected || pending} t={t}
+          {compactionTarget !== undefined && <ModelCompactionSettings key={JSON.stringify([ownerKey, compactionTarget])}
+            controller={controller} target={compactionTarget} disabled={!connected || pending} t={t}
             refreshRevision={workingSettingsRevision} onCommitted={workingSettingsChanged} />}
         </>}
           <Section title={t("settings.modelAdvanced.specifications")}>
@@ -247,7 +248,7 @@ function WorkingContextSettings({ controller, target, routes, ownerKey, disabled
   </div>;
 }
 
-function PiModelCompactionSettings({ controller, target, disabled, t, refreshRevision, onCommitted }: {
+function ModelCompactionSettings({ controller, target, disabled, t, refreshRevision, onCommitted }: {
   readonly controller: AppController;
   readonly target: ModelWorkingContextRoute;
   readonly disabled: boolean;
@@ -310,15 +311,13 @@ function PiModelCompactionSettings({ controller, target, disabled, t, refreshRev
     }
   };
   if (defaultPercent === undefined && !failed) return null;
-  const percentages = new Set([50, 60, 70, 80, 85, 90]);
-  if (defaultPercent !== undefined) percentages.add(defaultPercent);
-  if (configured !== undefined) percentages.add(configured);
+  const percentages = Array.from({ length: 46 }, (_, index) => 50 + index);
   return <Section title={t("settings.modelAdvanced.compactionThreshold")} hint={t("settings.modelAdvanced.compactionThresholdHint")}>
     {defaultPercent !== undefined && <SelectControl aria-label={t("settings.modelAdvanced.compactionThreshold")}
       disabled={disabled || reading || writing || !context?.canConfigure} value={configured === undefined ? "default" : String(configured)}
       onChange={event => { void change(event.target.value); }}>
       <option value="default">{t("settings.modelAdvanced.compactionThresholdDefault", { percent: defaultPercent })}</option>
-      {[...percentages].sort((a, b) => a - b).map(percent => <option key={percent} value={String(percent)}>{percent}%</option>)}
+      {percentages.map(percent => <option key={percent} value={String(percent)}>{percent}%</option>)}
     </SelectControl>}
     {failed && <p role="alert">{t("settings.modelAdvanced.compactionThresholdFailed")} <Button disabled={disabled || reading || writing}
       onClick={() => setRetry(value => value + 1)}>{t("common.retry")}</Button></p>}

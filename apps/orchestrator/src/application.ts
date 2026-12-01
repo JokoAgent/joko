@@ -362,6 +362,7 @@ import {
 } from "./session-helper-tool-provider.js";
 import { SessionHost, withSessionReferenceCapability } from "./session-host.js";
 import { configuredSessionRuntimeFallback } from "./session-runtime-fallback.js";
+import { readSilentStopAutoResumeEnabled } from "./silent-stop-auto-resume-settings.js";
 import { configuredSilentEncryptedRetry } from "./silent-encrypted-retry.js";
 import { ToolPolicySettingsRepository } from "./tool-policy-settings.js";
 import {
@@ -1023,11 +1024,13 @@ export async function createOrchestratorApplication(
     const environment = environmentProxyForTarget(new URL(url), process.env);
     return environment === undefined ? await dependencies.resolveOutboundProxy?.(url, { signal }) : environment;
   });
+  let modelWorkingContext: ModelWorkingContextCoordinator | undefined;
   const providers = new ProviderCatalogManager({
     realtimeDial: dialVoice,
     store,
     credentials,
     nativeBackendId: piBackendId,
+    clearModelCompaction: providerId => modelWorkingContext?.clearProviderCompaction(providerId),
     providerEnabled: (backendId, providerId) => providerRoutingEnabled(store, backendId, providerId),
     modelEnabled: (backendId, providerId, modelId) => modelRoutingEnabled(store, backendId, providerId, modelId)
   });
@@ -1400,7 +1403,6 @@ export async function createOrchestratorApplication(
   // origin. This endpoint follows the actual bind and is not discoverable.
   const bridgeEndpoint = internalBridgeEndpoint(config);
   let sessionHostForPi: SessionHost | undefined;
-  let modelWorkingContext: ModelWorkingContextCoordinator | undefined;
   const piHostCapabilities = [
     "review.isolated",
     ...HOST_COMPOSED_CAPABILITIES,
@@ -2076,6 +2078,7 @@ export async function createOrchestratorApplication(
   let managedModelRuntimeForSession: ManagedModelRuntimeSystem | undefined;
   let sessionContextBudget: SessionContextBudgetCoordinator | undefined;
   const sessionHost: SessionHost = startupSessionHost = new SessionHost(store, artifacts, initialAdapters, {
+    silentStopAutoResumeEnabled: () => readSilentStopAutoResumeEnabled(config.dataDirectory),
     partnerLearning: {
       captureSource: source => partnerLearning?.captureSource(source) ?? false,
       accepted: occurrenceId => partnerLearning?.accepted(occurrenceId),
@@ -2084,6 +2087,7 @@ export async function createOrchestratorApplication(
     },
     registerPartnerLearningToolAuthority: authority => mcpRouter.registerPartnerLearningToolAuthority(authority),
     resolveModelWorkingContext: target => target.sessionId && sessionContextBudget ? sessionContextBudget.resolve(target.sessionId, target) : modelWorkingContext?.resolve(target),
+    resolveModelAutoCompactionThreshold: target => modelWorkingContext?.configuredAutoCompactionThreshold(target),
     resolveMcpAppModelContext: async sessionId => await mcpApps?.host.modelContext(sessionId)
       ?? { text: "", async assertCurrent() {}, consume() {} },
     prepareManagedProviderRuntime: async context => { await managedModelRuntimeForSession?.prepareProviderRuntime(context); },
@@ -2389,7 +2393,7 @@ export async function createOrchestratorApplication(
     currentOwner: () => closed ? undefined : workingContextOwner,
     defaultAutoCompactionThreshold: backendId => backendId === piBackendId ? projectPiSettingsDefaults(effectivePiSettings(
       baseSettings, store.findSetting<unknown>("service", "orchestrator", `settings.pi.${backendId}`)?.value
-    )).autoCompactionThresholdPercent : undefined
+    )).autoCompactionThresholdPercent : backendId === codexBackendId || backendId === claudeCodeBackendId ? 90 : undefined
   });
   sessionContextBudget = new SessionContextBudgetCoordinator(store, modelWorkingContext,
     (sessionId, target, check) => sessionHost.refreshModelWorkingContexts([target], check, undefined, sessionId),

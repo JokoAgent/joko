@@ -375,6 +375,7 @@ test.skipIf(!enabled)("uses fixed-SDK per-model effort and context leases throug
   const cancellation = new AbortController();
   const context: AdapterContext = { sessionId: "local-gateway-session", generation: 1, backendInstanceGeneration: 1,
     target, signal: cancellation.signal, modelSelection: { providerId: model.providerId, modelId: model.modelId },
+    resolveModelAutoCompactionThreshold: selection => selection.providerId === model.providerId && selection.modelId === model.modelId ? 78 : undefined,
     emit: async (event) => { events.push(event); }, requestInteraction: async () => ({ kind: "selected", value: "allow_for_session" }),
     artifactCapacityBytes: 1024, storeArtifact: async () => { throw new Error("No artifact is expected."); } };
   try {
@@ -933,7 +934,7 @@ function sendParentMessage(response: ServerResponse, model: string, completedToo
     ? { type: "text_delta", text: "Local checks complete." }
     : { type: "input_json_delta", partial_json: JSON.stringify(agent
         ? { description: "Check child effort", prompt: "Return a short completion.", subagent_type: "general-purpose" }
-        : { command: 'test "$JOKO_NATIVE_SETTINGS_ORDER" = "local" && test -z "${ANTHROPIC_API_KEY-}" && test -z "${ANTHROPIC_AUTH_TOKEN-}" && test -z "${JOKO_MODEL_PROXY_TOKEN-}" && printf joko-tool-environment-scrubbed', description: "Check the local tool environment without printing credentials" }) } });
+        : { command: 'test "$JOKO_NATIVE_SETTINGS_ORDER" = "local" && test "$CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" = "49.92" && test -z "${ANTHROPIC_API_KEY-}" && test -z "${ANTHROPIC_AUTH_TOKEN-}" && test -z "${JOKO_MODEL_PROXY_TOKEN-}" && printf joko-tool-environment-scrubbed', description: "Check the model threshold and the local tool environment without printing credentials" }) } });
   send("content_block_stop", { index: 0 });
   send("message_delta", { delta: { stop_reason: done ? "end_turn" : "tool_use", stop_sequence: null }, usage: { output_tokens: 10 } });
   send("message_stop", {});

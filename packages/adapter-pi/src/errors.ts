@@ -1,5 +1,10 @@
 import { JokoError, redactSecrets, type PublicError } from "@joko/core";
 
+export const PI_OUTPUT_LIMIT: PublicError = {
+  code: "OUTPUT_LIMIT", message: "Pi reached the model output limit. The response may be incomplete.",
+  phase: "stream", retryable: false, stateMayHaveChanged: true, recovery: "Inspect the failure before retrying."
+};
+
 export type PiErrorPhase =
   | "probe"
   | "provision"

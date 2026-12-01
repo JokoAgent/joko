@@ -32,6 +32,7 @@ const STAY = new Map([
 ]);
 const CODEX_STAY = new Map([["contextWindowExceeded", "context"], ["badRequest", "invalid-request"], ["cyberPolicy", "policy"], ["sandboxError", "local"]]);
 const PUBLIC_STAY = new Map([["INVALID_REQUEST", "invalid-request"], ["INVALID_ARGUMENT", "invalid-request"],
+  ["SILENT_STOP_EXHAUSTED", "local"], ["CLAUDE_CODE_EMPTY_RESPONSE", "local"],
   ["CLAUDE_CODE_CONTEXT_LIMIT", "context"], ["CLAUDE_CODE_TURN_LIMIT", "context"],
   ["SANDBOX_ERROR", "local"], ["TOOL_USE_LOOP_DETECTED", "tool-loop"]]);
 /** All group entry points use this policy after the native same-member retry.

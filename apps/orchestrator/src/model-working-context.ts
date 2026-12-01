@@ -53,6 +53,7 @@ export interface ModelWorkingContextOptions {
   readonly store: OperationalStore;
   readonly currentOwner: () => { readonly ownerId: string; readonly generation: number } | undefined;
   readonly resolveRoute: (target: ModelRouteTarget) => ModelWorkingContextRoute | undefined;
+  readonly compactionRoutes?: (target: ModelRouteTarget, logicalModelId: string) => readonly ModelRouteTarget[];
   readonly refresh: (targets: readonly ModelRouteTarget[], assertCurrent: () => void, signal?: AbortSignal) => Promise<void>;
   readonly readNativeContext?: (target: ModelRouteTarget, sessionId: string | undefined, signal?: AbortSignal) => Promise<ModelNativeContextInfo | undefined>;
 }
@@ -62,7 +63,8 @@ interface Entry {
   readonly autoCompactionThresholdPercent?: number;
   readonly lastEditId: string;
 }
-interface State { readonly format: 1; readonly entries: readonly Entry[] }
+interface CompactionPolicy { readonly providerId: string; readonly modelId: string; readonly pct?: number; readonly editId: string }
+interface State { readonly format: 1; readonly entries: readonly Entry[]; readonly compaction?: readonly CompactionPolicy[] }
 export class ModelWorkingContextError extends Error {
   constructor(readonly reason: "invalid" | "conflict" | "owner_changed" | "unsupported" | "refresh_failed" | "cancelled") {
     super(reason === "refresh_failed" ? "The model working context could not be applied. Read the current setting before retrying."
@@ -83,8 +85,20 @@ export class ModelWorkingContextCoordinator {
   }
   configuredAutoCompactionThreshold(target: ModelRouteTarget): number | undefined {
     const owner = this.options.currentOwner();
-    if (!owner || this.options.resolveRoute(target)?.defaultAutoCompactionThresholdPercent === undefined) return undefined;
-    return this.state(owner.ownerId).entries.find(entry => key(entry.target) === key(target))?.autoCompactionThresholdPercent;
+    if (!owner) return undefined;
+    const state = this.state(owner.ownerId);
+    if (!state.compaction?.some(policy => policy.providerId === target.providerId)
+      && !state.entries.some(entry => entry.target.providerId === target.providerId && entry.autoCompactionThresholdPercent !== undefined)) return undefined;
+    const route = this.options.resolveRoute(target);
+    if (!route || route.defaultAutoCompactionThresholdPercent === undefined) return undefined;
+    return this.compactionThreshold(state, target, route.model);
+  }
+  clearProviderCompaction(providerId: string): void {
+    const owner = this.owner(), state = this.state(owner.ownerId);
+    const compaction = (state.compaction ?? []).filter(policy => policy.providerId !== providerId);
+    if (compaction.length === (state.compaction?.length ?? 0)
+      && !state.entries.some(entry => entry.target.providerId === providerId && entry.autoCompactionThresholdPercent !== undefined)) return;
+    this.write(owner.ownerId, state.entries.flatMap(entry => entry.target.providerId === providerId ? withoutLegacyCompaction(entry) : [entry]), compaction);
   }
   resolve(target: ModelRouteTarget): number | undefined {
     const owner = this.options.currentOwner();
@@ -115,8 +129,12 @@ export class ModelWorkingContextCoordinator {
     const source = this.source(targets);
     const setting = this.options.store.findSetting<unknown>("service", owner.ownerId, SETTING_KEY);
     if ((setting?.revision ?? 0n) !== edit.expectedRevision || source.revision !== edit.expectedSourceRevision) throw new ModelWorkingContextError("conflict");
-    if (thresholdEdit && source.routes[0]?.defaultAutoCompactionThresholdPercent === undefined) throw new ModelWorkingContextError("unsupported");
-    const restoring = thresholdEdit ? threshold === undefined : edit.limit === undefined;
+    if (thresholdEdit) {
+      const route = source.routes[0];
+      if (!route || !route.available || !route.supported || route.defaultAutoCompactionThresholdPercent === undefined) throw new ModelWorkingContextError("unsupported");
+      return this.setCompaction(owner, targets[0]!, route.model, threshold, signal);
+    }
+    const restoring = edit.limit === undefined;
     if (!restoring && source.routes.some(route => route === undefined || !route.supported || !route.available)) throw new ModelWorkingContextError("unsupported");
     const before = this.state(owner.ownerId).entries;
     const writtenId = randomUUID();
@@ -126,8 +144,8 @@ export class ModelWorkingContextCoordinator {
     const receipts = new Set(receiptTargets.map(key));
     for (const target of receiptTargets) {
       const previous = before.find(entry => key(entry.target) === key(target));
-      const overrideTokens = thresholdEdit ? previous?.overrideTokens : edit.limit;
-      const autoCompactionThresholdPercent = thresholdEdit ? threshold : previous?.autoCompactionThresholdPercent;
+      const overrideTokens = edit.limit;
+      const autoCompactionThresholdPercent = previous?.autoCompactionThresholdPercent;
       entries.push({ target, lastEditId: writtenId,
         ...(overrideTokens === undefined ? {} : { overrideTokens }),
         ...(autoCompactionThresholdPercent === undefined ? {} : { autoCompactionThresholdPercent }) });
@@ -154,12 +172,84 @@ export class ModelWorkingContextCoordinator {
         const rollbackKeys = new Set(current.filter(entry => changed.has(key(entry.target)) && entry.lastEditId === writtenId).map(entry => key(entry.target)));
         if (rollbackKeys.size > 0) {
           const restored = current.filter(entry => !rollbackKeys.has(key(entry.target)));
-          restored.push(...before.filter(entry => rollbackKeys.has(key(entry.target))));
+          for (const previous of before.filter(entry => rollbackKeys.has(key(entry.target)))) {
+            const written = current.find(entry => key(entry.target) === key(previous.target))!;
+            if (previous.autoCompactionThresholdPercent !== undefined && written.autoCompactionThresholdPercent === undefined) {
+              restored.push(...withoutLegacyCompaction(previous));
+            } else restored.push(previous);
+          }
           this.write(owner.ownerId, restored);
           const currentOwner = this.options.currentOwner();
           if (currentOwner?.ownerId === owner.ownerId && currentOwner.generation === owner.generation) {
             try { await this.options.refresh(targets.filter(target => rollbackKeys.has(key(target))), () => this.assertOwner(owner), undefined); } catch { /* Original failed apply remains the finite public result. */ }
           }
+        }
+      }
+      if (error instanceof ModelWorkingContextError) throw error;
+      throw new ModelWorkingContextError(signal?.aborted ? "cancelled" : "refresh_failed");
+    }
+  }
+  private legacyCompaction(entry: Entry, providerId: string, modelId: string): boolean {
+    if (entry.autoCompactionThresholdPercent === undefined || entry.target.providerId !== providerId) return false;
+    const model = this.options.resolveRoute(entry.target)?.model;
+    return (model?.logicalId ?? entry.target.modelId) === modelId;
+  }
+  private compactionThreshold(state: State, target: ModelRouteTarget, model: ProviderModel): number | undefined {
+    const modelId = model.logicalId ?? model.modelId;
+    const shared = state.compaction?.find(item => item.providerId === target.providerId && item.modelId === modelId);
+    if (shared) return shared.pct;
+    // Older v1 nodes stored Pi overrides on the exact Backend route. Preserve a
+    // conflicting old choice on its own route until the next supplier-wide edit.
+    const exact = state.entries.find(entry => key(entry.target) === key(target))?.autoCompactionThresholdPercent;
+    if (exact !== undefined) return exact;
+    const values = new Set(state.entries.filter(entry => this.legacyCompaction(entry, target.providerId, modelId)).map(entry => entry.autoCompactionThresholdPercent));
+    return values.size === 1 ? [...values][0] : undefined;
+  }
+  private async setCompaction(owner: { ownerId: string; generation: number }, target: ModelRouteTarget, model: ProviderModel,
+    pct: number | undefined, signal?: AbortSignal): Promise<ModelWorkingContextView> {
+    const providerId = target.providerId, modelId = model.logicalId ?? model.modelId, editId = randomUUID();
+    const same = (item: CompactionPolicy) => item.providerId === providerId && item.modelId === modelId;
+    const related = () => this.options.compactionRoutes?.(target, modelId) ?? [target];
+    const targets = related(), observed = this.source(targets);
+    const previous = this.state(owner.ownerId);
+    const before = previous.compaction?.find(same);
+    // A native Pi installation can supply its own Backend default. Clearing an
+    // explicit selection restores each original Backend's default.
+    if (pct === 90 && observed.routes.every(route => route?.defaultAutoCompactionThresholdPercent === 90)) pct = undefined;
+    const policies = [...(previous.compaction ?? []).filter(item => !same(item)), { providerId, modelId, editId, ...(pct === undefined ? {} : { pct }) }];
+    if (!text(modelId) || policies.length > MAXIMUM_ENTRIES) throw new ModelWorkingContextError("invalid");
+    this.assertOwner(owner, signal);
+    this.write(owner.ownerId, previous.entries, policies);
+    const check = () => {
+      this.assertOwner(owner, signal);
+      if (this.source(related()).revision !== observed.revision || this.state(owner.ownerId).compaction?.find(same)?.editId !== editId) {
+        throw new ModelWorkingContextError("conflict");
+      }
+    };
+    try {
+      check(); await this.options.refresh(targets, check, signal); check();
+      const current = this.state(owner.ownerId);
+      // Remove only the superseded percentage. Simultaneous working-window
+      // changes keep their values and edit identities.
+      let migrated = false;
+      const entries = current.entries.flatMap(entry => {
+        if (!this.legacyCompaction(entry, providerId, modelId)) return [entry];
+        migrated = true;
+        return withoutLegacyCompaction(entry);
+      });
+      if (pct === undefined || migrated) {
+        this.write(owner.ownerId, entries, (current.compaction ?? []).filter(item => !same(item) || pct !== undefined));
+      }
+      return this.view(owner.ownerId, [target], this.source([target]));
+    } catch (error) {
+      const current = this.state(owner.ownerId);
+      if (current.compaction?.find(same)?.editId === editId) {
+        const restored = current.compaction.filter(item => !same(item));
+        if (before) restored.push(before);
+        this.write(owner.ownerId, current.entries, restored);
+        const active = this.options.currentOwner();
+        if (active?.ownerId === owner.ownerId && active.generation === owner.generation) {
+          try { await this.options.refresh(targets, () => this.assertOwner(owner)); } catch { /* The original refresh failed. */ }
         }
       }
       if (error instanceof ModelWorkingContextError) throw error;
@@ -178,19 +268,19 @@ export class ModelWorkingContextCoordinator {
     const revision = createHash("sha256").update(JSON.stringify(targets.map((target, index) => {
       const route = routes[index]; return [target, route === undefined ? null : [route.catalogRevision.toString(), route.instanceGeneration,
         route.providerRevision?.toString() ?? null, route.supported, route.available, route.model.contextWindow,
-        route.defaultAutoCompactionThresholdPercent ?? null,
+        route.defaultAutoCompactionThresholdPercent ?? null, route.model.logicalId ?? null,
         ...(route.model.defaultWorkingContextTokens === undefined ? [] : [route.model.defaultWorkingContextTokens])]];
     }))).digest("hex");
     return { routes, revision };
   }
   private view(ownerId: string, targets: readonly ModelRouteTarget[], source: ReturnType<ModelWorkingContextCoordinator["source"]>): ModelWorkingContextView {
     const record = this.options.store.findSetting<unknown>("service", ownerId, SETTING_KEY);
-    const entries = this.state(ownerId).entries;
+    const state = this.state(ownerId), entries = state.entries;
     const values = targets.map(target => entries.find(entry => key(entry.target) === key(target))?.overrideTokens);
     const limitTokens = values.find(value => value !== undefined); const primary = source.routes[0];
     const defaultAutoCompactionThresholdPercent = primary?.defaultAutoCompactionThresholdPercent;
-    const autoCompactionThresholdPercent = defaultAutoCompactionThresholdPercent === undefined ? undefined
-      : entries.find(entry => key(entry.target) === key(targets[0]!))?.autoCompactionThresholdPercent;
+    const autoCompactionThresholdPercent = defaultAutoCompactionThresholdPercent === undefined || !primary ? undefined
+      : this.compactionThreshold(state, targets[0]!, primary.model);
     const defaultContextWindowTokens = primary === undefined ? undefined : defaultWorkingContext(primary.model);
     const canConfigure = source.routes.every(route => route !== undefined && route.supported && route.available);
     return { target: targets[0]!, ...(limitTokens === undefined ? {} : { limitTokens }),
@@ -205,7 +295,7 @@ export class ModelWorkingContextCoordinator {
   private state(ownerId: string): State {
     const value = this.options.store.findSetting<unknown>("service", ownerId, SETTING_KEY)?.value;
     if (value === undefined) return { format: 1, entries: [] };
-    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(field => field !== "format" && field !== "entries")) throw new ModelWorkingContextError("invalid");
+    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(field => !["format", "entries", "compaction"].includes(field))) throw new ModelWorkingContextError("invalid");
     const state = value as State;
     if (state.format !== 1 || !Array.isArray(state.entries) || state.entries.length > MAXIMUM_ENTRIES) throw new ModelWorkingContextError("invalid");
     const seen = new Set<string>();
@@ -215,11 +305,27 @@ export class ModelWorkingContextCoordinator {
         || (entry.autoCompactionThresholdPercent !== undefined && !validThreshold(entry.autoCompactionThresholdPercent))) throw new ModelWorkingContextError("invalid");
       validateTarget(entry.target); if (seen.has(key(entry.target))) throw new ModelWorkingContextError("invalid"); seen.add(key(entry.target));
     }
+    if (state.compaction !== undefined) {
+      if (!Array.isArray(state.compaction) || state.compaction.length > MAXIMUM_ENTRIES) throw new ModelWorkingContextError("invalid");
+      const seenPolicies = new Set<string>();
+      for (const policy of state.compaction) {
+        if (!policy || typeof policy !== "object" || Object.keys(policy).some(field => !["providerId", "modelId", "editId", "pct"].includes(field))
+          || !text(policy.providerId) || !text(policy.modelId) || !text(policy.editId) || policy.pct !== undefined && !validThreshold(policy.pct)) throw new ModelWorkingContextError("invalid");
+        const id = JSON.stringify([policy.providerId, policy.modelId]);
+        if (seenPolicies.has(id)) throw new ModelWorkingContextError("invalid");
+        seenPolicies.add(id);
+      }
+    }
     return state;
   }
-  private write(ownerId: string, entries: readonly Entry[]): void {
-    this.options.store.setSetting("service", ownerId, SETTING_KEY, { format: 1, entries } satisfies State);
+  private write(ownerId: string, entries: readonly Entry[], compaction = this.state(ownerId).compaction): void {
+    this.options.store.setSetting("service", ownerId, SETTING_KEY, { format: 1, entries, ...(compaction?.length ? { compaction } : {}) } satisfies State);
   }
+}
+function withoutLegacyCompaction(entry: Entry): readonly Entry[] {
+  if (entry.autoCompactionThresholdPercent === undefined) return [entry];
+  const { autoCompactionThresholdPercent: _removed, ...remaining } = entry;
+  return remaining.overrideTokens === undefined ? [] : [remaining];
 }
 function key(target: ModelRouteTarget): string { return JSON.stringify([target.backendId, target.providerId, target.modelId]); }
 function text(value: unknown): value is string { return typeof value === "string" && value.length > 0 && value.length <= 256 && value.trim() === value && !value.includes("\0"); }

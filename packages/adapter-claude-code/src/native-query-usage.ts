@@ -126,7 +126,7 @@ export class NativeQueryUsage {
       ...(cacheWrite1hTokens === undefined ? {} : { cacheWrite1hTokens }) });
   }
 
-  observeResult(envelope: unknown): UsageSnapshot | undefined {
+  observeResult(envelope: unknown, emptyParentReply = false): UsageSnapshot | undefined {
     const closed = this.#closed;
     this.#closed = new Map();
     this.#epoch += 1;
@@ -135,6 +135,17 @@ export class NativeQueryUsage {
     const observed = this.#observed;
     this.#observed = new Map();
     const totalCost = nativeCostMicros(value["total_cost_usd"]);
+    const fallback = nativeTokens(value["usage"]);
+    // An empty gateway reply can replace the cumulative Query snapshot with zeros.
+    // Keep the last proven baseline so the next real reply only charges its own delta.
+    if (emptyParentReply && this.#hasResult && fallback && totalTokens(fallback) === 0
+      && (value["total_cost_usd"] === undefined || totalCost === 0)
+      && [...observed.values()].every(tokens => totalTokens(tokens) === 0)
+      && (value["modelUsage"] === undefined || models && Object.keys(models).length <= 256
+        && Object.values(models).every(raw => {
+          const tokens = modelTokens(raw);
+          return tokens !== undefined && totalTokens(tokens) === 0 && (tokens.costMicros ?? 0) === 0;
+        }))) return undefined;
     let delta: Tokens = emptyTokens();
     let deltaCost = 0;
     const modelDeltas = new Map<string, ModelDelta>();
@@ -224,7 +235,6 @@ export class NativeQueryUsage {
       costComplete = false;
       firstSnapshotProven = false;
     }
-    const fallback = nativeTokens(value["usage"]);
     if (models !== undefined && Object.keys(models).length === 0 && (fallback !== undefined && tokenKeys.some(key => fallback[key] > 0)
       || observed.size > 0)) { tokensComplete = false; costComplete = false; firstSnapshotProven = false; }
     if (tokenKeys.every(key => delta[key] === 0) && observed.size === 0 && fallback !== undefined

@@ -30,6 +30,36 @@ function setup() {
   return { coordinator, store, routes, refresh, edit, retire: (value: typeof owner) => { owner = value; } };
 }
 describe("ModelWorkingContextCoordinator", () => {
+  it("keeps a later alias edit through a stale native refresh, then clears the supplier without touching route budgets", async () => {
+    const f = setup();
+    const max = { ...f.routes.get(target.backendId)!, defaultAutoCompactionThresholdPercent: 90 };
+    const route = (item: ModelRouteTarget) => ({ ...max, model: { ...max.model, providerId: item.providerId, modelId: item.modelId, logicalId: "one-upstream" } });
+    f.routes.set(target.backendId, route(target)); f.routes.set(related.backendId, route(related));
+    const set = async (item: ModelRouteTarget, pct: number | null) => {
+      const state = await f.coordinator.read({ target: item });
+      return f.coordinator.set({ target: item, operationId: `edit-${pct}`, expectedRevision: state.revision,
+        expectedSourceRevision: state.sourceRevision, autoCompactionThresholdPercent: pct });
+    };
+    await f.edit(target, 16_000); await set(target, 77);
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    f.refresh.mockImplementationOnce(async () => { await blocked; throw new Error("Old native refresh failed."); });
+    const pending = set(related, 62);
+    await vi.waitFor(() => expect(f.coordinator.configuredAutoCompactionThreshold(target)).toBe(62));
+    await set(target, 83); release();
+    await expect(pending).rejects.toMatchObject({ reason: "refresh_failed" });
+    f.routes.set(third.backendId, route(third));
+    expect(f.coordinator.configuredAutoCompactionThreshold(third)).toBe(83);
+    expect(f.coordinator.configuredLimit(target)).toBe(16_000);
+    f.refresh.mockRejectedValueOnce(new Error("Cannot apply restored default."));
+    await expect(set(related, null)).rejects.toMatchObject({ reason: "refresh_failed" });
+    expect(f.coordinator.configuredAutoCompactionThreshold(related)).toBe(83);
+    f.store.transaction(() => f.coordinator.clearProviderCompaction(target.providerId));
+    expect(f.coordinator.configuredAutoCompactionThreshold(related)).toBeUndefined();
+    expect(f.coordinator.configuredLimit(target)).toBe(16_000);
+    await set(third, 79); await set(target, 90);
+    expect(f.coordinator.configuredAutoCompactionThreshold(third)).toBeUndefined();
+  });
   it("writes three exact routes atomically above capacity, preserves declared capacity and compares nullable overrides", async () => {
     const fixture = setup();
     const initial = await fixture.coordinator.read({ target, relatedTargets: [related] });
