@@ -163,10 +163,10 @@ export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node
           {copied && <Text accessibilityLiveRegion="polite" style={text}>{zh ? '邀请已复制' : 'Invitation copied'}</Text>}
         </>}
         {button(zh ? '邀请链接与连接地址' : 'Link and connection address', () => setDetailsOpen(value => !value))}
-        {entranceReady && (detailsOpen || !link) && <View style={{ gap: 12 }}>
+        {entranceReady && (detailsOpen || !displayedLink) && <View style={{ gap: 12 }}>
           <View style={{ gap: 7 }}><Text style={text}>{zh ? '新设备可达的 HTTPS 地址' : 'HTTPS address reachable from the new device'}</Text>
             <TextInput style={field} value={origin} onChangeText={value => { setOrigin(value); setCopied(false); }} autoCapitalize="none" keyboardType="url" accessibilityLabel={zh ? '新设备可达的 HTTPS 地址' : 'Reachable HTTPS address'} /></View>
-          {link && <Text selectable style={text}>{link}</Text>}
+          {displayedLink && <Text selectable style={text}>{displayedLink}</Text>}
         </View>}
         <Text style={caption}>{zh ? '有效期至 ' : 'Expires '}{new Date(invitation.expiresAt).toLocaleTimeString()}</Text>
         {button(zh ? '取消邀请' : 'Cancel invitation', () => void run(async () => {

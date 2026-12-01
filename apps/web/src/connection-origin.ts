@@ -20,6 +20,9 @@ export function normalizeOrchestratorOrigin(value: string): string {
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error("Joko node addresses must use HTTP or HTTPS.");
   }
+  if (isForbiddenOrchestratorHostname(url.hostname)) {
+    throw new Error("Link-local, cloud metadata, and unspecified addresses cannot be used as Joko nodes.");
+  }
   if (url.protocol === "http:" && !isLocalOrPrivateHostname(url.hostname)) {
     throw new Error("Public Joko nodes require HTTPS. HTTP is limited to localhost and trusted private networks.");
   }
@@ -35,11 +38,21 @@ export function isInsecureLanOrigin(value: string): boolean {
   }
 }
 
+export function isForbiddenOrchestratorHostname(value: string): boolean {
+  const hostname = canonicalHostname(value);
+  if (hostname === "" || hostname === "0.0.0.0" || hostname === "::") return true;
+  if (hostname === "fd00:ec2::254" || hostname === "metadata" || hostname.startsWith("metadata.")
+    || hostname === "instance-data" || hostname.startsWith("instance-data.")) return true;
+  const ipv4 = parseIpv4(hostname);
+  if (ipv4 !== undefined) return isForbiddenIpv4(ipv4);
+  const ipv6 = parseIpv6(hostname);
+  if (ipv6 !== undefined) return isForbiddenIpv6(ipv6);
+  return false;
+}
+
 export function isLocalOrPrivateHostname(value: string): boolean {
   const hostname = canonicalHostname(value);
-  if (hostname === "fd00:ec2::254" || hostname === "metadata" || hostname.startsWith("metadata.")
-    || hostname === "instance-data" || hostname.startsWith("instance-data.")) return false;
-  if (hostname === "" || hostname === "0.0.0.0" || hostname === "::") return false;
+  if (isForbiddenOrchestratorHostname(hostname)) return false;
   if (isLoopbackHostname(hostname)) return true;
   const ipv4 = parseIpv4(hostname);
   if (ipv4 !== undefined) return isPrivateIpv4(ipv4);
@@ -71,6 +84,11 @@ function parseIpv4(value: string): readonly [number, number, number, number] | u
   return numbers as unknown as readonly [number, number, number, number];
 }
 
+function isForbiddenIpv4(value: readonly [number, number, number, number]): boolean {
+  const [a, b] = value;
+  return a === 0 || (a === 169 && b === 254);
+}
+
 function isPrivateIpv4(value: readonly [number, number, number, number]): boolean {
   const [a, b] = value;
   return a === 10
@@ -100,6 +118,19 @@ function parseIpv6(value: string): readonly number[] | undefined {
   const missing = 8 - leftWords.length - rightWords.length;
   if (missing < 1) return undefined;
   return [...leftWords, ...Array.from({ length: missing }, () => 0), ...rightWords];
+}
+
+function isForbiddenIpv6(words: readonly number[]): boolean {
+  if (words.length !== 8) return false;
+  if (words.every((word) => word === 0)) return true;
+  if ((words[0]! & 0xffc0) === 0xfe80) return true;
+  if (words[0] === 0xfd00 && words[1] === 0x0ec2 && words.slice(2, 7).every((word) => word === 0) && words[7] === 0x0254) {
+    return true;
+  }
+  if (words.slice(0, 5).every((word) => word === 0) && words[5] === 0xffff) {
+    return isForbiddenIpv4([words[6]! >>> 8, words[6]! & 0xff, words[7]! >>> 8, words[7]! & 0xff]);
+  }
+  return false;
 }
 
 function isPrivateIpv6(words: readonly number[]): boolean {

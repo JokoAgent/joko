@@ -640,6 +640,7 @@ function validSessionDraftSurface(surface: string): surface is SessionDraftSurfa
 }
 
 export class LocalState {
+  readonly #volatileMachineCaches = new Map<string, MachineCacheView>();
   #entryChanges: Promise<unknown> = Promise.resolve();
   async withConnectionEntryLock<T>(profileId: string, action: () => Promise<T>): Promise<T> {
     if (navigator.locks) return await navigator.locks.request(`joko.node-entries:${profileId}`, action);
@@ -951,14 +952,37 @@ export class LocalState {
     transaction.objectStore(DRAFT_STORE).delete(key); await transactionDone(transaction);
   }
 
+  #usesPersistentMachineCache(): boolean {
+    return window.jokoDesktop?.credentials !== undefined || persistentWebSecretEncryptionAvailable();
+  }
+
   async listMachineCaches(): Promise<readonly MachineCacheView[]> {
+    if (!this.#usesPersistentMachineCache()) {
+      return [...this.#volatileMachineCaches.values()];
+    }
     const values = await this.getAll<unknown>(MACHINE_CACHE_STORE);
-    return values.map(normalizeMachineCache).filter((value): value is MachineCacheView => value !== undefined);
+    const normalized = values.map(normalizeMachineCache).filter((value): value is MachineCacheView => value !== undefined);
+    if (window.jokoDesktop?.credentials !== undefined) return normalized;
+    const transaction = this.#database.transaction(SECRET_STORE, "readonly");
+    const secretKeys = await requestResult<IDBValidKey[]>(transaction.objectStore(SECRET_STORE).getAllKeys());
+    await transactionDone(transaction);
+    const secretIds = new Set(secretKeys.filter((key): key is string => typeof key === "string"));
+    return normalized.filter((cache) => this.#volatileSecrets.has(cache.profileId) || secretIds.has(cache.profileId));
   }
 
   async saveMachineCache(cache: MachineCacheView): Promise<void> {
     const normalized = normalizeMachineCache(cache);
     if (normalized === undefined) throw new Error("The machine cache is invalid.");
+    if (!this.#usesPersistentMachineCache()) {
+      const current = this.#volatileMachineCaches.get(normalized.profileId);
+      if (machineCacheCanReplace(current, normalized)) {
+        this.#volatileMachineCaches.set(normalized.profileId, normalized);
+      }
+      const transaction = this.#database.transaction(MACHINE_CACHE_STORE, "readwrite");
+      transaction.objectStore(MACHINE_CACHE_STORE).delete(normalized.profileId);
+      await transactionDone(transaction);
+      return;
+    }
     const transaction = this.#database.transaction(MACHINE_CACHE_STORE, "readwrite");
     const rows = transaction.objectStore(MACHINE_CACHE_STORE);
     const current = normalizeMachineCache(await requestResult(rows.get(normalized.profileId)));
@@ -967,6 +991,11 @@ export class LocalState {
   }
 
   async deleteMachineCache(profileId: string, owner?: ConnectionProfile): Promise<void> {
+    const volatile = this.#volatileMachineCaches.get(profileId);
+    if (volatile !== undefined && (!owner || volatile.serverId === owner.serverId && volatile.origin === owner.origin
+      && (volatile.deviceId === undefined || volatile.deviceId === owner.deviceId))) {
+      this.#volatileMachineCaches.delete(profileId);
+    }
     const transaction = this.#database.transaction(MACHINE_CACHE_STORE, "readwrite");
     const rows = transaction.objectStore(MACHINE_CACHE_STORE);
     const cache = owner ? normalizeMachineCache(await requestResult(rows.get(profileId))) : undefined;
@@ -1098,6 +1127,7 @@ export class LocalState {
   }
 
   async deleteAuthKey(profileId: string): Promise<void> {
+    this.#volatileMachineCaches.delete(profileId);
     this.#volatileSecrets.delete(`entries_${profileId}`);
     if (window.jokoDesktop?.credentials) await window.jokoDesktop.credentials.delete(await connectionEntriesCredentialId(profileId));
     this.#volatileSecrets.delete(profileId);
@@ -1113,6 +1143,7 @@ export class LocalState {
   }
 
   async deleteProfile(id: string): Promise<void> {
+    this.#volatileMachineCaches.delete(id);
     this.#volatileSecrets.delete(`entries_${id}`);
     if (window.jokoDesktop?.credentials) await window.jokoDesktop.credentials.delete(await connectionEntriesCredentialId(id));
     this.#volatileSecrets.delete(id);

@@ -72,6 +72,9 @@ describe('trusted endpoint inputs', () => {
     for (const origin of ['http://8.8.8.8:4318', 'http://public.example', 'http://169.254.169.254', 'http://[fe80::1]', 'http://[fd00:ec2::254]', 'http://metadata', 'http://metadata.local', 'http://instance-data']) {
       expect(() => requireEndpointTrust({ origin })).toThrow(/public key/u);
     }
+    for (const origin of ['https://169.254.169.254', 'https://[fe80::1]', 'https://[fd00:ec2::254]', 'https://metadata', 'https://metadata.google.internal', 'https://instance-data', 'https://0.0.0.0', 'https://[::]']) {
+      expect(() => requireEndpointTrust({ origin, endpointPublicKey: first })).toThrow(/Link-local, cloud metadata/u);
+    }
     const origin = 'http://192.168.10.21:4318';
     rememberEndpointTrust({ origin, endpointPublicKey: first });
     expect(requireEndpointTrust({ origin })).toBe(first);
