@@ -156,5 +156,6 @@ describe("session runtime control", () => {
     expect(pickSessionRuntimeFallback({ ...input, models: [{ ...models[0], api: "openai-responses" }, { ...models[1], api: "anthropic-messages" }] })).toBeUndefined();
     expect(pickSessionRuntimeFallback({ ...input, models: [{ ...models[1], api: "openai-responses" }] })).toBeUndefined();
     expect(pickSessionRuntimeFallback({ ...input, models: models.map(model => ({ ...model, api: "openai-responses" })) })).toMatchObject({ providerId: "provider-b" });
+    expect(pickSessionRuntimeFallback({ ...input, currentApi: "openai-responses", models: [{ ...models[1], api: "openai-responses" }] })).toMatchObject({ providerId: "provider-b" });
   });
 });

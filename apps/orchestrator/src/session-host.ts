@@ -8435,9 +8435,13 @@ export class SessionHost {
     if (!service.owned) {
       if (!this.#sessionRuntimeFallbackEnabled()) return false;
       const context = this.#sessionRuntimeFallbackContext(stored.descriptor.backendId);
+      const allModels = this.sessionModelOptions(stored) ?? backend.models;
+      const currentApi = allModels.find((model) =>
+        model.providerId === snapshot.effective!.providerId && model.modelId === snapshot.effective!.modelId)?.api;
       candidate = pickSessionRuntimeFallback({
         current: snapshot.effective,
-        models: (this.sessionModelOptions(stored) ?? backend.models).filter((model) =>
+        ...(currentApi === undefined ? {} : { currentApi }),
+        models: allModels.filter((model) =>
           this.#modelRoutingEnabled(backend.id, model.providerId, model.modelId)),
         availableProviderIds: context.availableProviderIds,
         requireMatchingApi: (this.#providerGroups?.directory.sources().find(source =>

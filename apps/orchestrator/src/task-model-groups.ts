@@ -338,7 +338,7 @@ function pickChoice(group: Group, choices: readonly (Choice | undefined)[], now:
         ...(status.quota.urgency === undefined ? {} : { urgency: status.quota.urgency }),
         ...(status.quota.fiveHourTight === undefined ? {} : { fiveHourTight: status.quota.fiveHourTight })
       }));
-      const winner = selectProviderGroupMember(picks, "ordered", { now });
+      const winner = selectProviderGroupMember(picks, "least_busy", { now });
       return ready.find(({ reference }) => candidateKey(reference) === winner);
     }
     default: return ready[0];

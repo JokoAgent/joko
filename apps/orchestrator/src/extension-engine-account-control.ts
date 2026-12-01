@@ -205,7 +205,9 @@ export async function manageEngineAccount(pool: ExtensionEngineAccountPool, owne
       } else if (action.case === "removeAccountId") {
         pool.requireAccount(accountId);
         if (pool.busy(accountId)) invalid("The engine account is in use.");
-        pool.save(accounts.filter(account => account.id !== accountId));
+        const remaining = accounts.filter(account => account.id !== accountId);
+        const activeProviders = new Set(remaining.map(account => account.providerId).filter((id): id is string => id !== undefined));
+        pool.save(remaining, { ...layout, providers: providers.filter(provider => activeProviders.has(provider.id)) });
         pool.invalidate(accountId); pool.clearCooling(accountId); pool.identities.remove(accountId);
       } else if (action.case === "configure") {
         const account = pool.requireAccount(accountId);
@@ -222,13 +224,17 @@ export async function manageEngineAccount(pool: ExtensionEngineAccountPool, owne
         if (pool.logins.size && [...pool.logins.values()].some(login => login.accountId === accountId)) invalid("The account is signing in.");
         const destination = target ?? `${backendId}-${hash(JSON.stringify([owner.id, operationId])).slice(0, 8)}`;
         if (target === undefined && (providers.some(provider => provider.id === destination) || providers.length >= 32)) invalid("The engine provider pool is full.");
-        pool.save(accounts.map(account => account.id === accountId ? { ...account, providerId: destination === backendId ? undefined : destination } : account),
-          target === undefined ? { ...layout, providers: [...providers, { id: destination, strategy: "expiring" }] } : layout);
+        const nextAccounts = accounts.map(account => account.id === accountId ? { ...account, providerId: destination === backendId ? undefined : destination } : account);
+        const activeProviders = new Set(nextAccounts.map(account => account.providerId).filter((id): id is string => id !== undefined));
+        const nextProviders = (target === undefined ? [...providers, { id: destination, strategy: "expiring" as const }] : providers)
+          .filter(provider => activeProviders.has(provider.id));
+        pool.save(nextAccounts, { ...layout, providers: nextProviders });
       } else if (action.case === "mergeIntoProviderId") {
         const destination = action.value;
         if (providerId === backendId || providerId === destination) invalid("Select two different engine providers.");
         providerStrategy(layout, backendId, destination);
-        pool.save(accounts.map(account => account.providerId === providerId ? { ...account, providerId: destination === backendId ? undefined : destination } : account));
+        const nextAccounts = accounts.map(account => account.providerId === providerId ? { ...account, providerId: destination === backendId ? undefined : destination } : account);
+        pool.save(nextAccounts, { ...layout, providers: providers.filter(provider => provider.id !== providerId) });
       } else if (action.case === "removeProviderId") {
         if (providerId === backendId || action.value !== providerId || selected.some(account => pool.busy(account.id))) invalid("The engine provider cannot be removed.");
         pool.save(accounts.filter(account => account.providerId !== providerId), { ...layout, providers: providers.filter(provider => provider.id !== providerId) });
