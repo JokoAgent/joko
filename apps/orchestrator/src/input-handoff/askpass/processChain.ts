@@ -73,6 +73,74 @@ function shorten(command: string): string {
   return clean.length > COMMAND_MAX ? `${clean.slice(0, COMMAND_MAX - 1)}…` : clean;
 }
 
+function tokenizeSimpleArgs(args: string): string[] | null {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < args.length; i += 1) {
+    const ch = args[i]!;
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/u.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (quote !== null) return null;
+  if (current.length > 0) tokens.push(current);
+  return tokens;
+}
+
+function isSafeAskpassCurlArgs(args: string, expectSocket: string): boolean {
+  const tokens = tokenizeSimpleArgs(args.trim());
+  if (!tokens || tokens.length < 3) return false;
+  if (path.posix.basename(tokens[0] ?? '') !== 'curl') return false;
+  let sawSocket = false;
+  let sawUrl = false;
+  for (let i = 1; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token === '-sS' || token === '-s' || token === '-S' || token === '-f' || token === '--no-buffer') continue;
+    if (token === '--max-time') {
+      const value = tokens[++i];
+      if (!value || !/^\d{1,5}$/u.test(value)) return false;
+      continue;
+    }
+    if (token === '--unix-socket') {
+      const value = tokens[++i];
+      if (value !== expectSocket) return false;
+      sawSocket = true;
+      continue;
+    }
+    if (token === '-H') {
+      const value = tokens[++i];
+      if (!value || (!value.toLowerCase().startsWith('x-joko-route:') && !value.toLowerCase().startsWith('x-joko-pid:'))) return false;
+      continue;
+    }
+    if (token === '--data-urlencode') {
+      const value = tokens[++i];
+      if (value === undefined) return false;
+      continue;
+    }
+    if (token === 'http://joko/askpass') {
+      sawUrl = true;
+      continue;
+    }
+    return false;
+  }
+  return sawSocket && sawUrl;
+}
+
 /**
  * @param helperPid pid the helper reported for itself (the curl it exec'd into)
  * @param expectHelperArg text that must appear in that process's arguments (the private socket path)
@@ -84,7 +152,7 @@ export async function verifyAskpassChain(
   userUid: number,
 ): Promise<ChainVerdict> {
   const helper = await probe.facts(helperPid);
-  if (!helper || helper.uid !== userUid || !helper.args.includes(expectHelperArg) || argv0Name(helper.args) !== 'curl')
+  if (!helper || helper.uid !== userUid || !isSafeAskpassCurlArgs(helper.args, expectHelperArg))
     return { ok: false, reason: 'helper' };
   const helperExe = await probe.executable(helperPid);
   if (!helperExe || !isSystemPath(helperExe) || path.posix.basename(helperExe) !== 'curl')

@@ -186,7 +186,7 @@ export class InputHandoffCoordinator {
     if (this.isCurrent(requestId)) this.#service.liveViewEnded(requestId);
   }
   cleanupSession(sessionId: string): void {
-    this.#service.cleanupForSession(sessionId); this.#sessions.delete(sessionId); this.#shellScopes.delete(sessionId);
+    this.#service.cleanupForSession(sessionId); this.#askpass.removeSession(sessionId); this.#sessions.delete(sessionId); this.#shellScopes.delete(sessionId);
     for (const [id, entry] of this.#requests) if (entry.scope.sessionId === sessionId) { this.#releaseLiveOwners(entry); this.#retireRequestTickets(id); this.#requests.delete(id); }
   }
   async close(): Promise<void> {
