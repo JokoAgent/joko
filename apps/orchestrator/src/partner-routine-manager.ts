@@ -82,6 +82,9 @@ export class PartnerRoutineManager {
     });
   }
   #now(): number { return (this.options.now ?? Date.now)(); }
+  async hydrate(): Promise<void> {
+    if (!this.#started) await this.engine.hydrate();
+  }
   async start(): Promise<void> {
     for (const row of this.options.store.listSettings('service', 'partner-routine-close')) {
       if ((row.value as { readonly state?: string }).state === 'pending') await this.options.partners.closeRoutineSession(row.key);

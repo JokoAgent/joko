@@ -322,7 +322,7 @@ export class MakerMemoryController {
 
   write(targetId: string, input: MemoryWriteInput,
     onSaved?: (store: OperationalStore, entry: MakerMemoryEntry, created: boolean) => void): MakerMemoryEntry {
-    if (!this.available && !this.enabledForTarget(targetId)) throw new Error("Maker Memory is disabled.");
+    if (!this.enabledForTarget(targetId)) throw new Error("Maker Memory is disabled.");
     return this.#store.transaction(store => {
       const prior = store.findMakerMemoryEntry(targetId, input.kind, input.name);
       const entry = store.putMakerMemoryEntry({

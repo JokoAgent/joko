@@ -232,7 +232,9 @@ function scheduleCreationSnapshot(value: unknown): {
   const providerId = nonBlankString(record["providerId"]);
   const modelId = nonBlankString(record["modelId"]);
   const effort = nonBlankString(record["effort"]);
-  const permissionMode = record["permissionMode"] === "auto" || record["permissionMode"] === "bypassPermissions"
+  const permissionMode = record["permissionMode"] === "auto"
+    || record["permissionMode"] === "acceptEdits"
+    || record["permissionMode"] === "bypassPermissions"
     ? record["permissionMode"]
     : "ask";
   return {

@@ -83,6 +83,21 @@ export class RoutineEngine {
 
   constructor(private readonly deps: RoutineEngineDeps) {}
 
+  async hydrate(): Promise<void> {
+    if (!this.stopped) return;
+    const saved = await this.deps.load();
+    if (
+      saved &&
+      saved.version === 1 &&
+      Array.isArray(saved.routines) &&
+      Array.isArray(saved.runs) &&
+      saved.receipts &&
+      typeof saved.receipts === "object"
+    ) {
+      this.state = saved;
+    }
+  }
+
   async start(partnerStates?: ReadonlyMap<string, "active" | "paused" | "deleted">): Promise<void> {
     const saved = await this.deps.load();
     if (saved) {
