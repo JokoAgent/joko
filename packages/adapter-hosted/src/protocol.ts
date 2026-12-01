@@ -30,8 +30,24 @@ export interface HostedNativeDerivationLifecycle {
 
 /** Closed private values shared by the native Provider actor and its Source
  * Adapter. Public clients use the generated protobuf service envelopes. */
+export interface HostedEngineAccountCommand {
+  readonly kind: "engine_account_state";
+  readonly backendId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly sessionId: string;
+  readonly targetId: string;
+  readonly nativeSessionId: string;
+}
+export interface HostedEngineAccountState {
+  readonly number: number;
+  readonly disabled: boolean;
+  readonly blocked: boolean;
+  readonly available: boolean;
+}
 export type HostedNativeCommand =
   | HostedNativeDerivationLifecycle
+  | HostedEngineAccountCommand
   | { readonly kind: "workflow_progress"; readonly backendId: string; readonly providerId: string; readonly sessionId: string;
       readonly targetId: string; readonly nativeSessionId: string; readonly taskId: string; readonly maximumBytes: number }
   | { readonly kind: "derive"; readonly derivationKind: "fork" | "clone"; readonly sessionId: string; readonly targetId: string; readonly nativeSessionId: string; readonly entryId?: string;

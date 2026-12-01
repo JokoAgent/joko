@@ -31,12 +31,20 @@ export function ProviderSharingInsights({ api, joinId, language, disabled }: {
       {failed && <p role="alert">{zh ? "明细读取失败，可以重试。" : "Details could not be loaded. Retry to read them again."}</p>}
       {value && <>
         <p>{zh ? "额度" : "Quota"}: {state(value.quotaStatus)}{value.quotaPartial && (zh ? "（部分结果）" : " (partial)")}</p>
-        {value.accounts.map((account, index) => <div key={index}><p>{zh ? `账户 ${index + 1}` : `Account ${index + 1}`}: {state(account.state)}</p>
-          {[account.usage?.primaryWindow, account.usage?.secondaryWindow, ...(account.usage?.modelWindows.map(model => model.window) ?? [])].flatMap((window, i) => window ? [<p key={i}>
-            {zh ? "剩余" : "Remaining"} {Math.max(0, 100 - window.usedPercent).toFixed(1)}%
-            {window.windowMinutes !== undefined && ` · ${window.windowMinutes} min`}
-            {window.resetAt && ` · ${new Date(Number(window.resetAt.seconds) * 1000).toLocaleString(language)}`}</p>] : [])}
-        </div>)}
+        {value.accounts.map((account, index) => {
+          const quota = account.usage;
+          const windows = quota?.buckets.length ? quota.buckets.flatMap(bucket => [bucket.primaryWindow, bucket.secondaryWindow]
+            .map(window => ({ label: bucket.displayName, window }))) : [quota?.primaryWindow, quota?.secondaryWindow].map(window => ({ label: undefined, window }));
+          const rows = [...windows, ...(quota?.modelWindows.map(model => ({ label: model.displayName, window: model.window })) ?? [])];
+          return <div key={index}>
+            <p>{zh ? `账户 ${index + 1}` : `Account ${index + 1}`}: {state(account.state)}</p>
+            {rows.map(({ label, window }, i) => window && <p key={i}>
+              {label && `${label} · `}{zh ? "剩余" : "Remaining"} {Math.max(0, 100 - window.usedPercent).toFixed(1)}%
+              {window.windowMinutes !== undefined && ` · ${window.windowMinutes} min`}
+              {window.resetAt && ` · ${new Date(Number(window.resetAt.seconds) * 1000).toLocaleString(language)}`}</p>)}
+            {quota?.credits?.balance && <p>{zh ? "余额" : "Balance"} {quota.credits.balance}</p>}
+          </div>;
+        })}
         <p>{zh ? "我的用量" : "My usage"}: {state(value.usageStatus)}{value.usagePartial && (zh ? "（部分结果）" : " (partial)")}</p>
         {value.usageStatus === "ready" && <>
           {value.coverageStart && <p>{zh ? "统计起日" : "Coverage starts"}: {value.coverageStart}</p>}

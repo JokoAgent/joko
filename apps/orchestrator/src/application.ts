@@ -164,6 +164,8 @@ import { ChromiumDocumentPdfRenderer } from "./document-pdf-renderer.js";
 import { ElectronDocumentPdfRenderer } from "./document-electron-pdf-renderer.js";
 import { ExtensionCatalogManager } from "./extension-catalog.js";
 import { ExtensionAcpEngines } from "./extension-acp-engines.js";
+import { ExtensionAcpAdapter } from "./extension-acp-adapter.js";
+import { readSharedEngineQuota } from "./extension-engine-shared-quota.js";
 import { ExtensionProjectPolicies } from "./extension-project-policy.js";
 import { ExtensionLibraryManager } from "./extension-library-manager.js";
 import { ExtensionMainViewManager } from "./extension-main-view-manager.js";
@@ -1993,7 +1995,15 @@ export async function createOrchestratorApplication(
   providerSharing = await createProviderSharingRuntime({ store, directory: join(config.dataDirectory, "provider-sharing"), serverId,
     origin: advertisedOrigin, endpointPublicKey: linkspanIdentity.publicKey, vault: credentialVault, native: hostedAgents, connections,
     closeNative: (digest, runId) => hostedAgents.endpoint.closeProviderGrant(digest, runId),
-    readQuota: (backendId, providerId, signal) => {
+    readQuota: async (backendId, providerId, signal) => {
+      const adapter = backendInstances.adapter(backendId);
+      if (adapter instanceof ExtensionAcpAdapter) {
+        const authority = hostedAgents.shareableProvider(backendId, providerId), pool = adapter.engineAccountPool;
+        const quota = await readSharedEngineQuota(pool, providerId, signal);
+        authority.assertCurrent(); signal.throwIfAborted();
+        if (backendInstances.adapter(backendId) !== adapter || adapter.engineAccountPool !== pool) throw new Error("The shared engine account authority changed.");
+        return quota;
+      }
       if (!providerGroups) throw new Error("Provider groups are unavailable.");
       return providerGroups.sharedQuota({ backendId, providerId }, signal);
     },
@@ -3486,7 +3496,7 @@ export async function createOrchestratorApplication(
     });
     await partnerWorkbenches.initialize();
     const extensionAcpEngines = new ExtensionAcpEngines({
-      store, catalog: extensionCatalog, resources: piResources, registry: backendInstances, host: sessionHost,
+      store, catalog: extensionCatalog, resources: piResources, registry: backendInstances, host: sessionHost, credentials, hosted: hostedAgents, remoteModels: nativeRemoteModels,
       directories: join(config.dataDirectory, "extension-acp"), supervisor: createDefaultManagedProcessSupervisor(),
       workspace: config.workspace, readBlob: async blob => (await artifacts.readBlob(blob)).data
     });

@@ -50,6 +50,7 @@ import { SessionUsageChip } from "./SessionUsageChip.js";
 import { ProviderAccountBalance } from "./ProviderAccountBalance.js";
 import { TaskProviderAccountUsage } from "./ProviderAccountUsage.js";
 import { ProviderAccountResets } from "./ProviderAccountResets.js";
+import { PluginEngineAccounts } from "./PluginEngineAccounts.js";
 import { SessionContextBudget } from "./SessionContextBudget.js";
 import { ComposerRichTextEditor, type ComposerRichTextEditorHandle } from "./ComposerRichTextEditor.js";
 import type { ComposerRouteReferenceAttrs } from "./ComposerRouteReferenceNode.js";
@@ -3209,6 +3210,9 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         {!guest && !readOnly && session.remoteWorkspace === undefined && session.model?.source?.kind === "local"
           && controller.state.snapshot?.providers.filter(runtime => runtime.backendId === session.backendId && runtime.id === session.model?.providerId)
             .map(runtime => <ProviderAccountResets key={`reset:${runtime.backendId}:${runtime.id}`} controller={controller} runtime={runtime} locale={controller.state.effectiveLocale} t={t} compact />)}
+        {!guest && !readOnly && !session.remoteWorkspace && controller.state.snapshot?.providers
+          .filter(runtime => runtime.backendId === session.backendId && runtime.id === session.backendId && runtime.capabilities.has("provider.engine_accounts"))
+          .map(runtime => <PluginEngineAccounts key={runtime.backendId} controller={controller} runtime={runtime} taskProvider={session.model?.providerId} sessionId={session.id} t={t} />)}
         <ContextCapacityRing context={session.context} modelContextWindow={session.model?.contextWindow} onCompact={onCompact} t={t} />
         <SessionContextBudget controller={controller} session={session} supported={!guest && !readOnly && backend?.capabilities.get("model.working_context")?.supported === true} t={t} />
       </div>}

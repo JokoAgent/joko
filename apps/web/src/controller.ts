@@ -4013,7 +4013,7 @@ export function useAppController(): AppController {
           && live.liveEpoch === source.epoch && live.snapshot?.generation === source.snapshot.generation;
       };
       if (!current() || !original) throw new Error("The menu bar usage connection is no longer current.");
-      return readDesktopMenuBarUsage(original, signal, current, refreshAccounts ? source.snapshot.providers : []);
+      return readDesktopMenuBarUsage(original, signal, current, source.snapshot.providers, refreshAccounts === true, !primary);
     },
     state,
     nativeTaskStatusCompletionSource: (route) => {
@@ -4252,6 +4252,7 @@ export function useAppController(): AppController {
     refreshProviderAccountUsage: (backendId, providerId, signal) => gateway().refreshProviderAccountUsage(backendId, providerId, signal),
     readProviderAccountBalance: (backendId, providerId, forceRefresh, signal) => gateway().readProviderAccountBalance(backendId, providerId, forceRefresh, signal),
     providerAccountResets: () => gateway().providerAccountResets?.(),
+    pluginEngineAccounts: () => gateway().pluginEngineAccounts?.(),
     getSessionContextBudget: (sessionId, generation, signal) => gateway().getSessionContextBudget(sessionId, generation, signal),
     setSessionContextBudget: (observed, tokens, signal) => gateway().setSessionContextBudget(observed, tokens, signal),
     readTaskProviderGroupUsage,

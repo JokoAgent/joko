@@ -64,6 +64,7 @@ import { resourceKindsForBackend } from "../resource-capabilities.js";
 import type { RunAction, Translator } from "./types.js";
 import { Button, ErrorBanner, IconButton, Modal, ModalBackButton, Pill, SegmentedControl, Spinner, StatusDot, Tip, cx, formatRelativeTime, CheckboxControl, SelectControl, SwitchControl } from "./ui.js";
 import { ProviderLoginDialog } from "./ProviderLoginDialog.js";
+import { PluginEngineAccounts } from "./PluginEngineAccounts.js";
 import { ProviderAccountUsageDetails } from "./ProviderAccountUsage.js";
 import { ProviderSharingOwnerSettings } from "./ProviderSharingOwnerSettings.js";
 import { ProviderGroupOwnerSettings } from "./ProviderGroupOwnerSettings.js";
@@ -3855,6 +3856,9 @@ export function ProviderSettings({ controller, snapshot, runAction, onSuccess, i
           {!selectedProviderEnabled && <div className="provider-detail__banner"><span>{t("settings.providerDisabledBody")}</span><Button onClick={() => runAction(`enable-provider:${selectedProviderEntry!.id}`, () => setSelectedProviderEnabled(true))}>{t("settings.providerEnableAction")}</Button></div>}
           {selectedProviderEnabled && providerRuntime?.error !== undefined && <div className="provider-detail__banner provider-detail__banner--error" role="alert"><span>{providerRuntime.error}</span>{providerRuntime.supportsModelRefresh === true && <Button disabled={refreshingProviderKey !== undefined} onClick={() => void refreshModels(selectedProviderEntry!)}>{t("common.retry")}</Button>}</div>}
           {selectedProviderEnabled && <div className="provider-detail__scroll">
+            {relatedProviderRuntimes.filter(runtime => runtime.capabilities.has("provider.engine_accounts")).map(runtime => <section key={`engine:${runtime.backendId}`} className="provider-detail-section">
+              <PluginEngineAccounts controller={controller} runtime={runtime} t={t} />
+            </section>)}
             {relatedProviderRuntimes.filter(runtime => runtime.capabilities.has("provider.account_resets")).map(runtime => <section key={`resets:${runtime.backendId}`} className="provider-detail-section">
               <ProviderAccountResets controller={controller} runtime={runtime} locale={controller.state.effectiveLocale} t={t} />
             </section>)}

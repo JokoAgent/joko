@@ -8,6 +8,7 @@ import { selectedMachineProfileIds } from "./machine-federation.js";
 import { newSessionProviderModel } from "./new-session-provider-model.js";
 import { projectNativeTaskStatusSnapshot } from "./native-task-status-bridge.js";
 import { randomUuid, sha256Hex } from "./web-crypto.js";
+import { pluginQuotaRoute, readDesktopPluginQuotas, retainUnreachablePluginQuotas, temporarilyUnavailable, type DesktopPluginQuotas } from "./desktop-menu-bar-plugin-usage.js";
 
 export interface DesktopMenuBarSource {
   readonly profile: ConnectionProfile;
@@ -17,7 +18,8 @@ export interface DesktopMenuBarSource {
   readonly epoch?: number;
   readonly partners?: readonly PartnerProfileView[];
 }
-export interface DesktopMenuBarUsage { readonly history: UsageHistoryView; readonly tasks: readonly UsageReportEntryView[]; readonly accountRefreshFailed?: boolean }
+export interface DesktopMenuBarUsage { readonly history: UsageHistoryView; readonly tasks: readonly UsageReportEntryView[];
+  readonly accountRefreshFailed?: boolean; readonly pluginQuotas?: DesktopPluginQuotas }
 interface UsageReading { readonly value?: DesktopMenuBarUsage; readonly failed?: boolean }
 export interface DesktopMenuBarRoute { readonly source: DesktopMenuBarSource; readonly sessionId: string; readonly generation: bigint;
   readonly activity?: true; readonly partnerId?: string }
@@ -53,11 +55,11 @@ export function desktopMenuBarSources(state: ControllerState): readonly DesktopM
 }
 
 /** The caller binds one original gateway and checks its identity after every await and before every page. */
-export async function readDesktopMenuBarUsage(api: Pick<OperationApi, "getUsageHistory" | "getUsageReport"> & Partial<Pick<OperationApi, "refreshProviderAccountUsage">>,
-  signal: AbortSignal, isCurrent: () => boolean, refreshProviders: readonly ProviderRuntimeView[] = []): Promise<DesktopMenuBarUsage> {
+export async function readDesktopMenuBarUsage(api: Pick<OperationApi, "getUsageHistory" | "getUsageReport"> & Partial<Pick<OperationApi, "refreshProviderAccountUsage" | "pluginEngineAccounts">>,
+  signal: AbortSignal, isCurrent: () => boolean, providers: readonly ProviderRuntimeView[] = [], refresh = true, remote = false): Promise<DesktopMenuBarUsage> {
   const check = (): void => { signal.throwIfAborted(); if (!isCurrent()) throw new Error("The menu bar usage owner changed."); };
   let accountRefreshFailed = false;
-  for (const provider of refreshProviders) {
+  for (const provider of refresh ? providers : []) {
     if (provider.authenticationState !== "authenticated" || !provider.capabilities.has(capabilityNames.providerAccountUsage)) continue;
     check();
     try { await api.refreshProviderAccountUsage!(provider.backendId, provider.id); }
@@ -79,7 +81,9 @@ export async function readDesktopMenuBarUsage(api: Pick<OperationApi, "getUsageH
     }
     pageToken = page.nextPageToken;
   } while (pageToken);
-  return { history, tasks, ...(accountRefreshFailed ? { accountRefreshFailed } : {}) };
+  const pluginQuotas = await readDesktopPluginQuotas(api.pluginEngineAccounts?.(), providers, refresh, remote, signal, check);
+  check();
+  return { history, tasks, pluginQuotas, ...(accountRefreshFailed || pluginQuotas.unreachable.length ? { accountRefreshFailed: true } : {}) };
 }
 
 async function opaque(kind: string, parts: readonly unknown[]): Promise<string> {
@@ -174,6 +178,25 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
       // Layout source IDs survive reconnects; native action IDs retain the exact live authority.
       const actionId = model ? await opaque("provider-action", [desktopMenuBarSourceKey(source), provider.backendId, provider.id, model.modelId]) : undefined;
       if (actionId && model) providerRoutes.set(actionId, { source, backendId: provider.backendId, providerId: provider.id, modelId: model.modelId });
+      if (provider.capabilities.has(capabilityNames.providerEngineAccounts)) {
+        if (!provider.capabilities.has(capabilityNames.providerEngineAccountUsage)) continue;
+        const remote = source.epoch !== undefined;
+        const route = pluginQuotaRoute(provider.backendId, remote ? undefined : provider.id);
+        const quotas = reading?.pluginQuotas?.byRoute.get(route);
+        if (quotas?.providerId !== provider.id) continue;
+        const brand = text(source.snapshot.backends.find(backend => backend.id === provider.backendId)?.name ?? provider.name);
+        for (const account of quotas.accounts) {
+          if (sources.length >= 500) break;
+          const windows = account.windows.filter(window => window.resetsAtMs === null || window.resetsAtMs > input.now);
+          if (!windows.length && !account.balances?.length) continue;
+          const id = await opaque("source", [...profileKey(source.profile), provider.backendId, "engine-account", account.id]);
+          if (actionId) detailActions.set(id, { id: actionId, name: brand });
+          sources.push({ ...account, id, kind: "subscription", family: "generic", logoSvg: MARK, providerId: actionId ?? id,
+            brand, windows, credits: null, creditsUnlimited: false, prepaidUsd: null,
+            ...(remote ? { device: { id: source.profile.id, name: text(source.profile.name) } } : {}) });
+        }
+        continue;
+      }
       const rows = codexSubscription && reportedBuckets.length > 0
         // The top-level windows can mirror a model-specific bucket. Retain only account metadata here.
         ? [{ ...genericBucket, planType: genericBucket?.planType ?? usage?.planType, observedAt: usage?.observedAt }]
@@ -419,9 +442,17 @@ export function useDesktopMenuBar(controller: AppController, ownsProjection: boo
       const results = await Promise.allSettled(captured.map(source => latest.current.readDesktopMenuBarUsage!(source, abort.signal, refreshAccounts)));
       refreshAccounts = false;
       if (abort.signal.aborted) return;
-      setReadings(previous => new Map(captured.map((source, index) => {
+      setReadings(previous => new Map<string, UsageReading>(captured.map((source, index) => {
         const id = desktopMenuBarSourceKey(source), result = results[index]!;
-        return [id, result.status === "fulfilled" ? { value: result.value } : { ...previous.get(id), failed: true }] as const;
+        const prior = previous.get(id)?.value;
+        if (result.status === "fulfilled") {
+          const value = result.value;
+          const pluginQuotas = value.pluginQuotas && retainUnreachablePluginQuotas(value.pluginQuotas, prior?.pluginQuotas);
+          return [id, { value: { ...value, pluginQuotas } }] as const;
+        }
+        // A replaced or unauthorized source must lose the identities it used to expose.
+        const value = temporarilyUnavailable(result.reason) ? prior : prior && { ...prior, pluginQuotas: undefined };
+        return [id, { value, failed: true }] as const;
       })));
       timer = window.setTimeout(() => { void round(); }, 30_000);
     };

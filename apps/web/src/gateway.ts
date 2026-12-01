@@ -1662,6 +1662,58 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return response.result;
   }
 
+  pluginEngineAccounts(): import("@joko/contracts").PluginEngineAccountsApi | undefined {
+    const profile = this.#profile, transport = this.#transport, lifetime = this.#abort;
+    if (!profile || !transport || !lifetime || this.#taskSharing) return undefined;
+    const client = createClient(BackendService, transport);
+    const current = (backendId: string, signal: AbortSignal, capability = true, providerId?: string) => {
+      signal.throwIfAborted(); lifetime.signal.throwIfAborted();
+      if (this.#profile !== profile || this.#transport !== transport || this.#abort !== lifetime || this.#taskSharing
+        || capability && !this.#snapshot?.providers.some(item => item.backendId === backendId && (!providerId || item.id === providerId) && item.capabilities.has("provider.engine_accounts"))) {
+        throw new GatewayError("The original engine account provider is unavailable.");
+      }
+    };
+    return {
+      ownerKey: JSON.stringify([profile.id, profile.serverId, profile.origin]),
+      read: async (backendId, refresh, signal, sessionId, providerId) => {
+        current(backendId, signal, true, sessionId ? undefined : providerId);
+        const { pool } = await client.getPluginEngineAccounts({ backendId, refresh, sessionId, providerId }, { signal: AbortSignal.any([signal, lifetime.signal]) });
+        current(backendId, signal, true, sessionId ? undefined : providerId);
+        if (!pool || pool.backendId !== backendId || providerId && pool.providerId !== providerId || !pool.authority) throw new GatewayError("The engine account pool is unavailable.");
+        return pool;
+      },
+      receipt: async (backendId, operationId, signal, providerId) => {
+        current(backendId, signal, false);
+        const { receipt } = await client.getPluginEngineAccounts({ backendId, operationId, providerId }, { signal: AbortSignal.any([signal, lifetime.signal]) });
+        current(backendId, signal, false);
+        if (receipt && receipt.operationId !== operationId) throw new GatewayError("The account receipt belongs to a different operation.");
+        return receipt;
+      },
+      manage: async (pool, action, operationId, signal, beforeDispatch, secret) => {
+        const { backendId } = pool;
+        const scope = this.captureActionScope(signal);
+        current(backendId, scope.signal, true, pool.providerId);
+        const selection = { backendId, providerId: pool.providerId, expectedRevision: pool.revision, expectedAuthority: pool.authority, operationId };
+        let credentialUploadTicketId: string | undefined;
+        if (action.case === "login") {
+          const method = pool.methods.find(method => method.id === action.value.methodId);
+          if (!method || method.secret !== (secret !== undefined)) throw new GatewayError("The selected sign-in method changed.");
+          if (secret !== undefined) {
+            const { ticket } = await client.beginPluginEngineLoginInput({ selection, login: action.value }, { signal: scope.signal });
+            current(backendId, scope.signal);
+            credentialUploadTicketId = await this.uploadCredentialTicket(secret, ticket, scope);
+          }
+        }
+        current(backendId, scope.signal);
+        beforeDispatch();
+        const { receipt } = await client.managePluginEngineAccount({ selection, action, credentialUploadTicketId }, { signal: scope.signal });
+        current(backendId, scope.signal);
+        if (!receipt || receipt.operationId !== operationId) throw new GatewayError("The original account receipt is unavailable.");
+        return receipt;
+      }
+    };
+  }
+
   providerAccountResets(): ProviderAccountResetApi | undefined {
     const profile = this.#profile, transport = this.#transport;
     if (!profile || !transport || this.#taskSharing) return undefined;

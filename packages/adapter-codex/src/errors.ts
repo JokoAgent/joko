@@ -97,15 +97,34 @@ export class RpcRemoteFault extends Error {
   readonly requestMethod?: string;
   readonly archivedResumeThreadId: string | undefined;
   readonly accountTokenExpired: boolean;
+  readonly acpAccountFailure?: AcpAccountFailure;
 
-  constructor(rpcCode: number, archivedResumeThreadId?: string, accountTokenExpired = false, requestMethod?: string) {
+  constructor(rpcCode: number, archivedResumeThreadId?: string, accountTokenExpired = false, requestMethod?: string, acpAccountFailure?: AcpAccountFailure) {
     super("The Codex app-server rejected the request.");
     this.name = "RpcRemoteFault";
     this.rpcCode = rpcCode;
     this.archivedResumeThreadId = archivedResumeThreadId;
     this.accountTokenExpired = accountTokenExpired;
     if (requestMethod !== undefined) this.requestMethod = requestMethod;
+    if (acpAccountFailure !== undefined) this.acpAccountFailure = acpAccountFailure;
   }
+}
+
+export interface AcpAccountFailure {
+  readonly kind: "usage-limit" | "auth-required" | "overloaded";
+  readonly resetsAt?: number;
+}
+
+/** Approved ACP engines use this transport too. Keep only the declared account
+ * signal and its timestamp; the native message and other error data are private. */
+function acpAccountFailure(method: string | undefined, code: number, data: unknown): AcpAccountFailure | undefined {
+  if (!method || !["session/new", "session/load", "session/resume", "session/prompt"].includes(method)) return;
+  const field = (item: unknown, key: string): unknown => item && typeof item === "object" && !Array.isArray(item) ? Reflect.get(item, key) : undefined;
+  const detail = field(field(data, "_meta"), "joko"), kind = field(detail, "kind"), resetsAt = field(detail, "resetsAt");
+  if (kind === "usage-limit") return { kind, ...(typeof resetsAt === "number" && Number.isSafeInteger(resetsAt) && resetsAt > 0 ? { resetsAt } : {}) };
+  if (kind === "overloaded" || kind === "auth-required") return { kind };
+  if (code === -32000) return { kind: "auth-required" };
+  return;
 }
 
 /** Retain only an exact protocol refusal; remote error text/data can contain secrets. */
@@ -114,7 +133,7 @@ export function remoteRpcFault(code: number, message: unknown, data: unknown, re
     && message === `session ${resumeThreadId} is archived. Run \`codex unarchive ${resumeThreadId}\` to unarchive it first.`;
   const expired = requestMethod === "account/rateLimits/read" && typeof message === "string" && message.length <= 16_384
     && /\b401\b/u.test(message) && /\btoken_expired\b/u.test(message) && !/token_revoked|token_invalidated|refresh_token_reused/u.test(message);
-  return new RpcRemoteFault(code, archived ? resumeThreadId : undefined, expired, requestMethod);
+  return new RpcRemoteFault(code, archived ? resumeThreadId : undefined, expired, requestMethod, acpAccountFailure(requestMethod, code, data));
 }
 
 export function isAmbiguousDispatchFailure(error: unknown): boolean {

@@ -52,6 +52,8 @@ export const capabilityNames = {
   providerManagedCatalog: "provider.managed_catalog",
   providerAccountUsage: "provider.account_usage",
   providerAccountResets: "provider.account_resets",
+  providerEngineAccounts: "provider.engine_accounts",
+  providerEngineAccountUsage: "provider.engine_account_usage",
   permissionModes: "permission.modes",
   permissionChange: "permission.change",
   planMode: "plan_mode",

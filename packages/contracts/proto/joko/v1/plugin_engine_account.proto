@@ -1,0 +1,145 @@
+syntax = "proto3";
+
+package joko.v1;
+
+import "google/protobuf/timestamp.proto";
+import "joko/v1/operation.proto";
+
+message PluginEngineLoginMethod {
+  string id = 1;
+  string label = 2;
+  bool secret = 3;
+  optional string secret_label = 4;
+}
+
+message PluginEngineAccountModels { repeated string ids = 1; }
+
+message PluginEngineQuotaWindow {
+  string label = 1;
+  double remaining_percent = 2;
+  google.protobuf.Timestamp resets_at = 3;
+  optional uint32 window_minutes = 4;
+  PluginEngineAccountModels models = 5;
+}
+
+message PluginEngineBalance {
+  string currency = 1;
+  string amount = 2;
+}
+
+message PluginEngineQuota {
+  google.protobuf.Timestamp observed_at = 1;
+  repeated PluginEngineQuotaWindow windows = 2;
+  repeated PluginEngineBalance balances = 3;
+}
+
+message PluginEngineAccount {
+  string id = 1;
+  bool original = 2;
+  // unknown, signed-out, signed-in, limited, verification-required or identity-mismatch.
+  string state = 3;
+  string identity = 4;
+  string plan = 5;
+  string verification_url = 6;
+  PluginEngineQuota quota = 7;
+  bool paused = 8;
+  optional uint32 concurrency_limit = 9;
+  uint32 running = 10;
+  PluginEngineAccountModels models = 11;
+  uint32 weight = 12;
+  // The other public identity observed during an unconfirmed re-login.
+  optional string signed_in_identity = 13;
+}
+
+message PluginEngineAccountProvider {
+  string id = 1;
+  string label = 2;
+}
+
+message PluginEngineAccountPool {
+  string backend_id = 1;
+  string authority = 2;
+  uint64 revision = 3;
+  repeated PluginEngineLoginMethod methods = 4;
+  repeated PluginEngineAccount accounts = 5;
+  optional string bound_account_id = 6;
+  string provider_id = 7;
+  string strategy = 8;
+  repeated PluginEngineAccountProvider providers = 9;
+}
+
+message PluginEngineAccountReceipt {
+  string operation_id = 1;
+  // pending, succeeded, failed, cancelled or outcome-unknown.
+  string state = 2;
+  string account_id = 3;
+  string reason = 4;
+}
+
+message GetPluginEngineAccountsRequest {
+  string backend_id = 1;
+  bool refresh = 2;
+  optional string session_id = 3;
+  optional string operation_id = 4;
+  optional string provider_id = 5;
+}
+
+message GetPluginEngineAccountsResponse {
+  PluginEngineAccountPool pool = 1;
+  PluginEngineAccountReceipt receipt = 2;
+}
+
+message PluginEngineAccountSelection {
+  string backend_id = 1;
+  string expected_authority = 2;
+  uint64 expected_revision = 3;
+  string operation_id = 4;
+  optional string provider_id = 5;
+}
+
+message PluginEngineAccountLogin {
+  // Absent for an added account, present for re-authenticating a specific account.
+  optional string account_id = 1;
+  string method_id = 2;
+}
+
+message BeginPluginEngineLoginInputRequest {
+  PluginEngineAccountSelection selection = 1;
+  PluginEngineAccountLogin login = 2;
+}
+
+message BeginPluginEngineLoginInputResponse { CredentialUploadTicket ticket = 1; }
+
+message ConfigurePluginEngineAccount {
+  string account_id = 1;
+  bool paused = 2;
+  // Absence selects unlimited concurrency.
+  optional uint32 concurrency_limit = 3;
+  optional uint32 weight = 4;
+}
+
+message ReorderPluginEngineAccounts { repeated string ids = 1; }
+
+message PlacePluginEngineAccount {
+  string account_id = 1;
+  // Omit to take this account out into a new Provider of the same Backend.
+  optional string target_provider_id = 2;
+}
+
+message ManagePluginEngineAccountRequest {
+  PluginEngineAccountSelection selection = 1;
+  oneof action {
+    PluginEngineAccountLogin login = 2;
+    string cancel_login_id = 3;
+    string remove_account_id = 4;
+    ConfigurePluginEngineAccount configure = 5;
+    ReorderPluginEngineAccounts reorder = 6;
+    string strategy = 8;
+    PlacePluginEngineAccount place = 9;
+    string merge_into_provider_id = 10;
+    string remove_provider_id = 11;
+  }
+  optional string credential_upload_ticket_id = 7;
+}
+
+message ManagePluginEngineAccountResponse { PluginEngineAccountReceipt receipt = 1; }

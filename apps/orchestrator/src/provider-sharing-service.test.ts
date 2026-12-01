@@ -342,7 +342,7 @@ it("runs the published native SDK through an approved received Provider and read
       storeArtifact: async () => { throw new Error("This check reads Source bytes only."); } };
     const binding = await adapter.createSession({ target, providerId: "provider", modelId: "model", permissionMode: "bypassPermissions", fastMode: false }, context);
     const persist = vi.fn(async preparation => { expect(preparation.inputFingerprint).toMatch(/^[a-f0-9]{64}$/u); expect(requests).toBe(0); });
-    await adapter.sendWithDurableNativeDispatchFence({ text: "Read proof.txt", images: [], files: [], mentions: [], disposition: "prompt" }, { ...context, binding, operationId: "source-send" }, persist);
+    await adapter.sendWithDurableNativeDispatchFence!({ text: "Read proof.txt", images: [], files: [], mentions: [], disposition: "prompt" }, { ...context, binding, operationId: "source-send" }, persist);
     await vi.waitFor(() => expect(events.some(event => event.type === "done" && event.outcome === "completed")).toBe(true), { timeout: 30_000 });
     expect(requests).toBe(2); expect(persist).toHaveBeenCalledTimes(1); expect(events.filter(event => event.type === "error")).toEqual([]);
     expect(await readFile(join(workspace, "proof.txt"), "utf8")).toBe("ORIGINAL_RECEIVED_SOURCE_BYTES");

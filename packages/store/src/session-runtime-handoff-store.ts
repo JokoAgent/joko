@@ -35,6 +35,8 @@ export interface PendingRuntimeHandoff {
   readonly binding?: NativeSessionBinding; readonly resumed?: boolean; readonly handoff?: string;
   readonly fresh?: boolean;
   readonly nativeProvider?: true;
+  /** The original accepted input owns an automatic paired ACP account handoff and its context. */
+  readonly pairedAccountQueueItemId?: string;
 }
 export interface RuntimeHandoffRecord {
   readonly format: 1; readonly generation: number;
@@ -126,7 +128,7 @@ export class SessionRuntimeHandoffStore {
     readRuntimeHandoffRecord(record);
     this.store.setSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId, record);
   }
-  stage(sessionId: string, generation: number, profile: RuntimeHandoffProfile, source: "agent" | "fallback", fresh = false, nativeProvider = false): void {
+  stage(sessionId: string, generation: number, profile: RuntimeHandoffProfile, source: "agent" | "fallback", fresh = false, nativeProvider = false, pairedAccountQueueItemId?: string): void {
     this.store.transaction(() => {
       const current = this.read(sessionId);
       if (generation <= (current?.generation ?? -1)) throw new StoreError("Runtime selection generation did not advance.");
@@ -138,6 +140,7 @@ export class SessionRuntimeHandoffStore {
         pending: { generation, profile, source, phase: current?.pending?.phase === "closed" ? "closed" : "pending",
           ...(fresh ? { fresh: true } : {}),
           ...(nativeProvider ? { nativeProvider: true } : {}),
+          ...(pairedAccountQueueItemId === undefined ? {} : { pairedAccountQueueItemId }),
           ...(current?.pending?.origin === undefined ? {} : { origin: current.pending.origin }) } });
     });
   }
@@ -147,7 +150,9 @@ export class SessionRuntimeHandoffStore {
       if (current?.pending?.generation !== generation || pending.generation !== generation) {
         throw new StoreError("Runtime handoff lost its exact durable intent.");
       }
-      const next = { ...current, pending }; this.save(sessionId, next); return next;
+      const owner = current.pending.pairedAccountQueueItemId;
+      const next = { ...current, pending: owner === undefined ? pending : { ...pending, pairedAccountQueueItemId: owner } };
+      this.save(sessionId, next); return next;
     });
   }
   cancel(sessionId: string, generation: number): void {
@@ -170,7 +175,8 @@ export class SessionRuntimeHandoffStore {
     this.save(sessionId, { ...remaining,
       parked: [...current.parked.filter(row => row.backendId !== parked.backendId && row.backendId !== pending.profile.backendId),
         ...(parked.backendId === pending.profile.backendId ? [] : [parked])],
-      ...(pending.handoff === undefined ? {} : { injection: { generation, binding, text: pending.handoff } }) });
+      ...(pending.handoff === undefined ? {} : { injection: { generation, binding, text: pending.handoff,
+        ...(pending.pairedAccountQueueItemId === undefined ? {} : { queueItemId: pending.pairedAccountQueueItemId }) } }) });
   }
   claimInjection(sessionId: string, queueItemId: string): string | undefined {
     return this.store.transaction(() => {
@@ -204,7 +210,7 @@ export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
     || value["format"] !== 1 || !integer(value["generation"]) || !Array.isArray(value["parked"])
     || !value["parked"].every(parked) || new Set(value["parked"].map(row => row.backendId)).size !== value["parked"].length) throw invalid();
   const pending = value["pending"];
-  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "profile", "phase", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "fresh", "nativeProvider"])
+  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "profile", "phase", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "fresh", "nativeProvider", "pairedAccountQueueItemId"])
     || pending["generation"] !== value["generation"] || !["agent", "fallback"].includes(String(pending["source"]))
     || !profile(pending["profile"]) || !["pending", "closed", "effect", "ready", "unknown"].includes(String(pending["phase"]))
     || pending["origin"] !== undefined && !origin(pending["origin"])
@@ -215,6 +221,8 @@ export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
     || pending["binding"] !== undefined && !binding(pending["binding"])
     || pending["resumed"] !== undefined && typeof pending["resumed"] !== "boolean"
     || pending["fresh"] !== undefined && typeof pending["fresh"] !== "boolean"
+    || pending["pairedAccountQueueItemId"] !== undefined && (!boundedText(pending["pairedAccountQueueItemId"], 512) || pending["source"] !== "fallback"
+      || pending["fresh"] !== true || pending["nativeProvider"] !== undefined || origin(pending["origin"]) && pending["origin"].backendId !== pending["profile"].backendId)
     || pending["nativeProvider"] !== undefined && (pending["nativeProvider"] !== true || pending["fresh"] === true
       || origin(pending["origin"]) && pending["origin"].backendId !== pending["profile"].backendId)
     || pending["handoff"] !== undefined && !boundedText(pending["handoff"], 20_000)

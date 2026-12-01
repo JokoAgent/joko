@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { HostedAgentRun, HostedAgentCleanupError, type HostedAgentCall, type HostedAgentRunOptions } from "./hosted-agent-run.js";
 import { HOSTED_AGENT_UNREAD_LIMIT, type HostedAgentFrame } from "./hosted-agent-exchange.js";
-import type { HostedNativeOpen, HostedNativeInferenceRequest } from "@joko/adapter-hosted";
+import type { HostedEngineAccountState, HostedNativeOpen, HostedNativeInferenceRequest } from "@joko/adapter-hosted";
 import { decodeHostedAgentInference } from "./hosted-agent-wire.js";
 import type { HostedNativeProviderGrantOwner } from "@joko/store";
 import type { HostedWorkflowProgressCommand, HostedWorkflowProgressResult } from "./hosted-agent-workflow-progress.js";
@@ -33,6 +33,7 @@ export interface HostedAgentPollCursor { readonly runId: string; readonly after:
 export interface HostedAgentPollRun { readonly runId: string; readonly cursor: number; readonly finished: boolean; readonly frames: readonly HostedAgentFrame[]; readonly idleReclaimed?: boolean }
 type AuthorizedRun = Omit<HostedAgentRunOptions, "runId" | "nativeSessionId" | "start" | "source" | "trust" | "backendId" | "providerId" | "modelId" | "name" | "permissionMode" | "fastMode" | "effort" | "workspace" | "onCreated">;
 export interface HostedAgentHostOptions {
+  readonly readEngineAccount?: (principal: HostedAgentPrincipal, command: Extract<HostedAgentCall, { kind: "engine_account_state" }>, signal: AbortSignal) => Promise<HostedEngineAccountState | null>;
   readonly readWorkflowProgress?: (principal: HostedAgentPrincipal, command: HostedWorkflowProgressCommand, signal: AbortSignal) => Promise<HostedWorkflowProgressResult>;
   readonly manageDerivation?: (principal: HostedAgentPrincipal, command: Extract<HostedAgentCall, { kind: "derivation_lifecycle" }>) => Promise<void>;
   readonly authorizeInference?: (principal: HostedAgentPrincipal, request: HostedNativeInferenceRequest) => () => void;
@@ -160,6 +161,13 @@ export class HostedAgentHost {
   }
   async call(principal: HostedAgentPrincipal, runId: string, callId: string, command: HostedAgentCall, signal?: AbortSignal): Promise<unknown> {
     this.#assertPrincipal(principal);
+    if (command.kind === "engine_account_state") {
+      if (principal.trust !== "owner" || principal.localApplication || principal.providerGrant) throw new HostedAgentHostError("ACCESS_DENIED");
+      if (!this.#options.readEngineAccount) throw new HostedAgentHostError("UNAVAILABLE");
+      const active = signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000);
+      const result = await this.#options.readEngineAccount({ ...principal, assertCurrent: () => this.#assertPrincipal(principal) }, command, active);
+      this.#assertPrincipal(principal); active.throwIfAborted(); return result;
+    }
     if (command.kind === "workflow_progress") {
       if (!this.#options.readWorkflowProgress) throw new HostedAgentHostError("UNAVAILABLE");
       const active = signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000);

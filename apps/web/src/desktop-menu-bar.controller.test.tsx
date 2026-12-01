@@ -2,7 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { capabilityNames } from "@joko/contracts";
+import { create } from "@bufbuild/protobuf";
+import { capabilityNames, PluginEngineAccountPoolSchema } from "@joko/contracts";
 import { useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, probeOrchestratorOrigin, type OrchestratorGateway } from "./gateway.js";
 import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
@@ -31,6 +32,7 @@ async function mount() {
     saveMachineCache: async () => undefined, deleteMachineCache: async () => undefined } as unknown as LocalState);
   const histories = new Map<string, Promise<UsageHistoryView>>(), report = vi.fn(async () => ({ entries: [], nextPageToken: "" }));
   const refreshes: Array<{ profileId: string; backendId: string; providerId: string }> = [], refreshWaits = new Map<string, Promise<void>>();
+  const pluginReads: Array<{ owner: string; providerId?: string; refresh: boolean }> = [], pluginWaits = new Map<string, Promise<void>>();
   const provider: ProviderRuntimeView = { backendId: "backend", id: "account", name: "Account", kind: "subscription", compatibility: "native",
     authenticationState: "authenticated", endpoint: "", ownerManaged: true, supportsLogin: false, loginMethods: [], supportsLogout: true,
     supportsRefresh: true, credentialSurfaces: [], capabilities: new Set([capabilityNames.providerAccountUsage]),
@@ -39,7 +41,8 @@ async function mount() {
     currencyTotals: [], costComplete: true, estimated: false };
   const emptyHistory: UsageHistoryView = { days: [], modelDaily: [], models: [], today: totals, last30Days: totals,
     currentStreakDays: 0, longestStreakDays: 0, todayAnomalous: false, generatedAt: 1, estimated: false };
-  const snapshots = { ...emptySnapshot(), generation: 3n, sessions: [session], providers: [provider] }, activeConnections: string[] = [];
+  const engine = { ...provider, id: "original-engine", capabilities: new Set([capabilityNames.providerEngineAccounts, capabilityNames.providerEngineAccountUsage]) };
+  const snapshots = { ...emptySnapshot(), generation: 3n, sessions: [session], providers: [provider, engine] }, activeConnections: string[] = [];
   vi.mocked(createOrchestratorGateway).mockImplementation((profile, _key, callbacks) => {
     const owner = profile!, active = callbacks.onExtensionUiEffect !== undefined;
     return { connect: async () => { if (active) activeConnections.push(owner.id); callbacks.onSnapshot?.(snapshots);
@@ -50,10 +53,15 @@ async function mount() {
       refreshProviderAccountUsage: async (backendId: string, providerId: string) => {
         refreshes.push({ profileId: owner.id, backendId, providerId }); await refreshWaits.get(owner.id);
         const refreshed = { ...snapshots, providers: [{ ...provider, accountUsage: { observedAt: 2,
-          primaryWindow: { usedPercent: 10, windowMinutes: 300 } } }] };
+          primaryWindow: { usedPercent: 10, windowMinutes: 300 } } }, engine] };
         callbacks.onSnapshot?.(refreshed); callbacks.onLiveSnapshot?.(refreshed);
       },
-      getUsageHistory: async () => histories.get(owner.id) ?? emptyHistory, getUsageReport: report
+      getUsageHistory: async () => histories.get(owner.id) ?? emptyHistory, getUsageReport: report,
+      pluginEngineAccounts: () => ({ read: async (backendId: string, refresh: boolean, _signal: AbortSignal, _session?: string, providerId?: string) => {
+        pluginReads.push({ owner: owner.id, providerId, refresh }); await pluginWaits.get(owner.id);
+        return create(PluginEngineAccountPoolSchema, { backendId, providerId: engine.id, methods: [{ id: "login" }],
+          accounts: [{ id: "same-account", state: "signed-in", identity: owner.name, quota: { balances: [{ currency: "USD", amount: "12" }] } }] });
+      } })
     } as unknown as OrchestratorGateway;
   });
   let app!: AppController; function Probe() { app = useAppController(); return null; }
@@ -61,7 +69,7 @@ async function mount() {
   await act(async () => root!.render(<Probe />));
   await vi.waitFor(() => expect(app.state.ready).toBe(true));
   await act(async () => app.connect(first));
-  return { app: () => app, histories, report, activeConnections, refreshes, refreshWaits };
+  return { app: () => app, histories, report, activeConnections, refreshes, refreshWaits, pluginReads, pluginWaits };
 }
 it("the real controller retains the original usage gateway across a node switch and rejects its late history before task paging", async () => {
   const view = await mount(); let finish!: (value: UsageHistoryView) => void;
@@ -103,4 +111,22 @@ it("native refresh updates the exact remote account snapshot without selecting i
   await act(async () => view.app().connect(second)); await act(async () => finish()); await rejected;
   expect(view.report).toHaveBeenCalledTimes(reportCalls);
   expect(view.refreshes.at(-1)).toEqual({ profileId: first.id, backendId: "backend", providerId: "account" });
+});
+
+it("takes the remote plugin's base pool from its owner gateway and drops a late plugin identity when the active owner changes", async () => {
+  const view = await mount();
+  await vi.waitFor(() => expect(view.app().state.nativeTaskStatusLiveSources?.some(source => source.profile.id === second.id)).toBe(true));
+  const sources = desktopMenuBarSources(view.app().state), remote = sources.find(source => source.epoch !== undefined)!;
+  const value = await view.app().readDesktopMenuBarUsage!(remote, new AbortController().signal);
+  expect([...value.pluginQuotas!.byRoute.values()][0]?.accounts[0]?.account).toBe(second.name);
+  expect(view.pluginReads).toEqual([{ owner: second.id, providerId: undefined, refresh: false }]);
+  expect(view.app().state.activeProfile?.id).toBe(first.id);
+  let release!: () => void; view.pluginWaits.set(first.id, new Promise(resolve => { release = resolve; }));
+  const original = sources.find(source => source.epoch === undefined)!;
+  const pending = view.app().readDesktopMenuBarUsage!(original, new AbortController().signal);
+  const rejected = expect(pending).rejects.toThrow("owner changed");
+  await vi.waitFor(() => expect(view.pluginReads.at(-1)).toEqual({ owner: first.id, providerId: "original-engine", refresh: false }));
+  await act(async () => view.app().connect(second));
+  release(); await rejected;
+  expect(view.pluginReads).toHaveLength(2);
 });

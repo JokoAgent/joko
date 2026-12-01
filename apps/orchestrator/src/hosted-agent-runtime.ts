@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BackendAdapter, BackendDescriptor, BlobRef, CapabilityManifest, ProviderModel, HostedExecution, NativeTextInferenceInput, BackgroundWorkflowReadInput, BackgroundTaskOutputResult } from "@joko/core";
-import type { HostedNativeInferenceRequest } from "@joko/adapter-hosted";
+import type { HostedEngineAccountCommand, HostedEngineAccountState, HostedNativeInferenceRequest } from "@joko/adapter-hosted";
 import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { HostedAgentStore, ProviderGroupUsageStore, type HostedNativeProviderGrantOwner, type OperationalStore } from "@joko/store";
@@ -30,11 +30,14 @@ export interface HostedAgentBackendFactory {
   readonly capabilities?: () => CapabilityManifest;
   readonly version?: () => string;
   readonly isolatedGuests?: () => boolean;
+  /** Plugin engines host ordinary paired tasks and explicitly isolated direct shares. */
+  readonly ordinaryTasksOnly?: true;
   readonly describe?: () => Pick<BackendDescriptor, "adapterKind" | "providers">;
   /** Current enabled, authenticated models on the actual native Provider node. */
   readonly models: () => readonly ProviderModel[];
   readonly create: (input: HostedAgentBackendCreation) => BackendAdapter | Promise<BackendAdapter>;
   readonly readWorkflowProgress?: (home: string, input: BackgroundWorkflowReadInput) => Promise<BackgroundTaskOutputResult>;
+  readonly readEngineAccount?: (sessionId: string, route: string, model: string, signal: AbortSignal) => Promise<HostedEngineAccountState | null>;
 }
 export interface HostedAgentBackendCreation {
   readonly home: string; readonly trust: "owner" | "guest"; readonly providerId: string;
@@ -64,7 +67,7 @@ export class HostedAgentRuntime {
   readonly settings: HostedAgentSettings;
   readonly slots: HostedAgentSessionSlots;
   readonly host: HostedAgentHost;
-  readonly #factories: ReadonlyMap<string, HostedAgentBackendFactory>;
+  readonly #factories: Map<string, HostedAgentBackendFactory>;
   readonly #options: HostedAgentRuntimeOptions;
   readonly #derivations: HostedAgentDerivations;
   #endpoint?: HostedAgentLifecycleEndpointPort;
@@ -77,6 +80,15 @@ export class HostedAgentRuntime {
     if (this.#extensionSync && this.#extensionSync !== handler) throw new Error("The plugin sync owner is already installed."); this.#extensionSync = handler;
   }
   get endpoint(): HostedAgentLifecycleEndpointPort { return this.#endpoint ?? this.host; }
+  registerTaskEngine(factory: HostedAgentBackendFactory): () => void {
+    if (factory.ordinaryTasksOnly !== true || this.#factories.has(factory.backendId)) throw new Error("The hosted task engine already has an owner.");
+    this.#factories.set(factory.backendId, factory);
+    return () => {
+      if (this.#factories.get(factory.backendId) !== factory) return;
+      this.#factories.delete(factory.backendId);
+      void this.endpoint.sweep().catch(() => {});
+    };
+  }
   installEndpoint(endpoint: HostedAgentLifecycleEndpointPort): void {
     if (this.#endpoint && this.#endpoint !== endpoint) throw new Error("The native endpoint owner is already installed."); this.#endpoint = endpoint;
   }
@@ -112,6 +124,7 @@ export class HostedAgentRuntime {
     this.host = new HostedAgentHost({ authorize: this.#authorize, infer: this.#infer, authorizeInference: this.#inferenceAccess,
       providerIdleMinutes: () => this.settings.providerIdleMinutes(),
       readWorkflowProgress: (principal, command, signal) => workflow.read(principal, command, signal),
+      readEngineAccount: (principal, command, signal) => this.#readEngineAccount(principal, command, signal),
       manageDerivation: (principal, command) => derivations.manage(principal, command, AbortSignal.timeout(25_000)) });
   }
   connectOptions(): HostedAgentConnectOptions {
@@ -163,7 +176,7 @@ export class HostedAgentRuntime {
         principal.assertCurrent();
         if (!principal.localApplication || principal.trust !== "guest") throw new HostedAgentHostError("ACCESS_DENIED");
         const backends = [...this.#factories.values()].flatMap(factory => {
-          if (factory.isolatedGuests?.() !== true) return [];
+          if (factory.ordinaryTasksOnly || factory.isolatedGuests?.() !== true) return [];
           const models = factory.models();
           const providers = factory.providerIds().flatMap(providerId => {
             const matching = models.filter(model => model.providerId === providerId);
@@ -235,7 +248,7 @@ export class HostedAgentRuntime {
   }
   /** Exact public Provider snapshot for an already remote-enabled native factory. */
   shareableProvider(backendId: string, providerId: string) {
-    const grouped = this.#options.resolveSharedProvider?.(backendId, providerId);
+    const grouped = this.#factories.get(backendId)?.ordinaryTasksOnly ? undefined : this.#options.resolveSharedProvider?.(backendId, providerId);
     if (grouped) {
       const assertComputer = this.settings.captureComputer(), assertProvider = this.settings.captureProvider(backendId, providerId);
       const assertCurrent = () => { assertComputer(); assertProvider(); grouped.assertCurrent(); };
@@ -274,6 +287,33 @@ export class HostedAgentRuntime {
     return new ProviderGroupUsageStore(this.#options.store, `provider-sharing:${this.#options.nodeId ?? "node"}`)
       .rows({ group: { backendId, providerId }, partyId: memberId, fromDay });
   }
+  async #readEngineAccount(principal: HostedAgentPrincipal, command: HostedEngineAccountCommand, signal: AbortSignal): Promise<HostedEngineAccountState | null> {
+    const factory = this.#factories.get(command.backendId);
+    if (principal.trust !== "owner" || principal.providerGrant || principal.localApplication || command.providerId !== command.backendId) {
+      throw new HostedAgentHostError("ACCESS_DENIED");
+    }
+    if (!factory?.ordinaryTasksOnly || !factory.readEngineAccount) return null;
+    const access = this.captureWorkflowReadAccess(principal, command);
+    const assertRoute = () => {
+      access(); signal.throwIfAborted(); this.assertGuestSelection(principal, command);
+      if (this.#factories.get(command.backendId) !== factory || !factory.models().some(model => model.providerId === command.providerId && model.modelId === command.modelId)) {
+        throw new HostedAgentHostError("UNAVAILABLE");
+      }
+    };
+    assertRoute();
+    const store = new HostedAgentStore(this.#options.store), key = store.key({ authorityId: principal.id, deviceId: principal.deviceId, trust: principal.trust,
+      backendId: command.backendId, sessionId: command.sessionId, targetId: command.targetId, nativeSessionId: command.nativeSessionId });
+    const original = store.find(key), binding = original?.binding;
+    if (!original || !binding || original.derivation || original.owner.providerGrant || (original.state !== "ready" && original.state !== "closed")) return null;
+    const result = await factory.readEngineAccount(`hosted-session:${key}`, command.providerId, command.modelId, signal);
+    assertRoute();
+    const current = store.assertLease(key, original.leaseId);
+    if (current.derivation || current.owner.providerGrant || current.state !== original.state || current.storageKey !== original.storageKey
+      || current.binding?.opaqueRef !== binding.opaqueRef || current.binding.nativeSessionId !== binding.nativeSessionId || current.binding.generation !== binding.generation) {
+      throw new HostedAgentHostError("CONFLICT");
+    }
+    return result;
+  }
   captureWorkflowReadAccess(principal: HostedAgentPrincipal, input: Pick<HostedAgentOpen, "backendId" | "providerId">): () => void {
     const generation = this.#options.store.getBackend(input.backendId).descriptor.instanceGeneration;
     const computer = this.settings.captureComputer(), provider = this.settings.captureProvider(input.backendId, input.providerId);
@@ -307,7 +347,7 @@ export class HostedAgentRuntime {
   }
   readonly #inferenceAccess = (principal: HostedAgentPrincipal, request: HostedNativeInferenceRequest): (() => void) => {
     const factory = this.#factories.get(request.backendId);
-    if (!factory || !this.#options.inferNativeText || principal.trust === "guest" && factory.isolatedGuests?.() !== true) throw new HostedAgentHostError("UNAVAILABLE");
+    if (!factory || factory.ordinaryTasksOnly || !this.#options.inferNativeText || principal.trust === "guest" && factory.isolatedGuests?.() !== true) throw new HostedAgentHostError("UNAVAILABLE");
     const assertComputer = this.settings.captureComputer(), assertProvider = this.settings.captureProvider(request.backendId, request.providerId);
     return () => {
       principal.assertCurrent(); principal.providerGrant?.assertCurrent(); assertComputer(); assertProvider();
@@ -345,12 +385,15 @@ export class HostedAgentRuntime {
     if (principal.localApplication) return this.#authorizeLocalApplication(principal, input);
     const assertComputer = this.settings.captureComputer(), factory = this.#factories.get(input.backendId);
     if (!factory) throw new HostedAgentHostError("UNAVAILABLE");
+    if (factory.ordinaryTasksOnly && (input.groupMember || input.groupSwitch || principal.providerGrant?.groupMember ||
+      principal.trust === "guest" && (!principal.providerGrant?.recipient || factory.isolatedGuests?.() !== true))) throw new HostedAgentHostError("ACCESS_DENIED");
     this.assertGuestSelection(principal, input);
     // An owner may change among its explicitly remote-enabled Providers. A
     // shared grant supplies only its selected Provider to a dedicated factory.
     const providerIds = principal.trust === "guest" ? [input.providerId] : factory.providerIds().filter(providerId => this.settings.providerEnabled(input.backendId, providerId));
     const permissions = new Map(providerIds.map(providerId => [providerId, this.settings.captureProvider(input.backendId, providerId)]));
     const assertModelAllowed = (providerId: string, modelId: string) => {
+      if (this.#factories.get(input.backendId) !== factory) throw new HostedAgentHostError("UNAVAILABLE");
       this.assertGuestSelection(principal, { backendId: input.backendId, providerId, modelId });
       assertComputer(); const assertProvider = permissions.get(providerId); if (!assertProvider) throw new HostedAgentHostError("ACCESS_DENIED"); assertProvider();
       if (!factory.models().some(model => model.providerId === providerId && model.modelId === modelId)) throw new HostedAgentHostError("UNAVAILABLE");
@@ -378,7 +421,7 @@ export class HostedAgentRuntime {
 
   #authorizeLocalApplication(principal: HostedAgentPrincipal, input: HostedAgentOpen): ReturnType<HostedAgentHostOptions["authorize"]> {
     const factory = this.#factories.get(input.backendId);
-    if (principal.trust !== "guest" || !factory || factory.isolatedGuests?.() !== true) throw new HostedAgentHostError("ACCESS_DENIED");
+    if (principal.trust !== "guest" || !factory || factory.ordinaryTasksOnly || factory.isolatedGuests?.() !== true) throw new HostedAgentHostError("ACCESS_DENIED");
     const generation = this.#options.store.getBackend(input.backendId).descriptor.instanceGeneration;
     const assertModelAllowed = (providerId: string, modelId: string) => {
       principal.assertCurrent();

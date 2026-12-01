@@ -55,6 +55,23 @@ export interface ExtensionTaskEngineDescriptor {
   readonly protocol: string;
   /** Inspected package-relative Node entry, separate from the Pi extension. */
   readonly entry: string;
+  /** The packaged engine disables model-machine file and shell tools in this mode. */
+  readonly remoteWorkspace?: true;
+  /** The engine additionally isolates the model-machine user's personal configuration. */
+  readonly guestWorkspace?: true;
+  readonly accountWorker?: ExtensionEngineAccountWorker;
+}
+
+export interface ExtensionEngineAccountWorker {
+  readonly entry: string;
+  readonly reportsUsage?: true;
+  /** An empty list reports only the original login's identity. */
+  readonly methods?: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly kind: "browser" | "secret";
+    readonly secretLabel?: string;
+  }[];
 }
 
 export const EXTENSION_NODE_PERMISSION_ID = "runtime-node-worker";
@@ -204,6 +221,12 @@ export function parseExtensionSurfaceManifest(
     if (taskEngines?.some(engine => discoveredEntries.has(engine.entry) || !discoveredFiles.has(engine.entry))) {
       throw new Error("Task engines must use inspected Node files separate from the package's Pi extensions.");
     }
+    for (const engine of taskEngines ?? []) {
+      const worker = engine.accountWorker?.entry;
+      if (worker && (!discoveredFiles.has(worker) || discoveredEntries.has(worker) || taskEngines!.some(item => item.entry === worker))) {
+        throw new Error("The engine account worker must be a separate inspected Node entry.");
+      }
+    }
     const nodeEntry = runtime?.node?.entry;
     if (nodeEntry !== undefined && (discoveredEntries.has(nodeEntry) || !discoveredFiles.has(nodeEntry)
       || taskEngines?.some(engine => engine.entry === nodeEntry))) throw new Error("Extension Node worker must name a separate packaged file.");
@@ -230,7 +253,7 @@ export function parseExtensionTaskEngines(value: unknown): readonly ExtensionTas
   }
   const engines = value.map(item => {
     const engine = requirePlainObject(item, "Extension task engine");
-    requireExactKeys(engine, ["id", "name", "description", "protocol", "entry"], ["id", "name", "protocol", "entry"], "Extension task engine");
+    requireExactKeys(engine, ["id", "name", "description", "protocol", "entry", "accountWorker", "remoteWorkspace", "guestWorkspace"], ["id", "name", "protocol", "entry"], "Extension task engine");
     const { id, name, description, protocol } = engine;
     if (typeof id !== "string" || !/^[a-z][a-z0-9-]{0,31}$/u.test(id) ||
       typeof name !== "string" || name.trim() !== name || name.length === 0 || name.length > 64 || FORBIDDEN_TEXT.test(name) ||
@@ -241,12 +264,41 @@ export function parseExtensionTaskEngines(value: unknown): readonly ExtensionTas
     }
     const entry = requirePortablePath(engine.entry, "Extension task engine entry");
     if (!/\.(?:js|mjs|cjs)$/u.test(entry)) throw new Error("Task engines require a packaged JavaScript entry.");
-    return { id, name, protocol, entry, ...(description === undefined ? {} : { description }) };
+    if (engine.remoteWorkspace !== undefined && engine.remoteWorkspace !== true ||
+      engine.guestWorkspace !== undefined && (engine.guestWorkspace !== true || engine.remoteWorkspace !== true)) {
+      throw new Error("The task engine's virtual workspace declaration is invalid.");
+    }
+    const accountWorker = engine.accountWorker === undefined ? undefined : parseAccountWorker(engine.accountWorker);
+    return { id, name, protocol, entry, ...(description === undefined ? {} : { description }), ...(accountWorker ? { accountWorker } : {}),
+      ...(engine.remoteWorkspace === true ? { remoteWorkspace: true as const } : {}), ...(engine.guestWorkspace === true ? { guestWorkspace: true as const } : {}) };
   });
   if (new Set(engines.map(engine => engine.id)).size !== engines.length) {
     throw new Error("Extension task engine IDs must be unique.");
   }
   return engines;
+}
+
+function parseAccountWorker(value: unknown): ExtensionEngineAccountWorker {
+  const raw = requirePlainObject(value, "Task engine account worker");
+  requireExactKeys(raw, ["entry", "reportsUsage", "methods"], ["entry"], "Task engine account worker");
+  const entry = requirePortablePath(raw.entry, "Task engine account entry");
+  if (!/\.(?:js|mjs|cjs)$/u.test(entry) || raw.reportsUsage !== undefined && raw.reportsUsage !== true
+    || raw.methods === undefined && !raw.reportsUsage) throw new Error("Invalid task engine account worker capabilities.");
+  if (raw.methods === undefined) return { entry, reportsUsage: true };
+  if (!Array.isArray(raw.methods) || raw.methods.length > 4) throw new Error("Invalid task engine account methods.");
+  const label = (text: unknown): text is string => typeof text === "string" && text.length > 0 && text.length <= 64 && text.trim() === text && !FORBIDDEN_TEXT.test(text);
+  const methods: Array<NonNullable<ExtensionEngineAccountWorker["methods"]>[number]> = [];
+  for (const item of raw.methods) {
+    const method = requirePlainObject(item, "Task engine sign-in method");
+    requireExactKeys(method, ["id", "label", "kind", "secretLabel"], ["id", "label", "kind"], "Task engine sign-in method");
+    if (typeof method.id !== "string" || !/^[a-z0-9][a-z0-9-]{0,31}$/u.test(method.id) || !label(method.label)
+      || typeof method.kind !== "string" || method.secretLabel !== undefined && !label(method.secretLabel)) throw new Error("Invalid task engine sign-in method.");
+    if (methods.some(existing => existing.id === method.id)) throw new Error("Task engine sign-in methods must be unique.");
+    if (method.kind === "browser" || method.kind === "secret") {
+      methods.push({ id: method.id, kind: method.kind, label: method.label, ...(method.kind !== "secret" || method.secretLabel === undefined ? {} : { secretLabel: method.secretLabel }) });
+    }
+  }
+  return { entry, methods, ...(raw.reportsUsage === true ? { reportsUsage: true } : {}) };
 }
 
 export function parseExtensionRuntime(value: unknown, taskViewAvailable = false): ExtensionRuntimeDescriptor {

@@ -13,7 +13,12 @@ import type { HostedMcpCatalog, HostedMcpFrame, HostedMcpRequest } from "./hoste
 type NativeFrame = Extract<HostedMcpFrame, { kind: "native_call" }>;
 interface Pipe { readonly id: string; readonly transport: Transport; readonly abort: AbortController; readonly settled: Promise<void>; close(): Promise<void> }
 interface RootCall { readonly requestId: string; readonly serverId: string; readonly toolName: string; readonly arguments: Readonly<Record<string, unknown>>; readonly assertCurrent: () => void; readonly expiresAt: number }
-interface CodexRoute { readonly input: CodexMcpSessionInput; readonly serverId: string; readonly transports: Map<string, { readonly transport: StreamableHTTPServerTransport; readonly pipe: Pipe }>; active: boolean }
+interface NativeHttpRoute {
+  readonly serverId: string; readonly assertCurrent: () => void; readonly signal: AbortSignal; readonly bearer?: Buffer;
+  readonly native: (frame: NativeFrame) => Promise<void>;
+  readonly transports: Map<string, { readonly transport: StreamableHTTPServerTransport; readonly pipe: Pipe }>;
+  active: boolean;
+}
 interface HostedAgentNativeMcpOptions { readonly owner: { readonly sessionId: string; readonly targetId: string; readonly generation: number };
   readonly execute: (request: HostedMcpRequest, signal: AbortSignal) => Promise<Record<string, unknown>>; readonly signal: AbortSignal; readonly assertCurrent: () => void }
 const MAXIMUM_BYTES = 2 * 1024 * 1024;
@@ -29,7 +34,7 @@ export class HostedAgentNativeMcp {
   readonly #roots = new Map<string, RootCall>();
   readonly #pipes = new Set<Pipe>();
   readonly #modelCalls = new Map<string, NativeFrame>();
-  readonly #codex = new Map<string, CodexRoute>();
+  readonly #routes = new Map<string, NativeHttpRoute>();
   readonly #lifetime = new AbortController();
   readonly #httpRequests = new Set<AbortController>();
   #origin = "";
@@ -87,18 +92,40 @@ export class HostedAgentNativeMcp {
     } };
   }
   async codex(input: CodexMcpSessionInput): Promise<CodexMcpRuntimeLease> {
-    this.#owner(input); input.assertSessionCurrent(); let released = false;
+    return this.#openRoutes(input, input.signal ?? this.options.signal, input.assertSessionCurrent, async frame => {
+      const call = input.beginToolCall(nativeThreadId(frame.metadata), { requestId: frame.requestId, serverId: frame.serverId, toolName: frame.toolName });
+      try { call.assertCurrent(); call.signal.throwIfAborted(); call.assertNativeRoot?.();
+        await this.#call({ kind: "call", requestId: frame.requestId, serverId: frame.serverId, toolName: frame.toolName, arguments: frame.arguments,
+          root: call.assertNativeRoot !== undefined, modelCallId: frame.callId }, call.signal); call.assertCurrent();
+      } finally { call.release(); }
+    });
+  }
+  acp(owner: HostedAgentNativeMcpOptions["owner"], signal: AbortSignal, assertCurrent: () => void) {
+    const bearer = randomBytes(32).toString("base64url");
+    const lease = this.#openRoutes(owner, signal, assertCurrent, async frame => {
+      // ACP does not attest a native root caller through model-supplied MCP metadata.
+      assertCurrent(); await this.#call({ kind: "call", requestId: frame.requestId, serverId: frame.serverId, toolName: frame.toolName,
+        arguments: frame.arguments, root: false, modelCallId: frame.callId }, signal);
+      assertCurrent();
+    }, Buffer.from("Bearer " + bearer));
+    return { servers: lease.routes.map(route => ({ type: "http" as const, name: route.name, url: route.url,
+      headers: [{ name: "Authorization", value: "Bearer " + bearer }] })), release: lease.release };
+  }
+  #openRoutes(owner: HostedAgentNativeMcpOptions["owner"], signal: AbortSignal, assertSessionCurrent: () => void,
+    native: NativeHttpRoute["native"], bearer?: Buffer): CodexMcpRuntimeLease {
+    this.#owner(owner); assertSessionCurrent(); let released = false;
     const paths: string[] = [], servers = new Set([...this.#catalog.tools.map(tool => tool.serverId), ...this.#catalog.modelServerIds]);
-    const assert = () => { this.#owner(input); input.signal?.throwIfAborted(); input.assertSessionCurrent(); if (released) throw new Error("The native MCP thread retired."); };
-    const routes = [...servers].map(serverId => { const path = "/mcp/" + randomUUID(); paths.push(path); this.#codex.set(path, { input, serverId, transports: new Map(), active: true });
+    const assert = () => { this.#owner(owner); signal.throwIfAborted(); assertSessionCurrent(); if (released) throw new Error("The native MCP route retired."); };
+    const routes = [...servers].map(serverId => { const path = "/mcp/" + randomUUID(); paths.push(path);
+      this.#routes.set(path, { serverId, signal, assertCurrent: assert, native, ...(bearer ? { bearer } : {}), transports: new Map(), active: true });
       return { serverId, name: "joko_source_" + createHash("sha256").update(serverId).digest("hex").slice(0, 24), url: this.#origin + path }; });
     return { routes, assertCurrent: assert, release: async () => { if (released) return; released = true;
-      const pending: Promise<void>[] = []; for (const path of paths) { const route = this.#codex.get(path); this.#codex.delete(path); if (route) { route.active = false; for (const item of route.transports.values()) pending.push(item.pipe.close()); } }
+      const pending: Promise<void>[] = []; for (const path of paths) { const route = this.#routes.get(path); this.#routes.delete(path); if (route) { route.active = false; for (const item of route.transports.values()) pending.push(item.pipe.close()); } }
       await Promise.all(pending);
     } };
   }
   async close(): Promise<void> {
-    if (this.#closed) return; this.#closed = true; this.#lifetime.abort(); this.#roots.clear(); this.#codex.clear();
+    if (this.#closed) return; this.#closed = true; this.#lifetime.abort(); this.#roots.clear(); this.#routes.clear();
     for (const abort of this.#httpRequests) abort.abort();
     await Promise.allSettled([...this.#pipes].map(pipe => pipe.close())); this.#server.closeAllConnections();
     if (this.#server.listening) await new Promise<void>(resolve => this.#server.close(() => resolve()));
@@ -162,22 +189,20 @@ export class HostedAgentNativeMcp {
         const result = await this.#call({ kind: "call", requestId: value.requestId, serverId: value.serverId, toolName: value.toolName, arguments: arguments_, root: proof !== undefined }, signal);
         proof?.assertCurrent(); if (!response.destroyed) response.setHeader("content-type", "application/json").end(JSON.stringify(result)); return;
       }
-      const route = this.#codex.get(path); if (!route || !route.active) throw new Error("The native MCP route is unavailable.");
-      this.#owner(route.input); route.input.assertSessionCurrent(); route.input.signal?.throwIfAborted();
+      const route = this.#routes.get(path); if (!route || !route.active) throw new Error("The native MCP route is unavailable.");
+      if (route.bearer) {
+        const supplied = Buffer.from(request.headers.authorization ?? "");
+        if (route.bearer.length !== supplied.length || !timingSafeEqual(supplied, route.bearer)) { response.writeHead(403).end(); return; }
+      }
+      route.assertCurrent();
       const sessionId = request.headers["mcp-session-id"]; if (sessionId !== undefined && typeof sessionId !== "string") throw new Error("The MCP session is invalid.");
       let session = sessionId === undefined ? undefined : route.transports.get(sessionId);
       const body = request.method === "POST" ? await readBody(request) : undefined;
       if (!session && request.method === "POST" && isInitializeRequest(body)) {
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, onsessioninitialized: id => { route.transports.set(id, session!); } });
         transport.onclose = () => { if (transport.sessionId) route.transports.delete(transport.sessionId); };
-        const current = () => { this.#assert(); route.input.assertSessionCurrent(); if (!route.active) throw new Error("The native MCP route retired."); };
-        const pipe = await this.#connect(route.serverId, transport, async frame => {
-          const threadId = nativeThreadId(frame.metadata), call = route.input.beginToolCall(threadId, { requestId: frame.requestId, serverId: route.serverId, toolName: frame.toolName });
-          try { call.assertCurrent(); call.signal.throwIfAborted(); call.assertNativeRoot?.();
-            await this.#call({ kind: "call", requestId: frame.requestId, serverId: frame.serverId, toolName: frame.toolName, arguments: frame.arguments,
-              root: call.assertNativeRoot !== undefined, modelCallId: frame.callId }, call.signal); call.assertCurrent();
-          } finally { call.release(); }
-        }, route.input.signal ?? this.options.signal, current); session = { transport, pipe };
+        const pipe = await this.#connect(route.serverId, transport, route.native, route.signal, route.assertCurrent);
+        session = { transport, pipe };
       }
       if (!session) { response.writeHead(400).end(); return; }
       await session.transport.handleRequest(request, response, body);

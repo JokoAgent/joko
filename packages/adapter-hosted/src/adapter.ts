@@ -7,7 +7,7 @@ import type { AdapterContext, BackendAdapter, BackendDescriptor, BlobRef, Create
   NativeSessionNavigation, NativeSessionNavigationResult, NativeSessionState, PromptInput, ProviderModel, RuntimeCommand, RuntimeResource,
   RuntimeToolCatalog, SessionTree, SubagentControlInput, TargetDescriptor, UserShellInput, UserShellResult, NativeTextInferenceInput,
   ProviderAccountUsageSnapshot } from "@joko/core";
-import type { HostedNativeCommand, HostedNativeOpen, HostedNativeDerivationLifecycle } from "./protocol.js";
+import type { HostedEngineAccountCommand, HostedEngineAccountState, HostedNativeCommand, HostedNativeOpen, HostedNativeDerivationLifecycle } from "./protocol.js";
 import type { BackgroundWorkflowReadInput } from "@joko/core";
 import { JokoError, toPublicError } from "@joko/core";
 import type { HostedAgentConnectionPool } from "./connection-pool.js";
@@ -16,7 +16,9 @@ const identity = z.string().min(1).max(512).refine(value => !/[\0\r\n]/u.test(va
 const sourceSchema = z.strictObject({ controllerDeviceId: identity, targetDeviceId: identity, backendId: identity });
 const bindingSchema = z.strictObject({ format: z.literal(1), backendId: identity, source: sourceSchema,
   sessionId: identity, targetId: identity, nativeSessionId: identity, providerId: identity });
+const engineAccountState = z.strictObject({ number: z.number().int().min(0).max(32), disabled: z.boolean(), blocked: z.boolean(), available: z.boolean() });
 type SourceBinding = z.infer<typeof bindingSchema>;
+type HostedCreation = Pick<CreateNativeSessionInput, "permissionMode" | "fastMode" | "effort" | "name" | "assertNativeCreationCurrent">;
 export type HostedAgentDeviceSource = z.infer<typeof sourceSchema>;
 export interface HostedAgentSourceController {
   start(): Promise<void>;
@@ -40,6 +42,9 @@ export interface HostedAgentSourceConnection {
   readonly close: () => Promise<void>;
 }
 export interface HostedAgentSourceAdapterOptions {
+  /** Source may fence a native write only when the physical engine can inspect persisted input history. */
+  readonly nativeHistory?: boolean;
+  readonly readEngineAccount?: (command: HostedEngineAccountCommand, signal: AbortSignal) => Promise<unknown>;
   readonly readWorkflowProgress?: (command: Extract<HostedNativeCommand, { kind: "workflow_progress" }>, input: BackgroundWorkflowReadInput) => Promise<BackgroundTaskOutputResult>;
   readonly readAccountUsage?: (providerId: string, signal?: AbortSignal) => Promise<ProviderAccountUsageSnapshot>;
   readonly inferNativeText?: (input: NativeTextInferenceInput) => Promise<string>;
@@ -87,7 +92,10 @@ interface ActiveSourceSession {
  * The captured native-only connection is supplied by the Device route owner. */
 export class HostedAgentSourceAdapter implements BackendAdapter {
   readonly id: string;
+  readonly readEngineAccount?: (context: AdapterContext) => Promise<HostedEngineAccountState | null>;
   readonly getBackgroundWorkflowProgress?: (input: BackgroundWorkflowReadInput) => Promise<BackgroundTaskOutputResult>;
+  readonly sendWithDurableNativeDispatchFence?: NonNullable<BackendAdapter["sendWithDurableNativeDispatchFence"]>;
+  readonly getNativeHistoryProjection?: NonNullable<BackendAdapter["getNativeHistoryProjection"]>;
   readonly readAccountUsage?: HostedAgentSourceAdapterOptions["readAccountUsage"];
   readonly #options: HostedAgentSourceAdapterOptions;
   readonly #sessions = new Map<string, ActiveSourceSession>();
@@ -97,7 +105,25 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
   constructor(options: HostedAgentSourceAdapterOptions) {
     identity.parse(options.id); sourceSchema.parse(options.source);
     this.id = options.id; this.#options = { ...options, source: Object.freeze(sourceSchema.parse(options.source)) };
+    if (options.nativeHistory !== false) {
+      this.sendWithDurableNativeDispatchFence = (input, context, persist) => this.#send(input, context, persist);
+      this.getNativeHistoryProjection = async context => {
+        const active = this.#active(context);
+        return active.controller.projectHistory(await this.#call(active, { kind: "history" }, context) as NativeHistoryProjection);
+      };
+    }
     if (options.readWorkflowProgress) this.getBackgroundWorkflowProgress = input => this.#readWorkflowProgress(input);
+    const readEngineAccount = options.readEngineAccount;
+    if (readEngineAccount) this.readEngineAccount = async context => {
+      this.#check(context);
+      if (!context.binding || !context.modelSelection || context.target.remoteWorkspace) return null;
+      const source = this.#parse(context.binding, context), { providerId, modelId } = context.modelSelection;
+      if (source.providerId !== providerId || !modelId) return null;
+      const result = await readEngineAccount({ kind: "engine_account_state", backendId: source.source.backendId,
+        providerId, modelId, sessionId: source.sessionId, targetId: source.targetId, nativeSessionId: source.nativeSessionId }, context.signal);
+      this.#check(context);
+      return result === null ? null : engineAccountState.parse(result);
+    };
     const readAccountUsage = options.readAccountUsage;
     if (readAccountUsage) this.readAccountUsage = async (providerId, signal) => {
       this.#assertOpen(); signal?.throwIfAborted();
@@ -146,7 +172,8 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
       context.generation, context.operationId ?? "create"])).digest("hex");
     const binding = this.#binding({ ...context, modelSelection: { providerId: input.providerId, modelId: input.modelId } }, nativeSessionId);
     await this.#activate(binding, { ...context, modelSelection: { providerId: input.providerId, modelId: input.modelId } }, "create",
-      { permissionMode: input.permissionMode, fastMode: input.fastMode, ...(input.name === undefined ? {} : { name: input.name }),
+      { permissionMode: input.permissionMode, fastMode: input.fastMode, ...(input.assertNativeCreationCurrent ? { assertNativeCreationCurrent: input.assertNativeCreationCurrent } : {}),
+        ...(input.name === undefined ? {} : { name: input.name }),
         ...(input.effort === undefined ? {} : { effort: input.effort }) });
     return binding;
   }
@@ -165,8 +192,6 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
     await this.#close(active);
   }
   async send(input: PromptInput, context: AdapterContext): Promise<void> { await this.#send(input, context); }
-  async sendWithDurableNativeDispatchFence(input: PromptInput, context: AdapterContext,
-    persistFence: (preparation: DurableNativeDispatchPreparation) => Promise<void>): Promise<void> { await this.#send(input, context, persistFence); }
   async abort(context: AdapterContext): Promise<void> { const active = this.#active(context); active.controller.abortPending(); await this.#call(active, { kind: "abort" }, context); }
   async setModel(providerId: string, modelId: string, context: AdapterContext): Promise<ProviderModel> {
     return await this.#call(this.#active(context), { kind: "set_model", providerId, modelId }, context) as ProviderModel;
@@ -204,9 +229,6 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
   }
   async getRuntimeTools(context: AdapterContext): Promise<RuntimeToolCatalog> { return await this.#call(this.#active(context), { kind: "tools" }, context) as RuntimeToolCatalog; }
   async getTree(context: AdapterContext): Promise<SessionTree> { return await this.#call(this.#active(context), { kind: "tree" }, context) as SessionTree; }
-  async getNativeHistoryProjection(context: AdapterContext): Promise<NativeHistoryProjection> {
-    const active = this.#active(context); return active.controller.projectHistory(await this.#call(active, { kind: "history" }, context) as NativeHistoryProjection);
-  }
   async executeUserShell(input: UserShellInput, context: AdapterContext): Promise<UserShellResult> { return await this.#call(this.#active(context), { kind: "shell", input }, context) as UserShellResult; }
   async abortUserShell(context: AdapterContext): Promise<void> { await this.#call(this.#active(context), { kind: "abort_shell" }, context); }
   async controlSubagent(input: SubagentControlInput, context: AdapterContext): Promise<void> { await this.#call(this.#active(context), { kind: "control_subagent", input }, context); }
@@ -332,7 +354,7 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
     return value;
   }
   #activate(binding: NativeSessionBinding, context: AdapterContext, start: "create" | "resume",
-    creation?: Pick<CreateNativeSessionInput, "permissionMode" | "fastMode" | "effort" | "name">): Promise<ActiveSourceSession> {
+    creation?: HostedCreation): Promise<ActiveSourceSession> {
     this.#check(context); this.#parse(binding, context);
     const current = this.#sessions.get(context.sessionId);
     if (current && !current.failure && !current.idleClosed && !current.idleRelease && !(start === "resume" && current.binding.opaqueRef === binding.opaqueRef
@@ -350,7 +372,7 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
     this.#opening.set(context.sessionId, opening); return opening;
   }
   async #open(binding: NativeSessionBinding, context: AdapterContext, start: "create" | "resume",
-    creation?: Pick<CreateNativeSessionInput, "permissionMode" | "fastMode" | "effort" | "name">): Promise<ActiveSourceSession> {
+    creation?: HostedCreation): Promise<ActiveSourceSession> {
     await this.#options.connectionPool?.beforeOpen();
     try { return await this.#openOnce(binding, context, start, creation); }
     catch (error) {
@@ -359,7 +381,7 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
     }
   }
   async #openOnce(binding: NativeSessionBinding, context: AdapterContext, start: "create" | "resume",
-    creation?: Pick<CreateNativeSessionInput, "permissionMode" | "fastMode" | "effort" | "name">): Promise<ActiveSourceSession> {
+    creation?: HostedCreation): Promise<ActiveSourceSession> {
     const saved = this.#parse(binding, context), runId = randomUUID();
     let connection: HostedAgentSourceConnection;
     try { connection = await this.#options.capture(runId, context); }
@@ -372,12 +394,13 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
       const policy = this.#options.readPolicy(context), workspace = await this.#options.workspace(context);
       const groupSwitch = this.#options.takeGroupSwitch?.(context);
       const groupMember = this.#options.isGroupMember?.(context) === true;
+      creation?.assertNativeCreationCurrent?.();
       const opened = await connection.client.open({ runId, nativeSessionId: saved.nativeSessionId, start, sessionId: context.sessionId, targetId: context.target.id,
         generation: context.generation, backendId: this.#options.source.backendId, providerId: selection.providerId, modelId: selection.modelId,
         ...(creation?.name === undefined ? {} : { name: creation.name }), ...(groupSwitch === undefined ? {} : { groupSwitch }), ...(groupMember ? { groupMember: true } : {}),
         permissionMode: creation?.permissionMode ?? policy.permissionMode, fastMode: creation?.fastMode ?? policy.fastMode,
         ...((creation?.effort ?? policy.effort) === undefined ? {} : { effort: creation?.effort ?? policy.effort }), workspace }, context.signal);
-      this.#check(context); connection.assertCurrent();
+      this.#check(context); connection.assertCurrent(); creation?.assertNativeCreationCurrent?.();
       const controller = connection.createController({ runId, shadow: opened.virtualRoot, context, binding: () => binding });
       controller.registerOperation(runId, context);
       active = { binding, context, runId, connection, controller, shadow: opened.virtualRoot, busy: 0, lastActivity: Date.now() }; this.#sessions.set(context.sessionId, active);
@@ -396,7 +419,7 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
         } else unavailable(new Error("The original native runtime ended."));
       }, unavailable).catch(() => {});
       await connection.client.call(runId, randomUUID(), { kind: "state" }, context.signal);
-      this.#check(context); connection.assertCurrent(); if (active.failure) throw active.failure;
+      this.#check(context); connection.assertCurrent(); creation?.assertNativeCreationCurrent?.(); if (active.failure) throw active.failure;
       active.unregisterPool = this.#options.connectionPool?.register({ occupiesSlot: () => !running.idleClosed,
         isIdle: () => !running.failure && !running.closing && running.busy === 0, lastActivityAt: () => running.lastActivity,
         release: minutes => this.#releaseIdle(running, minutes) });

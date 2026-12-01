@@ -1,0 +1,260 @@
+import { OperationalStore } from "@joko/store";
+import { expect, it, vi } from "vitest";
+import { EngineAccountUnavailable, ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
+import { ExtensionEngineAccountWorker } from "./extension-engine-account-worker.js";
+import { readSharedEngineQuota } from "./extension-engine-shared-quota.js";
+import { parseExtensionTaskEngines } from "./extension-surface-manifest.js";
+
+it("preserves supported login methods in newer account manifests without granting an unknown kind", () => {
+  const engine = { id: "fixture", name: "Fixture", protocol: "acp", entry: "lib/task.mjs" };
+  const accountWorker = { entry: "lib/accounts.mjs", methods: [
+    { id: "device", label: "Future", kind: "future" }, { id: "1-key", label: "Key", kind: "secret", secretLabel: "Token" },
+    { id: "browser", label: "Sign in", kind: "browser", secretLabel: "Ignored" }
+  ] };
+  expect(parseExtensionTaskEngines([{ ...engine, accountWorker }])[0]?.accountWorker?.methods).toEqual([
+    { id: "1-key", label: "Key", kind: "secret", secretLabel: "Token" }, { id: "browser", label: "Sign in", kind: "browser" }]);
+  expect(() => parseExtensionTaskEngines([{ ...engine, accountWorker: { ...accountWorker, methods: [...accountWorker.methods, accountWorker.methods[1]] } }]))
+    .toThrow("unique");
+});
+
+it("keeps an old isolated login inaccessible after an engine is approved for original identity reads only", async () => {
+  const store = new OperationalStore(":memory:");
+  const backendId = "plugin-acp-" + "c".repeat(32), id = "account-" + "d".repeat(32), split = backendId + "-abcdef01";
+  const launch = vi.fn(async () => { throw Error("No account worker available"); });
+  const unused = () => { throw new Error("Unexpected credential access."); };
+  const pool = new ExtensionEngineAccountPool({ store, backendId, authority: "new-grant", harnessId: "engine", engineName: "Engine",
+    declaration: { entry: "worker.mjs", methods: [] }, directory: process.cwd(), assertCurrent() {}, onProvidersChanged() {},
+    credentials: { createUploadTicket: unused, consumeServiceInput: unused, redactText: text => text }, worker: new ExtensionEngineAccountWorker(launch) });
+  try {
+    store.setSetting("backend", backendId, "plugin-acp.accounts.v1", { format: 1, strategy: "order", providers: [{ id: split, strategy: "order" }],
+      accounts: [{ id: "default", paused: true }, { id, providerId: split, paused: false, identity: "Private login" }] });
+    store.setSetting("session", "previous-task", "plugin-acp.account-binding.v1", { backendId, accountId: id, providerId: split });
+    const signal = new AbortController().signal;
+    expect(pool.providers().map(provider => provider.id)).toEqual([backendId]);
+    await expect(pool.acquire("previous-task", "default", true, signal)).rejects.toBeInstanceOf(EngineAccountUnavailable);
+    await expect(pool.observe(id)).rejects.toBeInstanceOf(EngineAccountUnavailable);
+    await expect(pool.acquire("new-task", "default", false, signal, backendId)).resolves.toBeUndefined();
+    expect(launch).not.toHaveBeenCalled();
+    const publicView = await pool.view(false, undefined, signal);
+    expect(publicView.accounts.map(row => row.id)).toEqual(["default"]);
+    expect(publicView.methods).toEqual([]);
+    expect(publicView.accounts[0]?.paused).toBe(false);
+    expect(launch).toHaveBeenCalledOnce();
+  } finally { await pool.close(); store.close(); }
+});
+
+function probeFixture() {
+  const store = new OperationalStore(":memory:"), backendId = "plugin-acp-" + "c".repeat(32);
+  const unused = () => { throw new Error("Unexpected engine process or credential access."); };
+  const worker = new ExtensionEngineAccountWorker(unused);
+  const request = vi.spyOn(worker, "request");
+  const pool = new ExtensionEngineAccountPool({ store, backendId, authority: "grant", harnessId: "engine", engineName: "Engine",
+    declaration: { entry: "worker.mjs", reportsUsage: true, methods: [{ id: "browser", kind: "browser", label: "Sign in" }] },
+    directory: process.cwd(), assertCurrent() {}, onProvidersChanged() {},
+    credentials: { createUploadTicket: unused, consumeServiceInput: unused, redactText: text => text }, worker });
+  vi.spyOn(pool, "directory").mockImplementation(async id => id === "default" ? undefined : id);
+  return { pool, request, store, backendId, close: async () => { await pool.close(); store.close(); } };
+}
+const status = (name: string) => ({ state: "signed-in", identity: { name }, fingerprint: name });
+const quota = { updatedAt: 123000, windows: [{ label: "Plan", remainingPercent: 43 }] };
+
+it("publishes only current anonymous quota for accounts still serving the granted Provider after a probe", async () => {
+  const { pool, request, backendId, close } = probeFixture(), signal = new AbortController().signal;
+  const [active, moved, loggedOut, changed] = ["1", "2", "3", "4"].map(number => "account-" + number.repeat(32)) as [string, string, string, string];
+  const split = backendId + "-abcdef01", layout = { strategy: "order" as const, providers: [{ id: split, strategy: "order" as const }] };
+  const accounts = [{ id: "default", paused: true }, ...[active, moved, loggedOut, changed].map(id => ({ id, paused: false }))];
+  pool.save(accounts, layout); pool.identities.expectRelogin(changed, "Expected identity");
+  let markStarted!: () => void, finish!: () => void;
+  const started = new Promise<void>(resolve => { markStarted = resolve; }), gate = new Promise<void>(resolve => { finish = resolve; });
+  request.mockImplementation(async (method, params): ReturnType<ExtensionEngineAccountWorker["request"]> => {
+    if (typeof params !== "object" || Array.isArray(params) || !params.accountDir) throw Error("Unexpected account probe.");
+    if (method === "accountStatus") return params.accountDir === loggedOut ? { state: "signed-out" } : status("Private identity");
+    if (params.accountDir === moved) { markStarted(); await gate; }
+    return { updatedAt: 123000, windows: [{ label: "Expired", remainingPercent: 15, resetsAt: 100 },
+      { label: "Monthly", remainingPercent: 42, models: ["private.model"] }], balances: [{ currency: "EUR", amount: "750" }, { currency: "CNY", amount: "40.50" }] };
+  });
+  try {
+    const reading = readSharedEngineQuota(pool, backendId, signal);
+    await started; pool.save(accounts.map(row => row.id === moved ? { ...row, providerId: split } : row), layout); finish();
+    const views = await reading;
+    expect(views).toMatchObject([{ state: "ready", usage: { providerId: "shared-provider", buckets: [{ id: "window-1", displayName: "Monthly", primaryWindow: { usedPercent: 58 } }],
+      credits: { balance: "40.50 CNY" } } }]);
+    const publicText = JSON.stringify(views, (_, value) => typeof value === "bigint" ? value.toString() : value);
+    for (const privateValue of [backendId, active, moved, "Private identity", "private.model", "Expired", "EUR", "750"]) expect(publicText).not.toContain(privateValue);
+    pool.save(accounts.map(row => ({ ...row, paused: true })), layout);
+    expect(await readSharedEngineQuota(pool, backendId, signal)).toMatchObject([{ state: "unavailable" }]);
+    expect(await readSharedEngineQuota(undefined, backendId, signal)).toMatchObject([{ state: "unsupported" }]);
+  } finally { finish(); await close(); }
+});
+
+it("reports only a same-provider replacement for a remote native task and leaves the next assignment unconsumed", async () => {
+  const { pool, request, backendId, store, close } = probeFixture(), signal = new AbortController().signal;
+  const first = "account-" + "7".repeat(32), second = "account-" + "8".repeat(32), split = backendId + "-abcdef01";
+  const layout = { strategy: "rotate" as const, providers: [{ id: split, strategy: "order" as const }] };
+  const primary = { id: "default", paused: false }, a = { id: first, paused: false }, b = { id: second, paused: false };
+  request.mockImplementation(async (method, params) => {
+    if (typeof params !== "object" || Array.isArray(params)) throw Error("Missing account parameters.");
+    if (method === "usage") return params.accountDir ? quota : { updatedAt: 1, windows: [{ label: "Scoped", models: ["alpha"], remainingPercent: 0 }] };
+    return status(typeof params.accountDir === "string" ? params.accountDir : "original");
+  });
+  try {
+    pool.save([primary, a, b], layout);
+    for (let i = 0; i < 2; i++) expect(await pool.readHostedAccountState("task", backendId, "alpha", signal))
+      .toEqual({ number: 1, disabled: false, blocked: true, available: true });
+    expect(await pool.readHostedAccountState("task", backendId, "beta", signal)).toEqual({ number: 1, disabled: false, blocked: false, available: false });
+    const lease = await pool.acquire("new-task", "alpha", false, signal, backendId);
+    expect(lease?.id).toBe(first); lease!.release();
+    store.setSetting("session", "task", "plugin-acp.account-binding.v1", { backendId, providerId: backendId, accountId: first });
+    pool.save([primary, { ...a, paused: true, providerId: split }, { ...b, providerId: split }], layout);
+    expect(await pool.readHostedAccountState("task", backendId, "alpha", signal)).toEqual({ number: 1, disabled: true, blocked: false, available: false });
+    expect(await pool.readHostedAccountState("task", split, "alpha", signal)).toBe(null);
+    pool.save([primary, b], layout);
+    expect(await pool.readHostedAccountState("task", backendId, "alpha", signal)).toEqual({ number: 0, disabled: true, blocked: false, available: true });
+  } finally { await close(); }
+});
+
+it("reports an unassigned task without probing an account and fences a legacy read across a native account change", async () => {
+  const { pool, request, backendId, store, close } = probeFixture(), signal = new AbortController().signal;
+  const alias = "account-" + "3".repeat(32);
+  pool.save([{ id: "default", paused: false }, { id: alias, paused: false }]);
+  store.upsertBackend({ id: backendId, displayName: "Engine", version: "test", health: "healthy", adapterKind: "fixture", instanceGeneration: 0,
+    installationState: "installed", authenticationState: "authenticated", capabilities: new Map(), models: [], tools: [], diagnostics: [] });
+  store.upsertTarget({ id: "project", backendId, displayName: "Project", workspaceRoot: process.cwd(), managed: false, trusted: true });
+  for (const [id, nativeSessionId] of [["draft", undefined], ["legacy", "original-native-session"]] as const) {
+    store.createSession({ id, backendId, targetId: "project", title: id, binding: { opaqueRef: id, generation: 1, nativeSessionId },
+      pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+  }
+  let markStarted!: () => void, finish!: () => void;
+  const started = new Promise<void>(resolve => { markStarted = resolve; }), gate = new Promise<void>(resolve => { finish = resolve; });
+  let hold = false;
+  request.mockImplementation(async (method, params) => {
+    if (method === "usage") return quota;
+    if (typeof params !== "object" || Array.isArray(params)) throw new Error("Missing account parameters.");
+    if (params.accountDir === alias) return status("Replacement");
+    if (hold) { markStarted(); await gate; }
+    return status("Original");
+  });
+  try {
+    expect(await pool.view(true, "draft", signal)).toMatchObject({ boundAccountId: undefined, accounts: [] });
+    expect(request).not.toHaveBeenCalled();
+    expect(await pool.view(true, "legacy", signal)).toMatchObject({ boundAccountId: "default", accounts: [{ identity: "Original" }] });
+    hold = true;
+    const reading = pool.view(true, "legacy", signal);
+    await started;
+    const replacement = await pool.acquire("legacy", "alpha", false, signal, backendId, new Set(["default"]));
+    expect(replacement?.id).toBe(alias); replacement!.release();
+    finish();
+    await expect(reading).rejects.toThrow("task's engine account changed");
+    expect(await pool.view(true, "legacy", signal)).toMatchObject({ boundAccountId: alias, accounts: [{ identity: "Replacement" }] });
+  } finally { finish(); await close(); }
+});
+
+it("retries the only native account after a remembered refusal and still respects current quota", async () => {
+  const { pool, request, close } = probeFixture(), signal = new AbortController().signal;
+  let exhausted = false;
+  request.mockImplementation(async method => method === "accountStatus" ? status("Original")
+    : exhausted ? { ...quota, windows: [{ label: "Plan", remainingPercent: 0 }] } : quota);
+  const fresh = (id: string) => pool.acquire(id, "alpha", false, signal);
+  try {
+    const first = await fresh("first");
+    first!.cool({ kind: "overloaded" }); first!.release();
+    const retry = await fresh("retry");
+    expect(retry?.id).toBe("default"); retry!.release();
+    pool.save([...pool.settings().accounts, { id: "account-" + "2".repeat(32), paused: true }]);
+    await expect(fresh("multiple")).rejects.toBeInstanceOf(EngineAccountUnavailable);
+    pool.save([{ id: "default", paused: false }]);
+    exhausted = true; pool.invalidate("default");
+    await expect(fresh("exhausted")).rejects.toBeInstanceOf(EngineAccountUnavailable);
+  } finally { await close(); }
+});
+
+it("counts a duplicate native identity once within its provider and keeps a detached provider's capacity independent", async () => {
+  const { pool, request, backendId, close } = probeFixture(), signal = new AbortController().signal;
+  const alias = "account-" + "2".repeat(32), detached = backendId + "-abcd1234";
+  const accounts = [{ id: "default", paused: false, limit: 1 }, { id: alias, paused: false, limit: 1 }];
+  request.mockImplementation(async method => method === "accountStatus" ? status("Same owner") : quota);
+  pool.save(accounts);
+  try {
+    const first = await pool.acquire("first", "alpha", false, signal);
+    expect(first?.id).toBe("default");
+    await expect(pool.acquire("same-provider", "alpha", false, signal)).rejects.toBeInstanceOf(EngineAccountUnavailable);
+    pool.save([accounts[0]!, { ...accounts[1]!, providerId: detached }], { strategy: "order", providers: [{ id: detached, strategy: "order" }] });
+    const separate = await pool.acquire("detached", "alpha", false, signal, detached);
+    expect(separate?.id).toBe(alias);
+    await expect(pool.acquire("full-detached", "alpha", false, signal, detached)).rejects.toBeInstanceOf(EngineAccountUnavailable);
+    first!.release(); separate!.release();
+  } finally { await close(); }
+});
+
+it("uses a ready account within two seconds and waits for the next individual probe if every ready account is full", async () => {
+  const { pool, request, close } = probeFixture();
+  const fast = "account-" + "1".repeat(32), slow = "account-" + "2".repeat(32), waiter = "account-" + "3".repeat(32);
+  pool.save([{ id: fast, paused: false, limit: 1 }, { id: slow, paused: false }, { id: waiter, paused: false }]);
+  const signal = new AbortController().signal;
+  const releases = new Map<string, () => void>();
+  request.mockImplementation(async (method, params) => {
+    if (typeof params !== "object" || Array.isArray(params)) throw new Error("Missing account worker parameters.");
+    const id = String(params["accountDir"]);
+    if (method === "usage") return quota;
+    if (id !== fast) await new Promise<void>(resolve => releases.set(id, resolve));
+    return status(id);
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const first = pool.acquire("first", "default", false, signal);
+    await vi.advanceTimersByTimeAsync(2000);
+    const lease = await first;
+    expect(lease?.id).toBe(fast);
+    let finished = false;
+    const second = pool.acquire("second", "default", false, signal).then(lease => { finished = true; return lease; });
+    await vi.advanceTimersByTimeAsync(2000); expect(finished).toBe(false);
+    releases.get(waiter)!(); const next = await second;
+    expect(next?.id).toBe(waiter);
+    expect(request.mock.calls.filter(([method]) => method === "accountStatus")).toHaveLength(3);
+    releases.get(slow)!(); lease?.release(); next?.release();
+  } finally { vi.useRealTimers(); await close(); }
+});
+
+it("retains a failed quota observation only for the same identity and refreshes the verification state once usage becomes readable", async () => {
+  const { pool, request, close } = probeFixture(), signal = new AbortController().signal;
+  let name = "Owner", needsVerification = true, available = false, failed = false;
+  request.mockImplementation(async method => {
+    if (method === "accountStatus") return { ...status(name), ...(needsVerification ? { verification: { url: "https://identity.example/verify" } } : {}) };
+    if (failed) throw new Error("Quota probe unreachable");
+    if (!available) return null;
+    needsVerification = false; return quota;
+  });
+  try {
+    const view = async () => (await pool.view(true, undefined, signal)).accounts[0]!;
+    expect(await view()).toMatchObject({ state: "verification-required", quota: undefined });
+    available = true;
+    expect(await view()).toMatchObject({ state: "signed-in", quota: { observedAt: { seconds: 123n } } });
+    failed = true;
+    expect(await view()).toMatchObject({ state: "signed-in", quota: { observedAt: { seconds: 123n } } });
+    name = "Different owner";
+    expect(await view()).toMatchObject({ state: "signed-in", identity: name, quota: undefined });
+  } finally { await close(); }
+});
+
+it("publishes the newer manual sign-in probe, shares the quota flight, and withholds probes during the original private login", async () => {
+  const { pool, request, close } = probeFixture(), signal = new AbortController().signal;
+  let finishStatus!: () => void, finishQuota!: () => void, statusReads = 0;
+  request.mockImplementation(async method => {
+    if (method === "usage") { await new Promise<void>(resolve => { finishQuota = resolve; }); return quota; }
+    if (++statusReads === 1) { await new Promise<void>(resolve => { finishStatus = resolve; }); return status("Old"); }
+    return status("New");
+  });
+  try {
+    const original = pool.view(false, undefined, signal);
+    await vi.waitFor(() => expect(finishStatus).toBeDefined());
+    const manual = pool.view(true, undefined, signal);
+    await vi.waitFor(() => expect(statusReads).toBe(2));
+    finishQuota(); expect((await manual).accounts[0]?.identity).toBe("New");
+    finishStatus(); expect((await original).accounts[0]?.identity).toBe("New");
+    expect(request.mock.calls.filter(([method]) => method === "usage")).toHaveLength(1);
+    pool.invalidate("default");
+    pool.logins.set("private-login", { id: "private-login", connectionId: "owner", providerId: pool.options.backendId, accountId: "default", controller: new AbortController(), cancelled: false });
+    expect((await pool.view(true, undefined, signal)).accounts[0]?.state).toBe("unknown");
+    expect(statusReads).toBe(2);
+  } finally { await close(); }
+});

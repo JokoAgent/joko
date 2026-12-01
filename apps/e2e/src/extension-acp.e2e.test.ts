@@ -13,14 +13,21 @@ import {
   resolvePermissionMutation, scheduleIdFrom, sendInputMutation, sessionIdFrom, submit, triggerScheduleMutation
 } from "./operations.js";
 import { RealPiSystemFixture } from "./real-pi-fixture.js";
+import { ACCOUNT_ENGINE_WORKER, exerciseEngineAccounts } from "./extension-engine-accounts-fixture.js";
+import { originalLoginWorker, exerciseOriginalLoginUsage } from "./extension-engine-original-usage-fixture.js";
+import { exercisePairedAcp, pairedAcpEngine } from "./extension-acp-paired-fixture.js";
+import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js";
 
-it.each(["native resume", "service shutdown", "prompt receipts"] as const)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 90_000 }, async scenario => {
-  const fixture = await RealPiSystemFixture.start();
+it.each(["native resume", "service shutdown", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota"] as const)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, async scenario => {
+  const shared = scenario === "shared account quota", remote = scenario === "paired workspace" || shared;
+  const fixture = await RealPiSystemFixture.start({ enableInternalServer: scenario === "paired workspace", taskSharing: shared });
   try {
-    const { clients, connectionId, authKey } = await fixture.pair("Approve plugin execution");
+    const owner = await fixture.pair("Approve plugin execution"), { clients, connectionId, authKey } = owner;
     const { store, sessionHost } = fixture.application;
     const sourceRoot = join(fixture.rootDirectory, "task-engines");
     const packageRoot = join(sourceRoot, "engine");
+    const hasAccounts = scenario === "engine accounts" || scenario === "original login quota" || remote;
+    const originalLogin = join(fixture.rootDirectory, "native-login.json");
     await mkdir(join(sourceRoot, ".agents", "plugins"), { recursive: true });
     await mkdir(join(packageRoot, "extensions"), { recursive: true });
     await mkdir(join(packageRoot, "acp"));
@@ -32,13 +39,17 @@ it.each(["native resume", "service shutdown", "prompt receipts"] as const)("keep
       joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{
         entry: "extensions/index.js",
         taskEngines: [
-          { id: "fixture", name: "ACP fixture", protocol: "acp", entry: "acp/approved.mjs" },
+          { id: "fixture", name: "ACP fixture", protocol: "acp", entry: "acp/approved.mjs", ...(remote ? { remoteWorkspace: true } : {}), ...(shared ? { guestWorkspace: true } : {}), ...(hasAccounts ? {
+            accountWorker: { entry: "acp/accounts.mjs", reportsUsage: true,
+              methods: scenario === "original login quota" ? [] : [{ id: "token", label: "Engine key", kind: "secret", secretLabel: "Key" }, { id: "web", label: "Browser", kind: "browser" }] }
+          } : {}) },
           { id: "other", name: "Unapproved ACP fixture", protocol: "acp", entry: "acp/unapproved.mjs" }
         ]
       }] } }
     }));
     await writeFile(join(packageRoot, "extensions", "index.js"), "export default function setup() {}");
-    await writeFile(join(packageRoot, "acp", "approved.mjs"), ENGINE_SOURCE, "utf8");
+    await writeFile(join(packageRoot, "acp", "approved.mjs"), remote ? pairedAcpEngine(fixture.rootDirectory, shared) : ENGINE_SOURCE, "utf8");
+    if (hasAccounts) await writeFile(join(packageRoot, "acp", "accounts.mjs"), scenario === "original login quota" ? originalLoginWorker(originalLogin) : ACCOUNT_ENGINE_WORKER);
     await writeFile(join(packageRoot, "acp", "unapproved.mjs"), "throw new Error('Unapproved engine ran');");
     const mutate = (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) =>
       submit(clients.operation, connectionId, create(OperationMutationSchema, { payload }));
@@ -73,7 +84,7 @@ it.each(["native resume", "service shutdown", "prompt receipts"] as const)("keep
     const begin = await mutate({ case: "beginExtensionSetup", value: { extensionId, expectedRevision: (await extension()).revision } });
     expect(begin.state, begin.error?.message).toBe(OperationState.SUCCEEDED);
     const setup = await extension();
-    expect(setup.setup?.fields.map(field => field.fieldId)).toEqual(["task-engine:fixture", "task-engine:other"]);
+    expect(setup.setup?.fields.map(field => field.fieldId)).toEqual(["task-engine:fixture", ...(hasAccounts ? ["task-engine-accounts:fixture"] : []), "task-engine:other"]);
     const attemptId = setup.setup!.attemptId;
     const confirmed = await mutate({ case: "submitExtensionSetupInteraction", value: {
       extensionId, attemptId, fieldId: "task-engine:fixture", expectedRevision: setup.revision,
@@ -89,6 +100,25 @@ it.each(["native resume", "service shutdown", "prompt receipts"] as const)("keep
     const targetId = target!.targetId;
     const storedTarget = store.getTarget(targetId);
     await sessionHost.registerTarget({ ...storedTarget.descriptor, trusted: true }, storedTarget.metadata);
+    if (hasAccounts) {
+      expect((await clients.backend.getProvider({ backendId, providerId: backendId })).provider?.capabilities?.capabilities.map(item => item.name))
+        .not.toContain("provider.engine_account_usage");
+      await expect(clients.backend.getPluginEngineAccounts({ backendId })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await mutate({ case: "beginExtensionSetup", value: { extensionId, expectedRevision: (await extension()).revision } });
+      const currentAttempt = (await extension()).setup!.attemptId;
+      for (const fieldId of ["task-engine:fixture", "task-engine-accounts:fixture"]) {
+        expect((await mutate({ case: "submitExtensionSetupInteraction", value: { extensionId, attemptId: currentAttempt,
+          expectedRevision: (await extension()).revision, fieldId, value: { case: "confirmed", value: true } } })).state).toBe(OperationState.SUCCEEDED);
+      }
+      expect((await mutate({ case: "completeExtensionSetup", value: { extensionId, attemptId: currentAttempt, expectedRevision: (await extension()).revision } })).state)
+        .toBe(OperationState.SUCCEEDED);
+      if (shared) await exerciseSharedAcpQuota(fixture, owner, backendId, targetId);
+      else if (scenario === "paired workspace") await exercisePairedAcp(fixture, owner, backendId, targetId);
+      else if (scenario === "original login quota") await exerciseOriginalLoginUsage(originalLogin, clients, backendId);
+      else await exerciseEngineAccounts(fixture, { clients, connectionId, authKey }, backendId, targetId);
+      await fixture.close();
+      return;
+    }
     const launches = join(fixture.workspaceDirectory, "acp-launches.txt");
     await expect(access(launches)).rejects.toMatchObject({ code: "ENOENT" });
     const created = await submit(clients.operation, connectionId, createSessionMutation({
@@ -333,7 +363,7 @@ it.each(["native resume", "service shutdown", "prompt receipts"] as const)("keep
 });
 
 const ENGINE_SOURCE = `
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 const input = createInterface({ input: process.stdin });
@@ -391,10 +421,26 @@ input.on("line", line => {
       agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } });
   } else if (method === "session/new" || method === "session/load") {
     mode = method === "session/new" ? "new" : "load";
-    if (mode === "load" && params.sessionId !== nativeId) throw new Error("Wrong native identity");
     cwd = params.cwd;
+    const accountArg = process.argv.indexOf("--joko-account-dir");
+    const identity = accountArg >= 0 ? readFileSync(join(process.argv[accountArg + 1], "identity"), "utf8") : undefined;
+    const savedSessions = identity && join(process.argv[accountArg + 1], "fixture-native-sessions");
+    const known = savedSessions && existsSync(savedSessions) ? readFileSync(savedSessions, "utf8").trim().split("\\n") : [];
+    if (mode === "load") {
+      if (identity ? !known.includes(params.sessionId) : params.sessionId !== nativeId) throw new Error("Wrong native identity");
+      nativeId = params.sessionId;
+    }
+    if (identity) appendFileSync(join(cwd, "engine-identities"), identity + "\\n");
+    if (mode === "new" && identity && existsSync(join(cwd, "engine-start-policy"))) {
+      const policy = identity === "Independent identity" ? readFileSync(join(cwd, "engine-start-policy"), "utf8") : "accepted";
+      appendFileSync(join(cwd, "engine-start-attempts"), identity + ":" + policy + "\\n");
+      if (policy === "lose-response") { process.exit(1); }
+      if (policy === "reject") return send({ id, error: { code: -32603, message: "private-native-text", data: { _meta: { joko: { kind: "overloaded" } } } } });
+    }
     const launches = join(cwd, "acp-launches.txt");
     if (mode === "new" && existsSync(launches)) nativeId = "second-acp-session";
+    if (mode === "new" && identity === "Backup identity") nativeId = "backup-acp-session-" + known.length;
+    if (mode === "new" && savedSessions) appendFileSync(savedSessions, nativeId + "\\n");
     model = nativeId === "managed-acp-session" ? "alpha" : "gamma";
     appendFileSync(launches, mode + "\\n");
     respond(id, { sessionId: nativeId, configOptions: options() });
@@ -405,8 +451,14 @@ input.on("line", line => {
     respond(id, { configOptions: options() });
   } else if (method === "session/prompt") {
     const prompt = params.prompt[0]?.text ?? "";
+    if (prompt.includes("check-account-handoff")) {
+      appendFileSync(join(cwd, "engine-handoff-prompts"), JSON.stringify({ nativeId, prompt }) + "\\n");
+      return complete(id, "Acknowledged the new input.");
+    }
     if (prompt === "invalid-result") return respond(id, null);
     if (prompt === "rpc-error") return send({ id, error: { code: -32603, message: "Fixture rejected the prompt." } });
+    if (prompt === "fixture-account-limit") return send({ id, error: { code: -32603, message: "private-native-text",
+      data: { _meta: { joko: { kind: "usage-limit", resetsAt: Date.now() + 120000 } }, token: "never-public" } } });
     if (prompt === "partial-cache" || prompt === "bad-input-count") {
       return complete(id, prompt, "end_turn", { inputTokens: prompt === "partial-cache" ? 10 : "unknown", outputTokens: 4,
         cachedReadTokens: "unavailable", cachedWriteTokens: 2, totalTokens: 16 });
