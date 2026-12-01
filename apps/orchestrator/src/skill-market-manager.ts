@@ -2486,7 +2486,16 @@ async function stableArchiveIdentity(sourceRoot: string, relativePath: string, s
 
 async function parseSafeTarGzip(path: string, signal?: AbortSignal): Promise<readonly SkillMarketArchiveEntry[]> {
   signal?.throwIfAborted();
-  const stream = createReadStream(path, signal === undefined ? undefined : { signal }).pipe(createGunzip());
+  const source = createReadStream(path);
+  const gunzip = createGunzip();
+  source.on("error", (error) => gunzip.destroy(error));
+  const onAbort = (): void => {
+    const reason = signal?.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted.", "AbortError");
+    source.destroy(reason);
+    gunzip.destroy(reason);
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  source.pipe(gunzip);
   let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   let payloadBytesRemaining = 0;
   let zeroBlocks = 0;
@@ -2510,7 +2519,8 @@ async function parseSafeTarGzip(path: string, signal?: AbortSignal): Promise<rea
     if (explicit) caseFoldedPaths.add(folded);
   };
 
-  for await (const rawChunk of stream) {
+  try {
+    for await (const rawChunk of gunzip) {
     signal?.throwIfAborted();
     const chunk = rawChunk as Buffer;
     decompressedBytes += chunk.length;
@@ -2572,6 +2582,11 @@ async function parseSafeTarGzip(path: string, signal?: AbortSignal): Promise<rea
       }
       payloadBytesRemaining = Math.ceil(size / 512) * 512;
     }
+  }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    source.destroy();
+    gunzip.destroy();
   }
   signal?.throwIfAborted();
   if (payloadBytesRemaining !== 0 || buffer.length !== 0 || !ended) throw new Error("Skill market archive is truncated or lacks a valid end marker.");

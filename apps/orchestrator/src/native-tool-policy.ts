@@ -18,16 +18,24 @@ function record(value: unknown): Record<string, unknown> {
 function callsFor(request: NativeToolAuthorizationRequest, root: string): readonly ToolCall[] {
   const input = record(request.input), name = ALIASES[request.toolName] ?? request.toolName;
   if (request.toolName === "file_change" && Array.isArray(input.changes)) {
-    return input.changes.flatMap(change => {
+    const calls = input.changes.flatMap(change => {
       const item = record(change), kind = record(item.kind);
-      return [item.path, kind.move_path].filter((path): path is string => typeof path === "string")
-        .map(path => ({ name: "write", args: { path } }));
+      return [item.path, kind.move_path].filter((path): path is string => typeof path === "string" && path.trim() !== "")
+        .map(path => ({ name: "write", args: { path: path.trim() } }));
     });
+    return calls.length > 0 ? calls : [{ name: "write", args: { path: root } }];
   }
   if (request.toolName === "apply_patch") {
     const patch = typeof request.input === "string" ? request.input : input.input ?? input.patch;
-    if (typeof patch === "string") return [...patch.matchAll(/^\*\*\* (?:Add File: |Delete File: |Update File: |Move to: )(.+)$/gmu)]
-      .map(match => ({ name: "write", args: { path: match[1]! } }));
+    if (typeof patch === "string") {
+      const normalized = patch.replace(/\r\n?/gu, "\n");
+      const calls = [...normalized.matchAll(/^\*\*\* (?:Add File: |Delete File: |Update File: |Move to: )(.+)$/gmu)]
+        .map(match => match[1]!.trim())
+        .filter(path => path.length > 0)
+        .map(path => ({ name: "write", args: { path } }));
+      return calls.length > 0 ? calls : [{ name: "write", args: { path: root } }];
+    }
+    return [{ name: "write", args: { path: root } }];
   }
   const path = input.path ?? input.file_path ?? input.filePath ?? input.notebook_path ?? input.directory;
   const command = input.command ?? input.cmd;

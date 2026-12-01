@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { nodeExecutableEnvironment, resolveBundledNpmRuntime } from "./npm-runtime.js";
@@ -191,13 +191,34 @@ async function acquireGit(
     ? repositoryRoot
     : resolve(repositoryRoot, ...source.subdirectory.split("/"));
   assertContained(repositoryRoot, rootPath, "Git package subdirectory");
+  const canonicalRepo = await realpath(repositoryRoot);
+  if (source.subdirectory !== undefined) {
+    let cursor = repositoryRoot;
+    for (const segment of source.subdirectory.split("/")) {
+      cursor = resolve(cursor, segment);
+      const segInfo = await lstat(cursor).catch(() => undefined);
+      if (segInfo === undefined || !segInfo.isDirectory() || segInfo.isSymbolicLink()) {
+        throw new Error("Git package acquisition produced no safe package directory.");
+      }
+    }
+  }
   const info = await lstat(rootPath).catch(() => undefined);
   if (info === undefined || !info.isDirectory() || info.isSymbolicLink()) throw new Error("Git package acquisition produced no safe package directory.");
+  assertContained(canonicalRepo, await realpath(rootPath), "Git package subdirectory");
   if (await regularFileExists(join(rootPath, "package.json"))) {
+    // Strip any repository-supplied .npmrc files between repo root and package root so untrusted repos cannot redirect registries or cache paths.
+    let npmrcCursor = repositoryRoot;
+    await rm(join(npmrcCursor, ".npmrc"), { force: true }).catch(() => undefined);
+    if (source.subdirectory !== undefined) {
+      for (const segment of source.subdirectory.split("/")) {
+        npmrcCursor = resolve(npmrcCursor, segment);
+        await rm(join(npmrcCursor, ".npmrc"), { force: true }).catch(() => undefined);
+      }
+    }
     await writeFile(join(destinationRoot, ".npmrc"), "ignore-scripts=true\naudit=false\nfund=false\n", { encoding: "utf8", mode: 0o600 });
     await runNpmWithoutAmbientCredentials(
       ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=dev", "--package-lock=false", "--install-strategy=nested", "--prefix", rootPath],
-      rootPath,
+      destinationRoot,
       destinationRoot,
       "Git package dependency acquisition failed."
     );
@@ -370,15 +391,19 @@ async function regularFileExists(path: string): Promise<boolean> {
   return info !== undefined && info.isFile() && !info.isSymbolicLink();
 }
 
+const ACQUISITION_PROCESS_TIMEOUT_MS = 120_000;
+
 function runWithoutAmbientCredentials(
   command: string,
   args: readonly string[],
   cwd: string,
   isolatedHome: string,
   publicFailure: string,
-  environment?: NodeJS.ProcessEnv
+  environment?: NodeJS.ProcessEnv,
+  timeoutMs = ACQUISITION_PROCESS_TIMEOUT_MS
 ): Promise<void> {
   return new Promise((resolvePromise, reject) => {
+    let settled = false;
     const child = spawn(command, args, {
       cwd,
       env: environment ?? isolatedProcessEnvironment(isolatedHome),
@@ -386,10 +411,22 @@ function runWithoutAmbientCredentials(
       windowsHide: true,
       stdio: ["ignore", "ignore", "ignore"]
     });
-    child.once("error", () => reject(new Error(publicFailure)));
+    const finish = (error?: Error): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error !== undefined) reject(error);
+      else resolvePromise();
+    };
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* ignore */ }
+      finish(new Error(`${publicFailure} Process timed out.`));
+    }, timeoutMs);
+    timer.unref?.();
+    child.once("error", () => finish(new Error(publicFailure)));
     child.once("exit", (code, signal) => {
-      if (code === 0) resolvePromise();
-      else reject(new Error(`${publicFailure} Process exited with ${code === null ? `signal ${signal ?? "unknown"}` : "a non-zero status"}.`));
+      if (code === 0) finish();
+      else finish(new Error(`${publicFailure} Process exited with ${code === null ? `signal ${signal ?? "unknown"}` : "a non-zero status"}.`));
     });
   });
 }
@@ -437,6 +474,8 @@ export function isolatedProcessEnvironment(home: string, source: Readonly<NodeJS
     // Public acquisition has no SSH credential grant, including agent keys.
     GIT_SSH_COMMAND: `ssh -F ${nullDevice} -o IdentityAgent=none -o IdentitiesOnly=yes -o IdentityFile=none -o BatchMode=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PreferredAuthentications=none -o UserKnownHostsFile=${nullDevice} -o GlobalKnownHostsFile=${nullDevice} -o StrictHostKeyChecking=yes`,
     npm_config_userconfig: join(home, ".npmrc"),
+    npm_config_globalconfig: nullDevice,
+    npm_config_cache: join(home, "npm-cache"),
     npm_config_audit: "false",
     npm_config_fund: "false",
     npm_config_ignore_scripts: "true",
