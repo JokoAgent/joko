@@ -71,17 +71,20 @@ export async function provisionStandaloneMcp(connection: StandaloneTaskConnectio
 
 /** The standalone process owns a private Router. Only its admitted Session can use these external services. */
 export function bindStandaloneMcp(application: OrchestratorApplication, owner: StandaloneTaskConnection,
-  scope: { sessionId: string; backendId: string; targetId: string; generation: bigint }, serverIds: readonly string[]) {
-  const declared = new Set(serverIds);
+  scope: { sessionId: string; backendId: string; targetId: string; generation: () => bigint | undefined }, mcp: Awaited<ReturnType<typeof provisionStandaloneMcp>>) {
+  const declared = new Map(mcp.receipts.map(server => [server.id, Number(server.runtimeGeneration)]));
   const connection = application.store.getConnection(owner.connectionId);
-  application.mcpRouter!.setNativeToolAdmission(async (sessionId, serverId, toolName, args, signal) => {
+  const router = application.mcpRouter!;
+  const ownsTool = (serverId: string, toolName: string) => declared.has(serverId) && router.get(serverId).runtimeGeneration === declared.get(serverId)
+    && mcp.tools.get(standaloneMcpToolName(scope.backendId, serverId, toolName))?.serverId === serverId;
+  router.setNativeToolAdmission(async (sessionId, serverId, toolName, args, signal) => {
     if (!declared.has(serverId)) return application.sessionHost.authorizeNativeBridgeTool(sessionId, serverId, toolName, args, signal);
     const assertSession = () => {
       signal.throwIfAborted();
       application.store.authorizeConnection(connection.id, connection.authKeyDigest);
       const { descriptor } = application.store.getSession(sessionId);
       if (sessionId !== scope.sessionId || descriptor.backendId !== scope.backendId || descriptor.targetId !== scope.targetId
-        || BigInt(descriptor.binding.generation) !== scope.generation || descriptor.archived || descriptor.deletedAt !== undefined) {
+        || BigInt(descriptor.binding.generation) !== scope.generation() || !ownsTool(serverId, toolName) || descriptor.archived || descriptor.deletedAt !== undefined) {
         throw new Error("The external MCP service belongs to a different standalone Session.");
       }
     };
@@ -115,10 +118,10 @@ export function bindStandaloneMcp(application: OrchestratorApplication, owner: S
     if (scope.backendId !== "codex") return { ...admission, assertCurrent };
     // Codex can send a native MCP call without an Adapter permission card. Ask the original queue owner before its HTTP effect.
     const approved = await application.sessionHost.requestOwnerToolApproval({ id: "standalone-mcp-" + randomUUID(), queueId: queue.id,
-      connectionId: owner.connectionId, generation: Number(scope.generation), title: "Allow this external MCP tool call?",
+      connectionId: owner.connectionId, generation: Number(scope.generation()), title: "Allow this external MCP tool call?",
       tool: "mcp__" + serverId + "__" + toolName, summary: application.credentials!.redactText(JSON.stringify(args)), assertCurrent }, signal);
     assertCurrent();
     if (!approved) throw new Error("The external MCP call was not approved.");
     return { ...admission, assertCurrent };
-  });
+  }, (sessionId, targetId, serverId, toolName) => scope.backendId === "codex" && scope.sessionId === sessionId && scope.targetId === targetId && ownsTool(serverId, toolName));
 }

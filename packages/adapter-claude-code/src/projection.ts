@@ -195,7 +195,7 @@ export class SafeProjection {
     if (!failed) return { outcome: "completed", usage, messageUsage, durationMs, fallbackText };
     return {
       outcome: "failed",
-      error: classifyFailure(subtype, terminalReason, assistantError),
+      error: classifyFailure(subtype, terminalReason, assistantError, value["api_error_status"]),
       usage,
       messageUsage,
       durationMs
@@ -462,9 +462,9 @@ function usageFromNative(value: unknown, cost: number): UsageSnapshot {
   };
 }
 
-function classifyFailure(subtype: string | undefined, terminalReason: string | undefined, assistantError: string | undefined): PublicError {
+function classifyFailure(subtype: string | undefined, terminalReason: string | undefined, assistantError: string | undefined, apiErrorStatus: unknown): PublicError {
   const category = assistantError ?? terminalReason ?? subtype ?? "unknown";
-  if (category === "invalid_request") {
+  if (category === "invalid_request" || apiErrorStatus === 400 && (assistantError === undefined || assistantError === "unknown" || assistantError === "api_error")) {
     return publicFailure("INVALID_REQUEST", "The model service rejected the request as invalid.", false, "Correct the request before retrying.");
   }
   if (category === "authentication_failed" || category === "oauth_org_not_allowed") {

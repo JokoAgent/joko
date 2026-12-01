@@ -1,12 +1,17 @@
 import { createHash } from "node:crypto";
-import { validNativeResponseId } from "@joko/core";
+import { validNativeResponseId } from "@joko/core/native-response-identity";
 import { z } from "zod";
 import { standaloneRunUsage } from "./standalone-run-usage.js";
+import { standaloneCliIdentity } from "./standalone-installation.js";
+import { standaloneProfileDerivation } from "./standalone-profile-derivation.js";
+import { standaloneTurnStallMs } from "./standalone-timeout.js";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const id = z.string().min(1);
 const usd = z.number().nonnegative().nullable();
 const costEvidence = z.object({ reportedUsd: usd, estimatedUsd: usd });
+const rewardScore = z.number().min(0).max(1);
+export const standaloneGradingSchema = z.object({ source: z.literal("external"), reward: rewardScore });
 export const standaloneConfiguredRouteSchema = z.object({
   providerProtocol: z.enum(["anthropic-messages", "openai-completions", "openai-responses", "google-generative-ai"]),
   baseUrlSource: z.enum(["model", "provider"]), baseUrlSha256: digest, requestPathSha256: digest.optional()
@@ -34,15 +39,19 @@ const runReceipt = z.object({ runId: id, queueItemId: id, attemptId: id.optional
   usage: z.json().optional() });
 const attemptSchema = z.object({
   version: z.literal(1), manifestDigest: digest, cellId: digest, variantId: id, modelId: id, taskId: id, repetition: z.int().positive(),
-  trialAttemptId: id, sessionId: id, profileDigest: digest, trialInputDigest: digest, hostInstructionsDigest: digest.optional(), systemPromptDigest: digest.optional(),
-  backendId: id, providerId: id,
+  wireModelId: id.optional(),
+  trialAttemptId: id, sessionId: id, profileDigest: digest, profileLockDigest: digest.optional(), trialInputDigest: digest,
+  hostInstructionsDigest: digest.optional(), systemPromptDigest: digest.optional(),
+  profileDerivation: standaloneProfileDerivation.optional(),
+  backendId: id, providerId: id, cli: standaloneCliIdentity.optional(), planMode: z.boolean().optional(), permissionMode: z.literal("ask").optional(),
   retryCount: z.union([z.literal(0), z.literal(1)]), replacesTrialAttemptId: id.optional(), replacesReceiptDigest: digest.optional(), status: id,
   terminationSignal: z.enum(["SIGINT", "SIGTERM"]).optional(),
+  turnStallMs: z.int().positive().nullable().optional(),
   durationMs: z.number().nonnegative(), costUsd: z.number().nonnegative().nullable(),
   inputTokens: z.int().nonnegative().nullable(), outputTokens: z.int().nonnegative().nullable(), cacheTokens: z.int().nonnegative().nullable(),
   usageStatus: z.enum(["COMPLETE", "PARTIAL", "MISSING"]), costEstimated: z.boolean(), costEvidence: costEvidence.optional(),
   workspace: workspace.optional(), frozenTurns: z.array(frozenTurn).optional(), modelIdentity: standaloneModelIdentitySchema.optional(),
-  configuredRoute: standaloneConfiguredRouteSchema.optional(),
+  configuredRoute: standaloneConfiguredRouteSchema.optional(), grading: standaloneGradingSchema.optional(),
   memory: z.object({ status: z.literal("configured"), makerEnabled: z.boolean(), requestedBackendMemory: z.boolean(), backendKind: z.enum(["compaction-digest", "native-auto-memory"]),
     effectiveBackendMemory: z.boolean() }).refine(value => value.effectiveBackendMemory ===
       ((value.backendKind === "compaction-digest" ? value.makerEnabled : !value.makerEnabled) && value.requestedBackendMemory)).optional(),
@@ -50,7 +59,10 @@ const attemptSchema = z.object({
     requestTimeoutMs: z.int().positive().optional(), runtimeGeneration: z.string().regex(/^[1-9][0-9]*$/u), toolCount: z.int().nonnegative(), catalogSha256: digest })).max(32).optional(),
   turns: z.array(runReceipt.extend({ text: z.string().optional(), sourceState: id.optional(), continuations: z.array(runReceipt).optional() }))
 });
-type TrialAttempt = z.infer<typeof attemptSchema>;
+const timeoutPolicy = z.discriminatedUnion("timeoutOwner", [z.object({ timeoutOwner: z.literal("external"), timeoutMs: z.null() }),
+  z.object({ timeoutOwner: z.literal("headless"), timeoutMs: z.int().min(1000).max(86_400_000) })]);
+type TrialAttempt = z.infer<typeof attemptSchema> & Partial<z.infer<typeof timeoutPolicy>>;
+const nativeOutcome = attemptSchema.pick({ version: true, trialAttemptId: true, sessionId: true, status: true, terminationSignal: true, turns: true });
 
 /** Old native receipts already carry the per-Run usage used by newer exports. Graded summaries without native Runs keep their supplied total. */
 export function recordedStandaloneCost(value: unknown) {
@@ -79,16 +91,17 @@ function receiptCost(receipt: TrialAttempt) {
 }
 
 type Scope = Pick<TrialAttempt, "manifestDigest" | "cellId" | "variantId" | "modelId" | "taskId" | "repetition"
-  | "profileDigest" | "trialInputDigest" | "hostInstructionsDigest" | "systemPromptDigest" | "backendId" | "providerId">;
+  | "wireModelId" | "profileDigest" | "profileLockDigest" | "profileDerivation" | "trialInputDigest" | "hostInstructionsDigest" | "systemPromptDigest"
+  | "backendId" | "providerId" | "cli" | "planMode" | "turnStallMs" | "timeoutMs">;
 const scopeKeys = ["manifestDigest", "cellId", "variantId", "modelId", "taskId", "repetition",
-  "profileDigest", "trialInputDigest", "systemPromptDigest", "backendId", "providerId"] as const;
+  "wireModelId", "profileDigest", "trialInputDigest", "systemPromptDigest", "backendId", "providerId"] as const;
 
 // Some native turn errors describe inference infrastructure without including the word "provider" in their public code.
 const nativeInfrastructureErrors = new Set(["AUTH_REQUIRED", "BILLING_ERROR", "INVALID_REQUEST", "NETWORK_ERROR", "QUOTA_EXCEEDED", "RATE_LIMITED",
-  "CODEX_MODEL_UNAVAILABLE", "CLAUDE_CODE_MODEL_UNAVAILABLE", "CLAUDE_CODE_BILLING_UNAVAILABLE", "PI_RETRY_EXHAUSTED"]);
+  "CODEX_MODEL_UNAVAILABLE", "CLAUDE_CODE_MODEL_UNAVAILABLE", "CLAUDE_CODE_BILLING_UNAVAILABLE", "PI_RETRY_EXHAUSTED", "BACKEND_RUN_SILENCE_TIMEOUT"]);
 
 /** Classify execution separately from the external grader's reward. */
-export function standaloneExecutionClass(status: string, lastErrorCode?: string, terminationSignal?: unknown) {
+export function standaloneExecutionClass(status: string, lastErrorCode?: string, terminationSignal?: unknown): "ERRORED_INFRA" | "FAILED_AGENT" | undefined {
   if (status === "interrupted" && (terminationSignal === "SIGINT" || terminationSignal === "SIGTERM")) return "ERRORED_INFRA";
   if (status === "timed-out") return "FAILED_AGENT";
   if (status !== "failed") return undefined;
@@ -97,9 +110,44 @@ export function standaloneExecutionClass(status: string, lastErrorCode?: string,
     ? "ERRORED_INFRA" : "FAILED_AGENT";
 }
 
+export function standaloneExternalReward(value: string | undefined) {
+  if (value === undefined) return undefined;
+  const score = Number(value);
+  if (!value.trim() || !rewardScore.safeParse(score).success) throw new Error("JOKO_STANDALONE_REWARD must be a finite score from 0 to 1.");
+  return score;
+}
+
+export function standaloneGradedOutcome(status: string, lastErrorCode?: string, terminationSignal?: unknown, reward?: number): {
+  resultClass?: "PASSED" | "FAILED_AGENT" | "ERRORED_INFRA"; reward?: number; grading?: z.infer<typeof standaloneGradingSchema>;
+} {
+  let resultClass: "PASSED" | ReturnType<typeof standaloneExecutionClass> = standaloneExecutionClass(status, lastErrorCode, terminationSignal);
+  if (status === "completed" && reward !== undefined) resultClass = reward === 1 ? "PASSED" : "FAILED_AGENT";
+  return { ...(resultClass ? { resultClass } : {}), ...(reward === undefined ? {} : { reward, grading: { source: "external" as const, reward } }) };
+}
+
+/** A supervisor may append a reward after the original task exits, including to a receipt from before retry tracking. */
+export function standaloneReportGrade(value: unknown, reward: number) {
+  if (!value || typeof value !== "object" || !("trialAttemptId" in value && "sessionId" in value && "turns" in value)) return undefined;
+  const parsed = nativeOutcome.safeParse(value);
+  if (!parsed.success || parsed.data.sessionId !== parsed.data.trialAttemptId) throw new Error("The graded native trial requires its original Session and Runs.");
+  const grade = gradeNativeReceipt(parsed.data, reward);
+  if ("resultClass" in value && value.resultClass !== undefined && value.resultClass !== grade.resultClass) {
+    throw new Error("The graded result conflicts with the original trial's native outcome.");
+  }
+  return grade;
+}
+
+function gradeNativeReceipt(receipt: z.infer<typeof nativeOutcome>, reward: number) {
+  const turn = receipt.turns.at(-1), last = turn?.continuations?.at(-1) ?? turn;
+  if (receipt.status === "completed" && last?.state !== "completed") throw new Error("The completed grade conflicts with the final Run's native outcome.");
+  return standaloneGradedOutcome(receipt.status, last?.errorCode, receipt.terminationSignal, reward);
+}
+
 function readAttempt(value: unknown): TrialAttempt {
   const parsed = attemptSchema.safeParse(value);
   if (!parsed.success || parsed.data.sessionId !== parsed.data.trialAttemptId
+    || parsed.data.wireModelId !== undefined && parsed.data.backendId !== "pi"
+    || parsed.data.planMode !== undefined && (!parsed.data.permissionMode || parsed.data.planMode && !["codex", "claude-code"].includes(parsed.data.backendId))
     || parsed.data.memory && ((parsed.data.backendId === "pi") !== (parsed.data.memory.backendKind === "compaction-digest")
       || parsed.data.memory.backendKind === "native-auto-memory" && parsed.data.memory.makerEnabled && parsed.data.memory.requestedBackendMemory)
     || parsed.data.turns.flatMap(turn => [turn, ...turn.continuations ?? []]).some(run => run.recoveredDispatch && (!run.attemptId || run.attemptId === run.recoveredDispatch.attemptId))
@@ -109,7 +157,23 @@ function readAttempt(value: unknown): TrialAttempt {
     throw new Error("A replacement requires an original frozen native trial receipt with its Session and input digest.");
   }
   if (parsed.data.costEvidence) receiptCost(parsed.data);
-  return parsed.data;
+  let timeout: z.infer<typeof timeoutPolicy> | undefined;
+  if (parsed.data.turnStallMs !== undefined) {
+    const policy = timeoutPolicy.safeParse(value);
+    if (!policy.success || parsed.data.turnStallMs !== (policy.data.timeoutMs === null ? null : standaloneTurnStallMs(policy.data.timeoutMs))) {
+      throw new Error("The original trial's silence threshold conflicts with its timeout policy.");
+    }
+    timeout = policy.data;
+  }
+  if (parsed.data.grading) {
+    const exported = z.object({ reward: rewardScore, resultClass: id.optional() }).safeParse(value);
+    const expected = gradeNativeReceipt(parsed.data, parsed.data.grading.reward);
+    if (!exported.success || exported.data.reward !== expected.reward || exported.data.resultClass !== expected.resultClass) {
+      throw new Error("The graded result conflicts with the original trial's external reward or native outcome.");
+    }
+  }
+  // Previous receipt digests predate the explicit native silence policy.
+  return { ...parsed.data, ...timeout };
 }
 
 function receiptDigest(receipt: TrialAttempt): string {
@@ -120,6 +184,18 @@ function receiptDigest(receipt: TrialAttempt): string {
 
 function checkReplacedAttempt(source: TrialAttempt, scope: Scope, allowed: number) {
   if (scopeKeys.some(key => source[key] !== scope[key])) throw new Error("The replacement differs from the original frozen cell, profile or task inputs.");
+  if (source.profileLockDigest !== scope.profileLockDigest) throw new Error("The replacement differs from the original standalone profile lock.");
+  if (source.profileDerivation?.parentProfile !== scope.profileDerivation?.parentProfile
+    || JSON.stringify(source.profileDerivation?.changedDimensions) !== JSON.stringify(scope.profileDerivation?.changedDimensions)) {
+    throw new Error("The replacement differs from the original declared profile comparison.");
+  }
+  if (source.planMode !== scope.planMode) throw new Error("The replacement differs from the original trial's Plan mode.");
+  if (source.turnStallMs !== undefined && (source.turnStallMs !== scope.turnStallMs || source.timeoutMs !== scope.timeoutMs)) {
+    throw new Error("The replacement differs from the original trial's timeout policy.");
+  }
+  if (source.cli && (source.cli.name !== scope.cli?.name || source.cli.version !== scope.cli?.version)) {
+    throw new Error("The installed CLI differs from the original trial's package version.");
+  }
   if (source.hostInstructionsDigest !== undefined && source.hostInstructionsDigest !== scope.hostInstructionsDigest) {
     throw new Error("The replacement differs from the original host instructions.");
   }
@@ -148,7 +224,8 @@ export function selectStandaloneReportAttempts(values: unknown[], allowed: numbe
     const parsed = row.safeParse(value);
     if (!parsed.success) throw new Error("Invalid evaluation result coordinates.");
     const item = parsed.data;
-    if (item.replacesTrialAttemptId !== undefined || item.replacesReceiptDigest !== undefined || (item.retryCount ?? 0) > 0) readAttempt(value);
+    if (item.replacesTrialAttemptId !== undefined || item.replacesReceiptDigest !== undefined || (item.retryCount ?? 0) > 0
+      || (value !== null && typeof value === "object" && Object.hasOwn(value, "grading"))) readAttempt(value);
     if (item.trialAttemptId) {
       if (attempts.has(item.trialAttemptId)) throw new Error("Duplicate evaluation trial Attempt.");
       attempts.add(item.trialAttemptId);
@@ -165,7 +242,12 @@ export function selectStandaloneReportAttempts(values: unknown[], allowed: numbe
     if (indices.length !== 2 || children.length !== 1) throw new Error("Duplicate evaluation cell or missing original replacement receipt.");
     const sourceIndex = indices.find(index => index !== children[0])!;
     const source = readAttempt(values[sourceIndex]), child = readAttempt(values[children[0]!]);
-    if (child.replacesTrialAttemptId !== source.trialAttemptId || child.retryCount !== source.retryCount + 1 || child.replacesReceiptDigest !== receiptDigest(source)) {
+    // The first lock-aware exports wrote the lock digest without including it in replacement lineage.
+    const { profileLockDigest, ...beforeLockLineage } = source;
+    const previousDigest = profileLockDigest !== undefined && child.profileLockDigest === profileLockDigest
+      ? receiptDigest(beforeLockLineage) : undefined;
+    if (child.replacesTrialAttemptId !== source.trialAttemptId || child.retryCount !== source.retryCount + 1
+      || (child.replacesReceiptDigest !== receiptDigest(source) && child.replacesReceiptDigest !== previousDigest)) {
       throw new Error("The replacement does not identify this original trial Attempt.");
     }
     const nativeIds = (turns: TrialAttempt["turns"]) => turns.flatMap(turn => [turn, ...turn.continuations ?? []])

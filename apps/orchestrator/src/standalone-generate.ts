@@ -33,6 +33,12 @@ export function generateFromPackage(manifest: unknown, options: StandaloneRouteO
     throw new Error("The selected Backend did not declare the requested features.");
   }
   standaloneMemorySelection(settings.makerMemory, settings.nativeMemory, harness.backend);
+  const selected = new Set(requested.split(",").map(name => name.trim()));
+  for (const rule of catalog.constraints) {
+    if ((!rule.harnesses || rule.harnesses.includes(harness.backend)) && rule.features.filter(name => selected.has(name)).length > 1) {
+      throw new Error("The selected Backend declares mutually exclusive features: " + rule.features.join(", "));
+    }
+  }
   if (!options.provider || !options.model || !options["base-url"] || !options.api) {
     throw new Error("Package profiles require --provider, --model, --base-url and --api.");
   }

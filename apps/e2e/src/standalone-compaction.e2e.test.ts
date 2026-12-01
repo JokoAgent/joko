@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ANSWER_DELIVERY_PROMPT } from "@joko/contracts";
+import type { ClaudeSdkQuery, ClaudeSdkQueryParams } from "@joko/adapter-claude-code";
 import { expect, it, vi } from "vitest";
 import { REAL_PI_MODEL_ID, REAL_PI_RESPONSE_TEXT, RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -12,7 +13,17 @@ it.each(["pi", "claude-code"])("adopts the standalone profile threshold in the a
   const pi = await import(new URL("../../../packages/adapter-pi/src/working-context.ts", import.meta.url).href);
   const claude = await import(new URL("../../../packages/adapter-claude-code/src/sdk-runtime.ts", import.meta.url).href);
   const piWrite = vi.spyOn(pi, "writePiWorkingContext");
-  const claudeQuery = vi.spyOn(claude.DefaultClaudeSdkRuntime.prototype, "query");
+  const confirmedModes: string[] = [];
+  const originalQuery = claude.DefaultClaudeSdkRuntime.prototype.query;
+  const claudeQuery = vi.spyOn(claude.DefaultClaudeSdkRuntime.prototype, "query").mockImplementation(async function (this: unknown, params: unknown) {
+    const query: ClaudeSdkQuery = await originalQuery.call(this, params as ClaudeSdkQueryParams);
+    const setMode = query.setPermissionMode.bind(query);
+    query.setPermissionMode = async mode => {
+      await setMode(mode);
+      confirmedModes.push(mode);
+    };
+    return query;
+  });
   const isPi = backendId === "pi";
   const fixture = await RealPiSystemFixture.start({ enableInternalServer: true, workspaceTrusted: true, standaloneRuntime: true,
     providerApi: isPi ? "openai-completions" : "anthropic-messages", providerResponder: ({ request, requestNumber }) => {
@@ -34,7 +45,7 @@ it.each(["pi", "claude-code"])("adopts the standalone profile threshold in the a
     const systemPromptDigest = createHash("sha256").update(operatorPrompt).digest("hex");
     await writeFile(join(fixture.rootDirectory, "instructions.md"), operatorPrompt);
     const read = async (compaction?: object) => {
-      await writeFile(file, JSON.stringify({ schemaVersion: 1, provider, compaction, makerMemory: isPi, nativeMemory: true,
+      await writeFile(file, JSON.stringify({ schemaVersion: 1, provider, compaction, ...(isPi ? {} : { planMode: true }), makerMemory: isPi, nativeMemory: true,
         systemPromptFile: "instructions.md", expectedSystemPromptDigest: systemPromptDigest }));
       return readStandaloneProfile(file, REAL_PI_MODEL_ID, "cred_standalone_threshold");
     };
@@ -57,7 +68,7 @@ it.each(["pi", "claude-code"])("adopts the standalone profile threshold in the a
     const { result } = await executeStandaloneTask(fixture.application, workspace.id + (isPi ? "" : ":" + backendId),
       selected.profile, REAL_PI_MODEL_ID, "private-standalone-key", { turns: [{ text: "Report the marker.", attachments: [] }],
         maximumBytes: 1024, ...standaloneSessionInstructions(selected.systemPrompt), piProjectSkills: false, trial: undefined, profileDigest: selected.profileDigest,
-        projectContext: { status: "disabled" }, compaction: selected.compaction, memory: selected.memory, agentVersion: "", openOutput: async () => {},
+        projectContext: { status: "disabled" }, compaction: selected.compaction, memory: selected.memory, planMode: selected.planMode, agentVersion: "", openOutput: async () => {},
         askMcp: async (display: string, choices: readonly string[]) => {
           const item = JSON.parse(display);
           expect(item).toMatchObject({ serverId: "joko_memory", toolName: "memory_list" });
@@ -93,6 +104,8 @@ it.each(["pi", "claude-code"])("adopts the standalone profile threshold in the a
       const settings = JSON.parse(await readFile(join(observed![0] as string, "settings.json"), "utf8"));
       expect(settings.compaction.reserveTokens).toBe(capacity - Math.floor(capacity * percent / 100));
     } else {
+      expect(confirmedModes).toContain("plan");
+      expect(result).toMatchObject({ permissionMode: "ask", planMode: true });
       const queries = claudeQuery.mock.calls.map(([query]) => (query as { options: { model?: string; env: Record<string, string>; systemPrompt: { append?: string };
         settings?: { autoMemoryEnabled?: boolean; autoDreamEnabled?: boolean } } }).options);
       const observed = queries.find(options => options.model === REAL_PI_MODEL_ID);

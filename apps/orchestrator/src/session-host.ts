@@ -1530,6 +1530,8 @@ export class SessionHost {
     }
   }
 
+  get runSilenceTimeoutMs(): number { return this.#runSilenceTimeoutMs; }
+
   get store(): OperationalStore {
     return this.#store;
   }

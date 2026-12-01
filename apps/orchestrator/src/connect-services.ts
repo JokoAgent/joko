@@ -18440,7 +18440,7 @@ async function dispatchMutation(
         || provisionalDraftId !== undefined && (nativeStart?.case === "attach" || nativeStart?.case === "clone" || nativeStart?.case === "fork" || payload.value.useWorktree || catalogImport !== undefined)) {
         throw invalidArgument("The provisional task draft identity or native start is invalid.");
       }
-      const sessionId = reuseProvisionalSessionId ?? stableId("session", nestedId);
+      const sessionId = reuseProvisionalSessionId ?? createSessionIdForOperation(operationId);
       const outcome = { accepted: true, resultCase: "session", entityId: sessionId } satisfies OperationOutcome;
       if (nativeStart?.case === "clone" || nativeStart?.case === "fork") {
         const sourceId = nativeStart.value.sourceProductSessionId;
@@ -26618,6 +26618,10 @@ function stableId(prefix: string, operationId: string): string {
 
 function nestedOperationId(kind: string, operationId: string): string {
   return stableId("internal", `${kind}:${operationId}`);
+}
+
+export function createSessionIdForOperation(operationId: string): string {
+  return stableId("session", nestedOperationId("createSession", operationId));
 }
 
 export function coreTurnOverrides(value: contract.PerTurnOverrides | undefined): TurnExecutionOverrides | undefined {

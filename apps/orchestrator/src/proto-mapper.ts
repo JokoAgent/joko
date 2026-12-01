@@ -7225,6 +7225,11 @@ function toProtoMessageGenerationTiming(
 ): Pick<MessageCompletedEvent, "generationDurationMs" | "generationReliable"> {
   const duration = value.generationDurationMs;
   const reliable = value.generationReliable;
+  // Older native completions retained zero API time and partial parent timings alongside the original reply.
+  if (typeof duration === "number" && Number.isFinite(duration) && duration >= 0
+    && (reliable === false || reliable === true && (duration === 0 || !Number.isSafeInteger(duration)))) {
+    return { generationReliable: false };
+  }
   if (reliable === true) {
     if (!Number.isSafeInteger(duration) || (duration ?? 0) <= 0) {
       throw new ProtoMappingError(

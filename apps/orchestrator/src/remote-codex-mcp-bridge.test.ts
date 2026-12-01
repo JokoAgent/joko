@@ -137,6 +137,9 @@ describe("CodexMcpBridgeManager", () => {
     const fixture = await createFixture();
     const calls: BridgeToolCallContext[] = [];
     fixture.router.registerBridgeToolProvider(provider(calls));
+    const admission = vi.fn(async () => ({ assertCurrent: () => {} }));
+    fixture.router.setNativeToolAdmission(admission, (session, target, server, tool) =>
+      session === "session-local" && target === "target-local" && server === "fixture-tools" && tool === "echo");
     let active = true;
     const bridge = await fixture.manager.openLocal({
       sessionId: "session-local",
@@ -154,6 +157,7 @@ describe("CodexMcpBridgeManager", () => {
       }
     });
     expect(bridge.routes).toHaveLength(1);
+    expect(bridge.routes[0]!.hostApprovalTools).toEqual(["echo"]);
     expect(bridge.routes[0]!.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+\/fixture-tools$/u);
 
     const client = new Client({ name: "local-codex-fixture", version: "1.0.0" }, { capabilities: {} });
@@ -170,6 +174,10 @@ describe("CodexMcpBridgeManager", () => {
     });
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ sessionId: "session-local", targetId: "target-local", generation: 1 });
+    expect(admission).toHaveBeenCalledOnce();
+    fixture.router.setNativeToolAdmission(admission);
+    await expect(client.callTool({ name: "echo", arguments: { value: "after approval owner removal" }, _meta: { threadId: "native-local-root" } })).rejects.toThrow();
+    expect(calls).toHaveLength(1); expect(admission).toHaveBeenCalledOnce();
 
     active = false;
     expect(() => bridge.assertCurrent()).toThrow();
@@ -249,6 +257,7 @@ describe("CodexMcpBridgeManager", () => {
 
   it("serves a standard private route while preserving the frozen product and native-turn authority", async () => {
     const fixture = await createFixture();
+    fixture.router.setNativeToolAdmission(async () => ({ assertCurrent: () => {} }), () => true);
     const calls: BridgeToolCallContext[] = [];
     const unregister = fixture.router.registerBridgeToolProvider(provider(calls));
     const closeForward = vi.fn(async () => undefined);
@@ -290,6 +299,7 @@ describe("CodexMcpBridgeManager", () => {
     }, input);
     const snapshot = snapshotSpy.mock.results[0]!.value;
     expect(bridge.routes).toHaveLength(1);
+    expect(bridge.routes[0]!.hostApprovalTools).toBeUndefined();
     expect(forwarded).toHaveLength(1);
     expect(bridge.routes[0]!.url).not.toContain(snapshot.mcpBridge.token);
     expect(bridge.routes[0]!.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+\/fixture-tools$/u);

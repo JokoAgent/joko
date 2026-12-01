@@ -15,11 +15,13 @@ const text = "Answer this request using the chosen local model.";
 it("runs the explicit standalone keyless Pi Provider through its original owner without uploading an inference credential", { timeout: 100_000 }, async () => {
   const { readStandaloneProfile, standaloneApiKey } = await import(new URL("../../orchestrator/src/standalone-profile.ts", import.meta.url).href);
   const { executeStandaloneTask } = await import(new URL("../../orchestrator/src/standalone-task.ts", import.meta.url).href);
-  const fixture = await RealPiSystemFixture.start({ enableInternalServer: true, standaloneRuntime: true });
+  const fixture = await RealPiSystemFixture.start({ enableInternalServer: true, standaloneRuntime: true,
+    providerUsage: { promptTokens: 1000, completionTokens: 250 } });
   try {
     const file = join(fixture.rootDirectory, "local-provider.json");
     const runtime = { backendId: "pi", keyless: true, apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS",
-      endpoint: `http://127.0.0.1:${fixture.providerPort}/v1`, models: [{ modelId: REAL_PI_MODEL_ID, contextWindowTokens: "16384", maximumOutputTokens: "1024" }] };
+      endpoint: `http://127.0.0.1:${fixture.providerPort}/v1`, models: [{ modelId: REAL_PI_MODEL_ID, contextWindowTokens: "16384", maximumOutputTokens: "1024",
+        inputCostMicrosPerMillion: "10000000", outputCostMicrosPerMillion: "20000000" }] };
     const profile = async (changes: object = {}) => {
       await writeFile(file, JSON.stringify({ providerId, displayName: "Local model", runtimes: [{ ...runtime, ...changes }] }));
       return readStandaloneProfile(file, REAL_PI_MODEL_ID, "cred_unused_by_keyless");
@@ -35,16 +37,25 @@ it("runs the explicit standalone keyless Pi Provider through its original owner 
     expect(standaloneApiKey(selected.profile)).toBeUndefined();
     const workspace = fixture.application.config.workspace;
     const { result } = await executeStandaloneTask(fixture.application, workspace.id, selected.profile, REAL_PI_MODEL_ID, undefined, {
-      turns: [{ text, attachments: [] }], maximumBytes: 1024, prompt: undefined, piProjectSkills: false, trial: undefined,
+      turns: [text, "Confirm the same local route is still selected."].map(text => ({ text, attachments: [] })), maximumBytes: 1024, prompt: undefined, piProjectSkills: false, trial: undefined,
       profileDigest: selected.profileDigest, projectContext: { status: "disabled" }, agentVersion: "", openOutput: async () => {}
     }, 40_000, new AbortController().signal, JSON.stringify);
-    expect(result).toMatchObject({ backendId: "pi", status: "completed", turns: [{ text: REAL_PI_RESPONSE_TEXT, attemptId: expect.any(String) }] });
+    expect(result).toMatchObject({ backendId: "pi", status: "completed", inputTokens: 2000, outputTokens: 500, cacheTokens: 0,
+      costUsd: 0.03, costEstimated: true, costEvidence: { reportedUsd: null, estimatedUsd: 0.03 }, usageStatus: "PARTIAL" });
+    expect(result.turns).toHaveLength(2);
+    for (const turn of result.turns) expect(turn).toMatchObject({ text: REAL_PI_RESPONSE_TEXT, attemptId: expect.any(String) });
+    expect(result.turns[0].attemptId).not.toBe(result.turns[1].attemptId);
+    expect(result).not.toHaveProperty("trialAttemptId");
+    expect(result).not.toHaveProperty("reward");
+    expect(result).not.toHaveProperty("resultClass");
     expect(result).not.toHaveProperty("memory");
     expect(fixture.application.credentials?.list({ providerId })).toEqual([]);
-    expect(fixture.providerRequests).toHaveLength(1);
-    expect(fixture.providerRequests[0]).toMatchObject({ url: "/v1/chat/completions", body: { model: REAL_PI_MODEL_ID } });
-    expect(fixture.providerRequests[0]!.headers.authorization).toBe("Bearer joko-local-provider");
-    expect(fixture.providerRequests[0]!.headers["x-api-key"]).toBeUndefined();
+    expect(fixture.providerRequests).toHaveLength(2);
+    for (const request of fixture.providerRequests) {
+      expect(request).toMatchObject({ url: "/v1/chat/completions", body: { model: REAL_PI_MODEL_ID } });
+      expect(request.headers.authorization).toBe("Bearer joko-local-provider");
+      expect(request.headers["x-api-key"]).toBeUndefined();
+    }
   } finally { await fixture.close(); }
 });
 
@@ -72,6 +83,10 @@ it.skipIf(process.env.JOKO_STANDALONE_WEB_CLI !== "1" || process.platform !== "l
       expect(await invoke("compatibility-report", "--profile", "profile.json")).toMatchObject({ requiredCredentialSource: "none", makerMemory: false, nativeMemory: false });
       const result = await invoke("run-task", "--profile", "profile.json", "--task", text, "--output-dir", "result", "--timeout-ms", "40000");
       expect(JSON.parse(await readFile(join(root, "result", "result.json"), "utf8"))).toEqual(result);
+      expect(result.durationMs).toBeGreaterThan(0);
+      expect(result).toMatchObject({ inputTokens: 7, outputTokens: 3, cacheTokens: 0 });
+      expect(result).not.toHaveProperty("resultClass");
+      expect(result).not.toHaveProperty("trialAttemptId");
       expect(result).toMatchObject({ status: "completed", backendId: "pi", turns: [{ state: "completed", text: REAL_PI_RESPONSE_TEXT }],
         memory: { makerEnabled: false, requestedBackendMemory: false, backendKind: "compaction-digest", effectiveBackendMemory: false } });
       expect(JSON.stringify(requests[0]!.body)).not.toContain("memory_list");

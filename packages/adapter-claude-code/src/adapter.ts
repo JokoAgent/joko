@@ -5215,6 +5215,10 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       appendTurnBlocks(turn, [{ kind: "text", text: result.fallbackText.slice(parentProse.length) }]);
     }
     const generation = this.#generationProjection(turn, result.messageUsage, result.durationMs);
+    const duration = generation.durationMs;
+    const generationTiming = duration === undefined ? {}
+      : generation.reliable && Number.isSafeInteger(duration) && duration > 0
+        ? { generationDurationMs: duration, generationReliable: true } : { generationReliable: false };
     const observedSubstitution = runtime.modelUsageObserver.observe(envelope["modelUsage"], turn.selectedModelId);
     const modelSubstitution = observedSubstitution === undefined ? undefined : {
       selectedModelId: this.#projection.text(observedSubstitution.selectedModelId),
@@ -5244,10 +5248,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         usage: generation.usage,
         ...(textObservation === undefined ? {} : { nativeHistory: {} }),
         ...(modelSubstitution === undefined ? {} : { modelSubstitution }),
-        ...(generation.durationMs === undefined ? {} : {
-          generationDurationMs: generation.durationMs,
-          generationReliable: generation.reliable
-        })
+        ...generationTiming
       }, turn.context, { ...turn.responseIdentities.metadata(), ...(textObservation === undefined ? {} : {
         [NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD]: textObservation.entryId,
         [NATIVE_HISTORY_ASSISTANT_STREAM_FIELD]: textObservation.blockId,

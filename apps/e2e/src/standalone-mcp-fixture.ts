@@ -10,6 +10,7 @@ export function standaloneMcpResponder(value: string): RealPiProviderResponder {
   return ({ request, requestNumber }) => {
     const body = request.body;
     if (JSON.stringify(body.messages).includes("Recorded user approval.")) return { kind: "text", text: "Approved marker finished." };
+    if (JSON.stringify(body.messages).includes("user rejected MCP tool call")) return { kind: "text", text: "The native marker approval was rejected." };
     const tools = body.tools as { name?: string; function?: { name: string } }[] | undefined;
     if (!tools?.length) return { kind: "text", text: "Marker request." };
     const names = tools.map(tool => tool.function?.name ?? tool.name);
