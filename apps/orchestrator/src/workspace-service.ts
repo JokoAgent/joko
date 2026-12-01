@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import type { Stats } from "node:fs";
 import { type FileHandle, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat, unlink } from "node:fs/promises";
-import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { WORKSPACE_PDF_PREVIEW_MAXIMUM_BYTES, reviewImageRasterMimeByExtension, workspaceEntryAbsentRevision, workspaceFileMetadataRevision as metadataFileRevision } from "@joko/contracts";
 import { JokoError, type RemoteWorkspaceBinding } from "@joko/core";
 import { isWithin } from "@joko/core/policy";
@@ -1129,6 +1129,9 @@ export class WorkspaceService {
     }
     const workspace = this.requireWorkspace(workspaceId);
     const canonicalPath = canonicalWorkspaceRelativePath(input.path);
+    if (hasReservedGitSegment(canonicalPath)) {
+      throw new WorkspaceTextFileWriteError("Reserved workspace control paths cannot be written.", "invalid");
+    }
     if (input.expectedRevision.trim() === "") {
       throw new WorkspaceTextFileWriteError("A workspace file revision fence is required.", "invalid");
     }
@@ -3901,10 +3904,19 @@ interface WorkspaceMutationBudget {
   readonly maximumBytes: number;
 }
 
+function hasReservedGitSegment(canonicalPath: string): boolean {
+  return canonicalPath.split("/").some((part) => part.toLowerCase() === ".git");
+}
+
 function canonicalWorkspacePreviewPath(value: string): string {
   try {
-    return canonicalWorkspaceRelativePath(value);
-  } catch {
+    const canonical = canonicalWorkspaceRelativePath(value);
+    if (hasReservedGitSegment(canonical)) {
+      throw new WorkspaceFilePreviewError("Reserved workspace control paths cannot be previewed.", "invalid");
+    }
+    return canonical;
+  } catch (error) {
+    if (error instanceof WorkspaceFilePreviewError) throw error;
     throw new WorkspaceFilePreviewError("Workspace preview path escapes its root or is not canonical.", "invalid");
   }
 }
@@ -3916,7 +3928,7 @@ function canonicalWorkspaceMutationPath(value: string): string {
   } catch {
     throw new WorkspaceEntryMutationError("Workspace entry paths must be canonical relative paths.", "invalid");
   }
-  if (canonical === ".git" || canonical.startsWith(".git/") || /(^|\/)\.joko-entry-[^/]*\.tmp(?:\/|$)/u.test(canonical)) {
+  if (hasReservedGitSegment(canonical) || /(^|\/)\.joko-entry-[^/]*\.tmp(?:\/|$)/u.test(canonical)) {
     throw new WorkspaceEntryMutationError("Reserved workspace control paths cannot be mutated.", "unsafe");
   }
   return canonical;
@@ -4151,6 +4163,35 @@ interface ProcessResult {
   readonly exitCode: number;
 }
 
+function isolatedLocalProcess(
+  executable: string,
+  args: readonly string[]
+): { readonly args: readonly string[]; readonly env?: NodeJS.ProcessEnv } {
+  const base = basename(executable).toLowerCase();
+  if (base !== "git" && base !== "git.exe") return { args };
+  const subcommand = args[0] ?? "";
+  const extraFlags = (subcommand === "diff" || subcommand === "show" || subcommand === "diff-tree")
+    ? [
+        ...(args.includes("--no-ext-diff") ? [] : ["--no-ext-diff"]),
+        ...(args.includes("--no-textconv") ? [] : ["--no-textconv"])
+      ]
+    : [];
+  const nextArgs = extraFlags.length > 0
+    ? ["-c", "core.fsmonitor=false", "-c", "core.useBuiltinFSMonitor=false", "-c", "diff.external=", subcommand, ...extraFlags, ...args.slice(1)]
+    : ["-c", "core.fsmonitor=false", "-c", "core.useBuiltinFSMonitor=false", "-c", "diff.external=", ...args];
+  return {
+    args: nextArgs,
+    env: {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_ASKPASS: "",
+      SSH_ASKPASS: "",
+      GIT_EXTERNAL_DIFF: "",
+      GIT_OPTIONAL_LOCKS: "0"
+    }
+  };
+}
+
 async function runProcess(
   executable: string,
   args: readonly string[],
@@ -4161,28 +4202,42 @@ async function runProcess(
   stdin?: string | Buffer
 ): Promise<ProcessResult> {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(executable, [...args], { cwd, windowsHide: true, stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    const isolated = isolatedLocalProcess(executable, args);
+    const child = spawn(executable, [...isolated.args], {
+      cwd,
+      ...(isolated.env === undefined ? {} : { env: isolated.env }),
+      windowsHide: true,
+      stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"]
+    });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let bytes = 0;
+    let settled = false;
+    const fail = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { child.kill(); } catch { /* ignore */ }
+      reject(error);
+    };
     const collect = (target: Buffer[]) => (chunk: Buffer): void => {
+      if (settled) return;
       bytes += chunk.byteLength;
       if (bytes > maximumOutput) {
-        child.kill();
-        reject(new Error("Process output exceeded its limit."));
+        fail(new Error("Process output exceeded its limit."));
         return;
       }
       target.push(chunk);
     };
     child.stdout?.on("data", collect(stdout));
     child.stderr?.on("data", collect(stderr));
-    child.on("error", reject);
+    child.stdin?.on("error", () => undefined);
+    child.on("error", (error) => fail(error));
     if (stdin !== undefined) child.stdin?.end(stdin, "utf8");
-    const timer = setTimeout(() => {
-      child.kill();
-      reject(new Error(`Process timed out after ${timeoutMs} ms.`));
-    }, timeoutMs);
+    const timer = setTimeout(() => fail(new Error(`Process timed out after ${timeoutMs} ms.`)), timeoutMs);
     child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       const result = {
         stdout: Buffer.concat(stdout).toString("utf8"),
@@ -4209,7 +4264,13 @@ async function runProcessPrefix(
   maximumStdout: number
 ): Promise<ProcessResult> {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(executable, [...args], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const isolated = isolatedLocalProcess(executable, args);
+    const child = spawn(executable, [...isolated.args], {
+      cwd,
+      ...(isolated.env === undefined ? {} : { env: isolated.env }),
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let stdoutBytes = 0;
@@ -4263,7 +4324,13 @@ async function runProcessBufferPrefix(
   maximumStdout: number
 ): Promise<BufferProcessResult> {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(executable, [...args], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const isolated = isolatedLocalProcess(executable, args);
+    const child = spawn(executable, [...isolated.args], {
+      cwd,
+      ...(isolated.env === undefined ? {} : { env: isolated.env }),
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let stdoutBytes = 0;

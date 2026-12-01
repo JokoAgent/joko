@@ -775,10 +775,11 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     }
     // Read one bounded complete result set. A per-file cap or page-sized parse
     // silently loses the sentinel and makes every page look complete.
-    const args = ["--json", "--crlf", "--hidden", "--glob", "!.git/**", "--sort", "path", "--no-require-git"];
+    const args = ["--json", "--crlf", "--hidden", "--sort", "path", "--no-require-git"];
     if (options?.caseSensitive !== true) args.push("--ignore-case");
     if (options?.regularExpression !== true) args.push("--fixed-strings");
     if (options?.glob !== undefined) args.push("--glob", options.glob);
+    args.push("--glob", "!.git/**", "--glob", "!**/.git/**");
     args.push("--", value, ".");
     let output: string;
     try {
@@ -876,11 +877,11 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     const workingTree = tracked + await this.#readUntrackedDiff(registration, transports, paths, options.ignoreWhitespace === true);
     if (Buffer.byteLength(workingTree) > MAXIMUM_PROCESS_OUTPUT) throw new WorkspaceGitReviewError("Remote Review exceeds its safe size limit.", "unsupported");
     const index = (await runRemote(processes, "git", ["diff", "--cached", "--no-ext-diff", "--find-renames", ...whitespace, ...pathArgs], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
-    const base = typeof options.baseRevision === "string" && options.baseRevision !== "" ? options.baseRevision : undefined;
-    const head = typeof options.headRevision === "string" && options.headRevision !== "" ? options.headRevision : undefined;
+    const base = typeof options.baseRevision === "string" && options.baseRevision !== "" ? validateRemoteGitRevision(options.baseRevision, "base") : undefined;
+    const head = typeof options.headRevision === "string" && options.headRevision !== "" ? validateRemoteGitRevision(options.headRevision, "head") : undefined;
     const comparison = base === undefined
       ? ""
-      : (await runRemote(processes, "git", ["diff", "--no-ext-diff", ...whitespace, base, head ?? "HEAD", ...pathArgs], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
+      : (await runRemote(processes, "git", ["diff", "--no-ext-diff", "--no-textconv", ...whitespace, "--end-of-options", base, head ?? "HEAD", ...pathArgs], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
     const headRevision = head ?? await gitOptional(processes, registration.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
     if (await repositoryRevision(processes, registration.root) !== revision) throw new WorkspaceGitReviewError("Remote Review changed while it was read.", "stale");
     return {
@@ -972,8 +973,9 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
         allowTruncated: true
       }));
     } else {
-      const object = input.source === "index" ? `:${path}` : `${input.headRevision ?? "HEAD"}:${path}`;
-      bytes = Buffer.from((await runRemote(transports.processes, "git", ["show", object], registration.root, 20_000, (input.maximumBytes ?? WORKSPACE_TEXT_FILE_MAXIMUM_BYTES) + 1)).stdout, "utf8");
+      const head = input.headRevision === undefined ? "HEAD" : validateRemoteGitRevision(input.headRevision, "head");
+      const object = input.source === "index" ? `:${path}` : `${head}:${path}`;
+      bytes = Buffer.from((await runRemote(transports.processes, "git", ["show", "--end-of-options", object], registration.root, 20_000, (input.maximumBytes ?? WORKSPACE_TEXT_FILE_MAXIMUM_BYTES) + 1)).stdout, "utf8");
     }
     if (bytes.includes(0)) throw new WorkspaceGitReviewError("Remote Review file is binary.", "unsupported");
     const maximum = input.maximumBytes ?? WORKSPACE_TEXT_FILE_MAXIMUM_BYTES;
@@ -1360,13 +1362,28 @@ interface RemoteGitPushInput {
   readonly expectedRemoteOid?: string;
 }
 
+function validateRemoteGitRevision(value: string, label: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed === "" ||
+    trimmed.length > 256 ||
+    trimmed.startsWith("-") ||
+    /[\0-\x1f\x7f\s~^:?*[\]\\]/u.test(trimmed) ||
+    trimmed.includes("..") ||
+    trimmed.includes("@{")
+  ) {
+    throw new WorkspaceGitReviewError(`Remote Git ${label} revision is invalid.`, "invalid");
+  }
+  return trimmed;
+}
+
 function canonicalRelative(value: string, allowEmpty = false): string {
   const normalized = value.replace(/^(?:\.\/)+/u, "");
-  if ((normalized === "" && allowEmpty) || normalized === ".") return "";
+  if (allowEmpty && (normalized === "" || normalized === ".")) return "";
   if (
-    normalized === "" || normalized.startsWith("/") || normalized.includes("\\") ||
+    normalized === "" || normalized === "." || normalized.startsWith("/") || normalized.includes("\\") ||
     /[\0-\x1f\x7f]/u.test(normalized) ||
-    normalized.split("/").some((part) => part === "" || part === "." || part === "..")
+    normalized.split("/").some((part) => part === "" || part === "." || part === ".." || part.toLowerCase() === ".git")
   ) throw new Error("Remote workspace path is invalid.");
   return normalized;
 }

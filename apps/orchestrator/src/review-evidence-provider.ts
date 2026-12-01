@@ -165,7 +165,7 @@ export class DurableReviewEvidenceProvider implements ReviewEvidenceProvider {
     const stagedUpdates = new Set(git.changes.filter(change => change.index === "M" && change.worktree === " " && change.originalPath === undefined)
       .map(change => canonicalReviewPath(change.path)));
     let capturedGitlink = false;
-    const files = await hashSelectedFiles(registration.root, [...selectedPaths].sort((a, b) => a.localeCompare(b, "en-US")), async path => {
+    const readGitlink = async (path: string): Promise<string | undefined> => {
       if (!stagedUpdates.has(path) || !workingDiff?.headRevision || workingDiff.headRevision !== git.head) return undefined;
       try {
         const { headOid, indexOid, checkoutOid } = await this.#workspaces.readStagedGitlink(registration.id, path, workingDiff.headRevision);
@@ -174,7 +174,11 @@ export class DurableReviewEvidenceProvider implements ReviewEvidenceProvider {
       } catch {
         throw new ReviewEvidenceCaptureError("artifact-unavailable", "A selected Review submodule could not be confirmed.");
       }
-    }, focusedPath);
+    };
+    const sortedSelectedPaths = [...selectedPaths].sort((a, b) => a.localeCompare(b, "en-US"));
+    const files = registration.remote !== undefined
+      ? await hashRemoteSelectedFiles(this.#workspaces, registration.id, sortedSelectedPaths, readGitlink)
+      : await hashSelectedFiles(registration.root, sortedSelectedPaths, readGitlink, focusedPath);
 
     const attachments = collectAttachments(request, visible);
     assertArtifactBudget(attachments.values);
@@ -516,6 +520,73 @@ function changeSetEvidenceItem(change: WorkspaceChange): ReviewSourceDiffEvidenc
     deletions: 0,
     binary: true
   };
+}
+
+async function hashRemoteSelectedFiles(
+  workspaces: WorkspaceService,
+  workspaceId: string,
+  paths: readonly string[],
+  readGitlink: (path: string) => Promise<string | undefined>
+): Promise<ReviewSourceFileSnapshot[]> {
+  const result: ReviewSourceFileSnapshot[] = [];
+  let totalBytes = 0;
+  for (const path of paths) {
+    if (isSensitiveReviewPath(path)) continue;
+    const canonical = canonicalReviewPath(path);
+    let preview: Awaited<ReturnType<WorkspaceService["preview"]>>;
+    try {
+      preview = await workspaces.preview(workspaceId, canonical, 1);
+    } catch (error) {
+      const code = error !== null && typeof error === "object" ? (error as { readonly code?: unknown }).code : undefined;
+      if (isMissingFileError(error) || code === "not_found" || code === "FILE_NOT_FOUND") {
+        result.push({ relativePath: canonical, sha256: sha256(`absent\0${canonical}`), byteLength: 0 });
+        continue;
+      }
+      const digest = await readGitlink(canonical);
+      if (digest !== undefined) {
+        result.push({ relativePath: canonical, sha256: digest, byteLength: 0 });
+        continue;
+      }
+      if (code === "stale") {
+        throw new ReviewEvidenceCaptureError("source-changed", "A selected remote Review file changed while reading.");
+      }
+      throw new ReviewEvidenceCaptureError("artifact-unavailable", "A selected remote Review file is unavailable.");
+    }
+    if (preview.entry.size > MAX_SELECTED_FILE_BYTES) {
+      throw new ReviewEvidenceCaptureError("artifact-unavailable", "A selected remote Review file exceeds its byte limit.");
+    }
+    const expectedRevision = preview.observedRevision ?? preview.entry.revision;
+    if (!expectedRevision) {
+      throw new ReviewEvidenceCaptureError("artifact-unavailable", "A selected remote Review file revision is unavailable.");
+    }
+    let snapshot: ReviewSourceFileSnapshot;
+    try {
+      snapshot = await workspaces.materializeFile(workspaceId, canonical, expectedRevision, async (handle, options) => {
+        const hash = createHash("sha256");
+        let byteLength = 0;
+        for await (const chunk of handle.createReadStream({ autoClose: false })) {
+          const buf = chunk as Buffer;
+          byteLength += buf.byteLength;
+          hash.update(buf);
+        }
+        const digest = hash.digest("hex");
+        await options.beforeFinalize({ sha256: digest, byteLength });
+        return { relativePath: canonical, sha256: digest, byteLength };
+      });
+    } catch (error) {
+      const code = error !== null && typeof error === "object" ? (error as { readonly code?: unknown }).code : undefined;
+      if (code === "stale") {
+        throw new ReviewEvidenceCaptureError("source-changed", "A selected remote Review file changed while hashing.");
+      }
+      throw new ReviewEvidenceCaptureError("artifact-unavailable", "A selected remote Review file could not be hashed safely.");
+    }
+    totalBytes += snapshot.byteLength;
+    if (totalBytes > MAX_SELECTED_TOTAL_BYTES) {
+      throw new ReviewEvidenceCaptureError("artifact-unavailable", "Review selected files exceed the aggregate byte limit.");
+    }
+    result.push(snapshot);
+  }
+  return result;
 }
 
 async function hashSelectedFiles(

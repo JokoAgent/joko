@@ -236,11 +236,21 @@ export class TypeScriptWorkspace {
       useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
       readFile: readConfig,
       fileExists: (path) => isWithin(path, this.root) && readConfig(path) !== undefined,
-      readDirectory: (root, extensions, exclude, include, depth) => {
+      readDirectory: (root, extensions, _exclude, _include, depth) => {
         control.check();
-        if (!isWithin(root, this.root)) return [];
-        return ts.sys.readDirectory(root, extensions, exclude, include, depth)
-          .filter((path) => this.#fileByKey.has(pathKey(path)) || samePath(path, anchor.fileName));
+        const resolvedRoot = resolve(root);
+        if (!isWithin(resolvedRoot, this.root)) return [];
+        const maximumDepth = depth ?? Number.POSITIVE_INFINITY;
+        const candidates = this.#fileByKey.has(pathKey(anchor.fileName))
+          ? this.#files
+          : [...this.#files, anchor.fileName];
+        return candidates.filter((fileName) => {
+          if (!isWithin(fileName, resolvedRoot)) return false;
+          const relativeName = relative(resolvedRoot, fileName);
+          const fileDepth = relativeName === "" ? 0 : relativeName.split(sep).length - 1;
+          return fileDepth <= maximumDepth
+            && (extensions === undefined || extensions.some((extension) => fileName.endsWith(extension)));
+        });
       }
     }, dirname(configPath), { noEmit: true }, configPath);
     if (parsed.errors.length > 0) throw new LspToolError("INVALID_ARGUMENT", "The anchor project configuration is invalid or outside the workspace.");

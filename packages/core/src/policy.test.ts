@@ -58,7 +58,14 @@ describe("permission policy", () => {
       .toMatchObject({ action: "ask", risk: "ambiguous" });
   });
 
-  it.each(["git diff", "git diff --stat", "git diff --no-ext-diff", "git diff --no-textconv"])(
+  it.each([
+    "git diff",
+    "git diff --stat",
+    "git diff --no-ext-diff",
+    "git diff --no-textconv",
+    "git diff -- --no-ext-diff --no-textconv",
+    "git diff --no-ext-diff -- --no-textconv"
+  ])(
     "requires review when configured external diff programs remain enabled: %s", command => {
       expect(decideToolCall({ name: "bash", args: { command } }, { ...context, mode: "auto" })).toMatchObject({ action: "ask", risk: "ambiguous" });
     }
