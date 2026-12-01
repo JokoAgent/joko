@@ -160,10 +160,28 @@ export function mailCardStatus(mail: MailCardData, now = Date.now()): string {
 export function mailSendRemainingFraction(mail: MailCardData, now = Date.now()): number {
   return mail.pendingSend ? Math.max(0, Math.min(1, (mail.pendingSend.deadline - now) / 10000)) : 0;
 }
+function findDivAttrValues(html: string, attrName: string): string[] {
+  const doc = parseFragment(html);
+  const values: string[] = [];
+  const visit = (parent: DefaultTreeAdapterTypes.ParentNode): void => {
+    for (const node of parent.childNodes) {
+      if ('tagName' in node) {
+        if (node.tagName === 'div') {
+          const attr = node.attrs.find((item) => item.name === attrName);
+          if (attr !== undefined) values.push(attr.value);
+        }
+        if ('childNodes' in node) visit(node);
+      }
+    }
+  };
+  visit(doc);
+  return values;
+}
+
 export function readMailCard(html: string): MailCardData | null {
-  const value = /<div\b[^>]*\sdata-joko-mail="([^"]*)"/.exec(html)?.[1];
+  const value = findDivAttrValues(html, 'data-joko-mail')[0];
   if (!value) return null;
-  try { return parseMailCard(JSON.parse(value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'))); }
+  try { return parseMailCard(JSON.parse(value)); }
   catch { return null; }
 }
 const NAME = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
@@ -386,10 +404,11 @@ export function fitExtensionCardRecipients(
 
 /** A stable change action also identifies the editing session across autosave updates. */
 export function readExtensionCardFormChange(html: string): string | undefined {
-  const match = /<div\b[^>]*\sdata-joko-change="([a-zA-Z0-9_:-]{1,128})"/.exec(
-    html,
+  if (!readExtensionCardForm(html)) return undefined;
+  const value = findDivAttrValues(html, "data-joko-change").find((candidate) =>
+    /^[a-zA-Z0-9_:-]{1,128}$/.test(candidate),
   );
-  return readExtensionCardForm(html) && match ? match[1] : undefined;
+  return value;
 }
 export function parseExtensionCardFormValues(
   value: unknown,
@@ -412,16 +431,9 @@ export function parseExtensionCardFormValues(
 }
 /** Sanitized HTML attributes only; text is never interpreted as markup. */
 export function readExtensionCardForm(html: string): ExtensionCardFormField[] | null {
-  const matches = [...html.matchAll(/<div\b[^>]*\sdata-joko-form="([^"]*)"/g)];
+  const matches = findDivAttrValues(html, "data-joko-form");
   if (matches.length !== 1) return null;
-  return parseExtensionCardForm(
-    matches[0]![1]!
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&amp;/g, "&"),
-  );
+  return parseExtensionCardForm(matches[0]!);
 }
 
 /** Omit the static preview only when a client will render the native fields. */

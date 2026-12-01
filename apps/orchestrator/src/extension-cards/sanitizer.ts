@@ -437,14 +437,13 @@ function rebuildExtensionCardHtml(
 
     if (name === 'style') {
       // raw-text:收内容到 </style>,CSS 过滤后原样(不转义,CSS 不是 HTML)落地。
-      const closeRe = /<\/style\s*>/gi;
+      const closeRe = /<\/style(?=[\s>/])[^>]*>/gi;
       closeRe.lastIndex = afterTag;
       const cm = closeRe.exec(html);
       const cssEnd = cm ? cm.index : n;
       const clean = sanitizeCss(html.slice(afterTag, cssEnd), opts);
-      // '<' 在 CSS 里无害,但为防序列化歧义仍剥掉闭合序列。
-      const safe = clean.replace(/<\/(style)/gi, '');
-      if (safe.trim().length > 0) out.push(`<style>${safe}</style>`);
+      // 任何 '<' 在 CSS 文本块中均可构造 rawtext 闭合/标签注入歧义，直接 fail-closed 丢弃整段 <style>。
+      if (!clean.includes('<') && clean.trim().length > 0) out.push(`<style>${clean}</style>`);
       i = cm ? cm.index + cm[0].length : n;
       continue;
     }

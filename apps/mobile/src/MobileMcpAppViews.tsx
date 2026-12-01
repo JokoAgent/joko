@@ -53,9 +53,9 @@ function NativeView({ view }: { readonly view: MobileMcpAppView }) {
   return <WebView ref={bind} source={nativeDocument.source} style={{ height: view.state.height, backgroundColor: "transparent" }}
     originWhitelist={["*"]} allowFileAccess={false} allowUniversalAccessFromFileURLs={false}
     sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false} incognito={Platform.OS === "ios"} cacheEnabled={false} domStorageEnabled
-    javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows allowsInlineMediaPlayback={false} mediaPlaybackRequiresUserAction
+    javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false} allowsInlineMediaPlayback={false} mediaPlaybackRequiresUserAction
     onShouldStartLoadWithRequest={request => nativeDocument.documentUrls.slice(0, 2).includes(request.url)
-      || request.isTopFrame !== true && (nativeDocument.documentUrls.includes(request.url) || mcpAppFrameUrlAllowed(request.url, document.frameDomains))}
+      || request.isTopFrame === false && (nativeDocument.documentUrls.includes(request.url) || mcpAppFrameUrlAllowed(request.url, document.frameDomains))}
     onMessage={event => view.receive(event.nativeEvent.data)} onError={() => view.fail()}
     onContentProcessDidTerminate={() => view.fail()} onRenderProcessGone={() => view.fail()} />;
 }
