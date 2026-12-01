@@ -1,7 +1,146 @@
 import { create } from "@bufbuild/protobuf";
-import { BackendMemoryKind, ManagedProcessPriority, SetupSettingsOverridesSchema } from "@joko/contracts";
+import { BackendMemoryKind, ManagedProcessPriority, SetupDesktopMenubarSetting_Currency as MenuCurrency,
+  SetupDesktopMenubarSetting_Scope as MenuScope, SetupDesktopMenubarSetting_StatusText as MenuStatus, SetupSettingsOverridesSchema } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { createSetupMigrationPlan, planSetupGroups } from "./setup-migration.js";
+
+it("offers nine explicit native menu settings with exact identities, including explicit empty lists and partial legacy lists", () => {
+  const known = "menu-preference:" + "a".repeat(64);
+  const source = create(SetupSettingsOverridesSchema, { menubar: { ownerDeviceId: "source", enabled: false, lowAlert: false,
+    privacy: true, scope: MenuScope.LOCAL, statusText: MenuStatus.TASK, currency: MenuCurrency.CNY,
+    order: { ids: [known], unavailableCount: 2 }, hidden: { unavailableCount: 1 }, shown: {} } });
+  const target = create(SetupSettingsOverridesSchema, { menubar: { ownerDeviceId: "target", privacy: true, lowAlert: true } });
+  const [group] = planSetupGroups(source, target);
+  expect(group?.fields).toHaveLength(9);
+  expect(group?.fields.map(row => [row.label, row.status])).toEqual([
+    ["common.enabled", "ready"], ["desktopMenuBar.lowAlert", "keep"], ["desktopMenuBar.privacy", "same"], ["desktopMenuBar.statusText", "ready"],
+    ["desktopMenuBar.scope", "ready"], ["desktopMenuBar.currency", "ready"], ["desktopMenuBar.order", "ready"],
+    ["desktopMenuBar.hidden", "unavailable"], ["desktopMenuBar.shown", "ready"]
+  ]);
+  expect(group?.fields[6]?.incoming).toEqual({ menuSources: 1, unavailable: 2 });
+  expect(group?.mutation).toMatchObject({ case: "menubar", value: { ownerDeviceId: "target", enabled: false, currency: MenuCurrency.CNY,
+    shown: { ids: [], unavailableCount: 0 }, order: { ids: [known], unavailableCount: 0 } } });
+  for (const key of ["hidden", "lowAlert", "privacy"]) expect(group?.mutation.value).not.toHaveProperty(key);
+  expect(planSetupGroups(source, create(SetupSettingsOverridesSchema))[0]?.fields.every(field => field.status === "unavailable")).toBe(true);
+  expect(planSetupGroups(create(SetupSettingsOverridesSchema, { menubar: { ownerDeviceId: "unused" } }), target)).toEqual([]);
+});
+
+it("offers only explicit Desktop settings, binds the destination owner, and refuses a changed source Desktop", async () => {
+  const source = create(SetupSettingsOverridesSchema, { autoUpdate: { ownerDeviceId: "source", enabled: true },
+    updateChannel: { ownerDeviceId: "source", enabled: false } });
+  const destination = create(SetupSettingsOverridesSchema, { autoUpdate: { ownerDeviceId: "destination" },
+    updateChannel: { ownerDeviceId: "destination", enabled: true } });
+  const plan = planSetupGroups(source, destination);
+  expect(plan).toMatchObject([{ id: "autoUpdate", fields: [{ status: "ready", incoming: true }],
+    mutation: { value: { enabled: true, ownerDeviceId: "destination" } } }, { id: "updateChannel", fields: [{ status: "keep", incoming: false, local: true }] }]);
+  expect(planSetupGroups(source, create(SetupSettingsOverridesSchema)).map(group => group.fields[0]?.status)).toEqual(["unavailable", "unavailable"]);
+  expect(planSetupGroups(destination, source).map(group => group.id)).toEqual(["updateChannel"]);
+  const submit = vi.fn();
+  const pending = createSetupMigrationPlan({ sourceOwner: "profile", source, destination, assertCurrent: () => {}, submit,
+    readSource: async () => create(SetupSettingsOverridesSchema, { updateChannel: source.updateChannel, autoUpdate: { ownerDeviceId: "replacement", enabled: true } }) });
+  await expect(pending.apply(["autoUpdate"], new AbortController().signal, () => {})).rejects.toThrow("source settings changed");
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("previews sparse catalog patches as one field even before the destination model exists", () => {
+  const target = { backendId: "pi", providerId: "supplier", modelId: "future" };
+  const settings = (supportsImageInput?: boolean) => create(SetupSettingsOverridesSchema, {
+    modelCatalogOverrides: { patches: supportsImageInput === undefined ? [] : [{ target, supportsImageInput }] }
+  });
+  const source = settings(false);
+  expect(planSetupGroups(source, settings())[0]).toMatchObject({ id: "modelCatalogOverrides",
+    fields: [{ status: "ready", incoming: { catalogPatches: [{ target, supportsImageInput: false }] } }] });
+  expect(planSetupGroups(source, settings(true))[0]?.fields[0]?.status).toBe("keep");
+  expect(planSetupGroups(source, source)[0]?.fields[0]?.status).toBe("same");
+  expect(planSetupGroups(source, create(SetupSettingsOverridesSchema))[0]?.fields[0]?.status).toBe("unavailable");
+  expect(planSetupGroups(settings(), settings())).toEqual([]);
+  const explicitDefault = create(SetupSettingsOverridesSchema, { modelCatalogOverrides: { patchesCustomized: true } });
+  expect(planSetupGroups(explicitDefault, settings())[0]?.fields[0]?.status).toBe("ready");
+  expect(planSetupGroups(source, explicitDefault)[0]?.fields[0]?.status).toBe("keep");
+  expect(planSetupGroups(explicitDefault, explicitDefault)[0]?.fields[0]?.status).toBe("same");
+});
+
+it("previews each explicit local catalog section independently, preserving empty and unsupported destination sections", () => {
+  const source = create(SetupSettingsOverridesSchema, { modelCatalogOverrides: { patchesCustomized: true, localModels: { featuredIds: { values: [] } } } });
+  const local = create(SetupSettingsOverridesSchema, { modelCatalogOverrides: { patchesCustomized: true, supportsLocalModels: true } });
+  const plan = () => planSetupGroups(source, local)[0]!;
+  expect(plan()).toMatchObject({ fields: [{ status: "same" }, { status: "ready" }],
+    mutation: { value: { patchesCustomized: false, localModels: { featuredIds: { values: [] } } } } });
+  local.modelCatalogOverrides!.supportsLocalModels = false;
+  expect(plan().fields[1]?.status).toBe("unavailable");
+  expect(plan().mutation.value).not.toHaveProperty("localModels");
+  local.modelCatalogOverrides!.supportsLocalModels = true;
+  local.modelCatalogOverrides!.localModelsUnavailable = true;
+  expect(plan().fields[1]?.status).toBe("unavailable");
+  local.modelCatalogOverrides!.localModelsUnavailable = false;
+  local.modelCatalogOverrides!.localModels = create(SetupSettingsOverridesSchema, { modelCatalogOverrides: { localModels: {} } }).modelCatalogOverrides!.localModels;
+  expect(plan().fields[1]?.status).toBe("keep");
+  local.modelCatalogOverrides!.localModels = source.modelCatalogOverrides!.localModels;
+  expect(plan().fields[1]?.status).toBe("same");
+  local.modelCatalogOverrides!.patchesCustomized = false;
+  expect(plan()).toMatchObject({ fields: [{ status: "ready" }, { status: "same" }],
+    mutation: { value: { patchesCustomized: true } } });
+  expect(plan().mutation.value).not.toHaveProperty("localModels");
+});
+
+it("offers complete model packages only to a receiving node that accepts their full section", () => {
+  const source = create(SetupSettingsOverridesSchema, { modelCatalogOverrides: { patchesCustomized: true, localModels: { additions: {} } } });
+  const local = create(SetupSettingsOverridesSchema, { modelCatalogOverrides: { supportsLocalModels: true } });
+  const plan = () => planSetupGroups(source, local)[0]!;
+  expect(plan().fields.map(row => row.status)).toEqual(["ready", "unavailable"]);
+  expect(plan().mutation.value).not.toHaveProperty("localModels");
+  local.modelCatalogOverrides!.supportsLocalModelPackages = true;
+  expect(plan()).toMatchObject({ fields: [{ status: "ready" }, { status: "ready" }], mutation: { value: { localModels: { additions: { entries: [] } } } } });
+  source.modelCatalogOverrides!.localModels = create(SetupSettingsOverridesSchema, { modelCatalogOverrides: { localModels: {
+    patches: { entries: [{ modelId: "small", packages: { gguf: { entries: [] } } }] }
+  } } }).modelCatalogOverrides!.localModels;
+  expect(plan().fields[1]?.status).toBe("ready");
+  local.modelCatalogOverrides!.supportsLocalModelPackages = false;
+  expect(plan().fields[1]?.status).toBe("unavailable");
+});
+
+it("previews public names separately from local model packages and retains explicit, even empty, local display preferences", () => {
+  const source = create(SetupSettingsOverridesSchema, { modelCatalogOverrides: { localModels: {}, baseModels: { entries: [{ modelRef: "qwen/qwen3.5-4b", name: "Study model" }] } } });
+  const local = create(SetupSettingsOverridesSchema, { modelCatalogOverrides: { supportsLocalModels: true, supportsBaseModelDisplay: true } });
+  const plan = () => planSetupGroups(source, local)[0]!;
+  expect(plan()).toMatchObject({ fields: [{ status: "ready" }, { status: "ready" }], mutation: { value: { localModels: {}, baseModels: { entries: [{ name: "Study model" }] } } } });
+  local.modelCatalogOverrides!.supportsBaseModelDisplay = false;
+  expect(plan().fields.map(field => field.status)).toEqual(["ready", "unavailable"]);
+  expect(plan().mutation.value).not.toHaveProperty("baseModels");
+  local.modelCatalogOverrides!.supportsBaseModelDisplay = true;
+  local.modelCatalogOverrides!.baseModelsUnavailable = true;
+  expect(plan().fields[1]?.status).toBe("unavailable");
+  local.modelCatalogOverrides!.baseModelsUnavailable = false;
+  const empty = create(SetupSettingsOverridesSchema, { modelCatalogOverrides: { baseModels: {} } }).modelCatalogOverrides!.baseModels!;
+  local.modelCatalogOverrides!.baseModels = empty;
+  expect(plan().fields[1]?.status).toBe("keep");
+  source.modelCatalogOverrides!.baseModels = empty;
+  expect(plan().fields[1]?.status).toBe("same");
+  local.modelCatalogOverrides!.baseModels = undefined;
+  expect(plan().mutation.value).toMatchObject({ baseModels: { entries: [] } });
+});
+
+it("previews an explicit silent-stop choice and retains local edits or an unavailable destination", () => {
+  const source = create(SetupSettingsOverridesSchema, { silentStopAutoResume: { enabled: false } });
+  const local = (enabled?: boolean) => create(SetupSettingsOverridesSchema, { silentStopAutoResume: { enabled } });
+  expect(planSetupGroups(source, local())[0]).toMatchObject({ id: "silentStopAutoResume", fields: [{ status: "ready", incoming: false }],
+    mutation: { case: "silentStopAutoResume", value: { enabled: false } } });
+  expect(planSetupGroups(source, local(true))[0]?.fields[0]?.status).toBe("keep");
+  expect(planSetupGroups(source, local(false))[0]?.fields[0]?.status).toBe("same");
+  expect(planSetupGroups(source, create(SetupSettingsOverridesSchema))[0]?.fields[0]?.status).toBe("unavailable");
+  expect(planSetupGroups(local(), local())).toEqual([]);
+});
+
+it("offers the source Provider order as one display preference, retaining the destination's selected order", () => {
+  const document = (ids: string[]) => create(SetupSettingsOverridesSchema, { providerOrder: { entries: ids.map(providerId => ({ backendId: "pi", providerId })) } });
+  const incoming = document(["archived-provider", "live-provider"]);
+  const preview = (ids: string[]) => planSetupGroups(incoming, document(ids))[0]!;
+  expect(preview([])).toMatchObject({ id: "providerOrder", fields: [{ status: "ready", incoming: { text: "pi / archived-provider → pi / live-provider" } }],
+    mutation: { case: "providerOrder", value: incoming.providerOrder } });
+  expect(preview(["live-provider"]).fields[0]?.status).toBe("keep");
+  expect(preview(["archived-provider", "live-provider"]).fields[0]?.status).toBe("same");
+  expect(planSetupGroups(document([]), incoming)).toEqual([]);
+});
 
 it("previews an explicit unlimited goal limit separately from an inherited or locally chosen limit", () => {
   const source = create(SetupSettingsOverridesSchema, { goal: {
@@ -12,6 +151,16 @@ it("previews an explicit unlimited goal limit separately from an inherited or lo
   expect(goal.fields.map(row => [row.status, row.incoming])).toEqual([["ready", "objective.unlimited"], ["keep", 500], ["same", 3]]);
   expect(goal.mutation).toMatchObject({ case: "goal", value: { maximumTurns: {} } });
   expect(goal.mutation.value).not.toHaveProperty("tokenBudget");
+});
+
+it("offers the saved Claude Code percentage only to a supported node without a local override", () => {
+  const source = create(SetupSettingsOverridesSchema, { compaction: { claudeCodeAutoCompactPct: 90 } });
+  const preview = (pct?: number) => planSetupGroups(source, create(SetupSettingsOverridesSchema, { compaction: { claudeCodeAutoCompactPct: pct } }))[0]!;
+  expect(preview()).toMatchObject({ id: "compaction", fields: [{ incoming: 90, status: "ready" }],
+    mutation: { case: "compaction", value: { claudeCodeAutoCompactPct: 90 } } });
+  expect(preview(90).fields[0]?.status).toBe("same");
+  expect(preview(80).fields[0]?.status).toBe("keep");
+  expect(planSetupGroups(source, create(SetupSettingsOverridesSchema))[0]!.fields[0]?.status).toBe("unavailable");
 });
 
 it("keeps local model access fields and the entire local price table while previewing membership on the selected Backend", () => {

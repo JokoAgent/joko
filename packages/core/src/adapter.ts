@@ -70,6 +70,7 @@ export interface AdapterContext {
   readonly resolveModelWorkingContext?: (selection: { readonly providerId: string; readonly modelId: string }) => number | undefined;
   /** Supplier/model override captured with the same original turn as the working budget. */
   readonly resolveModelAutoCompactionThreshold?: (selection: { readonly providerId: string; readonly modelId: string }) => number | undefined;
+  readonly resolveModelImageInputOverride?: (selection: { readonly providerId: string; readonly modelId: string }) => boolean | undefined;
   /** Stable host operation identity for idempotent Backend mutations. */
   readonly operationId?: string;
   /** Original durable input owner, minted by SessionHost rather than native callers. */
@@ -603,6 +604,11 @@ export function modelAutoCompactionThreshold(context: AdapterContext, providerId
   const pct = context.resolveModelAutoCompactionThreshold?.({ providerId, modelId });
   if (pct !== undefined && (!Number.isInteger(pct) || pct < 50 || pct > 95)) throw new RangeError("Invalid model auto-compaction percentage.");
   return pct;
+}
+
+export function modelImageInputOverride(context: AdapterContext, providerId?: string, modelId?: string): boolean | undefined {
+  if (!providerId || !modelId || context.target.remoteWorkspace || context.runtimePolicy === "review_read_only" || context.hostedExecution) return undefined;
+  return context.resolveModelImageInputOverride?.({ providerId, modelId });
 }
 
 export function nativeTextInferenceImages(input: NativeTextInferenceInput): NonNullable<NativeTextInferenceInput["images"]> {

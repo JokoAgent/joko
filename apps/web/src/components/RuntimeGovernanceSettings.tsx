@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { JSX } from "react";
 
 import type { AppController } from "../controller.js";
+import { remoteMachineProfileKey } from "../machine-federation.js";
 import type { AgentResourceSettingsView, AppSnapshot, CollaborationSettingsView, GitSafetySettingsView } from "../model.js";
 import type { RunAction, Translator } from "./types.js";
 import { Button, Pill, cx, CheckboxControl, SwitchControl, SegmentedControl } from "./ui.js";
@@ -18,6 +19,7 @@ export function RuntimeGovernanceSettings({ controller, snapshot, runAction, t }
   const collaboration = snapshot.settings.collaboration;
   const gitSafety = snapshot.settings.gitSafety;
   const defaults = snapshot.settings.objectiveDefaults, goal = snapshot.settings.setupOverrides?.goal;
+  const compaction = snapshot.settings.claudeCompactionPreference;
 
   return <>
     <CollaborationSettings
@@ -50,6 +52,16 @@ export function RuntimeGovernanceSettings({ controller, snapshot, runAction, t }
               placeholder={t("objective.unlimited")} defaultValue={defaults[field] ?? ""} /></label>
             <Button type="submit">{t("common.save")}</Button>
           </form>)}
+      </div>
+    </section>}
+    {compaction && <section className="runtime-governance-section" aria-labelledby="saved-claude-compaction"
+      key={controller.state.activeProfile && remoteMachineProfileKey(controller.state.activeProfile)}>
+      <GovernanceHeading id="saved-claude-compaction" title={t("settings.claudeCompaction.title")} customized={compaction.customized}
+        onReset={() => runAction("restore-claude-compaction", () => controller.setClaudeCompactionPreference())} t={t} />
+      <div className="settings-card runtime-governance-card">
+        <BoundedNumberSetting title={t("settings.claudeCompaction.threshold")} body={t("settings.claudeCompaction.description", { pct: compaction.defaultPct })}
+          value={compaction.pct} minimum={50} maximum={95}
+          onCommit={pct => runAction("save-claude-compaction", () => controller.setClaudeCompactionPreference(pct))} />
       </div>
     </section>}
   </>;

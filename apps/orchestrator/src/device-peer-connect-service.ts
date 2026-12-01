@@ -48,7 +48,7 @@ const DEFAULT_MAXIMUM_UNATTACHED_SPLIT_ROUTES = 128;
 type PeerConnections = Pick<
   ConnectionManager,
   "authenticate" | "authenticateDevicePeerAgent" | "fence" | "onRevoked" | "refreshDeviceNameSource"
->;
+> & Partial<Pick<ConnectionManager, "isLocalDesktopHostConnection">>;
 type PeerStore = Pick<OperationalStore, "touchConnection">;
 
 export interface DevicePeerConnectServiceDependencies {
@@ -242,7 +242,7 @@ async function* openDevicePeerAgentRoute(
   const iterator = requests[Symbol.asyncIterator]();
   const first = await nextWithSignal(iterator, context.signal);
   if (first.done) throw new ConnectError("The Device peer agent route requires a hello frame.", Code.InvalidArgument);
-  const hello = parseHello(first.value, connection);
+  const hello = parseHello(first.value, connection, dependencies.connections);
   dependencies.connections.refreshDeviceNameSource(connection, hello.defaultDisplayName);
   const transport = new ConnectDevicePeerRouteTransport(hello);
   let lease: DevicePeerRouteLease | undefined;
@@ -291,7 +291,7 @@ async function* openDevicePeerAgentCommandRoute(
   maximumUnattachedRoutes: number
 ): AsyncGenerator<contract.OpenDevicePeerAgentCommandRouteResponse> {
   const connection = authenticateAgentRoute(dependencies.connections, context);
-  const hello = parseHello(request, connection);
+  const hello = parseHello(request, connection, dependencies.connections);
   const unattachedCount = [...routes.values()].filter(candidate =>
     !candidate.attached && !candidate.transport.closed
       && !(candidate.connectionId === connection.id && candidate.targetDeviceId === connection.deviceId)
@@ -1058,6 +1058,8 @@ function completedPayloadCase(
   action: contract.DevicePeerCommand["action"]["case"]
 ): NonNullable<contract.DevicePeerAgentResult["payload"]["case"]> {
   switch (action) {
+    case "readDesktopSetupSettings": return "desktopSetupSettings";
+    case "applyDesktopSetupSetting": return "desktopSetupSetting";
     case "invokeHostedAgent": return "hostedAgent";
     case "listRecentDirectories": return "recentDirectories";
     case "listDirectories": return "directories";
@@ -1162,7 +1164,7 @@ function responseFrame(
 
 function parseHello(
   request: contract.OpenDevicePeerAgentRouteRequest | contract.OpenDevicePeerAgentCommandRouteRequest,
-  connection: ConnectionRecord
+  connection: ConnectionRecord, connections: PeerConnections
 ): { readonly hello: DevicePeerHelloFrame; readonly requestId: string; readonly defaultDisplayName: string } {
   validatePublicIdentifier(request.requestId, "request_id");
   if (request.targetDeviceId !== connection.deviceId || request.routeGeneration !== 0n
@@ -1170,9 +1172,10 @@ function parseHello(
     throw new ConnectError("The Device peer hello identity is invalid.", Code.PermissionDenied);
   }
   const capabilities = request.payload.value.capabilities.map(fromProtoCapability);
-  if (capabilities.length === 0 || new Set(capabilities).size !== capabilities.length) {
+  if (capabilities.length === 0 || capabilities.includes("desktop_setup_settings") || new Set(capabilities).size !== capabilities.length) {
     throw new ConnectError("The Device peer hello capabilities are invalid.", Code.InvalidArgument);
   }
+  if (request.payload.value.supportsDesktopSetupSettings && connections.isLocalDesktopHostConnection?.(connection)) capabilities.push("desktop_setup_settings");
   const source = request.payload.value.deviceNameSource;
   let defaultDisplayName: string;
   try {
@@ -1250,7 +1253,7 @@ export function toProtoPeer(value: DevicePeerSelectionView): contract.DevicePeer
     kind: value.kind === "desktop" ? contract.DeviceKind.DESKTOP : contract.DeviceKind.SERVICE,
     platform: value.platform,
     presence: contract.DevicePresenceState.ONLINE,
-    capabilities: value.capabilities.map(toProtoCapability)
+    capabilities: value.capabilities.filter(capability => capability !== "desktop_setup_settings").map(toProtoCapability)
   });
 }
 
@@ -1264,6 +1267,7 @@ function toProtoCapability(value: DevicePeerCapability): contract.DevicePeerCapa
     case "native_agents": return contract.DevicePeerCapabilityKind.NATIVE_AGENTS;
     case "extension_sync": return contract.DevicePeerCapabilityKind.EXTENSION_SYNC;
     case "collaboration_workers": return contract.DevicePeerCapabilityKind.COLLABORATION_WORKERS;
+    case "desktop_setup_settings": return contract.DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS;
   }
 }
 
@@ -1277,6 +1281,7 @@ function fromProtoCapability(value: contract.DevicePeerCapabilityKind): DevicePe
     case contract.DevicePeerCapabilityKind.NATIVE_AGENTS: return "native_agents";
     case contract.DevicePeerCapabilityKind.EXTENSION_SYNC: return "extension_sync";
     case contract.DevicePeerCapabilityKind.COLLABORATION_WORKERS: return "collaboration_workers";
+    case contract.DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS: return "desktop_setup_settings";
     default: throw new ConnectError("The Device peer capability is invalid.", Code.InvalidArgument);
   }
 }

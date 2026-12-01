@@ -121,6 +121,18 @@ describe("ManagedModelRuntimeSettings", () => {
     expect(container.querySelector(".managed-model-runtime-more")).toBeNull();
   });
 
+  it("shows a local description in the selected language and falls back to the exact supplied English description", async () => {
+    const model = { ...repositoryCatalog(), descriptions: { en: "Owner-provided description" } };
+    const value = repositoryRuntime({ catalog: [model] });
+    const controller = { ...repositoryController(value), state: { effectiveLocale: "zh-CN" } } as unknown as AppController;
+    const { container, root } = await mountRuntime(controller, value);
+    expect(container.textContent).toContain("Owner-provided description");
+    const translated = { ...model, descriptions: { ...model.descriptions, "zh-CN": "用户选择的描述" } };
+    await act(async () => root.render(<ManagedModelRuntimeSettings controller={controller} runtimes={[{ ...value, catalog: [translated] }]} runAction={runNow} />));
+    expect(container.textContent).toContain("用户选择的描述");
+    expect(container.textContent).not.toContain("Owner-provided description");
+  });
+
   it("queries exact repository files with loading, late query retirement, empty, failure and retry before shard selection", async () => {
     const value = repositoryRuntime();
     const controller = repositoryController(value);

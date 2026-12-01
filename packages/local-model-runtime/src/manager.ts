@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { totalmem } from "node:os";
 
-import { curatedModelsForHost, modelPreflight, recommendedModelsForHost } from "./curated-catalog.js";
+import { curatedModelsForHost, modelPreflight, recommendedModelsForHost, type LocalCatalogPresentation } from "./curated-catalog.js";
 import { LocalRuntimeError, publicRuntimeError, pullError } from "./errors.js";
 import { installManagedRuntime, runtimeInstallPreflight } from "./installer.js";
 import { OllamaLoopbackClient } from "./ollama-client.js";
@@ -38,6 +38,7 @@ interface ActivePull {
 }
 
 export interface LocalModelRuntimeManagerOptions {
+  readonly catalogPresentation?: (owner: RuntimeOwnerGeneration) => LocalCatalogPresentation | undefined;
   readonly client: Pick<OllamaLoopbackClient, "tags" | "show" | "delete" | "pull">;
   readonly launcher: Pick<OllamaRuntimeLauncher, "status" | "start">;
   readonly dataRoot: string;
@@ -87,7 +88,8 @@ export class LocalModelRuntimeManager {
   curated(owner: RuntimeOwnerGeneration): { readonly catalog: readonly CuratedLocalModel[]; readonly recommended: readonly CuratedLocalModel[] } {
     this.assertOwner(owner);
     const input = { platform: this.platform, arch: this.arch, totalMemoryBytes: this.totalMemory() };
-    return { catalog: curatedModelsForHost(input), recommended: recommendedModelsForHost(input) };
+    const settings = this.options.catalogPresentation?.(owner);
+    return { catalog: curatedModelsForHost(input, settings), recommended: recommendedModelsForHost(input, settings) };
   }
 
   runtimePreflight(owner: RuntimeOwnerGeneration, freeDiskBytes?: number): RuntimePreflight {
@@ -99,10 +101,9 @@ export class LocalModelRuntimeManager {
     });
   }
 
-  modelPreflight(owner: RuntimeOwnerGeneration, catalogId: string, freeDiskBytes?: number): RuntimePreflight {
+  modelPreflight(owner: RuntimeOwnerGeneration, catalog: string | CuratedLocalModel, freeDiskBytes?: number): RuntimePreflight {
     this.assertOwner(owner);
-    const catalog = this.curated(owner).catalog;
-    const model = catalog.find((item) => item.id === catalogId);
+    const model = typeof catalog === "string" ? this.curated(owner).catalog.find(item => item.id === catalog) : catalog;
     if (model === undefined) throw new LocalRuntimeError("MODEL_NOT_FOUND", "The curated model could not be found.");
     return modelPreflight({
       model,

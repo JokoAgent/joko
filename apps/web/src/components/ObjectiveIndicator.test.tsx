@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
-import type { ObjectiveView, SessionView } from "../model.js";
+import { emptySnapshot, type ObjectiveView, type SessionView } from "../model.js";
 import { ObjectiveIndicator, type ObjectiveDialogRequest } from "./ObjectiveIndicator.js";
 
 let host: HTMLDivElement;
@@ -341,6 +341,7 @@ function objectiveController(overrides: Partial<AppController> = {}): AppControl
   const current = objective("Current", 1n);
   return {
     state: {
+      snapshot: emptySnapshot(),
       connectionState: "connected",
       connectionGeneration: 1,
       activeProfile: { id: "profile-one", serverId: "server-one", origin: "http://localhost:4318" },

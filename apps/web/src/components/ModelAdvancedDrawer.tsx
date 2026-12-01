@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "
 import { Check, CircleHelp, Minus, SlidersHorizontal } from "lucide-react";
 import { publicModelNativeApi, publicModelRecommendedBackend, publicProviderCatalogId } from "@joko/contracts";
 import type { AppController } from "../controller.js";
-import type { AppSnapshot, ModelPriceOverrideView, ModelView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView, ProviderCompatibilityView, ProviderConfigurationView } from "../model.js";
+import type { AppSnapshot, ModelImageInputChoiceView, ModelPriceOverrideView, ModelView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView, ProviderCompatibilityView, ProviderConfigurationView } from "../model.js";
 import { isConversationModel } from "../model-capabilities.js";
 import { clearModelEffort, isModelVisible, modelPreferenceKey, preferredModelEffort, readModelConfiguration, readModelPickerOwnerPreferences, setModelConfiguration, setModelVisible, useModelPickerOwnerPreferences } from "../model-picker-preferences.js";
 import { providerCompatibilityLabel, supportsProviderField } from "../provider-runtime-draft.js";
@@ -155,7 +155,10 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
       </div>
       <div>
         <Section title={t("settings.modelAdvanced.capabilities")} hint={t("settings.modelAdvanced.capabilitiesHint")}>
-          <Fact label={t("settings.modelAdvanced.imageInput")}><Capability value={metadata?.imageInput} t={t} /></Fact>
+          <Fact label={t("settings.modelAdvanced.imageInput")}>{target && !runtime && chatRoutes.every(route =>
+            snapshot.backends.find(backend => backend.id === route.backendId)?.capabilities.get("input.image")?.supported)
+            ? <ModelImageInputSetting key={ownerKey} controller={controller} target={target} connected={connected} declared={metadata?.imageInput} t={t} />
+            : <Capability value={metadata?.imageInput} t={t} />}</Fact>
           <Fact label={t("settings.inputModalities")}>{metadata?.inputModalities?.length ? metadata.inputModalities.join(" · ") : t("settings.modelAdvanced.undeclared")}</Fact>
           <Fact label={t("settings.modelAdvanced.outputModalities")}>{metadata?.outputModalities?.length ? metadata.outputModalities.join(" · ") : t("settings.modelAdvanced.undeclared")}</Fact>
           <Fact label="Fast"><Capability value={metadata?.fastMode} t={t} /></Fact>
@@ -246,6 +249,51 @@ function WorkingContextSettings({ controller, target, routes, ownerKey, disabled
     </>}
     {error && <p className="danger-text" role="alert">{t("settings.modelAdvanced.contextFailed")} <Button disabled={loading || writing || disabled} onClick={() => setRevision(value => value + 1)}>{t("common.retry")}</Button></p>}
   </div>;
+}
+
+function ModelImageInputSetting({ controller, target, connected, declared, t }: {
+  readonly controller: AppController; readonly target: ModelWorkingContextTarget; readonly connected: boolean; readonly declared?: boolean; readonly t: Translator;
+}): JSX.Element {
+  const [observed, setObserved] = useState<ModelImageInputChoiceView>();
+  const [writing, setWriting] = useState(false), [failed, setFailed] = useState(false);
+  const lifetime = useRef<AbortController | undefined>(undefined), flight = useRef(false);
+  useEffect(() => {
+    const abort = new AbortController();
+    lifetime.current = abort; flight.current = false;
+    setObserved(undefined); setFailed(false); setWriting(false);
+    if (connected) void controller.getModelImageInputOverride?.(target, abort.signal).then(result => {
+      if (!abort.signal.aborted) setObserved(result);
+    }).catch(() => { /* An older node exposes only catalog facts. */ });
+    return () => abort.abort();
+  }, [target, controller, connected]);
+  const change = async (choice: string) => {
+    const signal = lifetime.current?.signal;
+    if (flight.current || !observed?.canConfigure || !connected || !signal || signal.aborted) return;
+    flight.current = true; setWriting(true); setFailed(false);
+    try {
+      const saved = await controller.setModelImageInputOverride(target, observed, choice === "default" ? undefined : choice === "enabled", signal);
+      if (!signal.aborted) setObserved(saved);
+    } catch {
+      if (!signal.aborted) {
+        setFailed(true);
+        try {
+          const current = await controller.getModelImageInputOverride(target, signal);
+          if (!signal.aborted) setObserved(current);
+        } catch { /* Retain the last observed selection. */ }
+      }
+    } finally { if (!signal.aborted) { flight.current = false; setWriting(false); } }
+  };
+  if (!observed?.canConfigure) return <Capability value={observed?.enabled ?? declared} t={t} />;
+  const label = observed.mixedDefaults ? t("settings.modelAdvanced.imageInputMixed") : t(observed.defaultEnabled === undefined
+    ? "settings.modelAdvanced.undeclared" : observed.defaultEnabled ? "settings.modelAdvanced.supported" : "settings.modelAdvanced.unsupported");
+  return <><SelectControl aria-label={t("settings.modelAdvanced.imageInput")} disabled={!connected || writing}
+    value={observed.mixed ? "mixed" : observed.enabled === undefined ? "default" : observed.enabled ? "enabled" : "disabled"}
+    onChange={event => { void change(event.target.value); }}>
+    {observed.mixed && <option value="mixed" disabled>{t("settings.modelAdvanced.imageInputMixed")}</option>}
+    <option value="default">{t("settings.modelAdvanced.imageInputDefault", { value: label })}</option>
+    <option value="enabled">{t("settings.modelAdvanced.supported")}</option>
+    <option value="disabled">{t("settings.modelAdvanced.unsupported")}</option>
+  </SelectControl>{failed && <span role="alert">{t("settings.modelAdvanced.imageInputError")}</span>}</>;
 }
 
 function ModelCompactionSettings({ controller, target, disabled, t, refreshRevision, onCommitted }: {

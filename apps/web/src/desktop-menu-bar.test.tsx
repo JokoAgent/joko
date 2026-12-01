@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import { createHash } from "node:crypto";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { capabilityNames, DEFAULT_MENUBAR_SETTINGS, PluginEngineAccountPoolSchema, type DesktopMenubarAction, type DesktopMenubarSnapshot, type MenubarSettings } from "@joko/contracts";
+import { capabilityNames, DEFAULT_MENUBAR_SETTINGS, PluginEngineAccountPoolSchema, projectMenubarSetup, type DesktopMenubarAction, type DesktopMenubarSnapshot, type MenubarSettings } from "@joko/contracts";
 import type { AppController, ControllerState } from "./controller.js";
 import { DEFAULT_UI_PREFERENCES } from "./local-state.js";
 import { emptySnapshot, type ConnectionProfile, type PartnerProfileView, type ProviderRuntimeView, type SessionAttentionView, type SessionView,
@@ -103,6 +104,29 @@ it("maps actual Backend names, opaque node/task identities, quota and local/sele
   expect(local.view.tasks).toHaveLength(1); expect(local.view.sources).toHaveLength(1);
 });
 
+it("keeps menu preferences for the same service and source across pairings, while actions remain bound to the current connection", async () => {
+  const node = actionableSource(), paired: DesktopMenuBarSource = { ...node, profile: { ...node.profile, id: "another-profile", deviceId: "other-desktop",
+    origin: "https://new-address.example" }, snapshot: { ...node.snapshot, generation: 5n } };
+  const project = (source: DesktopMenuBarSource, settings = DEFAULT_MENUBAR_SETTINGS) => projectDesktopMenuBar({
+    sources: [source], settings, readings: new Map([[desktopMenuBarSourceKey(source), { value: usage() }]]), locale: "en", now });
+  const a = await project(node), b = await project(paired), alias = a.sourcePreferenceAliases[0]!, next = b.sourcePreferenceAliases[0]!;
+  expect(alias.preferenceId).toMatch(/^menu-preference:[0-9a-f]{64}$/);
+  expect(next.preferenceId).toBe(alias.preferenceId); expect(next.localId).not.toBe(alias.localId);
+  expect([...a.providerRoutes.keys()]).not.toEqual([...b.providerRoutes.keys()]);
+  const withOther = { ...paired, snapshot: { ...paired.snapshot, providers: [...paired.snapshot.providers, { ...provider, id: "another-visible-source" }] } };
+  const hidden = await project(withOther, { ...DEFAULT_MENUBAR_SETTINGS, hidden: [alias.preferenceId] });
+  expect(hidden.view.settings.hidden).toEqual([next.localId]);
+  expect(hidden.view.manage.find(row => row.id === next.localId)?.hidden).toBe(true);
+  expect(hidden.view.sources).toHaveLength(1); expect(hidden.view.sources[0]?.id).not.toBe(next.localId);
+  for (const other of [{ ...paired, profile: { ...paired.profile, serverId: "different-service" } },
+    { ...paired, snapshot: { ...paired.snapshot, providers: [{ ...provider, id: "different-provider" }] } },
+    { ...paired, snapshot: { ...paired.snapshot, providers: [{ ...provider, backendId: "different-backend" }] } }]) {
+    const changed = await project(other, { ...DEFAULT_MENUBAR_SETTINGS, hidden: [alias.preferenceId] });
+    expect(changed.sourcePreferenceAliases[0]?.preferenceId).not.toBe(alias.preferenceId);
+    expect(changed.view.sources).toHaveLength(1);
+  }
+});
+
 it("projects only allowed plugin accounts from their own devices and keeps the original observation only across a transient quota read", async () => {
   const capabilities = new Set([capabilityNames.providerEngineAccounts, capabilityNames.providerEngineAccountUsage]);
   const original = { ...provider, id: "original", capabilities }, separate = { ...original, id: "account-provider", name: "Sensitive login alias" };
@@ -125,7 +149,9 @@ it("projects only allowed plugin accounts from their own devices and keeps the o
   const nodes = [source(), source(true)].map(node => ({ ...node, snapshot: { ...node.snapshot, providers } }));
   const readings = new Map(nodes.map((node, index) => [desktopMenuBarSourceKey(node), { value: { ...usage(), pluginQuotas: index === 0 ? localQuotas : remoteQuotas } }]));
   const project = (privacy: boolean) => projectDesktopMenuBar({ sources: nodes, readings, settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy }, locale: "en", now });
-  const { view } = await project(false);
+  const { view, sourcePreferenceAliases } = await project(false);
+  expect(new Set(sourcePreferenceAliases.map(row => row.preferenceId)).size).toBe(3);
+  expect(JSON.stringify(sourcePreferenceAliases)).not.toMatch(/private-|member@/u);
   expect(view.sources.map(item => item.value).sort()).toEqual(["37", "37", "€12.34"].sort());
   expect(new Set(view.sources.map(item => item.id)).size).toBe(3);
   expect(view.sources.filter(item => item.active)).toHaveLength(2);
@@ -148,6 +174,25 @@ it("projects only allowed plugin accounts from their own devices and keeps the o
       { id: "forgotten account", identity: "private account", quota }] }));
   const usageOnly = await readDesktopPluginQuotas({ read }, providers, false, true, abort, () => undefined);
   expect(usageOnly.byRoute.get(pluginQuotaRoute(provider.backendId))?.accounts).toMatchObject([{ id: "original-token", account: null, plan: null }]);
+});
+
+it("keeps identically named account slots on distinct Providers separate and leaves Provider-less legacy slot IDs unresolved", async () => {
+  const base = source(), providers = ["plugin-one", "plugin-two"].map(id => ({
+    ...provider, id, capabilities: new Set([capabilityNames.providerEngineAccountUsage, capabilityNames.providerEngineAccounts])
+  }));
+  const node = { ...base, snapshot: { ...base.snapshot, providers } };
+  const read = async (backendId: string, _refresh: boolean, _signal: AbortSignal, _session?: string, providerId?: string) =>
+    create(PluginEngineAccountPoolSchema, { backendId, providerId, accounts: [{ id: "same-slot", original: true, state: "signed-in",
+      quota: { observedAt: timestampFromMs(now), windows: [{ label: "Daily", remainingPercent: 45 }] } }] });
+  const quotas = await readDesktopPluginQuotas({ read }, providers, false, false, new AbortController().signal, () => {});
+  const { sourcePreferenceAliases: rows, view } = await projectDesktopMenuBar({ sources: [node], settings: DEFAULT_MENUBAR_SETTINGS, locale: "en", now,
+    readings: new Map([[desktopMenuBarSourceKey(node), { value: { ...usage(), pluginQuotas: quotas } }]]) });
+  expect(new Set(rows.map(row => row.preferenceId)).size).toBe(2); expect(new Set(view.manage.map(row => row.id)).size).toBe(2);
+  const old = "menu-source:" + createHash("sha256").update(JSON.stringify(["source", profile.id, profile.serverId, profile.deviceId,
+    profile.origin, provider.backendId, "engine-account", "same-slot"])).digest("hex");
+  expect(projectMenubarSetup("device", { order: [old] }, rows.slice(0, 1)).order).toMatchObject({ ids: [], unavailableCount: 1 });
+  expect(projectMenubarSetup("device", { order: rows.map(row => row.localId) }, rows).order).toMatchObject({
+    ids: rows.map(row => row.preferenceId), unavailableCount: 0 });
 });
 
 it("shows live and unread task activity independently of usage, with exact owner routes and private summaries", async () => {
@@ -215,6 +260,20 @@ it("does not add different currencies and marks unavailable or stale evidence in
     expect(projected.view.usage.scopes.all.note).toContain(locale === "en" ? "different currencies" : "多币种");
     expect(projected.view.usage.scopes.all.note).toContain(locale === "en" ? "last successful read" : "上次成功读取");
   }
+});
+
+it("uses the chosen original currency bucket and treats a recorded zero separately from an absent bucket", async () => {
+  const first = source(), second = source(true), sources = [first, second];
+  const project = async (choice: MenubarSettings["currency"], foreign = 100, nodes = sources) => {
+    const readings = new Map([[desktopMenuBarSourceKey(first), { value: usage("USD", 2) }], [desktopMenuBarSourceKey(second), { value: usage("CNY", foreign) }]]);
+    return (await projectDesktopMenuBar({ sources: nodes, readings, settings: { ...DEFAULT_MENUBAR_SETTINGS, currency: choice }, locale: "en", now })).view;
+  };
+  const usd = await project("USD"), cny = await project("CNY"), zero = await project("CNY", 0), absent = await project("CNY", 0, [first]);
+  expect([usd.moneySymbol, cny.moneySymbol, zero.moneySymbol, absent.moneySymbol]).toEqual(["$", "¥", "¥", ""]);
+  const total = (row: typeof usd) => row.usage.scopes.all.daily.at(-1)?.money.reduce((sum, value) => sum + value, 0);
+  expect([total(usd), total(cny), total(zero)]).toEqual([2, 100, 0]);
+  expect(zero.usage.scopes.all.note).not.toContain("No amounts"); expect(absent.usage.scopes.all.note).toContain("No amounts were recorded in CNY");
+  expect((await project("auto", 0, [second])).moneySymbol).toBe("¥");
 });
 
 it.each([

@@ -71,7 +71,7 @@ export interface ManagedModelRuntimeManagerPort {
     readonly recommended: readonly CuratedLocalModel[];
   };
   runtimePreflight(owner: RuntimeOwnerGeneration, freeDiskBytes?: number): RuntimePreflight;
-  modelPreflight(owner: RuntimeOwnerGeneration, catalogId: string, freeDiskBytes?: number): RuntimePreflight;
+  modelPreflight(owner: RuntimeOwnerGeneration, catalog: string | CuratedLocalModel, freeDiskBytes?: number): RuntimePreflight;
   installProgress(owner: RuntimeOwnerGeneration): RuntimeInstallProgress | undefined;
   list(owner: RuntimeOwnerGeneration, signal?: AbortSignal): Promise<readonly InstalledLocalModel[]>;
   paused(owner: RuntimeOwnerGeneration): Promise<readonly ModelPullProgress[]>;
@@ -142,10 +142,11 @@ export class ManagedModelRuntimeController {
     });
     const curated = this.manager.curated(this.owner);
     const recommended = new Set(curated.recommended.map((model) => model.id));
-    const catalog = curated.catalog.map((model): ManagedModelRuntimeCatalogEntry => ({
+    const candidates = [...curated.recommended, ...curated.catalog.filter(model => !recommended.has(model.id))];
+    const catalog = candidates.map((model): ManagedModelRuntimeCatalogEntry => ({
       ...model,
       recommended: recommended.has(model.id),
-      preflight: this.manager.modelPreflight(this.owner, model.id, freeDiskBytes)
+      preflight: this.manager.modelPreflight(this.owner, model, freeDiskBytes)
     }));
     const installProgress = this.manager.installProgress(this.owner);
     const activePulls = this.manager.activePulls(this.owner);
@@ -341,9 +342,10 @@ export class ManagedModelRuntimeController {
   }
 
   private async assertModelPreflight(modelName: string): Promise<void> {
+    const freeDiskBytes = await this.readFreeDiskBytes();
     const item = this.manager.curated(this.owner).catalog.find((model) => canonicalModelName(model.libraryName) === canonicalModelName(modelName));
     if (item === undefined) return;
-    const preflight = this.manager.modelPreflight(this.owner, item.id, await this.readFreeDiskBytes());
+    const preflight = this.manager.modelPreflight(this.owner, item, freeDiskBytes);
     if (!preflight.allowed) throw new LocalRuntimeError(preflight.publicErrorCode ?? "RUNTIME_ERROR", "The model cannot be pulled on this host.");
   }
 

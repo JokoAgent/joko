@@ -38,6 +38,7 @@ export interface ManagedModelRuntimeSystem {
 }
 
 export interface ManagedModelRuntimeSystemOptions {
+  readonly catalogPresentation?: () => import("@joko/local-model-runtime").LocalCatalogPresentation | undefined;
   readonly store: OperationalStore;
   readonly providers: ProviderCatalogManager;
   readonly dataDirectory: string;
@@ -75,6 +76,7 @@ export async function createManagedModelRuntimeSystem(
   let synchronizedCodingEvidence = "";
   const pendingProviderRefresh = new Set<string>();
   const manager = new LocalModelRuntimeManager({
+    catalogPresentation: options.catalogPresentation,
     client,
     launcher,
     dataRoot,
@@ -111,6 +113,7 @@ export async function createManagedModelRuntimeSystem(
     }
   });
   const ggufManager: LlamaCppRuntimeManager = new LlamaCppRuntimeManager({
+    catalogPresentation: options.catalogPresentation,
     dataRoot: join(dataRoot, "llama-cpp"), currentOwner: () => activeOwner, fetchStreaming: options.fetchStreaming, healthFetch: fetch,
     validateConnection: async runtimeOwner => ggufProviders.assertConnection(runtimeOwner),
     contextLimits: model => ggufProviders.contextLimits(model),

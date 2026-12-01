@@ -52,6 +52,7 @@ export interface CuratedLocalModel {
   readonly displayName: string;
   readonly libraryName: string;
   readonly aliases: readonly string[];
+  readonly descriptions?: Readonly<Record<string, string>>;
   readonly sizeBytes: number;
   readonly minimumMemoryGb: number;
   readonly appleSiliconOnly: boolean;

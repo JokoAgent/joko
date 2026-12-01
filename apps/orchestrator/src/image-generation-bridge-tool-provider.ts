@@ -85,6 +85,7 @@ export interface ImageGenerationBridgeToolProviderOptions {
   readonly credentialSurfaces: ProviderCredentialSurfaceResolver;
   readonly artifacts: McpResultArtifactStore & Pick<ArtifactStore, "readBlob">;
   readonly fetch?: ImageProviderFetch;
+  readonly modelName?: (owner: ConfiguredProviderCredentialSurface, modelId: string) => string | undefined;
 }
 
 /**
@@ -97,11 +98,13 @@ export class ImageGenerationBridgeToolProvider implements BridgeToolProvider {
   readonly #artifacts: ImageGenerationBridgeToolProviderOptions["artifacts"];
   readonly #store: OperationalStore;
   readonly #fetch: ImageProviderFetch;
+  readonly #modelName?: ImageGenerationBridgeToolProviderOptions["modelName"];
   #generation = 1;
   #signature: string | undefined;
   #routes: readonly ImageGenerationRoute[] = [];
 
   constructor(options: ImageGenerationBridgeToolProviderOptions) {
+    this.#modelName = options.modelName;
     this.#store = options.store;
     this.#credentialSurfaces = options.credentialSurfaces;
     this.#artifacts = options.artifacts;
@@ -122,7 +125,8 @@ export class ImageGenerationBridgeToolProvider implements BridgeToolProvider {
   }
 
   listModels(): readonly ExecutableImageGenerationModel[] {
-    return this.#readSnapshot().routes.map(route => ({ id: route.modelId, name: route.displayName, providerId: route.owner.provider.providerId }));
+    return this.#readSnapshot().routes.map(route => ({ id: route.modelId,
+      name: this.#modelName?.(route.owner, route.modelId) ?? route.displayName, providerId: route.owner.provider.providerId }));
   }
 
   get tools(): readonly McpToolDescriptor[] {

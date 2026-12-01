@@ -19,7 +19,7 @@ import { ActorKind, JoinedTaskShareSchema, TaskShareMethod, TaskShareSnapshotSch
   EventPayloadSchema, TaskShareAttachmentResultSchema, type TaskSharingApi } from "@joko/contracts";
 import { PartnerGroupSummarySchema, PartnerGroupMemberSchema, ListPartnerGroupsResponseSchema, GetPartnerGroupResponseSchema,
   GetPartnerGroupCreationResponseSchema, RetirePartnerGroupCreationResponseSchema, PartnerGroupMemberStatus, type PartnerGroupApi } from "@joko/contracts";
-import { DevicePeerDescriptorSchema, RemoteDesktopControlStateSchema, type RemoteDesktopControlState } from "@joko/contracts";
+import { DevicePeerDescriptorSchema, ProviderDisplayOrderSettingsSchema, RemoteDesktopControlStateSchema, type RemoteDesktopControlState } from "@joko/contracts";
 import { ExtensionTaskPreferencesSchema, ExtensionTaskServiceGetPreferencesResponseSchema, ExtensionTaskServiceUpdatePreferencesResponseSchema, ExtensionTaskServiceRetryWriteAccessResponseSchema } from "@joko/contracts";
 import { ExtensionAuthorizationPhase, ExtensionMainViewSurfaceSchema, ExtensionOAuthFlowSchema, type ExtensionSettingsHost } from "@joko/contracts";
 import { rebalanceSuggestionFixture } from "./test/provider-group-rebalance";
@@ -12975,7 +12975,9 @@ describe("native current-task runtime controls", () => {
     const network = fakeNetwork(), saved = memoryStorage(credential), drafts = memoryDraftStores();
     const base = runtimeControlProjection();
     const source = create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.LOCAL, displayName: "Account", nativeAdapterKind: "native" });
-    const owner = create(SnapshotSchema, { ...base, targets: [create(TargetSchema, { ...base.targets[0]!, workspaceId: "source-workspace",
+    const owner = create(SnapshotSchema, { ...base, settings: { ...base.settings!, providerOrder: create(ProviderDisplayOrderSettingsSchema, {
+      order: { entries: [{ backendId: "other", providerId: "alpha" }, { backendId: "backend", providerId: "beta" }] }, revision: { value: 7n }
+    }) }, targets: [create(TargetSchema, { ...base.targets[0]!, workspaceId: "source-workspace",
       location: create(WorkspaceLocationSchema, { kind: { case: "serviceNode", value: {} } }) })],
       workspaces: [create(WorkspaceDescriptorSchema, { workspaceId: "source-workspace", targetId: "target", displayName: "Project", kind: WorkspaceKind.USER_PROJECT,
         serverPathDisplay: "D:\\project", location: { kind: { case: "serviceNode", value: {} } } })],
@@ -12984,6 +12986,7 @@ describe("native current-task runtime controls", () => {
     network.readSession = vi.fn(async () => runtimeControlProjection(runtimeSession, true));
     const app = client(network, saved.storage, undefined, undefined, undefined, undefined, drafts); await app.start();
     const choice = { backendId: "backend", providerId: "beta", modelId: "b", effortId: "high", fastMode: true };
+    expect(app.newTaskModels("target").map(route => route.providerId)).toEqual(["beta", "alpha"]);
     expect(await app.selectNewTaskModel("target", choice)).toBe("target"); expect(app.newTaskModelSelection("target")).toEqual(choice);
     expect(network.submit).not.toHaveBeenCalled();
     app.setForeground(false);

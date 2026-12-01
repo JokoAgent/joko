@@ -27,25 +27,26 @@ export function ProviderOrderList<T extends ProviderOrderListItem>({
 }: {
   readonly items: readonly T[];
   readonly labels: ProviderOrderListLabels;
-  readonly onReorder: (ids: readonly string[]) => void;
+  readonly onReorder: (ids: readonly string[]) => void | Promise<boolean>;
   readonly renderItem: (item: T, index: number) => ReactNode;
   readonly reducedMotion?: boolean;
   readonly disabled?: boolean;
 }): JSX.Element {
   const [announcement, setAnnouncement] = useState("");
-  const publishDragOrder = useCallback((ids: readonly string[]): void => {
-    onReorder(ids);
-    setAnnouncement(labels.changed);
-  }, [labels.changed, onReorder]);
+  const publish = useCallback((ids: readonly string[], message: string): void => {
+    const receipt = onReorder(ids);
+    if (receipt) void receipt.then(confirmed => { if (confirmed) setAnnouncement(message); });
+    else setAnnouncement(message);
+  }, [onReorder]);
+  const publishDragOrder = useCallback((ids: readonly string[]) => publish(ids, labels.changed), [labels.changed, publish]);
   const moveWithKeyboard = useCallback((item: T, delta: -1 | 1): void => {
     const currentIds = items.map(({ id }) => id);
     const nextIds = moveProviderDisplayOrder(currentIds, item.id, delta);
     const currentIndex = currentIds.indexOf(item.id);
     const nextIndex = nextIds.indexOf(item.id);
     if (currentIndex === nextIndex) return;
-    onReorder(nextIds);
-    setAnnouncement(labels.moved(item.name, nextIndex + 1, items.length));
-  }, [items, labels, onReorder]);
+    publish(nextIds, labels.moved(item.name, nextIndex + 1, items.length));
+  }, [items, labels, publish]);
 
   return <>
     <SortableList

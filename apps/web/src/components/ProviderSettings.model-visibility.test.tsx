@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
-import { modelPreferenceKey, providerPreferenceKey, readModelPickerOwnerPreferences, resetModelPickerPreferencesForTests } from "../model-picker-preferences.js";
+import { modelPreferenceKey, providerPreferenceKey, readModelPickerOwnerPreferences, resetModelPickerPreferencesForTests, setProviderDisplayOrder } from "../model-picker-preferences.js";
 import {
   emptySnapshot,
   type BackendView,
@@ -969,6 +969,40 @@ describe("ProviderSettings model visibility", () => {
     };
     await render(restored);
     expect(providerNames(container)).toEqual(["Beta", "Alpha", "Gamma"]);
+  });
+
+  it("appends only newly observed node Providers and saves a keyboard reorder to the original owner revision", async () => {
+    const owner = "orchestrator-one", backendId = "backend-provider-catalog";
+    const keys = (ids: string[]) => ids.map(id => providerPreferenceKey(backendId, id));
+    const cache = keys(["gamma", "beta", "alpha"]);
+    setProviderDisplayOrder(owner, cache);
+    const providers = ["Alpha", "Beta", "Gamma"].map(name => provider(name.toLowerCase(), name));
+    const base = emptySnapshot(), snapshot = { ...base, providers: providers.map(value => providerRuntime(value)),
+      settings: { ...base.settings, providers, providerOrder: { keys: keys(["alpha", "beta"]), revision: 4n } } };
+    const save = vi.fn(async () => {});
+    const controller = { setProviderDisplayOrder: save, refreshProviderModels: vi.fn(async () => undefined), state: {
+      activeProfile: { id: "profile-one", serverId: owner, name: "Original node", origin: "https://orchestrator.invalid" },
+      preferences: { locale: "en" }, snapshot
+    } } as unknown as AppController;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const render = async (value: typeof snapshot) => act(async () => root.render(<ProviderSettings controller={controller} snapshot={value}
+      runAction={() => undefined} t={(key, parameters) => translate("en", key, parameters)} />));
+    await render(snapshot);
+    expect(save).toHaveBeenCalledExactlyOnceWith(owner, 4n, [{ backendId, providerId: "gamma" }], true);
+    expect(providerNames(container)).toEqual(["Alpha", "Beta", "Gamma"]);
+    await render({ ...snapshot, settings: { ...snapshot.settings, providerOrder: { keys: keys(["alpha", "beta", "gamma"]), revision: 5n } } });
+    const move = () => act(async () => required(container.querySelector<HTMLButtonElement>('[aria-label="Reorder Beta"]'))
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
+    await move();
+    expect(save).toHaveBeenLastCalledWith(owner, 5n, ["beta", "alpha", "gamma"].map(providerId => ({ backendId, providerId })), false);
+    expect(readModelPickerOwnerPreferences(owner).providerOrder).toEqual(cache);
+    save.mockRejectedValueOnce(new Error("Owner changed"));
+    await move();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Could not confirm the Provider order");
+    expect(providerNames(container)).toEqual(["Alpha", "Beta", "Gamma"]);
   });
 
   it("keeps hidden models in the catalog while removing them from this service owner's pickers", async () => {

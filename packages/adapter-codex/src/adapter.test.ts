@@ -1353,9 +1353,14 @@ describe("CodexBackendAdapter", () => {
     path = join(target.workspaceRoot, "original.gif");
     await writeFile(path, data);
     const binding = await adapter.createSession(sessionInput(target), context(target, [], { backendInstanceGeneration: 7 }));
-    await adapter.send({ ...prompt("Read the second frame."), images: [{ blob }] }, context(target, [], {
-      binding, backendInstanceGeneration: 7, operationId: "full-gif-original"
-    }));
+    const imagePrompt = { ...prompt("Read the second frame."), images: [{ blob }] };
+    const owner = context(target, [], { binding, backendInstanceGeneration: 7, operationId: "full-gif-original" });
+    const disabled = vi.fn(() => false);
+    await expect(adapter.send(imagePrompt, { ...owner, resolveModelImageInputOverride: disabled }))
+      .rejects.toMatchObject({ publicError: { code: "CODEX_MODEL_IMAGE_INPUT_DISABLED", stateMayHaveChanged: false } });
+    expect(disabled).toHaveBeenCalledWith({ providerId: "openai", modelId: "gpt-test" });
+    expect(fake.transport?.requests.filter(request => request.method === "turn/start")).toEqual([]);
+    await adapter.send(imagePrompt, { ...owner, resolveModelImageInputOverride: () => true });
     expect(resolveFile).toHaveBeenCalledExactlyOnceWith(blob, expect.objectContaining({ binding }));
     expect(fake.transport?.requests.filter(request => request.method === "turn/start")).toMatchObject([{ params: { input: [
       { type: "text", text: `Read the second frame.\n\nAttached file: ${JSON.stringify({ name: "original.gif", path })}` },

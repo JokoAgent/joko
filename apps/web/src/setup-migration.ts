@@ -1,11 +1,13 @@
 import { create, equals, toJsonString } from "@bufbuild/protobuf";
 import {
   AgentResourceSettingsPatchSchema, ApplySetupSettingsGroupMutationSchema, CollaborationSettingsPatchSchema, GitSafetySettingsPatchSchema,
-  BackendMemoryKind, GitSafetyMode, ManagedProcessPriority, ModelKeySchema, ModelRouteRefListSchema, OperationState,
-  SetupBackendMemorySettingSchema, SetupGoalSettingsSchema, SetupMemorySettingsSchema, SetupModelPriceOverridesSchema, SetupModelVisibilitySchema,
-  SetupSettingsOverridesSchema, SetupSubagentSettingsSchema, SetupToggleSettingSchema,
+  BackendMemoryKind, GitSafetyMode, ManagedProcessPriority, ModelKeySchema, ModelRouteRefListSchema, OperationState, ProviderDisplayOrderSchema,
+  SetupBackendMemorySettingSchema, SetupCompactionSettingsSchema, SetupGoalSettingsSchema, SetupMemorySettingsSchema, SetupModelPriceOverridesSchema, SetupModelVisibilitySchema,
+  SetupBaseModelDisplayEntriesSchema, SetupDesktopToggleSettingSchema, SetupLocalModelCatalogSchema, SetupModelCatalogOverridesSchema, SetupSettingsOverridesSchema, SetupSubagentSettingsSchema, SetupToggleSettingSchema,
+  SetupDesktopMenubarSettingSchema, SetupDesktopMenubarSetting_Currency as MenuCurrency, SetupDesktopMenubarSetting_Scope as MenuScope,
+  SetupDesktopMenubarSetting_StatusText as MenuStatus, SetupDesktopMenubarSourceListSchema, menubarSetupPatch, menubarSourceLists, type SetupDesktopMenubarSetting,
   type ApplySetupSettingsGroupMutation, type ModelRouteRefList, type Operation, type SetupMemorySettings, type SetupModelPriceEntry,
-  type SetupModelPriceOverrides, type SetupModelVisibility, type SetupSettingsOverrides, type SetupSubagentSettings
+  type SetupBaseModelDisplayEntries, type SetupCatalogModelPatch, type SetupLocalModelCatalog, type SetupModelPriceOverrides, type SetupModelVisibility, type SetupSettingsOverrides, type SetupSubagentSettings
 } from "@joko/contracts";
 import type { MessageKey } from "./i18n.js";
 import type { ConnectionProfile, ModelRouteRefView, SubagentModelSettingsView } from "./model.js";
@@ -16,12 +18,17 @@ export type SetupGroupId = SettingsGroup["case"];
 export const setupGroupTitles = {
   agentResource: "settings.agentResource.title", collaboration: "settings.collaboration.title", gitSafety: "settings.gitSafety.title",
   silentEncryptedRetry: "settings.silentEncryptedRetry.label", sessionRuntimeFallback: "settings.sessionRuntimeFallback.label",
+  silentStopAutoResume: "settings.setupMigration.silentStopAutoResume",
   memory: "settings.memory.title", auxiliaryModels: "settings.auxiliaryText.title", subagentModels: "settings.subagentModels.title",
   modelVisibility: "settings.setupMigration.modelAccess", modelPriceOverrides: "settings.setupMigration.modelPrices",
-  goal: "settings.goalDefaults.title"
+  modelCatalogOverrides: "settings.setupMigration.modelCatalog",
+  autoUpdate: "settings.aboutAutoUpdateLabel", updateChannel: "settings.betaChannel.title", menubar: "desktopMenuBar.title",
+  goal: "settings.goalDefaults.title", compaction: "settings.claudeCompaction.title", providerOrder: "settings.providerOrder"
 } as const satisfies Record<SetupGroupId, MessageKey>;
 export const setupGroupIds = Object.keys(setupGroupTitles) as SetupGroupId[];
-type FieldValue = MessageKey | number | boolean | { readonly text: string } | { readonly prices: readonly SetupModelPriceEntry[] };
+type FieldValue = MessageKey | number | boolean | { readonly text: string } | { readonly prices: readonly SetupModelPriceEntry[] }
+  | { readonly menuSources: number; readonly unavailable: number }
+  | { readonly catalogPatches: readonly SetupCatalogModelPatch[] } | { readonly localCatalog: SetupLocalModelCatalog } | { readonly baseModels: SetupBaseModelDisplayEntries };
 export interface SetupFieldPreview {
   readonly label: MessageKey;
   readonly backend?: string;
@@ -53,6 +60,7 @@ export interface SetupMigrationApi {
   preview(id: string, signal: AbortSignal, requireSetupItems?: boolean): Promise<SetupMigrationPlan>;
   pending(): Promise<readonly SetupGroupOperation[]>;
   check(original: SetupGroupOperation, signal: AbortSignal): Promise<SetupGroupReceipt>;
+  retryDesktop?(original: SetupGroupOperation, signal: AbortSignal): Promise<SetupGroupReceipt>;
 }
 
 function previewFields<T extends object, K extends keyof T>(source: T | undefined, local: T | undefined, patch: T, fields: readonly {
@@ -77,6 +85,53 @@ function previewFields<T extends object, K extends keyof T>(source: T | undefine
 function togglePreview(label: MessageKey, incoming: boolean, local: boolean | undefined, reason?: MessageKey): SetupFieldPreview {
   if (reason) return { label, incoming, status: "unavailable", reason };
   return { label, incoming, local, status: local === undefined ? "ready" : local === incoming ? "same" : "keep" };
+}
+
+export function hasMenubarSettings(value: SetupDesktopMenubarSetting | undefined): value is SetupDesktopMenubarSetting {
+  return Boolean(value?.ownerDeviceId && [value.enabled, value.privacy, value.lowAlert, value.statusText, value.scope,
+    value.currency, value.order, value.hidden, value.shown].some(field => field !== undefined));
+}
+
+function previewMenubar(source: SetupDesktopMenubarSetting, local: SetupDesktopMenubarSetting | undefined): SetupGroupPreview {
+  const patch = create(SetupDesktopMenubarSettingSchema, { ownerDeviceId: local?.ownerDeviceId ?? "" }), fields: SetupFieldPreview[] = [];
+  for (const [key, label] of [["enabled", "common.enabled"], ["lowAlert", "desktopMenuBar.lowAlert"], ["privacy", "desktopMenuBar.privacy"]] as const) {
+    const incoming = source[key];
+    if (incoming === undefined) continue;
+    const row = togglePreview(label, incoming, local?.[key], local?.ownerDeviceId ? undefined : "settings.setupMigration.unavailable");
+    fields.push(row);
+    if (row.status === "ready") patch[key] = incoming;
+  }
+  const choices: Record<"statusText" | "scope" | "currency", Readonly<Partial<Record<number, FieldValue>>>> = {
+    statusText: { [MenuStatus.ICON]: "desktopMenuBar.iconOnly", [MenuStatus.LOWEST]: "desktopMenuBar.lowest", [MenuStatus.TODAY]: "desktopMenuBar.today",
+      [MenuStatus.TASK]: "desktopMenuBar.currentTask" },
+    scope: { [MenuScope.LOCAL]: "desktopMenuBar.localScope", [MenuScope.ALL]: "desktopMenuBar.allScope" },
+    currency: { [MenuCurrency.AUTO]: "settings.auxiliaryText.automatic", [MenuCurrency.USD]: { text: "USD" }, [MenuCurrency.CNY]: { text: "CNY" } }
+  };
+  for (const [key, label] of [["statusText", "desktopMenuBar.statusText"], ["scope", "desktopMenuBar.scope"], ["currency", "desktopMenuBar.currency"]] as const) {
+    const incoming = source[key], current = local?.[key];
+    if (incoming === undefined) continue;
+    const display = choices[key][incoming];
+    const status = !display || !local?.ownerDeviceId ? "unavailable" : current === undefined ? "ready" : incoming === current ? "same" : "keep";
+    fields.push({ label, incoming: display ?? "common.unknown", status, ...(current === undefined ? {} : { local: choices[key][current] ?? "common.unknown" }) });
+    if (status === "ready") Object.assign(patch, { [key]: incoming });
+  }
+  const labels = { order: "desktopMenuBar.order", hidden: "desktopMenuBar.hidden", shown: "desktopMenuBar.shown" } as const;
+  for (const key of menubarSourceLists) {
+    const incoming = source[key], current = local?.[key];
+    if (!incoming) continue;
+    const resolved = create(SetupDesktopMenubarSourceListSchema, { ids: incoming.ids });
+    let usable = Boolean(local?.ownerDeviceId) && (incoming.ids.length > 0 || incoming.unavailableCount === 0);
+    if (usable) {
+      try { menubarSetupPatch(create(SetupDesktopMenubarSettingSchema, { [key]: resolved })); }
+      catch { usable = false; }
+    }
+    const same = current && !incoming.unavailableCount && !current.unavailableCount && equals(SetupDesktopMenubarSourceListSchema, incoming, current);
+    const status = !usable ? "unavailable" : !current ? "ready" : same ? "same" : "keep";
+    fields.push({ label: labels[key], incoming: { menuSources: incoming.ids.length, unavailable: incoming.unavailableCount }, status,
+      ...(current ? { local: { menuSources: current.ids.length, unavailable: current.unavailableCount } } : {}) });
+    if (status === "ready") patch[key] = resolved;
+  }
+  return { id: "menubar", fields, mutation: { case: "menubar", value: patch } };
 }
 
 function previewMemory(source: SetupMemorySettings, local: SetupMemorySettings | undefined): SetupGroupPreview {
@@ -208,7 +263,7 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
     { id: "collaboration", fields: collaboration.rows, mutation: { case: "collaboration", value: collaboration.patch } },
     { id: "gitSafety", fields: git.rows, mutation: { case: "gitSafety", value: git.patch } }
   ];
-  for (const id of ["silentEncryptedRetry", "sessionRuntimeFallback"] as const) {
+  for (const id of ["silentEncryptedRetry", "sessionRuntimeFallback", "silentStopAutoResume"] as const) {
     const incoming = source[id]?.enabled;
     if (incoming === undefined) continue;
     const row = togglePreview("common.enabled", incoming, local[id]?.enabled, local[id] ? undefined : "settings.setupMigration.unavailable");
@@ -216,10 +271,58 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
       enabled: row.status === "ready" ? incoming : undefined
     }) } });
   }
+  for (const id of ["autoUpdate", "updateChannel"] as const) {
+    const incoming = source[id], target = local[id];
+    if (!incoming?.ownerDeviceId || incoming.enabled === undefined) continue;
+    const row = togglePreview("common.enabled", incoming.enabled, target?.enabled,
+      target?.ownerDeviceId ? undefined : "settings.setupMigration.unavailable");
+    groups.push({ id, fields: [row], mutation: { case: id, value: create(SetupDesktopToggleSettingSchema, {
+      ownerDeviceId: target?.ownerDeviceId ?? "", enabled: row.status === "ready" ? incoming.enabled : undefined
+    }) } });
+  }
+  if (hasMenubarSettings(source.menubar)) groups.push(previewMenubar(source.menubar, local.menubar));
   if (source.memory) groups.push(previewMemory(source.memory, local.memory));
   if (source.auxiliaryModels?.values.length) groups.push(previewAuxiliary(source.auxiliaryModels, local.auxiliaryModels, catalog));
   if (source.subagentModels) groups.push(previewSubagents(source.subagentModels, local.subagentModels, catalog));
   if (source.modelVisibility) groups.push(previewModelVisibility(source.modelVisibility, local.modelVisibility, catalog));
+  if (source.modelCatalogOverrides) {
+    const incoming = source.modelCatalogOverrides, current = local.modelCatalogOverrides;
+    const fields: SetupFieldPreview[] = [], patch = create(SetupModelCatalogOverridesSchema);
+    if (incoming.patches.length || incoming.patchesCustomized) {
+      const entries = (rows: typeof incoming.patches) => rows.map(({ target, supportsImageInput }) =>
+        JSON.stringify([target?.backendId, target?.providerId, target?.modelId, supportsImageInput])).sort();
+      const valid = incoming.patches.every(row => row.target && row.supportsImageInput !== undefined);
+      const customized = current && (current.patches.length > 0 || current.patchesCustomized);
+      const status = !current || !valid ? "unavailable" : !customized ? "ready"
+        : JSON.stringify(entries(incoming.patches)) === JSON.stringify(entries(current.patches)) ? "same" : "keep";
+      fields.push({ label: "settings.modelAdvanced.imageInput", status,
+        incoming: { catalogPatches: incoming.patches }, ...(customized ? { local: { catalogPatches: current.patches } } : {}) });
+      if (status === "ready") { patch.patches = incoming.patches; patch.patchesCustomized = incoming.patchesCustomized; }
+    }
+    if (incoming.localModels) {
+      const needsPackages = incoming.localModels.additions !== undefined || incoming.localModels.patches?.entries.some(row => row.packages !== undefined);
+      const status = !current?.supportsLocalModels || current.localModelsUnavailable || needsPackages && !current.supportsLocalModelPackages ? "unavailable" : !current.localModels ? "ready"
+        : equals(SetupLocalModelCatalogSchema, incoming.localModels, current.localModels) ? "same" : "keep";
+      fields.push({ label: "settings.setupMigration.localModelCatalog", status, incoming: { localCatalog: incoming.localModels },
+        ...(current?.localModels ? { local: { localCatalog: current.localModels } } : {}) });
+      if (status === "ready") patch.localModels = incoming.localModels;
+    }
+    if (incoming.baseModels) {
+      const status = !current?.supportsBaseModelDisplay || current.baseModelsUnavailable ? "unavailable" : !current.baseModels ? "ready"
+        : equals(SetupBaseModelDisplayEntriesSchema, incoming.baseModels, current.baseModels) ? "same" : "keep";
+      fields.push({ label: "settings.setupMigration.publicModelDisplay", status, incoming: { baseModels: incoming.baseModels },
+        ...(current?.baseModels ? { local: { baseModels: current.baseModels } } : {}) });
+      if (status === "ready") patch.baseModels = incoming.baseModels;
+    }
+    if (fields.length) groups.push({ id: "modelCatalogOverrides", fields, mutation: { case: "modelCatalogOverrides", value: patch } });
+  }
+  if (source.providerOrder?.entries.length) {
+    const incoming = source.providerOrder, current = local.providerOrder;
+    const show = (order: typeof incoming) => order.entries.map(route => `${route.backendId} / ${route.providerId}`).join(" → ");
+    const row = modelField("settings.providerOrder", show(incoming), current?.entries.length ? show(current) : undefined,
+      Boolean(current && equals(ProviderDisplayOrderSchema, incoming, current)), Boolean(current));
+    groups.push({ id: "providerOrder", fields: [row], mutation: { case: "providerOrder", value: incoming } });
+  }
   if (source.modelPriceOverrides?.entries.length) groups.push(previewModelPrices(source.modelPriceOverrides, local.modelPriceOverrides, catalog));
   if (source.goal) {
     const patch = create(SetupGoalSettingsSchema), fields: SetupFieldPreview[] = [];
@@ -233,6 +336,12 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
       if (status === "ready") patch[field] = incoming;
     }
     groups.push({ id: "goal", fields, mutation: { case: "goal", value: patch } });
+  }
+  if (source.compaction) {
+    const { rows, patch } = previewFields(source.compaction, local.compaction, create(SetupCompactionSettingsSchema), [
+      { key: "claudeCodeAutoCompactPct", label: "settings.claudeCompaction.threshold" }
+    ]);
+    groups.push({ id: "compaction", fields: rows, mutation: { case: "compaction", value: patch } });
   }
   return groups.filter(group => group.fields.length > 0);
 }

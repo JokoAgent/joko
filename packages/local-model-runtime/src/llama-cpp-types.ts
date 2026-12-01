@@ -24,7 +24,7 @@ export interface LlamaCppCatalogVariant extends LlamaCppSelection {
 }
 export interface LlamaCppCatalogEntry {
   readonly id: string; readonly name: string; readonly aliases: readonly string[];
-  readonly descriptions?: Readonly<Partial<Record<"en" | "zh-CN" | "zh-TW" | "ja" | "ko", string>>>;
+  readonly descriptions?: Readonly<Record<string, string>>;
   readonly variants: readonly LlamaCppCatalogVariant[];
 }
 export type LlamaCppBlockedReason = "owned_elsewhere" | "ownership_unknown" | "operation_busy" | "stop_unconfirmed";
@@ -42,6 +42,7 @@ export class LlamaCppRuntimeError extends LocalRuntimeError {
   constructor(code: RuntimePublicErrorCode, readonly reason: LlamaCppFailure, message: string) { super(code, message); this.name = "LlamaCppRuntimeError"; }
 }
 export interface LlamaCppRuntimeOptions {
+  readonly catalogPresentation?: (owner: RuntimeOwnerGeneration) => import("./curated-catalog.js").LocalCatalogPresentation | undefined;
   readonly dataRoot: string;
   readonly currentOwner: () => RuntimeOwnerGeneration | undefined;
   readonly fetchStreaming: typeof fetch;

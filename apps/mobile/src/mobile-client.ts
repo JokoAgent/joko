@@ -363,6 +363,7 @@ import {
   assertMobilePermissionMode,
   assertMobilePlanMode,
   mobileSessionMatchesTarget,
+  orderMobileProviderRoutes,
   resolveMobileExplicitNewTaskModelAuthority,
   resolveMobileNewTaskDefaultModelAuthority,
   resolveMobileNewTaskExecutionAuthority,
@@ -10727,13 +10728,14 @@ export class MobileClient {
     if (!this.#newTaskAuthorityKey(targetId)) return [];
     const owner = this.#state.owner;
     const target = owner?.targets.find(row => row.targetId === targetId), workspace = owner?.workspaces.find(row => row.workspaceId === target?.workspaceId);
-    return owner?.backends.flatMap(backend => {
+    const models = owner?.backends.flatMap(backend => {
       if (workspace?.location?.kind.case === "sshHost" && backend.capabilities?.capabilities.some(row => row.name === "model.remote_execution" && row.support === CapabilitySupport.SUPPORTED)) return [];
       const execution = resolveMobileNewTaskExecutionAuthority(owner, backend.backendId);
       return execution?.canSelectModel ? execution.models.map(route => ({ ...route,
         key: JSON.stringify([route.backendId, route.providerId, route.modelId]), canSetEffort: execution.canSetEffort,
         canSetFastMode: execution.canSetFastMode })) : [];
     }) ?? [];
+    return orderMobileProviderRoutes(models, owner?.settings);
   }
 
   #modelMemory(targetId: string) {

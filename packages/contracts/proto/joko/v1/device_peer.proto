@@ -7,6 +7,7 @@ import "joko/v1/common.proto";
 import "joko/v1/hosted_agent.proto";
 import "joko/v1/remote_desktop_types.proto";
 import "joko/v1/runtime.proto";
+import "joko/v1/settings.proto";
 
 // Authenticated controller-facing catalog and filesystem projection, plus the
 // target-side reverse route. Controller identity is always derived from the
@@ -34,6 +35,7 @@ enum DevicePeerCapabilityKind {
   DEVICE_PEER_CAPABILITY_KIND_NATIVE_AGENTS = 6;
   DEVICE_PEER_CAPABILITY_KIND_EXTENSION_SYNC = 7;
   DEVICE_PEER_CAPABILITY_KIND_COLLABORATION_WORKERS = 8;
+  DEVICE_PEER_CAPABILITY_KIND_DESKTOP_SETUP_SETTINGS = 9;
 }
 
 // Exact authority snapshot selected by a controller. All unary peer requests
@@ -172,6 +174,8 @@ message DevicePeerFailure {
 message DevicePeerAgentHello {
   repeated DevicePeerCapabilityKind capabilities = 1;
   DeviceNameSource device_name_source = 2;
+  // An older service can ignore this offer and retain the original route.
+  bool supports_desktop_setup_settings = 3;
 }
 
 // After Hello, an otherwise-idle agent sends this marker at a bounded
@@ -469,6 +473,33 @@ message DevicePeerInvokeHostedAgentAction {
 
 message DevicePeerHostedAgentResult { bytes response_bytes = 1; }
 
+// These actions are routed only to the independently authenticated Desktop
+// managing this service. The settings file and original receipt belong there.
+message DevicePeerReadDesktopSetupSettingsAction {}
+message DevicePeerDesktopSetupSettingsResult {
+  SetupDesktopToggleSetting auto_update = 1;
+  SetupDesktopToggleSetting update_channel = 2;
+  SetupDesktopMenubarSetting menubar = 3;
+  bool partial = 4;
+}
+message DevicePeerApplyDesktopSetupSettingAction {
+  string operation_id = 1;
+  string connection_id = 2;
+  string owner_device_id = 3;
+  oneof group {
+    bool auto_update = 16;
+    bool update_channel = 17;
+    SetupDesktopMenubarSetting menubar = 18;
+  }
+}
+message DevicePeerDesktopSetupSettingResult {
+  string operation_id = 1;
+  string owner_device_id = 2;
+  bool copied = 3;
+  optional uint32 applied_fields = 4;
+  optional uint32 retained_fields = 5;
+}
+
 message DevicePeerCommand {
   DevicePeerCapabilityKind capability = 1;
   DevicePeerEffectKind effect = 2;
@@ -531,6 +562,8 @@ message DevicePeerCommand {
     DevicePeerRestoreRemoteDesktopViewerDisplayAction restore_remote_desktop_viewer_display = 75;
     RemoteDesktopSystemActionRequest perform_remote_desktop_system_action = 76;
     DevicePeerInvokeHostedAgentAction invoke_hosted_agent = 77;
+    DevicePeerReadDesktopSetupSettingsAction read_desktop_setup_settings = 78;
+    DevicePeerApplyDesktopSetupSettingAction apply_desktop_setup_setting = 79;
   }
 }
 
@@ -727,6 +760,8 @@ message DevicePeerAgentResult {
     RemoteDesktopViewerDisplayResult remote_desktop_viewer_display = 58;
     RemoteDesktopSystemActionResult remote_desktop_system_action = 59;
     DevicePeerHostedAgentResult hosted_agent = 60;
+    DevicePeerDesktopSetupSettingsResult desktop_setup_settings = 61;
+    DevicePeerDesktopSetupSettingResult desktop_setup_setting = 62;
     DevicePeerFailure failure = 30;
   }
 }

@@ -4,7 +4,7 @@ import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected } from "@joko/connection-transport";
-import { isModelVisible, modelPreferenceOwnerId, readModelPickerOwnerPreferences } from "./model-picker-preferences.js";
+import { isModelVisible, modelPreferenceOwnerId, providerPreferenceKey, readModelPickerOwnerPreferences } from "./model-picker-preferences.js";
 import { providerModelInheritedField, protoProviderModelInheritedField } from "./provider-model-inheritance.js";
 import { extensionSettingsOperationReceipt, extensionSettingsProfileKey, pendingExtensionSettingsOperation,
   parsePendingExtensionSettingsOperation, type ExtensionSettingsOperationKind } from "./extension-settings-operation.js";
@@ -1025,7 +1025,7 @@ import { randomUuid, sha256Hex, sha256HexSync } from "./web-crypto.js";
 import type { PendingTaskDeletion, TaskDeletionReceipt } from "./task-deletion-receipt.js";
 import { inputAdmissionUnknown, taskInputOutcome, type PendingTaskInput, type TaskInputOutcome, type TaskInputSubmission } from "./task-input-admission.js";
 import type { ModelWorkingContextView as ProtoModelWorkingContextView } from "@joko/contracts";
-import type { ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView } from "./model.js";
+import type { ModelImageInputChoiceView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView } from "./model.js";
 import { compareExtensionStateOrder } from "./extension-ui-presentation.js";
 import { projectSessionRuntimeRecovery } from "./runtime-recovery.js";
 import { projectModelSourceView } from "./model-source-catalog.js";
@@ -1111,6 +1111,7 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   inspectSetupDestination?(signal: AbortSignal): Promise<boolean>;
   applySetupSettingsGroup?(group: import("./setup-migration.js").SetupGroupPreview, operationId: string, signal: AbortSignal): Promise<Operation>;
   readSetupSettingsOperation?(operationId: string, signal: AbortSignal): Promise<Operation | undefined>;
+  retryDesktopSetupOperation?(operation: Operation, signal: AbortSignal): Promise<Operation | undefined>;
   readTaskDeletion?(record: PendingTaskDeletion, signal?: AbortSignal): Promise<TaskDeletionReceipt>;
   readTaskInput?(record: PendingTaskInput, signal?: AbortSignal): Promise<TaskInputOutcome>;
   send(sessionId: string, draft: ComposerDraft, admission: Parameters<OperationApi["send"]>[2] & { readonly original?: TaskInputSubmission }): Promise<void>;
@@ -9011,6 +9012,28 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return mapManagedModelContext(response.context, target);
   }
 
+  async getModelImageInputOverride(target: ModelWorkingContextTarget, signal?: AbortSignal): Promise<ModelImageInputChoiceView> {
+    validateWorkingContextTarget(target);
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(BackendService, scope.transport).getModelImageInputOverride({
+      routes: [target, ...(target.relatedTargets ?? [])].map(workingContextRoute)
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return mapModelImageInput(response.imageInput);
+  }
+
+  async setModelImageInputOverride(target: ModelWorkingContextTarget, observed: ModelImageInputChoiceView, enabled?: boolean, signal?: AbortSignal): Promise<ModelImageInputChoiceView> {
+    validateWorkingContextTarget(target); validateWorkingContextObservation(observed);
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(BackendService, scope.transport).setModelImageInputOverride({
+      operationId: randomUuid(), routes: [target, ...(target.relatedTargets ?? [])].map(workingContextRoute),
+      expectedRevision: { value: observed.revision }, expectedSourceRevision: observed.sourceRevision,
+      choice: enabled === undefined ? { case: "followCatalog", value: true } : { case: "enabled", value: enabled }
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return mapModelImageInput(response.imageInput);
+  }
+
   async getModelWorkingContext(target: ModelWorkingContextTarget, signal?: AbortSignal): Promise<ModelWorkingContextView> {
     validateWorkingContextTarget(target);
     const scope = this.captureActionScope(signal);
@@ -11931,6 +11954,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }, true);
   }
 
+  async setProviderDisplayOrder(serverId: string, expectedRevision: bigint, entries: Parameters<OperationApi["setProviderDisplayOrder"]>[2], appendOnly: boolean): Promise<void> {
+    await this.submit({ case: "setProviderDisplayOrder", value: { serverId, expectedRevision: { value: expectedRevision },
+      visibleProviders: [...entries], appendOnly } }, true);
+  }
+
   async updateModelFavorites(
     change: Parameters<OperationApi["updateModelFavorites"]>[0],
     expectedRevision: bigint
@@ -11991,7 +12019,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   private readSetupSnapshot(inspectComputer: boolean, signal: AbortSignal) {
     if (!this.#profile || !this.#authKey || this.#taskSharing) throw new GatewayError("Portable settings require an ordinary paired connection.");
     const transport = this.#transportFactory(this.#profile.origin, this.#authKey);
-    return createClient(SettingsService, transport).getSetupSettingsOverrides({ inspectComputer }, { signal, timeoutMs: 15_000 });
+    return createClient(SettingsService, transport).getSetupSettingsOverrides({ inspectComputer, includeLocalModelPackages: true }, { signal, timeoutMs: 15_000 });
   }
 
   async readSetupOverrides(signal: AbortSignal, requireSetupItems = false) {
@@ -12006,12 +12034,26 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
 
   async applySetupSettingsGroup(group: import("./setup-migration.js").SetupGroupPreview, operationId: string, signal: AbortSignal) {
     if (this.#taskSharing) throw new GatewayError("Portable settings require an ordinary paired connection.");
-    return this.submit({ case: "applySetupSettingsGroup", value: { group: group.mutation } }, true, [], signal, undefined, operationId, true);
+    // A disconnected Desktop leaves the operation running until its owner
+    // explicitly retries. Return that receipt so the settings page can offer it.
+    const waitForTerminal = group.id !== "autoUpdate" && group.id !== "updateChannel" && group.id !== "menubar";
+    return this.submit({ case: "applySetupSettingsGroup", value: { group: group.mutation } }, waitForTerminal, [], signal, undefined, operationId, true);
   }
 
   async readSetupSettingsOperation(operationId: string, signal: AbortSignal) {
     if (this.#taskSharing) throw new GatewayError("Portable settings require an ordinary paired connection.");
     return (await createClient(OperationService, this.requireTransport()).getOperation({ operationId }, { signal, timeoutMs: 15_000 })).operation;
+  }
+
+  async retryDesktopSetupOperation(operation: Operation, signal: AbortSignal) {
+    const mutation = operation.mutation;
+    if (this.#taskSharing || !this.#profile || this.#profile.id !== operation.connectionId || mutation?.payload.case !== "applySetupSettingsGroup"
+      || (mutation.payload.value.group.case !== "autoUpdate" && mutation.payload.value.group.case !== "updateChannel" && mutation.payload.value.group.case !== "menubar")) {
+      throw new GatewayError("The original Desktop settings operation does not belong to this connection.");
+    }
+    return (await createClient(OperationService, this.requireTransport()).submitOperation({
+      operationId: operation.operationId, connectionId: operation.connectionId, mutation
+    }, { signal, timeoutMs: 15_000 })).operation;
   }
 
   async readMemoryTidyStatus(signal: AbortSignal) {
@@ -12026,6 +12068,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async runGlobalMemoryTidy(id: string, signal: AbortSignal): Promise<Operation> {
     if (this.#taskSharing) throw new GatewayError("Memory tidy requires an ordinary paired connection.");
     return this.submit({ case: "runGlobalMemoryTidy", value: {} }, true, [], signal, undefined, id, true);
+  }
+  async setClaudeCompactionPreference(pct?: number): Promise<void> {
+    if (this.#taskSharing) throw new GatewayError("The saved compaction preference requires a paired connection.");
+    await this.submit({ case: "setClaudeCompactionPreference", value: { choice: pct === undefined
+      ? { case: "restoreDefault", value: true } : { case: "pct", value: pct } } }, true);
   }
   async updateGoalSettings(patch: Parameters<OperationApi["updateGoalSettings"]>[0]): Promise<void> {
     const resetAll = "resetAll" in patch, values = "resetAll" in patch ? undefined : patch;
@@ -20942,6 +20989,11 @@ function validateWorkingContextObservation(view: Pick<ModelWorkingContextView, "
   if (view.revision < 0n || !validCatalogSnapshotToken(view.sourceRevision)) throw new GatewayError("Invalid working context observation.");
 }
 function validModelCompactionPercent(value: number): boolean { return Number.isSafeInteger(value) && value >= 50 && value <= 95; }
+function mapModelImageInput(value: import("@joko/contracts").ModelImageInputOverrideView | undefined): ModelImageInputChoiceView {
+  if (!value?.revision || !validCatalogSnapshotToken(value.sourceRevision)) throw new GatewayError("Invalid catalog capability observation.");
+  return { enabled: value.enabled, mixed: value.mixed, defaultEnabled: value.defaultEnabled, mixedDefaults: value.mixedDefaults,
+    effectiveMixed: value.effectiveMixed, canConfigure: value.canConfigure, revision: value.revision.value, sourceRevision: value.sourceRevision };
+}
 function mapModelWorkingContext(context: ProtoModelWorkingContextView | undefined, target: ModelWorkingContextTarget): ModelWorkingContextView {
   if (context?.target === undefined || context.revision === undefined || context.target.backendId !== target.backendId || context.target.providerId !== target.providerId || context.target.modelId !== target.modelId) throw new GatewayError("Working context ownership changed.");
   const tokens = (value: bigint | undefined): number | undefined => { if (value === undefined) return undefined; const number = Number(value); if (!Number.isSafeInteger(number) || number <= 0) throw new GatewayError("Invalid working context value."); return number; };
@@ -21008,6 +21060,11 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
     taskModelGroupsAvailable: settings.taskModelGroupsAvailable,
     schedulePullRequestFollowAvailable: settings.schedulePullRequestFollowAvailable,
     setupOverrides: settings.setupOverrides,
+    providerOrder: settings.providerOrder?.order && settings.providerOrder.revision && {
+      revision: settings.providerOrder.revision.value,
+      keys: settings.providerOrder.order.entries.map(route => providerPreferenceKey(route.backendId, route.providerId))
+    },
+    claudeCompactionPreference: settings.claudeCompactionPreference,
     objectiveDefaults: settings.objectiveDefaults && {
       maximumTurns: settings.objectiveDefaults.maximumTurns, noProgressTurnLimit: settings.objectiveDefaults.noProgressTurnLimit,
       tokenBudget: settings.objectiveDefaults.tokenBudget === undefined ? undefined : Number(settings.objectiveDefaults.tokenBudget)

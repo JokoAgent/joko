@@ -19,6 +19,7 @@ import {
   ModelSelectionSchema,
   PermissionMode,
   ProviderDescriptorSchema,
+  ProviderDisplayOrderSettingsSchema,
   ProviderConfigurationSchema,
   ProviderKind,
   SessionSchema,
@@ -38,6 +39,7 @@ import {
   assertMobilePlanMode,
   defaultMobileModelSelection,
   filterMobileModelRoutes,
+  resolveMobileNewTaskExecutionAuthority,
   formatMobileTokenLimit,
   resolveMobileNewTaskDefaultModelAuthority,
   resolveMobileRuntimeControls,
@@ -138,6 +140,18 @@ describe("mobile runtime controls", () => {
     expect(detail.models).toEqual([]);
     expect(detail.providers).toEqual([]);
     expect(detail.settings).toBeUndefined();
+  });
+
+  it("orders the admitted phone task and creation catalogs by the connected node's Backend/Provider entries", () => {
+    const { owner, detail } = snapshots({ models: [model("alpha", "a", "Alpha"), model("beta", "b", "Beta")],
+      providers: [provider("alpha", "Alpha"), provider("beta", "Beta")] });
+    const saved = create(SnapshotSchema, { ...owner, settings: { ...owner.settings!, providerOrder: create(ProviderDisplayOrderSettingsSchema, {
+      order: { entries: [{ backendId: "other", providerId: "alpha" }, { backendId: "backend", providerId: "retired" },
+        { backendId: "backend", providerId: "beta" }] }, revision: { value: 5n }
+    }) } });
+    expect(resolveMobileRuntimeControls(identity, saved, detail, "session")?.models.map(route => route.providerId)).toEqual(["beta", "alpha"]);
+    saved.backends[0]!.capabilities!.capabilities.push(create(CapabilitySchema, { name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED }));
+    expect(resolveMobileNewTaskExecutionAuthority(saved, "backend")?.models.map(route => route.providerId)).toEqual(["beta", "alpha"]);
   });
 
   it("fails closed on stale authority, duplicate routes, and malformed effort catalogs", () => {

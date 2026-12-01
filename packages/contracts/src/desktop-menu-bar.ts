@@ -27,6 +27,7 @@ export interface MenubarSettings {
   lowAlert: boolean;
   privacy: boolean;
   scope: MenubarUsageScope;
+  currency?: 'auto' | 'USD' | 'CNY';
 }
 
 export const DEFAULT_MENUBAR_SETTINGS: MenubarSettings = {
@@ -38,9 +39,26 @@ export const DEFAULT_MENUBAR_SETTINGS: MenubarSettings = {
   lowAlert: true,
   privacy: false,
   scope: 'all',
+  currency: 'auto',
 };
 
 export type MenubarSettingsPatch = Partial<MenubarSettings>;
+
+export interface MenubarSourcePreferenceAlias {
+  readonly localId: string;
+  readonly preferenceId: string;
+}
+
+export const menubarSourceLists = ['order', 'hidden', 'shown'] as const;
+export function mapMenubarSourceLists<T extends MenubarSettingsPatch>(settings: T,
+  aliases: readonly MenubarSourcePreferenceAlias[], direction: 'local' | 'preference'): T {
+  const map = new Map(aliases.map(row => direction === 'local' ? [row.preferenceId, row.localId] : [row.localId, row.preferenceId]));
+  const result = { ...settings };
+  for (const key of menubarSourceLists) {
+    if (settings[key]) result[key] = [...new Set(settings[key]!.map(id => map.get(id) ?? id))];
+  }
+  return result;
+}
 
 /** Semantic colors. The helper maps them to dynamic NSColors for Light and Dark. */
 export type MenubarColor =
@@ -249,6 +267,8 @@ export interface DesktopMenubarSnapshot {
   readonly ownerId: string;
   readonly revision: string;
   readonly view: MenubarView;
+  /** Private presentation aliases from this exact authenticated renderer snapshot. */
+  readonly sourcePreferenceAliases?: readonly MenubarSourcePreferenceAlias[];
 }
 
 export type DesktopMenubarAction =

@@ -103,15 +103,15 @@ export async function ensurePrivateDirectory(path: string): Promise<void> {
   }
 }
 
-export async function atomicWritePrivateFile(path: string, bytes: Uint8Array): Promise<void> {
+export async function atomicWritePrivateFile(path: string, bytes: Uint8Array, beforePublish?: () => void): Promise<void> {
   assertNormalizedAbsolute(path);
   if (bytes.byteLength === 0 || bytes.byteLength > MAXIMUM_PRIVATE_FILE_BYTES) {
     throw new Error("The encrypted private value has an invalid size.");
   }
-  await withPrivateFileOperation(path, () => writePrivateFileNow(path, bytes));
+  await withPrivateFileOperation(path, () => writePrivateFileNow(path, bytes, beforePublish));
 }
 
-async function writePrivateFileNow(path: string, bytes: Uint8Array): Promise<void> {
+async function writePrivateFileNow(path: string, bytes: Uint8Array, beforePublish?: () => void): Promise<void> {
   const directory = dirname(path);
   await ensurePrivateDirectory(directory);
   const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => {
@@ -129,6 +129,7 @@ async function writePrivateFileNow(path: string, bytes: Uint8Array): Promise<voi
     await handle.sync();
     await handle.close();
     handle = undefined;
+    beforePublish?.();
     await rename(temporary, path);
     await chmod(path, 0o600);
     const committed = await lstat(path);

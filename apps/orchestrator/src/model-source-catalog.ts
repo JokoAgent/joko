@@ -3,12 +3,16 @@ import * as contract from "@joko/contracts";
 import type { BackendDescriptor } from "@joko/core";
 import type { OperationalStore } from "@joko/store";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
+import type { ProviderCatalogManager } from "./credential-manager.js";
+import type { LocalModelCatalogSettings } from "./local-model-catalog-settings.js";
 import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
 
 export interface ModelSourceCatalogDependencies {
   readonly store: OperationalStore;
   readonly hostedAgentSources?: Pick<HostedAgentSources, "groupCatalog" | "modelAvailable">;
   readonly providerGroups?: Pick<ProviderGroupRuntime, "store" | "sharedProvider">;
+  readonly providers?: Pick<ProviderCatalogManager, "modelCatalogDisplay">;
+  readonly localModelCatalogSettings?: LocalModelCatalogSettings;
 }
 
 /** Public source facts are composed from authenticated source identities and
@@ -41,7 +45,11 @@ export function projectModelSource(
   });
   const available = group ? dependencies.providerGroups?.sharedProvider(model.backendId, providerId)?.models.some(row => row.modelId === model.key!.modelId) === true
     : model.available && dependencies.hostedAgentSources?.modelAvailable(model.backendId, providerId, model.key!.modelId) !== false;
-  return { ...model, source, available };
+  const adapter = backend.adapterKind === "claude-agent-sdk-stdio" ? "claude-code" : backend.adapterKind;
+  const display = kind === contract.ModelSourceKind.LOCAL && dependencies.localModelCatalogSettings && ["pi", "claude-code", "codex"].includes(adapter)
+    ? dependencies.providers?.modelCatalogDisplay(dependencies.localModelCatalogSettings, backend.id, adapter, providerId, model.key!.modelId) : undefined;
+  return { ...model, source, available, ...(display?.name === undefined ? {} : { displayName: display.name }),
+    ...(display?.description === undefined ? {} : { description: display.description }) };
 }
 
 /** Group catalogs retain the anchor route while including the exact model

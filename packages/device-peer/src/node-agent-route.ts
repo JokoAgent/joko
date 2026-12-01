@@ -200,7 +200,9 @@ export async function runNodeDevicePeerAgentRoute(
       payload: {
         case: "hello",
         value: create(DevicePeerAgentHelloSchema, {
-          capabilities: [...options.executor.capabilities],
+          capabilities: options.executor.capabilities.filter(value => value !== DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS),
+          supportsDesktopSetupSettings: options.connection.expectedDeviceKind === DeviceKind.DESKTOP
+            && options.executor.capabilities.includes(DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS),
           deviceNameSource: create(DeviceNameSourceSchema, { defaultDisplayName })
         })
       }
@@ -211,7 +213,8 @@ export async function runNodeDevicePeerAgentRoute(
       : port.open(origin, routeAuthorization, queue, routeController.signal, endpointPublicKey, options.observeRetirement);
     iterator = responses[Symbol.asyncIterator]();
     const first = await iterator.next();
-    if (first.done) throw routeFailure();
+    if (first.done || first.value.payload.case !== "accepted") throw routeFailure();
+    const negotiatedCapabilities = first.value.payload.value.capabilities;
     const generation = await acceptRoute(options, first.value, helloRequestId, routeController.signal);
     if (options.bindWorkerBridge) {
       const owner = createClient(CollaborationService, createDevicePeerAgentTransport(origin, undefined, routeAuthorization, endpointPublicKey, endpoint));
@@ -244,7 +247,8 @@ export async function runNodeDevicePeerAgentRoute(
 
       switch (response.payload.case) {
         case "command": {
-          if (requestIds.has(response.requestId)
+          if (response.payload.value.capability === DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS
+              && !negotiatedCapabilities.includes(DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS) || requestIds.has(response.requestId)
             || requestIds.size >= MAXIMUM_ROUTE_REQUEST_IDS
             || commands.size >= MAXIMUM_ACTIVE_COMMANDS) throw routeFailure();
           requestIds.add(response.requestId);
@@ -391,7 +395,8 @@ async function acceptRoute(
     || response.routeGeneration < 1n
     || response.routeGeneration > BigInt(Number.MAX_SAFE_INTEGER)
     || response.payload.case !== "accepted"
-    || !sameCapabilities(response.payload.value.capabilities, options.executor.capabilities)) {
+    || !sameCapabilities(response.payload.value.capabilities, options.executor.capabilities)
+      && !sameCapabilities(response.payload.value.capabilities, options.executor.capabilities.filter(value => value !== DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS))) {
     throw routeFailure();
   }
   await assertAuthority(options, signal);
@@ -417,14 +422,14 @@ async function assertAuthority(
 }
 
 function validateCapabilities(values: readonly DevicePeerCapabilityKind[]): void {
-  if (values.length < 1 || values.length > 6 || new Set(values).size !== values.length
+  if (values.length < 1 || new Set(values).size !== values.length
     || values.some((value) => value !== DevicePeerCapabilityKind.FILES
       && value !== DevicePeerCapabilityKind.PROCESS
       && value !== DevicePeerCapabilityKind.TERMINAL
       && value !== DevicePeerCapabilityKind.FORWARDING
       && value !== DevicePeerCapabilityKind.REMOTE_DESKTOP
       && value !== DevicePeerCapabilityKind.NATIVE_AGENTS && value !== DevicePeerCapabilityKind.EXTENSION_SYNC
-      && value !== DevicePeerCapabilityKind.COLLABORATION_WORKERS)) throw routeFailure();
+      && value !== DevicePeerCapabilityKind.COLLABORATION_WORKERS && value !== DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS)) throw routeFailure();
 }
 
 function validateDeviceKind(value: DeviceKind): void {

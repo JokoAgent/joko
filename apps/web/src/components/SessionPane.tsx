@@ -2462,6 +2462,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         models={canSwitchModel ? pickerModels : session.model === undefined ? [] : [session.model]}
         ownerId={modelPreferenceOwnerId(controller.state.activeProfile?.serverId)}
         favoriteSettings={controller.state.snapshot.settings.modelFavorites}
+        providerOrder={guest ? undefined : controller.state.snapshot.settings.providerOrder?.keys}
         onMutateFavorite={guest ? undefined : controller.updateModelFavorites}
         value={runtimeSelection ? { backendId: runtimeSelection.backendId, providerId: runtimeSelection.providerId,
           modelId: runtimeSelection.modelId, effort: runtimeSelection.effort, fastMode: decodeModelSpeed(runtimeSelection) }

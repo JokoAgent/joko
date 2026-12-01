@@ -134,6 +134,35 @@ export class DevicePeerOwner {
     return this.isLocalDesktopRoute(identity) ? this.#localDesktopRoutes.get(identity.targetDeviceId)?.connection.id : undefined;
   }
 
+  captureDesktopSetup(controller: ConnectionRecord, expectedOwner?: string): DevicePeerAuthority | undefined {
+    const current = this.#currentConnection(controller);
+    const required = ["desktop_setup_settings"] as const;
+    const routes = this.#routes.listRoutes(required).filter(route => this.isLocalDesktopRoute(route));
+    if (routes.length !== 1) return undefined;
+    const route = routes[0]!;
+    if (expectedOwner !== undefined && expectedOwner !== route.targetDeviceId) return undefined;
+    const target = this.#store.getDevice(route.targetDeviceId);
+    if (target.kind !== "desktop" || target.state !== "active") return undefined;
+    if (target.id !== current.deviceId) {
+      const peer = this.listForCapabilities(current, required, { kind: "desktop" }).find(view => view.targetDeviceId === target.id);
+      if (!peer) return undefined;
+      const captured = this.capture(current, peer, required);
+      return { ...captured, capabilities: required, assertCurrent: (requested = required) => {
+        captured.assertCurrent(required);
+        if (!hasCapabilities(required, requested) || !this.isLocalDesktopRoute(peer)) throw staleAuthority();
+      } };
+    }
+    if (this.localDesktopRouteConnectionId(route) !== current.id) return undefined;
+    const identity = { targetDeviceId: target.id, targetDeviceRevision: target.revision,
+      relationId: current.id, relationRevision: current.revision, routeGeneration: route.routeGeneration };
+    return { controllerConnectionId: current.id, controllerDeviceId: current.deviceId, identity, capabilities: required,
+      assertCurrent: (requested = required) => {
+        this.#currentConnection(current);
+        if (!hasCapabilities(required, requested) || this.localDesktopRouteConnectionId(route) !== current.id
+          || this.#store.getDevice(target.id).revision !== target.revision) throw staleAuthority();
+      } };
+  }
+
   activateRoute(identity: Pick<DevicePeerRouteLease, "targetDeviceId" | "routeGeneration">): DevicePeerRouteLease {
     const lease = this.#routes.activateRoute(identity);
     for (const listener of this.#available) listener(identity.targetDeviceId);
@@ -286,7 +315,7 @@ export class DevicePeerOwner {
     let stopRevocation: (() => void) | undefined;
     try {
       let signal = input.signal;
-      if (input.capability === "files" && input.action === "renameFile" && this.#onDeviceRevoked !== undefined) {
+      if ((input.capability === "files" && input.action === "renameFile" || input.capability === "desktop_setup_settings") && this.#onDeviceRevoked !== undefined) {
         const revoked = new AbortController();
         stopRevocation = this.#onDeviceRevoked(authority.controllerDeviceId, () => revoked.abort(accessRevoked()));
         signal = signal === undefined ? revoked.signal : AbortSignal.any([signal, revoked.signal]);

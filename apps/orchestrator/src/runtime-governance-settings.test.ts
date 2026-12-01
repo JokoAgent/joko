@@ -20,6 +20,29 @@ afterEach(() => {
 });
 
 describe("RuntimeGovernanceSettingsRepository", () => {
+  it("keeps the owner's saved compaction preference across restart, including migrated explicit defaults", () => {
+    const root = mkdtempSync(join(tmpdir(), "joko-compaction-preference-"));
+    directories.push(root);
+    const path = join(root, "store.sqlite");
+    let store = new OperationalStore(path);
+    try {
+      let owner = new RuntimeGovernanceSettingsRepository({ store });
+      expect(owner.compactionSnapshot()).toMatchObject({ value: { claudeCodeAutoCompactPct: 90 }, overrides: {} });
+      expect(owner.setClaudeCompactionPct(32).value.claudeCodeAutoCompactPct).toBe(50);
+      expect(owner.setClaudeCompactionPct(100).value.claudeCodeAutoCompactPct).toBe(95);
+      expect(owner.setClaudeCompactionPct(69.7).overrides).toEqual({ claudeCodeAutoCompactPct: 70 });
+      expect(() => owner.setClaudeCompactionPct(NaN)).toThrow();
+      expect(() => owner.importClaudeCompactionPct(69.7)).toThrow();
+      expect(owner.setClaudeCompactionPct(89.8).overrides).toEqual({});
+      expect(owner.importClaudeCompactionPct(90).overrides).toEqual({ claudeCodeAutoCompactPct: 90 });
+      expect(new RuntimeGovernanceSettingsRepository({ store, scopeId: "another-owner" }).compactionSnapshot().overrides).toEqual({});
+      store.close();
+      store = new OperationalStore(path);
+      owner = new RuntimeGovernanceSettingsRepository({ store });
+      expect(owner.compactionSnapshot().overrides).toEqual({ claudeCodeAutoCompactPct: 90 });
+      expect(owner.setClaudeCompactionPct(undefined).overrides).toEqual({});
+    } finally { store.close(); }
+  });
   it("recovers explicit default choices and recognizes only observable overrides in pre-existing v1 rows", () => {
     const directory = mkdtempSync(join(tmpdir(), "joko-portable-settings-"));
     directories.push(directory);

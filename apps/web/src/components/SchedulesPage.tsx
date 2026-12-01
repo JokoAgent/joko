@@ -1087,6 +1087,7 @@ function ScheduleEditor({ controller, open, schedule, initialDraft, targets, ses
               : execution.selectedModel === undefined ? [] : [execution.selectedModel]}
             ownerId={modelPreferenceOwnerId(controller.state.activeProfile?.serverId)}
             favoriteSettings={controller.state.snapshot.settings.modelFavorites}
+            providerOrder={controller.state.snapshot.settings.providerOrder?.keys}
             onMutateFavorite={controller.updateModelFavorites}
             value={draft.modelId.length === 0 ? undefined : {
               backendId: draft.backendId,

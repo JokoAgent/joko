@@ -913,6 +913,18 @@ message ModelFavoriteSettings {
   Revision revision = 3;
 }
 
+message ProviderDisplayOrderEntry {
+  string backend_id = 1;
+  string provider_id = 2;
+}
+
+message ProviderDisplayOrder { repeated ProviderDisplayOrderEntry entries = 1; }
+
+message ProviderDisplayOrderSettings {
+  ProviderDisplayOrder order = 1;
+  Revision revision = 2;
+}
+
 enum DiagnosticLevel {
   DIAGNOSTIC_LEVEL_UNSPECIFIED = 0;
   DIAGNOSTIC_LEVEL_ERRORS = 1;
@@ -953,6 +965,8 @@ message SettingsSnapshot {
   // Present on nodes that can preview and apply portable settings groups.
   SetupSettingsOverrides setup_overrides = 35;
   ObjectiveLimits objective_defaults = 36;
+  ClaudeCompactionPreference claude_compaction_preference = 37;
+  ProviderDisplayOrderSettings provider_order = 38;
 }
 
 // Only explicitly set values are populated. Reset flags are never portable.
@@ -968,6 +982,13 @@ message SetupSettingsOverrides {
   SetupModelVisibility model_visibility = 9;
   SetupModelPriceOverrides model_price_overrides = 10;
   SetupGoalSettings goal = 11;
+  SetupCompactionSettings compaction = 12;
+  ProviderDisplayOrder provider_order = 13;
+  SetupToggleSetting silent_stop_auto_resume = 14;
+  SetupModelCatalogOverrides model_catalog_overrides = 15;
+  SetupDesktopToggleSetting auto_update = 16;
+  SetupDesktopToggleSetting update_channel = 17;
+  SetupDesktopMenubarSetting menubar = 18;
   // An unreadable or oversized group was omitted from this snapshot.
   bool partial = 64;
 }
@@ -975,6 +996,126 @@ message SetupSettingsOverrides {
 // An empty message advertises a supported toggle with no explicit choice.
 message SetupToggleSetting {
   optional bool enabled = 1;
+}
+
+// The actual managed Desktop supplies its own identity and optional local choice.
+// The receiver binds a selected value to its independently observed destination.
+message SetupDesktopToggleSetting {
+  string owner_device_id = 1;
+  optional bool enabled = 2;
+}
+
+message SetupDesktopMenubarSourceList {
+  // Only stable presentation identities of the original server and source.
+  repeated string ids = 1;
+  // Preview only. Unresolved local identities never leave their Desktop.
+  uint32 unavailable_count = 2;
+}
+
+message SetupDesktopMenubarSetting {
+  enum StatusText {
+    STATUS_TEXT_UNSPECIFIED = 0;
+    STATUS_TEXT_ICON = 1;
+    STATUS_TEXT_LOWEST = 2;
+    STATUS_TEXT_TODAY = 3;
+    STATUS_TEXT_TASK = 4;
+  }
+  enum Scope {
+    SCOPE_UNSPECIFIED = 0;
+    SCOPE_LOCAL = 1;
+    SCOPE_ALL = 2;
+  }
+  enum Currency {
+    CURRENCY_UNSPECIFIED = 0;
+    CURRENCY_AUTO = 1;
+    CURRENCY_USD = 2;
+    CURRENCY_CNY = 3;
+  }
+  string owner_device_id = 1;
+  optional bool enabled = 2;
+  SetupDesktopMenubarSourceList order = 3;
+  SetupDesktopMenubarSourceList hidden = 4;
+  SetupDesktopMenubarSourceList shown = 5;
+  optional StatusText status_text = 6;
+  optional bool low_alert = 7;
+  optional bool privacy = 8;
+  optional Scope scope = 9;
+  optional Currency currency = 10;
+}
+
+// Only choices made above the local Provider's catalog declaration are portable.
+message SetupModelCatalogOverrides {
+  repeated SetupCatalogModelPatch patches = 1;
+  // An explicitly empty patches section is still a local catalog choice.
+  bool patches_customized = 2;
+  SetupLocalModelCatalog local_models = 3;
+  bool supports_local_models = 4;
+  // The destination has a local section that could not be represented.
+  bool local_models_unavailable = 5;
+  // The receiving node validates exact Ollama tags and GGUF packages for its own runtime.
+  bool supports_local_model_packages = 6;
+  // The user's explicit public display metadata is independent of route and package settings.
+  SetupBaseModelDisplayEntries base_models = 7;
+  bool supports_base_model_display = 8;
+  bool base_models_unavailable = 9;
+}
+message SetupBaseModelDisplayEntries { repeated SetupBaseModelDisplay entries = 1; }
+message SetupBaseModelDisplay {
+  string model_ref = 1;
+  optional string name = 2;
+  optional string description = 3;
+}
+message SetupCatalogStrings { repeated string values = 1; }
+message SetupCatalogDescriptions { map<string, string> values = 1; }
+message SetupLocalModelDisplayPatch {
+  string model_id = 1;
+  optional string name = 2;
+  SetupCatalogStrings aliases = 3;
+  SetupCatalogDescriptions descriptions = 4;
+  SetupLocalModelPackages packages = 5;
+}
+message SetupLocalModelPackages {
+  optional string model_ref = 1;
+  SetupCatalogOllamaPackages ollama = 2;
+  SetupCatalogGgufPackages gguf = 3;
+}
+message SetupCatalogOllamaPackages { repeated SetupCatalogOllamaPackage entries = 1; }
+message SetupCatalogOllamaPackage {
+  string library_name = 1;
+  uint64 size_bytes = 2;
+  uint32 minimum_memory_gb = 3;
+  optional bool apple_silicon_only = 4;
+}
+message SetupCatalogGgufPackages { repeated SetupCatalogGgufPackage entries = 1; }
+message SetupCatalogGgufPackage {
+  string repository = 1;
+  string file = 2;
+  string quantization = 3;
+  uint64 size_bytes = 4;
+  string verified_at = 5;
+}
+message SetupLocalModelDisplayPatches { repeated SetupLocalModelDisplayPatch entries = 1; }
+message SetupLocalModelCatalog {
+  SetupCatalogStrings featured_ids = 1;
+  SetupCatalogStrings removed_ids = 2;
+  SetupLocalModelDisplayPatches patches = 3;
+  // Complete owner-declared models. Entries are validated in source order.
+  SetupLocalModelDisplayPatches additions = 4;
+}
+message SetupCatalogModelPatch {
+  ModelRouteRef target = 1;
+  optional bool supports_image_input = 2;
+}
+
+message ModelImageInputOverrideView {
+  optional bool enabled = 1;
+  bool mixed = 2;
+  optional bool default_enabled = 3;
+  bool mixed_defaults = 4;
+  bool effective_mixed = 5;
+  bool can_configure = 6;
+  Revision revision = 7;
+  string source_revision = 8;
 }
 
 message SetupBackendMemorySetting {
@@ -1083,6 +1224,16 @@ message SetupGoalSettings {
   SetupGoalLimit token_budget = 2;
   SetupGoalLimit no_progress_turn_limit = 3;
 }
+
+// Saved owner preference for clients that support transferring this setting.
+// The native model's working-context policy is exposed by BackendService.
+message ClaudeCompactionPreference {
+  uint32 pct = 1;
+  uint32 default_pct = 2;
+  bool customized = 3;
+}
+
+message SetupCompactionSettings { optional uint32 claude_code_auto_compact_pct = 1; }
 
 message AppearanceSettingsPatch {
   optional string locale = 1;

@@ -15,6 +15,10 @@ export const AGENT_RESOURCE_SETTING_KEY = "settings.runtime.agent_resource";
 export const COLLABORATION_SETTING_KEY = "settings.runtime.collaboration";
 export const GIT_SAFETY_SETTING_KEY = "settings.runtime.git_safety";
 export const GOAL_SETTING_KEY = "settings.runtime.goal";
+const CLAUDE_COMPACTION_SETTING_KEY = "settings.runtime.claude_compaction";
+export const DEFAULT_CLAUDE_COMPACTION_PCT = 90;
+
+interface CompactionPreference { readonly claudeCodeAutoCompactPct: number }
 
 export interface GoalSettings {
   readonly maximumTurns: number | null;
@@ -52,6 +56,23 @@ const goalGroup: GovernanceGroup<GoalSettings> = {
   },
   validate: validateGoalSettings
 };
+const compactionGroup: GovernanceGroup<CompactionPreference> = {
+  key: CLAUDE_COMPACTION_SETTING_KEY, defaults: { claudeCodeAutoCompactPct: DEFAULT_CLAUDE_COMPACTION_PCT },
+  decode: stored => {
+    if (!isRecord(stored) || stored["format"] !== 1) throw new Error("Stored compaction preference is invalid.");
+    return { claudeCodeAutoCompactPct: validateCompactionPct(stored["claudeCodeAutoCompactPct"]) };
+  },
+  validate: value => ({ claudeCodeAutoCompactPct: validateCompactionPct(value.claudeCodeAutoCompactPct) })
+};
+
+function validateCompactionPct(value: unknown): number {
+  if (!isSavedClaudeCompactionPct(value)) throw new Error("Invalid saved Claude Code compaction percentage.");
+  return value;
+}
+
+export function isSavedClaudeCompactionPct(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 50 && value <= 95;
+}
 
 function validateGoalSettings(value: Record<keyof GoalSettings, unknown>): GoalSettings {
   function limit(field: keyof GoalSettings, maximum: number) {
@@ -163,9 +184,24 @@ export class RuntimeGovernanceSettingsRepository {
     return this.#write(goalGroup, undefined, expectedRevision);
   }
 
+  compactionSnapshot(): GovernanceSettingSnapshot<CompactionPreference> {
+    return this.#read(compactionGroup);
+  }
+
+  setClaudeCompactionPct(value: number | undefined) {
+    if (value !== undefined && !Number.isFinite(value)) throw new Error("A finite compaction percentage is required.");
+    const pct = value === undefined ? DEFAULT_CLAUDE_COMPACTION_PCT : Math.min(95, Math.max(50, Math.round(value)));
+    return this.#write(compactionGroup, pct === DEFAULT_CLAUDE_COMPACTION_PCT ? undefined : { claudeCodeAutoCompactPct: pct });
+  }
+
+  importClaudeCompactionPct(pct: number) {
+    // A previous client may have explicitly chosen the current default.
+    return this.#write(compactionGroup, { claudeCodeAutoCompactPct: validateCompactionPct(pct) });
+  }
+
   #initialize(): void {
     this.#store.transaction(store => {
-      for (const group of [agentGroup, collaborationGroup, gitGroup, goalGroup]) {
+      for (const group of [agentGroup, collaborationGroup, gitGroup, goalGroup, compactionGroup]) {
         if (store.findSetting(SCOPE_TYPE, this.#scopeId, group.key) === undefined) {
           store.setSetting(SCOPE_TYPE, this.#scopeId, group.key, { format: 1, ...group.defaults, overrideKeys: [] }, this.#now());
         }

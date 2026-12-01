@@ -24,6 +24,7 @@ struct MBSettings: Codable, Equatable {
   var lowAlert: Bool
   var privacy: Bool
   var scope: String
+  var currency: String?
 }
 
 struct MBCell: Decodable, Identifiable, Equatable {
@@ -3215,6 +3216,15 @@ struct ManagePage: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 8)
+          }
+          Hairline()
+          settingRow(store.s("usageCurrency"), nil) {
+            Picker("", selection: Binding(get: { view.settings.currency ?? "auto" }, set: { Bridge.emitSettings(["currency": $0]) })) {
+              Text(store.s("currencyAuto")).tag("auto")
+              Text("USD").tag("USD")
+              Text("CNY").tag("CNY")
+            }
+            .labelsHidden().controlSize(.small)
           }
         }
         .padding(.horizontal, 12)

@@ -110,6 +110,27 @@ function fixture(overrides: Partial<ConstructorParameters<typeof LocalModelRunti
 }
 
 describe("LocalModelRuntimeManager", () => {
+  it("pulls the exact user-added Ollama package selected for this host and retains normal disk and owner checks", async () => {
+    const gib = 1024 ** 3;
+    const model = { id: "lab", name: "Lab model", aliases: [], variants: [
+      { libraryName: "lab/model:mlx", minUnifiedMemoryGb: 8, sizeBytes: 2 * gib, appleSiliconOnly: true },
+      { libraryName: "lab/model:q4", minUnifiedMemoryGb: 8, sizeBytes: 3 * gib }
+    ] };
+    const { owner, manager, client, sync, setOwner } = fixture({ platform: "linux", arch: "x64", totalMemory: () => 16 * gib,
+      catalogPresentation: () => ({ additions: [model], featuredIds: ["lab"] }) });
+    const selected = manager.curated(owner).recommended[0]!;
+    expect(selected).toMatchObject({ id: "lab", libraryName: "lab/model:q4", sizeBytes: 3 * gib });
+    expect(manager.modelPreflight(owner, selected.id, gib)).toMatchObject({ allowed: false, publicErrorCode: "DISK_SPACE_LOW" });
+    expect(manager.modelPreflight(owner, selected.id, 12 * gib).allowed).toBe(true);
+    const pending = manager.pull(owner, selected.libraryName);
+    await vi.waitFor(() => expect(client.pulls.has("lab/model:q4")).toBe(true));
+    client.complete("lab/model:q4"); await pending;
+    expect((await manager.list(owner)).some(row => row.name === "lab/model:q4")).toBe(true);
+    expect(sync).toHaveBeenCalled();
+    setOwner({ ...owner, generation: 2 });
+    expect(() => manager.curated(owner)).toThrowError(expect.objectContaining({ code: "OWNER_CHANGED" }));
+  });
+
   it("joins the same model and pulls different models in parallel", async () => {
     const { owner, client, manager } = fixture();
     const first = manager.pull(owner, "model-a");

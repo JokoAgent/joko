@@ -2,7 +2,8 @@ import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import type { BackendDescriptor, ProviderModel } from "@joko/core";
 import { OperationalStore, ProviderGroupStore } from "@joko/store";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { LocalModelCatalogSettings } from "./local-model-catalog-settings.js";
 import { ModelFavoriteSettings } from "./model-favorite-settings.js";
 import { modelSourceCatalogModels, modelSourceFavoriteUnavailableReason, projectModelSource, type ModelSourceCatalogDependencies } from "./model-source-catalog.js";
 
@@ -15,8 +16,9 @@ const backend = (id: string): BackendDescriptor => ({ id, adapterKind: "native-f
   version: "test", health: "healthy", installationState: "installed", authenticationState: "not_required", capabilities: new Map(),
   providers: [{ providerId: "account", displayName: "Account", api: "test", authenticationState: "not_required", loginMethods: [],
     supportsLogin: false, supportsLogout: false, supportsRefresh: false, supportsModelRefresh: false }], models: [model("old")], tools: [], diagnostics: [] });
-function fixture() {
-  const store = new OperationalStore(":memory:"); stores.push(store); store.upsertBackend(backend("owner")); store.upsertBackend(backend("opaque-remote"));
+function fixture(adapterKind = "native-fixture") {
+  const store = new OperationalStore(":memory:"); stores.push(store);
+  for (const id of ["owner", "opaque-remote"]) store.upsertBackend({ ...backend(id), adapterKind });
   const groups = new ProviderGroupStore(store, "node"); let online = true;
   const dependencies: ModelSourceCatalogDependencies = { store,
     hostedAgentSources: { modelAvailable: id => id === "opaque-remote" ? online : undefined,
@@ -33,6 +35,24 @@ it("projects authenticated source identity without interpreting an opaque Backen
   const f = fixture(); const value = projectModelSource(f.dependencies, create(contract.ModelDescriptorSchema, { backendId: "opaque-remote", key: { providerId: "account", modelId: "old" }, available: true }));
   expect(value.source).toMatchObject({ kind: contract.ModelSourceKind.DEVICE, nodeId: "original-node", nodeName: "Studio", nativeAdapterKind: "native-fixture", grouped: false });
   expect(value.source).not.toHaveProperty("source"); f.offline(); expect(projectModelSource(f.dependencies, value).available).toBe(false);
+});
+it("applies local display metadata only on a native route owned by this service", () => {
+  const f = fixture("pi");
+  f.store.upsertBackend({ ...backend("plugin"), adapterKind: "acp" });
+  const display = vi.fn(() => ({ name: "Local model", description: "Local note" }));
+  const dependencies = { ...f.dependencies, providers: { modelCatalogDisplay: display }, localModelCatalogSettings: new LocalModelCatalogSettings(".", f.store) };
+  const project = (id: string) => projectModelSource(dependencies, create(contract.ModelDescriptorSchema, {
+    backendId: id, key: { providerId: "account", modelId: "old" }, displayName: "Original", available: true
+  }));
+  expect(project("owner")).toMatchObject({ displayName: "Local model", description: "Local note" });
+  expect(project("opaque-remote")).toMatchObject({ displayName: "Original", source: { kind: contract.ModelSourceKind.DEVICE } });
+  expect(project("plugin").displayName).toBe("Original");
+  f.groups.update({ backendId: "owner", providerId: "account" }, { strategy: "least_busy", autoSwitch: true, members: [
+    { key: "member", kind: "device", backendId: "opaque-remote", nativeBackendId: "native", nodeId: "other", providerId: "account",
+      displayName: "Other", capacity: 1, weight: 1, paused: false }
+  ] }, 0n);
+  expect(project("owner")).toMatchObject({ displayName: "Original", source: { kind: contract.ModelSourceKind.GROUP } });
+  expect(display).toHaveBeenCalledTimes(1);
 });
 it("offers one group source, replaces the anchor catalog with the live union, and retains grouped favorite copies", () => {
   const f = fixture();

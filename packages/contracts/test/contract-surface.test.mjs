@@ -1579,9 +1579,19 @@ test("plugin form answers round trip text, unchecked boxes and nested rows", () 
   assert.deepEqual(entries.tasks.kind.value.items[0].entries.selected.kind, { case: "checked", value: false });
 });
 
+test("local model migration distinguishes absent, explicitly empty and localized descriptions on the wire", () => {
+  const roundTrip = (descriptions) => fromBinary(contract.SetupLocalModelDisplayPatchSchema,
+    toBinary(contract.SetupLocalModelDisplayPatchSchema, create(contract.SetupLocalModelDisplayPatchSchema, { modelId: "local", descriptions })));
+  assert.equal(roundTrip(undefined).descriptions, undefined);
+  assert.deepEqual(roundTrip({ values: {} }).descriptions.values, {});
+  const values = { en: "Local model", zh: "本地模型" };
+  assert.deepEqual(roundTrip({ values }).descriptions.values, values);
+});
+
 test("public messages allow only the explicit typed maps and reject Struct or Any", () => {
   const maps = new Map([
     ["joko.v1.ManagedModelRuntimeCatalogModel.descriptions", { kind: "scalar", value: ScalarType.STRING }],
+    ["joko.v1.SetupCatalogDescriptions.values", { kind: "scalar", value: ScalarType.STRING }],
     ["joko.v1.ServerAccessEntry.fields", { kind: "scalar", value: ScalarType.STRING }],
     ["joko.v1.SaveServerAccessEntryRequest.fields", { kind: "scalar", value: ScalarType.STRING }],
     ["joko.v1.ExtensionLibrarySqlStatement.named_parameters", { kind: "message", value: "joko.v1.ExtensionLibrarySqlValue" }],

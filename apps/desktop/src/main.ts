@@ -385,6 +385,7 @@ import {
 import { DESKTOP_OPERATIONAL_DATABASE_CORRUPTED_EXIT } from "@joko/contracts/desktop-bootstrap";
 import { capturePackagedSmokeProcessBirthIdentitySync } from "./packaged-smoke-process-identity.js";
 import { DesktopDevicePeerAgentExecutor } from "./device-peer-agent.js";
+import { createDesktopSetupUpdatePort } from "./setup-update-settings-port.js";
 import { DesktopDevicePeerAgentLifecycle } from "./device-peer-agent-lifecycle.js";
 import { createDesktopHostedAgentDelegate, probeDesktopHostedAgentDelegate } from "./hosted-agent-delegate.js";
 import { createAuditedDesktopDevicePeerTerminalPort } from "./device-peer-terminal.js";
@@ -8402,6 +8403,10 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
         readHostKey: readDesktopDevicePeerAgentRouteAuthorization, isAuthorityCurrent: isDesktopDevicePeerAgentAuthorityCurrent
       }).catch(() => undefined);
       return new DesktopDevicePeerAgentExecutor({
+        desktopSetup: createDesktopSetupUpdatePort({ connection, current: () => isDesktopDevicePeerAgentAuthorityCurrent(connection),
+          auto: requireDesktopUpdateAutoSettings, channel: requireDesktopUpdateChannelSettings, menu: () => desktopMenuBar,
+          notifyAuto: settings => broadcastDesktopUpdateSettings(applicationWindows(), DESKTOP_CHANNELS.updateAutoRelaunchSettingsChanged, settings),
+          notifyChannel: broadcastDesktopUpdateChannelSettings }),
         ...(packagedSmoke ? { observeRetirement: (stage: string) => recordPackagedSmokeProgress(`peer_agent_${stage}:${Date.now()}`) } : {}),
         recentDirectoriesPath: join(
           app.getPath("userData"),

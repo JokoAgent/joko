@@ -1,4 +1,7 @@
 export * from "./curated-catalog.js";
+export * from "./local-catalog-overrides.js";
+export * from "./local-catalog-registry.js";
+export * from "./public-model-reference.js";
 export * from "./errors.js";
 export * from "./installer.js";
 export * from "./manager.js";

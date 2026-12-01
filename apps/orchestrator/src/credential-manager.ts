@@ -11,12 +11,14 @@ import {
   type PiManagedProvider,
   type PiManagedSettings
 } from "@joko/adapter-pi";
-import { isGeminiChatEndpoint } from "@joko/contracts";
+import { isGeminiChatEndpoint, publicProviderCatalogId } from "@joko/contracts";
 import { isSameOriginModelEndpoint } from "@joko/core";
 import type { OperationalStore } from "@joko/store";
 
 import { CredentialVault, type EncryptedCredential } from "./credential-vault.js";
 import { isOwnedGgufProvider } from "./managed-gguf-provider.js";
+import { isOwnedProvider as isOwnedOllamaProvider } from "./local-model-runtime-coordinator.js";
+import type { LocalModelCatalogSettings } from "./local-model-catalog-settings.js";
 import { accountBalanceIntegration, PROVIDER_ACCOUNT_BALANCE_CAPABILITY, type AccountBalanceIdentity } from "./provider-account-balance.js";
 import {
   ProviderModelDiscoveryError,
@@ -1092,6 +1094,7 @@ export interface ProviderCatalogManagerOptions {
   readonly providerEnabled?: (backendId: string, providerId: string) => boolean;
   readonly modelEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
   readonly clearModelCompaction?: (providerId: string) => void;
+  readonly modelImageInputOverride?: (backendId: string, providerId: string, modelId: string) => boolean | undefined;
 }
 
 export interface ProviderConfigurationDescriptor {
@@ -1171,6 +1174,7 @@ interface ProviderInferenceOptions {
 /** Public provider catalog plus an in-memory credential join for Pi spawning. */
 export class ProviderCatalogManager {
   readonly #clearModelCompaction: ProviderCatalogManagerOptions["clearModelCompaction"];
+  readonly #modelImageInputOverride: ProviderCatalogManagerOptions["modelImageInputOverride"];
   readonly #realtimeDial?: RealtimeDial;
   readonly #store: OperationalStore;
   readonly #credentials: CredentialManager;
@@ -1192,6 +1196,7 @@ export class ProviderCatalogManager {
 
   constructor(options: ProviderCatalogManagerOptions) {
     this.#clearModelCompaction = options.clearModelCompaction;
+    this.#modelImageInputOverride = options.modelImageInputOverride;
     this.#realtimeDial = options.realtimeDial;
     this.#store = options.store;
     this.#credentials = options.credentials;
@@ -1341,6 +1346,27 @@ export class ProviderCatalogManager {
   listManaged(backendId: string): readonly ProviderDescriptor[] {
     this.#assertInitialized();
     return [...this.#entries.values()].filter((entry) => entry.backendId === backendId).map((entry) => this.#descriptor(entry, undefined));
+  }
+
+  /** Present existing routes with the local owner's display metadata while retaining the actual Provider configuration. */
+  modelCatalogDisplay(owner: LocalModelCatalogSettings, backendId: string, backend: string | undefined, providerId: string, modelId: string) {
+    const entry = this.#entries.get(managedProviderKey(backendId, providerId));
+    if (!entry) {
+      const native = backendId === this.#nativeBackendId ? this.#nativeEntries.get(providerId) : undefined;
+      const publicProviderId = native?.runtimeProvider && providerId === "openai-codex" && (native.kind === "oauth" || native.kind === "subscription") ? "openai" : providerId;
+      return owner.modelDisplay(backend, modelId, { publicProviderId });
+    }
+    const descriptor = { ...entry, credentialReferenceIds: [...Object.values(entry.credentialBindings),
+      ...(entry.nativeCredentialReferenceId ? [entry.nativeCredentialReferenceId] : [])] };
+    if (entry.kind === "managed" || isOwnedGgufProvider(descriptor)) return undefined;
+    const managedOllama = isOwnedOllamaProvider(descriptor, entry.provider.api === "anthropic-messages" ? "anthropic-messages" : "openai-completions");
+    const model = entry.provider.models.find(row => row.id === modelId);
+    const endpoint = model?.baseUrl ?? entry.provider.baseUrl;
+    const explicit = managedOllama || !model ? undefined : {
+      name: !model.discoveredMetadata || model.metadataOverrides?.includes("name") ? model.name : undefined,
+      description: !model.discoveredMetadata || model.metadataOverrides?.includes("description") ? model.description : undefined
+    };
+    return owner.modelDisplay(backend, modelId, { publicProviderId: endpoint && publicProviderCatalogId(endpoint), managedOllama, explicit });
   }
 
   hasUserProviderConfiguration(): boolean {
@@ -1583,7 +1609,7 @@ export class ProviderCatalogManager {
     if (!inferenceModelMatchesPurpose(model, options.purpose)) return false;
     const api = model.api ?? entry.provider.api;
     if (api !== "anthropic-messages" && api !== "openai-responses" && api !== "openai-completions") return false;
-    if (options.requireImages === true && model.input?.includes("image") !== true) return false;
+    if (options.requireImages === true && !(this.#modelImageInputOverride?.(backendId, normalizedProviderId, normalizedModelId) ?? model.input?.includes("image"))) return false;
     if (options.purpose === "audio_realtime") return (entry.kind === "custom_endpoint" || entry.kind === "api_key")
       && !!entry.provider.apiKeyEnv && !entry.provider.keyless && !entry.nativeCredentialReferenceId
       && realtimeModelAllowed(model, entry.provider.baseUrl, entry.credentialOrigin, {
@@ -1626,9 +1652,11 @@ export class ProviderCatalogManager {
       if (credential?.configured !== true) return undefined;
       generations.push(credential.generation);
     }
+    const imageInput = this.#modelImageInputOverride?.(backendId, normalizedProviderId, normalizedModelId);
     return {
       generationId: createHash("sha256").update(JSON.stringify([
-        backendId, entry.version.toString(), normalizedProviderId, normalizedModelId, generations
+        backendId, entry.version.toString(), normalizedProviderId, normalizedModelId, generations,
+        ...(imageInput === undefined ? [] : [imageInput])
       ])).digest("hex")
     };
   }
@@ -1657,7 +1685,7 @@ export class ProviderCatalogManager {
       || options.purpose === "audio_realtime" && !this.hasInferenceModel(backendId, providerId, modelId, options)) return undefined;
     const api = model.api ?? entry.provider.api;
     if (api !== "anthropic-messages" && api !== "openai-responses" && api !== "openai-completions") return undefined;
-    const supportsImages = model.input?.includes("image") === true;
+    const supportsImages = this.#modelImageInputOverride?.(backendId, normalizedProviderId, normalizedModelId) ?? (model.input?.includes("image") === true);
     if (options.requireImages === true && !supportsImages) return undefined;
     const video = options.purpose === "xai_video";
     const glm = options.purpose === "audio_realtime" && modelId === GLM_REALTIME_MODEL && glmVoiceBase(entry.provider.baseUrl, entry.provider.catalogPresetId);

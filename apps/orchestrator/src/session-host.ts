@@ -506,7 +506,7 @@ interface TrackedBackgroundTask {
 }
 
 type ModelContextLookup = (target: { readonly backendId: string; readonly providerId: string; readonly modelId: string; readonly sessionId?: string }) => number | undefined;
-interface CapturedModelBudget { readonly tokens: number | undefined; readonly compactionPct: number | undefined }
+interface CapturedModelSettings { readonly tokens: number | undefined; readonly compactionPct: number | undefined; readonly imageInput: boolean | undefined }
 
 interface TurnOverrideLease {
   readonly runId: string;
@@ -1109,7 +1109,7 @@ export class SessionHost {
     readonly generation: number;
     readonly backendInstanceGeneration: number;
     readonly runIds: Set<string>;
-    readonly budgets: ReadonlyMap<string, CapturedModelBudget>;
+    readonly budgets: ReadonlyMap<string, CapturedModelSettings>;
   }>();
   readonly #sessionRuntimeControl = new SessionRuntimeControlRegistry();
   readonly #runtimeUsageReadings = new Map<string, {
@@ -1198,6 +1198,7 @@ export class SessionHost {
   readonly #prepareManagedProviderRuntime: ((context: AdapterContext) => Promise<void>) | undefined;
   readonly #resolveModelWorkingContext: ModelContextLookup | undefined;
   readonly #resolveModelAutoCompactionThreshold: ModelContextLookup | undefined;
+  readonly #captureModelImageInput: ((backendId: string) => ReadonlyMap<string, boolean>) | undefined;
   readonly #serviceRuntimeConfigurations = new Map<string, string>();
   readonly #serviceSessionRuntimeFallback: (input: {
     readonly sessionId: string;
@@ -1376,6 +1377,7 @@ export class SessionHost {
       readonly prepareManagedProviderRuntime?: (context: AdapterContext) => Promise<void>;
       readonly resolveModelWorkingContext?: ModelContextLookup;
       readonly resolveModelAutoCompactionThreshold?: ModelContextLookup;
+      readonly captureModelImageInput?: (backendId: string) => ReadonlyMap<string, boolean>;
       readonly resolveMcpAppModelContext?: (sessionId: string) => Promise<McpAppModelContext>;
       /** Service-owned fallback order, independent of the ordinary task preference. */
       readonly serviceSessionRuntimeFallback?: (input: {
@@ -1467,6 +1469,7 @@ export class SessionHost {
     this.#prepareManagedProviderRuntime = options.prepareManagedProviderRuntime;
     this.#resolveModelWorkingContext = options.resolveModelWorkingContext;
     this.#resolveModelAutoCompactionThreshold = options.resolveModelAutoCompactionThreshold;
+    this.#captureModelImageInput = options.captureModelImageInput;
     this.#resolveMcpAppModelContext = options.resolveMcpAppModelContext;
     this.#serviceSessionRuntimeFallback = options.serviceSessionRuntimeFallback ?? (() => ({ owned: false }));
     this.#backendEnabled = options.backendEnabled ?? (() => true);
@@ -6207,7 +6210,8 @@ export class SessionHost {
         if (!active.adapter.refreshModelWorkingContext || this.#store.getBackend(session.backendId).descriptor.capabilities.get("model.working_context")?.supported !== true) return;
         const lease = this.beginActiveBackendSideEffect(sessionId, active);
         try {
-          check(); await active.adapter.refreshModelWorkingContext(lease.context);
+          check(); await active.adapter.refreshModelWorkingContext(signal
+            ? { ...lease.context, signal: AbortSignal.any([lease.context.signal, signal]) } : lease.context);
           this.assertActiveBackendSideEffectLease(lease); check();
         } finally { lease.release(); }
       });
@@ -9396,7 +9400,7 @@ export class SessionHost {
     active: ActiveSession,
     stored: StoredSession
   ): Promise<AdapterContext> {
-    if (this.#resolveModelWorkingContext || this.#resolveModelAutoCompactionThreshold) {
+    if (this.#resolveModelWorkingContext || this.#resolveModelAutoCompactionThreshold || this.#captureModelImageInput) {
       const existing = this.#workingContextTurns.get(stored.descriptor.id);
       const continuation = item.disposition !== "prompt" || item.body.automaticContinuation !== undefined;
       if (!continuation || existing === undefined || existing.generation !== stored.descriptor.binding.generation
@@ -17196,13 +17200,15 @@ export class SessionHost {
       && this.#store.getBackend(target.backendId).descriptor.adapterKind === "hosted";
   }
 
-  private captureModelWorkingContexts(backendId: string, sessionId: string): ReadonlyMap<string, CapturedModelBudget> {
-    const budgets = new Map<string, CapturedModelBudget>();
-    if (this.#resolveModelWorkingContext || this.#resolveModelAutoCompactionThreshold) {
+  private captureModelWorkingContexts(backendId: string, sessionId: string): ReadonlyMap<string, CapturedModelSettings> {
+    const budgets = new Map<string, CapturedModelSettings>();
+    if (this.#resolveModelWorkingContext || this.#resolveModelAutoCompactionThreshold || this.#captureModelImageInput) {
+      const images = this.#captureModelImageInput?.(backendId);
       for (const model of this.#store.getBackend(backendId).descriptor.models) {
         const target = { backendId, providerId: model.providerId, modelId: model.modelId, sessionId };
-        budgets.set(JSON.stringify([model.providerId, model.modelId]), {
-          tokens: this.#resolveModelWorkingContext?.(target), compactionPct: this.#resolveModelAutoCompactionThreshold?.(target) });
+        const key = JSON.stringify([model.providerId, model.modelId]);
+        budgets.set(key, { tokens: this.#resolveModelWorkingContext?.(target), compactionPct: this.#resolveModelAutoCompactionThreshold?.(target),
+          imageInput: images?.get(key) });
       }
     }
     return budgets;
@@ -17463,6 +17469,7 @@ export class SessionHost {
       target,
       ...(this.#resolveModelWorkingContext ? { resolveModelWorkingContext: selection => capturedBudget(selection)?.tokens } : {}),
       ...(this.#resolveModelAutoCompactionThreshold ? { resolveModelAutoCompactionThreshold: selection => capturedBudget(selection)?.compactionPct } : {}),
+      ...(this.#captureModelImageInput ? { resolveModelImageInputOverride: selection => capturedBudget(selection)?.imageInput } : {}),
       policySnapshot: policySnapshotFor(this.#store, target),
       ...(runtimePolicy === undefined ? {} : { runtimePolicy }),
       ...(persistentReadOnly ? { persistentReadOnly } : {}),
@@ -18896,7 +18903,12 @@ export class SessionHost {
     await this.settlePartnerLearningTurn(learningTurn, outcome);
     if (outcome === "failed") this.ensureContextOverflowReplay(sessionId);
     this.tryApplyProviderAuthenticationRuntimeInvalidation(sessionId);
-    await this.#applyPendingSessionRuntimeControl(sessionId);
+    // An idle settings edit can hold the control lock while retiring Pi and waiting
+    // for this terminal event. Only join that lock when this Session has a pending edit.
+    const settled = this.#store.getSession(sessionId).descriptor;
+    if (this.#runtimeHandoffs.read(sessionId)?.pending || this.#sessionRuntimeControl.snapshot(sessionId, sessionRuntimeBaseline(settled)).pending) {
+      await this.#applyPendingSessionRuntimeControl(sessionId);
+    }
     for (const failure of runtimeRecoveryFailures) {
       if (this.#providerGroupMayHandleRun(sessionId, failure.runId, failure.error)) void this.#recoverProviderGroup(sessionId, failure.runId, failure.error);
       else this.#scheduleSessionRuntimeRecovery(sessionId, failure.runId, failure.error);

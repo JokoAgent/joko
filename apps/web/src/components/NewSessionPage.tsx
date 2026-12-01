@@ -3184,6 +3184,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                   models={unifiedModels}
                   ownerId={pickerOwnerId}
                   favoriteSettings={snapshot.settings.modelFavorites}
+                  providerOrder={snapshot.settings.providerOrder?.keys}
                   onMutateFavorite={controller.updateModelFavorites}
                   value={modelSelection === undefined ? undefined : {
                     ...modelSelection,
