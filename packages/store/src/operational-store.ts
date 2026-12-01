@@ -340,6 +340,7 @@ type TransactionFrame = {
   readonly savepoint?: string;
   readonly events: PersistedEvent[];
   readonly operationChanges: string[];
+  readonly afterCommit: Array<() => void>;
 };
 
 type RunListOptions = {
@@ -1950,7 +1951,8 @@ export class OperationalStore {
     const frame: TransactionFrame = {
       ...(savepoint === undefined ? {} : { savepoint }),
       events: [],
-      operationChanges: []
+      operationChanges: [],
+      afterCommit: []
     };
     this.transactionFrames.push(frame);
     try {
@@ -1962,11 +1964,13 @@ export class OperationalStore {
         this.activeRevision = undefined;
         this.publishCommitted(frame.events);
         this.publishCommittedOperationChanges(frame.operationChanges);
+        this.runAfterCommit(frame.afterCommit);
       } else {
         this.database.exec(`RELEASE SAVEPOINT ${savepoint}`);
         this.transactionFrames.pop();
         this.currentFrame().events.push(...frame.events);
         this.currentFrame().operationChanges.push(...frame.operationChanges);
+        this.currentFrame().afterCommit.push(...frame.afterCommit);
       }
       return result;
     } catch (error) {
@@ -1987,6 +1991,21 @@ export class OperationalStore {
         }
       }
       throw error;
+    }
+  }
+
+  afterCommit(callback: () => void): void {
+    this.assertOpen();
+    if (this.transactionFrames.length > 0) {
+      this.currentFrame().afterCommit.push(callback);
+      return;
+    }
+    try { callback(); } catch { /* Post-commit notifications must not fail a committed operation. */ }
+  }
+
+  private runAfterCommit(callbacks: readonly (() => void)[]): void {
+    for (const callback of callbacks) {
+      try { callback(); } catch { /* Post-commit notifications must not fail a committed operation. */ }
     }
   }
 

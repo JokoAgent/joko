@@ -19,10 +19,11 @@ export function deviceAuthorizationService(store: OperationalStore, authenticate
     expiresAt: { seconds: BigInt(Math.floor(row.expiresAt / 1000)), nanos: (row.expiresAt % 1000) * 1_000_000 },
     ...(row.connectionId === undefined ? {} : { connection: toProtoConnection(store.getConnection(row.connectionId)) })
   });
-  const run = (fn: () => DeviceAuthorizationRecord) => {
-    try { return { authorization: view(fn()) }; }
+  const guard = <T>(fn: () => T): T => {
+    try { return fn(); }
     catch (error) { if (error instanceof DeviceAuthorizationConflictError) throw new ConnectError(error.message, Code.FailedPrecondition); throw error; }
   };
+  const run = (fn: () => DeviceAuthorizationRecord) => ({ authorization: view(guard(fn)) });
   return {
     createDeviceAuthorizationInvitation: (request, context) => {
       const issuer = authenticate(context), node = identity();
@@ -32,11 +33,11 @@ export function deviceAuthorizationService(store: OperationalStore, authenticate
         { codeDigest: request.invitationCodeDigest || undefined, allowKnock: request.allowKnock })), ...node, entries };
     },
     getDeviceAuthorizationEntries: request => {
-      const invitation = sessions.invitation(request.invitationId, request.invitationSecret, request), node = identity();
+      const invitation = guard(() => sessions.invitation(request.invitationId, request.invitationSecret, request)), node = identity();
       return { ...node, entries: node.entries?.filter(entry => !invitation.entryIds?.length || invitation.entryIds.includes(entry.entryId)) };
     },
     findDeviceAuthorizationInvitation: request => {
-      const row = sessions.findInvitation(request.invitationCode);
+      const row = guard(() => sessions.findInvitation(request.invitationCode));
       return { ...identity(), invitationId: row.id, expiresAt: { seconds: BigInt(Math.floor(row.expiresAt / 1000)), nanos: row.expiresAt % 1000 * 1_000_000 } };
     },
     requestDeviceAuthorization: request => run(() => sessions.request({ ...request, name: request.deviceName,

@@ -362,20 +362,21 @@ export class CredentialManager {
     const secret = this.#vault.open(ticket.sealed, ticketReference(ticket.id));
     this.#claimUploadTicket(ticket);
     try {
-      const previous = this.#records.get(reference);
-      const record: StoredCredential = {
-        credentialReferenceId: reference,
-        displayName,
-        kind: input.kind,
-        ...(input.providerId === undefined ? {} : { providerId: nonBlank(input.providerId, "Provider ID") }),
-        ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
-        lastRefreshedAt: now,
-        createdAt: previous?.createdAt ?? now,
-        updatedAt: now,
-        sealed: this.#vault.seal(secret, reference)
-      };
-      await this.#mutate(async () => {
-        this.#records.set(reference, record);
+      const sealed = this.#vault.seal(secret, reference);
+      const record = await this.#mutate(async () => {
+        const previous = this.#records.get(reference);
+        const next: StoredCredential = {
+          credentialReferenceId: reference,
+          displayName,
+          kind: input.kind,
+          ...(input.providerId === undefined ? {} : { providerId: nonBlank(input.providerId, "Provider ID") }),
+          ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+          lastRefreshedAt: now,
+          createdAt: previous?.createdAt ?? now,
+          updatedAt: now,
+          sealed
+        };
+        this.#records.set(reference, next);
         try {
           await this.#persist();
         } catch (error) {
@@ -383,6 +384,7 @@ export class CredentialManager {
           else this.#records.set(reference, previous);
           throw error;
         }
+        return next;
       });
       return descriptor(record, now);
     } catch (error) {
@@ -399,7 +401,6 @@ export class CredentialManager {
     this.#assertInitialized();
     const reference = normalizeReference(credentialReferenceId);
     this.#assertUserManagedReference(reference);
-    const current = this.#requireRecord(reference);
     if (Buffer.byteLength(secret, "utf8") === 0 || Buffer.byteLength(secret, "utf8") > this.#maximumSecretBytes) {
       throw new Error("Replacement credential value is outside the configured limit.");
     }
@@ -407,22 +408,25 @@ export class CredentialManager {
     if (input.expiresAt !== undefined && (!Number.isSafeInteger(input.expiresAt) || input.expiresAt <= now)) {
       throw new Error("Replacement credential expiry must be in the future.");
     }
-    const { expiresAt: _previousExpiry, setupTransferDigest: _previousImport, ...withoutExpiry } = current;
-    const updated: StoredCredential = {
-      ...withoutExpiry,
-      ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
-      lastRefreshedAt: now,
-      updatedAt: now,
-      sealed: this.#vault.seal(secret, reference)
-    };
-    await this.#mutate(async () => {
-      this.#records.set(reference, updated);
+    const sealed = this.#vault.seal(secret, reference);
+    const updated = await this.#mutate(async () => {
+      const current = this.#requireRecord(reference);
+      const { expiresAt: _previousExpiry, setupTransferDigest: _previousImport, ...withoutExpiry } = current;
+      const next: StoredCredential = {
+        ...withoutExpiry,
+        ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+        lastRefreshedAt: now,
+        updatedAt: now,
+        sealed
+      };
+      this.#records.set(reference, next);
       try {
         await this.#persist();
       } catch (error) {
         this.#records.set(reference, current);
         throw error;
       }
+      return next;
     });
     return descriptor(updated, this.#now());
   }
@@ -524,19 +528,20 @@ export class CredentialManager {
     const secret = this.#vault.open(ticket.sealed, ticketReference(ticket.id));
     this.#claimUploadTicket(ticket);
     try {
-      const previous = this.#records.get(reference);
-      const record: StoredCredential = {
-        credentialReferenceId: reference,
-        displayName,
-        kind: input.kind,
-        ...(providerId === undefined ? {} : { providerId }),
-        lastRefreshedAt: now,
-        createdAt: previous?.createdAt ?? now,
-        updatedAt: now,
-        sealed: this.#vault.seal(secret, reference)
-      };
-      await this.#mutate(async () => {
-        this.#records.set(reference, record);
+      const sealed = this.#vault.seal(secret, reference);
+      const record = await this.#mutate(async () => {
+        const previous = this.#records.get(reference);
+        const next: StoredCredential = {
+          credentialReferenceId: reference,
+          displayName,
+          kind: input.kind,
+          ...(providerId === undefined ? {} : { providerId }),
+          lastRefreshedAt: now,
+          createdAt: previous?.createdAt ?? now,
+          updatedAt: now,
+          sealed
+        };
+        this.#records.set(reference, next);
         try {
           await this.#persist();
         } catch (error) {
@@ -544,6 +549,7 @@ export class CredentialManager {
           else this.#records.set(reference, previous);
           throw error;
         }
+        return next;
       });
       return descriptor(record, now);
     } catch (error) {
@@ -650,9 +656,9 @@ export class CredentialManager {
     if (!this.#managedReferences.has(reference)) {
       throw new Error("Managed credential reference is not reserved by an adapter.");
     }
-    const current = this.#records.get(reference);
-    if (current === undefined) return false;
-    await this.#mutate(async () => {
+    return await this.#mutate(async () => {
+      const current = this.#records.get(reference);
+      if (current === undefined) return false;
       this.#records.delete(reference);
       try {
         await this.#persist();
@@ -660,8 +666,8 @@ export class CredentialManager {
         this.#records.set(reference, current);
         throw error;
       }
+      return true;
     });
-    return true;
   }
 
   /** Exact rollback for an adapter-owned record; an already-expired prior value remains expired. */
@@ -752,9 +758,9 @@ export class CredentialManager {
     this.#assertInitialized();
     const reference = normalizeReference(credentialReferenceId);
     this.#assertUserManagedReference(reference);
-    const previous = this.#records.get(reference);
-    if (previous === undefined) return false;
-    await this.#mutate(async () => {
+    return await this.#mutate(async () => {
+      const previous = this.#records.get(reference);
+      if (previous === undefined) return false;
       this.#records.delete(reference);
       try {
         await this.#persist();
@@ -762,8 +768,8 @@ export class CredentialManager {
         this.#records.set(reference, previous);
         throw error;
       }
+      return true;
     });
-    return true;
   }
 
   reserveManagedSecret(input: {
