@@ -17,7 +17,7 @@ import { assertLlamaCppSelection, llamaCppModelId, llamaCppModelPreset, sameLlam
 type MutableOperation = { -readonly [P in keyof LlamaCppOperation]: LlamaCppOperation[P] };
 interface Installed { readonly version: string; readonly binary: string }
 interface RuntimeOwnerRecord { readonly format: 1; readonly identity: LlamaCppOwnerIdentity; readonly preset: string }
-interface Retirement { readonly child: ChildProcess; readonly completed: Promise<void>; readonly controller: AbortController }
+interface Retirement { readonly child: ChildProcess; readonly completed: Promise<void>; readonly controller: AbortController; treeFailed: boolean }
 const RECORD_KEYS = ["file", "format", "id", "repository", "revision", "shards", "sizeBytes"];
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 const sameOwner = (left: RuntimeOwnerGeneration, right: RuntimeOwnerGeneration) => left.ownerId === right.ownerId && left.generation === right.generation;
@@ -278,7 +278,15 @@ export class LlamaCppRuntimeManager {
       const exited = new Promise<void>(resolvePromise => {
         if (child.exitCode !== null || child.signalCode !== null) resolvePromise(); else { const done = () => { child.off("exit", done); child.off("close", done); resolvePromise(); }; child.once("exit", done); child.once("close", done); }
       });
-      const tree = this.#platform === "win32" ? child.exitCode !== null || child.signalCode !== null ? Promise.resolve(false) : (this.#options.terminateTree ?? (value => terminateLlamaCppTree(value, this.#platform)))(child).catch(() => false) : Promise.resolve(true);
+      const retirement: Retirement = { child, completed: Promise.resolve(), controller, treeFailed: false };
+      const alreadyExited = child.exitCode !== null || child.signalCode !== null;
+      const tree = this.#platform === "win32"
+        ? alreadyExited
+          ? Promise.resolve(true)
+          : (this.#options.terminateTree ?? (value => terminateLlamaCppTree(value, this.#platform)))(child)
+            .catch(() => false)
+            .then(ended => { if (!ended) retirement.treeFailed = true; return ended; })
+        : Promise.resolve(true);
       if (this.#platform !== "win32") child.kill("SIGTERM");
       const force = this.#platform !== "win32" ? setTimeout(() => { if (child.exitCode === null && child.signalCode === null) void (this.#options.terminateTree ?? (value => terminateLlamaCppTree(value, this.#platform)))(child).catch(() => undefined); }, 1500) : undefined;
       force?.unref();
@@ -288,16 +296,27 @@ export class LlamaCppRuntimeManager {
         if (this.#child === child) { this.#child = undefined; this.#proof = undefined; this.#ready = false; }
         if (this.#retirement?.child === child) this.#retirement = undefined;
       });
-      const retirement = { child, completed, controller }; this.#retirement = retirement;
+      const finalRetirement: Retirement = {
+        child,
+        completed,
+        controller,
+        get treeFailed() { return retirement.treeFailed; },
+        set treeFailed(value: boolean) { retirement.treeFailed = value; }
+      };
+      this.#retirement = finalRetirement;
       // A timed-out caller no longer awaits this promise. Keep late errors observed
       // while retaining the captured retirement record for an explicit retry.
-      void completed.catch(() => undefined); return retirement;
+      void completed.catch(() => undefined); return finalRetirement;
   }
   async #stopChild(): Promise<void> {
     const child = this.#child; if (!child) return;
     const previous = this.#retirement, retirement = this.#beginRetirement(child);
-    if (previous && this.#platform === "win32" && child.exitCode === null && child.signalCode === null) {
-      if (await (this.#options.terminateTree ?? (value => terminateLlamaCppTree(value, this.#platform)))(child).catch(() => false)) retirement.controller.abort();
+    if (previous && this.#platform === "win32") {
+      if (child.exitCode === null && child.signalCode === null) {
+        if (await (this.#options.terminateTree ?? (value => terminateLlamaCppTree(value, this.#platform)))(child).catch(() => false)) retirement.controller.abort();
+      } else if (previous.treeFailed) {
+        retirement.controller.abort();
+      }
     }
     const timeout = this.#options.stopTimeoutMs ?? 4000; let timer: ReturnType<typeof setTimeout> | undefined;
     try { await Promise.race([retirement.completed, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new LlamaCppRuntimeError("RUNTIME_ERROR", "STOP_TIMEOUT", "The local runtime has not confirmed its stop.")), timeout); })]); }
