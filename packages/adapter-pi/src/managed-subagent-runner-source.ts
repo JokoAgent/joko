@@ -63,6 +63,7 @@ const PARENT_PID_ENV = "JOKO_PI_SUBAGENT_PARENT_PID";
 const SAFE_ENV_NAMES = [
   "PATH", "Path", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "LANG", "LC_ALL",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+  "ELECTRON_RUN_AS_NODE",
   "VITEST_MAX_FORKS", "VITEST_MAX_THREADS", "CARGO_BUILD_JOBS", "MAKEFLAGS"
 ];
 
