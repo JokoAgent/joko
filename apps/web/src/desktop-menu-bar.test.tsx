@@ -2,13 +2,17 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { capabilityNames, DEFAULT_MENUBAR_SETTINGS, type DesktopMenubarAction, type DesktopMenubarSnapshot, type MenubarSettings } from "@joko/contracts";
+import { create } from "@bufbuild/protobuf";
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { capabilityNames, DEFAULT_MENUBAR_SETTINGS, PluginEngineAccountPoolSchema, type DesktopMenubarAction, type DesktopMenubarSnapshot, type MenubarSettings } from "@joko/contracts";
 import type { AppController, ControllerState } from "./controller.js";
 import { DEFAULT_UI_PREFERENCES } from "./local-state.js";
 import { emptySnapshot, type ConnectionProfile, type PartnerProfileView, type ProviderRuntimeView, type SessionAttentionView, type SessionView,
   type UsageHistorySummaryView, type UsageHistoryView } from "./model.js";
 import { desktopMenuBarProviderRouteCurrent, desktopMenuBarRouteCurrent, desktopMenuBarSourceKey, desktopMenuBarSources, projectDesktopMenuBar,
   readDesktopMenuBarUsage, useDesktopMenuBar, type DesktopMenuBarSource, type DesktopMenuBarUsage } from "./desktop-menu-bar.js";
+import { pluginQuotaRoute, readDesktopPluginQuotas, retainUnreachablePluginQuotas } from "./desktop-menu-bar-plugin-usage.js";
 
 const now = Date.parse("2026-10-25T08:00:00Z"), today = "2026-10-25";
 const profile: ConnectionProfile = { id: "profile", serverId: "node", deviceId: "device", name: "Office", origin: "https://node.example" };
@@ -97,6 +101,53 @@ it("maps actual Backend names, opaque node/task identities, quota and local/sele
   expect(next.view.tasks[0]?.sessionId).not.toBe(projected.view.tasks.find(task => projected.routes.get(task.sessionId)?.source === first)?.sessionId);
   const local = await projectDesktopMenuBar({ sources, readings, settings: { ...DEFAULT_MENUBAR_SETTINGS, scope: "local" }, locale: "en", now });
   expect(local.view.tasks).toHaveLength(1); expect(local.view.sources).toHaveLength(1);
+});
+
+it("projects only allowed plugin accounts from their own devices and keeps the original observation only across a transient quota read", async () => {
+  const capabilities = new Set([capabilityNames.providerEngineAccounts, capabilityNames.providerEngineAccountUsage]);
+  const original = { ...provider, id: "original", capabilities }, separate = { ...original, id: "account-provider", name: "Sensitive login alias" };
+  const noUsage = { ...original, id: "login-only", capabilities: new Set([capabilityNames.providerEngineAccounts]) };
+  const providers = [separate, original, noUsage];
+  const quota = { observedAt: timestampFromMs(now - 3_600_000), windows: [
+    { label: "Quota A", remainingPercent: 37, resetsAt: timestampFromMs(now + 3_600_000) },
+    { label: "Expired", remainingPercent: 0, resetsAt: timestampFromMs(now - 1) }
+  ], balances: [{ currency: "EUR", amount: "12.34" }, { currency: "JPY", amount: "240" }] };
+  const read = vi.fn(async (backendId: string, _refresh: boolean, _signal: AbortSignal, _sessionId?: string, providerId?: string) =>
+    create(PluginEngineAccountPoolSchema, { backendId, providerId: providerId ?? original.id, authority: "private-grant", methods: [{ id: "private-method" }],
+      accounts: [{ id: providerId === separate.id ? "private-extra-slot" : "private-primary-slot", identity: "member@example.test", plan: "Plan", state: "limited",
+        running: 1, quota: providerId === separate.id ? { ...quota, windows: [] } : quota },
+      ...["signed-out", "identity-mismatch", "verification-required", "unknown"].map(state => ({ id: state, state, identity: "excluded-identity", quota })),
+      { id: "paused", paused: true, state: "signed-in", identity: "excluded-identity", quota }] }));
+  const abort = new AbortController().signal;
+  const localQuotas = await readDesktopPluginQuotas({ read }, providers, true, false, abort, () => undefined);
+  const remoteQuotas = await readDesktopPluginQuotas({ read }, providers, false, true, abort, () => undefined);
+  expect(read.mock.calls.map(call => [call[1], call[4]])).toEqual([[true, separate.id], [true, original.id], [false, undefined]]);
+  const nodes = [source(), source(true)].map(node => ({ ...node, snapshot: { ...node.snapshot, providers } }));
+  const readings = new Map(nodes.map((node, index) => [desktopMenuBarSourceKey(node), { value: { ...usage(), pluginQuotas: index === 0 ? localQuotas : remoteQuotas } }]));
+  const project = (privacy: boolean) => projectDesktopMenuBar({ sources: nodes, readings, settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy }, locale: "en", now });
+  const { view } = await project(false);
+  expect(view.sources.map(item => item.value).sort()).toEqual(["37", "37", "€12.34"].sort());
+  expect(new Set(view.sources.map(item => item.id)).size).toBe(3);
+  expect(view.sources.filter(item => item.active)).toHaveLength(2);
+  const details = Object.values(view.details);
+  expect(details.every(item => item.facts.some(fact => fact.value.includes("12.34")) && item.facts.some(fact => fact.value.includes("240")))).toBe(true);
+  expect(details.filter(item => item.bigUnit === "%").every(item => item.bigCaption.includes("Quota A"))).toBe(true);
+  expect(details.filter(item => item.action.kind === "open-app" && item.facts.some(fact => fact.label === "Computer" && fact.value === nodes[1]!.profile.name))).toHaveLength(1);
+  expect(JSON.stringify(view)).not.toMatch(/private-|Expired|excluded-identity|Sensitive login alias/u);
+  expect(JSON.stringify((await project(true)).view)).not.toContain("member@example.test");
+  read.mockRejectedValueOnce(new ConnectError("network", Code.Unavailable));
+  const failure = await readDesktopPluginQuotas({ read }, providers, true, true, abort, () => undefined);
+  expect(retainUnreachablePluginQuotas(failure, remoteQuotas).byRoute.get(pluginQuotaRoute(provider.backendId))?.accounts[0]?.updatedAtMs).toBe(now - 3_600_000);
+  read.mockRejectedValueOnce(new ConnectError("scope", Code.PermissionDenied));
+  const denied = await readDesktopPluginQuotas({ read }, providers, true, true, abort, () => undefined);
+  expect(retainUnreachablePluginQuotas(denied, remoteQuotas).byRoute.size).toBe(0);
+  const revoked = await readDesktopPluginQuotas(undefined, providers, true, true, abort, () => undefined);
+  expect(retainUnreachablePluginQuotas(revoked, remoteQuotas).byRoute.size).toBe(0);
+  read.mockResolvedValueOnce(create(PluginEngineAccountPoolSchema, { backendId: provider.backendId, providerId: original.id,
+    accounts: [{ id: "original-token", original: true, state: "unknown", identity: "unused identity", quota },
+      { id: "forgotten account", identity: "private account", quota }] }));
+  const usageOnly = await readDesktopPluginQuotas({ read }, providers, false, true, abort, () => undefined);
+  expect(usageOnly.byRoute.get(pluginQuotaRoute(provider.backendId))?.accounts).toMatchObject([{ id: "original-token", account: null, plan: null }]);
 });
 
 it("shows live and unread task activity independently of usage, with exact owner routes and private summaries", async () => {

@@ -1,5 +1,7 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { structuredPatch } from "diff";
+import { beginEngineAccountInput, manageEngineAccount, readEngineAccountReceipt } from "./extension-engine-account-control.js";
+import type { ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
 import { captureModelPriceReference, createModelPriceOverrideValues, modelPriceOverrideConflict, modelPricesWithOverride, modelTokenPricesAt, type ModelPriceReferenceSnapshot } from "@joko/core";
 import { priceMicros, toProtoModelPriceOverrideValues } from "./model-pricing-projection.js";
 import type { ExtensionSettingsManager } from "./extension-settings.js";
@@ -1577,6 +1579,13 @@ export function createConnectServices(application: OrchestratorApplication, proj
   const extensionSurfaceRevocations = new Map<string, () => void>();
 
   const authenticate = (context: HandlerContext): ConnectionRecord => requireAuthentication(dependencies, context);
+  const engineAccounts = (backendId: string): ExtensionEngineAccountPool => {
+    const adapter = dependencies.adapters().find(item => item.id === backendId) as (BackendAdapter & { engineAccountPool?: ExtensionEngineAccountPool }) | undefined;
+    const pool = adapter?.engineAccountPool;
+    if (!pool) throw new ConnectError("The engine account worker is unavailable.", Code.FailedPrecondition);
+    pool.assertCurrent();
+    return pool;
+  };
   const codeHostLoginOwner = (scope: contract.SessionCodeHostLoginScope | undefined, context: HandlerContext) => {
     const connection = authenticate(context);
     const authorization = context.requestHeader.get(DESKTOP_HOST_AUTHORIZATION_HEADER) ?? undefined;
@@ -2513,6 +2522,27 @@ export function createConnectServices(application: OrchestratorApplication, proj
         }
       };
     }),
+    getPluginEngineAccounts: (request, context) => readAuthorized(context, async (owner, signal) => {
+      const receipt = request.operationId === undefined ? undefined : readEngineAccountReceipt(dependencies.store, owner, request.backendId, request.operationId, request.providerId);
+      if (request.operationId !== undefined) return { receipt };
+      try { return { pool: await engineAccounts(request.backendId).view(request.refresh, request.sessionId, signal, request.providerId) }; }
+      catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof ConnectError) throw error;
+        throw new ConnectError("The engine account provider or task selection changed.", Code.FailedPrecondition);
+      }
+    }),
+    beginPluginEngineLoginInput: (request, context) => {
+      const owner = authenticate(context);
+      return beginEngineAccountInput(engineAccounts(request.selection?.backendId ?? ""), owner, request);
+    },
+    managePluginEngineAccount: async (request, context) => {
+      const owner = authenticate(context);
+      const receipt = await manageEngineAccount(engineAccounts(request.selection?.backendId ?? ""), owner, request,
+        callback => dependencies.connections.onRevoked(owner.id, callback));
+      dependencies.connections.fence(owner);
+      return { receipt };
+    },
     getProviderAccountBalance: async (request, context) => {
       const auth = authenticate(context);
       const backend = dependencies.store.getBackend(request.backendId);
@@ -10279,6 +10309,15 @@ async function backendProviderDescriptorWithAccountUsage(
   snapshotUsage?: "refresh-in-background" | "cached-only"
 ): Promise<contract.ProviderDescriptor> {
   provider = configureProviderCredentialSurfaces(dependencies, descriptor, provider);
+  if (descriptor.capabilities.get("provider.engine_accounts")?.supported && descriptor.providers?.some(item => item.providerId === providerId)) {
+    const accountCapabilities = (["provider.engine_accounts", "provider.engine_account_usage"] as const)
+      .filter(name => descriptor.capabilities.get(name)?.supported);
+    provider = create(contract.ProviderDescriptorSchema, { ...provider, capabilities: create(contract.CapabilityManifestSchema, {
+      schemaVersion: "joko.provider.v1", revision: toProtoRevision(revision),
+      capabilities: [...(provider.capabilities?.capabilities ?? []).filter(item => item.name !== "provider.engine_accounts" && item.name !== "provider.engine_account_usage"),
+        ...accountCapabilities.map(name => create(contract.CapabilitySchema, { name, support: contract.CapabilitySupport.SUPPORTED, reason: "" }))]
+    }) });
+  }
   if (dependencies.providerAccountResets && descriptor.capabilities.get("provider.account_resets")?.supported === true
     && !managedProviderCatalogApplies(dependencies, descriptor.id, providerId)) provider = create(contract.ProviderDescriptorSchema, {
       ...provider, capabilities: create(contract.CapabilityManifestSchema, { schemaVersion: "joko.provider.v1",

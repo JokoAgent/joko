@@ -25,6 +25,7 @@ import {
   PiService,
   PortableSessionService,
   ProviderGroupService,
+  ProviderSharingService,
   QueueService,
   RunService,
   SchedulerService,
@@ -60,6 +61,7 @@ export interface E2eClients {
   readonly session: Client<typeof SessionService>;
   readonly portableSession: Client<typeof PortableSessionService>;
   readonly providerGroup: Client<typeof ProviderGroupService>;
+  readonly providerSharing: Client<typeof ProviderSharingService>;
   readonly settings: Client<typeof SettingsService>;
   readonly skill: Client<typeof SkillService>;
   readonly run: Client<typeof RunService>;
@@ -121,6 +123,7 @@ export function createE2eClients(baseUrl: string, authKey?: string, timeoutMs = 
     session: createClient(SessionService, transport),
     portableSession: createClient(PortableSessionService, transport),
     providerGroup: createClient(ProviderGroupService, transport),
+    providerSharing: createClient(ProviderSharingService, transport),
     settings: createClient(SettingsService, transport),
     skill: createClient(SkillService, transport),
     run: createClient(RunService, transport),

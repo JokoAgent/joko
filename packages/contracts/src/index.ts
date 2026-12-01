@@ -44,6 +44,8 @@ export * from "./gen/joko/v1/hosted_agent_pb.js";
 export * from "./gen/joko/v1/local_agent_pb.js";
 export * from "./gen/joko/v1/event_pb.js";
 export * from "./gen/joko/v1/extension_pb.js";
+export * from "./gen/joko/v1/plugin_engine_account_pb.js";
+export * from "./plugin-engine-accounts.js";
 export * from "./gen/joko/v1/interaction_pb.js";
 export * from "./gen/joko/v1/help_pb.js";
 export * from "./gen/joko/v1/personal_development_pb.js";

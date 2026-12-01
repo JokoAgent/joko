@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import type { RuntimeCommand, RuntimeToolDescriptor } from "@joko/core";
-import type { OperationalStore } from "@joko/store";
+import { operationBodyHash, type OperationalStore } from "@joko/store";
 
 import type { CredentialKind, CredentialManager } from "./credential-manager.js";
 import type { ExtensionRuntimeDescriptor, ExtensionRoutineEventsDescriptor, ExtensionMainViewDescriptor, ExtensionTaskViewDescriptor, ExtensionSettingsDescriptor, ExtensionRecommendationDescriptor, ExtensionTaskEngineDescriptor } from "./extension-surface-manifest.js";
@@ -137,6 +137,7 @@ export interface ApprovedExtensionTaskEngine {
   readonly extensionEntry: string;
   readonly binding: Extract<ExtensionOwnerBinding, { kind: "resource" }>;
   readonly engine: ExtensionTaskEngineDescriptor;
+  readonly accountAuthority?: string;
   readonly assertCurrent: () => void;
 }
 
@@ -203,6 +204,7 @@ interface StoredSetupAttempt {
 }
 
 interface StoredAuthorization {
+  readonly attemptId?: string;
   readonly authorityIdentity: string;
   readonly values: Readonly<Record<string, string | boolean>>;
   readonly credentialGenerations: Readonly<Record<string, string>>;
@@ -224,7 +226,7 @@ interface StoredExtensionRecord {
 interface StoredExtensionCatalog {
   readonly format: 1;
   readonly revision: string;
-  readonly records: readonly StoredExtensionRecord[];
+  readonly records: readonly unknown[];
 }
 
 interface SetupCredentialTicket {
@@ -407,6 +409,9 @@ export class ExtensionCatalogManager {
           extensionEntry: definition.runtimeEntryPath,
           binding: definition.binding,
           engine: { ...engine },
+          ...(engine.accountWorker && authorization.values[`task-engine-accounts:${engine.id}`] === true ? {
+            accountAuthority: operationBodyHash([definition.authorityIdentity, authorization])
+          } : {}),
           assertCurrent: () => {
             const current = this.#requireDefinition(definition.id);
             const approved = this.#requireRecord(definition.id).authorization;
@@ -589,6 +594,7 @@ export class ExtensionCatalogManager {
       revision: increment(current.revision),
       updatedAt: completedAt,
       authorization: {
+        attemptId: attempt.id,
         authorityIdentity: definition.authorityIdentity,
         values: { ...attempt.values },
         credentialGenerations: { ...attempt.credentialGenerations },
@@ -811,7 +817,12 @@ export class ExtensionCatalogManager {
     this.#store.setSetting("service", this.#scopeId, EXTENSION_SETTING_KEY, {
       format: 1,
       revision: this.#catalogRevision.toString(10),
-      records: [...this.#records.values()].sort((left, right) => left.id.localeCompare(right.id, "en"))
+      records: [...this.#records.values()].sort((left, right) => left.id.localeCompare(right.id, "en")).map(record => {
+        const { authorization, attempt, ...metadata } = record;
+        // The store redacts fields named "authorization". Persist the setup decisions and
+        // credential generations under their own schema; actual credentials remain in the vault.
+        return { ...metadata, ...(authorization && { setupGrant: authorization }), ...(attempt && { attempt }) };
+      })
     } satisfies StoredExtensionCatalog);
   }
 
@@ -868,13 +879,17 @@ function taskEnginePermissionId(engineId: string): string {
 }
 
 function taskEngineSetup(engines: readonly ExtensionTaskEngineDescriptor[]): readonly SetupRequirement[] {
-  return engines.filter(engine => engine.protocol === "acp").map(engine => ({
+  return engines.filter(engine => engine.protocol === "acp").flatMap((engine): SetupRequirement[] => [{
     id: taskEnginePermissionId(engine.id),
     label: `Run ${engine.name}`,
     description: "Runs this plugin's packaged ACP engine on the service computer under its operating-system account.",
     kind: "confirmation",
     required: false
-  }));
+  }, ...(engine.accountWorker ? [{
+    id: `task-engine-accounts:${engine.id}`, label: `Manage accounts for ${engine.name}`,
+    description: "Runs the plugin's account worker on this computer to read declared identity and quota information and use the sign-in methods you select.",
+    kind: "confirmation" as const, required: false
+  }] : [])]);
 }
 
 const NODE_WORKER_SETUP: SetupRequirement = { id: EXTENSION_NODE_PERMISSION_ID, label: "Run the packaged Node worker",
@@ -1392,8 +1407,10 @@ function validateStoredRecord(value: unknown): StoredExtensionRecord {
     || !sha256(value.authorityIdentity) || !sha256(value.projectionIdentity)
     || typeof value.sidebarVisible !== "boolean" || !DECIMAL_REVISION.test(value.revision as string)
     || !Number.isSafeInteger(value.updatedAt)) throw new Error("Stored Extension record is malformed.");
-  const authorization = value.authorization === undefined ? undefined : validateAuthorization(value.authorization);
-  const attempt = value.attempt === undefined ? undefined : validateAttempt(value.attempt);
+  const grant = value.setupGrant ?? value.authorization;
+  // An older redacted grant cannot confer authority. Its other catalog metadata remains readable.
+  const authorization = grant == null || grant === "[REDACTED]" ? undefined : validateAuthorization(grant);
+  const attempt = value.attempt == null ? undefined : validateAttempt(value.attempt);
   return {
     id: value.id,
     bindingKey: value.bindingKey,
@@ -1408,10 +1425,12 @@ function validateStoredRecord(value: unknown): StoredExtensionRecord {
 }
 
 function validateAuthorization(value: unknown): StoredAuthorization {
-  if (!plainObject(value) || !sha256(value.authorityIdentity) || !Number.isSafeInteger(value.completedAt)) {
+  if (!plainObject(value) || !sha256(value.authorityIdentity) || !Number.isSafeInteger(value.completedAt)
+    || value.attemptId !== undefined && (typeof value.attemptId !== "string" || !/^[a-f0-9-]{36}$/u.test(value.attemptId))) {
     throw new Error("Stored Extension authorization is malformed.");
   }
   return {
+    ...(typeof value.attemptId === "string" ? { attemptId: value.attemptId } : {}),
     authorityIdentity: value.authorityIdentity,
     values: validateValues(value.values),
     credentialGenerations: validateCredentialGenerations(value.credentialGenerations),
@@ -1423,7 +1442,7 @@ function validateAttempt(value: unknown): StoredSetupAttempt {
   if (!plainObject(value) || typeof value.id !== "string" || !/^[a-f0-9-]{36}$/u.test(value.id)
     || !sha256(value.authorityIdentity) || !["in_progress", "ready", "cancelled", "failed"].includes(value.state as string)
     || !DECIMAL_REVISION.test(value.revision as string) || !Number.isSafeInteger(value.updatedAt)
-    || value.error !== undefined && (typeof value.error !== "string" || value.error.length === 0 || value.error.length > 1_024)) {
+    || value.error != null && (typeof value.error !== "string" || value.error.length === 0 || value.error.length > 1_024)) {
     throw new Error("Stored Extension setup attempt is malformed.");
   }
   return {

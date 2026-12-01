@@ -34,8 +34,8 @@ export type MenubarHarness = 'first' | 'second' | 'other';
 export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'generic';
 
 export interface MenubarWindowInput {
-  kind: 'session' | 'week' | 'scoped';
-  /** Model name for scoped windows ("Fable"). */
+  kind: 'session' | 'week' | 'scoped' | 'custom';
+  /** Model name for scoped windows, or the plugin's public quota label. */
   label?: string | null;
   /** 0...100 used. */
   usedPercent: number;
@@ -61,6 +61,7 @@ export interface MenubarSubscriptionInput {
   creditsUnlimited: boolean;
   /** xAI prepaid balance in USD. */
   prepaidUsd: number | null;
+  balances?: readonly { currency: string; amount: number }[];
   updatedAtMs: number | null;
   /** Identity keys used only to recognize one account read on two computers; never shown. */
   accountKeys?: readonly string[];
@@ -242,7 +243,7 @@ function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
     pace: null,
     etaMs: null,
   };
-  if (elapsed >= MIN_PACE_ELAPSED && remaining > 0) {
+  if (window.windowMinutes > 0 && elapsed >= MIN_PACE_ELAPSED && remaining > 0) {
     state.pace = used - state.expected;
     if (used > 0) {
       const etaMs = remaining / (used / (elapsed * span));
@@ -348,6 +349,10 @@ class Builder {
     return this.money(value, currency === 'CNY' ? '¥' : '$');
   }
 
+  private currencyBalance(row: { amount: number; currency: string }): string {
+    return new Intl.NumberFormat(this.input.locale, { style: 'currency', currency: row.currency }).format(row.amount);
+  }
+
   /** Full amount to the cent, for the detail facts where the tube's rounding would hide spend. */
   private exactMoney(value: number, currency: 'USD' | 'CNY'): string {
     const amount = value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -422,6 +427,7 @@ class Builder {
   }
 
   private windowLabel(window: MenubarWindowInput): string {
+    if (window.kind === 'custom' && window.label) return window.label;
     if (window.kind === 'session') return this.t('window.session', { hours: Math.round(window.windowMinutes / 60) });
     if (window.kind === 'scoped') return this.t('window.scoped', { model: window.label ?? '' });
     return this.t('window.week');
@@ -477,7 +483,8 @@ class Builder {
           || FAMILY_ORDER[a.family] - FAMILY_ORDER[b.family],
       );
     if (subscriptions[0]) return subscriptions[0];
-    return this.visible.find((source) => source.kind === 'balance' && source.available > 0) ?? null;
+    return this.visible.find((source) => source.kind === 'balance' && source.available > 0)
+      ?? this.visibleSubscriptions().find(source => (source.balances?.[0]?.amount ?? 0) > 0) ?? null;
   }
 
   /** The subscription closest to empty that still has room. */
@@ -537,7 +544,7 @@ class Builder {
       // "Used up" is only true when something was actually measured empty.
       const measured =
         this.visible.some((source) => source.kind === 'balance')
-        || this.visibleSubscriptions().some((source) => this.remaining(source) !== null);
+        || this.visibleSubscriptions().some((source) => this.remaining(source) !== null || !!source.balances?.length);
       if (!measured) {
         const unread = this.visibleSubscriptions().length > 0;
         return unread
@@ -627,6 +634,12 @@ class Builder {
     const state = this.state(source);
     const name = this.who(source);
     if (!state.limit || state.remaining === null) {
+      const balance = source.balances?.[0];
+      if (balance) {
+        const value = this.currencyBalance(balance);
+        return { ...base, name, value, valueUnit: null, valueLabel: null, level: balance.amount > 0 ? 'normal' : 'error',
+          fill: balance.amount > 0 ? 1 : 0, reserve: false, when: '', whenLevel: 'normal', accessibilityLabel: `${name} ${value}` };
+      }
       return {
         ...base,
         emphasized: false,
@@ -824,6 +837,14 @@ class Builder {
       ? { kind: 'open-app' }
       : { kind: 'new-task', providerId: source.providerId };
     if (!limit || state.remaining === null) {
+      const balance = source.balances?.[0];
+      if (balance) {
+        return { id: source.id, logoSvg: source.logoSvg, title: source.brand, plan: source.plan ?? '',
+          rings: [{ fraction: balance.amount > 0 ? 1 : 0, color: balance.amount > 0 ? 'ink' : 'error' }],
+          bigValue: this.currencyBalance(balance), bigUnit: null, bigColor: null, bigCompact: true,
+          bigCaption: this.t('detail.balanceCaption'), legend: [], sayPrimary: this.t('say.balance'), saySecondary: null,
+          facts: this.accountFacts(source), actionLabel, action };
+      }
       return {
         id: source.id,
         logoSvg: source.logoSvg,
@@ -973,6 +994,9 @@ class Builder {
     if (source.device) facts.push({ label: this.t('fact.device'), value: source.device.name, sub: this.t('fact.deviceSub') });
     if (source.account) facts.push({ label: this.t('fact.account'), value: this.email(source), sub: updated });
     else if (source.device) facts[0] = { ...facts[0]!, sub: updated || this.t('fact.deviceSub') };
+    for (const balance of source.balances ?? []) {
+      facts.push({ label: this.t('fact.balance'), value: this.currencyBalance(balance), sub: `${balance.currency}${updated ? ` · ${updated}` : ''}` });
+    }
     return facts;
   }
 
@@ -1060,6 +1084,7 @@ class Builder {
       .join(' + ');
     const subtitle = source.family === 'codex'
       ? `Codex${plan}`
+      : !windows && source.balances?.length ? this.t('manage.balance')
       : this.t('manage.subscription', { plan: source.plan ?? source.brand, windows: windows || '—' });
     return source.device ? this.t('manage.onDevice', { name: source.device.name, subtitle }) : subtitle;
   }
@@ -1068,7 +1093,7 @@ class Builder {
     if (source.kind === 'balance') return this.balanceMoney(source.available, source.currency);
     if (source.kind === 'payg') return '—';
     const remaining = this.remaining(source);
-    if (remaining === null) return '—';
+    if (remaining === null) return source.balances?.[0] ? this.currencyBalance(source.balances[0]) : '—';
     if (remaining <= 0 && (source.creditsUnlimited || (source.credits ?? 0) > 0)) return this.t('cell.credits');
     return `${Math.round(remaining)}%`;
   }

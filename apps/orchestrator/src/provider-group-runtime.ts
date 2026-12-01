@@ -23,6 +23,7 @@ import { ProviderGroupRemoteRouter } from "./provider-group-remote.js";
 import { ProviderGroupReporter } from "./provider-group-reporter.js";
 import { TaskModelGroups } from "./task-model-groups.js";
 import { LocalOpenAiPools, type LocalOpenAiAccountIdentity } from "./local-openai-pool.js";
+import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 
 export interface ProviderGroupRuntimeOptions {
   readonly store: OperationalStore; readonly registry: BackendInstanceRegistry; readonly sources: HostedAgentSources;
@@ -229,6 +230,7 @@ export class ProviderGroupRuntime {
   }
   decorateCatalog(catalog: contract.GetHostedAgentCatalogResponse): contract.GetHostedAgentCatalogResponse {
     return { ...catalog, backends: catalog.backends.map(backend => ({ ...backend, providers: backend.providers.map(provider => {
+      if (backend.nativeAdapterKind === ACP_ENGINE_KIND) return provider;
       const group = this.store.snapshot({ backendId: backend.backendId, providerId: provider.providerId }).config;
       const grouped = group ? this.sharedProvider(backend.backendId, provider.providerId) : undefined;
       return { ...provider, ...(grouped ? { models: grouped.models.map(model => toProtoModelDescriptor(backend.backendId, model)) } : {}),
@@ -239,6 +241,7 @@ export class ProviderGroupRuntime {
   sharedProvider(backendId: string, providerId: string): { readonly catalog: contract.HostedAgentBackendCatalog; readonly models: readonly ProviderModel[]; assertCurrent(): void } | undefined {
     const group = this.store.snapshot({ backendId, providerId }); if (!group.config) return undefined;
     const backend = this.#options.registry.get(backendId).descriptor, sources = this.sources();
+    if (backend.adapterKind === ACP_ENGINE_KIND) return undefined;
     const members = group.config.members.flatMap(member => {
       const source = sources.find(source => source.key === member.key);
       if (!source?.available || member.paused || source.kind !== "local" && !source.remotelyEnabled) return [];

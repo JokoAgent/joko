@@ -786,6 +786,27 @@ describe("ExtensionCatalogManager", () => {
     }
   });
 
+  it("restores approved setup decisions and requires fresh approval for an older redacted grant", async () => {
+    const { store, credentials, catalog } = await fixture();
+    try {
+      const server = mcp({ credentialBindings: [] });
+      const entry = catalog.reconcile([], [server]).entries[0]!;
+      const started = catalog.beginSetup(entry.id, entry.revision), attemptId = started.setup.attemptId!;
+      const confirmed = catalog.submitSetupInteraction({ extensionId: entry.id, attemptId, expectedRevision: started.revision,
+        fieldId: started.setup.fields.find(field => field.kind === "confirmation")!.id, value: true });
+      catalog.completeSetup(entry.id, attemptId, confirmed.revision);
+      const reload = () => {
+        const owner = new ExtensionCatalogManager({ store, credentials, now: () => NOW });
+        owner.initialize(); return owner.reconcile([], [server]);
+      };
+      expect(reload()).toMatchObject({ recoveredFromCorruption: false, entries: [{ id: entry.id, setup: { state: "ready", attemptId } }] });
+      const saved = store.getSetting<{ format: number; revision: string; records: Array<Record<string, unknown>> }>("service", "orchestrator", "extension_catalog").value;
+      store.setSetting("service", "orchestrator", "extension_catalog", { ...saved, records: saved.records.map(({ setupGrant, ...record }) =>
+        ({ ...record, authorization: setupGrant })) });
+      expect(reload()).toMatchObject({ recoveredFromCorruption: false, entries: [{ id: entry.id, setup: { state: "failed", attemptId } }] });
+    } finally { store.close(); }
+  });
+
   it("resets malformed durable state, reports recovery, and persists a clean catalog", async () => {
     const { store, credentials } = await fixture();
     try {

@@ -78,6 +78,8 @@ export const CAPABILITIES = [
   "provider.managed_catalog",
   "provider.account_usage",
   "provider.account_resets",
+  "provider.engine_accounts",
+  "provider.engine_account_usage",
   "provider.login",
   "provider.logout",
   "provider.refresh",

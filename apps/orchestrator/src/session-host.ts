@@ -7,6 +7,9 @@ import { MAXIMUM_EDITABLE_PLAN_LENGTH, modelPricesWithOverride, NATIVE_HISTORY_A
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
 import { DOCUMENT_TOOL_PROVIDER_ID } from "./document-tool-provider.js";
 import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpBackgroundEvent } from "./extension-acp-adapter.js";
+import { HostedAgentSourceAdapter } from "@joko/adapter-hosted";
+import { EngineAccountUnavailable } from "./extension-engine-accounts.js";
+import { readEngineAccountHandoff, stageEngineAccountHandoff, type EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import { prepareWorkerRuntimeWorkspace, readWorkerWorkspaceBinding, workerPathWithin, workerWorkspaceTarget, WORKER_WORKSPACE_BINDING_KEY, createSideChatWorkspaceReference,
   type WorkerWorkspacePlan } from "./collaboration-worker-workspace.js";
 import { copyableWorkerStatus, publishTaskCopyGoal, type CopiedWorker, type TaskCopyImportRole } from "./task-copy-group.js";
@@ -7112,8 +7115,24 @@ export class SessionHost {
     }
   }
 
-  #resolveRuntimeHandoffProfile(stored: StoredSession, patch: SessionRuntimePatch, current: SessionRuntimeProfile): SessionRuntimeProfile {
+  #resolveRuntimeHandoffProfile(stored: StoredSession, patch: SessionRuntimePatch, current: SessionRuntimeProfile, move?: EngineAccountHandoff, pairedAccount = false): SessionRuntimeProfile {
     const backendId = patch.backendId ?? current.backendId;
+    if (move || pairedAccount) {
+      const owner = this.requireAdapter(backendId);
+      const route = move?.route ?? stored.descriptor.providerId;
+      if (!route || (move ? !(owner instanceof ExtensionAcpAdapter) : !(owner instanceof HostedAgentSourceAdapter) || !owner.readEngineAccount)
+        || current.providerId !== route || patch.providerId !== route || stored.descriptor.backendId !== backendId) {
+        throw new StoreError("The engine account handoff changed the task's Provider.");
+      }
+      const providerId = owner instanceof ExtensionAcpAdapter && owner.engineAccountPool?.ownsMergedProvider(stored.descriptor.id, route) ? backendId : route;
+      this.assertProviderAuthenticationAvailable(backendId, route, stored.descriptor.id);
+      const model = this.#store.getBackend(backendId).descriptor.models.find(row => row.providerId === providerId && row.modelId === patch.modelId);
+      // ACP accepts the v1 off selection when the native model has no effort control.
+      const implicitOff = patch.effort === "off" && model?.thinkingLevels.length === 0;
+      const actual = this.#resolveRuntimeHandoffProfile(stored, { ...patch, providerId, ...(implicitOff ? { effort: undefined } : {}) },
+        { ...current, providerId, ...(implicitOff ? { effort: undefined } : {}) });
+      return { ...actual, providerId: route, ...(implicitOff ? { effort: "off" } : {}) };
+    }
     const backend = this.#store.getBackend(backendId).descriptor;
     if (this.#backendReplacementFences.has(backendId)) throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The selected Backend is being replaced.");
     if (patch.backendId !== undefined && patch.modelId === undefined) throw new SessionRuntimeControlError("INVALID_ARGS", "A Backend selection requires a complete target model.");
@@ -7145,15 +7164,21 @@ export class SessionHost {
     readonly source?: SessionRuntimeMutationSource;
     readonly fresh?: boolean;
     readonly nativeProvider?: boolean;
+    readonly engineAccount?: EngineAccountHandoff;
+    readonly pairedAccountQueueItemId?: string;
     readonly onStaged?: () => void;
   }, stored: StoredSession, snapshot: SessionRuntimeControlSnapshot): SessionRuntimeMutationResult {
     this.#assertRuntimeHandoffSession(stored);
+    if ((input.engineAccount || input.pairedAccountQueueItemId) && !this.#sessionRuntimeControl.generationMatches(input.sessionId, input.expectedGeneration)) {
+      throw new StoreError("The task runtime selection changed while choosing an account.");
+    }
     const current = snapshot.pending?.profile ?? snapshot.effective!;
-    const profile = this.#resolveRuntimeHandoffProfile(stored, input.patch, current);
+    const profile = this.#resolveRuntimeHandoffProfile(stored, input.patch, current, input.engineAccount, input.pairedAccountQueueItemId !== undefined);
     const source = input.source ?? "agent";
     this.#store.transaction(() => {
       input.onStaged?.();
-      this.#runtimeHandoffs.stage(input.sessionId, snapshot.generation + 1, profile, source, input.fresh, input.nativeProvider);
+      this.#runtimeHandoffs.stage(input.sessionId, snapshot.generation + 1, profile, source, input.fresh, input.nativeProvider, input.pairedAccountQueueItemId);
+      if (input.engineAccount) stageEngineAccountHandoff(this.#store, input.sessionId, input.engineAccount);
     });
     this.#preparedRuntimeHandoffPrompts.delete(input.sessionId);
     const accepted = this.#sessionRuntimeControl.acceptDeferred(input.sessionId, source, profile, snapshot.effective);
@@ -7183,11 +7208,34 @@ export class SessionHost {
       if (nativeProvider && !this.#taskModelGroupSwitchAllowed(stored)) {
         throw new StoreError("The ordinary local Provider handoff is no longer authorized.");
       }
-      const profile = this.#resolveRuntimeHandoffProfile(stored, { ...pending.profile }, pending.profile);
+      const engineMove = readEngineAccountHandoff(this.#store, sessionId, pending.generation);
+      const accountOwner = engineMove ? this.requireAdapter(engineMove.backendId) : undefined;
+      const accountPool = accountOwner instanceof ExtensionAcpAdapter ? accountOwner.engineAccountPool : undefined;
+      const pairedAccount = pending.pairedAccountQueueItemId;
+      const assertAccountMove = () => {
+        if (pairedAccount) {
+          const route = this.#store.getSession(sessionId).descriptor, adapter = this.#adapters.get(route.backendId);
+          if (engineMove || !pending!.fresh || pending!.nativeProvider || pending!.source !== "fallback" || pending!.profile.backendId !== route.backendId
+            || pending!.profile.providerId !== route.providerId || pending!.profile.modelId !== route.modelId || !(adapter instanceof HostedAgentSourceAdapter)
+            || !adapter.readEngineAccount || !this.#engineAccountQueueCurrent(sessionId, pairedAccount)
+            || new TaskShareStore(this.#store).getAuthorForOperation(this.#store.getQueueItem(pairedAccount).operationId)) {
+            throw new StoreError("The paired engine account handoff lost its original route or queued input.");
+          }
+        }
+        if (!engineMove) return;
+        if (!accountPool || !pending!.fresh || pending!.source !== "fallback" || pending!.nativeProvider || pending!.profile.backendId !== engineMove.backendId
+          || pending!.profile.providerId !== engineMove.route || this.getSessionRuntimeControl(sessionId).generation !== engineMove.generation
+          || !this.#engineAccountQueueCurrent(sessionId, engineMove.queueItemId)) {
+          throw new StoreError("The engine account handoff lost its accepted input or original Backend.");
+        }
+        accountPool.assertHandoff(sessionId, engineMove);
+      };
+      assertAccountMove();
+      const profile = this.#resolveRuntimeHandoffProfile(stored, { ...pending.profile }, pending.profile, engineMove, pairedAccount !== undefined);
       const adapter = this.requireAdapter(profile.backendId), targetBackendGeneration = this.requireAdapterGeneration(profile.backendId, adapter);
       releaseTargetAdmission = this.beginBackendAdmissionEffect(profile.backendId);
       const update = (next: PendingRuntimeHandoff): void => {
-        assertAuthority?.();
+        assertAuthority?.(); assertAccountMove();
         record = this.#runtimeHandoffs.transition(sessionId, pending!.generation, next); pending = record.pending!;
       };
       if (pending.phase === "pending") {
@@ -7230,12 +7278,12 @@ export class SessionHost {
       }
       const origin = pending.origin!;
       const assertSource = (): void => {
-        assertAuthority?.();
+        assertAuthority?.(); assertAccountMove();
         this.#assertOpen(); this.#store.assertSessionRuntimeHandoffSource(sessionId, origin);
         const current = this.#store.getSession(sessionId);
         this.#assertRuntimeHandoffSession(current);
         if (nativeProvider && !this.#taskModelGroupSwitchAllowed(current)) throw new StoreError("The Provider handoff lost its local owner authority.");
-        this.#resolveRuntimeHandoffProfile(current, { ...profile }, profile);
+        this.#resolveRuntimeHandoffProfile(current, { ...profile }, profile, engineMove, pairedAccount !== undefined);
         this.assertCurrentAdapterGeneration(profile.backendId, adapter, targetBackendGeneration);
       };
       const assertCurrent = async (): Promise<void> => {
@@ -7269,10 +7317,14 @@ export class SessionHost {
           modelId: profile.modelId, ...(profile.effort === undefined ? {} : { effort: profile.effort }), fastMode: profile.fastMode,
           permissionMode: stored.descriptor.permissionMode,
           ...(context.appendSystemPrompt === undefined ? {} : { appendSystemPrompt: context.appendSystemPrompt }),
-          ...(nativeProvider ? { assertNativeCreationCurrent: assertSource } : {}), nativeStart: { kind: "new" } };
+          ...(nativeProvider || engineMove || pairedAccount ? { assertNativeCreationCurrent: assertSource } : {}), nativeStart: { kind: "new" } };
         const create = async (): Promise<NativeSessionBinding> => {
           update({ ...pending!, phase: "effect", effect: "create", backendInstanceGeneration: targetBackendGeneration });
-          const binding = await adapter.createSession(createInput, context);
+          const binding = engineMove && adapter instanceof ExtensionAcpAdapter ? await adapter.createSession(createInput, context, engineMove)
+            : await adapter.createSession(createInput, context);
+          if ((engineMove || pairedAccount) && binding.opaqueRef.toLowerCase() === origin.binding.opaqueRef.toLowerCase()) {
+            throw new StoreError("The plugin did not start a distinct native session for the new account.");
+          }
           update({ ...pending!, phase: "effect", effect: "configure", binding: { ...binding, generation }, resumed: false, handoff: handoff(false) });
           return { ...binding, generation };
         };
@@ -7314,16 +7366,28 @@ export class SessionHost {
         await assertCurrent();
         const state = await adapter.inspectSession(binding, selected); await assertCurrent();
         if (state.binding.opaqueRef !== binding.opaqueRef || state.binding.nativeSessionId !== binding.nativeSessionId
-          || state.providerId !== profile.providerId || state.modelId !== profile.modelId || profile.effort !== undefined && state.effort !== profile.effort
+          || state.providerId !== profile.providerId || state.modelId !== profile.modelId && !((engineMove || pairedAccount) && profile.modelId === "default" && state.modelId)
+          || profile.effort !== undefined && state.effort !== profile.effort && !((engineMove || pairedAccount) && profile.effort === "off" && state.effort === undefined)
           || state.fastMode !== profile.fastMode || state.permissionMode !== stored.descriptor.permissionMode
           || stored.descriptor.planMode && state.planMode !== true) throw new StoreError("The prepared runtime did not report the selected route and modes.");
+        if (engineMove) {
+          // Ordinary activation owns the next generation and resumes the exact
+          // replacement through its newly committed account directory.
+          await adapter.closeSession(binding, selected);
+          await assertCurrent();
+        }
         update({ ...pending, phase: "ready" });
         if (this.#resolveServiceCreationPrompt !== undefined) this.#preparedRuntimeHandoffPrompts.set(sessionId, {
           identity: JSON.stringify(pending), backendInstanceGeneration: targetBackendGeneration, baseDigest, text: targetPrompt
         });
       }
       await assertCurrent();
-      stored = this.#store.adoptSessionRuntimeHandoff(sessionId, pending.generation);
+      const generation = pending.generation;
+      stored = this.#store.transaction(store => {
+        const adopted = store.adoptSessionRuntimeHandoff(sessionId, generation);
+        if (engineMove) accountPool!.adoptHandoff(sessionId, engineMove);
+        return adopted;
+      });
       const preparedPrompt = this.#preparedRuntimeHandoffPrompts.get(sessionId);
       if (preparedPrompt?.identity === JSON.stringify(pending) && preparedPrompt.backendInstanceGeneration === targetBackendGeneration) {
         if (preparedPrompt.text === undefined) this.#serviceRuntimePrompts.delete(sessionId);
@@ -14462,14 +14526,21 @@ export class SessionHost {
   private providerAuthenticationAvailable(
     backendId: string,
     providerId: string,
-    ignoreFence = false
+    ignoreFence = false,
+    sessionId?: string
   ): boolean {
     if (!ignoreFence && this.#backendProviderAuthenticationFences.get(backendId)?.has(providerId) === true) {
       return false;
     }
     const fallback = this.#sessionRuntimeFallbackContext(backendId);
     if (this.#sessionRuntimeFallbackContextOwnsAvailability) {
-      return fallback.availableProviderIds.has(providerId);
+      if (fallback.availableProviderIds.has(providerId)) return true;
+      const adapter = this.#adapters.get(backendId);
+      if (sessionId && adapter instanceof ExtensionAcpAdapter && fallback.availableProviderIds.has(backendId)
+        && !this.#backendProviderAuthenticationFences.get(backendId)?.has(backendId)) {
+        return adapter.engineAccountPool?.ownsMergedProvider(sessionId, providerId) === true;
+      }
+      return false;
     }
     const backend = this.#store.getBackend(backendId).descriptor;
     const provider = backend.providers?.find((candidate) => candidate.providerId === providerId);
@@ -14477,8 +14548,8 @@ export class SessionHost {
     return state === "authenticated" || state === "not_required";
   }
 
-  private assertProviderAuthenticationAvailable(backendId: string, providerId: string): void {
-    if (this.providerAuthenticationAvailable(backendId, providerId)) return;
+  private assertProviderAuthenticationAvailable(backendId: string, providerId: string, sessionId?: string): void {
+    if (this.providerAuthenticationAvailable(backendId, providerId, false, sessionId)) return;
     throw providerAuthenticationRequiredError();
   }
 
@@ -14511,7 +14582,7 @@ export class SessionHost {
   ): void {
     const providerId = providerAuthenticationRouteId ?? this.activeSessionProviderId(stored);
     if (providerId !== undefined) {
-      this.assertProviderAuthenticationAvailable(stored.descriptor.backendId, providerId);
+      this.assertProviderAuthenticationAvailable(stored.descriptor.backendId, providerId, stored.descriptor.id);
     }
   }
 
@@ -14653,7 +14724,7 @@ export class SessionHost {
     }
     const providerId = this.effectiveQueueProviderId(item, stored);
     if (providerId !== undefined) {
-      return this.providerAuthenticationAvailable(stored.descriptor.backendId, providerId)
+      return this.providerAuthenticationAvailable(stored.descriptor.backendId, providerId, false, stored.descriptor.id)
         ? undefined
         : providerAuthenticationRequiredFailure();
     }
@@ -16097,6 +16168,71 @@ export class SessionHost {
       ?? (control.paused ? undefined : this.#store.listQueueItems({ sessionId, states: ["accepted"], limit: 1 })[0]);
   }
 
+  #engineAccountQueueCurrent(sessionId: string, queueItemId: string): boolean {
+    const control = this.#store.getQueueControl(sessionId), head = this.nextQueueItemForDispatch(sessionId);
+    return !this.#disposed && !control.paused && !control.interactionLocked && head?.id === queueItemId && !head.editLocked
+      && !this.#store.listRuns({ sessionId, states: ["running", "waiting", "retrying", "dispatch_unknown"], limit: 1 }).length
+      && !this.#store.listQueueItems({ sessionId, states: ["dispatching", "dispatch_unknown", "backend_accepted"], limit: 1 }).length;
+  }
+
+  async #prepareEngineAccountForSend(item: QueueItemRecord, stored: StoredSession, adapter: ExtensionAcpAdapter | HostedAgentSourceAdapter): Promise<boolean> {
+    const sessionId = item.sessionId, pool = adapter instanceof ExtensionAcpAdapter ? adapter.engineAccountPool : undefined;
+    const readPairedAccount = adapter instanceof HostedAgentSourceAdapter ? adapter.readEngineAccount : undefined;
+    const record = this.#runtimeHandoffs.read(sessionId);
+    if (record?.pending && (record.pending.pairedAccountQueueItemId || readEngineAccountHandoff(this.#store, sessionId, record.pending.generation))) {
+      return this.#performSessionRuntimeHandoff(sessionId);
+    }
+    if ((!pool && !readPairedAccount) || record?.pending || record?.injection?.queueItemId || item.body.nativeSteerTarget || hasTurnRouteOverrides(item.executionOverrides)
+      || this.#store.findPendingContextRebuild(sessionId) || !this.#engineAccountQueueCurrent(sessionId, item.id)) return true;
+    const control = this.getSessionRuntimeControl(sessionId), profile = control.effective;
+    if (!profile || control.pending || profile.backendId !== adapter.id || stored.descriptor.remoteWorkspace
+      || this.isReviewReadOnlySession(sessionId) || !this.#sideChatSourceAllowed(sessionId)
+      || stored.descriptor.derivationOrigin?.sideChat && !stored.descriptor.worktree) return true;
+    if (readPairedAccount && (!stored.descriptor.binding.nativeSessionId || new TaskShareStore(this.#store).getAuthorForOperation(item.operationId)
+      || this.#store.findSessionRuntimePolicy(sessionId) || this.#store.findCollaborationWorkerBySession(sessionId)
+      || this.#store.listCollaborationGoals({ leadSessionId: sessionId }).length)) return true;
+    const assertCurrent = () => {
+      const current = this.#store.getSession(sessionId).descriptor;
+      if (!this.#engineAccountQueueCurrent(sessionId, item.id) || this.#backendDispatchBlocked(adapter.id)
+        || current.binding.opaqueRef !== stored.descriptor.binding.opaqueRef || current.binding.nativeSessionId !== stored.descriptor.binding.nativeSessionId
+        || current.binding.generation !== stored.descriptor.binding.generation || current.backendId !== stored.descriptor.backendId
+        || current.providerId !== stored.descriptor.providerId || current.modelId !== stored.descriptor.modelId || current.targetId !== stored.descriptor.targetId
+        || this.#adapters.get(adapter.id) !== adapter) throw new StoreError("The engine account handoff no longer owns this queued input.");
+      this.assertProviderAuthenticationAvailable(adapter.id, profile.providerId, sessionId);
+    };
+    try {
+      if (readPairedAccount) {
+        let state;
+        try { state = await readPairedAccount(this.contextFor(stored, item.runId, undefined, item.operationId)); }
+        catch { assertCurrent(); return true; } // An older or disconnected host has supplied no reason to replace the native session.
+        assertCurrent();
+        if (state?.disabled && !state.available) throw new EngineAccountUnavailable();
+        if (!state?.available || !state.disabled && !state.blocked) return true;
+        this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: control.generation, patch: profile, source: "fallback",
+          fresh: true, pairedAccountQueueItemId: item.id, onStaged: assertCurrent }, stored, control);
+        return this.#performSessionRuntimeHandoff(sessionId, assertCurrent);
+      }
+      if (!pool) return true;
+      const move = await pool.planHandoff(sessionId, profile.providerId, profile.modelId, item.id, control.generation + 1, new AbortController().signal);
+      if (!move) return true;
+      assertCurrent();
+      this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: control.generation, patch: profile, source: "fallback",
+        fresh: true, engineAccount: move, onStaged: () => { assertCurrent(); pool.assertHandoff(sessionId, move); } }, stored, control);
+      return this.#performSessionRuntimeHandoff(sessionId, assertCurrent);
+    } catch (error) {
+      if (!this.#engineAccountQueueCurrent(sessionId, item.id)) return false;
+      this.recordFailure("plugin_engine_account_handoff", error);
+      if (!this.#runtimeHandoffs.read(sessionId)?.pending) {
+        this.#failExpiredApplicationInput(item, { code: "ACP_ACCOUNT_UNAVAILABLE", message: error instanceof EngineAccountUnavailable
+          ? error.message : "The engine account handoff could not be prepared.", phase: "dispatch", retryable: true, stateMayHaveChanged: false,
+          recovery: "Check the task engine accounts before sending again." });
+        await this.notifyServiceRunSettled(sessionId, item.runId, "failed");
+        return true;
+      }
+      return false;
+    }
+  }
+
   private async drain(sessionId: string): Promise<void> {
     if (this.#taskModelGroupSelections.has(sessionId)) return;
     // This synchronous prelude also runs when an older dispatcher still owns
@@ -16230,6 +16366,11 @@ export class SessionHost {
         if (initialAuthenticationFailure !== undefined) {
           this.failQueueItemForAuthentication(pending, initialAuthenticationFailure);
           continue;
+        }
+        const accountSession = this.#store.getSession(sessionId), accountAdapter = this.#adapters.get(accountSession.descriptor.backendId);
+        if (accountAdapter instanceof ExtensionAcpAdapter || accountAdapter instanceof HostedAgentSourceAdapter && accountAdapter.readEngineAccount) {
+          if (!await this.#prepareEngineAccountForSend(pending, accountSession, accountAdapter)) return;
+          if (this.nextQueueItemForDispatch(sessionId)?.id !== pending.id) continue;
         }
         // The accepted prompt remains durable while the old native context is
         // replaced. A failed rebuild releases only its claim and exits; the

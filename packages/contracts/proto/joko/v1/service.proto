@@ -27,6 +27,7 @@ import "joko/v1/partner_autonomy.proto";
 import "joko/v1/partner_todo.proto";
 import "joko/v1/partner_workbench.proto";
 import "joko/v1/pi.proto";
+import "joko/v1/plugin_engine_account.proto";
 import "joko/v1/portable_session.proto";
 import "joko/v1/runtime.proto";
 import "joko/v1/review.proto";
@@ -112,6 +113,9 @@ service BackendService {
   rpc GetProviderUsage(GetProviderUsageRequest) returns (GetProviderUsageResponse);
   rpc GetProviderAccountResetState(GetProviderAccountResetStateRequest) returns (GetProviderAccountResetStateResponse);
   rpc GetProviderAccountBalance(GetProviderAccountBalanceRequest) returns (GetProviderAccountBalanceResponse);
+  rpc GetPluginEngineAccounts(GetPluginEngineAccountsRequest) returns (GetPluginEngineAccountsResponse);
+  rpc BeginPluginEngineLoginInput(BeginPluginEngineLoginInputRequest) returns (BeginPluginEngineLoginInputResponse);
+  rpc ManagePluginEngineAccount(ManagePluginEngineAccountRequest) returns (ManagePluginEngineAccountResponse);
   rpc GetUsageHistory(GetUsageHistoryRequest) returns (GetUsageHistoryResponse);
   rpc GetUsageReport(GetUsageReportRequest) returns (GetUsageReportResponse);
   rpc GetModelPriceOverride(GetModelPriceOverrideRequest) returns (GetModelPriceOverrideResponse);

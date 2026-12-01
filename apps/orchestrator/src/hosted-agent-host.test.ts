@@ -197,6 +197,24 @@ function fixture(options: { readonly beforeAuthorize?: () => Promise<void>; read
     disable: () => { enabled = false; }, disconnect: () => { connected = false; } };
 }
 
+it("keeps the original paired account observation out of guest, application and delegated group authority", async () => {
+  const readEngineAccount = vi.fn(async () => ({ number: 2, disabled: true, blocked: false, available: true }));
+  const authorize = vi.fn(() => { throw Error("A status read must not open a native task."); });
+  const host = new HostedAgentHost({ readEngineAccount, authorize });
+  const principal = { id: "original", deviceId: "original-device", trust: "owner" as const, assertCurrent() {} };
+  const command = { kind: "engine_account_state" as const, backendId: "plugin", providerId: "plugin", modelId: "alpha",
+    sessionId: "original-task", targetId: "original-project", nativeSessionId: "original-native" };
+  try {
+    for (const extra of [{ trust: "guest" as const }, { localApplication: true as const }, { providerGrant: {
+      backendId: "plugin", providerId: "plugin", modelIds: ["alpha"], groupMember: true as const, assertCurrent() {} } }]) {
+      await expect(host.call({ ...principal, ...extra }, "observation", "read", command)).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+    }
+    expect(readEngineAccount).not.toHaveBeenCalled();
+    expect(await host.call(principal, "observation", "read", command)).toEqual({ number: 2, disabled: true, blocked: false, available: true });
+    expect(readEngineAccount).toHaveBeenCalledTimes(1); expect(authorize).not.toHaveBeenCalled();
+  } finally { await host.dispose(); }
+});
+
 it("reserves one open across async authorization and rejects conflicting identities without starting another native process", async () => {
   let release!: () => void; const wait = new Promise<void>(resolve => { release = resolve; });
   const f = fixture({ beforeAuthorize: () => wait });
@@ -334,7 +352,13 @@ it("persists an SDK binding change before publishing it and resumes that context
     expect(publishedBinding).toEqual(next); expect((await run.call("observe-switch", { kind: "state" }) as { binding: unknown }).binding).toEqual(next);
     await run.close();
     restored = await NativeRun.create({ ...options, runId: "resumed-run", start: "resume" });
+    const marker = join(restored.workspaceRoot, "current-lease.txt");
+    await writeFile(marker, "resumed");
+    await run.purge();
+    expect(store.find(restored.id)?.state).toBe("ready"); expect(await readFile(marker, "utf8")).toBe("resumed");
     expect(resumed).toEqual(next); expect((await restored.call("observe-resumed", { kind: "state" }) as { binding: unknown }).binding).toEqual(next);
+    await restored.purge();
+    expect(store.find(restored.id)).toBeUndefined(); await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await restored?.close(); restored?.disposeExchange(); await run?.close(); run?.disposeExchange(); database.close();
     if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup."); await rm(root, { recursive: true, force: true });

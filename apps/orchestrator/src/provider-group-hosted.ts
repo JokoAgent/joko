@@ -8,6 +8,7 @@ import type { HostedAgentCall } from "./hosted-agent-run.js";
 import { HostedAgentExchange, HOSTED_AGENT_UNREAD_LIMIT, type HostedAgentFrame } from "./hosted-agent-exchange.js";
 import { HostedAgentPoller, type HostedAgentTransport } from "./hosted-agent-poller.js";
 import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
+import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import type { ProviderGroupAssignment, ProviderGroupHostedSelection } from "./provider-group-router.js";
 import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupUnavailableError } from "./provider-group-failure-policy.js";
 import type { HostedAgentRunPort } from "./hosted-agent-controller.js";
@@ -136,6 +137,10 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     const scope = hash([principal.id, principal.deviceId, input.backendId, input.providerId, input.sessionId, input.targetId, input.nativeSessionId]);
     const priorBinding = this.options.runtime.store.hostedBinding(scope), retained = priorBinding?.phase === "admission_rejected" ? undefined : priorBinding;
     if (principal.providerGrant?.groupMember || principal.trust === "owner" && input.groupMember || !group.config && !retained) return this.options.base.begin(principal, input);
+    if (this.options.runtime.directory.sources().some(source => source.kind === "local" && source.backendId === input.backendId && source.agentKind === ACP_ENGINE_KIND)) {
+      if (retained) throw new HostedAgentHostError("UNAVAILABLE");
+      return this.options.base.begin(principal, input);
+    }
     const key = this.#key(principal, input.runId), digest = hash(input), previous = this.#entries.get(key);
     if (previous) { this.#entry(principal, input.runId); if (digest !== previous.digest) throw new HostedAgentHostError("CONFLICT"); return { workspaceRoot: previous.virtualRoot }; }
     if (this.#entries.size >= 65_536) throw new HostedAgentHostError("RESOURCE_EXHAUSTED");
@@ -154,6 +159,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     return { workspaceRoot: virtualRoot };
   }
   async call(principal: HostedAgentPrincipal, runId: string, callId: string, command: HostedAgentCall, signal?: AbortSignal): Promise<unknown> {
+    if (command.kind === "engine_account_state") return this.options.base.call(principal, runId, callId, command, signal);
     if (command.kind === "workflow_progress") return this.#workflowProgress(principal, runId, callId, command, signal);
     if (command.kind === "derivation_lifecycle") return this.#derivationLifecycle(principal, runId, callId, command);
     const entry = this.#entries.get(this.#key(principal, runId));

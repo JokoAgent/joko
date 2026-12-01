@@ -18,9 +18,10 @@ function fixture() {
   const member = vi.fn(async () => create(contract.SetProviderShareMemberResponseSchema)), reshare = vi.fn(async () => create(contract.DecideProviderReshareResponseSchema));
   const preview = vi.fn(async () => create(contract.PreviewProviderShareResponseSchema, { preview: { providerName: "Foreign Provider", owner: { name: "Issuer" }, hostServerId: "foreign-home", state: "unused", expiresAtMs: BigInt(Date.now() + 300_000) } }));
   const apply = vi.fn(async () => create(contract.ApplyProviderShareResponseSchema, { intent: { status: "unknown" } }));
-  const api = { list, refresh, createLink, decide, member, reshare, preview, apply, withdraw: vi.fn(), leave: vi.fn() } as unknown as contract.ProviderSharingApi;
+  const insights = vi.fn(async () => create(contract.GetReceivedProviderShareInsightsResponseSchema));
+  const api = { list, refresh, createLink, decide, member, reshare, preview, apply, insights, withdraw: vi.fn(), leave: vi.fn() } as unknown as contract.ProviderSharingApi;
   const catalog = create(contract.GetHostedAgentCatalogResponseSchema, { remoteControlEnabled: true, backends: [{ backendId: "native", displayName: "Native", providers: [{ providerId: "provider", displayName: "Provider", connected: true, remoteInvocationEnabled: true, models: [{ key: { providerId: "provider", modelId: "model" } }] }] }] });
-  return { api, catalog, list, refresh, createLink, decide, member, reshare, preview, apply };
+  return { api, catalog, list, refresh, createLink, decide, member, reshare, preview, apply, insights };
 }
 async function mount(f: ReturnType<typeof fixture>, nodeKey = "home") {
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
@@ -62,4 +63,26 @@ it("navigates sharing tabs with the keyboard and identifies the active panel", a
   expect(document.getElementById(tabs[1]!.getAttribute("aria-controls")!)).toBe(container.querySelector('[role="tabpanel"]'));
   await act(async () => tabs[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true })));
   expect(tabs.map(tab => tab.tabIndex)).toEqual([0, -1]);
+});
+
+it("shows each anonymous quota window and its balance in the accepted Provider's details", async () => {
+  const f = fixture();
+  f.list.mockResolvedValue(create(contract.ListProviderSharesResponseSchema, { received: [{ joinId: "accepted", providerName: "Shared engine", state: "active" }] }));
+  f.insights.mockResolvedValue(create(contract.GetReceivedProviderShareInsightsResponseSchema, { insights: {
+    visibility: { quota: true }, quotaStatus: "ready", usageStatus: "disabled", accounts: [{ state: "ready", usage: {
+      providerId: "shared-provider", observedAt: { seconds: 100n }, primaryWindow: { usedPercent: 70 },
+      buckets: [{ id: "window-1", displayName: "Weekly", primaryWindow: { usedPercent: 70, windowMinutes: 10080 } },
+        { id: "window-2", displayName: "Fast", primaryWindow: { usedPercent: 2.5 } }],
+      credits: { balance: "4.50 CNY" }
+    } }, { state: "ready", usage: { providerId: "shared-provider", observedAt: { seconds: 100n }, primaryWindow: { usedPercent: 45 } } }]
+  } }));
+  const { container } = await mount(f);
+  await act(async () => button(container, "Received").click());
+  expect(f.insights).not.toHaveBeenCalled();
+  await act(async () => button(container, "Quota and usage details").click());
+  expect(f.insights).toHaveBeenCalledWith("accepted", false, expect.any(AbortSignal));
+  const rows = [...container.querySelectorAll("p")].map(row => row.textContent);
+  expect(rows).toEqual(expect.arrayContaining(["Account 1: Available", "Weekly · Remaining 30.0% · 10080 min", "Fast · Remaining 97.5%",
+    "Balance 4.50 CNY", "Account 2: Available", "Remaining 55.0%"]));
+  expect(rows.filter(row => row?.includes("30.0%"))).toHaveLength(1);
 });

@@ -159,7 +159,7 @@ it("prepares input against its actual native shadow and rechecks the original So
       }
       return nativeCall(...args);
     });
-    await expect(f.adapter.sendWithDurableNativeDispatchFence(input, { ...f.context, binding, operationId: "retired-file-source" }, persist)).rejects.toThrow(/file reference changed/u);
+    await expect(f.adapter.sendWithDurableNativeDispatchFence!(input, { ...f.context, binding, operationId: "retired-file-source" }, persist)).rejects.toThrow(/file reference changed/u);
     expect(persist).not.toHaveBeenCalled();
   } finally { await f.cleanup(); }
 });
@@ -190,9 +190,9 @@ it("admits file snapshots only after the original durable fence and before nativ
       return nativeCall(...args);
     });
     await expect(f.adapter.send(input, { ...f.context, binding, operationId: "unfenced" })).rejects.toThrow(/durable/u);
-    await expect(f.adapter.sendWithDurableNativeDispatchFence(input, { ...f.context, binding, operationId: "failed-fence" }, async () => { throw new Error("Persistence failed."); })).rejects.toThrow("Persistence failed");
+    await expect(f.adapter.sendWithDurableNativeDispatchFence!(input, { ...f.context, binding, operationId: "failed-fence" }, async () => { throw new Error("Persistence failed."); })).rejects.toThrow("Persistence failed");
     expect(commit).not.toHaveBeenCalled();
-    await f.adapter.sendWithDurableNativeDispatchFence(input, { ...f.context, binding, operationId: "accepted" }, async () => { order.push("persist"); });
+    await f.adapter.sendWithDurableNativeDispatchFence!(input, { ...f.context, binding, operationId: "accepted" }, async () => { order.push("persist"); });
     expect(order).toEqual(["persist", "receipt", "native"]);
   } finally { await f.cleanup(); }
 });

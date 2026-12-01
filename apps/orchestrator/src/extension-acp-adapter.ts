@@ -1,10 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
-import { RpcRemoteFault, type RpcTransport, type RpcTransportHandlers } from "@joko/adapter-codex";
+import { EngineAccountUnavailable, type EngineAccountLease, type ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
+import type { EngineAccountHandoff } from "./extension-engine-account-handoff.js";
+import type { AcpHttpServer } from "./extension-acp-workspace.js";
+import { RpcRemoteFault, TransportFault, type AcpAccountFailure, type RpcTransport, type RpcTransportHandlers } from "@joko/adapter-codex";
 import {
-  CAPABILITIES, CapabilityDrivenBackendAdapter, JokoError, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, redactSecrets,
+  assertHostedExecution, CAPABILITIES, CapabilityDrivenBackendAdapter, hostedExecutionEnvironmentNote, JokoError, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, redactSecrets,
   type AdapterContext, type BackendDescriptor, type BlobRef, type Capability, type CreateNativeSessionInput, type EventPayload,
-  type MessageBlock, type NativeSessionBinding, type NativeSessionState, type PermissionMode, type PromptInput,
+  type HostedExecution, type MessageBlock, type NativeSessionBinding, type NativeSessionState, type PermissionMode, type PromptInput,
   type ProviderModel, type TargetDescriptor, type UsageSnapshot
 } from "@joko/core";
 
@@ -27,10 +30,28 @@ const BACKGROUND_REPLY_IDLE_MS = 2_000;
 const COMPLETED_STOP_REASONS = new Set(["end_turn", "stop_sequence", "max_tokens", "max_turn_requests", "refusal"]);
 const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
+class RefusedAccountStart extends Error {
+  constructor(readonly accountId: string, readonly reason: AcpAccountFailure["kind"]) { super("The engine account refused to start a new task."); }
+  publicFailure() {
+    return this.reason === "auth-required" ? acpError("ACP_ACCOUNT_LOGIN_REQUIRED", "The engine account requires sign-in.")
+      : this.reason === "usage-limit" ? acpError("ACP_ACCOUNT_LIMITED", "The engine account has reached its usage limit.")
+        : acpError("ACP_ACCOUNT_OVERLOADED", "The engine account is temporarily overloaded.");
+  }
+}
+
 export interface ExtensionAcpProcess {
   readonly transport: RpcTransport;
+  readonly account?: EngineAccountLease;
   readonly assertCurrent: () => void;
   readonly release: () => Promise<void>;
+}
+
+export interface AcpAccountSelection {
+  readonly resuming: boolean;
+  readonly modelId?: string;
+  readonly providerId?: string;
+  readonly excluded?: ReadonlySet<string>;
+  readonly handoff?: EngineAccountHandoff;
 }
 
 export interface ExtensionAcpAdapterOptions {
@@ -39,7 +60,15 @@ export interface ExtensionAcpAdapterOptions {
   readonly name: string;
   readonly version?: string;
   readonly approved: () => boolean;
-  readonly open: (context: AdapterContext) => Promise<ExtensionAcpProcess>;
+  readonly remoteWorkspace?: () => { readonly toolsOnSource: true; readonly isolatedGuests: boolean } | undefined;
+  readonly hosted?: {
+    readonly execution: HostedExecution;
+    readonly servers: readonly AcpHttpServer[];
+    readonly assertModelAllowed: (providerId: string, modelId: string) => void;
+    readonly release: () => Promise<void>;
+  };
+  readonly open: (context: AdapterContext, selection: AcpAccountSelection) => Promise<ExtensionAcpProcess>;
+  readonly accounts?: () => ExtensionEngineAccountPool | undefined;
   readonly readBlob: (blob: BlobRef) => Promise<Uint8Array>;
   readonly catalogChanged: (observed: unknown) => void;
   readonly sessionCatalogChanged: (sessionId: string, binding: NativeSessionBinding, models: readonly ProviderModel[]) => void;
@@ -76,6 +105,7 @@ interface AcpToolCall {
 
 interface AcpLiveSession {
   readonly id: string;
+  readonly providerId: string;
   readonly owner: ExtensionAcpProcess;
   readonly drainNotifications: () => Promise<void>;
   readonly canResume: "session/load" | "session/resume" | undefined;
@@ -84,6 +114,7 @@ interface AcpLiveSession {
   readonly tools: Map<string, AcpToolCall>;
   readonly closedTools: Set<string>;
   permissionMode: PermissionMode;
+  needsWorkspaceNote?: boolean;
   config: readonly ConfigOption[];
   usage?: UsageSnapshot;
   turn?: AcpTurn;
@@ -112,10 +143,25 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     this.version = options.version ?? "";
   }
 
+  get engineAccountPool(): ExtensionEngineAccountPool | undefined {
+    return this.options.approved() ? this.options.accounts?.() : undefined;
+  }
+
+  get hostedExecutionCapabilities() { return this.options.approved() ? this.options.remoteWorkspace?.() : undefined; }
+
+  assertHostedModelCurrent(): void {
+    for (const session of this.sessions.values()) this.assertReportedModel(session);
+  }
+
+  private assertReportedModel(session: AcpLiveSession): void {
+    this.options.hosted?.assertModelAllowed(session.providerId, config(session, "model")?.value ?? DEFAULT_MODEL);
+  }
+
   async describe(): Promise<BackendDescriptor> {
     const ready = !this.disposed && this.options.approved();
     const state = this.capabilityState;
     const models = new Map(this.models.map(model => [model.modelId, model]));
+    const providers = this.engineAccountPool?.providers() ?? [{ id: this.providerId, label: this.options.name }];
     for (const session of this.sessions.values()) {
       for (const model of this.modelsForOptions(session.config, session.canUseImages)) {
         if (!models.has(model.modelId)) models.set(model.modelId, model);
@@ -125,13 +171,13 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       id: this.id, adapterKind: ACP_ENGINE_KIND, instanceGeneration: this.options.generation,
       displayName: this.options.name, version: this.version,
       health: ready ? "healthy" : "unavailable", installationState: "installed", authenticationState: ready ? "not_required" : "error",
-      models: ready ? [models.get(DEFAULT_MODEL) ?? this.model(DEFAULT_MODEL, this.options.name, state.images),
-        ...[...models.values()].filter(model => model.modelId !== DEFAULT_MODEL)] : [],
-      providers: ready ? [{
-        providerId: this.providerId, displayName: this.options.name, accessKind: "localKeyless", api: "acp",
-        authenticationState: "not_required", loginMethods: [], supportsLogin: false, supportsLogout: false,
+      models: ready ? providers.flatMap(provider => [models.get(DEFAULT_MODEL) ?? this.model(DEFAULT_MODEL, this.options.name, state.images),
+        ...[...models.values()].filter(model => model.modelId !== DEFAULT_MODEL)].map(model => ({ ...model, providerId: provider.id }))) : [],
+      providers: ready ? providers.map(provider => ({
+        providerId: provider.id, displayName: provider.label, accessKind: "localKeyless" as const, api: "acp",
+        authenticationState: "not_required" as const, loginMethods: [], supportsLogin: false, supportsLogout: false,
         supportsRefresh: false, supportsModelRefresh: false, providesModelPricing: false
-      }] : [],
+      })) : [],
       tools: [], diagnostics: [],
       capabilities: new Map(CAPABILITIES.map(key => {
         const options = key === "permission.modes" ? state.modes : undefined;
@@ -141,6 +187,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           || (key === "input.image" && state.images)
           || (key === "model.switch" && (state.model || models.size > 0))
           || (key === "model.effort" && state.effort)
+          || (key === "provider.engine_accounts" && this.engineAccountPool !== undefined)
+          || (key === "provider.engine_account_usage" && this.engineAccountPool?.options.declaration.reportsUsage === true)
         );
         return [key, { key, supported, ...(supported ? {} : { reason: "upstream_missing" }), ...(options === undefined ? {} : { options }) } satisfies Capability] as const;
       }))
@@ -153,20 +201,28 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     }
   }
 
-  async createSession(input: CreateNativeSessionInput, context: AdapterContext): Promise<NativeSessionBinding> {
+  async createSession(input: CreateNativeSessionInput, context: AdapterContext, handoff?: EngineAccountHandoff): Promise<NativeSessionBinding> {
+    if (handoff) {
+      const pool = this.engineAccountPool;
+      if (!pool || handoff.route !== input.providerId) throw acpError("ACP_ACCOUNT_UNAVAILABLE", "The engine account handoff is unavailable.");
+      pool.assertHandoff(context.sessionId, handoff);
+    }
     if (input.nativeStart !== undefined && (input.nativeStart.kind !== "new" || input.nativeStart.parentNativeReference !== undefined) ||
       input.fastMode !== false || !this.capabilityState.modes.includes(input.permissionMode) ||
-      input.providerId !== undefined && input.providerId !== this.providerId) {
+      input.providerId !== undefined && input.providerId !== this.providerId && !this.engineAccountPool?.providers().some(provider => provider.id === input.providerId)
+        && !(handoff && this.engineAccountPool?.ownsMergedProvider(context.sessionId, input.providerId))) {
       throw acpError("ACP_SELECTION_UNAVAILABLE", "The task engine does not support this native session selection.");
     }
     input.assertNativeCreationCurrent?.();
-    const session = await this.open(context, undefined, input.permissionMode, input.assertNativeCreationCurrent);
+    const session = await this.open(context, undefined, input.permissionMode, input.assertNativeCreationCurrent, input.modelId, input.providerId, handoff);
     try {
       input.assertNativeCreationCurrent?.();
       if (input.modelId !== undefined && input.modelId !== DEFAULT_MODEL) await this.configure(session, "model", input.modelId);
       if (input.effort !== undefined && input.effort !== "off") await this.configureEffort(session, input.effort);
+      this.assertReportedModel(session);
       session.owner.assertCurrent();
       this.publish(session);
+      session.owner.account?.idle();
       return session.binding;
     } catch (error) {
       await this.stop(context.sessionId, session, true);
@@ -182,6 +238,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     }
     const session = current ?? await this.open(context, nativeId, "ask");
     session.owner.assertCurrent();
+    this.assertReportedModel(session);
+    if (!current) session.owner.account?.idle();
     return this.state(session);
   }
 
@@ -198,7 +256,12 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   override async closeSession(binding: NativeSessionBinding, context: AdapterContext): Promise<void> {
     this.nativeId(binding, context);
     const session = this.sessions.get(context.sessionId);
-    if (session !== undefined) await this.stop(context.sessionId, session, false);
+    if (session !== undefined) {
+      if (session.binding.opaqueRef !== binding.opaqueRef || session.binding.generation !== binding.generation) {
+        throw acpError("ACP_SESSION_UNAVAILABLE", "The task engine cannot close a different native binding.");
+      }
+      await this.stop(context.sessionId, session, false);
+    }
   }
 
   async detachSession(binding: NativeSessionBinding, context: AdapterContext): Promise<void> {
@@ -206,15 +269,18 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   }
 
   override async setModel(providerId: string, modelId: string, context: AdapterContext): Promise<ProviderModel> {
-    if (providerId !== this.providerId) throw acpError("ACP_MODEL_UNAVAILABLE", "The model belongs to another task engine.");
     const session = this.exactSession(context);
-    const models = this.modelsForOptions(session.config, session.canUseImages);
+    this.options.hosted?.assertModelAllowed(providerId, modelId);
+    if (providerId !== session.providerId) throw acpError("ACP_MODEL_UNAVAILABLE", "The model belongs to another task engine provider.");
+    const models = this.modelsForOptions(session.config, session.canUseImages, session.providerId);
     const selected = models.find(model => model.modelId === modelId);
     if (modelId === DEFAULT_MODEL && selected === undefined && session.turn === undefined) {
-      return models.find(model => model.modelId === config(session, "model")?.value) ?? this.model(DEFAULT_MODEL, this.options.name, session.canUseImages);
+      this.assertReportedModel(session);
+      return models.find(model => model.modelId === config(session, "model")?.value) ?? this.model(DEFAULT_MODEL, this.options.name, session.canUseImages, [], session.providerId);
     }
     if (selected === undefined || session.turn !== undefined) throw acpError("ACP_MODEL_UNAVAILABLE", "The task engine cannot select this model now.");
     await this.configure(session, "model", modelId);
+    this.assertReportedModel(session);
     this.publish(session);
     return selected;
   }
@@ -231,9 +297,14 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
 
   async send(input: PromptInput, context: AdapterContext): Promise<void> {
     const session = this.exactSession(context);
+    this.assertReportedModel(session);
     if (session.turn !== undefined || input.disposition !== "prompt" || input.files.length > 0 || input.mentions.length > 0 ||
       input.images.length > 0 && !session.canUseImages) throw acpError("ACP_INPUT_UNAVAILABLE", "The task engine cannot accept this input.");
     const prompt = await this.promptContent(input, context);
+    if (session.needsWorkspaceNote && this.options.hosted) {
+      prompt.unshift({ type: "text", text: hostedExecutionEnvironmentNote(this.options.hosted.execution) +
+        "\nUse the joko_source_exec MCP server for all project file and shell operations." });
+    }
     await this.flushBackgroundReply(session);
     context.signal.throwIfAborted();
     session.owner.assertCurrent();
@@ -241,6 +312,9 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       context, controller: new AbortController(), blockId: randomUUID(),
       blocks: [], totalCharacters: 0, cancelled: false
     };
+    if (session.turn !== undefined) throw acpError("ACP_TASK_BUSY", "The task engine is already processing a prompt.");
+    const model = config(session, "model")?.value;
+    await session.owner.account?.startPrompt(model, context.signal);
     if (session.turn !== undefined) throw acpError("ACP_TASK_BUSY", "The task engine is already processing a prompt.");
     session.turn = turn;
     clearTimeout(session.openToolTimer);
@@ -250,8 +324,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         sessionId: session.binding.nativeSessionId!, prompt
       }, {
         signal: context.signal, mutation: true, timeoutMs: null,
-        beforeDispatch: session.owner.assertCurrent,
-        onDispatch: () => { context.onNativeTurnDispatch?.(); dispatched = true; resolve(); }
+        beforeDispatch: () => { session.owner.assertCurrent(); this.assertReportedModel(session); session.owner.account?.assertDispatchable(model); },
+        onDispatch: () => { session.needsWorkspaceNote = false; context.onNativeTurnDispatch?.(); dispatched = true; resolve(); }
       });
       void request.then(async result => {
         await session.drainNotifications();
@@ -265,12 +339,14 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       }).catch(async failure => {
         if (!dispatched) {
           if (session.turn === turn) session.turn = undefined;
+          session.owner.account?.idle();
           this.armOpenToolTimer(session);
           turn.controller.abort();
           reject(acpError("ACP_PROMPT_REJECTED", "The task engine could not accept the prompt."));
           return;
         }
         if (failure instanceof RpcRemoteFault && failure.requestMethod === "session/prompt") {
+          if (failure.acpAccountFailure && !turn.cancelled) session.owner.account?.cool(failure.acpAccountFailure, model);
           await session.drainNotifications();
           return this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine rejected the prompt.");
         }
@@ -311,27 +387,48 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   async dispose(): Promise<void> {
     this.disposed = true;
     await this.revoke();
+    await this.options.hosted?.release();
   }
 
-  private async open(context: AdapterContext, nativeId: string | undefined, permissionMode: PermissionMode, assertCreation?: () => void): Promise<AcpLiveSession> {
-    if (!context.target.trusted || context.hostedExecution !== undefined || context.runtimePolicy !== undefined || context.persistentReadOnly !== undefined) {
+  private async open(context: AdapterContext, nativeId: string | undefined, permissionMode: PermissionMode, assertCreation?: () => void, modelId?: string, providerId?: string, handoff?: EngineAccountHandoff): Promise<AcpLiveSession> {
+    const hosted = this.options.hosted;
+    if (context.runtimePolicy !== undefined || context.persistentReadOnly !== undefined || (hosted
+      ? context.hostedExecution !== hosted.execution || context.target.workspaceRoot !== hosted.execution.workspace.root ||
+        !this.hostedExecutionCapabilities || hosted.execution.trust === "guest" && !this.hostedExecutionCapabilities.isolatedGuests
+      : !context.target.trusted || context.hostedExecution !== undefined)) {
       throw acpError("ACP_ENGINE_UNAVAILABLE", "The plugin task engine does not have access to this runtime mode.");
     }
+    if (hosted) assertHostedExecution(hosted.execution);
     const id = context.sessionId;
     if (this.opening.has(id) || this.sessions.has(id)) throw acpError("ACP_TASK_BUSY", "The task engine already owns this task.");
     const controller = new AbortController();
-    const result = this.launch({ ...context, signal: AbortSignal.any([context.signal, controller.signal]) }, nativeId, permissionMode, assertCreation);
+    const launchContext = { ...context, signal: AbortSignal.any([context.signal, controller.signal]) };
+    const result = (async () => {
+      const excluded = new Set<string>();
+      let refusal: RefusedAccountStart | undefined;
+      for (;;) {
+        try { return await this.launch(launchContext, nativeId, permissionMode, assertCreation, { resuming: nativeId !== undefined, modelId, providerId, excluded, handoff }); }
+        catch (error) {
+          if (error instanceof EngineAccountUnavailable) throw refusal?.publicFailure() ?? acpError("ACP_ACCOUNT_UNAVAILABLE", error.message);
+          if (!(error instanceof RefusedAccountStart) || excluded.has(error.accountId)) throw error;
+          launchContext.signal.throwIfAborted(); assertCreation?.();
+          excluded.add(error.accountId); refusal = error;
+        }
+      }
+    })();
     this.opening.set(id, { result, controller });
     try { return await result; } finally { this.opening.delete(id); }
   }
 
-  private async launch(context: AdapterContext, nativeId: string | undefined, permissionMode: PermissionMode, assertCreation?: () => void): Promise<AcpLiveSession> {
+  private async launch(context: AdapterContext, nativeId: string | undefined, permissionMode: PermissionMode, assertCreation: (() => void) | undefined,
+    selection: AcpAccountSelection): Promise<AcpLiveSession> {
     await this.validateTarget(context.target);
     const id = context.sessionId;
     let owner: ExtensionAcpProcess | undefined;
     let live: AcpLiveSession | undefined;
+    let nativeRequestSent = false;
     try {
-      owner = await this.options.open(context);
+      owner = await this.options.open(context, selection);
       owner.assertCurrent();
       let engineExited = false;
       const transport = owner.transport;
@@ -358,13 +455,17 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       }, { signal: context.signal, beforeDispatch: owner.assertCurrent }));
       if (initialize?.["protocolVersion"] !== ACP_PROTOCOL_VERSION) throw acpError("ACP_PROTOCOL_UNAVAILABLE", "The task engine did not negotiate ACP version 1.");
       const capabilities = record(initialize["agentCapabilities"]);
+      if (this.options.hosted && record(capabilities?.["mcpCapabilities"])?.["http"] !== true) {
+        throw acpError("ACP_HOSTED_MCP_UNAVAILABLE", "The task engine did not negotiate the task computer's HTTP MCP tools.");
+      }
       const sessionCapabilities = record(capabilities?.["sessionCapabilities"]);
       const canResume = record(sessionCapabilities?.["resume"]) !== undefined || sessionCapabilities?.["resume"] === true
         ? "session/resume" : capabilities?.["loadSession"] === true ? "session/load" : undefined;
       if (nativeId !== undefined && canResume === undefined) throw acpError("ACP_RESUME_UNAVAILABLE", "The task engine did not negotiate session resume.");
       const result = record(await transport.request(nativeId === undefined ? "session/new" : canResume!, {
-        cwd: context.target.workspaceRoot, mcpServers: [], ...(nativeId === undefined ? {} : { sessionId: nativeId })
-      }, { signal: context.signal, beforeDispatch: () => { owner!.assertCurrent(); assertCreation?.(); }, mutation: true }));
+        cwd: context.target.workspaceRoot, mcpServers: [...(this.options.hosted?.servers ?? [])], ...(nativeId === undefined ? {} : { sessionId: nativeId })
+      }, { signal: context.signal, beforeDispatch: () => { owner!.assertCurrent(); assertCreation?.(); },
+        onDispatch: () => { nativeRequestSent = true; }, mutation: true }));
       const bindingId = nativeId ?? safeIdentifier(result?.["sessionId"]);
       if (bindingId === undefined || engineExited || result === undefined ||
         nativeId !== undefined && result["sessionId"] !== undefined && result["sessionId"] !== nativeId) {
@@ -372,7 +473,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       }
       owner.assertCurrent(); context.signal.throwIfAborted();
       live = {
-        id, owner, drainNotifications: () => delivered,
+        id, owner, providerId: owner.account?.providerId ?? this.providerId, drainNotifications: () => delivered,
+        ...(this.options.hosted && nativeId === undefined ? { needsWorkspaceNote: true } : {}),
         canResume, canUseImages: record(capabilities?.["promptCapabilities"])?.["image"] === true,
         binding: { opaqueRef: this.opaqueRef(bindingId), nativeSessionId: bindingId, generation: context.generation },
         config: configOptions(result["configOptions"]), permissionMode: "ask", tools: new Map(), closedTools: new Set()
@@ -387,7 +489,17 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       this.publish(live);
       return live;
     } catch (error) {
+      const refusal = error instanceof RpcRemoteFault ? error.acpAccountFailure : undefined;
+      if (refusal) owner?.account?.cool(refusal, selection.modelId);
       if (owner !== undefined) await this.release(owner, true);
+      if (refusal && error instanceof RpcRemoteFault && error.requestMethod === "session/new" && nativeId === undefined && owner?.account?.clearRefusedStart()) {
+        throw new RefusedAccountStart(owner.account.id, refusal.kind);
+      }
+      if (error instanceof EngineAccountUnavailable) throw error;
+      const nativeRejection = error instanceof RpcRemoteFault && ["session/new", "session/load", "session/resume"].includes(error.requestMethod ?? "");
+      if (nativeRequestSent && !nativeRejection || error instanceof TransportFault && error.stateMayHaveChanged) {
+        throw acpError("ACP_SESSION_OUTCOME_UNKNOWN", "The engine did not confirm the requested session.", true);
+      }
       if (error instanceof JokoError) throw error;
       throw acpError("ACP_SESSION_UNAVAILABLE", "The task engine could not open the requested session.");
     }
@@ -454,15 +566,15 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   private state(session: AcpLiveSession): NativeSessionState {
     return {
       binding: session.binding, streaming: session.turn !== undefined, compacting: false, pendingMessages: 0,
-      providerId: this.providerId, modelId: config(session, "model")?.value ?? DEFAULT_MODEL,
+      providerId: session.providerId, modelId: config(session, "model")?.value ?? DEFAULT_MODEL,
       ...(config(session, "thought_level")?.value === undefined ? {} : { effort: config(session, "thought_level")!.value.toLowerCase() }),
       fastMode: false, permissionMode: session.permissionMode,
       ...(session.usage === undefined ? {} : { usage: session.usage })
     };
   }
 
-  private model(id: string, name: string, images: boolean, efforts: readonly string[] = []): ProviderModel {
-    return { providerId: this.providerId, modelId: id, displayName: name, api: "acp", contextWindow: 0,
+  private model(id: string, name: string, images: boolean, efforts: readonly string[] = [], providerId = this.providerId): ProviderModel {
+    return { providerId, modelId: id, displayName: name, api: "acp", contextWindow: 0,
       maxOutputTokens: 0, supportsImages: images, thinkingLevels: efforts, cost: {} };
   }
 
@@ -471,15 +583,15 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (!session || session.closing !== undefined || session.binding.generation !== binding.generation
       || session.binding.opaqueRef !== binding.opaqueRef || session.binding.nativeSessionId !== binding.nativeSessionId) return undefined;
     session.owner.assertCurrent();
-    const models = this.modelsForOptions(session.config, session.canUseImages);
-    return models.length ? models : [this.model(DEFAULT_MODEL, this.options.name, session.canUseImages)];
+    const models = this.modelsForOptions(session.config, session.canUseImages, session.providerId);
+    return models.length ? models : [this.model(DEFAULT_MODEL, this.options.name, session.canUseImages, [], session.providerId)];
   }
 
-  private modelsForOptions(configurations: readonly ConfigOption[], images: boolean): readonly ProviderModel[] {
+  private modelsForOptions(configurations: readonly ConfigOption[], images: boolean, providerId = this.providerId): readonly ProviderModel[] {
     const model = configurations.find(option => option.category === "model");
     const effort = configurations.find(option => option.category === "thought_level");
     return (model?.choices ?? []).map(choice => this.model(choice.value, choice.name, images,
-      choice.value === model?.value ? (effort?.choices ?? []).map(level => level.value.toLowerCase()).filter(level => EFFORTS.includes(level)) : []));
+      choice.value === model?.value ? (effort?.choices ?? []).map(level => level.value.toLowerCase()).filter(level => EFFORTS.includes(level)) : [], providerId));
   }
 
   private publish(session: AcpLiveSession): void {
@@ -520,10 +632,14 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not negotiate this setting.");
     }
     if (option.value === value) return;
+    const assertCurrent = () => {
+      session.owner.assertCurrent();
+      if (category === "model") this.options.hosted?.assertModelAllowed(session.providerId, value);
+    };
     const answer = record(await session.owner.transport.request("session/set_config_option", {
       sessionId: session.binding.nativeSessionId!, configId: option.id, value
-    }, { mutation: true, beforeDispatch: session.owner.assertCurrent }));
-    session.owner.assertCurrent();
+    }, { mutation: true, beforeDispatch: assertCurrent }));
+    assertCurrent();
     const returned = answer?.["configOptions"];
     session.config = Array.isArray(returned) ? configOptions(returned) : session.config.map(item => item.id === option.id ? { ...item, value } : item);
     if (config(session, category)?.value !== value) throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not confirm this setting.");
@@ -568,6 +684,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     try { session.owner.assertCurrent(); } catch { return; }
     if (update["sessionUpdate"] === "config_option_update") {
       session.config = configOptions(update["configOptions"]);
+      try { this.assertReportedModel(session); }
+      catch { void this.stop(session.id, session, true).catch(() => undefined); return; }
       this.publish(session);
       return;
     }
@@ -713,6 +831,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   private async finishTurn(session: AcpLiveSession, turn: AcpTurn, outcome: "completed" | "aborted" | "failed", error?: string, stopReason?: string, usage?: UsageSnapshot): Promise<void> {
     if (session.turn !== turn) return;
     session.turn = undefined;
+    session.owner.account?.idle();
     turn.controller.abort();
     if (turn.cancelTimer !== undefined) clearTimeout(turn.cancelTimer);
     for (const [id, tool] of session.tools) {

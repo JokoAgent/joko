@@ -211,7 +211,7 @@ it("runs the installed native SDK through a Source controller with the actual pe
   try {
     const binding = await adapter.createSession({ target: context.target, permissionMode: "bypassPermissions", fastMode: false, providerId: "provider", modelId: "model" }, context).catch(error => { throw nativeFailure ?? error; });
     const active = { ...context, binding };
-    await adapter.sendWithDurableNativeDispatchFence({ text: "Read proof.txt on the task Device.", images: [], files: [], mentions: [], disposition: "prompt" }, active, async () => undefined);
+    await adapter.sendWithDurableNativeDispatchFence!({ text: "Read proof.txt on the task Device.", images: [], files: [], mentions: [], disposition: "prompt" }, active, async () => undefined);
     await vi.waitFor(async () => { expect(JSON.stringify(events)).toContain("Peer completed."); expect((await adapter.inspectSession(binding, active)).streaming).toBe(false); }, { timeout: 30_000 });
     expect(requests).toBe(2); expect(bodies[0]).toContain("PEER_SDK_GUIDANCE"); expect(bodies[1]).toContain("PEER_ONLY");
     expect(f.files.read).toHaveBeenCalledWith(expect.objectContaining({ path: "/peer/project/proof.txt" }));

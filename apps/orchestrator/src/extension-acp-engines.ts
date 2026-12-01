@@ -2,11 +2,16 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { StdioJsonRpcTransport } from "@joko/adapter-codex";
-import type { AdapterContext, BlobRef, TargetDescriptor } from "@joko/core";
+import type { AdapterContext, BlobRef, ProviderModel, TargetDescriptor } from "@joko/core";
 import { createChildRuntimeEnvironment, DurableProcessOwner, type ProcessIdentitySupervisor } from "@joko/runtime-governance";
 import type { OperationalStore } from "@joko/store";
 import type { BackendInstanceRegistry } from "./backend-instance-registry.js";
-import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type ExtensionAcpProcess } from "./extension-acp-adapter.js";
+import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpAccountSelection, type ExtensionAcpProcess } from "./extension-acp-adapter.js";
+import { ExtensionEngineAccountPool, taskEngineAccountBinding } from "./extension-engine-accounts.js";
+import { ExtensionEngineAccountWorker } from "./extension-engine-account-worker.js";
+import { openAcpWorkspaceMcp } from "./extension-acp-workspace.js";
+import type { HostedAgentBackendCreation, HostedAgentRuntime } from "./hosted-agent-runtime.js";
+import type { CredentialManager } from "./credential-manager.js";
 import type { ApprovedExtensionTaskEngine, ExtensionCatalogManager } from "./extension-catalog.js";
 import { inspectPiPackageCatalog } from "./pi-package-compatibility.js";
 import type { PiResourceDescriptor, PiResourceManager } from "./resource-manager.js";
@@ -20,6 +25,9 @@ interface EngineSlot {
   readonly name: string;
   approval?: ApprovedExtensionTaskEngine;
   adapter?: ExtensionAcpAdapter;
+  accounts?: ExtensionEngineAccountPool;
+  unregisterHosted?: () => void;
+  readonly hostedAdapters: Set<ExtensionAcpAdapter>;
   mustStop: boolean;
 }
 
@@ -31,8 +39,11 @@ interface ExtensionAcpEngineOptions {
   readonly host: SessionHost;
   readonly directories: string;
   readonly supervisor: ProcessIdentitySupervisor;
+  readonly credentials: CredentialManager;
   readonly workspace: { readonly id: string; readonly root: string; readonly trusted: boolean };
   readonly readBlob: (blob: BlobRef) => Promise<Uint8Array>;
+  readonly hosted: HostedAgentRuntime;
+  readonly remoteModels: (backendId: string) => readonly ProviderModel[];
 }
 
 /** Publishes approved task engines without opening any native process. */
@@ -92,7 +103,7 @@ export class ExtensionAcpEngines {
     this.stopAuthorityListener();
     this.fenceLostApprovals();
     await this.work.catch(() => undefined);
-    const results = await Promise.allSettled([...this.slots.values()].map(slot => slot.adapter?.dispose()));
+    const results = await Promise.allSettled([...this.slots.values()].flatMap(slot => [slot.adapter?.dispose(), slot.accounts?.close(), ...[...slot.hostedAdapters].map(adapter => adapter.dispose())]));
     if (results.some(result => result.status === "rejected")) throw new Error("A plugin task engine has not confirmed exit.");
   }
 
@@ -100,6 +111,8 @@ export class ExtensionAcpEngines {
     for (const slot of this.slots.values()) {
       if (slot.approval === undefined || (!this.closed && current(slot.approval))) continue;
       slot.approval = undefined;
+      slot.unregisterHosted?.();
+      delete slot.unregisterHosted;
       slot.mustStop = true;
     }
   }
@@ -110,6 +123,9 @@ export class ExtensionAcpEngines {
     for (const slot of this.slots.values()) {
       if (!slot.mustStop) continue;
       await slot.adapter?.revoke();
+      await Promise.all([...slot.hostedAdapters].map(adapter => adapter.dispose()));
+      await slot.accounts?.close();
+      slot.accounts = undefined;
       if (slot.adapter !== undefined) await this.options.registry.refresh(slot.id);
       slot.mustStop = false;
     }
@@ -120,17 +136,32 @@ export class ExtensionAcpEngines {
       if (this.recoveryFailures.has(id)) continue;
       const existing = this.slots.get(id);
       if (existing?.approval !== undefined) continue;
-      const slot: EngineSlot = existing ?? { id, name: grant.engine.name, mustStop: false };
+      const slot: EngineSlot = existing ?? { id, name: grant.engine.name, mustStop: false, hostedAdapters: new Set() };
       slot.approval = grant;
       this.slots.set(id, slot);
       try {
+        if (grant.accountAuthority && grant.engine.accountWorker) {
+          const worker = new ExtensionEngineAccountWorker(signal => this.openProcess(slot, this.options.registry.get(id).generation, signal, "account-worker"));
+          slot.accounts = new ExtensionEngineAccountPool({
+            backendId: id, harnessId: grant.engine.id, authority: grant.accountAuthority, declaration: grant.engine.accountWorker,
+            directory: join(this.options.directories, "accounts", id), store: this.options.store, credentials: this.options.credentials, worker,
+            engineName: grant.engine.name, onProvidersChanged: () => { void this.refresh(slot).catch(() => this.reportUnavailable()); },
+            assertCurrent: () => {
+              if (this.closed || slot.approval !== grant) throw new Error("The engine account authority changed.");
+              grant.assertCurrent();
+              this.assertResourceTarget(this.options.resources.get(grant.binding.resourceId));
+            }
+          });
+        }
         if (slot.adapter === undefined) {
           const snapshot = await this.options.registry.add({
             instanceId: id, adapterKind: ACP_ENGINE_KIND, displayName: slot.name,
             create: ({ generation }) => {
               const adapter = new ExtensionAcpAdapter({
                 id, generation, name: slot.name, approved: () => !this.closed && slot.approval !== undefined && current(slot.approval),
-                open: context => this.open(slot, generation, context), readBlob: this.options.readBlob,
+                accounts: () => slot.accounts,
+                remoteWorkspace: () => this.remoteWorkspace(slot),
+                open: (context, selection) => this.open(slot, generation, context, selection), readBlob: this.options.readBlob,
                 emitBackground: (sessionId, binding, payload, attemptId) =>
                   this.options.host.recordAcpBackgroundEvent(id, generation, sessionId, binding, payload, attemptId),
                 sessionCatalogChanged: (sessionId, binding, models) => this.options.host.recordAcpSessionModels(id, sessionId, binding, models),
@@ -156,7 +187,27 @@ export class ExtensionAcpEngines {
           await this.options.registry.refresh(id);
           this.options.host.wakeBackendQueues(id);
         }
-        if (slot.approval === grant && current(grant)) await this.ensureDefaultTarget(slot, grant);
+        if (slot.approval === grant && current(grant)) {
+          await this.ensureDefaultTarget(slot, grant);
+          if (this.remoteWorkspace(slot)) {
+            const descriptor = () => this.options.store.getBackend(id).descriptor;
+            slot.unregisterHosted = this.options.hosted.registerTaskEngine({
+              backendId: id, displayName: slot.name, ordinaryTasksOnly: true, describe: descriptor,
+              version: () => descriptor().version, capabilities: () => new Map(descriptor().capabilities)
+                .set("tool.mcp", { key: "tool.mcp", supported: true })
+                .set("provider.engine_accounts", { key: "provider.engine_accounts", supported: false, reason: "not_implemented" })
+                .set("provider.engine_account_usage", { key: "provider.engine_account_usage", supported: false, reason: "not_implemented" }),
+              isolatedGuests: () => slot.approval === grant && this.remoteWorkspace(slot)?.isolatedGuests === true,
+              providerIds: () => slot.approval === grant && this.remoteWorkspace(slot) ? [id] : [],
+              models: () => slot.approval === grant && this.remoteWorkspace(slot) ? this.options.remoteModels(id).filter(model => model.providerId === id) : [],
+              readEngineAccount: async (sessionId, route, model, signal) => {
+                if (slot.approval !== grant || !this.remoteWorkspace(slot)) throw new Error("The paired task engine approval changed.");
+                return await slot.accounts?.readHostedAccountState(sessionId, route, model, signal) ?? null;
+              },
+              create: creation => this.createHosted(slot, grant, creation)
+            });
+          }
+        }
       } catch {
         this.reportUnavailable();
       }
@@ -166,6 +217,64 @@ export class ExtensionAcpEngines {
   private async refresh(slot: EngineSlot): Promise<void> {
     if (this.closed || slot.adapter === undefined || slot.approval === undefined || !current(slot.approval)) return;
     await this.options.registry.refresh(slot.id);
+  }
+
+  private remoteWorkspace(slot: EngineSlot) {
+    const grant = slot.approval;
+    if (this.closed || !grant?.engine.remoteWorkspace || !current(grant)) return undefined;
+    const resource = this.options.resources.get(grant.binding.resourceId);
+    if (resource.targetId !== undefined || resource.scope === "project") return undefined;
+    return { toolsOnSource: true as const, isolatedGuests: grant.engine.guestWorkspace === true };
+  }
+
+  private async createHosted(slot: EngineSlot, grant: ApprovedExtensionTaskEngine, creation: HostedAgentBackendCreation): Promise<ExtensionAcpAdapter> {
+    let adapter: ExtensionAcpAdapter | undefined, context: AdapterContext | undefined;
+    const approved = () => slot.approval === grant && this.remoteWorkspace(slot) !== undefined &&
+      (creation.trust === "owner" || grant.engine.guestWorkspace === true);
+    const assertCurrent = () => {
+      creation.execution.assertCurrent();
+      if (!approved()) throw new Error("The hosted task engine approval changed.");
+      adapter?.assertHostedModelCurrent();
+    };
+    assertCurrent();
+    const workspace = await openAcpWorkspaceMcp({ ...creation.execution, assertCurrent }, creation.signal);
+    const generation = this.options.registry.get(slot.id).generation;
+    let routes: ReturnType<NonNullable<HostedAgentBackendCreation["sourceMcp"]>["acp"]> | undefined;
+    const release = async () => {
+      try { await routes?.release(); } finally { await workspace.close(); }
+      if (adapter) slot.hostedAdapters.delete(adapter);
+    };
+    try {
+      assertCurrent();
+      routes = creation.sourceMcp?.acp(creation.nativeOwner, creation.signal, assertCurrent);
+      adapter = new ExtensionAcpAdapter({
+        id: slot.id, name: slot.name, generation, approved, remoteWorkspace: () => this.remoteWorkspace(slot), accounts: () => slot.accounts,
+        hosted: { execution: creation.execution, servers: [workspace.server, ...(routes?.servers ?? [])], release, assertModelAllowed: creation.assertModelAllowed },
+        open: (owner, selection) => {
+          if (owner.sessionId !== creation.nativeOwner.sessionId || owner.target.id !== creation.nativeOwner.targetId || owner.hostedExecution !== creation.execution) {
+            throw new Error("The hosted task engine session owner changed.");
+          }
+          context = owner;
+          return this.open(slot, generation, owner, selection);
+        },
+        readBlob: creation.readBlob,
+        catalogChanged: observed => {
+          if (!approved()) return;
+          slot.adapter?.restoreCatalog(observed);
+          this.options.store.setSetting("backend", slot.id, ACP_CATALOG_SETTING_KEY, { contentRevision: grant.binding.discoveredRevision, observed });
+          void this.refresh(slot).catch(() => this.reportUnavailable());
+        },
+        sessionCatalogChanged: () => {},
+        emitBackground: async (id, binding, payload) => {
+          assertCurrent();
+          if (!context || context.sessionId !== id || context.generation !== binding.generation) throw new Error("The hosted task engine output owner changed.");
+          await context.emit(payload);
+        }
+      });
+      this.restoreCatalog(adapter, grant);
+      slot.hostedAdapters.add(adapter);
+      return adapter;
+    } catch (error) { await release(); throw error; }
   }
 
   private restoreCatalog(adapter: ExtensionAcpAdapter, grant: ApprovedExtensionTaskEngine): void {
@@ -190,20 +299,40 @@ export class ExtensionAcpEngines {
     await this.options.host.registerTarget(target, { workspaceId });
   }
 
-  private async open(slot: EngineSlot, generation: number, context: AdapterContext): Promise<ExtensionAcpProcess> {
+  private async open(slot: EngineSlot, generation: number, context: AdapterContext, selection: AcpAccountSelection): Promise<ExtensionAcpProcess> {
+    const previous = taskEngineAccountBinding(this.options.store, slot.id, context.sessionId);
+    if (previous !== undefined && !slot.accounts) throw new Error("The task's original engine account approval is unavailable.");
+    const reservation = await slot.accounts?.acquire(context.sessionId, selection.modelId, selection.resuming, context.signal, selection.providerId, selection.excluded, selection.handoff);
+    try {
+      reservation?.assertCurrent();
+      const owner = await this.openProcess(slot, generation, context.signal, context.sessionId, context, reservation?.directory);
+      return { transport: owner.transport, account: reservation, assertCurrent: () => { owner.assertCurrent(); reservation?.assertCurrent(); },
+        release: async () => { await owner.release(); reservation?.release(); } };
+    } catch (error) {
+      reservation?.release();
+      throw error;
+    }
+  }
+
+  private async openProcess(slot: EngineSlot, generation: number, signal: AbortSignal, ownerName: string, context?: AdapterContext, accountDirectory?: string): Promise<ExtensionAcpProcess> {
     const approval = slot.approval;
     if (approval === undefined || this.closed) throw new Error("The task engine is unavailable.");
     const resourceId = approval.binding.resourceId;
     const authorize = () => {
       if (this.closed || slot.approval !== approval) throw new Error("The task engine approval changed.");
       approval.assertCurrent();
+      if (context?.hostedExecution) {
+        context.hostedExecution.assertCurrent();
+        const remote = this.remoteWorkspace(slot);
+        if (!remote || context.hostedExecution.trust === "guest" && !remote.isolatedGuests) throw new Error("The task engine's virtual workspace is unavailable.");
+      }
     };
-    context.signal.throwIfAborted();
+    signal.throwIfAborted();
     authorize();
     const count = this.launches.get(resourceId) ?? 0;
-    if (count >= MAXIMUM_PLUGIN_PROCESSES) throw new Error("This plugin has reached its task engine process limit.");
-    this.launches.set(resourceId, count + 1);
-    let limitHeld = true;
+    if (context && count >= MAXIMUM_PLUGIN_PROCESSES) throw new Error("This plugin has reached its task engine process limit.");
+    if (context) this.launches.set(resourceId, count + 1);
+    let limitHeld = context !== undefined;
     const releaseLimit = () => {
       if (!limitHeld) return;
       limitHeld = false;
@@ -231,18 +360,22 @@ export class ExtensionAcpEngines {
       directory = await mkdtemp(join(snapshots, "engine-"));
       const packageRoot = join(directory, "package");
       await mkdir(packageRoot, { mode: 0o700 });
-      await lease.snapshotTo(packageRoot, context.signal);
+      await lease.snapshotTo(packageRoot, signal);
       const catalog = await inspectPiPackageCatalog(packageRoot);
       const inspected = catalog.extensions.find(extension => extension.relativePath === approval.extensionEntry)
         ?.taskEngines?.find(engine => engine.id === approval.engine.id);
       if (JSON.stringify(inspected) !== JSON.stringify(approval.engine)) throw new Error("The approved task engine entry changed.");
-      await lease.assertCurrent(context.signal);
-      context.signal.throwIfAborted();
+      await lease.assertCurrent(signal);
+      signal.throwIfAborted();
       authorize();
-      const sessionOwner = createHash("sha256").update(context.sessionId).digest("hex");
+      const entry = context ? approval.engine.entry : approval.accountAuthority && approval.engine.accountWorker?.entry;
+      if (!entry) throw new Error("The packaged account worker is unapproved.");
+      const sessionOwner = createHash("sha256").update(ownerName).digest("hex");
       const transport = new StdioJsonRpcTransport({
         command: process.execPath,
-        args: [resolve(packageRoot, ...approval.engine.entry.split("/"))],
+        args: [resolve(packageRoot, ...entry.split("/")), ...(context?.hostedExecution ? ["--joko-remote-workspace"] : []),
+          ...(context?.hostedExecution?.trust === "guest" ? ["--joko-guest-workspace"] : []),
+          ...(accountDirectory ? ["--joko-account-dir", accountDirectory] : [])],
         cwd: packageRoot,
         env: createChildRuntimeEnvironment({ overrides: {
           ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }),
@@ -261,10 +394,10 @@ export class ExtensionAcpEngines {
     }
   }
 
-  private assertResourceTarget(resource: PiResourceDescriptor, context: AdapterContext): void {
+  private assertResourceTarget(resource: PiResourceDescriptor, context?: AdapterContext): void {
     if (resource.targetId === undefined) return;
     const original = this.options.store.getTarget(resource.targetId).descriptor;
-    const requested = this.options.store.getTarget(context.target.id).descriptor;
+    const requested = context ? this.options.store.getTarget(context.target.id).descriptor : original;
     const pathKey = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
     if (original.remoteWorkspace !== undefined || !original.trusted || pathKey(original.workspaceRoot) !== pathKey(requested.workspaceRoot)) {
       throw new Error("The task engine belongs to another project.");

@@ -13,6 +13,7 @@ import { NotFoundError, SessionRuntimeHandoffStore, TaskShareStore, type Connect
 import type { BackendInstanceRegistry } from "./backend-instance-registry.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 import type { SessionHost } from "./session-host.js";
+import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import type { HostedAgentExecutorPolicy } from "./hosted-agent-executor.js";
 import { HostedAgentConnectClient } from "./hosted-agent-connect-client.js";
 import { HostedAgentPoller } from "./hosted-agent-poller.js";
@@ -97,6 +98,7 @@ export class HostedAgentSources {
   readonly #options: HostedAgentSourcesOptions;
   readonly #entries = new Map<string, SourceEntry>();
   readonly #refreshing = new Map<string, Promise<void>>();
+  #sharedRefresh: Promise<void> | undefined;
   readonly #pools = new Map<string, Pool>();
   readonly #connectionPools = new Map<string, HostedAgentConnectionPool>();
   #groupSwitch?: ProviderGroupGuestSwitch;
@@ -189,7 +191,7 @@ export class HostedAgentSources {
       sharing.assertReceived(received); const sourceDeviceId = this.#options.sourceDeviceId;
       if (!sourceDeviceId) throw new Error("The original Provider source node is unavailable.");
       const captured = sharing.captureNative(received, sourceDeviceId);
-      const snapshot = await captured.client.catalog(signal); captured.assertCurrent();
+      const snapshot = await captured.client.catalog(AbortSignal.any([signal, AbortSignal.timeout(15_000)])); captured.assertCurrent();
       const raw = snapshot.backends.find(backend => backend.backendId === received.nativeBackendId);
       if (!raw) throw new Error("The shared native catalog no longer contains its granted Backend.");
       const catalog = parseCatalog(toJson(contract.HostedAgentBackendCatalogSchema, raw), received.nativeBackendId);
@@ -219,7 +221,9 @@ export class HostedAgentSources {
   refresh(connection: ConnectionRecord): Promise<void> {
     if (this.#closed || this.#discoveryClosed) return Promise.reject(new Error("Native source discovery is closed."));
     const pending = this.#refreshing.get(connection.deviceId); if (pending) return pending;
-    const refreshing = this.#refresh(connection).finally(() => { if (this.#refreshing.get(connection.deviceId) === refreshing) this.#refreshing.delete(connection.deviceId); });
+    this.#sharedRefresh ??= this.refreshShared(new AbortController().signal).finally(() => { this.#sharedRefresh = undefined; });
+    const refreshing = Promise.all([this.#refresh(connection), this.#sharedRefresh]).then(() => undefined)
+      .finally(() => { if (this.#refreshing.get(connection.deviceId) === refreshing) this.#refreshing.delete(connection.deviceId); });
     this.#refreshing.set(connection.deviceId, refreshing); return refreshing;
   }
   async close(): Promise<void> {
@@ -260,6 +264,24 @@ export class HostedAgentSources {
     const mcps = new Map<string, HostedAgentSourceMcp>(), mcpKey = (context: AdapterContext) => JSON.stringify([context.sessionId, context.generation, context.backendInstanceGeneration]);
     const snapshot = await this.#options.registry.add({ instanceId: entry.id, adapterKind: "hosted", displayName: entry.catalog.displayName,
       create: ({ generation }) => new HostedAgentSourceAdapter({ id: entry.id, source: entry.record.source, describe: () => this.#descriptor(entry),
+        nativeHistory: entry.catalog.nativeAdapterKind !== ACP_ENGINE_KIND,
+        ...(entry.record.received || entry.catalog.nativeAdapterKind !== ACP_ENGINE_KIND ? {} : { readEngineAccount: async (
+          command: Extract<HostedNativeCommand, { kind: "engine_account_state" }>, requestSignal: AbortSignal
+        ) => {
+          const nativeGeneration = entry.catalog.instanceGeneration, signal = AbortSignal.any([requestSignal, AbortSignal.timeout(10_000)]);
+          const runId = `account:${randomUUID()}`, captured = this.#capture(entry, runId);
+          const assertCurrent = () => {
+            signal.throwIfAborted(); captured.assertCurrent();
+            if (this.#closed || !entry.available || this.#entries.get(entry.id) !== entry || entry.record.received || !entry.record.remoteControlEnabled
+              || entry.catalog.nativeAdapterKind !== ACP_ENGINE_KIND || entry.catalog.instanceGeneration !== nativeGeneration
+              || this.#options.store.getBackend(entry.id).descriptor.instanceGeneration !== generation
+              || !entry.catalog.providers.some(provider => provider.providerId === command.providerId && provider.connected && provider.remoteInvocationEnabled
+                && provider.models.some(model => model.key?.modelId === command.modelId))) throw new Error("The paired engine account route changed.");
+          };
+          assertCurrent();
+          const result = await captured.client.call(runId, randomUUID(), command, signal);
+          assertCurrent(); return result;
+        } }),
         ...(entry.record.received ? {} : { readAccountUsage: (providerId, signal) => this.#readAccountUsage(entry, generation, providerId, signal) }),
         ...(entry.catalog.nativeAdapterKind !== "claude-agent-sdk-stdio" ? {} : { readWorkflowProgress: async (
           command: Extract<HostedNativeCommand, { kind: "workflow_progress" }>, input: BackgroundWorkflowReadInput

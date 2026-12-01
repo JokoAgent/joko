@@ -4,9 +4,11 @@ import { deviceAuthorizationEnglish, deviceAuthorizationChinese } from './i18n/d
 import { connectionEntriesEnglish, connectionEntriesChinese } from './i18n/connection-entries.js';
 import { serverAccessEnglish, serverAccessChinese } from '@joko/contracts/server-access';
 import { providerAccountResetEnglish, providerAccountResetChinese } from '@joko/contracts';
+import { engineAccountEnglish, engineAccountChinese } from "./i18n/plugin-engine-accounts.js";
 
 const en = {
   ...providerAccountResetEnglish,
+  ...engineAccountEnglish,
   "contextBudget.title": "Task context budget",
   "contextBudget.help": "Applies to this task at a safe runtime boundary. The context ring continues to show the Backend's actual window. Model limits and physical capacity take precedence.",
   "contextBudget.default": "Model default ({tokens})",
@@ -6993,6 +6995,7 @@ const zhBase: Record<MessageKey, string> = {
   "settings.modelPurposeRealtime": "双向实时语音",
   "settings.modelPurposeVideo": "视频生成（兼容 xAI）",
   ...providerAccountResetChinese,
+  ...engineAccountChinese,
   "contextBudget.title": "任务上下文预算",
   "contextBudget.help": "仅用于本任务，在安全的运行边界生效。上下文圆环继续显示 Backend 的实际窗口；模型级上限和物理容量优先。",
   "contextBudget.default": "跟随模型默认（{tokens}）",

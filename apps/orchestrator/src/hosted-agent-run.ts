@@ -149,7 +149,6 @@ export class HostedAgentRun {
   }
   static async create(options: HostedAgentRunOptions): Promise<HostedAgentRun> {
     const run = new HostedAgentRun(options); run.#opening = Promise.resolve().then(() => run.#start()).finally(() => { run.#startupSettled = true; });
-    options.onCreated?.(run);
     try { await run.#opening; return run; }
     catch (error) { if (!run.#nativeCleaned) throw new HostedAgentCleanupError(run); throw error; }
   }
@@ -210,7 +209,10 @@ export class HostedAgentRun {
     return this.#purging ??= (async () => {
       await this.close();
       if (!this.#nativeCleaned) throw new HostedAgentCleanupError(this);
-      if (this.#claimed) { this.#navigation.clear(); await purgeHostedAgentStorage({ root: this.#options.root, store: this.#options.store, key: this.id, leaseId: this.#leaseId }); }
+      if (this.#claimed && this.#options.store.find(this.id)?.leaseId === this.#leaseId) {
+        this.#navigation.clear();
+        await purgeHostedAgentStorage({ root: this.#options.root, store: this.#options.store, key: this.id, leaseId: this.#leaseId });
+      }
       this.#slot.release();
     })().catch(error => { this.#purging = undefined; throw error; });
   }
@@ -224,6 +226,8 @@ export class HostedAgentRun {
       const info = await lstat(root);
       if (!info.isDirectory() || info.isSymbolicLink() || await realpath(root) !== root) throw new Error("Hosted Agent storage is unsafe.");
       const prior = this.#options.store.claim(this.#owner, this.#leaseId, this.#options.start); this.#claimed = true;
+      // The Source may attach before native startup needs its tools, once the original task and device own this lease.
+      this.#options.onCreated?.(this);
       await mkdir(home, { recursive: true, mode: 0o700 });
       this.#nativeHome = home;
       await mkdir(workspace, { recursive: true, mode: 0o700 }); this.#assertAuthority();
@@ -590,7 +594,7 @@ export class HostedAgentRun {
       }
       case "cancel_background": if (!adapter.cancelBackgroundTask) throw new Error("Hosted background task cancellation is unsupported."); await adapter.cancelBackgroundTask(context, command.taskId); return null;
       case "background_output": if (!adapter.getBackgroundTaskOutput) throw new Error("Hosted background task output is unsupported."); return adapter.getBackgroundTaskOutput(context, command.taskId, command.maximumBytes);
-      case "workflow_progress": throw new Error("Workflow history requires its durable native owner read port.");
+      case "workflow_progress": case "engine_account_state": throw new Error("This observation requires its durable native owner read port.");
     }
   }
   async #derive(id: string, command: Extract<HostedAgentCall, { kind: "derive" }>, context: AdapterContext): Promise<{ readonly editorText?: string }> {
