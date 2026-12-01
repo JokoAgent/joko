@@ -765,8 +765,9 @@ function validatedLoopbackOrigin(value: string): string {
     throw invalidResponse();
   }
   const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/gu, "");
-  const loopback = hostname === "localhost" || hostname === "::1" || hostname.startsWith("127.") ||
-    hostname === "::ffff:127.0.0.1";
+  const loopback = hostname === "localhost" || hostname === "::1"
+    || /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/u.test(hostname)
+    || /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/u.test(hostname);
   if (
     (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
     !loopback || parsed.username !== "" || parsed.password !== "" ||

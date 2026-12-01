@@ -264,8 +264,9 @@ function keysWithin(value: Record<string, unknown>, required: string[], optional
 const fraction = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 
+const FORBIDDEN_CONTROL_IDS = new Set(["__proto__", "constructor", "prototype"]);
 const controlId = (value: unknown): value is string =>
-  typeof value === "string" && /^[a-z0-9_-]{1,64}$/i.test(value);
+  typeof value === "string" && /^[a-z0-9_-]{1,64}$/i.test(value) && !FORBIDDEN_CONTROL_IDS.has(value);
 
 const label = (value: unknown, allowEmpty = false): value is string =>
   typeof value === "string" &&
@@ -486,8 +487,9 @@ export function parseInputHandoffSubmission(raw: unknown): InputHandoffSubmissio
   let total = 0;
   for (const [id, value] of entries) {
     if (!controlId(id)) throw fail();
-    values[id] = parseInputHandoffValue(value);
-    if ((total += values[id].length) > INPUT_HANDOFF_TOTAL_VALUE_MAX_CHARS) throw fail();
+    const parsedValue = parseInputHandoffValue(value);
+    Object.defineProperty(values, id, { value: parsedValue, enumerable: true, configurable: true, writable: true });
+    if ((total += parsedValue.length) > INPUT_HANDOFF_TOTAL_VALUE_MAX_CHARS) throw fail();
   }
   const action = object(v.action);
   let parsed: InputHandoffAction;

@@ -572,7 +572,7 @@ export type RichSubmissionStatus = "idle" | "sending" | "sent" | "failed";
  * virtualization, and failed sends leave controls untouched for an explicit retry. */
 export class RichSubmissionController {
   private pending = new Set<string>();
-  private failed = new Set<string>();
+  private failed = new Map<string, string>();
   private listeners = new Set<() => void>();
   constructor(private memory: RichInteractionMemory) {}
   subscribe = (listener: () => void): (() => void) => {
@@ -584,7 +584,7 @@ export class RichSubmissionController {
   status(key: string, text: string | undefined): RichSubmissionStatus {
     if (this.pending.has(key)) return "sending";
     if (text !== undefined && this.memory.get(key).text === text) return "sent";
-    return this.failed.has(key) ? "failed" : "idle";
+    return text !== undefined && this.failed.get(key) === text ? "failed" : "idle";
   }
   async submit(key: string, text: string, send: RichMessageSender): Promise<void> {
     if (["sending", "sent"].includes(this.status(key, text))) return;
@@ -599,8 +599,8 @@ export class RichSubmissionController {
       this.memory.flushSync();
       await this.memory.flush();
     } catch {
-      this.failed.add(key);
-      if (this.failed.size > 256) this.failed.delete(this.failed.values().next().value!);
+      this.failed.set(key, text);
+      if (this.failed.size > 256) this.failed.delete(this.failed.keys().next().value!);
     } finally {
       this.pending.delete(key);
       this.notify();
