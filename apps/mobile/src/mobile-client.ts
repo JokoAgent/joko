@@ -3,7 +3,8 @@ import { allowsUnpinnedEndpoint, EndpointTrustError, isEndpointTrustError, obser
 import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./mobile-push-device-store";
 import { extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
-import { ExtensionPackageAction } from "@joko/contracts";
+import { DesktopVoiceConversationAction, ExtensionPackageAction } from "@joko/contracts";
+import type { MobilePartnerVoiceTransport } from "./mobile-partner-voice";
 import { COLLABORATION_WORKER_HARD_LIMIT_CODE, PAIRED_WORKER_SELECTION_CHANGED_CODE, ErrorInfoSchema, type ManagePairedWorkerRequest } from "@joko/contracts";
 import { assertExecutionSelection, mobileExecutionDevices, mobileExecutionTargets, mobilePairedOperation, mobilePairedOutcome, ownsMobilePairedOperation, pairedOwnerDigest, pairedWorkerOpen, pairedWorkerUpdate,
   placementRoute, type MobileWorkerDiscovery, type MobileWorkerPlacement } from "./mobile-paired-workers";
@@ -1853,6 +1854,95 @@ export class MobileClient {
         sessionId: result.sessionId, partnerId: current.partnerId, homeTargetId: current.homeTargetId };
       return result;
     } };
+  }
+
+  partnerVoiceTransport(carConnected: () => boolean): MobilePartnerVoiceTransport | undefined {
+    const credential = this.#credential;
+    const ownerKey = this.#partnerPrivateAuthorityKey(this.#state, carConnected());
+    if (this.#joinedTask || !credential || !ownerKey) return undefined;
+    return this.#partnerVoicePort(credential, ownerKey, () => this.#state.owner, retiring => {
+      if (this.#joinedTask || this.#credential !== credential || this.#partnerPrivateAuthorityKey(this.#state, retiring || carConnected()) !== ownerKey) {
+        throw new Error("The paired mobile voice owner changed.");
+      }
+    });
+  }
+
+  async carPlayVoiceTransport(carConnected: () => boolean, signal: AbortSignal): Promise<MobilePartnerVoiceTransport | undefined> {
+    const live = this.partnerVoiceTransport(carConnected);
+    if (live) return live;
+    const selected = () => this.#activeProfileId ?? this.#automaticProfileId;
+    const profile = this.#profiles.find(item => item.profileId === selected());
+    if (this.platform !== "ios" || !carConnected() || !profile) return undefined;
+    const check = (retiring = false) => {
+      if (this.#disposed || this.#joinedTask || !retiring && !carConnected() || selected() !== profile.profileId
+        || !this.#profiles.includes(profile) || this.#state.status === "revoked"
+        || this.#state.saved.some(row => row.profileId === profile.profileId && ["missing", "unreadable", "identity-conflict"].includes(row.credentialState))) {
+        throw new Error("The paired CarPlay owner changed.");
+      }
+    };
+    const loading = () => { signal.throwIfAborted(); check(); };
+    loading();
+    await this.storage.loadEndpointTransport?.(profile); loading();
+    rememberEndpointTrust(profile);
+    const node = await this.network.inspect(profile.origin, signal); loading();
+    if (node.serverId !== profile.serverId) throw new CredentialIdentityError();
+    const credential = await this.storage.loadCredential(profile.profileId); loading();
+    if (!credential || !credentialMatchesProfile(credential, profile)) throw new CredentialIdentityError();
+    const observed = await this.network.readOwner(credential, undefined, signal); loading();
+    this.#assertOwner(credential, observed, node);
+    const ownerKey = this.#pairedPartnerAuthorityKey(credential, node, observed.snapshot);
+    if (!ownerKey || observed.device.platform.toLowerCase() !== "ios") throw new CredentialIdentityError();
+    return this.#partnerVoicePort(credential, ownerKey, () => this.#state.owner ?? observed.snapshot, retiring => {
+      check(retiring);
+      if (this.#credential && (this.#credential.authKey !== credential.authKey
+        || this.#partnerPrivateAuthorityKey(this.#state, true) !== ownerKey)) throw new CredentialIdentityError();
+    });
+  }
+
+  #partnerVoicePort(credential: PairedCredential, ownerKey: string, snapshot: () => MobileState["owner"],
+    check: (retiring: boolean) => void): MobilePartnerVoiceTransport | undefined {
+    const control = this.network.controlPartnerVoice, list = this.network.listPartnerCatalog;
+    if (!control || !list) return undefined;
+    const assertCurrent = () => check(false);
+    return { ownerKey, profileId: credential.profileId, newId: () => this.newId(), assertCurrent, assertPaired: () => check(true),
+      waitForForeground: async signal => {
+        signal.throwIfAborted(); check(true);
+        if (this.#foreground) return;
+        await new Promise<void>((resolve, reject) => {
+          const finish = (error?: unknown) => {
+            this.#listeners.delete(changed); clearTimeout(timer); signal.removeEventListener("abort", cancel);
+            if (error) reject(error); else resolve();
+          };
+          const cancel = () => finish(new Error("The microphone prompt was cancelled."));
+          const changed = () => {
+            try { check(true); if (this.#foreground) finish(); } catch (error) { finish(error); }
+          };
+          const timer = setTimeout(cancel, 10_000);
+          this.#listeners.add(changed);
+          signal.addEventListener("abort", cancel, { once: true });
+        });
+      },
+      list: async signal => {
+        assertCurrent();
+        const catalog = await list.call(this.network, credential, signal);
+        assertCurrent();
+        return catalog.partners.flatMap(partner => {
+          if (partner.lifecycle !== "active" || partner.initializationState !== "ready" || !partner.canonicalSessionId || partner.pauseCleanupPending) return [];
+          const session = snapshot()?.sessions.find(row => row.sessionId === partner.canonicalSessionId);
+          const generation = session?.nativeBinding?.runtimeGeneration;
+          if (!session || !generation || session.archived) return [];
+          return [{ id: partner.partnerId, name: partner.displayName, sessionId: partner.canonicalSessionId, generation }];
+        });
+      },
+      control: async (target, request, signal) => {
+        const retiring = request.action === DesktopVoiceConversationAction.END;
+        check(retiring);
+        const session = snapshot()?.sessions.find(row => row.sessionId === target.sessionId);
+        if (!session || session.archived || session.nativeBinding?.runtimeGeneration !== target.generation) throw new Error("The Partner voice task changed.");
+        const value = await control.call(this.network, credential, target.id, request, signal);
+        check(retiring); return value;
+      }
+    };
   }
 
   partnerConversationTransport(): MobilePartnerConversationTransport | undefined {
@@ -4338,8 +4428,12 @@ export class MobileClient {
     const owner = state.owner;
     if (this.#disposed || !allowBackground && !this.#foreground || !credential || !node || !owner
       || state.status !== "connected" || state.activeProfileId !== credential.profileId
-      || this.#activeProfileId !== credential.profileId || state.origin !== credential.origin
-      || node.serverId !== credential.serverId || owner.server?.serverId !== credential.serverId
+      || this.#activeProfileId !== credential.profileId || state.origin !== credential.origin) return undefined;
+    return this.#pairedPartnerAuthorityKey(credential, node, owner);
+  }
+
+  #pairedPartnerAuthorityKey(credential: PairedCredential, node: NodeIdentity, owner: NonNullable<MobileState["owner"]>): string | undefined {
+    if (node.serverId !== credential.serverId || owner.server?.serverId !== credential.serverId
       || owner.server.apiVersion !== node.apiVersion) return undefined;
     const connections = owner.connections.filter((item) => item.connectionId === credential.connectionId);
     const devices = owner.devices.filter((item) => item.deviceId === credential.deviceId);

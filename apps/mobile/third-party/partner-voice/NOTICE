@@ -1,0 +1,4 @@
+Portions of the mobile full-duplex audio implementation, CarPlay scene and Expo shared-root integration are adapted from makecindy/cindy v0.1.155, commit 9e17d5bb9f61e85b27a743747276e4b1ffdcc319.
+Source: https://github.com/makecindy/cindy
+Licensed under the Apache License, Version 2.0. See LICENSE in this directory.
+Joko adaptations include the paired Partner transport, audio ownership, app identifiers, Keychain scope and system artwork.

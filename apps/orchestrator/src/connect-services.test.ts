@@ -184,6 +184,7 @@ describe("Connect service composition", () => {
 
     const expectedServices = [
       contract.DesktopVoiceConversationService,
+      contract.MobilePartnerVoiceService,
       contract.ServerAccessService,
       contract.ConnectionService,
       contract.AppDefaultModelService,

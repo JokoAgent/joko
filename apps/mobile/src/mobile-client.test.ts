@@ -132,6 +132,7 @@ import type { MobileExtension, MobileExtensionMainViewSurface } from "./mobile-e
 import { mobilePartnerProfileDraft } from "./mobile-partner-profile";
 import type { MobilePartnerTaskOutput, MobilePartnerTaskOutputs } from "./mobile-partner-task-outputs";
 import { profilePartner, profileSnapshot } from "./test/mobile-partner-profile";
+import { ControlDesktopVoiceConversationRequestSchema, ControlDesktopVoiceConversationResponseSchema, DesktopVoiceConversationAction } from "@joko/contracts";
 import type {
   MobileExtensionLibraryLocationValidation,
   MobileExtensionLibraryOverview,
@@ -4538,6 +4539,44 @@ describe("mobile Partner private authority", () => {
     await expect(first).rejects.toThrow(/may have been applied/u);
     await expect(active.load("partner-a", new AbortController().signal)).rejects.toThrow(/owner changed/u);
     expect(network.retryPartnerInitialization).toHaveBeenCalledOnce(); expect(network.listPartnerSessions).not.toHaveBeenCalled();
+  });
+
+  it("fences paired Partner voice to the current mobile owner and allows only the exact retirement after phone lock", async () => {
+    const network = fakeNetwork();
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: runtimeControlProjection() }));
+    network.listPartnerCatalog = vi.fn(async () => ({ directory: { revision: 1n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 2000 },
+      partners: [profilePartner, { ...profilePartner, partnerId: "paused", lifecycle: "paused" as const }] }));
+    network.controlPartnerVoice = vi.fn(async () => create(ControlDesktopVoiceConversationResponseSchema));
+    const app = client(network, memoryStorage(credential).storage); await app.start();
+    const port = app.partnerVoiceTransport(() => false)!;
+    const [target] = await port.list(new AbortController().signal);
+    expect(target).toMatchObject({ id: profilePartner.partnerId, sessionId: "session", generation: runtimeSession.nativeBinding?.runtimeGeneration });
+    const control = create(ControlDesktopVoiceConversationRequestSchema, { action: DesktopVoiceConversationAction.SNAPSHOT,
+      sessionId: target!.sessionId, sessionGeneration: target!.generation });
+    await port.control(target!, control); app.setForeground(false);
+    await expect(port.control(target!, control)).rejects.toThrow("owner changed");
+    const end = create(ControlDesktopVoiceConversationRequestSchema, { ...control, action: DesktopVoiceConversationAction.END, callId: "one", operationId: "start" });
+    await port.control(target!, end);
+    expect(network.controlPartnerVoice).toHaveBeenLastCalledWith(credential, profilePartner.partnerId, end, undefined);
+  });
+
+  it("restores only a verified automatic voice connection for a locked cold CarPlay launch", async () => {
+    const network = fakeNetwork(), iosDevice = create(DeviceSchema, { ...device, platform: "ios" });
+    network.readOwner = vi.fn(async () => ({ connection, device: iosDevice,
+      snapshot: create(SnapshotSchema, { ...runtimeControlProjection(), devices: [iosDevice] }) }));
+    network.listPartnerCatalog = vi.fn(async () => ({ directory: { revision: 1n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 2000 },
+      partners: [profilePartner] }));
+    network.controlPartnerVoice = vi.fn(async () => create(ControlDesktopVoiceConversationResponseSchema));
+    const storage = memoryStorage(credential).storage;
+    const app = new MobileClient(network, storage, { scan: async () => [] }, () => "id", "ios");
+    clients.push(app); app.setForeground(false); await app.start();
+    let connected = false;
+    expect(await app.carPlayVoiceTransport(() => connected, new AbortController().signal)).toBeUndefined();
+    expect(storage.loadCredential).not.toHaveBeenCalled(); connected = true;
+    const port = await app.carPlayVoiceTransport(() => connected, new AbortController().signal);
+    expect((await port!.list(new AbortController().signal))[0]?.id).toBe(profilePartner.partnerId);
+    expect(app.partnerDirectoryTransport()).toBeUndefined(); connected = false;
+    expect(() => port!.assertCurrent()).toThrow("CarPlay owner changed");
   });
 
   it("resolves paused Partner settings, requires fresh resume ownership and blocks a preflight retired in background", async () => {

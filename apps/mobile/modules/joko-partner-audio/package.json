@@ -1,0 +1,7 @@
+{
+  "name": "@joko/mobile-partner-audio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Full-duplex PCM audio for paired Partner calls.",
+  "peerDependencies": { "expo": "*" }
+}

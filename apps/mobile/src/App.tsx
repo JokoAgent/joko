@@ -7,6 +7,8 @@ import {
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileAdaptiveWindowProvider, useMobileAdaptiveWindow } from "./MobileAdaptiveWindow";
 import { MobileNavigationFrame } from "./MobileNavigationFrame";
+import { MobilePartnerVoiceSurface, useMobilePartnerVoice } from "./MobilePartnerVoiceSurface";
+import { mobilePartnerVoiceCopy } from "./mobile-partner-voice-copy";
 import { MobileTaskHeaderButtons } from "./MobileTaskHeaderChrome";
 import { MobileInboxClear } from "./mobile-inbox-clear";
 import { MobileReorderHandle } from "./MobileReorderHandle";
@@ -1075,6 +1077,7 @@ export function App() {
         return false;
       }}>
       <MobilePartnerAvatarProvider transport={client.partnerAvatarTransport()}>
+      <MobilePartnerVoiceSurface client={client} colors={colors} locale={locale.effectiveLocale} enabled={!updates.forced}>
       <MobileTaskActivityProvider client={client} state={state} foreground={foreground && !updates.forced} locale={locale.effectiveLocale} colors={colors} onManage={() => setPage("devices")}>
       <MobileMcpAppViewsProvider ownerKey={JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId, state.status])} bind={sessionId => client.mcpAppApi(sessionId)}>
       <MobileExtensionMailReaderProvider ownerKey={JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId, state.status, state.selectedId, page, foreground])}
@@ -1321,6 +1324,7 @@ export function App() {
       </View>
       </MobileExtensionCardsProvider></MobileExtensionMailReaderProvider></MobileMcpAppViewsProvider>
       </MobileTaskActivityProvider>
+      </MobilePartnerVoiceSurface>
       </MobilePartnerAvatarProvider>
       </MobileNavigationFrame>
       </MobileAdaptiveWindowProvider>
@@ -2537,6 +2541,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     return () => request.abort();
   }, [draftReady, groupCatalog?.ownerKey, draft.taskModelGroup?.groupId, draft.taskModelGroup?.revision, draft.taskModelGroup?.serverId]);
   const voiceTransport = client.newTaskVoiceTransport(draft.targetId);
+  const partnerCallActive = useMobilePartnerVoice()?.active === true;
   const sessionMentionControls = client.newTaskSessionMentionControls(draft.targetId);
   const workspaceMentionControls = client.newTaskWorkspaceMentionControls(draft.targetId);
   const attachmentControls = client.newTaskAttachmentControls(draft.targetId);
@@ -2724,7 +2729,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     speakerFilter: true,
     draftOwnerKey: profileId === undefined ? undefined : `new-task\u001f${profileId}`,
     enabled: ownerReady && targetAvailable && state.status === "connected" && !state.busy
-      && !mentionBusy && !attachmentBusy && retained === undefined,
+      && !partnerCallActive && !mentionBusy && !attachmentBusy && retained === undefined,
     readDraft: () => draftRef.current.input,
     readSelection: () => selectionRef.current,
     writeDraft: (input, selection, persist) => {
@@ -4238,6 +4243,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const queueViewportRef = useRef<View>(null);
   const partnerConversationTransport = client.partnerConversationTransport();
   const partnerIdentity = useMobilePartnerIdentity(partnerConversationTransport);
+  const partnerCall = useMobilePartnerVoice();
   const partnerGlanceApi = useMemo(() => partnerConversationTransport ? client.partnerAutonomyApi?.(partnerConversationTransport.ownerKey) : undefined,
     [client, partnerConversationTransport?.ownerKey, state.status]);
   const partnerGlanceHomeApi = useMemo(() => partnerConversationTransport ? client.partnerHomeApi() : undefined, [client, partnerConversationTransport?.ownerKey, state.status]);
@@ -5478,7 +5484,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     draftOwnerKey: draftIdentityKey,
     permissionPromptConnection: Platform.OS === "android" && state.taskSource?.kind !== "joined"
       && (state.status === "connected" || state.status === "connecting") ? state.status : undefined,
-    enabled: composerOwnerReady && queueEdit === undefined && interactions.length === 0 && !conversationShare.active
+    enabled: composerOwnerReady && !partnerCall?.active && queueEdit === undefined && interactions.length === 0 && !conversationShare.active
       && state.status === "connected" && !state.busy && !composerOperationPending && !attachmentBusy,
     readDraft: () => composerDraftRef.current,
     readSelection: () => composerSelectionRef.current,
@@ -7591,6 +7597,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         modelId={usageModelId} providerName={usageProvider.displayName} loading={taskAccountUsage.loading}
         failed={taskAccountUsage.failed} now={taskAccountUsage.now} colors={colors} locale={locale} />}
       actions={([
+        ...(partnerIdentity.partner && partnerCall ? [{ id: "partner-voice" as const, label: mobilePartnerVoiceCopy(locale).title,
+          onPress: () => partnerCall.open(partnerIdentity.partner!.partnerId),
+          disabled: state.status !== "connected" || state.busy || attachmentBusy || voice.busy }] : []),
         ...(partnerIdentity.partner && partnerGlanceApi ? [{ id: 'partner-glance' as const, label: locale === 'zh-CN' ? '近况' : 'At a glance',
           onPress: () => setPartnerGlanceOwner(partnerConversationTransport?.ownerKey), disabled: state.status !== 'connected' || state.busy || voice.busy }] : []),
         ...(partnerIdentity.partner ? [{ id: 'reply-quotes' as const, label: locale === 'zh-CN' ? `${quoteDisplay.visible ? '隐藏' : '显示'}引用` : `${quoteDisplay.visible ? 'Hide' : 'Show'} reply quotes`,

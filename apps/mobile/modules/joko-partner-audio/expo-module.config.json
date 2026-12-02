@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "podspecPath": "./ios/JokoPartnerAudio.podspec", "modules": ["JokoPartnerAudioModule"] },
+  "android": { "modules": ["app.joko.partneraudio.JokoPartnerAudioModule"] }
+}

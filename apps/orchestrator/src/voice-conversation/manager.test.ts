@@ -6,7 +6,7 @@ import { create, type MessageInitShape } from '@bufbuild/protobuf';
 import { Code, createClient, createRouterTransport } from '@connectrpc/connect';
 import * as contract from '@joko/contracts';
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from '@joko/contracts/desktop-bootstrap';
-import { OperationalStore } from '@joko/store';
+import { OperationalStore, PartnerStore } from '@joko/store';
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from '@joko/testkit';
 import { expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -16,6 +16,7 @@ import { ConnectionManager } from '../connection-manager.js';
 import { SessionHost } from '../session-host.js';
 import type { ModelRouteCatalog } from '../personalization-inference.js';
 import { createDesktopVoiceConversationService } from './connect-service.js';
+import { createMobilePartnerVoiceService } from './mobile-service.js';
 import { DesktopVoiceConversationManager } from './manager.js';
 import { SpeechModelCatalog } from './models.js';
 import { officialRealtimeProtocol, realtimeModelAllowed } from './realtime-protocol.js';
@@ -50,7 +51,7 @@ async function fixture(speechModelId?: string, reconnectDelays?: readonly number
     rpc().controlDesktopVoiceConversation({ ...base, action, ...input }, { headers });
   const start = (callId = 'call-one', playbackOnly = false) => control(contract.DesktopVoiceConversationAction.START,
     { callId, operationId: `start-${callId}`, selection: speech, playbackOnly });
-  return { root, store, connections, desktop, host, adapter, reference, headers, base, speech, infer, fetcher, control, start, rpc,
+  return { root, store, connections, desktop, host, adapter, reference, headers, base, speech, infer, fetcher, control, start, rpc, manager,
     rotate: () => { credentialGeneration = 'replacement'; }, disable: () => { enabled = false; },
     speechRoute: (baseUrl: string) => { speechBaseUrl = baseUrl; credentialGeneration = randomUUID(); },
     restart: () => { manager.close(); manager = new DesktopVoiceConversationManager({ store, host, models: new SpeechModelCatalog(store, routes), companion, infer, fetch: fetcher, reconnectDelays }); },
@@ -83,6 +84,64 @@ async function localRealtimeCall(delays?: readonly number[], handshakeAllowed?: 
     await new Promise<void>(resolve => server.close(() => resolve()));
   } };
 }
+
+it('carries paired mobile audio over the host WebSocket and retires the original call when the phone is revoked', async () => {
+  const f = await localRealtimeCall(), A = contract.DesktopVoiceConversationAction;
+  const partners = new PartnerStore(':memory:');
+  try {
+    const profile = partners.createPartner({ requestId: 'original-voice-partner', expectedDirectoryRevision: partners.directoryState().revision,
+      displayName: 'Ada', avatar: 'orbit', identitySource: 'You are Ada.', templateId: 'general',
+      usesDirectoryDefaults: false, capabilities: { modelChain: [{ ...f.reference, effort: 'medium', fastMode: false }], permissionMode: 'ask', planMode: false, inputHandoff: true } });
+    const bound = partners.bindCanonicalSession({ partnerId: profile.id, expectedRevision: profile.revision, expectedProfileVersion: profile.profileVersion, sessionId: f.base.sessionId });
+    partners.markReady(bound.id, bound.revision);
+    const rpc = createClient(contract.MobilePartnerVoiceService, createRouterTransport(router => router.service(contract.MobilePartnerVoiceService,
+      createMobilePartnerVoiceService({ connections: f.connections, store: f.store, partners, desktopVoiceConversation: f.manager }))));
+    const pair = () => {
+      const challenge = f.connections.issuePairing('Phone', { defaultName: 'Paired phone', platform: 'ios', kind: 'mobile' });
+      return f.connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: 'Mobile' });
+    };
+    const phone = pair(), other = pair(), callId = 'mobile-duplex';
+    const control = (key: string, action: contract.DesktopVoiceConversationAction, input: MessageInitShape<typeof contract.ControlDesktopVoiceConversationRequestSchema> = {}) =>
+      rpc.controlMobilePartnerVoice({ partnerId: profile.id, control: { sessionId: f.base.sessionId, sessionGeneration: f.base.sessionGeneration, action, callId, ...input } },
+        { headers: { authorization: 'Bearer ' + key } });
+    let frames = 0, closed = false, credential = '';
+    f.server.on('connection', (peer, request) => {
+      credential = request.headers.authorization ?? '';
+      peer.on('close', () => { closed = true; });
+      peer.on('message', raw => {
+        const event = JSON.parse(raw.toString());
+        if (event.type === 'session.update') peer.send(JSON.stringify({ type: 'session.updated' }));
+        if (event.type === 'input_audio_buffer.append') {
+          frames++;
+          peer.send(JSON.stringify({ type: 'response.created', response: { id: 'reply' } }));
+          peer.send(JSON.stringify({ type: 'response.output_audio.delta', response_id: 'reply', item_id: 'answer', content_index: 0, delta: 'AQACAA==' }));
+        }
+      });
+    });
+    const speech = { ...f.reference, modelId: 'temporarily-offline', protocol: 'openai', voice: 'alloy', speed: 1.4 };
+    const preference = { sentencePlayback: true, conversation: speech, playback: speech, revision: 3 };
+    const realtime = { ...f.speech, protocol: 'openai-realtime' };
+    f.store.setSetting('session', f.base.sessionId, 'desktop.voice-conversation.v1', preference);
+    await control(phone.authKey, A.SAVE_PREFERENCE, { operationId: 'save-mobile', preference: { realtime, revision: 3n } });
+    const clear = { operationId: 'clear-mobile', preference: { revision: 4n } };
+    await control(phone.authKey, A.SAVE_PREFERENCE, clear); await control(phone.authKey, A.SAVE_PREFERENCE, clear);
+    expect(f.store.findSetting('session', f.base.sessionId, 'desktop.voice-conversation.v1')?.value).toEqual({ ...preference, revision: 5 });
+    await expect(control(phone.authKey, A.SAVE_PREFERENCE, { operationId: 'stale-mobile', preference: { realtime, revision: 3n } })).rejects.toMatchObject({ code: Code.Aborted });
+    const started = await control(phone.authKey, A.START, { operationId: 'start-mobile-duplex', selection: realtime });
+    expect(started.state?.call?.callId).toBe(callId); expect(credential).toBe('Bearer private-speech-key');
+    const input = { audioSequence: 1n, microphonePcm: new Uint8Array(3200) };
+    await expect(control(other.authKey, A.REALTIME_INPUT, input)).rejects.toBeDefined();
+    await expect(control(f.desktop.authKey, A.REALTIME_INPUT, input)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await control(phone.authKey, A.REALTIME_INPUT, input); await control(phone.authKey, A.REALTIME_INPUT, input);
+    const output = (await control(phone.authKey, A.REALTIME_READ, { audioSequence: 1n })).state;
+    expect(frames).toBe(1); expect(output?.sampleRate).toBe(24_000);
+    expect(output?.pcm).toEqual(Uint8Array.of(1, 0, 2, 0));
+    f.connections.revoke(phone.connection.id);
+    await expect(control(phone.authKey, A.REALTIME_INPUT, { ...input, audioSequence: 2n })).rejects.toBeDefined();
+    await vi.waitFor(() => expect(closed).toBe(true), { timeout: 3000 });
+    expect((await control(other.authKey, A.SNAPSHOT)).state?.call?.endedAtMs).toBeDefined();
+  } finally { await f.close(); partners.close(); }
+});
 
 it('resumes the original realtime call with its history and handoffs, dropping unconfirmed PCM and tool calls', async () => {
   const f = await localRealtimeCall([180, 50, 50]), A = contract.DesktopVoiceConversationAction;

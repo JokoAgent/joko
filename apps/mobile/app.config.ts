@@ -37,6 +37,7 @@ export default function mobileExpoConfig({ config }: ConfigContext): ExpoConfig 
     ...config,
     name,
     slug,
+    ...(process.env.JOKO_MOBILE_CARPLAY === "1" ? { plugins: [...(config.plugins ?? []), ["./plugins/with-carplay.cjs", { enabled: true }]] as ExpoConfig["plugins"] } : {}),
     android: {
       ...config.android,
       ...(googleServicesFile === undefined ? {} : { googleServicesFile }),

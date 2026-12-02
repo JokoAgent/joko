@@ -256,6 +256,14 @@ jobs:
           pnpm --filter @joko/adapter-pi exec vitest run src/adapter.test.ts -t 'does not adopt a Pi HTML export'
           pnpm --filter @joko/adapter-pi exec vitest run src/config.test.ts src/model-catalog-additions.test.ts
           pnpm --filter @joko/orchestrator exec vitest run src/provider-model-discovery.test.ts src/credential-manager.test.ts src/partner-home-inference.test.ts
+      - name: Verify paired Partner calls, car and phone lifecycle, and the installed Expo entry
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run src/voice-conversation/mobile-service.test.ts src/voice-conversation/manager.test.ts
+          pnpm --filter @joko/mobile exec vitest run src/mobile-partner-voice.test.ts src/mobile-realtime-audio.test.ts
+          pnpm --filter @joko/mobile exec vitest run src/mobile-client.test.ts -t 'fences paired Partner voice|locked cold CarPlay'
+          node --test apps/mobile/scripts/partner-carplay-config.test.cjs
       - name: Verify group navigation, acknowledged reactions and mobile inbox dispositions
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

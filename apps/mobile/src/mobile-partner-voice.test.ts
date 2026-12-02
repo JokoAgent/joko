@@ -1,0 +1,144 @@
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { ControlDesktopVoiceConversationResponseSchema as Reply, DesktopVoiceConversationAction as Action,
+  type ControlDesktopVoiceConversationRequest as Request } from "@joko/contracts";
+import { describe, expect, it, vi } from "vitest";
+import { MobilePartnerVoice, type MobilePartnerVoiceTransport, type PartnerAudio } from "./mobile-partner-voice";
+import { MobilePartnerCarPlay } from "./mobile-partner-carplay";
+import type { CarPlayBinding } from "./mobile-carplay-native";
+import { mobileVoiceExitIntent } from "./mobile-partner-voice-exit";
+
+type Fields = MessageInitShape<typeof Reply>;
+const partner = { id: "ada", name: "Ada", sessionId: "task", generation: 3n };
+const realtime = { backendId: "pi", providerId: "provider", modelId: "realtime", protocol: "openai-realtime", voice: "marin" };
+function fixture() {
+  let next = 0, send!: (pcm: Uint8Array) => void, deliver!: (fields: Fields) => void;
+  const call = { callId: "id-1", sessionId: "task", sessionGeneration: 3n, turns: [] as { id: string; role: string; text: string; complete: boolean }[] };
+  const audio = { permission: vi.fn<PartnerAudio["permission"]>(async () => true), start: vi.fn(async (_id, _car, onAudio) => { send = onAudio; }),
+    stop: vi.fn(async () => {}), play: vi.fn(async () => {}), mute: vi.fn(async () => {}), background: vi.fn(async () => {}),
+    interrupt: vi.fn(async () => ({ itemId: "output", contentIndex: 1, sampleOffset: 480 })) } satisfies PartnerAudio;
+  const control = vi.fn<MobilePartnerVoiceTransport["control"]>(async (_target, request, signal) => {
+    if (request.action === Action.REALTIME_READ) return new Promise((resolve, reject) => {
+      const cancel = () => reject(new Error("aborted")); signal?.addEventListener("abort", cancel, { once: true });
+      deliver = fields => { signal?.removeEventListener("abort", cancel); resolve(create(Reply, {
+        sampleRate: 24_000, audioSequence: request.audioSequence, ...fields })); };
+    });
+    if (request.action === Action.REALTIME_INPUT) return create(Reply, { accepted: true, audioSequence: request.audioSequence });
+    return create(Reply, { preference: { revision: 4n, realtime }, realtimeModels: [{ ...realtime, displayName: "Duplex" }], call });
+  });
+  const port: MobilePartnerVoiceTransport = { ownerKey: "profile/phone", assertCurrent: vi.fn(), list: async () => [partner],
+    newId: () => "id-" + ++next, control };
+  const voice = new MobilePartnerVoice(audio);
+  const requests = (action: Action): Request[] => control.mock.calls.map(args => args[1]).filter(item => item.action === action);
+  return { voice, audio, call, port, control, requests, send: (bytes: Uint8Array) => send(bytes), read: (fields: Fields) => deliver(fields) };
+}
+describe("mobile Partner duplex call", () => {
+  it("waits for the original phone to resume after a microphone prompt and never admits a denied or retired call", async () => {
+    for (const outcome of ["granted", "denied", "switched"] as const) {
+      const f = fixture();
+      let permit!: (allowed: boolean) => void, resume!: () => void;
+      f.audio.permission.mockImplementationOnce(async (_car, _signal, prompting) => {
+        prompting!(); return new Promise(resolve => { permit = resolve; });
+      });
+      const port = { ...f.port, assertPaired: vi.fn(), waitForForeground: vi.fn(async () => new Promise<void>(resolve => { resume = resolve; })) };
+      await f.voice.prepare(port, partner);
+      const opening = f.voice.start();
+      await f.voice.lifecycle(false, false); f.voice.assertAuthority();
+      expect(port.assertPaired).toHaveBeenCalledOnce();
+      expect(f.requests(Action.START)).toHaveLength(0);
+      permit(outcome !== "denied");
+      if (outcome !== "denied") {
+        await vi.waitFor(() => expect(port.waitForForeground).toHaveBeenCalledOnce());
+        if (outcome === "switched") f.voice.clear();
+        resume();
+      }
+      if (outcome === "granted") {
+        await opening; expect(f.audio.start).toHaveBeenCalledOnce();
+        await f.voice.lifecycle(false, false); expect(f.requests(Action.END)).toHaveLength(1);
+      } else {
+        await expect(opening).rejects.toThrow(); expect(f.requests(Action.START)).toHaveLength(0);
+        expect(f.requests(Action.END)).toHaveLength(0); expect(f.audio.start).not.toHaveBeenCalled();
+      }
+    }
+  });
+  it("coalesces mobile PCM, retains the newest half second and retries an ambiguous receipt with identical bytes and sequence", async () => {
+    const f = fixture(); await f.voice.prepare(f.port, partner); await f.voice.start();
+    let lost!: () => void;
+    f.control.mockImplementationOnce(async () => new Promise((_resolve, reject) => {
+      lost = () => reject(new ConnectError("receipt lost", Code.Unavailable));
+    }));
+    f.send(new Uint8Array(1280)); expect(f.requests(Action.REALTIME_INPUT)).toHaveLength(0);
+    f.send(new Uint8Array(1280));
+    for (let frame = 1; frame <= 10; frame++) f.send(new Uint8Array(3200).fill(frame));
+    expect(f.requests(Action.REALTIME_INPUT)).toHaveLength(1);
+    lost(); await vi.waitFor(() => expect(f.requests(Action.REALTIME_INPUT)).toHaveLength(3));
+    const [first, retry, recent] = f.requests(Action.REALTIME_INPUT);
+    expect(retry).toBe(first); expect(recent?.audioSequence).toBe(2n);
+    expect(recent?.microphonePcm).toHaveLength(16_000);
+    expect([0, 3200, 6400, 9600, 12800].map(offset => recent!.microphonePcm[offset])).toEqual([6, 7, 8, 9, 10]);
+    await f.voice.end();
+  });
+  it("uses the original Partner and preference, sequences bounded microphone PCM, plays host PCM and interrupts at native position", async () => {
+    const f = fixture();
+    await f.voice.prepare(f.port, partner); await f.voice.select(f.voice.state.models[0]!, "cedar");
+    expect(f.requests(Action.SAVE_PREFERENCE)[0]?.preference?.revision).toBe(4n);
+    await f.voice.start();
+    f.send(new Uint8Array(20_000)); await vi.waitFor(() => expect(f.requests(Action.REALTIME_INPUT)).toHaveLength(2));
+    expect(f.requests(Action.REALTIME_INPUT).map(r => [r.sessionId, r.callId, r.audioSequence, r.microphonePcm.length]))
+      .toEqual([["task", "id-1", 1n, 16_000], ["task", "id-1", 2n, 4000]]);
+    f.read({ pcm: Uint8Array.of(3, 0), realtimePlayback: { itemId: "output", contentIndex: 1, sampleOffset: 456 } });
+    await vi.waitFor(() => expect(f.audio.play).toHaveBeenCalledOnce());
+    await f.voice.interrupt(); expect(f.requests(Action.INTERRUPT)[0]?.realtimePlayback?.sampleOffset).toBe(480);
+    await f.voice.mute(); f.send(Uint8Array.of(4, 0)); expect(f.requests(Action.REALTIME_INPUT)).toHaveLength(2);
+    await f.voice.promote("utterance"); expect(f.requests(Action.PROMOTE)[0]?.inputId).toBe("utterance");
+    await f.voice.lifecycle(false, false);
+    expect(f.requests(Action.END)[0]).toMatchObject({ sessionId: "task", sessionGeneration: 3n, callId: "id-1", operationId: "id-2" });
+    expect(f.audio.stop).toHaveBeenCalledWith("id-1");
+  });
+  it("cancels the original start across an owner switch and never opens a late microphone", async () => {
+    const f = fixture(); await f.voice.prepare(f.port, partner);
+    let finish!: () => void;
+    f.control.mockImplementationOnce(async () => new Promise(resolve => { finish = () => resolve(create(Reply)); }));
+    const opening = f.voice.start(); await vi.waitFor(() => expect(f.requests(Action.START)).toHaveLength(1));
+    f.voice.clear(); await f.voice.prepare({ ...f.port, ownerKey: "new" }, { ...partner, id: "new" });
+    finish(); await expect(opening).rejects.toThrow(); expect(f.audio.start).not.toHaveBeenCalled();
+    expect(f.requests(Action.END)).toHaveLength(1); expect(f.voice.state.partner?.id).toBe("new");
+  });
+  it("holds the original call while a car is connected, stops on detach and rejects invalid playback receipts", async () => {
+    const f = fixture(); await f.voice.prepare(f.port, partner, true); await f.voice.start();
+    await f.voice.lifecycle(false, true); expect(f.audio.background).toHaveBeenCalledWith(true); expect(f.audio.stop).not.toHaveBeenCalled();
+    await f.voice.lifecycle(true, false); expect(f.requests(Action.END)).toHaveLength(1);
+    await f.voice.prepare(f.port, partner); await f.voice.start(); f.read({ audioSequence: 300n });
+    await vi.waitFor(() => expect(f.voice.state.phase).toBe("error")); expect(f.audio.play).not.toHaveBeenCalled();
+  });
+  it("uses a cancellable farewell only for a completed original user turn", async () => {
+    const f = fixture(); await f.voice.prepare(f.port, partner); await f.voice.start();
+    f.call.turns.push({ id: "t1", role: "user", text: "晚安。", complete: true });
+    f.read({}); await vi.waitFor(() => expect(f.voice.state.farewellSeconds).toBe(5));
+    f.voice.keepTalking(); expect(f.voice.state.farewellSeconds).toBeUndefined();
+    expect(mobileVoiceExitIntent("请把“挂断电话”写进任务")).toBeNull(); expect(mobileVoiceExitIntent("挂断电话")).toBe("command");
+    await f.voice.end();
+  });
+  it("shows a locked cold start, requires the paired scene command and drops detached commands", async () => {
+    const f = fixture();
+    const listeners = new Map<string, (event: any) => void>();
+    let unlocked = false, scope = "";
+    const native = { enabled: true, markReady: vi.fn(async () => {}), prepareConnectionCredentials: async () => unlocked,
+      getConnection: async () => ({ connected: true, active: true }), attach: async (id: string) => { scope = id; }, detach: vi.fn(async () => {}),
+      configure: vi.fn(async () => {}), update: vi.fn(async () => {}), setMuted: vi.fn(async () => {}), setTranscript: vi.fn(async () => {}),
+      addListener: (name: string, callback: (event: any) => void) => { listeners.set(name, callback); return { remove: () => listeners.delete(name) }; }
+    } as unknown as CarPlayBinding;
+    const resolve = vi.fn(async () => f.port);
+    const bridge = new MobilePartnerCarPlay(native, f.voice, resolve, () => false, "scene");
+    await bridge.mount(); await vi.waitFor(() => expect(native.configure).toHaveBeenCalledWith(scope, [], "", "unlock"));
+    expect(resolve).not.toHaveBeenCalled();
+    unlocked = true; listeners.get("protectedData")?.({});
+    await vi.waitFor(() => expect(native.update).toHaveBeenCalledWith(scope, "ready"));
+    listeners.get("command")?.({ scope: "old", action: "start" }); expect(f.requests(Action.START)).toHaveLength(0);
+    listeners.get("command")?.({ scope, action: "start" }); await vi.waitFor(() => expect(f.audio.start).toHaveBeenCalledOnce());
+    expect(f.audio.permission).toHaveBeenCalledWith(true, expect.any(AbortSignal), expect.any(Function));
+    listeners.get("connection")?.({ connected: false }); await vi.waitFor(() => expect(f.requests(Action.END)).toHaveLength(1));
+    listeners.get("command")?.({ scope, action: "start" }); expect(f.requests(Action.START)).toHaveLength(1);
+    bridge.dispose(); expect(listeners.size).toBe(0);
+  });
+});

@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { randomUUID } from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
+import { mobileCarPlay, restoreOrdinaryCredentialProtection } from "./mobile-carplay-native";
 import { createMobileStorage, type MobilePlainStorageDriver } from "./connection-storage";
 import { MobilePartnerCreationReceipts } from "./mobile-partner-creation-receipts";
 import { MobilePartnerDeletionReceipts } from "./mobile-partner-deletion";
@@ -40,11 +41,16 @@ export const mobilePlainStorage: MobilePlainStorageDriver & {
   multiRemove: (keys: readonly string[]) => AsyncStorage.multiRemove([...keys])
 };
 
+const pairedCredentialSlot = /^joko\.mobile\.connection-credential\.v1\.[a-zA-Z0-9_-]{1,128}$/u;
 export const mobileSecureStorage = {
   isAvailable: () => SecureStore.isAvailableAsync(),
-  getItem: (key: string) => SecureStore.getItemAsync(key),
+  getItem: async (key: string) => {
+    if (pairedCredentialSlot.test(key)) await restoreOrdinaryCredentialProtection();
+    return SecureStore.getItemAsync(key);
+  },
   setItem: (key: string, value: string) => SecureStore.setItemAsync(key, value, {
-    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY
+    keychainAccessible: pairedCredentialSlot.test(key) && mobileCarPlay()
+      ? SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY : SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY
   }),
   removeItem: (key: string) => SecureStore.deleteItemAsync(key)
 };
