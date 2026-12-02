@@ -1,5 +1,6 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { ListTaskModelGroupsResponseSchema, PreviewTaskModelGroupRequestSchema, PreviewTaskModelGroupResponseSchema } from "@joko/contracts";
+import { mobileTaskModelGroupChoice } from "./mobile-task-model-groups";
 import { EventCursorSchema, GetProviderUsageRequestSchema, GetProviderUsageResponseSchema, JOKO_API_VERSION,
   StreamEventsRequestSchema, StreamEventsResponseSchema, UnregisterMobilePushRequestSchema, UnregisterMobilePushResponseSchema } from "@joko/contracts";
 import { ListPartnerTaskOutputsRequestSchema, ListPartnerTaskOutputsResponseSchema,
@@ -813,7 +814,8 @@ describe("mobile Partner catalog network", () => {
       if (path.endsWith("/GetPartnerDirectory")) return new Response(toBinary(GetPartnerDirectoryResponseSchema,
         create(GetPartnerDirectoryResponseSchema, { directory })), { headers });
       if (path.endsWith("/ListTaskModelGroups")) return new Response(toBinary(ListTaskModelGroupsResponseSchema,
-        create(ListTaskModelGroupsResponseSchema, { config: { revision: 7n, groups: [{ groupId: "work", name: "Work" }] } })), { headers });
+        create(ListTaskModelGroupsResponseSchema, { config: { revision: 7n, groups: [{ groupId: "work", name: "Work" }] },
+          automaticGroups: [{ groupId: "auto-provider-smart", name: "OpenAI · Model" }] })), { headers });
       if (path.endsWith("/PreviewTaskModelGroup")) {
         expect(fromBinary(PreviewTaskModelGroupRequestSchema, new Uint8Array(init?.body as Uint8Array)).selection)
           .toMatchObject({ groupId: "work", expectedRevision: 7n, hasImages: true });
@@ -830,7 +832,11 @@ describe("mobile Partner catalog network", () => {
       })), { headers });
     });
     try {
-      await expect(mobileNetwork.getPartnerProfileOptions!(credential)).resolves.toMatchObject({ revision: 4n, modelGroups: { revision: "7", groups: [{ id: "work", name: "Work" }] } });
+      await expect(mobileNetwork.getPartnerProfileOptions!(credential)).resolves.toMatchObject({ revision: 4n, modelGroups: { revision: "7",
+        groups: [{ id: "work", name: "Work" }, { id: "auto-provider-smart", name: "OpenAI · Model" }] } });
+      const auto = { groupId: "auto-provider-" + "7".repeat(40), revision: "0" };
+      expect(mobileTaskModelGroupChoice(auto)).toEqual(auto);
+      expect(() => mobileTaskModelGroupChoice({ groupId: "work", revision: "0" })).toThrow();
       await expect(mobileNetwork.previewTaskModelGroup!(credential, { groupId: "work", revision: "7" }, true))
         .resolves.toEqual({ backendId: "remote", providerId: "exact", modelId: "vision", supportsImages: true });
       const draft = { ...mobilePartnerProfileDraft(profilePartner), displayName: "Ada Two", capabilities: { ...profilePartner.capabilities, inputHandoff: false } };

@@ -1,3 +1,5 @@
+import { validTaskModelGroupRevision } from "@joko/contracts";
+
 export interface MobileTaskModelGroupCatalog {
   readonly revision: string;
   readonly groups: readonly { readonly id: string; readonly name: string }[];
@@ -28,7 +30,8 @@ export interface MobileTaskModelGroupTransport extends MobileGroupCatalogTranspo
 export function mobileTaskModelGroupChoice(value: unknown): MobileTaskModelGroupChoice {
   if (!value || typeof value !== "object" || !("groupId" in value) || typeof value.groupId !== "string"
     || !value.groupId.trim() || value.groupId !== value.groupId.trim() || value.groupId.length > 96
-    || !("revision" in value) || typeof value.revision !== "string" || !/^[1-9]\d{0,19}$/.test(value.revision)
+    || !("revision" in value) || typeof value.revision !== "string" || !/^(?:0|[1-9]\d{0,19})$/.test(value.revision)
+    || !validTaskModelGroupRevision(value.groupId, BigInt(value.revision))
     || BigInt(value.revision) > 0xffffffffffffffffn) throw new Error("Select a current task model group.");
   return { groupId: value.groupId, revision: value.revision };
 }

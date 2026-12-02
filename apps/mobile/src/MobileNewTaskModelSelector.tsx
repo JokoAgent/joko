@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { ModelSourceKind, decodeModelSpeed, type Snapshot } from "@joko/contracts";
+import { ModelSourceKind, decodeModelSpeed, foldDuplicateSubscriptionModels, type Snapshot } from "@joko/contracts";
 import { resolveMobileModelSpeed } from "./mobile-runtime-controls";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
@@ -80,7 +80,7 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
             {quota?.weekly && <MobileModelAccountQuota quota={quota} colors={colors} />}
           </Pressable>;
         })}
-        {matching.map(model => {
+        {foldDuplicateSubscriptionModels(matching, value).map(model => {
           const quota = quotaFor(model);
           return <Pressable key={model.key} disabled={busy || disabled} accessibilityRole="radio"
             accessibilityState={{ selected: route?.key === model.key }}

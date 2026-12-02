@@ -1318,6 +1318,7 @@ export function registerConnectServices(router: ConnectRouter, application: Orch
   if (application.providerGroups) router.service(contract.ProviderGroupService, createProviderGroupConnectService({ ...application.providerGroups.connectOptions(context => {
     const connection = application.connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
     return { id: connection.id, trust: "owner", management: true,
+      refreshTaskModelSources: async () => { await application.hostedAgentSources?.refresh(connection); },
       assertCurrent: () => { context.signal.throwIfAborted(); application.connections.fence(connection); } };
   }), taskModelGroupSwitch: (request, signal) => application.sessionHost.getTaskModelGroupSwitch(request, signal),
     taskAccountUsage: async (sessionId, generation, signal) => {
@@ -18776,7 +18777,7 @@ async function dispatchMutation(
       const model = payload.value.model;
       const requestedModel = model?.model;
       const taskModelGroup = payload.value.taskModelGroup;
-      if (taskModelGroup !== undefined && (!taskModelGroup.groupId.trim() || taskModelGroup.expectedRevision < 1n
+      if (taskModelGroup !== undefined && (!taskModelGroup.groupId.trim() || !contract.validTaskModelGroupRevision(taskModelGroup.groupId, taskModelGroup.expectedRevision)
         || payload.value.provisionalDraftId || payload.value.reuseProvisionalSessionId || catalogImport !== undefined
         || nativeStart !== undefined && (nativeStart.case !== "newSession" || nativeStart.value.parentNativeReference !== ""))) {
         throw invalidArgument("A model group requires a fresh ordinary task and its saved revision.");

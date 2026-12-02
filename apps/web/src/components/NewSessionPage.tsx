@@ -1,5 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
-import type { ListTaskModelGroupsResponse, PreviewTaskModelGroupResponse } from "@joko/contracts";
+import { automaticTaskProviderGroupPrefix, selectableTaskModelGroupConfig, type ListTaskModelGroupsResponse, type PreviewTaskModelGroupResponse } from "@joko/contracts";
 import { resolveModelSpeed } from "../model-speed.js";
 import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
 import { WorktreeBranchSync } from "./WorktreeBranchSync.js";
@@ -789,18 +789,20 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     return () => request.abort();
   }, [taskModelsApi, taskModelGroupsAllowed, taskModelGroupScope]);
   const groupList = taskModelGroupsAllowed && taskModelGroupList?.scope === taskModelGroupScope ? taskModelGroupList.value : undefined;
-  const targetModelGroup = groupList?.config?.groups.find(group => group.groupId === taskModelGroupId);
+  const selectableGroups = groupList && selectableTaskModelGroupConfig(groupList)?.groups;
+  const targetModelGroup = selectableGroups?.find(group => group.groupId === taskModelGroupId);
+  const selectedGroupId = targetModelGroup?.groupId ?? (groupList?.config && taskModelGroupId?.startsWith(automaticTaskProviderGroupPrefix) ? taskModelGroupId : undefined);
   const groupRevision = groupList?.config?.revision;
   const groupHasImages = attachments.some(attachment => attachment.kind === "image") || browserComments.length > 0;
-  const groupPreviewKey = JSON.stringify([taskModelGroupScope, targetModelGroup?.groupId, groupRevision?.toString(), groupHasImages]);
+  const groupPreviewKey = JSON.stringify([taskModelGroupScope, selectedGroupId, groupRevision?.toString(), groupHasImages]);
   const groupPreview = taskModelGroupPreview?.key === groupPreviewKey ? taskModelGroupPreview.value : undefined;
   useEffect(() => {
-    if (!taskModelsApi || !targetModelGroup || groupRevision === undefined) return;
+    if (!taskModelsApi || !selectedGroupId || groupRevision === undefined) return;
     const request = new AbortController();
-    void taskModelsApi.preview({ groupId: targetModelGroup.groupId, expectedRevision: groupRevision, hasImages: groupHasImages }, request.signal)
+    void taskModelsApi.preview({ groupId: selectedGroupId, expectedRevision: groupRevision, hasImages: groupHasImages }, request.signal)
       .then(value => { if (!request.signal.aborted) setTaskModelGroupPreview({ key: groupPreviewKey, value }); }).catch(() => undefined);
     return () => request.abort();
-  }, [taskModelsApi, targetModelGroup, groupRevision, groupHasImages, groupPreviewKey]);
+  }, [taskModelsApi, selectedGroupId, groupRevision, groupHasImages, groupPreviewKey]);
   const groupVisionCandidate = targetModelGroup?.preferVisionWithImages !== true ? undefined : groupList?.sources.find(source =>
     source.available && source.supportsImages && targetModelGroup.candidates.some(candidate => !candidate.disabled
       && candidate.source?.sourceKey === source.source?.sourceKey && candidate.source?.modelId === source.source?.modelId));
@@ -1575,7 +1577,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const contactsReady = contactsDraft === undefined || (contactsOwnerCurrent && contactsDialogueRef.current !== undefined
     && contactsTrust !== undefined && contactsTrust.connectionGeneration === controller.state.connectionGeneration
     && contactsTrust.backendId === backend?.id);
-  const canFinishVoiceSend = contactsReady && hydrated && controller.state.connectionState === "connected" && validContext && modelRouteReady && attachmentsAllowed && mentionsAllowed && worktreeDecisionReady && fullAccessConfirmation === undefined && !submitting;
+  const groupCatalogReady = !taskModelGroupsAllowed || !taskModelGroupId || groupRevision !== undefined;
+  const canFinishVoiceSend = contactsReady && hydrated && controller.state.connectionState === "connected" && validContext && modelRouteReady && groupCatalogReady && attachmentsAllowed && mentionsAllowed && worktreeDecisionReady && fullAccessConfirmation === undefined && !submitting;
   const personalDraft = contactsDraft === undefined && composerBuiltInCommand(text, commandOptions)?.kind === "personalDevelopment";
   const canSend = (canFinishVoiceSend || personalDraft && personalDevelopmentSupported && hydrated && !submitting)
     && hasInput && !voice.active;
@@ -1590,7 +1593,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const configurationPlanner: ProjectConversionPlanner | undefined = projectConversionApi && projectConversionProfile
     ? (backend, files, scripts) => projectConversionApi(projectConversionProfile, backend, files, scripts) : undefined;
   const prewarmDraft: NewSessionDraft | undefined = contactsDraft === undefined && selection?.kind === "target" && selected?.trusted === true
-    && targetModelGroup === undefined
+    && selectedGroupId === undefined
     && selected.remoteWorkspace === undefined && targetWorkspaceReady && startKind === "fresh"
     && backend?.capabilities.get("session.prewarm")?.supported === true && modelRouteReady && selectedModel !== undefined
     && !effectiveWorktreeEnabled && (!worktreeRequested || worktreeConfirmedIneligible)
@@ -2422,9 +2425,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         });
         if (!owner.isCurrent()) return;
       }
-      const taskModelGroup = targetModelGroup !== undefined && groupRevision !== undefined
+      const taskModelGroup = selectedGroupId !== undefined && groupRevision !== undefined
         && (firstInputDisposition === undefined || firstInputDisposition.kind === "send") ? {
-          groupId: targetModelGroup.groupId, expectedRevision: groupRevision,
+          groupId: selectedGroupId, expectedRevision: groupRevision,
           hasImages: sourceAttachments.some(attachment => attachment.kind === "image") || sourceBrowserComments.length > 0
         } : undefined;
       if (!capture && contactsDialogue === undefined && taskModelGroup === undefined && projectConversion && configurationPlanner) {
@@ -3169,14 +3172,15 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
               <div className="new-task-composer__controls">
                 {voice.supported && <VoiceInputButton phase={voice.phase} held={heldVoice.held} sendTargetActive={heldVoice.sendTargetActive} startedAt={voice.startedAt} ownerWindow={voice.ownerWindow} enabled={hydrated && !submitting} buttonProps={heldVoice.buttonProps} t={t} />}
                 {groupList?.config !== undefined && <select className="new-task-composer__select new-task-composer__select--model"
-                  aria-label={t("modelGroups.title")} value={targetModelGroup === undefined ? "" : `group:${targetModelGroup.groupId}`} disabled={submitting}
+                  aria-label={t("modelGroups.title")} value={selectedGroupId === undefined ? "" : `group:${selectedGroupId}`} disabled={submitting}
                   onChange={event => {
                     const value = event.target.value;
                     if (value === "manage") { window.location.hash = "#/settings/providers"; return; }
                     setTaskModelGroupId(value.startsWith("group:") ? value.slice(6) : undefined);
                   }}>
                   <option value="">{t("modelGroups.exact")}</option>
-                  {groupList.config.groups.map(group => <option key={group.groupId} value={`group:${group.groupId}`}>{group.name}</option>)}
+                  {selectedGroupId && !targetModelGroup && <option value={`group:${selectedGroupId}`}>{groupPreview?.groupName || selectedGroupId}</option>}
+                  {selectableGroups?.map(group => <option key={group.groupId} value={`group:${group.groupId}`}>{group.name}</option>)}
                   <option value="manage">{t("modelGroups.manage")}</option>
                 </select>}
                 {execution.modelSwitchSupported && <ModelPicker

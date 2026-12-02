@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { TaskModelGroup } from "@joko/contracts";
+import { selectableTaskModelGroupConfig, type TaskModelGroup } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { Translator } from "./types.js";
 import { SelectControl } from "./ui.js";
@@ -15,7 +15,7 @@ export function SavedModelGroupSelect({ controller, value, onChange, disabled, t
     if (!profile || !api) return;
     const request = new AbortController();
     void api.list(request.signal).then(result => {
-      if (!request.signal.aborted) setLoaded({ scope, groups: result.config?.groups ?? [] });
+      if (!request.signal.aborted) setLoaded({ scope, groups: selectableTaskModelGroupConfig(result)?.groups ?? [] });
     }).catch(() => undefined);
     return () => request.abort();
   }, [scope, api, profile?.id]);

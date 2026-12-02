@@ -26,6 +26,7 @@ export interface HostedAgentBackendFactory {
   readonly backendId: string;
   readonly displayName?: string;
   readonly providerIds: () => readonly string[];
+  readonly subscriptionProviderIds?: () => readonly string[];
   readonly providerDisplayName?: (providerId: string) => string;
   readonly capabilities?: () => CapabilityManifest;
   readonly version?: () => string;
@@ -48,6 +49,8 @@ export interface HostedAgentBackendCreation {
   readonly assertModelAllowed: (providerId: string, modelId: string) => void;
 }
 export interface HostedAgentRuntimeOptions {
+  readonly captureSubscriptionFingerprint?: import("./paired-subscription-catalog.js").CaptureSubscriptionFingerprint;
+  readonly publicProviderFamily?: (backendId: string, providerId: string) => string | undefined;
   readonly inferNativeText?: (backendId: string, input: NativeTextInferenceInput) => Promise<string>;
   readonly store: OperationalStore;
   readonly root: string;
@@ -129,7 +132,8 @@ export class HostedAgentRuntime {
   }
   connectOptions(): HostedAgentConnectOptions {
     const runtime = this;
-    return { get host() { return runtime.endpoint; }, authenticate: context => this.authenticate(context), catalog: principal => {
+    return { get host() { return runtime.endpoint; }, authenticate: context => this.authenticate(context),
+      captureSubscriptionFingerprint: this.#options.captureSubscriptionFingerprint, catalog: principal => {
       principal.assertCurrent();
       // A future shared catalog must be derived from its original issuer's
       // grant. An owner catalog must never be borrowed by a task-sharing guest.
@@ -137,7 +141,7 @@ export class HostedAgentRuntime {
         const grant = principal.providerGrant; if (!grant) throw new HostedAgentHostError("ACCESS_DENIED"); grant.assertCurrent();
         const provider = this.shareableProvider(grant.backendId, grant.providerId);
         return create(contract.GetHostedAgentCatalogResponseSchema, { format: HOSTED_AGENT_WIRE_FORMAT, remoteControlEnabled: true,
-          backends: [{ ...provider.catalog, providers: provider.catalog.providers.map(item => ({ ...item,
+          backends: [{ ...provider.catalog, providers: provider.catalog.providers.map(item => ({ ...item, subscriptionFingerprint: "", publicProviderFamily: "",
             models: item.models.filter(model => grant.modelIds.includes(model.key?.modelId ?? "")) })) }] });
       }
       const snapshot = this.settings.snapshot();
@@ -145,13 +149,14 @@ export class HostedAgentRuntime {
         remoteControlEnabled: snapshot.value.remoteControlEnabled,
         backends: [...this.#factories.values()].map(factory => {
           const models = factory.models();
+          const subscriptions = new Set(factory.subscriptionProviderIds?.());
           return { backendId: factory.backendId, instanceGeneration: BigInt(this.#options.store.getBackend(factory.backendId).descriptor.instanceGeneration), displayName: factory.displayName ?? factory.backendId, nativeAdapterKind: factory.describe?.().adapterKind ?? "", nodeId: this.#options.nodeId ?? "", maxRuns: this.settings.limits().perDevice,
             capabilities: [...(factory.capabilities?.().values() ?? [])].map(toProtoCapability), version: factory.version?.() ?? "",
             providers: factory.providerIds().map(providerId => {
               const current = models.filter(model => model.providerId === providerId);
               const descriptor = factory.describe?.().providers?.find(provider => provider.providerId === providerId);
               return { providerId, displayName: factory.providerDisplayName?.(providerId) ?? providerId,
-                accessKind: descriptor?.accessKind ?? "", accessProduct: descriptor?.accessProduct ?? "",
+                accessKind: subscriptions.has(providerId) ? "subscription" : descriptor?.accessKind ?? "", accessProduct: descriptor?.accessProduct ?? "",
                 remoteInvocationEnabled: this.settings.providerEnabled(factory.backendId, providerId), connected: current.length > 0,
                 models: current.map(model => toProtoModelDescriptor(factory.backendId, model)) };
             }) };
@@ -160,7 +165,9 @@ export class HostedAgentRuntime {
       return create(contract.GetHostedAgentCatalogResponseSchema, { ...decorated, backends: decorated.backends.map(backend => ({ ...backend,
         providers: backend.providers.map(provider => {
           const modelIds = this.settings.modelIds(backend.backendId, provider.providerId), allowed = modelFilter(modelIds);
-          return { ...provider, manageableModels: provider.models, modelAccess: contract.toRemoteModelAccess(modelIds),
+          return { ...provider, subscriptionFingerprint: "", publicProviderFamily: principal.pairedControllerNodeId && !provider.group
+            ? this.#options.publicProviderFamily?.(backend.backendId, provider.providerId) ?? "" : "",
+            manageableModels: provider.models, modelAccess: contract.toRemoteModelAccess(modelIds),
             models: provider.models.filter(model => allowed(model.key?.modelId ?? "")) };
         }) })) });
     },
@@ -258,7 +265,7 @@ export class HostedAgentRuntime {
       const allowed = modelFilter(this.settings.modelIds(backendId, providerId));
       const models = grouped.models.filter(model => allowed(model.modelId));
       const catalog = create(contract.HostedAgentBackendCatalogSchema, { ...grouped.catalog,
-        providers: grouped.catalog.providers.map(provider => ({ ...provider, manageableModels: [],
+        providers: grouped.catalog.providers.map(provider => ({ ...provider, subscriptionFingerprint: "", publicProviderFamily: "", manageableModels: [],
           models: provider.models.filter(model => allowed(model.key?.modelId ?? "")) })) });
       assertCurrent();
       return { ...grouped, models, catalog, assertCurrent };

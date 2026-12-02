@@ -12,6 +12,8 @@ export interface ProviderGroupDirectorySource extends ProviderGroupKey {
   readonly nativeBackendInstanceGeneration?: number;
   readonly providerName: string; readonly agentKind: string; readonly available: boolean; readonly remotelyEnabled: boolean;
   readonly models: readonly ProviderModel[]; readonly brand?: string; readonly accessKind?: string;
+  /** Private, controller-scoped equality proof for an owned subscription. */
+  readonly subscriptionSourceKey?: string;
   readonly received?: ProviderGroupMember["received"];
   /** Exact live registry/route/grant generation, checked again at admission. */
   readonly assertCurrent: () => void;
@@ -32,6 +34,7 @@ export interface ProviderGroupMemberStatus {
 }
 export interface ProviderGroupDirectoryOptions {
   readonly sources: () => readonly ProviderGroupDirectorySource[];
+  readonly modelEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
   readonly refresh?: (signal: AbortSignal) => Promise<void>;
   readonly quotas: ProviderGroupQuotaReader;
   readonly running: (source: ProviderGroupDirectorySource) => number;
@@ -41,12 +44,17 @@ export interface ProviderGroupDirectoryOptions {
 }
 export interface ProviderGroupDirectoryRequest {
   readonly localAccounts?: boolean;
+  /** Existing native bindings keep their adopted route when an owner disables new work. */
+  readonly newAssignment?: boolean;
   readonly agentKind: string; readonly modelId: string; readonly logicalModelId?: string;
   readonly ownTask: boolean; readonly recipient?: ProviderSharingRecipient; readonly fresh?: boolean;
 }
 export class ProviderGroupDirectory {
   constructor(readonly options: ProviderGroupDirectoryOptions) {}
   sources(): readonly ProviderGroupDirectorySource[] { return this.options.sources(); }
+  modelEnabled(source: ProviderGroupKey, modelId: string): boolean {
+    return this.options.modelEnabled?.(source.backendId, source.providerId, modelId) !== false;
+  }
   candidates(group: ProviderGroupKey): readonly ProviderGroupDirectorySource[] {
     const sources = this.sources(), anchor = sources.find(source => groupKey(source) === groupKey(group));
     if (!anchor || anchor.kind !== "local") return [];
@@ -74,6 +82,7 @@ export class ProviderGroupDirectory {
     const assertCurrent = (active = signal) => {
       active.throwIfAborted(); if (generation !== this.options.ownerGeneration()) throw new Error("Provider group owner changed.");
       source.assertCurrent();
+      if (request.newAssignment && !this.modelEnabled(source, model.modelId)) throw new Error("Provider group model route is disabled.");
       if (account && source.openAiAccount?.(model.modelId)?.generation !== account.generation) throw new Error("Local OpenAI credential changed.");
       if (source.kind === "share") {
         if (!member.received || !this.options.sharing) throw new Error("Provider share authority is unavailable.");

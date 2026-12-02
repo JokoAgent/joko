@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { GEMINI_CHAT_ENDPOINT } from "@joko/contracts";
+import { subscriptionFingerprint, subscriptionPrincipal } from "@joko/core";
 import { OperationalStore } from "@joko/store";
 import { provisionManagedCatalog, type PiManagedModel } from "@joko/adapter-pi";
 import { describe, expect, it, vi } from "vitest";
@@ -434,6 +435,36 @@ describe("ProviderCatalogManager", () => {
       expect(identity).toBeDefined();
       await expect(providers.useProviderAccountUsageCredential(identity!, async credential => ({ ...credential })))
         .resolves.toEqual({ accessToken: "fixture-xai-access" });
+    } finally { store.close(); }
+  });
+
+  it("matches the sealed Pi OpenAI subject plus workspace and never merges different members in the same team", async () => {
+    const { credentials, store, now } = await fixture();
+    try {
+      const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi", now: () => now });
+      providers.initialize();
+      await providers.registerNativeAuthProviders([{ provider: { id: "openai-codex", models: [] },
+        displayName: "OpenAI", kind: "subscription", accountUsageAvailable: true }]);
+      const save = async (sub: string | undefined, revision: string, claimed = "team-one") => {
+        const claims = { sub, iss: "https://auth.openai.com", revision, "https://api.openai.com/auth": { chatgpt_account_id: claimed } };
+        const access = "header." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".signature";
+        await providers.persistNativeAuth({ providerId: "openai-codex", expectedCatalogGeneration: providers.generation,
+          credential: { type: "oauth", access, refresh: "sealed-pi-refresh", accountId: "team-one", expires: now + 60_000 } });
+      };
+      const capture = () => providers.capturePiSubscriptionFingerprint("pi", "openai-codex", "pair");
+      await save("member-one", "original"); const original = await capture();
+      const request = new AbortController(), retained = await providers.capturePiSubscriptionFingerprint("pi", "openai-codex", "pair", request.signal);
+      request.abort(); expect(() => retained!.assertCurrent()).not.toThrow();
+      expect(original?.fingerprint).toBe(subscriptionFingerprint("pair", "openai-chatgpt", subscriptionPrincipal("member-one", "team-one")!));
+      expect((await providers.capturePiSubscriptionFingerprint("pi", "openai-codex", "other-pair"))?.fingerprint).not.toBe(original?.fingerprint);
+      expect(await providers.capturePiSubscriptionFingerprint("other", "openai-codex", "pair")).toBeUndefined();
+      await save("member-one", "refreshed"); expect(() => original!.assertCurrent()).toThrow();
+      const refreshed = await capture(); expect(refreshed?.fingerprint).toBe(original?.fingerprint);
+      await save("member-two", "replacement"); expect(() => refreshed!.assertCurrent()).toThrow();
+      expect((await capture())?.fingerprint).not.toBe(original?.fingerprint);
+      await save(undefined, "only-workspace"); expect(await capture()).toBeUndefined();
+      await save("member-two", "mismatched-workspace", "team-two"); expect(await capture()).toBeUndefined();
+      expect(stringify(store.listSettings())).not.toContain("member-one");
     } finally { store.close(); }
   });
 

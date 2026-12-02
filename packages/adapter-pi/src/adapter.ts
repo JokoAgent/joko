@@ -504,6 +504,8 @@ export interface PiAdapterOptions {
   readonly nativeModels?: readonly ProviderModel[];
   /** Loads complete native credential objects from the in-memory sealed-vault join. */
   readonly loadNativeAuth?: PiLoadNativeAuth;
+  /** Available only on the provider's original local sealed-credential owner. */
+  readonly captureSubscriptionFingerprint?: NonNullable<BackendAdapter["captureSubscriptionFingerprint"]>;
   /** Optional CAS write-back for native credential objects changed by Pi. */
   readonly persistNativeAuth?: PiPersistNativeAuth;
   /** Called once this immutable configuration has retired and has no runtimes. */
@@ -977,6 +979,20 @@ export class PiBackendAdapter implements
       tools: [...tools, ASK_USER_QUESTION_TOOL, ...MANAGED_SUBAGENT_TOOL_DESCRIPTORS],
       diagnostics
     };
+  }
+
+  async captureSubscriptionFingerprint(providerId: string, audience: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const generation = this.#managedGeneration;
+    if (this.#disposed || !this.#options.captureSubscriptionFingerprint) return undefined;
+    const proof = await this.#options.captureSubscriptionFingerprint(providerId, audience, signal);
+    signal?.throwIfAborted();
+    if (!proof) return undefined;
+    const assertCurrent = () => {
+      if (this.#disposed || generation !== this.#managedGeneration) throw new Error("The native subscription changed.");
+      proof.assertCurrent();
+    };
+    assertCurrent(); return { fingerprint: proof.fingerprint, assertCurrent };
   }
 
   async validateTarget(target: TargetDescriptor): Promise<void> {

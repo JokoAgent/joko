@@ -439,6 +439,8 @@ export function filterMobileModelRoutes(
     route.modelId,
     route.providerName,
     route.providerId,
+    route.source?.nodeName ?? "",
+    route.source?.displayName ?? "",
     route.family
   ].some((value) => value.toLocaleLowerCase("en-US").includes(needle)));
 }

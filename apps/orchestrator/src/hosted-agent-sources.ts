@@ -24,7 +24,9 @@ import type { BackgroundWorkflowReadInput, BackgroundTaskOutputResult } from "@j
 import type { HostedNativeCommand } from "@joko/adapter-hosted";
 import { createHostedAgentPeerTransport } from "./hosted-agent-peer-transport.js";
 import { createHostedAgentSourceController } from "./hosted-agent-source-controller.js";
-import { fromProtoCapability, fromProtoTimestamp } from "./proto-mapper.js";
+import { fromProtoCapability, fromProtoTimestamp, toProtoModelDescriptor } from "./proto-mapper.js";
+import { offersSubscription, subscriptionModelCoveredBy, validSubscriptionFingerprint, type CapturedSubscriptionFingerprint } from "./paired-subscription-catalog.js";
+import { isPublicProviderFamily } from "./public-provider-family.js";
 import { snapshotSourceProjectFiles } from "./hosted-agent-project-files.js";
 import { hostedDirectoryId } from "./hosted-agent-directories.js";
 import { snapshotSourceInstructions } from "./hosted-agent-source-instructions.js";
@@ -67,8 +69,12 @@ interface SourceRecord {
   readonly received?: ProviderSharingReceivedIdentity;
 }
 interface SourceEntry { readonly id: string; record: SourceRecord; catalog: contract.HostedAgentBackendCatalog; available: boolean; }
+type SubscriptionRoute = Pick<contract.ModelSourceRoute, "backendId" | "providerId" | "modelId">;
+interface SubscriptionModelCoverage { readonly duplicateSubscriptionSource?: SubscriptionRoute; readonly coveredSubscriptionSource?: SubscriptionRoute; }
 interface Pool { readonly client: HostedAgentConnectClient; readonly poller: HostedAgentPoller; readonly assertCurrent: () => void; }
 export interface HostedAgentSourcesOptions {
+  readonly modelEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
+  readonly subscriptionProviderIds?: (backendId: string) => readonly string[] | undefined;
   readonly remoteExecution?: Pick<RemoteExecutionRouter, "workspace">;
   readonly store: OperationalStore; readonly peers: DevicePeerOwner; readonly registry: BackendInstanceRegistry;
   readonly host: SessionHost; readonly temporaryRoot: string; readonly readPolicy: (context: AdapterContext) => HostedAgentExecutorPolicy;
@@ -97,6 +103,9 @@ const runFile = promisify(execFile);
 export class HostedAgentSources {
   readonly #options: HostedAgentSourcesOptions;
   readonly #entries = new Map<string, SourceEntry>();
+  readonly #peerSubscriptions = new Map<string, { fingerprints: Map<string, string>; assertCurrent(): void }>();
+  #localSubscriptions = new Map<string, Map<string, CapturedSubscriptionFingerprint>>();
+  #localSubscriptionRefresh?: Promise<void>;
   readonly #refreshing = new Map<string, Promise<void>>();
   readonly #workerRefreshes = new Set<Promise<boolean>>();
   #sharedRefresh: Promise<void> | undefined;
@@ -122,9 +131,15 @@ export class HostedAgentSources {
     await this.#attachments?.initialize();
     const received = this.#receivedGrants();
     for (const row of this.#options.store.listSettingsByKeyPrefix("service", SCOPE, "source:")) {
-      const record = parseRecord(row.value), id = record.received ? providerSharingBackendId(record.received.joinId, record.received.nativeBackendId) : sourceId(record.source);
+      let record = parseRecord(row.value);
+      const id = record.received ? providerSharingBackendId(record.received.joinId, record.received.nativeBackendId) : sourceId(record.source);
       if (row.key !== `source:${id}`) throw new Error("The saved native source identity conflicts.");
-      const catalog = parseCatalog(record.catalog, record.source.backendId), entry = { id, record, catalog, available: false };
+      const saved = parseCatalog(record.catalog, record.source.backendId), catalog = publicCatalog(saved, !record.received);
+      if (saved.providers.some((provider, i) => provider.subscriptionFingerprint || provider.publicProviderFamily !== catalog.providers[i]!.publicProviderFamily)) {
+        record = { ...record, catalog: toJson(contract.HostedAgentBackendCatalogSchema, catalog) };
+        this.#options.store.setSetting("service", SCOPE, row.key, record);
+      }
+      const entry = { id, record, catalog, available: false };
       this.#retireWithdrawnCatalog(entry, received.get(id));
       this.#entries.set(id, entry); await this.#install(entry);
     }
@@ -220,7 +235,7 @@ export class HostedAgentSources {
       const snapshot = await captured.client.catalog(AbortSignal.any([signal, AbortSignal.timeout(15_000)])); captured.assertCurrent();
       const raw = snapshot.backends.find(backend => backend.backendId === received.nativeBackendId);
       if (!raw) throw new Error("The shared native catalog no longer contains its granted Backend.");
-      const catalog = parseCatalog(toJson(contract.HostedAgentBackendCatalogSchema, raw), received.nativeBackendId);
+      const catalog = publicCatalog(parseCatalog(toJson(contract.HostedAgentBackendCatalogSchema, raw), received.nativeBackendId), false);
       if (catalog.providers.some(provider => provider.providerId !== received.providerId)) throw new Error("The shared native catalog exceeds its Provider grant.");
       const identity: ProviderSharingReceivedIdentity = { joinId: received.joinId, shareId: received.shareId, memberId: received.memberId, generation: received.generation,
         hostServerId: received.hostServerId, nativeBackendId: received.nativeBackendId, providerId: received.providerId };
@@ -262,6 +277,96 @@ export class HostedAgentSources {
     return entry.available && entry.record.remoteControlEnabled && entry.catalog.providers.some(provider => provider.providerId === providerId
       && provider.connected && provider.remoteInvocationEnabled && provider.models.some(model => model.key?.modelId === modelId));
   }
+  /** Private, in-memory evidence for an owned catalog. Never persist it in a route or return it to a picker. */
+  subscriptionSourceKey(backendId: string, providerId: string): string | undefined {
+    if (this.#discoveryClosed) return undefined;
+    const entry = this.#entries.get(backendId);
+    if (entry) {
+      const peer = this.#peerSubscriptions.get(backendId), fingerprint = peer?.fingerprints.get(providerId);
+      if (!peer || !fingerprint || !entry.available || !entry.record.remoteControlEnabled || entry.record.received) return undefined;
+      try { peer.assertCurrent(); return fingerprint; } catch { return undefined; }
+    }
+    const captured = this.#localSubscriptions.get(backendId)?.get(providerId);
+    if (!captured) return undefined;
+    try { captured.assertCurrent(); return captured.fingerprint; } catch { return undefined; }
+  }
+  subscriptionModelCoverage(backendId: string, providerId: string, modelId: string): SubscriptionModelCoverage | undefined {
+    const entry = this.#entries.get(backendId);
+    const fingerprint = this.subscriptionSourceKey(backendId, providerId);
+    const model = entry?.catalog.providers.find(row => row.providerId === providerId)?.models.find(row => row.key?.modelId === modelId);
+    if (!entry || !fingerprint || !model || !model.available) return undefined;
+    const enabled = (backend: string, provider: string) => this.#options.modelEnabled?.(backend, provider, modelId) !== false;
+    let coveredSource: SubscriptionRoute | undefined;
+    const coverage = (candidate: contract.ModelDescriptor, route: SubscriptionRoute) => {
+      const covered = subscriptionModelCoveredBy(model, candidate), covers = subscriptionModelCoveredBy(candidate, model);
+      if (covers && (covered || !coveredSource)) coveredSource = route;
+      // Keep searching for a peer that covers this source when the local computer offers fewer controls.
+      return covered ? { duplicateSubscriptionSource: route, coveredSubscriptionSource: coveredSource } : undefined;
+    };
+    for (const [id, providers] of this.#localSubscriptions) {
+      if (!this.#options.registry.adapter(id)) continue;
+      const descriptor = this.#options.registry.get(id).descriptor;
+      if (descriptor.adapterKind !== entry.catalog.nativeAdapterKind || descriptor.health === "unavailable") continue;
+      for (const [provider, proof] of providers) {
+        if (proof.fingerprint !== fingerprint || !enabled(id, provider) || this.subscriptionSourceKey(id, provider) !== fingerprint) continue;
+        const candidate = descriptor.models.find(row => row.providerId === provider && row.modelId === modelId);
+        if (candidate) {
+          const result = coverage(toProtoModelDescriptor(id, candidate), { backendId: id, providerId: provider, modelId });
+          if (result) return result;
+        }
+      }
+    }
+    // Ordering points to an earlier peer only, so equal multi-peer offers cannot hide one another in a cycle.
+    for (const [id, peer] of [...this.#peerSubscriptions].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+      const other = this.#entries.get(id);
+      if (id >= backendId || !other || other.record.source.targetDeviceId === entry.record.source.targetDeviceId
+        || other.record.source.controllerDeviceId !== entry.record.source.controllerDeviceId || other.catalog.nativeAdapterKind !== entry.catalog.nativeAdapterKind) continue;
+      for (const [provider, value] of peer.fingerprints) {
+        if (value !== fingerprint || this.subscriptionSourceKey(id, provider) !== value || !enabled(id, provider)) continue;
+        const candidate = other.catalog.providers.find(row => row.providerId === provider)?.models.find(row => row.key?.modelId === modelId);
+        if (candidate?.available) {
+          const result = coverage(candidate, { backendId: id, providerId: provider, modelId });
+          if (result) return result;
+        }
+      }
+    }
+    return coveredSource ? { coveredSubscriptionSource: coveredSource } : undefined;
+  }
+  #subscriptionProviders(backend: BackendDescriptor): readonly string[] {
+    return this.#options.subscriptionProviderIds?.(backend.id) ?? (backend.providers ?? [])
+      .filter(row => row.accessKind === "subscription" && row.authenticationState === "authenticated").map(row => row.providerId);
+  }
+  async #refreshLocalSubscriptions(): Promise<void> {
+    if (this.#localSubscriptionRefresh) return this.#localSubscriptionRefresh;
+    const audience = this.#options.sourceDeviceId;
+    if (!audience || !this.#peerSubscriptions.size) { this.#localSubscriptions.clear(); return; }
+    const capture = async () => {
+      const current = new Map<string, Map<string, CapturedSubscriptionFingerprint>>();
+      const descriptors = this.#options.registry.descriptors().filter(row => !this.#entries.has(row.id) && row.health !== "unavailable");
+      await Promise.all(descriptors.flatMap(backend => this.#subscriptionProviders(backend).map(async providerId => {
+        const adapter = this.#options.registry.adapter(backend.id);
+        if (!adapter?.captureSubscriptionFingerprint) return;
+        try {
+          const proof = await adapter.captureSubscriptionFingerprint(providerId, audience, AbortSignal.timeout(5_000));
+          if (!proof || !validSubscriptionFingerprint(proof.fingerprint)) return;
+          const assertCurrent = () => {
+            if (this.#options.registry.adapter(backend.id) !== adapter) throw new Error("The subscription Backend changed.");
+            const descriptor = this.#options.registry.get(backend.id).descriptor;
+            if (descriptor.instanceGeneration !== backend.instanceGeneration || descriptor.health === "unavailable" || !this.#subscriptionProviders(descriptor).includes(providerId)) {
+              throw new Error("The subscription Provider changed.");
+            }
+            proof.assertCurrent();
+          };
+          assertCurrent();
+          const providers = current.get(backend.id) ?? new Map<string, CapturedSubscriptionFingerprint>();
+          providers.set(providerId, { fingerprint: proof.fingerprint, assertCurrent }); current.set(backend.id, providers);
+        } catch { /* Missing or retired native identity leaves this source individually selectable. */ }
+      })));
+      this.#localSubscriptions = current;
+    };
+    this.#localSubscriptionRefresh = capture().finally(() => { this.#localSubscriptionRefresh = undefined; });
+    return this.#localSubscriptionRefresh;
+  }
   refresh(connection: ConnectionRecord): Promise<void> {
     if (this.#closed || this.#discoveryClosed) return Promise.reject(new Error("Native source discovery is closed."));
     const pending = this.#refreshing.get(connection.deviceId); if (pending) return pending;
@@ -274,17 +379,22 @@ export class HostedAgentSources {
   async refreshWorkerSource(backendId: string, deviceId: string): Promise<boolean> {
     const entry = this.#entries.get(backendId);
     if (this.#discoveryClosed || !entry || entry.record.received || entry.record.source.targetDeviceId !== deviceId) return false;
+    const previousCatalog = entry.catalog;
     const refresh = (async () => {
       const { catalogs, remoteControlEnabled, assertCurrent } = await this.#pairedCatalog(entry.record.source);
       if (this.#discoveryClosed) return false;
       const catalog = catalogs.find(value => value.backendId === entry.record.source.backendId);
-      if (!catalog) { entry.available = false; await this.#options.registry.refresh(entry.id); return false; }
-      await this.#publishPairedCatalog(entry.record.source, entry.record.deviceName, catalog, remoteControlEnabled);
+      if (!catalog) { this.#peerSubscriptions.delete(entry.id); entry.available = false; await this.#options.registry.refresh(entry.id); return false; }
+      await this.#publishPairedCatalog(entry.record.source, entry.record.deviceName, catalog, remoteControlEnabled, assertCurrent);
       assertCurrent();
+      await this.#refreshLocalSubscriptions();
       return !this.#discoveryClosed;
     })();
     this.#workerRefreshes.add(refresh);
-    try { return await refresh; } finally { this.#workerRefreshes.delete(refresh); }
+    try { return await refresh; } catch (error) {
+      if (entry.catalog === previousCatalog) this.#peerSubscriptions.delete(entry.id);
+      throw error;
+    } finally { this.#workerRefreshes.delete(refresh); }
   }
   async close(): Promise<void> {
     await this.stopDiscovery(); this.#closed = true;
@@ -310,8 +420,13 @@ export class HostedAgentSources {
     return { catalogs, remoteControlEnabled: snapshot.remoteControlEnabled, assertCurrent: pool.assertCurrent };
   }
   async #publishPairedCatalog(source: Pick<HostedAgentDeviceSource, "controllerDeviceId" | "targetDeviceId">, deviceName: string,
-    catalog: contract.HostedAgentBackendCatalog, remoteControlEnabled: boolean): Promise<void> {
+    raw: contract.HostedAgentBackendCatalog, remoteControlEnabled: boolean, assertCurrent: () => void): Promise<void> {
+    assertCurrent();
+    const catalog = publicCatalog(raw, true);
     const identity = { ...source, backendId: catalog.backendId }, id = sourceId(identity);
+    const fingerprints = new Map(raw.providers.filter(provider => remoteControlEnabled && offersSubscription(provider) && validSubscriptionFingerprint(provider.subscriptionFingerprint))
+      .map(provider => [provider.providerId, provider.subscriptionFingerprint]));
+    if (fingerprints.size) this.#peerSubscriptions.set(id, { fingerprints, assertCurrent }); else this.#peerSubscriptions.delete(id);
     const record: SourceRecord = { format: 1, source: identity, deviceName, catalog: toJson(contract.HostedAgentBackendCatalogSchema, catalog), remoteControlEnabled };
     const prior = this.#entries.get(id), entry = prior ?? { id, record, catalog, available: true };
     entry.record = record; entry.catalog = catalog; entry.available = true; this.#entries.set(id, entry);
@@ -325,7 +440,7 @@ export class HostedAgentSources {
       const { catalogs, remoteControlEnabled, assertCurrent } = await this.#pairedCatalog(source);
       for (const catalog of catalogs) {
         assertCurrent();
-        await this.#publishPairedCatalog(source, device.displayName, catalog, remoteControlEnabled);
+        await this.#publishPairedCatalog(source, device.displayName, catalog, remoteControlEnabled, assertCurrent);
       }
       return catalogs.map(catalog => sourceId({ ...source, backendId: catalog.backendId }));
     }));
@@ -334,7 +449,9 @@ export class HostedAgentSources {
     // identities. They remain unavailable until an authoritative refresh.
     for (const entry of this.#entries.values()) if (!entry.record.received && entry.record.source.controllerDeviceId === connection.deviceId && !seen.has(entry.id)) {
       entry.available = false; await this.#options.registry.refresh(entry.id);
+      this.#peerSubscriptions.delete(entry.id);
     }
+    await this.#refreshLocalSubscriptions();
   }
   async #install(entry: SourceEntry): Promise<void> {
     const resources = new HostedAgentSourceResources();
@@ -675,6 +792,10 @@ function parseCatalog(json: JsonValue, backendId: string): contract.HostedAgentB
   }
   return catalog;
 }
+function publicCatalog(catalog: contract.HostedAgentBackendCatalog, owned: boolean): contract.HostedAgentBackendCatalog {
+  return { ...catalog, providers: catalog.providers.map(provider => ({ ...provider, subscriptionFingerprint: "",
+    publicProviderFamily: owned && isPublicProviderFamily(provider.publicProviderFamily) ? provider.publicProviderFamily : "" })) };
+}
 function validIdentity(value: unknown): value is string { return typeof value === "string" && value.length > 0 && value.length <= 512 && !/[\0\r\n]/u.test(value); }
 function fromModel(model: contract.ModelDescriptor): ProviderModel {
   const number = (value: bigint) => { const result = Number(value); if (!Number.isSafeInteger(result) || result < 0) throw new Error("The native source model limits are invalid."); return result; };
@@ -684,6 +805,7 @@ function fromModel(model: contract.ModelDescriptor): ProviderModel {
     supportsImages: model.inputModalities.includes(contract.ModelInputModality.IMAGE), thinkingLevels: model.effortLevels.map(level => level.effortId),
     ...(model.defaultEffort === undefined ? {} : { defaultEffort: model.defaultEffort }), supportsFastMode: model.supportsFastMode,
     supportsUltrafastMode: model.supportsUltrafastMode,
+    ...(model.supportsTools === undefined ? {} : { supportsTools: model.supportsTools }),
     ...(model.description === undefined ? {} : { description: model.description }),
     ...(model.defaultVisible === undefined ? {} : { defaultVisible: model.defaultVisible }),
     ...(model.displayThinkingLevels.length ? { displayThinkingLevels: [...model.displayThinkingLevels] } : {}),

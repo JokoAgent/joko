@@ -65,7 +65,8 @@ function TaskModelGroupEditor({ api, backends, t }: { readonly api: TaskModelGro
   const otherGroups = draft.filter(other => other.groupId !== groupId);
   const labelSource = (source: contract.TaskModelGroupSource): string => {
     const backend = backends.find(backend => backend.id === source.source?.backendId);
-    return [source.modelName, source.providerName, backend?.name ?? source.source?.backendId, source.computerName].filter(Boolean).join(" · ");
+    return [source.modelName, source.providerName, source.source?.providerRouteId ? t("modelGroups.providerRoute") : backend?.name ?? source.source?.backendId,
+      source.computerName].filter(Boolean).join(" · ");
   };
   const change = (patch: Partial<contract.TaskModelGroup>) => {
     setSaved(false);

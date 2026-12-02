@@ -1555,6 +1555,7 @@ export async function createOrchestratorApplication(
     nativeAuthProviderIds: providerSnapshot.nativeAuthProviderIds,
     nativeAuthenticatedProviderIds: providerSnapshot.nativeAuthenticatedProviderIds,
     loadNativeAuth: (input) => providerAuth.loadNativeAuth(input),
+    captureSubscriptionFingerprint: (providerId, audience, signal) => providers.capturePiSubscriptionFingerprint(piBackendId, providerId, audience, signal),
     persistNativeAuth: (input) => providerAuth.persistNativeAuth(input),
     hostCapabilities: piHostCapabilities,
     hostToolCapabilities,
@@ -1953,6 +1954,8 @@ export async function createOrchestratorApplication(
   try {
   const initialAdapters: readonly BackendAdapter[] = backendInstances.availableAdapters();
   const nativeProviderIds = (id: string) => (store.getBackend(id).descriptor.providers ?? []).map(provider => provider.providerId);
+  const piSubscriptionProviders = () => providers.list(piBackendId).filter(provider =>
+    provider.kind === "subscription" && provider.enabled && provider.authenticationState === "authenticated").map(provider => provider.provider.id);
   const nativeRemoteModels = (id: string) => {
     if (backendInstances.adapter(id)?.hostedExecutionCapabilities?.toolsOnSource !== true) return [];
     const descriptor = store.getBackend(id).descriptor;
@@ -1963,6 +1966,9 @@ export async function createOrchestratorApplication(
     });
   };
   const hostedAgents = startupHostedAgents = new HostedAgentRuntime({ store, connections, nodeId: serverId, root: join(config.dataDirectory, "hosted-agents"),
+    publicProviderFamily: (backendId, providerId) => providers.publicProviderFamily(backendId, providerId),
+    captureSubscriptionFingerprint: async (backendId, providerId, audience, signal) =>
+      backendInstances.adapter(backendId)?.captureSubscriptionFingerprint?.(providerId, audience, signal),
     authenticateGuest: context => { if (!providerSharing) throw new Error("Provider sharing is unavailable."); return providerSharing.authenticateGuest(context); },
     decorateCatalog: catalog => providerGroups?.decorateCatalog(catalog) ?? catalog,
     resolveSharedProvider: (backendId, providerId) => providerGroups?.sharedProvider(backendId, providerId),
@@ -1971,6 +1977,7 @@ export async function createOrchestratorApplication(
       isolatedGuests: () => backendInstances.adapter(piBackendId)?.hostedExecutionCapabilities?.isolatedGuests === true,
       describe: () => store.getBackend(piBackendId).descriptor,
       providerIds: () => providers.list(piBackendId).map(provider => provider.provider.id),
+      subscriptionProviderIds: piSubscriptionProviders,
       providerDisplayName: providerId => providers.list(piBackendId).find(provider => provider.provider.id === providerId)?.displayName ?? providerId,
       capabilities: () => store.getBackend(piBackendId).descriptor.capabilities,
       version: () => store.getBackend(piBackendId).descriptor.version,
@@ -2332,6 +2339,9 @@ export async function createOrchestratorApplication(
   hostedAgentSources = new HostedAgentSources({ store, peers: devicePeers, registry: backendInstances, host: sessionHost,
     remoteExecution,
     sharing: providerSharing.directory, sourceDeviceId: serverId,
+    subscriptionProviderIds: backendId => backendId === piBackendId ? piSubscriptionProviders() : undefined,
+    modelEnabled: (backendId, providerId, modelId) => store.findSetting<{ readonly enabled?: boolean }>("service", "orchestrator", `settings.backend.${backendId}`)?.value.enabled !== false
+      && configuredProviderRouteEnabled(backendId, providerId) && modelRoutingEnabled(store, backendId, providerId, modelId),
     temporaryRoot: join(config.dataDirectory, "hosted-source-transfers"), commandConcurrencyGate,
     mcpRouter, includeToolPolicy: (context, policyId) => toolPolicies.enabledForSession(context.sessionId, context.target.id, policyId),
     resolveMemoryPrompt: context => makerMemory.runtimePrompt(context.target.id),
@@ -2354,6 +2364,7 @@ export async function createOrchestratorApplication(
   providerGroups = new ProviderGroupRuntime({ store, registry: backendInstances, sources: hostedAgentSources, nodeId: serverId,
     nodeName: () => hostname().trim() || "This computer", sessions: sessionHost.providerGroupSessionPort(),
     ownerGeneration: () => { if (closed) throw new Error("Provider groups have closed."); return providerGroupOwnerGeneration; },
+    publicProviderFamily: (backendId, providerId) => providers.publicProviderFamily(backendId, providerId),
     openAiAccount: (backendId, providerId, modelId) => {
       const backend = backendInstances.get(backendId);
       if (backend.state !== "available" || !["pi", "codex"].includes(backend.descriptor.adapterKind)
@@ -4421,6 +4432,7 @@ function createClaudeCodeCredentialPort(
     return credentials.resolveForRefresh(credentialReferenceId);
   };
   return {
+    fingerprintRevision: () => credentials.find(credentialReferenceId)?.generation,
     readSerialized: async () => readSerialized(),
     compareAndSet: async (input) => {
       readSerialized();

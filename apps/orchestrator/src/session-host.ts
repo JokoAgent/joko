@@ -3171,11 +3171,10 @@ export class SessionHost {
     const original = runtime.directory.sources().find(source => source.key === binding.source.sourceKey
       && source.backendId === binding.source.backendId && source.providerId === binding.source.providerId && source.kind === "local");
     if (!original) return undefined;
-    const config = runtime.taskModels.config;
-    if (!config.groups.some(group => group.groupId === binding.groupId)) return undefined;
+    const selection = runtime.taskModels.savedSelection(binding.groupId);
+    if (!selection) return undefined;
     const choice = await runtime.taskModels.resolve({
-      $typeName: "joko.v1.TaskModelGroupSelection", groupId: binding.groupId,
-      expectedRevision: config.revision, hasImages: queue.body.images.length > 0
+      ...selection, hasImages: queue.body.images.length > 0
     }, { signal, lastPicked: binding.source, requireReady: true, accepts: (source, model) => {
       if (source.kind !== "local" || source.nodeId !== original.nodeId || source.key === original.key
         && (model.modelId === binding.source.modelId || decision.cause === "usage-limit" && signals.modelScoped !== true)) return false;
@@ -3185,7 +3184,7 @@ export class SessionHost {
     if (!choice || this.#store.findSession(input.sessionId)?.revision !== stored.revision
       || this.getSessionRuntimeControl(input.sessionId).generation !== control.generation || !this.#taskModelGroupSwitchAllowed(stored)
       || this.#store.findLatestRunForSessionGeneration(input.sessionId, stored.descriptor.binding.generation)?.descriptor.id !== run.id) return undefined;
-    return { choice, revision: config.revision, runtimeGeneration: control.generation };
+    return { choice, revision: selection.expectedRevision, runtimeGeneration: control.generation };
   }
 
   /** A complete owner selection becomes the new durable baseline and cancels temporary routing. */

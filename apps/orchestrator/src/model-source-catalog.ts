@@ -9,7 +9,7 @@ import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
 
 export interface ModelSourceCatalogDependencies {
   readonly store: OperationalStore;
-  readonly hostedAgentSources?: Pick<HostedAgentSources, "groupCatalog" | "modelAvailable">;
+  readonly hostedAgentSources?: Pick<HostedAgentSources, "groupCatalog" | "modelAvailable"> & Partial<Pick<HostedAgentSources, "subscriptionModelCoverage">>;
   readonly providerGroups?: Pick<ProviderGroupRuntime, "store" | "sharedProvider">;
   readonly providers?: Pick<ProviderCatalogManager, "modelCatalogDisplay">;
   readonly localModelCatalogSettings?: LocalModelCatalogSettings;
@@ -41,7 +41,9 @@ export function projectModelSource(
     nodeName: entry?.name ?? "",
     nativeAdapterKind: entry?.catalog.nativeAdapterKind ?? backend.adapterKind,
     groupMemberCount: group ? new Set(group.members.map(member => member.nodeId)).size : remoteGroup?.memberCount ?? 0,
-    grouped
+    grouped,
+    ...(kind === contract.ModelSourceKind.DEVICE && !grouped
+      ? dependencies.hostedAgentSources?.subscriptionModelCoverage?.(model.backendId, providerId, model.key!.modelId) : undefined)
   });
   const available = group ? dependencies.providerGroups?.sharedProvider(model.backendId, providerId)?.models.some(row => row.modelId === model.key!.modelId) === true
     : model.available && dependencies.hostedAgentSources?.modelAvailable(model.backendId, providerId, model.key!.modelId) !== false;

@@ -18,9 +18,12 @@ it("pins native route trust to the configured controller and retiring an old rou
     maxOutputTokens: 1024, supportsImages: false, thinkingLevels: [], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
   database.upsertBackend({ id: "native", adapterKind: "native", instanceGeneration: 1, displayName: "Native", version: "1", health: "healthy",
     installationState: "installed", authenticationState: "not_required", capabilities: new Map(), models: [model], tools: [], diagnostics: [] });
-  const runtime = new HostedAgentRuntime({ store: database, root, artifactCapacityBytes: 1024,
+  const capture = vi.fn(async (_backend: string, _provider: string, _audience: string) => ({ fingerprint: "a".repeat(64), assertCurrent() {} }));
+  const runtime = new HostedAgentRuntime({ store: database, root, artifactCapacityBytes: 1024, captureSubscriptionFingerprint: capture,
+    publicProviderFamily: () => "openai",
     connections: { authenticate: () => { throw new Error("Device commands must not borrow an HTTP owner credential."); } } as unknown as ConnectionManager,
-    factories: [{ backendId: "native", providerIds: () => ["provider"], models: () => [model], create: () => ({ id: "native",
+    factories: [{ backendId: "native", providerIds: () => ["provider"], subscriptionProviderIds: () => ["provider"], isolatedGuests: () => true,
+      models: () => [model], create: () => ({ id: "native",
       hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
       createSession: async () => ({ opaqueRef: `native-context-${++created}`, nativeSessionId: `sdk-${created}`, generation: 1 }),
       dispose: async () => { disposed++; } } as unknown as BackendAdapter) }] });
@@ -38,7 +41,15 @@ it("pins native route trust to the configured controller and retiring an old rou
     const catalogRequest = toBinary(contract.GetHostedAgentCatalogRequestSchema, create(contract.GetHostedAgentCatalogRequestSchema, { format: 1 }));
     const catalog = fromBinary(contract.GetHostedAgentCatalogResponseSchema, await old.invoke(contract.HostedAgentPeerMethod.GET_CATALOG, catalogRequest, signal, authority));
     expect(catalog).toMatchObject({ format: 1, remoteControlEnabled: true, backends: [{ backendId: "native",
-      providers: [{ providerId: "provider", connected: true, remoteInvocationEnabled: true, models: [{ key: { modelId: "model" } }] }] }] });
+      providers: [{ providerId: "provider", connected: true, remoteInvocationEnabled: true, subscriptionFingerprint: "a".repeat(64), publicProviderFamily: "openai", models: [{ key: { modelId: "model" } }] }] }] });
+    expect(capture).toHaveBeenCalledWith("native", "provider", "pinned-controller", expect.anything());
+    const principal = { id: "browser-owner", deviceId: authority.controllerDeviceId, trust: "owner" as const, assertCurrent() {} };
+    const grant = { backendId: "native", providerId: "provider", modelIds: ["model"], assertCurrent() {} };
+    for (const publicView of [runtime.connectOptions().catalog!(principal), runtime.connectOptions().catalog!({ ...principal, trust: "guest", providerGrant: grant }),
+      runtime.localApplicationOptions(() => principal).catalog!({ ...principal, trust: "guest", localApplication: true })]) {
+      expect(publicView.backends[0]?.providers[0]).toMatchObject({ providerId: "provider", subscriptionFingerprint: "", publicProviderFamily: "" });
+    }
+    expect(capture).toHaveBeenCalledTimes(1);
     const input = { runId: "first-route", nativeSessionId: "native-first", start: "create", sessionId: "task", targetId: "workspace", generation: 1,
       backendId: "native", providerId: "provider", modelId: "model", permissionMode: "ask", fastMode: false,
       workspace: { platform: process.platform, shell: "bash", isGitRepository: false } };

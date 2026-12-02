@@ -42,6 +42,42 @@ afterEach(async () => {
 });
 
 describe("ModelPicker", () => {
+  it("uses a visible verified copy when the ordinary representative is hidden, and retains an explicit device search", async () => {
+    const local = models[0]!;
+    const device = (name: string) => ({ ...local, backendId: name, name, source: { kind: "device" as const, displayName: "Paid account",
+      nodeId: name, nodeName: name, nativeAdapterKind: "pi", groupMemberCount: 0, grouped: false,
+      duplicateSubscriptionSource: local, coveredSubscriptionSource: local } });
+    const first = device("Studio A"), second = device("Studio B"), onSelect = vi.fn();
+    setModelVisible("owner-one", local.backendId, local.providerId, local.modelId, false);
+    await renderPicker(onSelect, "owner-one", undefined, false, undefined, [local, first, second]);
+    await openPicker();
+    const rows = () => [...document.querySelectorAll<HTMLElement>(".model-picker__row:not(.is-favorite)")];
+    expect(rows()).toHaveLength(1);
+    const hidden = rows()[0]!.textContent?.includes(first.name) ? second : first;
+    await act(async () => input(required(document.querySelector<HTMLInputElement>(".model-picker__header input")), hidden.name));
+    expect(rows()).toHaveLength(1);
+    await act(async () => rows()[0]!.click());
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ backendId: hidden.backendId, modelId: hidden.modelId }));
+  });
+  it.each([false, true])("folds a covered subscription only in the offered list and retains the task's current device (%s)", async remoteCurrent => {
+    const local = models[0]!;
+    const remote = { ...local, backendId: "other-device", name: "Remote copy", source: { kind: "device" as const, displayName: "Paid account",
+      nodeId: "studio", nodeName: "Studio", nativeAdapterKind: "pi", groupMemberCount: 0, grouped: false,
+      duplicateSubscriptionSource: local, coveredSubscriptionSource: local } };
+    addModelFavorite("owner-one", { backendId: remote.backendId, providerId: remote.providerId, modelId: remote.modelId });
+    const onSelect = vi.fn();
+    await renderPicker(onSelect, "owner-one", undefined, false, undefined, [local, remote], remoteCurrent ? { ...remote, fastMode: false } : undefined);
+    await openPicker();
+    const regular = () => [...document.querySelectorAll<HTMLElement>(".model-picker__row:not(.is-favorite)")];
+    expect(regular().some(row => row.textContent?.includes("Remote copy"))).toBe(remoteCurrent);
+    expect(regular()).toHaveLength(1);
+    expect(document.querySelector(".model-picker__row.is-favorite")?.textContent).toContain("Remote copy");
+    const search = required(document.querySelector<HTMLInputElement>(".model-picker__header input"));
+    await act(async () => input(search, "Studio"));
+    expect(regular()).toHaveLength(1);
+    await act(async () => regular()[0]!.click());
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ backendId: remote.backendId }));
+  });
   it.each([true, false])("honors the projected Fast ability when the Backend has a Fast-capable model (%s)", async (supportsFast) => {
     const onSelect = vi.fn();
     const candidate = { ...models[1]!, supportsFast };

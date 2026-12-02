@@ -160,7 +160,7 @@ import { CodexHostedExecution, type CodexHostedExecutionOptions } from "./hosted
 import { CodexNativeExecutionEnvironment, type CodexNativeExecutionOptions, type CodexNativeProcess } from "./native-execution.js";
 import { nativeWebPolicy, nativeWebPolicyConfiguration } from "./native-web-policy.js";
 import { withoutCodexSpawnModelOverrides } from "./hosted-guest.js";
-import { captureCodexHostedAuthentication, readCodexOwnedAuthentication, type CodexHostedAuthenticationAuthority } from "./hosted-authentication.js";
+import { captureCodexHostedAuthentication, captureCodexSubscriptionFingerprint, readCodexOwnedAuthentication, type CodexHostedAuthenticationAuthority } from "./hosted-authentication.js";
 import { useCodexHistoryHome } from "./external-auth.js";
 
 export interface CodexAdapterOptions extends Omit<CodexInputResolvers, "resolveSkillMention"> {
@@ -3186,6 +3186,28 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   }
 
   async captureNativeSubscriptionAuthority(providerId: string, signal?: AbortSignal): Promise<NativeSubscriptionAuthority | undefined> {
+    const source = await this.#localSubscriptionSource(providerId, signal);
+    if (!source) return undefined;
+    const account = await readCodexOwnedAuthentication(source.home, source.environmentApiKey);
+    source.assertCurrent();
+    return account.kind === "chatgpt" ? { accountKey: codexSubscriptionAccountKey(this.id, providerId, account.principal), assertCurrent: source.assertCurrent } : undefined;
+  }
+
+  async captureSubscriptionFingerprint(providerId: string, audience: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const source = await this.#localSubscriptionSource(providerId);
+    signal?.throwIfAborted();
+    if (!source) return undefined;
+    const account = await this.readAccount(false); signal?.throwIfAborted(); source.assertCurrent();
+    if (account.authMode !== "chatgpt" || !account.authenticated) return undefined;
+    const proof = await captureCodexSubscriptionFingerprint(source.home, source.environmentApiKey, audience, () => {
+      source.assertCurrent();
+      if (this.#account?.authMode !== "chatgpt" || !this.#account.authenticated) throw nativeAuthenticationObservationStale();
+    });
+    signal?.throwIfAborted(); return proof;
+  }
+
+  async #localSubscriptionSource(providerId: string, signal?: AbortSignal) {
     if (this.#hosted !== undefined || providerId !== this.#providerId) return undefined;
     this.#assertOpen();
     signal?.throwIfAborted();
@@ -3202,9 +3224,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     const home = host.initializeResult?.codexHome;
     if (!home) throw new Error("The native account profile is unavailable.");
     const environment = this.#ownedHostOptions?.transport?.env ?? process.env;
-    const account = await readCodexOwnedAuthentication(home, environment["OPENAI_API_KEY"] ?? environment["CODEX_API_KEY"]);
-    assertCurrent();
-    return account.kind === "chatgpt" ? { accountKey: codexSubscriptionAccountKey(this.id, providerId, account.principal), assertCurrent } : undefined;
+    return { home, environmentApiKey: environment["OPENAI_API_KEY"] ?? environment["CODEX_API_KEY"], assertCurrent };
   }
 
   async inferNativeText(input: NativeTextInferenceInput): Promise<string> {

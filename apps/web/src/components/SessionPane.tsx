@@ -7,6 +7,7 @@ import { DesktopMessageReadAloudProvider } from "./DesktopMessageReadAloud.js";
 import { richMediaWorkspacePath, decodeModelSpeed } from "@joko/contracts";
 import { ExtensionCardTimelineProvider } from "./ExtensionCard.js";
 import { ExtensionMailReaderProvider } from "./ExtensionMailReader.js";
+import { selectableTaskModelGroupConfig } from "@joko/contracts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
 import {
@@ -2431,8 +2432,9 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     setModelRuntimeControl({ sessionId: session.id, ownerKey: providerGroupOwnerKey, control });
     if (loadGroups && control.taskModelGroupSelectionAvailable && taskModelsApi?.applySelection) {
       const result = await taskModelsApi.list();
-      if (providerGroupOwnerRef.current === providerGroupOwnerKey) setTaskModelGroupCatalog(result.config
-        ? { ownerKey: providerGroupOwnerKey, runtimeGeneration: control.generation, config: result.config } : undefined);
+      const config = selectableTaskModelGroupConfig(result);
+      if (providerGroupOwnerRef.current === providerGroupOwnerKey) setTaskModelGroupCatalog(config
+        ? { ownerKey: providerGroupOwnerKey, runtimeGeneration: control.generation, config } : undefined);
     }
   };
   const pickerGroups = pickerRuntime?.taskModelGroupSelectionAvailable && taskModelsApi?.applySelection
