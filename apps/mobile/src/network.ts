@@ -1,5 +1,5 @@
 import { Code, ConnectError, createClient, type Interceptor, type Transport } from "@connectrpc/connect";
-import { encodeModelSpeed } from "@joko/contracts";
+import { encodeModelSpeed, MobilePartnerVoiceService, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse } from "@joko/contracts";
 import { createProviderAccountResetApi } from "@joko/connection-transport";
 import { streamTaskActivity } from "@joko/connection-transport";
 import { ProviderGroupService, selectableTaskModelGroupConfig, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
@@ -214,6 +214,8 @@ export interface MobilePushCapabilityResult {
 }
 
 export interface MobileNetwork {
+  controlPartnerVoice?(credential: PairedCredential, partnerId: string, control: ControlDesktopVoiceConversationRequest,
+    signal?: AbortSignal): Promise<ControlDesktopVoiceConversationResponse>;
   deviceAuthorizationTransport?(invitation: import('@joko/connection-transport/device-authorization').DeviceTarget): Transport;
   deviceAuthorizationOwner?(credential: PairedCredential, assertCurrent: () => void): import('@joko/connection-transport/device-authorization').DeviceAuthorizationOwner;
   serverAccess?(credential: PairedCredential, assertCurrent: () => void): import('@joko/connection-transport/server-access').ServerAccessClient;
@@ -1606,6 +1608,12 @@ async function listTaskModelGroups(credential: PairedCredential, signal?: AbortS
 }
 
 export const mobileNetwork: MobileNetwork = {
+  async controlPartnerVoice(credential, partnerId, control, signal) {
+    const reply = await createClient(MobilePartnerVoiceService, credentialTransport(credential)).controlMobilePartnerVoice(
+      { partnerId, control }, options(signal));
+    if (!reply.state) throw new Error("The Partner voice response was empty.");
+    return reply.state;
+  },
   listTaskModelGroups,
   async previewTaskModelGroup(credential, choice, hasImages, signal) {
     const { selected, effortId } = await createClient(ProviderGroupService, credentialTransport(credential)).previewTaskModelGroup({

@@ -67,6 +67,15 @@ let expoAudioBinding: ExpoAudioNativeModule | null | undefined;
 let expoAudioModeActive = false;
 let activeCaptureStop: (() => Promise<void>) | undefined;
 let captureTransition: Promise<void> = Promise.resolve();
+let partnerMicrophone: symbol | undefined;
+let pendingDictationStarts = 0;
+
+export function claimPartnerMicrophone(): () => void {
+  if (activeCaptureStop || pendingDictationStarts || partnerMicrophone) throw new Error("The microphone is in use.");
+  const owner = Symbol();
+  partnerMicrophone = owner;
+  return () => { if (partnerMicrophone === owner) partnerMicrophone = undefined; };
+}
 
 export const mobileVoiceCaptureRuntime: MobileVoiceCaptureRuntime = {
   isAvailable: isMobileRealtimeAudioAvailable,
@@ -80,6 +89,7 @@ export function isMobileRealtimeAudioAvailable(): boolean {
 }
 
 export function prewarmMobileRealtimeAudio(): void {
+  if (partnerMicrophone) return;
   const binding = getNativeBinding();
   if (!binding) return;
   void binding.prewarm().catch(() => undefined);
@@ -112,6 +122,8 @@ export async function startMobileRealtimeAudio(
   onError: (error: Error) => void,
   signal: AbortSignal
 ): Promise<() => Promise<void>> {
+  if (partnerMicrophone) throw new Error("A Partner call is using the microphone.");
+  pendingDictationStarts++;
   const previousTransition = captureTransition;
   let releaseTransition!: () => void;
   captureTransition = new Promise<void>((resolve) => { releaseTransition = resolve; });
@@ -142,6 +154,7 @@ export async function startMobileRealtimeAudio(
     activeCaptureStop = stop;
     return stop;
   } finally {
+    pendingDictationStarts--;
     releaseTransition();
   }
 }

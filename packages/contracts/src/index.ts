@@ -61,6 +61,7 @@ export * from "./gen/joko/v1/task_sharing_pb.js";
 export * from "./task-sharing.js";
 export * from "./gen/joko/v1/desktop_personal_development_host_pb.js";
 export * from "./gen/joko/v1/desktop_voice_conversation_pb.js";
+export * from "./gen/joko/v1/mobile_partner_voice_pb.js";
 export * from "./desktop-speech.js";
 export * from "./desktop-appearance.js";
 export * from "./desktop-renderer-preferences.js";

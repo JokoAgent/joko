@@ -13,7 +13,7 @@ import { mobileTaskHeaderLayout, mobileTaskHeaderTitleWidth } from "./mobile-tas
 import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileTaskHeaderAction {
-  readonly id: "rename" | "pin" | "archive" | "delete" | "task-sharing" | "search" | "clone" | "side-chat" | "side-chats" | "side-chat-parent" | "branches" | "context" | "collaboration" | "controls" | "remote-desktop" | "copy-link" | "files" | "refresh" | "tags" | "partner-glance" | "reply-quotes" | `tag:${string}`;
+readonly id: "rename" | "pin" | "archive" | "delete" | "task-sharing" | "search" | "clone" | "side-chat" | "side-chats" | "side-chat-parent" | "branches" | "context" | "collaboration" | "controls" | "remote-desktop" | "copy-link" | "files" | "refresh" | "tags" | "partner-voice" | "partner-glance" | "reply-quotes" | `tag:${string}`;
   readonly label: string;
   readonly disabled: boolean;
   readonly onPress: () => void;

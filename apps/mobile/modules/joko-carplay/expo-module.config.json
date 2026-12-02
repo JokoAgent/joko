@@ -1,0 +1,4 @@
+{
+  "platforms": ["apple"],
+  "apple": { "podspecPath": "./ios/JokoCarPlay.podspec", "modules": ["JokoCarPlayModule"] }
+}

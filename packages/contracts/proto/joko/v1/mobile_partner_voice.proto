@@ -1,0 +1,19 @@
+syntax = "proto3";
+package joko.v1;
+
+import "joko/v1/desktop_voice_conversation.proto";
+
+// A paired mobile device controls realtime audio only for the named Partner's
+// current canonical task. The node assigns the owner from the connection.
+service MobilePartnerVoiceService {
+  rpc ControlMobilePartnerVoice(ControlMobilePartnerVoiceRequest) returns (ControlMobilePartnerVoiceResponse);
+}
+
+message ControlMobilePartnerVoiceRequest {
+  string partner_id = 1;
+  ControlDesktopVoiceConversationRequest control = 2;
+}
+
+message ControlMobilePartnerVoiceResponse {
+  ControlDesktopVoiceConversationResponse state = 1;
+}

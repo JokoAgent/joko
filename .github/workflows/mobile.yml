@@ -38,6 +38,10 @@ on:
         options:
           - arm64
           - intel
+      ios_carplay:
+        description: Compile the opt-in CarPlay voice app on a compatible iOS SDK
+        type: boolean
+        default: false
       sdk_runtime:
         description: SDK runtime included in the native test app
         type: choice
@@ -52,7 +56,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: mobile-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'full' && format('{0}-{1}', github.sha, inputs.platform || 'all') || github.ref }}${{ inputs.scope == 'js-exports' && format('-js-exports-{0}', github.sha) || inputs.scope == 'android-signer-diagnostics' && '-android-signer-diagnostics' || inputs.scope == 'ios-startup-diagnostics' && '-ios-startup-diagnostics' || '' }}-${{ inputs.sdk_runtime || 'relay' }}${{ inputs.scope == 'full' && inputs.platform != 'android' && inputs.ios_runner == 'arm64' && '-arm64' || '' }}
+  group: mobile-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'full' && format('{0}-{1}', github.sha, inputs.platform || 'all') || github.ref }}${{ inputs.scope == 'js-exports' && format('-js-exports-{0}', github.sha) || inputs.scope == 'android-signer-diagnostics' && '-android-signer-diagnostics' || inputs.scope == 'ios-startup-diagnostics' && '-ios-startup-diagnostics' || '' }}-${{ inputs.sdk_runtime || 'relay' }}${{ inputs.scope == 'full' && inputs.platform != 'android' && inputs.ios_runner == 'arm64' && '-arm64' || '' }}${{ inputs.ios_carplay && '-carplay' || '' }}
   # Native builds finish while subsequent pushes replace only the pending run.
   cancel-in-progress: false
 
@@ -368,9 +372,10 @@ jobs:
     if: ${{ inputs.scope != 'js-exports' && inputs.scope != 'android-signer-diagnostics' && inputs.scope != 'ios-startup-diagnostics' && (github.event_name != 'workflow_dispatch' || inputs.platform != 'android') }}
     name: iOS Simulator Debug build and Swift checks
     # ARM64 completed the paired PDF check on the standard hosted image.
-    runs-on: ${{ inputs.ios_runner == 'intel' && 'macos-15-intel' || 'macos-15' }}
+    runs-on: ${{ inputs.ios_carplay && 'macos-26' || inputs.ios_runner == 'intel' && 'macos-15-intel' || 'macos-15' }}
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      DEVELOPER_DIR: ${{ inputs.ios_carplay && '/Applications/Xcode.app/Contents/Developer' || '/Applications/Xcode_26.2.app/Contents/Developer' }}
+      JOKO_MOBILE_CARPLAY: ${{ inputs.ios_carplay && '1' || '0' }}
     timeout-minutes: 75
     steps:
       - name: Check out repository
@@ -392,6 +397,18 @@ jobs:
 
       - name: Verify the runner's Xcode and CocoaPods
         run: |
+          if [[ "$JOKO_MOBILE_CARPLAY" == 1 ]]; then
+            for candidate in /Applications/Xcode*.app; do
+              developer="$candidate/Contents/Developer"
+              sdk=$(DEVELOPER_DIR="$developer" xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null) || continue
+              if awk -F. '{exit !($1 > 26 || ($1 == 26 && $2 >= 4))}' <<< "$sdk"; then
+                export DEVELOPER_DIR="$developer"
+                echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
+                break
+              fi
+            done
+            xcrun --sdk iphonesimulator --show-sdk-version | awk -F. '{exit !($1 > 26 || ($1 == 26 && $2 >= 4))}'
+          fi
           xcodebuild -version
           xcrun --sdk iphonesimulator --show-sdk-version
           pod --version
@@ -433,6 +450,13 @@ jobs:
 
       - name: Check the Swift receiver and clipboard state machines
         run: node apps/mobile/scripts/test-remote-desktop-native.mjs
+
+      - name: Check paired Keychain metadata in standard and CarPlay builds
+        run: |
+          xcrun --sdk macosx swiftc -parse-as-library \
+            apps/mobile/modules/joko-carplay/ios/JokoCarPlayCredentialAccess.swift \
+            apps/mobile/scripts/fixtures/partner-credential-access.swift -o "$RUNNER_TEMP/partner-credential-access"
+          "$RUNNER_TEMP/partner-credential-access"
 
       - name: Check the exact phone OAuth callback receiver and cancellation
         run: |
@@ -494,6 +518,18 @@ jobs:
       - name: Verify the Simulator application's local signature
         run: codesign --verify --deep --strict "$RUNNER_TEMP/joko-ios-simulator/Build/Products/Debug-iphonesimulator/Joko.app"
 
+      - name: Verify opt-in voice entitlement, scene and audio background mode
+        working-directory: apps/mobile
+        run: |
+          app="$RUNNER_TEMP/joko-ios-simulator/Build/Products/Debug-iphonesimulator/Joko.app"
+          plist=$(plutil -convert json -o - "$app/Info.plist")
+          entitlements=$(plutil -convert json -o - ios/Joko/Joko.entitlements)
+          jq -e --arg opt "$JOKO_MOBILE_CARPLAY" '(.["com.apple.developer.carplay-voice-based-conversation"] == true) == ($opt == "1")' <<< "$entitlements"
+          jq -e --arg opt "$JOKO_MOBILE_CARPLAY" '(.UIApplicationSceneManifest.UISceneConfigurations.CPTemplateApplicationSceneSessionRoleApplication[0].UISceneDelegateClassName == "JokoCarPlaySceneDelegate") == ($opt == "1")' <<< "$plist"
+          if [[ "$JOKO_MOBILE_CARPLAY" == 1 ]]; then
+            jq -e '.UIBackgroundModes | index("audio") != null' <<< "$plist"
+          fi
+
       - name: Verify the embedded WidgetKit target and its app group
         run: |
           app="$RUNNER_TEMP/joko-ios-simulator/Build/Products/Debug-iphonesimulator/Joko.app"
@@ -524,6 +560,7 @@ jobs:
 
   ios-gui:
     needs: ios-simulator
+    if: ${{ !inputs.ios_carplay }}
     name: iOS Simulator startup and native GUI on a fresh runner
     # Match the app build's architecture and Xcode/SDK on a separate runner.
     runs-on: ${{ inputs.ios_runner == 'intel' && 'macos-15-intel' || 'macos-15' }}

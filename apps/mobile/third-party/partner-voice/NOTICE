@@ -1,0 +1,2 @@
+Portions of the mobile full-duplex audio implementation, CarPlay scene and Expo shared-root integration are licensed under the Apache License, Version 2.0. See LICENSE in this directory.
+Joko implementations include the paired Partner transport, audio ownership, app identifiers, Keychain scope and system artwork.

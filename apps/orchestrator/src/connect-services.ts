@@ -37,6 +37,7 @@ import { createMcpAppNativeService } from "./mcp-apps/native-service.js";
 import { createPersonalDevelopmentConnectService } from "./personal-development-connect-service.js";
 import { createPersonalDevelopmentNativeConnectService } from "./personal-development-native-connect-service.js";
 import { createDesktopVoiceConversationService } from "./voice-conversation/connect-service.js";
+import { createMobilePartnerVoiceService } from "./voice-conversation/mobile-service.js";
 import { createModelWorkingContextConnectMethods } from "./model-working-context-connect-service.js";
 import { createScheduleHookConnectMethods } from "./schedule-hook-connect-service.js";
 import { validateScheduleHookScriptBinding, type ScheduleHookScriptInstaller } from "./schedule-hook-script-installer.js";
@@ -1291,6 +1292,8 @@ const RUNTIME_GENERATION = BigInt(Date.now());
 /** Register all public v1 services. Every descriptor method receives a concrete handler. */
 export function registerConnectServices(router: ConnectRouter, application: OrchestratorApplication, projectionShutdownSignal?: AbortSignal): void {
   router.service(contract.DesktopVoiceConversationService, withConnectErrors(createDesktopVoiceConversationService(application.desktopVoiceConversation, application.connections)),
+    { readMaxBytes: 128 * 1024, writeMaxBytes: 8 * 1024 * 1024 });
+  router.service(contract.MobilePartnerVoiceService, withConnectErrors(createMobilePartnerVoiceService(application)),
     { readMaxBytes: 128 * 1024, writeMaxBytes: 8 * 1024 * 1024 });
   router.service(contract.ServerAccessService, withConnectErrors(createServerAccessConnectService(application)), { readMaxBytes: 65536 });
   const services = createConnectServices(application, projectionShutdownSignal);

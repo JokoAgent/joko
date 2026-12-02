@@ -10,6 +10,8 @@ import { SessionSchema, SessionState, SessionPairedWorkerOriginSchema, SnapshotS
   TargetState, CapabilitySupport, CapabilitySchema, CapabilityManifestSchema, BackendDescriptorSchema, NativeSessionBindingSchema,
   PermissionMode, TargetSchema, ToolCallState, WorkspaceDescriptorSchema, WorkspaceKind, capabilityNames } from "@joko/contracts";
 import { profilePartner } from "./test/mobile-partner-profile";
+import { ControlDesktopVoiceConversationResponseSchema, DesktopVoiceConversationAction as VoiceAction } from "@joko/contracts";
+import type { MobilePartnerVoiceTransport } from "./mobile-partner-voice";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { MobileClient, MobileState } from "./mobile-client";
 import type { MobileHomeViewState } from "./mobile-task-home-navigation";
@@ -147,6 +149,9 @@ function DrawerFixture(props: MobileDrawerProps): ReactNode {
 let state: MobileState;
 let cachedConnectingTaskId: string | undefined;
 let learningPartner: typeof profilePartner | undefined;
+let partnerVoicePort: MobilePartnerVoiceTransport | undefined;
+const partnerCallAudio = { permission: vi.fn(async () => true), start: vi.fn(async () => {}), stop: vi.fn(async () => {}),
+  mute: vi.fn(async () => {}), interrupt: vi.fn(async () => undefined), play: vi.fn(async () => {}), background: vi.fn(async () => {}) };
 let collaborationApi: import("./mobile-collaboration").MobileCollaborationApi | undefined;
 let learningProfileProps: ComponentProps<typeof import("./MobilePartnerProfileSheet").MobilePartnerProfileSheet> | undefined;
 const client = new Proxy({
@@ -158,6 +163,8 @@ const client = new Proxy({
   taskQueueItems: () => empty, taskRetryableQueueItems: () => empty, taskInteractions: () => empty, taskTimelineRows: () => empty,
   subscribe: () => () => {}, taskForeground: () => true, taskQueueCapabilities: () => ({}), taskPendingImagePasteCount: () => 0,
   partnerConversationTransport: () => learningPartner ? { ownerKey: "original-partner-owner" } : undefined,
+  partnerVoiceTransport: () => partnerVoicePort,
+  carPlayVoiceTransport: async () => partnerVoicePort,
   partnerProfileTransport: () => learningPartner ? { ownerKey: "original-partner-owner" } : undefined,
   taskDraftProfileId: () => state.activeProfileId,
   sessionAttentionOwnerKey: () => state.status === "connected" ? `${state.activeProfileId}/${state.owner?.generation}` : undefined,
@@ -340,6 +347,7 @@ beforeAll(async () => {
   vi.doMock("./MobileTaskTags", () => ({ MobileTaskTagDots: () => null, MobileTaskTagQuickChoices: () => null,
     MobileTaskTagsSheet: () => null, mobileTaskTagName: () => "" }));
   vi.doMock("./MobilePartnerAvatar", () => ({ MobilePartnerAvatar: () => null, MobilePartnerAvatarProvider: surface }));
+  vi.doMock("./mobile-partner-audio", () => ({ createPartnerAudio: () => partnerCallAudio }));
   vi.doMock("./MobilePartnerConversationRow", () => ({ MobilePartnerConversationRow: surface }));
   vi.doMock("./MobileKeyboardAvoidingView", () => ({ MobileKeyboardAvoidingView: surface,
     useMobileKeyboardState: () => ({ shown: false, height: 0 }) }));
@@ -370,6 +378,7 @@ beforeEach(async () => {
   messageActionsProps = undefined;
   collaborationApi = undefined;
   learningPartner = undefined; learningProfileProps = undefined;
+    partnerVoicePort = undefined;
   cachedConnectingTaskId = undefined;
   taskWindowGeometry = undefined;
   platformOS = "android";
@@ -817,6 +826,42 @@ describe("actual Home navigation hosts", () => {
     expect(suggestTaskTitle).toHaveBeenCalledTimes(2); expect(renameSession).not.toHaveBeenCalled();
     await press(message("common.rename"));
     expect(renameSession).toHaveBeenCalledExactlyOnceWith("current", "Suggested title");
+  });
+  it("opens a paired Partner call from its task header, saves the model and returns from the live call bar", async () => {
+    const { MobilePartnerVoiceSurface } = await import("./MobilePartnerVoiceSurface");
+    const partner = { id: profilePartner.partnerId, name: "Ada", sessionId: "current", generation: 1n };
+    learningPartner = { ...profilePartner, canonicalSessionId: partner.sessionId, homeTargetId: "dialogue" };
+    let sequence = 0;
+    const model = { backendId: "pi", providerId: "account", modelId: "realtime", providerName: "Provider", displayName: "Duplex" };
+    const previous = { callId: "previous", sessionId: partner.sessionId, sessionGeneration: 1n, startedAtMs: 1000n, endedAtMs: 2000n };
+    const control = vi.fn<MobilePartnerVoiceTransport["control"]>(async (_target, request, signal) => {
+      if (request.action === VoiceAction.SNAPSHOT && request.callId === previous.callId) return create(ControlDesktopVoiceConversationResponseSchema, {
+        call: { ...previous, turns: [{ id: "turn", role: "user", text: "Earlier transcript", complete: true }] }
+      });
+      if (request.action === VoiceAction.REALTIME_READ) return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new Error("ended")), { once: true });
+      });
+      return create(ControlDesktopVoiceConversationResponseSchema, { realtimeModels: [model], history: [previous],
+        ...(request.preference ? { preference: request.preference } : {}), ...(request.action === VoiceAction.START ? { call: { callId: request.callId } } : {}) });
+    });
+    partnerVoicePort = { ownerKey: "paired", list: async () => [partner], assertCurrent: () => {}, control, newId: () => "voice-" + ++sequence };
+    await renderTask();
+    await act(async () => root.render(createElement(MobilePartnerVoiceSurface, { client, colors, locale: "en", enabled: true,
+      children: createElement(TaskScreen, taskProps) })));
+    const action = headerProps.actions.find(item => item.id === "partner-voice");
+    expect(action?.disabled).toBe(false); await act(async () => action!.onPress());
+    expect(host.textContent).not.toContain("Earlier transcript");
+    await press(new Date(1000).toLocaleString("en")); expect(host.textContent).toContain("Earlier transcript");
+    await press("Provider · Duplex"); await press("Qwen Audio Realtime"); await press("None"); await press("Provider · Duplex"); await press("cedar"); await press("Start call");
+    expect(control.mock.calls.filter(args => args[1].action === VoiceAction.SAVE_PREFERENCE).map(args => args[1].preference?.realtime?.protocol))
+      .toEqual(["openai-realtime", "qwen-audio-realtime", undefined, "openai-realtime", "openai-realtime"]);
+    expect(control.mock.calls.find(args => args[1].action === VoiceAction.START)?.[1].selection?.voice).toBe("cedar");
+    expect(partnerCallAudio.start).toHaveBeenCalledOnce();
+    await press("Close"); await press("Ada · Listening"); await press("Mute"); await press("End call");
+    expect(control.mock.calls.map(args => args[1].action)).toEqual([
+      VoiceAction.SNAPSHOT, VoiceAction.SNAPSHOT, ...Array(5).fill(VoiceAction.SAVE_PREFERENCE), VoiceAction.START, VoiceAction.REALTIME_READ, VoiceAction.END
+    ]);
+    expect(partnerCallAudio.stop).toHaveBeenCalledOnce();
   });
   it.each(["memory", "skills"] as const)("opens original %s settings through an actual assistant learning footer without navigating the task", async destination => {
     learningPartner = { ...profilePartner, canonicalSessionId: "current", homeTargetId: "dialogue" };

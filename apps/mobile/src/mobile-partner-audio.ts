@@ -1,0 +1,90 @@
+import { requireOptionalNativeModule } from "expo-modules-core";
+import { AppState } from "react-native";
+import { mobileCarPlay } from "./mobile-carplay-native";
+import { encodeMobileBase64 } from "./mobile-image-annotation";
+import { decodeBase64Pcm } from "./mobile-pcm";
+import { claimPartnerMicrophone, ensureMobileMicrophonePermission } from "./mobile-realtime-audio";
+import type { PartnerAudio } from "./mobile-partner-voice";
+import type { AudioGate } from "@joko/voice-speaker";
+
+type Sub = { remove(): void };
+interface AudioBinding {
+  start(options: { sampleRate: number; playbackSampleRate: number; bufferSize: number; captureId: string; voiceProcessing: true; allowBackground: boolean; carOrigin: boolean }): Promise<void>;
+  stop(): Promise<void>;
+  setCaptureMuted(muted: boolean): Promise<void>;
+  setAllowBackground?(allowed: boolean): Promise<void>;
+  enqueuePlayback(id: string, pcm: string, rate: number, done: boolean): Promise<boolean>;
+  stopPlayback(): Promise<{ itemId?: string; playedMs: number }>;
+  addListener(name: "onAudioChunk", listener: (event: { captureId?: string; base64Pcm16: string; sampleRate: number }) => void): Sub;
+  addListener(name: "onAudioError", listener: (event: { captureId?: string }) => void): Sub;
+}
+
+export function createPartnerAudio(): PartnerAudio {
+  type Position = NonNullable<Awaited<ReturnType<PartnerAudio["interrupt"]>>>;
+  let binding: AudioBinding | undefined, current: string | undefined, subscriptions: Sub[] = [], nativeQueue = Promise.resolve();
+  let releaseMicrophone: (() => void) | undefined;
+  let gate: AudioGate | undefined;
+  const positions = new Map<string, Position>();
+  const serialize = (work: () => Promise<void>) => {
+    const result = nativeQueue.then(work); nativeQueue = result.catch(() => {}); return result;
+  };
+  const detach = () => { for (const listener of subscriptions) listener.remove(); subscriptions = []; positions.clear(); gate?.abort(); gate = undefined; };
+  return {
+    async permission(car, signal, prompting) {
+      if (car || AppState.currentState !== "active") {
+        const native = mobileCarPlay();
+        return Boolean(native && (await native.getConnection()).connected && await native.microphoneGranted() && !signal.aborted);
+      }
+      return (await ensureMobileMicrophonePermission(signal, prompting)).granted;
+    },
+    start(callId, car, onAudio, onError, profileId, signal, speakerNotice) {
+      return serialize(async () => {
+        binding = requireOptionalNativeModule<AudioBinding>("JokoPartnerAudio") ?? undefined;
+        if (!binding) throw new Error("Update the mobile app to use Partner audio.");
+        if (current) throw new Error("Another mobile call owns the microphone.");
+        releaseMicrophone = claimPartnerMicrophone(); current = callId;
+        try {
+          if (profileId && signal) {
+            const { mobileSpeakerGate } = await import("./speaker-filter/mobile-speaker-filter");
+            gate = await mobileSpeakerGate(profileId, notice => speakerNotice?.(notice), signal);
+            signal.throwIfAborted();
+            gate?.begin(buffer => { if (current === callId && !signal.aborted) onAudio(new Uint8Array(buffer)); });
+          }
+          subscriptions.push(binding.addListener("onAudioChunk", event => {
+            if (current !== callId || event.captureId !== callId) return;
+            try {
+              if (event.sampleRate !== 16_000) throw new Error();
+              const pcm = decodeBase64Pcm(event.base64Pcm16);
+              if (gate) gate.push(new Uint8Array(pcm).buffer); else onAudio(pcm);
+            } catch { onError(); }
+          }));
+          subscriptions.push(binding.addListener("onAudioError", event => { if (current === callId && (!event.captureId || event.captureId === callId)) onError(); }));
+          const allowBackground = Boolean((await mobileCarPlay()?.getConnection())?.connected);
+          signal?.throwIfAborted();
+          await binding.start({ sampleRate: 16_000, playbackSampleRate: 24_000, bufferSize: 2048,
+            voiceProcessing: true, allowBackground, carOrigin: car, captureId: callId });
+        }
+        catch (error) { detach(); current = undefined; await binding.stop().catch(() => {}); releaseMicrophone(); throw error; }
+      });
+    },
+    stop(callId) { return serialize(async () => { if (current !== callId) return; current = undefined; detach();
+      try { await binding?.stop(); } finally { releaseMicrophone?.(); releaseMicrophone = undefined; } }); },
+    async mute(value) { await binding?.setCaptureMuted(value); },
+    async background(value) { await binding?.setAllowBackground?.(value && Boolean((await mobileCarPlay()?.getConnection())?.connected)); },
+    async play(pcm, position) {
+      if (!current || !binding) return;
+      const id = position ? JSON.stringify([position.itemId, position.contentIndex]) : current;
+      if (position && !positions.has(id)) {
+        if (positions.size >= 32) positions.delete(positions.keys().next().value!);
+        positions.set(id, position);
+      }
+      if (!await binding.enqueuePlayback(id, encodeMobileBase64(pcm), 24_000, false)) throw new Error("Mobile playback could not keep up.");
+    },
+    async interrupt() {
+      const stopped = await binding?.stopPlayback();
+      const position = stopped?.itemId ? positions.get(stopped.itemId) : undefined;
+      positions.clear();
+      if (position && stopped) return { ...position, sampleOffset: position.sampleOffset + Math.max(0, Math.floor(stopped.playedMs * 24)) };
+    }
+  };
+}

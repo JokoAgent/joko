@@ -1,0 +1,7 @@
+{
+  "name": "@joko/mobile-carplay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Opt-in iOS CarPlay scenes for paired Partner calls.",
+  "peerDependencies": { "expo": "*" }
+}

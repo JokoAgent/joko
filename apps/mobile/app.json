@@ -28,7 +28,7 @@
       "infoPlist": {
         "UIViewControllerBasedStatusBarAppearance": true,
         "NSLocalNetworkUsageDescription": "Connect to a Joko node on your local network.",
-        "NSMicrophoneUsageDescription": "Allow Joko to use your microphone only while you are recording voice input for a task.",
+        "NSMicrophoneUsageDescription": "Use your microphone when you start dictation or a Partner voice call.",
         "NSFaceIDUsageDescription": "Allow Joko to verify your identity before using a saved Remote Desktop password.",
         "NSPhotoLibraryUsageDescription": "Allow Joko to show photos you explicitly choose for a task attachment.",
         "NSPhotoLibraryAddUsageDescription": "Allow Joko to save an image only when you choose Save image.",
@@ -82,7 +82,7 @@
       "expo-secure-store",
       ["expo-camera", { "cameraPermission": "Allow Joko to scan a device invitation or take a photo when you choose to use the camera.", "recordAudioAndroid": false }],
       ["expo-audio", {
-        "microphonePermission": "Allow Joko to use your microphone only while you are recording voice input for a task.",
+        "microphonePermission": "Use your microphone when you start dictation or a Partner voice call.",
         "recordAudioAndroid": true,
         "enableBackgroundPlayback": false,
         "enableBackgroundRecording": false
@@ -91,7 +91,7 @@
       ["expo-image-picker", {
         "photosPermission": false,
         "cameraPermission": "Allow Joko to scan a device invitation or take a photo when you choose to use the camera.",
-        "microphonePermission": "Allow Joko to use your microphone only while you are recording voice input for a task."
+        "microphonePermission": "Use your microphone when you start dictation or a Partner voice call."
       }],
       ["expo-media-library", {
         "photosPermission": "Allow Joko to show photos you explicitly choose for a task attachment.",

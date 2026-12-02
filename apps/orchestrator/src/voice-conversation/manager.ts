@@ -19,7 +19,9 @@ const SCOPE = 'desktop.voice-conversation.v1';
 const CALL_SCOPE = 'runtime.desktop-voice-call:';
 interface Preference { readonly conversation?: SpeechSelection; readonly playback?: SpeechSelection; readonly realtime?: SpeechSelection; readonly sentencePlayback: boolean; readonly revision: number; }
 interface SavedCall { readonly format: 1; readonly sessionId: string; readonly generation: number; readonly kind: 'conversation' | 'playback' | 'realtime'; readonly record: VoiceCallRecord; }
-export interface DesktopVoiceAuthority { readonly connection: ConnectionRecord; readonly assertCurrent: () => void; }
+export interface DesktopVoiceAuthority {
+  readonly connection: ConnectionRecord; readonly assertCurrent: () => void; readonly realtimePreferenceOnly?: boolean;
+}
 interface Call {
   readonly id: string; readonly operationId: string; readonly owner: string; readonly sessionId: string; readonly generation: number;
   readonly kind: SavedCall['kind']; readonly context: VoiceCallContext; readonly selection: SpeechSelection;
@@ -86,14 +88,19 @@ export class DesktopVoiceConversationManager {
     if (action === contract.DesktopVoiceConversationAction.SAVE_PREFERENCE) {
       const incoming = request.preference; if (!incoming) throw invalid();
       const previous = this.#preference(request.sessionId);
-      const preference: Preference = { ...(incoming.conversation ? { conversation: selection(incoming.conversation) } : {}),
-        ...(incoming.realtime ? { realtime: selection(incoming.realtime) } : {}),
-        ...(incoming.playback ? { playback: selection(incoming.playback) } : {}), sentencePlayback: incoming.sentencePlayback, revision: previous.revision + 1 };
-      if (preference.conversation) this.options.models.resolve(preference.conversation);
-      if (preference.playback) this.options.models.resolve(preference.playback);
+      const mobile = authority.realtimePreferenceOnly === true;
+      const conversation = mobile ? previous.conversation : incoming.conversation && selection(incoming.conversation);
+      const playback = mobile ? previous.playback : incoming.playback && selection(incoming.playback);
+      const realtime = incoming.realtime ? { realtime: selection(incoming.realtime) } : {};
+      const preference: Preference = { ...(conversation && { conversation }), ...(playback && { playback }), ...realtime,
+        sentencePlayback: mobile ? previous.sentencePlayback : incoming.sentencePlayback, revision: previous.revision + 1 };
+      if (!mobile && preference.conversation) this.options.models.resolve(preference.conversation);
+      if (!mobile && preference.playback) this.options.models.resolve(preference.playback);
       if (preference.realtime) this.options.models.resolveRealtime(preference.realtime);
       this.options.store.runAuthorizedOperation(authority.connection.id, authority.connection.authKeyDigest,
-        { id: identity(request.operationId), kind: 'desktop_voice_preference', body: { sessionId: request.sessionId, expectedRevision: incoming.revision.toString(), preference: { ...preference, revision: 0 } } }, () => {
+        { id: identity(request.operationId), kind: mobile ? 'mobile_partner_voice_preference' : 'desktop_voice_preference',
+          body: { sessionId: request.sessionId, expectedRevision: incoming.revision.toString(),
+            preference: mobile ? realtime : { ...preference, revision: 0 } } }, () => {
           authority.assertCurrent();
           if (BigInt(previous.revision) !== incoming.revision) throw new ConnectError('Voice preferences changed. Reload and retry.', Code.Aborted);
           this.options.store.setSetting('session', request.sessionId, SCOPE, preference); return true;
