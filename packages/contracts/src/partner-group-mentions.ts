@@ -1,4 +1,5 @@
 import { inspectNetworkMentions, splitNetworkMentionSegments } from "./partner-network-mentions.js";
+export { findNetworkMentionQuery as findPartnerGroupMentionQuery } from "./partner-network-mentions.js";
 
 interface PartnerGroupMention { readonly all: boolean; readonly partnerIds: string[]; }
 
@@ -21,9 +22,6 @@ export interface PartnerGroupMentionQuery {
   /** Text typed after `@`, up to the caret. */
   query: string;
 }
-
-/** 候选词最长这么多字；再长就当成普通正文，不再弹候选。 */
-const MAX_MENTION_QUERY_CHARS = 32;
 
 export const partnerGroupBroadcastLabels = ['所有人', '所有伙伴', '全員', '모두', 'everyone', 'all'] as const;
 
@@ -81,16 +79,6 @@ export function retainPartnerGroupTrackedMentions(
     return isMentionStart(after, start) && endsAtBoundary(pick.label, after[start + 1 + pick.label.length])
       ? [{ ...pick, start }] : [];
   });
-}
-
-/** The `@query` being typed right before the caret, if any. */
-export function findPartnerGroupMentionQuery(text: string, caret: number): PartnerGroupMentionQuery | null {
-  const before = text.slice(0, Math.max(0, Math.min(caret, text.length)));
-  const at = before.lastIndexOf('@');
-  if (at < 0 || !isMentionStart(before, at)) return null;
-  const query = before.slice(at + 1);
-  if (query.length > MAX_MENTION_QUERY_CHARS || /\s/.test(query)) return null;
-  return { start: at, query };
 }
 
 /** Keep roster order within each literal match rank. */

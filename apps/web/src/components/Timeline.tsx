@@ -49,7 +49,7 @@ import {
 import ReactMarkdown from "react-markdown";
 import type { Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
-import { TIMELINE_REMARK_PLUGINS } from "./timeline-markdown.js";
+import { GROUP_MESSAGE_REMARK_PLUGINS, TIMELINE_REMARK_PLUGINS } from "./timeline-markdown.js";
 import { usePartnerConversation } from "./PartnerConversation.js";
 import { DesktopMessageReadAloudAction } from "./DesktopMessageReadAloud.js";
 import { partnerReplyQuoteExcerpt } from '../partner-reply-quote.js';
@@ -2301,7 +2301,7 @@ export function ThinkingBlock({ item, locale, t }: { readonly item: TimelineItem
   );
 }
 
-export function StreamingMarkdown({ text, streaming, streamFadeKey, t }: { readonly text: string; readonly streaming: boolean; readonly streamFadeKey?: string; readonly t: Translator }): JSX.Element {
+export function StreamingMarkdown({ text, streaming, streamFadeKey, preserveGroupLines, t }: { readonly text: string; readonly streaming: boolean; readonly streamFadeKey?: string; readonly preserveGroupLines?: boolean; readonly t: Translator }): JSX.Element {
   const personalization = useContext(TimelinePersonalizationContext);
   const searchOnly = useContext(TimelineSearchOnly);
   const throttled = useStreamingMarkdownText(text, streaming);
@@ -2332,13 +2332,15 @@ export function StreamingMarkdown({ text, streaming, streamFadeKey, t }: { reado
       wordFade={candidate} onWordFadeSettled={settleWord} />)}</>;
   return <ParsedMarkdown
     text={rendered}
+    preserveGroupLines={preserveGroupLines}
     t={t}
     wordFade={candidate}
     onWordFadeSettled={settleWord}
   />;
 }
 
-const ParsedMarkdown = memo(function ParsedMarkdown({ text, t, wordFade, onWordFadeSettled }: {
+const ParsedMarkdown = memo(function ParsedMarkdown({ text, t, wordFade, onWordFadeSettled, preserveGroupLines }: {
+  readonly preserveGroupLines?: boolean;
   readonly text: string;
   readonly t: Translator;
   readonly wordFade?: ReturnType<typeof createTimelineWordFadeCandidate>;
@@ -2362,7 +2364,7 @@ const ParsedMarkdown = memo(function ParsedMarkdown({ text, t, wordFade, onWordF
     : [...TIMELINE_REHYPE_PLUGINS, [rehypeTimelineStreamFade, wordFade]] as NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>, [wordFade]);
   return <TimelineMarkdownRenderContext.Provider value={renderActions}>
     <TimelineLinkSourceContext.Provider value={text}>
-      <TimelineMarkdownDocument remarkPlugins={TIMELINE_REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={SAFE_MARKDOWN_COMPONENTS} skipHtml>{normalized}</TimelineMarkdownDocument>
+      <TimelineMarkdownDocument remarkPlugins={preserveGroupLines ? GROUP_MESSAGE_REMARK_PLUGINS : TIMELINE_REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={SAFE_MARKDOWN_COMPONENTS} skipHtml>{normalized}</TimelineMarkdownDocument>
     </TimelineLinkSourceContext.Provider>
   </TimelineMarkdownRenderContext.Provider>;
 });

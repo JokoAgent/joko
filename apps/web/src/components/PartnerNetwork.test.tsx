@@ -237,9 +237,9 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { button("Create thread", first.element).click(); await settle(); }); const thread = first.element.querySelector(".partner-network-thread")!;
     expect(first.element.querySelector(".partner-network-main textarea")!.getAttribute("disabled")).toBeNull(); expect(thread.querySelector("textarea")!.value).toBe("");
     await fill(thread.querySelector("textarea")!, "Thread draft"); await act(async () => { button("Close", thread).click(); await settle(); });
-    expect(first.element.querySelector("textarea")!.value).toBe("Main draft @Nova"); expect(first.element.textContent).toContain(wire.partnerGroupMessages("en").divisionTag); expect(first.element.textContent).toContain("Quote reply: Topic source");
+    expect(first.element.querySelector("textarea")!.value).toBe("@Nova (Owner) Main draft @Nova"); expect(first.element.textContent).toContain(wire.partnerGroupMessages("en").divisionTag); expect(first.element.textContent).toContain("Quote reply: Topic source");
     await act(async () => { first.root.unmount(); }); roots.splice(roots.indexOf(first.root), 1); first.element.remove();
-    const next = await mount(page()); expect(next.element.querySelector("textarea")!.value).toBe("Main draft @Nova"); expect(f.api.sendPartnerNetwork).not.toHaveBeenCalled();
+    const next = await mount(page()); expect(next.element.querySelector("textarea")!.value).toBe("@Nova (Owner) Main draft @Nova"); expect(f.api.sendPartnerNetwork).not.toHaveBeenCalled();
   });
   it("recovers both pending sends after using the main room and its thread together", async () => {
     const f = setup();

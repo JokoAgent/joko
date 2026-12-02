@@ -176,7 +176,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const mentionMembers = room?.members.filter(actor => actor.id !== room.selfId).map(actor => ({ actorId: actor.id, name: wire.partnerNetworkActorName(actor, room), displayName: actor.name, nickname: actor.nickname })) ?? [];
   const editor = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState<number>();
-  const mentionQuery = caret === undefined ? null : wire.findNetworkMentionQuery(draft, caret);
+  const mentionQuery = caret === undefined ? null : wire.findNetworkMentionQuery(draft, caret, mentionMembers);
   const searchMentions = useMemo(() => createPartnerMemberSearch(pinyinSearch, room?.members.filter(actor => actor.state === "joined" && actor.id !== room.selfId) ?? [],
     actor => wire.partnerNetworkActorName(actor, room!)), [room]);
   const mentionInput = { members: mentionMembers, allLabels: [m.everyone, "all", "everyone", "所有人"], allPartnerLabels: [m.allPartners, "All companions", "所有伙伴"], tracked: tracked.current };
@@ -186,16 +186,27 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     setEditing(previous => previous?.useOriginalAudience ? { ...previous, useOriginalAudience: false } : previous);
   };
   const editDraft = (value: string) => { tracked.current = wire.retainNetworkTrackedMentions(draft, value, { ...mentionInput, editStart: selection.current.start, editEnd: selection.current.end }); updateText(value); };
-  const pickMention = (actorId?: string, audience = m.everyone) => {
-    const label = actorId ? mentionMembers.find(member => member.actorId === actorId)?.name : audience;
-    if (!allowed || busy || !label) return;
-    const range = mentionQuery && caret !== undefined ? { start: mentionQuery.start, end: caret } : undefined;
-    const next = wire.pickNetworkMention(draft, range, label, actorId, { ...mentionInput, tracked: tracked.current });
+  const applyMention = (next: ReturnType<typeof wire.pickNetworkMention>) => {
     if (next.text.length > 8000) return;
     tracked.current = next.tracked; updateText(next.text); setCaret(next.caret);
     const field = editor.current;
     field?.focus();
     requestAnimationFrame(() => { if (field && field === editor.current && field.value === next.text) field.setSelectionRange(next.caret, next.caret); });
+  };
+  const pickMention = (actorId?: string, audience = m.everyone) => {
+    const label = actorId ? mentionMembers.find(member => member.actorId === actorId)?.name : audience;
+    if (!allowed || busy || !label) return;
+    const range = mentionQuery && caret !== undefined ? { start: mentionQuery.start, end: caret } : undefined;
+    applyMention(wire.pickNetworkMention(draft, range, label, actorId, { ...mentionInput, tracked: tracked.current }));
+  };
+  const quoteMessage = (message: wire.PartnerNetworkMessage) => {
+    if (!allowed || busy || thread || message.deleted) return;
+    const author = room?.members.some(actor => actor.id === message.authorId && actor.state === "joined")
+      ? mentionMembers.find(member => member.actorId === message.authorId) : undefined;
+    const next = wire.quoteNetworkAuthor(draft, tracked.current, author);
+    if (next && next.text.length > 8000) return;
+    setQuote(message.id);
+    if (next) applyMention(next);
   };
   const planCopy = wire.partnerGroupMessages(controller.state.effectiveLocale), planAttempt = useRef<{ fingerprint: string; request: wire.PlanPartnerNetworkRequest } | undefined>(undefined);
   const actPlan = async (action: string, plan: wire.PartnerNetworkPlan, position = 0, actorId = "") => {
@@ -413,13 +424,13 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         {showUnreadDivider && index === unreadStart && <p className="partner-network-unread-divider" role="separator">{m.newRepliesDivider}</p>}
         <div className="partner-group-message-body">{!(message.kind === "plan" && snapshot?.plans.some(plan => plan.id === message.planId && plan.kind === "talk")) && <header><strong>{message.authorName}</strong><time dateTime={new Date(Number(message.createdAtMs)).toISOString()}>{new Date(Number(message.createdAtMs)).toLocaleTimeString(controller.state.effectiveLocale, { hour: "2-digit", minute: "2-digit" })}</time></header>}
         {shareMode && <label data-rendered-share-exclude=""><input type="checkbox" aria-label={m.selectMessage} checked={shareIds.has(message.id)} onChange={() => toggleShare(message.id)} />{m.selectMessage}</label>}
-        {message.quoteId && <blockquote>{messages.find(original => original.id === message.quoteId)?.text.slice(0, 240) || m.quote}</blockquote>}
-        {message.kind === "plan" && room && snapshot?.plans.find(plan => plan.id === message.planId) ? <NetworkPlanCard plan={snapshot.plans.find(plan => plan.id === message.planId)!} room={room} locale={controller.state.effectiveLocale} busy={busy || !allowed} action={(...args) => { void actPlan(...args); }} /> : message.kind === "thread-share" ? <blockquote><strong>{message.sharedReply?.authorName ?? m.sourceUnavailable}</strong>{message.sharedReply ? <><StreamingMarkdown text={message.sharedReply.text} streaming={false} t={t} />{message.sharedReply.attachments.map(attachment => <NetworkMedia key={attachment.id} api={api} target={target} attachment={attachment} m={m} t={t} owner={journal.scope} download={() => { void download(attachment); }} />)}<Button data-rendered-share-exclude="" onClick={() => setThread(message.sharedReply!.threadRootId, message.sharedReply!.id)}>{m.replies}</Button></> : null}</blockquote> : <StreamingMarkdown text={wire.partnerNetworkMessageBody(message, controller.state.effectiveLocale)} streaming={false} t={t} />}
+        {message.quoteId && <blockquote>{messages.find(original => original.id === message.quoteId && !original.deleted)?.text.slice(0, 240) || m.quote}</blockquote>}
+        {message.kind === "plan" && room && snapshot?.plans.find(plan => plan.id === message.planId) ? <NetworkPlanCard plan={snapshot.plans.find(plan => plan.id === message.planId)!} room={room} locale={controller.state.effectiveLocale} busy={busy || !allowed} action={(...args) => { void actPlan(...args); }} /> : message.kind === "thread-share" ? <blockquote><strong>{message.sharedReply?.authorName ?? m.sourceUnavailable}</strong>{message.sharedReply ? <><StreamingMarkdown text={message.sharedReply.text} streaming={false} preserveGroupLines={room?.members.some(actor => actor.id === message.sharedReply?.authorId && actor.kind === "human")} t={t} />{message.sharedReply.attachments.map(attachment => <NetworkMedia key={attachment.id} api={api} target={target} attachment={attachment} m={m} t={t} owner={journal.scope} download={() => { void download(attachment); }} />)}<Button data-rendered-share-exclude="" onClick={() => setThread(message.sharedReply!.threadRootId, message.sharedReply!.id)}>{m.replies}</Button></> : null}</blockquote> : <StreamingMarkdown text={wire.partnerNetworkMessageBody(message, controller.state.effectiveLocale)} streaming={false} preserveGroupLines={room?.members.some(actor => actor.id === message.authorId && actor.kind === "human")} t={t} />}
         {message.task && <section className="partner-network-task"><strong>{message.task.title}</strong><span>{wire.partnerNetworkTaskStatus(message.task.status, controller.state.effectiveLocale)}</span>{message.task.question && <p>{message.task.question}</p>}{message.task.ownerId === room?.selfId && message.task.homeServerId === profile?.serverId && message.task.sessionId && <Button data-rendered-share-exclude="" onClick={() => controller.navigate({ kind: "session", sessionId: message.task!.sessionId })}>{m.openTask}</Button>}</section>}
         {message.attachments.map(attachment => <NetworkMedia key={attachment.id} api={api} target={target} attachment={attachment} m={m} t={t} owner={journal.scope} download={() => { void download(attachment); }} />)}
         <NetworkFailureNotice jobs={failures.bySource.get(message.id)} room={room} locale={controller.state.effectiveLocale} />
         {message.threadPreview && !thread && <Button data-rendered-share-exclude="" tone="ghost" onClick={() => setThread(message.id)}>{message.threadPreview.replyCount.toString()} {m.replies} · {message.threadPreview.authorName}: {message.threadPreview.text}{snapshot?.readerStateSupported && snapshot.threads.find(value => value.rootId === message.id && value.unreadCount > 0n) && <span className="partner-network-thread-unread"> · {m.newReplies.replace("{count}", snapshot.threads.find(value => value.rootId === message.id)!.unreadCount.toString())}{snapshot.threads.find(value => value.rootId === message.id)?.mentioned ? ` · ${m.mentionedYou}` : ""}</span>}</Button>}
-        <div className="partner-network-message-actions message-actions" data-rendered-share-exclude=""><Button tone="ghost" onClick={() => { void navigator.clipboard.writeText(message.kind === "thread-share" ? message.sharedReply?.text ?? m.sourceUnavailable : message.text); }}>{m.copy}</Button><Button tone="ghost" onClick={() => setSharing(previous => ({ ...previous, [thread]: [message.id] }))}>{m.share}</Button>{!thread && <Button tone="ghost" disabled={!allowed} onClick={() => setQuote(message.id)}>{m.quote}</Button>}<Button tone="ghost" onClick={() => setThread(message.threadRootId || message.id)}>{m.thread}</Button>
+        <div className="partner-network-message-actions message-actions" data-rendered-share-exclude=""><Button tone="ghost" onClick={() => { void navigator.clipboard.writeText(message.kind === "thread-share" ? message.sharedReply?.text ?? m.sourceUnavailable : message.text); }}>{m.copy}</Button><Button tone="ghost" onClick={() => setSharing(previous => ({ ...previous, [thread]: [message.id] }))}>{m.share}</Button>{!thread && <Button tone="ghost" disabled={!allowed || busy || message.deleted} onClick={() => quoteMessage(message)}>{m.quote}</Button>}<Button tone="ghost" onClick={() => setThread(message.threadRootId || message.id)}>{m.thread}</Button>
           {!!thread && message.threadRootId && <Button tone="ghost" disabled={!allowed} onClick={() => { void manage("share-thread", "", message.id); }}>{m.shareToMain}</Button>}
           <details open={reactionPicker === message.id} onToggle={event => {
             const open = event.currentTarget.open;

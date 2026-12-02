@@ -101,6 +101,9 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   await page.locator(".question-choice-grid label").filter({ hasText: "Short result" }).click();
   await page.locator(".partner-group-timeline").getByText("GROUP_TOOL_FINISHED", { exact: true }).waitFor({ timeout: 30_000 });
   const conversation = await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId });
+  const reply = page.locator(".partner-group-timeline article").filter({ has: page.getByText("GROUP_TOOL_FINISHED", { exact: true }) });
+  await reply.getByRole("button", { name: "Quote reply", exact: true }).click();
+  expect(await composer.inputValue()).toBe("@Aster (Group owner) ");
   expect(conversation.snapshot!.messages.find(message => message.authorId === conversation.snapshot!.room!.selfId && message.text.includes("GROUP_QUESTION"))?.attachments).toHaveLength(1);
   expect((await manager.clients.partnerNetwork.getPartnerNetworkOwnerControls({ roomId: groupId })).controls).toHaveLength(0);
   expect(fixture.application.partners!.listSessions(profiles[0]!.partnerId).every(item => item.link.role !== "group")).toBe(true);

@@ -9,6 +9,17 @@ import { repairTimelineMermaidSource } from "./timeline-mermaid-autofix.js";
 import type { Translator } from "./types.js";
 
 describe("timeline Markdown behavior", () => {
+  it("preserves human group line breaks and paragraph spacing while rendering inline Markdown", () => {
+    const text = "one\n**two**\n\n\nthree\n\n`literal`";
+    const render = (preserveGroupLines: boolean) => renderToStaticMarkup(createElement(StreamingMarkdown, {
+      text, streaming: false, preserveGroupLines, t: ((key: string) => key) as Translator
+    }));
+    expect(render(true)).toMatch(/one<br\s*\/>\s*<strong>two<\/strong>/);
+    expect(render(true)).toContain('style="margin-top:2lh">three');
+    expect(render(true)).toContain("<code>literal</code>");
+    expect(render(false)).not.toContain("<br");
+  });
+
   it("normalizes parenthesized and display LaTeX delimiters", () => {
     expect(normalizeTimelineMathDelimiters("Energy \\(E=mc^2\\)."))
       .toBe("Energy $E=mc^2$.");
