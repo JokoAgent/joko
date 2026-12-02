@@ -19,6 +19,21 @@ test("retains explicit isolation even for an empty shelf and freezes native over
   } finally { await snapshot.dispose(); }
 });
 
+test("mounts and releases native skills in a deeply nested Pi generation", async () => {
+  const { seed, body } = await fixture();
+  const home = await realpath(await mkdtemp(join(tmpdir(), "joko-deep-generation-")));
+  roots.push(home);
+  const parent = join(home, "generations", "a".repeat(80), "b".repeat(80), "runtime", "c".repeat(60), "resources", "native");
+  const signal = new AbortController().signal;
+  const snapshot = await snapshotNativeSkills([seed], signal, parent);
+  try {
+    expect(await realpath(snapshot.pluginRoot)).toBe(snapshot.pluginRoot);
+    expect(await readFile(snapshot.skills[0]!.filePath, "utf8")).toBe(body);
+    await snapshot.assertFilesCurrent(signal);
+  } finally { await snapshot.dispose(); }
+  await expect(lstat(snapshot.pluginRoot)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 test("copies complete skill assets and freezes approval independently from mutable source objects", async () => {
   const { seed, body, asset } = await fixture();
   let current = true;

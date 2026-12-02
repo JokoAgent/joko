@@ -227,7 +227,7 @@ jobs:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Orchestrator reproduced regressions
     runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
-    timeout-minutes: ${{ inputs.platform == 'windows' && 45 || 30 }}
+    timeout-minutes: 45
     steps:
       - *regression_checkout
       - *regression_pnpm
@@ -252,6 +252,8 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
+          pnpm --filter @joko/core exec vitest run src/runtime-skills.test.ts
+          pnpm --filter @joko/adapter-pi exec vitest run src/adapter.test.ts -t 'does not adopt a Pi HTML export'
           pnpm --filter @joko/adapter-pi exec vitest run src/config.test.ts src/model-catalog-additions.test.ts
           pnpm --filter @joko/orchestrator exec vitest run src/provider-model-discovery.test.ts src/credential-manager.test.ts src/partner-home-inference.test.ts
       - name: Verify group navigation, acknowledged reactions and mobile inbox dispositions

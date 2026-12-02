@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep, toNamespacedPath } from "node:path";
 import type { AdapterContext, RuntimeResource } from "./adapter.js";
 import { JokoError } from "./errors.js";
 
@@ -51,7 +51,8 @@ export interface NativeSkillSnapshot {
 /** Copy complete approved directories once; native loaders retain relative assets. */
 export async function snapshotNativeSkills(seeds: readonly ApprovedSkillSeed[], signal: AbortSignal, parentDirectory?: string, policy?: NativeSkillPolicy): Promise<NativeSkillSnapshot> {
   if (parentDirectory !== undefined) await mkdir(parentDirectory, { recursive: true, mode: 0o700 });
-  const root = await realpath(await mkdtemp(join(parentDirectory ?? tmpdir(), "joko-skills-")));
+  const prefix = toNamespacedPath(join(parentDirectory ?? tmpdir(), "joko-skills-"));
+  const root = await realpath(await mkdtemp(prefix));
   let disposed = false;
   const originals: NativeSkillMount[] = [];
   let skills: readonly NativeSkillMount[] = [];
