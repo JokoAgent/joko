@@ -123,6 +123,14 @@ export class TaskModelGroups {
       ? create(contract.TaskModelGroupSelectionSchema, { groupId, expectedRevision: config.revision }) : undefined;
   }
 
+  captureSelection(groupId: string, expectedRevision: bigint): () => void {
+    const generation = this.options.ownerGeneration();
+    const current = () => {
+      if (this.options.ownerGeneration() !== generation || this.savedSelection(groupId)?.expectedRevision !== expectedRevision) throw new StoreError("The selected model group changed.");
+    };
+    current(); return current;
+  }
+
   localFallbacks(groupId: string): SessionRuntimeProfile[] | undefined {
     const { groups } = this.config;
     const original = groups.find(group => group.groupId === groupId);

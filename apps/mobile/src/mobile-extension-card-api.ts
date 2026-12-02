@@ -1,6 +1,8 @@
 import type { Client } from "@connectrpc/connect";
 import type { ExtensionCardService } from "@joko/contracts";
 export type MobileExtensionCardApi = Pick<Client<typeof ExtensionCardService>, "get" | "dispatch" | "authorizeLink" | "previewMail" | "beginAttachment" | "readMedia"> & {
+  modelRoutes?(): readonly import("./mobile-runtime-controls").MobileModelRoute[];
+  modelGroups?(): import("./mobile-task-model-groups").MobileTaskModelGroupTransport | undefined;
   formScope(sessionId: string): string;
   uploadAttachment(sessionId: string, cardId: string, source: import("./network").MobileBlobUploadSource, inline: boolean, signal: AbortSignal): Promise<string>;
   pickAttachment?(cardId: string, inline: boolean, signal: AbortSignal): Promise<string | undefined>;

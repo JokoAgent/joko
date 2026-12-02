@@ -36,8 +36,17 @@ export function createExtensionCardConnectService(manager: ExtensionCardsManager
       let formValues: Record<string, string>;
       try { formValues = contract.extensionCardFormValuesFromEntries(request.formValues); }
       catch { throw new ConnectError("Invalid extension form values.", Code.InvalidArgument); }
+      const { modelSelection: wire, ...action } = request;
+      let modelSelection: contract.AppDefaultModelRouteValue | undefined;
+      if (wire) {
+        try {
+          modelSelection = contract.parseExtensionCardModelSelection({ backendId: wire.backendId, providerId: wire.providerId, modelId: wire.modelId,
+            effort: wire.effort, fastMode: contract.decodeModelSpeed(wire) });
+        } catch { /* Invalid wire speed. */ }
+        if (!modelSelection) throw new ConnectError("Invalid extension card model selection.", Code.InvalidArgument);
+      }
       return effect(async () => {
-        const authorizationFlowId = required().oauthCards()?.start({ ...request, formValues }, { connectionId: connection.id,
+        const authorizationFlowId = !modelSelection && !action.modelGroup && required().oauthCards()?.start({ ...action, formValues }, { connectionId: connection.id,
           assertCurrent: () => connections.fence(connection), onRevoked: listener => connections.onRevoked(connection.id, listener) });
         if (authorizationFlowId) {
           connections.fence(connection); context.signal.throwIfAborted();
@@ -45,7 +54,7 @@ export function createExtensionCardConnectService(manager: ExtensionCardsManager
         }
         // Provider work outlives this delivery acknowledgement. Its retained
         // guard follows the authenticated Connection, not a completed HTTP RPC.
-        const accepted = await required().dispatch({ ...request, formValues }, () => connections.fence(connection), connection.id);
+        const accepted = await required().dispatch({ ...action, formValues, ...(modelSelection ? { modelSelection } : {}) }, () => connections.fence(connection), connection.id);
         connections.fence(connection); context.signal.throwIfAborted();
         return create(contract.ExtensionCardServiceDispatchResponseSchema, { accepted });
       });

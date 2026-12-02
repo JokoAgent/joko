@@ -13,7 +13,7 @@
  * (后者仅 devDependencies),故手写小型 tokenizer。
  */
 
-import { parseExtensionCardForm } from '@joko/contracts';
+import { parseExtensionCardForm, readExtensionCardModelClear, readExtensionCardModelValue } from '@joko/contracts';
 import {
   EXTENSION_CARD_ACTION_ID_RE,
   EXTENSION_CARD_HTML_MAX_BYTES,
@@ -287,6 +287,12 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
   const actionValid = EXTENSION_CARD_ACTION_ID_RE.test(action);
   if (actionValid) {
     parts.push(` data-joko-action="${escapeAttr(action)}"`);
+    if (tag === 'button' && 'data-joko-model-select' in attrs) {
+      const current = readExtensionCardModelValue(attrs['data-joko-model-select'] ?? '');
+      parts.push(` data-joko-model-select="${current ? escapeAttr(JSON.stringify(current)) : ''}"`);
+      const clear = readExtensionCardModelClear(attrs['data-joko-model-clear-action'], attrs['data-joko-model-clear-label']);
+      if (clear) parts.push(` data-joko-model-clear-action="${escapeAttr(clear.id)}" data-joko-model-clear-label="${escapeAttr(clear.label)}"`);
+    }
     if (attrs['data-joko-submit'] === 'true') parts.push(' data-joko-submit="true"');
     // data-joko-prompt:该动作需要用户输入文字(宿主点击时弹输入框收集,
     // 文字随 card-action 的 prompt 字段回传)。属性值 = 输入框占位文案

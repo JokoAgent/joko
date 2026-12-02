@@ -6,6 +6,7 @@ import { ExtensionCardSchema, ExtensionCardServiceGetResponseSchema, ExtensionAu
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import type { ExtensionCardApi } from "../model.js";
+import { emptySnapshot } from "../model.js";
 import { translate } from "../i18n.js";
 import { ExtensionCard, ExtensionCardTimelineProvider } from "./ExtensionCard.js";
 import { ExtensionMailLinkContext } from "./ExtensionMailReader.js";
@@ -28,6 +29,105 @@ function apiFixture() {
   return { formScope, get: vi.fn(async () => create(ExtensionCardServiceGetResponseSchema, { card: card(), interactive: true })),
     dispatch: vi.fn(async () => ({ accepted: true })), authorizeLink: vi.fn(async () => ({ authorized: true })) } as unknown as ExtensionCardApi & { get: ReturnType<typeof vi.fn>; dispatch: ReturnType<typeof vi.fn> };
 }
+it("keeps a focused poster action and its document through a published update, and replaces a changed action", async () => {
+  const f = mount(), api = apiFixture(), owner = controller(api);
+  const render = async (label: string, action: string, task = "task") => {
+    const snapshot = create(ExtensionCardSchema, { ...card(), sessionId: task, html: `<p>${label}</p><button data-joko-action="${action}">${label}</button>` });
+    api.get.mockResolvedValue(create(ExtensionCardServiceGetResponseSchema, { card: snapshot, interactive: true }));
+    await act(async () => f.root.render(<ExtensionCardTimelineProvider controller={owner}><ExtensionCard card={snapshot} t={t} /></ExtensionCardTimelineProvider>));
+  };
+  await render("Review", "open-pr");
+  const frame = f.element.querySelector("iframe")!, poster = frame.contentDocument!, shell = frame.getAttribute("srcdoc")!;
+  // jsdom does not load srcdoc. Fire the load after installing the same sandbox shell as the browser.
+  poster.open(); poster.write(shell); poster.close();
+  await act(async () => frame.dispatchEvent(new Event("load")));
+  const button = poster.querySelector("button")!;
+  button.focus(); button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  await render("Ready to review", "open-pr");
+  expect(frame.getAttribute("srcdoc")).toBe(shell);
+  expect(f.element.querySelector("iframe")?.contentDocument).toBe(poster);
+  expect(poster.activeElement).toBe(button);
+  expect(poster.querySelector("button")).toBe(button);
+  expect(button.textContent).toBe("Ready to review");
+  await render("Merge", "merge-pr");
+  expect(button.isConnected).toBe(false);
+  expect(poster.querySelector("button")?.getAttribute("data-joko-action")).toBe("merge-pr");
+  await render("Review", "open-pr", "another-task");
+  expect(f.element.querySelector("iframe")).not.toBe(frame);
+});
+it("keeps a focused host audio control while a publication updates its duration", async () => {
+  const f = mount(), api = apiFixture(), owner = controller(api), uri = `joko-media://blobs/${"a".repeat(64)}.wav`;
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  Object.assign(api, { loadMedia: vi.fn() });
+  const render = async (duration: number) => {
+    const snapshot = create(ExtensionCardSchema, { ...card(), html: `<div data-joko-audio="${uri}" data-joko-audio-duration="${duration}"></div>` });
+    api.get.mockResolvedValue(create(ExtensionCardServiceGetResponseSchema, { card: snapshot, interactive: true }));
+    await act(async () => f.root.render(<ExtensionCardTimelineProvider controller={owner}><ExtensionCard card={snapshot} t={t} /></ExtensionCardTimelineProvider>));
+  };
+  try {
+    await render(12);
+    const frame = f.element.querySelector("iframe")!, poster = frame.contentDocument!;
+    poster.open(); poster.write(frame.getAttribute("srcdoc")!); poster.close();
+    await act(async () => frame.dispatchEvent(new Event("load")));
+    const seek = poster.querySelector<HTMLInputElement>("input[type=range]")!;
+    seek.focus();
+    await render(24);
+    expect(poster.activeElement).toBe(seek);
+    expect(poster.querySelector("input[type=range]")).toBe(seek);
+    expect(seek.max).toBe("24");
+  } finally {
+    await act(async () => f.root.render(null));
+    pause.mockRestore(); load.mockRestore();
+  }
+});
+it("uses the current card's declared picker and clears without sending a route or form", async () => {
+  const f = mount(), api = apiFixture(), owner = controller(api), snapshot = emptySnapshot();
+  const capabilities = new Map([["input.text", { supported: true }], ["model.switch", { supported: true }]]);
+  const saved = { backendId: "pi", providerId: "work", modelId: "review", effort: "", fastMode: false };
+  const preview = vi.fn(async () => ({ selected: { available: true, source: saved }, effortId: "" }));
+  Object.assign(owner, { providerGroups: { taskModels: { list: async () => ({ config: { revision: 7n, groups: [{ groupId: "reviews", name: "Reviews" }] } }), preview } } });
+  Object.assign(owner.state, { snapshot: { ...snapshot, settings: { ...snapshot.settings, taskModelGroupsAvailable: true }, backends: [{ id: "pi", name: "Pi", health: "healthy", capabilities }],
+    providers: [{ backendId: "pi", id: "work", authenticationState: "authenticated" }],
+    models: [{ backendId: "pi", providerId: "work", providerName: "Work", modelId: "review", name: "Review model",
+      available: true, inputModalities: ["text"], outputModalities: ["text"], efforts: [], defaultVisible: true,
+      supportsFast: false, supportsImages: false, contextWindow: 2048, maximumOutputTokens: 512, currencyCode: "USD" }] } });
+  const content = (action: string) => create(ExtensionCardSchema, { ...card(), html: `${html("Draft")}<button data-joko-action="${action}" data-joko-model-select="${escape(saved)}" data-joko-model-clear-action="pr:inherit" data-joko-model-clear-label="Follow task">Choose</button>` });
+  const render = async (action: string) => {
+    const publication = content(action);
+    api.get.mockResolvedValue(create(ExtensionCardServiceGetResponseSchema, { card: publication, interactive: true }));
+    await act(async () => f.root.render(<ExtensionCardTimelineProvider controller={owner}><ExtensionCard card={publication} t={t} /></ExtensionCardTimelineProvider>));
+  };
+  await render("pr:pick");
+  const frame = f.element.querySelector("iframe")!, poster = frame.contentDocument!;
+  poster.open(); poster.write(frame.getAttribute("srcdoc")!); poster.close();
+  const intercept = vi.spyOn(poster, "addEventListener");
+  await act(async () => frame.dispatchEvent(new Event("load")));
+  const bridge = intercept.mock.calls.find(([type]) => type === "click")![1] as EventListener;
+  const open = async () => act(async () => bridge.call(poster, { isTrusted: true, target: poster.querySelector("[data-joko-model-select]"), preventDefault() {} } as unknown as Event));
+  await open();
+  await act(async () => document.querySelector<HTMLButtonElement>(".model-picker-trigger")!.click());
+  await act(async () => [...document.querySelectorAll<HTMLElement>('.model-picker__row')].find(row => row.textContent?.includes("Review model"))!.click());
+  expect(api.dispatch).toHaveBeenCalledOnce();
+  expect(api.dispatch.mock.calls[0]![0]).toMatchObject({ actionId: "pr:pick", modelSelection: { backendId: "pi", providerId: "work", modelId: "review", fastMode: false, ultrafastMode: false } });
+  expect(api.dispatch.mock.calls[0]![0]).not.toHaveProperty("formValues");
+  await open();
+  await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "Follow task")!.click());
+  expect(api.dispatch.mock.calls[1]![0]).toEqual({ sessionId: "task", cardId: card().cardId, actionId: "pr:inherit", prompt: "" });
+  const selectGroup = (element: HTMLSelectElement) => act(async () => { element.value = "reviews"; element.dispatchEvent(new Event("change", { bubbles: true })); });
+  await open(); await act(async () => document.querySelector<HTMLButtonElement>(".model-picker-trigger")!.click());
+  await selectGroup(document.querySelector<HTMLSelectElement>(".model-picker__task-groups")!);
+  expect(preview).toHaveBeenCalledOnce();
+  expect(preview.mock.calls[0]).toEqual([{ groupId: "reviews", expectedRevision: 7n, hasImages: false }, expect.any(AbortSignal)]);
+  expect(api.dispatch.mock.calls[2]![0]).toMatchObject({ actionId: "pr:pick", modelSelection: saved, modelGroup: { groupId: "reviews", expectedRevision: 7n } });
+  await open(); await selectGroup(document.querySelector<HTMLSelectElement>("label.field select")!);
+  expect(preview).toHaveBeenCalledOnce();
+  expect(api.dispatch.mock.calls[3]![0]).toEqual(api.dispatch.mock.calls[2]![0]);
+  await open();
+  await render("replacement");
+  expect(document.querySelector(".model-picker-trigger")).toBeNull();
+  expect(api.dispatch).toHaveBeenCalledTimes(4);
+});
 it("keeps host account authorization in Desktop controls and exposes an explicit cancel while authorizing", async () => {
   const f = mount(), api = apiFixture(), hostCard = create(ExtensionCardSchema, { cardId: "host-authorization", sessionId: "task", extensionName: "Mail", html: '<p>Connect account</p><button data-joko-action="host:connect-account">Connect account</button>' });
   api.get.mockResolvedValue(create(ExtensionCardServiceGetResponseSchema, { card: hostCard, interactive: true, hostAuthorization: true, authorizationPhase: ExtensionAuthorizationPhase.PREPARING, authorizationClientConfigured: true }));

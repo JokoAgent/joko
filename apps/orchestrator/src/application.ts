@@ -3,7 +3,7 @@ import { publicConnectionCapabilities } from './connection-entries.js';
 import { assertManagedProviderOwner, ManagedProviderProxy } from "./managed-provider-proxy.js";
 import { answerDeliveryPrompt } from "./answer-delivery-prompt.js";
 import { createHostedAgentAutoReviewer } from "./hosted-agent-auto-review.js";
-import { richAnswerText } from "@joko/contracts";
+import { richAnswerText, supportsModelSpeed } from "@joko/contracts";
 import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
 import { hostname, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -3040,13 +3040,35 @@ export async function createOrchestratorApplication(
   });
   const extensionCards = new ExtensionCardsManager({ store, vault: credentialVault,
     assertProject: (extensionId, sessionId) => extensionProjects.assertEnabledForSession(extensionId, sessionId),
+    captureModelSelection: (route, connectionId, group) => {
+      const { backendId, providerId, modelId, effort, fastMode } = route;
+      const backend = store.getBackend(backendId).descriptor, remote = backend.adapterKind === "hosted";
+      const source = remote ? hostedAgentSources?.captureCardModelTarget(backendId, providerId, modelId, store.getConnection(connectionId).deviceId) : undefined;
+      if (remote && !source) throw new Error("The card model source is unavailable.");
+      const groupCurrent = group && providerGroups?.taskModels.captureSelection(group.groupId, group.expectedRevision);
+      if (group && !groupCurrent) throw new Error("The card model group is unavailable.");
+      const sourceCatalog = { store, hostedAgentSources, providerGroups };
+      const providerGroupRevision = providerGroups?.store.snapshot({ backendId, providerId }).revision;
+      const current = () => {
+        source?.(); groupCurrent?.();
+        const now = store.getBackend(backendId).descriptor;
+        const catalog = modelSourceCatalogModels(sourceCatalog, now);
+        const model = sessionHost.listSelectableTaskModels(backendId, catalog).find(row => row.providerId === providerId && row.modelId === modelId);
+        if (!model || now.instanceGeneration !== backend.instanceGeneration || now.capabilities.get("model.switch")?.supported !== true
+          || providerGroups?.store.snapshot({ backendId, providerId }).revision !== providerGroupRevision
+          || !group && modelSourceFavoriteUnavailableReason(sourceCatalog, backendId, providerId, modelId)
+          || effort && (now.capabilities.get("model.effort")?.supported !== true || !model.thinkingLevels.includes(effort))
+          || fastMode && (now.capabilities.get("model.fast_mode")?.supported !== true || !supportsModelSpeed(model, fastMode))) throw new Error("The selected card model is no longer available.");
+      };
+      current(); return current;
+    },
     media: extensionCardMedia,
     oauthCards: () => extensionOAuthCards,
     authority: id => extensionCardRuntime?.authority(id), redact: value => credentials.redactText(value),
     previewMail: async (...args) => { if (!extensionCardRuntime) throw new Error("Mail runtime unavailable."); return extensionCardRuntime.previewMail(...args); },
-    dispatch: async (scope, event, assertCurrent, connectionId) => {
+    dispatch: async (scope, event, assertCurrent, connectionId, beforeDelivery) => {
       if (!extensionCardRuntime) throw new Error("Extension card runtime unavailable.");
-      await extensionCardRuntime.dispatch(scope, event, assertCurrent, connectionId);
+      await extensionCardRuntime.dispatch(scope, event, assertCurrent, connectionId, beforeDelivery);
     } });
   startupExtensionCards = extensionCards;
   extensionOAuthCards = new ExtensionOAuthCards({ cards: extensionCards, settings: extensionOAuth, accounts: extensionOAuthAccounts, store, catalog: extensionCatalog,

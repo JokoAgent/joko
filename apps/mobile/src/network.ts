@@ -1608,12 +1608,12 @@ async function listTaskModelGroups(credential: PairedCredential, signal?: AbortS
 export const mobileNetwork: MobileNetwork = {
   listTaskModelGroups,
   async previewTaskModelGroup(credential, choice, hasImages, signal) {
-    const { selected } = await createClient(ProviderGroupService, credentialTransport(credential)).previewTaskModelGroup({
+    const { selected, effortId } = await createClient(ProviderGroupService, credentialTransport(credential)).previewTaskModelGroup({
       selection: { groupId: choice.groupId, expectedRevision: BigInt(choice.revision), hasImages }
     }, options(signal));
     const source = selected?.source;
     return selected?.available && source ? { backendId: source.backendId, providerId: source.providerId,
-      modelId: source.modelId, supportsImages: selected.supportsImages } : undefined;
+      modelId: source.modelId, ...(effortId ? { effortId } : {}), supportsImages: selected.supportsImages } : undefined;
   },
   deviceAuthorizationTransport: invitation => transport(invitation.origin, undefined, invitation.endpointPublicKey, invitation.endpointTransport?.kind ?? 'https'),
   deviceAuthorizationOwner: (credential, assertCurrent) => deviceAuthorizationOwner(createClient(ConnectionService, credentialTransport(credential)), assertCurrent),

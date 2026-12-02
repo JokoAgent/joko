@@ -1759,12 +1759,12 @@ export class SessionHost {
   }
 
   /** Read only routes accepted by ordinary new-task admission for this Backend. */
-  listSelectableTaskModels(backendId: string): readonly ProviderModel[] {
+  listSelectableTaskModels(backendId: string, catalog?: readonly ProviderModel[]): readonly ProviderModel[] {
     const backend = this.#store.getBackend(backendId).descriptor;
     if (!this.#backendEnabled(backendId) || backend.health === "unavailable"
       || !["installed", "update_available"].includes(backend.installationState)
       || backend.capabilities.get("input.text")?.supported !== true) return [];
-    return backend.models.filter(model => this.providerAuthenticationAvailable(backendId, model.providerId)
+    return (catalog ?? backend.models).filter(model => this.providerAuthenticationAvailable(backendId, model.providerId)
       && this.#modelRoutingEnabled(backendId, model.providerId, model.modelId));
   }
 
