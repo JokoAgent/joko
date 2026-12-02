@@ -1,7 +1,7 @@
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { materializeImageAttachment } from "./image-attachment.js";
 import { isDesktopSetupGroupId } from "./setup-migration.js";
-import { encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes } from "@joko/contracts";
+import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected } from "@joko/connection-transport";
@@ -355,7 +355,6 @@ import {
   ScheduleScriptCapability,
   ScheduleSessionMode,
   ScheduleSource,
-  ScheduleState,
   SchedulerService,
   ServerHealth,
   SessionMessageSearchKind,
@@ -3107,6 +3106,14 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
 
   async pinSession(sessionId: string, pinned: boolean): Promise<void> {
     await this.submit({ case: "pinSession", value: { sessionId, pinned } });
+  }
+
+  async completeRetainedInboxTask(sessionId: string, generation: bigint, observedAt: number): Promise<void> {
+    const snapshot = this.#rawSnapshot;
+    const session = snapshot?.sessions.find(row => row.sessionId === sessionId);
+    const mutation = retainedInboxCompletion(session, snapshot?.schedules ?? [], generation, observedAt);
+    if (this.#taskSharing || mutation?.payload.case !== "applyOfflineInboxIntent") throw new GatewayError("The inbox task changed. Refresh before completing it.");
+    await this.submit(mutation.payload, true, mutation.preconditions, this.captureActionScope().signal);
   }
 
   async offlineInboxOperation(profile: ConnectionProfile, operationId: string,
@@ -18000,7 +18007,7 @@ function mapSchedule(schedule: Schedule): ScheduleView {
           ? "bound"
           : "fresh",
     ...(schedule.sessionId.length === 0 ? {} : { sessionId: schedule.sessionId }),
-    enabled: schedule.state === ScheduleState.ENABLED || schedule.state === ScheduleState.RUNNING,
+    enabled: activeInboxSchedule(schedule),
     kind,
     expression,
     timezone: schedule.timeZone,

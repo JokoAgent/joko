@@ -17896,16 +17896,27 @@ function evaluateOfflineInbox(dependencies: ConnectServiceDependencies, intent: 
   const stored = dependencies.store.getSession(intent.sessionId), session = stored.descriptor;
   return contract.offlineInboxDecision(intent, {
     sessionId: session.id, backendId: session.backendId, targetId: session.targetId,
-    generation: session.binding.generation.toString(), activityAt: session.updatedAt,
+    generation: session.binding.generation.toString(), activityAt: intent.choice.case === "complete" && session.attention?.unread
+      ? Math.max(session.updatedAt, session.attention.updatedAt) : session.updatedAt,
     userInputAt: dependencies.store.findLatestVisibleUserMessageAt(session.id), snooze: session.snooze,
     archived: session.archived || session.deletedAt !== undefined, allowed: dependencies.sessionHost.canSnoozeSession(stored)
   }, (dependencies.now ?? Date.now)());
 }
 
-function assertOfflineCompletion(dependencies: ConnectServiceDependencies, intent: contract.ApplyOfflineInboxIntentMutation): void {
+function keepInboxTaskOpen(store: OperationalStore, session: StoredSession["descriptor"]): boolean {
+  if (session.pinned) return true;
+  const origin = session.automationOrigin && store.findSchedule(session.automationOrigin.scheduleId);
+  return Boolean(origin?.enabled && !isPartnerRoutineSchedule(origin))
+    || store.listSchedules({ sessionId: session.id, enabledOnly: true }).some(schedule => !isPartnerRoutineSchedule(schedule));
+}
+
+function assertOfflineCompletion(dependencies: ConnectServiceDependencies, intent: contract.ApplyOfflineInboxIntentMutation, keepOpen = false): void {
+  const session = dependencies.store.getSession(intent.sessionId).descriptor;
   if (evaluateOfflineInbox(dependencies, intent) !== "apply"
     || dependencies.store.findMessagingConversationBySessionId(intent.sessionId) !== undefined
-    || dependencies.store.readSessionArchiveSchedules(intent.sessionId).count > 0) {
+    || keepInboxTaskOpen(dependencies.store, session) !== keepOpen
+    || !keepOpen && (dependencies.taskShares ?? new TaskShareStore(dependencies.store)).list().some(
+      share => share.sessionId === session.id && share.sessionCreatedAt === session.createdAt && share.status === "active")) {
     throw new ConnectError("The offline completion was superseded or the task is attached. Review the current task.", Code.FailedPrecondition);
   }
   assertSessionArchiveIdle(dependencies.store, intent.sessionId);
@@ -17928,10 +17939,29 @@ async function dispatchMutation(
     if (!intent.sessionId || !intent.backendId || !intent.targetId || !intent.runtimeGeneration || !intent.basedOnActivityAt
       || !intent.choice.case || intent.choice.case !== "until" && !intent.choice.value) throw invalidArgument("The original inbox task and choice are required.");
     if (intent.choice.case === "complete") {
-      if (dependencies.store.getSession(intent.sessionId).descriptor.archived) {
+      const session = dependencies.store.getSession(intent.sessionId).descriptor;
+      if (session.archived || keepInboxTaskOpen(dependencies.store, session)) {
         return presented(await host.mutate({ operationId, connection, kind: "applyOfflineInboxIntent", body: mutation,
-          commit: () => {
-            if (evaluateOfflineInbox(dependencies, intent) !== "unchanged") throw new ConnectError("The original offline task changed.", Code.FailedPrecondition);
+          commit: store => {
+            if (session.archived) {
+              if (evaluateOfflineInbox(dependencies, intent) !== "unchanged") throw new ConnectError("The original offline task changed.", Code.FailedPrecondition);
+            } else {
+              assertOfflineCompletion(dependencies, intent, true);
+              host.assertSessionLifecycleIdle(session.id);
+              const attention = store.findSessionAttention(session.id);
+              if (attention?.unread) {
+                if (store.getBackend(session.backendId).descriptor.capabilities.get("session.attention")?.supported !== true) {
+                  throw new ConnectError("This Backend cannot acknowledge task attention.", Code.FailedPrecondition);
+                }
+                store.acknowledgeSessionAttention({ sessionId: session.id, throughCursor: attention.attentionCursor,
+                  generation: attention.attentionGeneration, intent: attention.kind === "error" ? "explicit" : "viewed",
+                  traceId: `attention-ack:${operationId}`, operationId });
+              }
+              const through = fromProtoTimestamp(intent.basedOnActivityAt, "offline_inbox.based_on_activity_at")!;
+              for (const run of store.unreadScheduleRunsForSession(session.id, through)) {
+                if (!isPartnerRoutineSchedule(store.getSchedule(run.scheduleId))) store.markScheduleRunRead(run.scheduleId, run.id);
+              }
+            }
             return { accepted: true, resultCase: "session", entityId: intent.sessionId } satisfies OperationOutcome;
           } }));
       }

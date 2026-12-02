@@ -6,6 +6,7 @@ import { TimestampSchema } from "@bufbuild/protobuf/wkt";
 import { SessionSchema, SessionState, SessionPairedWorkerOriginSchema, SnapshotSchema, SnapshotScopeSchema, OwnerSnapshotScopeSchema, SessionSnapshotScopeSchema,
   ServerInfoSchema, RevisionSchema, EventCursorSchema, EventSchema, MessageRole, PartnerLearningKind, PartnerLearningAction,
   SessionAttentionKind, SessionAttentionSchema, SessionTitleSuggestionStatus, SuggestSessionTitleResponseSchema, TaskTagColor, TaskTagSchema,
+  ScheduleRunOutcome, ScheduleSchema, ScheduleState, SessionAutomationOriginSchema,
   TargetState, CapabilitySupport, CapabilitySchema, CapabilityManifestSchema, BackendDescriptorSchema, NativeSessionBindingSchema,
   PermissionMode, TargetSchema, ToolCallState, WorkspaceDescriptorSchema, WorkspaceKind, capabilityNames } from "@joko/contracts";
 import { profilePartner } from "./test/mobile-partner-profile";
@@ -72,6 +73,9 @@ let homeListProps: HomeListProps;
 let showTaskTimelineRows: (() => void) | undefined;
 const setSessionPinned = vi.fn(async () => true);
 const acknowledgeSessionAttention = vi.fn<MobileClient["acknowledgeSessionAttention"]>(async () => true);
+const completeRetainedInboxTask = vi.fn<MobileClient["completeRetainedInboxTask"]>(async () => true);
+const canQueueOfflineInbox = vi.fn(() => false);
+const queueOfflineInbox = vi.fn<MobileClient["queueOfflineInbox"]>(async () => true);
 const setSessionArchived = vi.fn(async (_sessionId: string, _archived: boolean, _archiveConfirmation?: string) => true);
 const archiveConfirmation = "a".repeat(64);
 const prepareSessionArchive = vi.fn<MobileClient["prepareSessionArchive"]>(async sessionId => ({
@@ -149,6 +153,7 @@ const client = new Proxy({
   get state() { return state; }, select, around, latest, taskReadingPosition, restoreTaskReadingPosition,
   searchHome, setSessionPinned, setSessionArchived, prepareSessionArchive, renameSession, deleteSession, suggestTaskTitle, reconcile, dismissUnconfirmed, refresh,
   partnerRosterSources: () => empty,
+  completeRetainedInboxTask, canQueueOfflineInbox, queueOfflineInbox, offlineInboxProjection: () => state.owner,
   canOpenCachedTaskWhileConnecting: (sessionId: string) => sessionId === cachedConnectingTaskId,
   taskQueueItems: () => empty, taskRetryableQueueItems: () => empty, taskInteractions: () => empty, taskTimelineRows: () => empty,
   subscribe: () => () => {}, taskForeground: () => true, taskQueueCapabilities: () => ({}), taskPendingImagePasteCount: () => 0,
@@ -389,6 +394,9 @@ beforeEach(async () => {
   restoreTaskReadingPosition.mockReset();
   homeHeaderBounds.clear();
   acknowledgeSessionAttention.mockClear();
+  completeRetainedInboxTask.mockClear();
+  canQueueOfflineInbox.mockReturnValue(false);
+  queueOfflineInbox.mockClear();
   showTaskTimelineRows = undefined;
   panResponders.length = 0;
   const sessions = [
@@ -468,6 +476,40 @@ it("shows unread task attention and sends the menu action for its original curso
   expect(acknowledgeSessionAttention).toHaveBeenCalledExactlyOnceWith("profile/1", "current", expect.objectContaining({
     kind: SessionAttentionKind.DONE, cursor: expect.objectContaining(attentionCursor)
   }), { kind: "manual" });
+});
+
+it.each(["pinned", "subscribed", "generated"] as const)("keeps a %s task when Done marks it read and queues the same offline inbox choice", async source => {
+  const { owner } = unreadTaskProjection();
+  const session = owner.sessions.find(item => item.sessionId === "current")!;
+  session.pinned = source === "pinned";
+  session.inboxSnoozeAllowed = true;
+  session.nativeBinding = create(NativeSessionBindingSchema, { runtimeGeneration: 7n });
+  session.lastActivityAt = create(TimestampSchema, { seconds: 1n });
+  if (source === "subscribed") {
+    session.attention = undefined;
+    owner.schedules.push(create(ScheduleSchema, {
+      scheduleId: "bound", sessionId: session.sessionId, state: ScheduleState.ENABLED,
+      recentRuns: [{ sessionId: session.sessionId, outcome: ScheduleRunOutcome.FAILED, finishedAt: { seconds: 3n } },
+        { sessionId: "other", outcome: ScheduleRunOutcome.SUCCEEDED, finishedAt: { seconds: 5n } }]
+    }));
+  } else {
+    session.attention!.updatedAt = create(TimestampSchema, { seconds: 2n });
+    if (source === "generated") {
+      session.automationOrigin = create(SessionAutomationOriginSchema, { scheduleId: "fresh" });
+      owner.schedules.push(create(ScheduleSchema, { scheduleId: "fresh", state: ScheduleState.ENABLED }));
+    }
+  }
+  await render({ state: { ...state, owner }, viewState: { ...viewState, taskInbox: true } });
+  await press(message("taskInbox.done"));
+  expect(completeRetainedInboxTask).toHaveBeenCalledExactlyOnceWith(session.sessionId, 7n, source === "subscribed" ? 3_000 : 2_000);
+  expect(prepareSessionArchive).not.toHaveBeenCalled();
+
+  canQueueOfflineInbox.mockReturnValue(true);
+  await render({ state: { ...state, status: "offline" } });
+  await press(message("taskInbox.done"));
+  expect(queueOfflineInbox).toHaveBeenCalledExactlyOnceWith(session.sessionId, 7n, "complete");
+  await press(mobileMessage("en", "home.optionsFor", { name: "Alpha" }));
+  expect(button(message("common.archive")).disabled).toBe(true);
 });
 
 it.each(["home", "drawer"] as const)("restores the original %s scroll after the list remounts with its viewport and content", async hostKind => {

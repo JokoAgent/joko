@@ -1,3 +1,46 @@
+import { create } from "@bufbuild/protobuf";
+import { timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
+import { EntityKind } from "./gen/joko/v1/common_pb.js";
+import { OperationMutationSchema, type OperationMutation } from "./gen/joko/v1/operation_pb.js";
+import { RunState, ScheduleRunOutcome, ScheduleState, type Schedule, type Session } from "./gen/joko/v1/runtime_pb.js";
+
+export function activeInboxSchedule(schedule: Schedule): boolean {
+  return schedule.state === ScheduleState.ENABLED || schedule.state === ScheduleState.RUNNING;
+}
+
+export function unreadInboxRunTimes(schedules: readonly Schedule[]): Map<string, number> {
+  const times = new Map<string, number>();
+  for (const schedule of schedules) {
+    for (const run of schedule.recentRuns) {
+      if (!run.sessionId || run.readAt || !run.finishedAt) continue;
+      const terminal = run.outcome === ScheduleRunOutcome.UNSPECIFIED ? [RunState.SUCCEEDED, RunState.FAILED, RunState.ABORTED].includes(run.state)
+        : [ScheduleRunOutcome.SUCCEEDED, ScheduleRunOutcome.FAILED, ScheduleRunOutcome.ABORTED, ScheduleRunOutcome.INTERRUPTED].includes(run.outcome);
+      if (!terminal) continue;
+      times.set(run.sessionId, Math.max(times.get(run.sessionId) ?? 0, timestampMs(run.finishedAt)));
+    }
+  }
+  return times;
+}
+
+export function inboxCompletionTime(session: Session, unreadRunAt?: number): number {
+  return Math.max(session.lastActivityAt ? timestampMs(session.lastActivityAt) : 0,
+    session.attention?.unread && session.attention.updatedAt ? timestampMs(session.attention.updatedAt) : 0, unreadRunAt ?? 0);
+}
+
+export function retainedInboxCompletion(session: Session | undefined, schedules: readonly Schedule[], generation: bigint | undefined, observedAt: number): OperationMutation | undefined {
+  if (!session?.inboxSnoozeAllowed || session.archived || !session.lastActivityAt || !generation || session.nativeBinding?.runtimeGeneration !== generation
+    || !session.version?.revision?.value || !Number.isSafeInteger(observedAt) || observedAt < 1) return undefined;
+  const schedule = session.pinned ? undefined : schedules.find(row => activeInboxSchedule(row)
+    && (row.sessionId === session.sessionId || row.scheduleId === session.automationOrigin?.scheduleId));
+  if (!session.pinned && !schedule?.version?.revision?.value) return undefined;
+  return create(OperationMutationSchema, {
+    preconditions: [{ entity: { kind: EntityKind.SESSION, id: session.sessionId }, expectedRevision: session.version.revision, expectedGeneration: generation },
+      ...(schedule ? [{ entity: { kind: EntityKind.SCHEDULE, id: schedule.scheduleId }, expectedRevision: schedule.version?.revision }] : [])],
+    payload: { case: "applyOfflineInboxIntent", value: { sessionId: session.sessionId, backendId: session.backendId, targetId: session.targetId,
+      runtimeGeneration: generation, basedOnUserInputAt: session.lastUserInputAt, basedOnActivityAt: timestampFromMs(observedAt), choice: { case: "complete", value: true } } }
+  });
+}
+
 export const taskInboxSections = ["inbox", "working", "snoozed", "archived"] as const;
 export type TaskInboxSection = typeof taskInboxSections[number];
 export type TaskSnoozeChoice = number | "indefinitely" | "wake";
@@ -8,6 +51,7 @@ export function taskSnoozeDeadline(snooze?: { readonly until?: number }): number
 
 export function classifyTaskInbox(task: {
   readonly archived: boolean;
+  readonly pinned?: boolean;
   readonly snooze?: { readonly until?: number };
   readonly awaiting: boolean;
   readonly running: boolean;
@@ -20,7 +64,8 @@ export function classifyTaskInbox(task: {
   if (task.awaiting) return "inbox";
   if (task.running) return "working";
   if (task.teammate) return undefined;
-  return task.subscribed && !task.unread ? "working" : "inbox";
+  if (task.subscribed && !task.unread) return "working";
+  return task.pinned && !task.unread ? undefined : "inbox";
 }
 
 export function taskSnoozeChoices(now: number): readonly {

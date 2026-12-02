@@ -1,12 +1,13 @@
 import { create } from "@bufbuild/protobuf";
-import { timestampFromDate } from "@bufbuild/protobuf/wkt";
+import { timestampFromDate, timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { OperationMutationSchema, OperationState, SnapshotScopeSchema } from "@joko/contracts";
+import { inboxCompletionTime, OperationMutationSchema, OperationState, retainedInboxCompletion, ScheduleSessionMode, SnapshotScopeSchema } from "@joko/contracts";
+import { TaskShareStore } from "@joko/store";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
 import { closeCompactNavigationDrawer, OrchestratorE2eFixture, waitFor } from "./fixture.js";
-import { archiveMutation, createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { archiveMutation, createManualScheduleMutation, createSessionMutation, pinMutation, scheduleIdFrom, sendInputMutation, sessionIdFrom, submit, triggerScheduleMutation } from "./operations.js";
 
 it("shares the exact snoozed task between paired owners and wakes it when a new prompt is accepted", async () => {
   const fixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE] });
@@ -91,10 +92,100 @@ it("applies an offline inbox intent only to its original task and recovers the s
     await rejected(submit(phone.clients.operation, phone.connectionId, staleComplete));
     expect((await read()).archived).toBe(false);
     const complete = await intent("complete");
+    const shares = new TaskShareStore(fixture.application.store);
+    const share = shares.create({ shareId: "inbox-owned-share", sessionId: id, invitationSha256Hex: "a".repeat(64) });
+    await rejected(submit(phone.clients.operation, phone.connectionId, complete));
+    expect((await read()).archived).toBe(false);
+    shares.end(share.shareId);
     expect((await submit(phone.clients.operation, phone.connectionId, complete, "offline-complete")).state).toBe(OperationState.SUCCEEDED);
     expect((await read()).archived).toBe(true);
     expect((await phone.clients.operation.getOperation({ operationId: "offline-complete" })).operation?.mutation).toEqual(complete);
     await rejected(submit(phone.clients.operation, phone.connectionId, await intent("complete", true)));
+  } finally { await fixture.close(); }
+});
+
+it.each(["pinned", "scheduled"] as const)("settles an offline inbox reminder for a %s task without archiving it", async kind => {
+  const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "session.attention", supported: true as const }] };
+  const fixture = await OrchestratorE2eFixture.start({ profiles: [profile] });
+  try {
+    const phone = await fixture.pair("Inbox phone"), { store } = fixture.application;
+    const apply = (mutation: Parameters<typeof submit>[2], id?: string) => submit(phone.clients.operation, phone.connectionId, mutation, id);
+    const backendId = fixture.adapter().id, targetId = fixture.targetId();
+    const sessionId = sessionIdFrom(await apply(createSessionMutation({ backendId, targetId })));
+    let scheduleId: string | undefined;
+    if (kind === "pinned") {
+      expect((await apply(pinMutation(sessionId, true))).state).toBe(OperationState.SUCCEEDED);
+    } else {
+      scheduleId = scheduleIdFrom(await apply(createManualScheduleMutation({ backendId, targetId,
+        sessionId, sessionMode: ScheduleSessionMode.BOUND, text: "Report on this task." })));
+      await apply(triggerScheduleMutation(scheduleId));
+      const observedSchedule = scheduleId;
+      await waitFor(async () => store.countUnreadScheduleRuns(observedSchedule), count => count === 1, "the unread scheduled occurrence");
+    }
+    const scope = create(SnapshotScopeSchema, { kind: { case: "owner", value: {} } });
+    const read = async () => (await phone.clients.event.getSnapshot({ scope })).snapshot!.sessions.find(task => task.sessionId === sessionId)!;
+    const send = async (text: string) => {
+      const before = await read();
+      await apply(sendInputMutation(sessionId, before.nativeBinding!.runtimeGeneration, text));
+      return waitFor(read, task => task.attention?.unread === true
+        && task.attention.attentionCursor!.sequence > (before.attention?.attentionCursor?.sequence ?? 0n)
+        && store.listRuns({ sessionId, activeOnly: true, limit: 1 }).length === 0, "the next terminal task reminder");
+    };
+    const complete = (task: Awaited<ReturnType<typeof read>>) => create(OperationMutationSchema, {
+      payload: { case: "applyOfflineInboxIntent", value: { sessionId, backendId, targetId,
+        runtimeGeneration: task.nativeBinding!.runtimeGeneration, basedOnUserInputAt: task.lastUserInputAt,
+        basedOnActivityAt: timestampFromMs(Math.max(timestampMs(task.lastActivityAt!), timestampMs(task.attention!.updatedAt!))),
+        choice: { case: "complete", value: true } } }
+    });
+    const first = await send("First reminder.");
+    const old = complete(first);
+    await waitFor(async () => Date.now(), at => at > Math.max(timestampMs(first.lastActivityAt!), timestampMs(first.attention!.updatedAt!)), "a later host event");
+    store.appendEvent({ sessionId, backendId, targetId, generation: Number(first.nativeBinding!.runtimeGeneration),
+      traceId: "later-terminal-reminder", payload: { type: "done", outcome: "completed" } });
+    const latest = await read();
+    expect(latest.lastUserInputAt).toEqual(first.lastUserInputAt);
+    expect(latest.attention!.attentionCursor!.sequence).toBeGreaterThan(first.attention!.attentionCursor!.sequence);
+    await expect(apply(old)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(store.getSessionAttention(sessionId).unread).toBe(true);
+    const intent = complete(latest), operationId = "settle-reminder";
+    let unseenHistory: bigint[] = [];
+    if (scheduleId) {
+      const observedAt = Math.max(timestampMs(latest.lastActivityAt!), timestampMs(latest.attention!.updatedAt!));
+      const sibling = sessionIdFrom(await apply(createSessionMutation({ backendId, targetId })));
+      unseenHistory = [
+        store.recordScheduleOccurrence({ scheduleId, sessionId: sibling, runId: "other-task-occurrence",
+          firedAt: observedAt - 1, finishedAt: observedAt, status: "completed" }).id,
+        store.recordScheduleOccurrence({ scheduleId, sessionId, runId: "later-occurrence",
+          firedAt: observedAt, finishedAt: observedAt + 1, status: "completed" }).id
+      ];
+    }
+    expect((await apply(intent, operationId)).state).toBe(OperationState.SUCCEEDED);
+    expect((await read()).archived).toBe(false);
+    expect(store.getSessionAttention(sessionId)).toMatchObject({ unread: false, readThroughCursor: latest.attention!.attentionCursor!.sequence });
+    if (scheduleId) {
+      expect(store.getSchedule(scheduleId).enabled).toBe(true);
+      expect(store.countUnreadScheduleRuns(scheduleId)).toBe(unseenHistory.length);
+      for (const id of unseenHistory) expect(store.getScheduleRun(id).readAt).toBeUndefined();
+    } else expect((await read()).pinned).toBe(true);
+    await send("New reminder after completion.");
+    expect((await apply(intent, operationId)).state).toBe(OperationState.SUCCEEDED);
+    expect(store.getSessionAttention(sessionId).unread).toBe(true);
+    expect((await phone.clients.operation.getOperation({ operationId })).operation?.mutation).toEqual(intent);
+    expect(store.findSessionLifecycleCleanup(operationId)).toBeUndefined();
+
+    const snapshot = (await phone.clients.event.getSnapshot({ scope })).snapshot!;
+    const observed = snapshot.sessions.find(task => task.sessionId === sessionId)!;
+    const online = retainedInboxCompletion(observed, snapshot.schedules, observed.nativeBinding!.runtimeGeneration, inboxCompletionTime(observed));
+    if (!online) throw new Error("The owner snapshot must identify the retained inbox task before the other device changes it.");
+    const desktop = await fixture.pair("Inbox desktop");
+    const release = scheduleId ? create(OperationMutationSchema, {
+      payload: { case: "setScheduleEnabled", value: { scheduleId, enabled: false } }
+    }) : pinMutation(sessionId, false);
+    expect((await submit(desktop.clients.operation, desktop.connectionId, release)).state).toBe(OperationState.SUCCEEDED);
+    await expect(apply(online, "stale-online-completion")).rejects.toMatchObject({ code: Code.Aborted });
+    expect((await read()).archived).toBe(false);
+    expect(store.getSessionAttention(sessionId).unread).toBe(true);
+    expect(store.findSessionLifecycleCleanup("stale-online-completion")).toBeUndefined();
   } finally { await fixture.close(); }
 });
 

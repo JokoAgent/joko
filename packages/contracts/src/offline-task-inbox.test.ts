@@ -1,6 +1,10 @@
 import { create } from "@bufbuild/protobuf";
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { expect, it, vi } from "vitest";
 import { OperationSchema, OperationState } from "./gen/joko/v1/operation_pb.js";
+import { EntityKind } from "./gen/joko/v1/common_pb.js";
+import { ScheduleSchema, ScheduleState, SessionSchema } from "./gen/joko/v1/runtime_pb.js";
+import { retainedInboxCompletion } from "./task-inbox.js";
 import { OfflineInboxJournal, offlineInboxDecision, offlineInboxMutation, offlineInboxOwner, offlineInboxProfileKeyPrefix, type OfflineInboxEntry } from "./offline-task-inbox.js";
 
 const owner = offlineInboxOwner("profile", "connection", "server", "device")!;
@@ -16,6 +20,24 @@ function receipt(row: OfflineInboxEntry, connectionId = "connection") {
     mutation: { payload: { case: "applyOfflineInboxIntent", value: offlineInboxMutation(row) } } });
 }
 const signal = () => new AbortController().signal;
+
+it("keeps a retained inbox completion bound to the task generation and the pin or followed schedule revision", () => {
+  const task = create(SessionSchema, { sessionId: "task", backendId: "backend", targetId: "target", nativeBinding: { runtimeGeneration: 3n },
+    lastActivityAt: timestampFromMs(100), lastUserInputAt: timestampFromMs(90), inboxSnoozeAllowed: true, version: { revision: { value: 4n } },
+    automationOrigin: { scheduleId: "enabled" } });
+  const schedule = create(ScheduleSchema, { scheduleId: "enabled", sessionId: "other", state: ScheduleState.ENABLED, version: { revision: { value: 15n } } });
+  const mutation = retainedInboxCompletion(task, [schedule], 3n, 125);
+  expect(mutation?.preconditions).toMatchObject([{ entity: { kind: EntityKind.SESSION, id: "task" }, expectedRevision: { value: 4n }, expectedGeneration: 3n },
+    { entity: { kind: EntityKind.SCHEDULE, id: "enabled" }, expectedRevision: { value: 15n } }]);
+  expect(mutation?.payload).toMatchObject({ case: "applyOfflineInboxIntent", value: { sessionId: "task", targetId: "target", backendId: "backend",
+    runtimeGeneration: 3n, basedOnActivityAt: timestampFromMs(125), basedOnUserInputAt: timestampFromMs(90), choice: { case: "complete", value: true } } });
+  expect(retainedInboxCompletion(task, [{ ...schedule, state: ScheduleState.DISABLED }], 3n, 125)).toBeUndefined();
+  expect(retainedInboxCompletion(task, [{ ...schedule, version: undefined }], 3n, 125)).toBeUndefined();
+  expect(retainedInboxCompletion(task, [], 3n, 125)).toBeUndefined();
+  expect(retainedInboxCompletion({ ...task, pinned: true }, [], 4n, 125)).toBeUndefined();
+  expect(retainedInboxCompletion({ ...task, pinned: true }, [], 3n, 125)?.preconditions).toMatchObject([
+    { entity: { kind: EntityKind.SESSION, id: "task" }, expectedRevision: { value: 4n }, expectedGeneration: 3n }]);
+});
 
 it("evaluates the original host clocks, task generation and current eligibility for snooze, wake and complete", () => {
   const decide = (choice: OfflineInboxEntry["choice"], overrides: Partial<typeof anchor> & { snooze?: { until?: number } } = {}) =>

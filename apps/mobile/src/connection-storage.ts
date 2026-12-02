@@ -25,7 +25,7 @@ export interface PendingOperation {
   readonly operationId: string;
   readonly connectionId: string;
   readonly taskJoinId?: string;
-  readonly kind: "create" | "send" | "logout" | "revoke" | "device-rename" | "rename" | "pin" | "archive" | "delete" | "snooze"
+  readonly kind: "create" | "send" | "logout" | "revoke" | "device-rename" | "rename" | "pin" | "archive" | "delete" | "snooze" | "inbox-complete"
     | "message-delete" | "queue-cancel" | "queue-edit-lock" | "queue-edit"
     | "queue-interaction-lock" | "queue-reorder" | "queue-resume" | "queue-retry" | "interaction-resolve" | "interaction-dismiss"
     | "session-model" | "session-permission" | "session-plan" | "session-compact" | "session-branch" | "session-stop"
@@ -528,7 +528,7 @@ function isPending(value: unknown): value is PendingOperation {
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
   if (typeof record.operationId !== "string" || typeof record.connectionId !== "string"
-    || !["create", "send", "logout", "revoke", "device-rename", "rename", "pin", "archive", "delete", "snooze", "message-delete",
+    || !["create", "send", "logout", "revoke", "device-rename", "rename", "pin", "archive", "delete", "snooze", "inbox-complete", "message-delete",
       "queue-cancel", "queue-edit-lock", "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-resume", "queue-retry",
       "interaction-resolve", "interaction-dismiss", "session-model", "session-permission", "session-plan", "session-compact", "session-stop",
       "task-tag", "objective-set", "objective-pause", "objective-resume", "objective-clear",
@@ -575,7 +575,7 @@ function isPending(value: unknown): value is PendingOperation {
     || record.scheduleId !== undefined || record.triggerId !== undefined || record.targetId !== undefined)) return false;
   if (record.kind === "send" && typeof record.sessionId !== "string") return false;
   if (record.kind === "task-tag" && !validReceiptIdentity(record.sessionId)) return false;
-  if (["rename", "pin", "archive", "delete"].includes(String(record.kind)) && typeof record.sessionId !== "string") return false;
+  if (["rename", "pin", "archive", "delete", "inbox-complete"].includes(String(record.kind)) && typeof record.sessionId !== "string") return false;
   if (record.kind === "message-delete" && (typeof record.sessionId !== "string" || typeof record.eventId !== "string")) return false;
   if (record.kind === "session-stop" || record.kind === "queue-retry") {
     if (!validReceiptIdentity(record.sessionId) || !validReceiptIdentity(record.runId) || record.taskJoinId !== undefined) return false;
@@ -583,6 +583,7 @@ function isPending(value: unknown): value is PendingOperation {
   if (["queue-cancel", "queue-edit-lock", "queue-edit", "queue-reorder"].includes(String(record.kind))
     && (typeof record.sessionId !== "string" || typeof record.queueItemId !== "string")) return false;
   if (record.kind === "queue-retry" && (!validReceiptIdentity(record.queueItemId) || record.sourceGeneration === undefined)) return false;
+  if (record.kind === "inbox-complete" && (!validReceiptIdentity(record.sessionId) || record.sourceGeneration === undefined || record.taskJoinId !== undefined)) return false;
   if (record.kind === "queue-interaction-lock" && typeof record.sessionId !== "string") return false;
   if (record.kind === "queue-resume" && (!validReceiptIdentity(record.sessionId) || !validReceiptIdentity(record.taskJoinId))) return false;
   if (["interaction-resolve", "interaction-dismiss"].includes(String(record.kind))
@@ -657,7 +658,8 @@ function isPending(value: unknown): value is PendingOperation {
     && record.targetId !== undefined) return false;
   if (!["session-rewind", "workspace-rewind", "session-fork", "session-side-chat", "objective-set", "objective-pause", "objective-resume", "objective-clear",
     "collaboration-enable", "collaboration-create", "collaboration-release", "collaboration-archive", "collaboration-end", "collaboration-paired"].includes(String(record.kind))
-    && (record.backendId !== undefined || record.sourceGeneration !== undefined || record.workspaceId !== undefined || record.changeSetId !== undefined)) return false;
+    && (record.backendId !== undefined || record.workspaceId !== undefined || record.changeSetId !== undefined
+      || record.sourceGeneration !== undefined && record.kind !== "queue-retry" && record.kind !== "inbox-complete")) return false;
   if (String(record.kind).startsWith("objective-") && (record.backendId !== undefined || record.workspaceId !== undefined || record.changeSetId !== undefined)) return false;
   if (record.kind === "session-rewind" && (record.workspaceId !== undefined || record.changeSetId !== undefined)) return false;
   if (record.kind === "session-side-chat" && (record.workspaceId !== undefined || record.changeSetId !== undefined)) return false;

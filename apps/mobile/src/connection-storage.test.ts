@@ -287,6 +287,21 @@ describe("current-v1 mobile connection storage", () => {
     await expect(storage.loadPending()).resolves.toEqual(receipts);
   });
 
+  it("restores queue retry and inbox completion receipts with their original task generation", async () => {
+    const memory = drivers();
+    const storage = createMobileStorage(memory.plain, memory.secure);
+    const base = { connectionId: first.connectionId, sessionId: "task", sourceGeneration: "8", state: "unknown" as const };
+    const retry = { ...base, operationId: "retry", kind: "queue-retry" as const, queueItemId: "item", runId: "run" };
+    const done = { ...base, operationId: "done", kind: "inbox-complete" as const };
+    await storage.savePending([retry, done]);
+    await expect(storage.loadPending()).resolves.toEqual([retry, done]);
+    memory.plainValues.set("joko.mobile.pending.v1", JSON.stringify([retry, done,
+      { ...retry, queueItemId: undefined }, { ...retry, runId: undefined }, { ...retry, sourceGeneration: undefined },
+      { ...done, sourceGeneration: undefined }, { ...done, sessionId: "" }, { ...done, taskJoinId: "shared" },
+      { ...done, kind: "pin" }]));
+    await expect(storage.loadPending()).resolves.toEqual([retry, done]);
+  });
+
   it("retains only ordinary stop receipts with their original Run identity", async () => {
     const memory = drivers();
     const storage = createMobileStorage(memory.plain, memory.secure);

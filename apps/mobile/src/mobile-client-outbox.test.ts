@@ -5,8 +5,9 @@ import { connectionEntryCandidates, initialConnectionEntries, resolvePreparedCon
 import { EndpointTrustError } from "@joko/connection-transport/trust";
 import {
   BlobDisposition, BlobRefSchema, CapabilitySupport, ConnectionSchema, ConnectionState, DeviceKind, DeviceSchema,
-  EventCursorSchema, EventSchema, InputContentSchema, JOKO_API_VERSION, MessageRole, OperationMutationSchema, OperationSchema, OperationState, PermissionMode,
-  QueueDeliveryMode, QueueItemSchema, QueueItemState, QueueSourceKind, SessionState, SnapshotSchema, SnapshotScopeSchema, TargetState, WorkspaceKind, capabilityNames,
+  EntityKind, EventCursorSchema, EventSchema, InputContentSchema, JOKO_API_VERSION, MessageRole, OperationMutationSchema, OperationSchema, OperationState, PermissionMode,
+  ScheduleRunOutcome, ScheduleSchema, ScheduleState,
+  QueueDeliveryMode, QueueItemSchema, QueueItemState, QueueSourceKind, SessionAttentionKind, SessionAttentionSchema, SessionState, SnapshotSchema, SnapshotScopeSchema, TargetState, WorkspaceKind, capabilityNames,
   extensionCardFormDeliveryScope, releaseExtensionCardFormDelivery, trackExtensionCardFormDelivery,
   type InputContent, type Operation
 } from "@joko/contracts";
@@ -175,15 +176,53 @@ async function preparedFixture() {
 }
 
 describe("durable ordinary mobile task inputs", () => {
-  it("recovers an offline inbox choice from the authenticated cached task on the original phone", async () => {
+  it("uses the guarded offline inbox mutation for an online subscribed task and refuses when its schedule is disabled", async () => {
+    const f = await fixture();
+    const schedule = create(ScheduleSchema, { scheduleId: "bound", sessionId: "session", state: ScheduleState.ENABLED, version: { revision: { value: 5n } } });
+    f.owner.schedules.push(schedule);
+    f.network.submit.mockImplementationOnce(async (cred, operationId, mutation) => create(OperationSchema, { operationId, connectionId: cred.connectionId,
+      mutation, state: OperationState.SUCCEEDED, result: { payload: { case: "session", value: f.owner.sessions[0]! } } }));
+    f.online();
+    const { client } = f.makeClient();
+    await client.start();
+    expect(await client.completeRetainedInboxTask("session", nativeGeneration, 1250)).toBe(true);
+    expect(f.network.submit.mock.calls[0]?.[2]).toMatchObject({ preconditions: [
+      { entity: { kind: EntityKind.SESSION, id: "session" }, expectedRevision: { value: 9n }, expectedGeneration: nativeGeneration },
+      { entity: { kind: EntityKind.SCHEDULE, id: "bound" }, expectedRevision: { value: 5n } }],
+      payload: { case: "applyOfflineInboxIntent", value: { sessionId: "session", choice: { case: "complete" }, basedOnActivityAt: { seconds: 1n, nanos: 250_000_000 } } } });
+    schedule.state = ScheduleState.DISABLED;
+    await client.refresh();
+    await expect(client.completeRetainedInboxTask("session", nativeGeneration, 1250)).rejects.toThrow("changed");
+    expect(f.network.submit).toHaveBeenCalledOnce();
+    expect(client.state.pending).toEqual([]);
+  });
+  it.each([SessionState.RUNNING, SessionState.RECOVERING])("keeps an active task out of the offline inbox completion queue (state %i)", async state => {
+    const f = await fixture();
+    f.owner.sessions[0]!.state = state;
+    await f.cache.save(profileFromCredential(credential), node, f.owner, f.detail);
+    const { client } = f.makeClient();
+    await client.start();
+    expect(client.canQueueOfflineInbox()).toBe(true);
+    expect(await client.queueOfflineInbox("session", nativeGeneration, "complete")).toBe(false);
+    expect(client.offlineInboxEntries()).toEqual([]);
+    expect(client.offlineInboxProjection()?.sessions[0]?.archived).toBe(false);
+    expect(await client.queueOfflineInbox("session", nativeGeneration, "indefinitely")).toBe(true);
+  });
+  it.each(["indefinitely", "complete"] as const)("recovers an offline inbox choice from the authenticated cached task on the original phone (%s)", async choice => {
     const f = await fixture(), first = f.makeClient();
+    f.owner.sessions[0]!.attention = create(SessionAttentionSchema, { kind: SessionAttentionKind.DONE, unread: true, updatedAt: { seconds: 1n, nanos: 250_000_000 } });
+    f.owner.schedules.push(create(ScheduleSchema, { scheduleId: "bound", sessionId: "session", state: ScheduleState.ENABLED, recentRuns: [
+      { sessionId: "session", outcome: ScheduleRunOutcome.INTERRUPTED, finishedAt: { seconds: 1n, nanos: 500_000_000 } },
+      { sessionId: "other", outcome: ScheduleRunOutcome.FAILED, finishedAt: { seconds: 2n } }] }));
+    await f.cache.save(profileFromCredential(credential), node, f.owner, f.detail);
     await first.client.start();
     expect(first.client.canQueueOfflineInbox()).toBe(true);
     expect(await first.client.queueOfflineInbox("session", nativeGeneration + 1n, "complete")).toBe(false);
-    expect(await first.client.queueOfflineInbox("session", nativeGeneration, "indefinitely")).toBe(true);
-    expect(first.client.offlineInboxProjection()?.sessions[0]?.snooze?.setAt).toBeDefined();
+    expect(await first.client.queueOfflineInbox("session", nativeGeneration, choice)).toBe(true);
+    if (choice === "complete") expect(first.client.offlineInboxProjection()?.sessions[0]?.archived).toBe(true);
+    else expect(first.client.offlineInboxProjection()?.sessions[0]?.snooze?.setAt).toBeDefined();
     const [queued] = first.client.offlineInboxEntries();
-    expect(queued).toMatchObject({ sent: false, activityAt: 1000, generation: nativeGeneration.toString() });
+    expect(queued).toMatchObject({ sent: false, activityAt: choice === "complete" ? 1500 : 1000, generation: nativeGeneration.toString() });
     expect(f.network.submit).not.toHaveBeenCalled();
     first.client.dispose();
     f.network.submit.mockImplementationOnce(async (cred, operationId, mutation) => create(OperationSchema, {
@@ -192,7 +231,7 @@ describe("durable ordinary mobile task inputs", () => {
     const second = f.makeClient(); await second.client.start();
     await vi.waitFor(() => expect(f.network.submit).toHaveBeenCalledTimes(1));
     expect(f.network.submit.mock.calls[0]?.slice(0, 3)).toMatchObject([credential, queued!.operationId, {
-      payload: { case: "applyOfflineInboxIntent", value: { sessionId: "session", runtimeGeneration: nativeGeneration, choice: { case: "indefinitely" } } }
+      payload: { case: "applyOfflineInboxIntent", value: { sessionId: "session", runtimeGeneration: nativeGeneration, choice: { case: choice } } }
     }]);
     await vi.waitFor(() => expect(second.client.offlineInboxEntries()).toEqual([]));
   });
