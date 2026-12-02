@@ -242,7 +242,8 @@ function MobileGroupComposer({ view, group, colors, locale, transport, running, 
   };
   const send = () => void view.action(async signal => {
     const { mentions, ambiguousLabels } = wire.inspectPartnerGroupMentions(text, { members: group.members, tracked: tracked.current });
-    if (ambiguousLabels[0]) throw new Error(m.ambiguousMention.replace("{name}", ambiguousLabels[0]));
+    const ambiguous = ambiguousLabels[0];
+    if (ambiguous) throw new Error(m.ambiguousMention.replace("{name}", () => ambiguous));
     const signature = JSON.stringify([text, division, files.map(file => [file.attachmentId, file.sha256Hex]), mentions]); if (attempt.current?.signature !== signature) attempt.current = { id: view.api.newRequestId(), signature };
     const attachments: wire.PartnerGroupAttachment[] = [];
     for (const file of files) { let uploaded = uploads.current.get(file.attachmentId); if (!uploaded) { if (!transport) throw new Error(m.unavailable); uploaded = await transport.upload(file, signal); uploads.current.set(file.attachmentId, uploaded); } attachments.push(uploaded); }

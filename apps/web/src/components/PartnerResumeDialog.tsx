@@ -37,7 +37,7 @@ export function PartnerResumeDialog({ controller, ownerKey, foreground, partner,
   useEffect(() => { if (online && state.phase === "completed" && state.profile && notified.current !== state.profile.revision) {
     notified.current = state.profile.revision; current.current.onChanged(state.profile);
   } }, [online, state]);
-  return <Modal open title={m.title.replace("{name}", online ? state.profile?.displayName ?? partner.displayName : "")}
+  return <Modal open title={m.title.replace("{name}", () => online ? state.profile?.displayName ?? partner.displayName : "")}
     description={m.body} size="small" onClose={editor.busy && online ? () => undefined : onClose}>
     <div className="partner-delete-dialog">
       {state.phase === "loading" && <p role="status">{m.loading}</p>}

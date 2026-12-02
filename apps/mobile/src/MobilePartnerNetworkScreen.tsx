@@ -189,7 +189,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       && JSON.stringify(input.mentions) === JSON.stringify(resolved.actorIds);
     const retainedRequest = retained.find(entry => !entry.messageId && matchesDraft(entry.request))?.request;
     if (!previous && !retainedRequest && ambiguousLabels[0]) {
-      setError(contract.partnerGroupMessages(locale).ambiguousMention.replace("{name}", ambiguousLabels[0])); return;
+      setError(contract.partnerGroupMessages(locale).ambiguousMention.replace("{name}", () => ambiguousLabels[0]!)); return;
     }
     if (!previous && !retainedRequest && resolved.allPartners && !room?.allowMentionAllPartners) { setError(m.partnerBroadcastDisabled); return; }
     const input = previous?.request ?? retainedRequest ?? create(contract.SendPartnerNetworkRequestSchema, { ...target, threadRootId: thread, quoteId, operationId: request.current.id, text: draft,

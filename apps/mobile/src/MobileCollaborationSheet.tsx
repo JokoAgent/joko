@@ -135,7 +135,7 @@ export function MobileCollaborationSheet(props: {
   const archive = (worker: CollaborationWorker): void => {
     if (!view || props.disabled || busy || loading) return;
     const shown = view;
-    setConfirmation({ title: copy.archive, body: copy.archiveBody.replace("{name}", worker.label), confirm: () => void act(async (api, signal) => {
+    setConfirmation({ title: copy.archive, body: copy.archiveBody.replace("{name}", () => worker.label), confirm: () => void act(async (api, signal) => {
       if (!api) throw new Error(copy.error); const result = await api.archive(shown, worker, signal);
       if (result.role === "worker") await api.openLead(result, signal); return result;
     }, shown.role === "worker") });
@@ -157,7 +157,7 @@ export function MobileCollaborationSheet(props: {
       const execute = () => act((api, signal) => api!.controlPaired!(view, worker, action, signal));
       if (action.kind === "archive" || action.kind === "release") {
         setConfirmation({ title: action.kind === "archive" ? copy.archive : copy.releaseWorker,
-          body: (action.kind === "archive" ? copy.archiveBody : copy.releaseBody).replace("{name}", worker.label), confirm: () => { void execute(); } });
+          body: (action.kind === "archive" ? copy.archiveBody : copy.releaseBody).replace("{name}", () => worker.label), confirm: () => { void execute(); } });
         return false;
       }
       return execute();

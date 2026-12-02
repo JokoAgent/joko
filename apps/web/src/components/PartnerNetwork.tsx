@@ -329,7 +329,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     const original = source.editing?.request;
     const parsed = wire.inspectNetworkMentions(source.text, mentionInput);
     if (!(original && source.editing?.useOriginalAudience) && parsed.ambiguousLabels[0]) {
-      setError(planCopy.ambiguousMention.replace("{name}", parsed.ambiguousLabels[0])); return;
+      setError(planCopy.ambiguousMention.replace("{name}", () => parsed.ambiguousLabels[0]!)); return;
     }
     const resolved = original && source.editing?.useOriginalAudience
       ? { actorIds: original.mentions, all: original.mentionAll, allPartners: original.mentionAllPartners }

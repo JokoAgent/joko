@@ -206,6 +206,15 @@ describe("mobile Automation authoring", () => {
     });
   });
 
+  it("preserves literal replacement characters in the scheduled task input", () => {
+    const owner = authoringOwner();
+    const topic = "Shell $$, $&, $' and {{topic}}";
+    const template = mobileAutomationTemplates().find(item => item.id === "topic-radar")!;
+    const draft = applyMobileAutomationTemplate(createMobileAutomationDraft(owner), template.id, topic);
+    const { schedule } = buildMobileAutomationScheduleInput(owner, draft, undefined, undefined);
+    expect(schedule.input?.parts[0]?.content).toEqual({ case: "text", value: template.prompt.split("{{topic}}").join(topic) });
+  });
+
   it("fails closed when execution or Worktree authority drifts", () => {
     const owner = authoringOwner();
     const base = createMobileAutomationDraft(owner);

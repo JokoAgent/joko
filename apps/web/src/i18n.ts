@@ -12468,8 +12468,9 @@ const zh: Record<MessageKey, string> = {
 export function translate(locale: Locale, key: MessageKey, values?: Readonly<Record<string, string | number>>): string {
   let value = presentJokoServiceTerminology(locale === "zh-CN" ? zh[key] : en[key]);
   if (locale === "en-XA") value = pseudoLocalize(value);
-  for (const [name, replacement] of Object.entries(values ?? {})) value = value.replaceAll(`{${name}}`, () => String(replacement));
-  return value;
+  if (!values) return value;
+  return value.replace(/\{([^{}]+)\}/gu, (placeholder, name: string) =>
+    Object.hasOwn(values, name) ? String(values[name]) : placeholder);
 }
 
 function pseudoLocalize(value: string): string {

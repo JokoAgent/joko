@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { messageKeys, translate } from "../i18n.js";
 
 describe("translate", () => {
+  it.each(["en", "zh-CN", "en-XA"] as const)("preserves literal member and task names in %s confirmations", locale => {
+    const name = "Member {task} $&", task = "Plan {name}";
+    const confirmation = translate(locale, "taskSharing.confirmRemove", { name, task });
+    expect(confirmation).toContain(name);
+    expect(confirmation).toContain(task);
+    expect(translate(locale, "taskSharing.confirmRemove", { task, name })).toBe(confirmation);
+  });
+
   it("localizes model settings, interaction placeholders, recovery, and tool policy explanations", () => {
     expect(translate("en-XA", "settings.auxiliaryText.conflict")).toMatch(/^［.+］$/u);
     expect(translate("zh-CN", "settings.auxiliaryText.title")).toBe("辅助文本模型");

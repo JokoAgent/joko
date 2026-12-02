@@ -1069,10 +1069,11 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - name: Prepare the test-only pseudo locale for layout checks
+      - name: Verify the message catalog and prepare the pseudo locale for layout checks
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.browser.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         run: |
+          pnpm --filter @joko/web exec vitest run src/i18n/catalog.test.ts
           pnpm --filter @joko/web exec vite build --mode test --outDir "$RUNNER_TEMP/joko-web-test-locale" --sourcemap false
           echo "JOKO_TEST_LOCALE_WEB_DIR=$RUNNER_TEMP/joko-web-test-locale" >> "$GITHUB_ENV"
 

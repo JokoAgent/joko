@@ -340,10 +340,11 @@ export class DesktopRemoteDesktopControlledOverlay {
   private async render(window: BrowserWindow, generation: number): Promise<void> {
     const target = this.target;
     if (!target || generation !== this.generation || this.window !== window) return;
-    const text = target.name
+    const name = target.name;
+    const text = name
       ? this.text(
           target.controlling ? 'remoteDesktop.controlledByDevice' : 'remoteDesktop.viewedByDevice',
-        ).replaceAll('{{name}}', target.name)
+        ).replaceAll('{{name}}', () => name)
       : this.text(target.controlling ? 'remoteDesktop.beingControlled' : 'remoteDesktop.beingViewed');
     const label = this.text('remoteDesktop.disconnect');
     const dark = this.options.appearance().dark;
