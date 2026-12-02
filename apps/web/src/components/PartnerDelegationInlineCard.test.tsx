@@ -64,6 +64,34 @@ describe("PartnerDelegationInlineCard", () => {
     expect(cancel).toHaveBeenCalledWith("partner-one", "delegation-one", 1n);
     expect(host.textContent).toContain("partners.delegationState.cancelled");
   });
+
+  it("keeps the owner's latest actions when older tool output and a delayed poll arrive", async () => {
+    const queued: PartnerDelegationView = { ...delegation(), childSessionId: undefined, status: "queued" };
+    const running = { ...delegation(), revision: 3n };
+    const cancelled = { ...running, revision: 4n, status: "cancelled" as const };
+    let resolveRead!: (value: PartnerDelegationView) => void;
+    const get = vi.fn(() => new Promise<PartnerDelegationView>(resolve => { resolveRead = resolve; }));
+    const cancel = vi.fn(async () => cancelled);
+    const actions = { get, cancel, openSession: vi.fn() };
+    const render = (initial: PartnerDelegationView, ownerKey: string) => act(async () => {
+      root.render(<PartnerDelegationInlineCard initial={initial} targetName="Nova" ownerKey={ownerKey} actions={actions} t={t} />);
+    });
+    await render(queued, "first");
+    const stop = button("partners.stopDelegation");
+    expect(host.querySelector("footer button")).toBe(stop);
+    await render(running, "first");
+    expect(host.querySelector("footer button")).toBe(stop);
+    await render({ ...queued, revision: 2n }, "first");
+    expect(button("partners.openDelegatedTask")).toBeTruthy();
+    await act(async () => { button("partners.stopDelegation").click(); });
+    expect(cancel).toHaveBeenCalledWith(running.requesterPartnerId, running.id, running.revision);
+    await act(async () => resolveRead(running));
+    expect(host.textContent).toContain("partners.delegationState.cancelled");
+    expect(host.textContent).not.toContain("partners.stopDelegation");
+    await render(queued, "second");
+    expect(host.textContent).toContain("partners.delegationState.queued");
+    expect(host.textContent).not.toContain("partners.openDelegatedTask");
+  });
 });
 
 function tool(overrides: Readonly<Record<string, unknown>> = {}): ToolCallView {
