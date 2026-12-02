@@ -3375,6 +3375,55 @@ describe("MessagingManager", () => {
     expect(transport.richReplies).toHaveLength(1); expect(transport.progressCloses).toEqual([]);
   });
 
+  it("recovers a confirmed Feishu progress card behind 500 newer requests after its final was acknowledged", async () => {
+    const transport = new FakeFeishuTransport(feishuInitialBatch());
+    const adapter = new CaptureFakeAdapter();
+    const fixture = await createFixture(undefined, () => adapter, undefined, undefined, () => transport);
+    const store = fixture.store;
+    const enqueue = store.enqueueMessagingDelivery.bind(store);
+    const interrupted = vi.spyOn(store, "enqueueMessagingDelivery").mockImplementation(input => {
+      if (input.dedupeKey.endsWith(":progress:close")) throw new Error("Stopped before recording progress cleanup.");
+      return enqueue(input);
+    });
+    const connection = await enableFeishuReply(fixture);
+    await vi.waitFor(() => expect(interrupted.mock.calls.some(([input]) => input.dedupeKey.endsWith(":progress:close"))).toBe(true));
+    const original = store.listMessagingInboundRequests({ connectionId: connection.id, statuses: ["completed"] })[0]!;
+    const conversation = store.getMessagingConversation(original.conversationId!);
+    const scope = { connectionId: connection.id, channelGeneration: connection.generation };
+    const receipt = (suffix: string) => store.findMessagingDeliveryByDedupe({ ...scope, dedupeKey: `request:${original.id}:${suffix}` });
+    expect(receipt("answer-card")).toMatchObject({ status: "sent", providerMessageId: "feishu-rich-1", attempts: 1 });
+    expect(receipt("progress:start")).toMatchObject({ status: "sent", providerMessageId: "feishu-progress-1" });
+    expect(receipt("progress:close")).toBeUndefined();
+
+    await fixture.restartManager(() => {
+      interrupted.mockRestore();
+      store.transaction(() => {
+        for (let index = 1; index <= 500; index++) {
+          const at = original.receivedAt + index;
+          const id = `later-${index}`;
+          const request = store.createMessagingInboundRequest({ connectionId: connection.id, expectedChannelGeneration: connection.generation,
+            conversationId: conversation.id, providerRequestIds: [id], bodyHash: operationBodyHash(id),
+            protectedContent: false, occurredAt: at, receivedAt: at }).request;
+          const operationId = `messaging-input-${request.id}`;
+          const admitted = fixture.host.enqueueServiceInput({ sessionId: conversation.sessionId!, operationId, source: "system",
+            prompt: { text: id, disposition: "prompt", images: [], files: [], mentions: [] }, deferDispatch: true }).value;
+          const queued = store.bindMessagingInboundAdmission({ ...admitted, requestId: request.id, expectedRevision: request.revision,
+            operationId, conversationId: conversation.id, updatedAt: at });
+          store.cancelQueueItem({ queueItemId: admitted.queueItemId, traceId: id });
+          store.updateMessagingInboundRequestStatus({ requestId: request.id, expectedRevision: queued.revision, status: "cancelled", updatedAt: at });
+        }
+      });
+      expect(store.listMessagingInboundRequests({ connectionId: connection.id, statuses: ["completed", "failed", "cancelled"], limit: 500 })
+        .some(request => request.id === original.id)).toBe(false);
+    });
+    await vi.waitFor(() => expect(receipt("progress:close")).toMatchObject({ status: "sent", attempts: 1 }));
+    expect(transport.progressCloses).toEqual(["feishu-progress-1"]);
+    expect(transport.richReplies).toHaveLength(1);
+    expect(transport.progressAttempts).toBe(1);
+    expect(adapter.inputs).toHaveLength(1);
+    expect(store.listUnfinishedMessagingProgress({ ...scope, finalPhase: "close" })).toEqual([]);
+  }, 30_000);
+
   it("claims a WeCom owner, starts callback replies after admission, and keeps media effects single-part", async () => {
     const transport = new FakeWeComTransport(weComInitialBatch(true));
     const adapter = new AttachmentFakeAdapter(true);
