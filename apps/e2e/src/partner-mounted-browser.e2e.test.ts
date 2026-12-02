@@ -1084,13 +1084,22 @@ describe("mounted Partner collaboration product chain", () => {
     await stopDelegation.focus();
     const pointerReceipt = await stopDelegation.evaluateHandle(button => {
       const controller = new AbortController();
-      const events: Array<{ type: string; tag?: string; originalButton: boolean; connected: boolean; buttonTop: number; pointerY?: number }> = [];
+      const events: Array<{
+        type: string; originalButton: boolean; connected: boolean;
+        bounds: number[]; pointer: number[]; path: string[]; hit: string[];
+      }> = [];
+      const describe = (element: Element) => [element.tagName, ...element.classList].join(".");
       for (const type of ["pointerdown", "pointerup", "click"]) {
         document.addEventListener(type, event => {
-          if (events.length >= 8) return;
-          events.push({ type, originalButton: event.composedPath().includes(button), connected: button.isConnected, buttonTop: button.getBoundingClientRect().top,
-            ...(event instanceof MouseEvent ? { pointerY: event.clientY } : {}),
-            ...(event.target instanceof Element ? { tag: event.target.tagName } : {}) });
+          if (events.length >= 8 || !(event instanceof MouseEvent)) return;
+          const box = button.getBoundingClientRect();
+          const path = event.composedPath();
+          events.push({
+            type, originalButton: path.includes(button), connected: button.isConnected,
+            bounds: [box.left, box.top, box.width, box.height], pointer: [event.clientX, event.clientY],
+            path: path.filter((node): node is Element => node instanceof Element).slice(0, 5).map(describe),
+            hit: document.elementsFromPoint(event.clientX, event.clientY).slice(0, 5).map(describe)
+          });
         }, { capture: true, signal: controller.signal });
       }
       return { events, stop: () => controller.abort() };
@@ -1122,6 +1131,8 @@ describe("mounted Partner collaboration product chain", () => {
         }, { timeout: 30_000 }),
         stopDelegation.click().then(() => { cancellationClicked = true; })
       ]);
+      expect(await pointerReceipt.evaluate(receipt => receipt.events.filter(event => event.originalButton).map(event => event.type)))
+        .toEqual(["pointerdown", "pointerup", "click"]);
     } catch (cause) {
       const run = cancellable.runId === undefined ? undefined : fixture.application.store.findRun(cancellable.runId)?.descriptor;
       const queue = run?.sessionId === undefined ? undefined : fixture.application.store.findQueueItemByRunId(run.sessionId, run.id);

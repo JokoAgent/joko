@@ -1,5 +1,5 @@
 import { FileText, RefreshCcw, Square, TriangleAlert } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 
 import type { OperationApi, PartnerDelegationView } from "../model.js";
@@ -21,26 +21,41 @@ export interface PartnerDelegationCardActions {
   readonly openSession?: (sessionId: string) => void;
 }
 
-export function PartnerDelegationInlineCard({ initial, targetName, ownerKey, actions, t }: {
+interface PartnerDelegationInlineCardProps {
   readonly initial: PartnerDelegationView;
   readonly targetName: string;
   readonly ownerKey: string;
   readonly actions: PartnerDelegationCardActions;
   readonly t: Translator;
-}): JSX.Element {
+}
+
+export function PartnerDelegationInlineCard(props: PartnerDelegationInlineCardProps): JSX.Element {
+  const { ownerKey, initial } = props;
+  return <DelegationCard key={JSON.stringify([ownerKey, initial.requesterPartnerId, initial.id])} {...props} />;
+}
+
+function DelegationCard({ initial, targetName, actions, t }: PartnerDelegationInlineCardProps): JSX.Element {
   const [delegation, setDelegation] = useState(initial);
   const [refreshToken, setRefreshToken] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string>();
   const [now, setNow] = useState(Date.now());
-  const currentRef = useRef(delegation);
-  currentRef.current = delegation;
+  const currentRef = useRef(initial);
+  const acceptSnapshot = useCallback((incoming: PartnerDelegationView) => {
+    if (incoming.revision >= currentRef.current.revision) {
+      currentRef.current = incoming;
+      setDelegation(incoming);
+    }
+    return currentRef.current;
+  }, []);
 
   useEffect(() => {
-    setDelegation(initial);
-    setError(undefined);
-  }, [initial.id, initial.revision, ownerKey]);
+    if (initial.revision > currentRef.current.revision) {
+      acceptSnapshot(initial);
+      setError(undefined);
+    }
+  }, [initial, acceptSnapshot]);
 
   useEffect(() => {
     if (!partnerDelegationActive(delegation.status)) return;
@@ -58,10 +73,9 @@ export function PartnerDelegationInlineCard({ initial, targetName, ownerKey, act
       try {
         const current = await actions.get!(initial.requesterPartnerId, initial.id, abort.signal);
         if (abort.signal.aborted) return;
-        currentRef.current = current;
-        setDelegation(current);
+        const latest = acceptSnapshot(current);
         setError(undefined);
-        if (partnerDelegationActive(current.status)) timer = window.setTimeout(() => void refresh(), 2_000);
+        if (partnerDelegationActive(latest.status)) timer = window.setTimeout(() => void refresh(), 2_000);
       } catch {
         if (abort.signal.aborted) return;
         setError(t("partners.delegationStale"));
@@ -75,20 +89,20 @@ export function PartnerDelegationInlineCard({ initial, targetName, ownerKey, act
       abort.abort();
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [actions.get, initial.id, initial.requesterPartnerId, ownerKey, refreshToken, t]);
+  }, [actions.get, initial.id, initial.requesterPartnerId, acceptSnapshot, refreshToken, t]);
 
   const cancel = async (): Promise<void> => {
-    if (actions.cancel === undefined || cancelling) return;
+    const current = currentRef.current;
+    if (actions.cancel === undefined || cancelling || !partnerDelegationActive(current.status)) return;
     setCancelling(true);
     setError(undefined);
     try {
       const updated = await actions.cancel(
-        delegation.requesterPartnerId,
-        delegation.id,
-        delegation.revision
+        current.requesterPartnerId,
+        current.id,
+        current.revision
       );
-      currentRef.current = updated;
-      setDelegation(updated);
+      acceptSnapshot(updated);
     } catch {
       setError(t("partners.cancelDelegationFailed"));
       setRefreshToken((value) => value + 1);
@@ -122,8 +136,8 @@ export function PartnerDelegationInlineCard({ initial, targetName, ownerKey, act
     {delegation.error !== undefined && delegation.status === "failed" && <p className="partner-delegation-inline__error" role="alert">{delegation.error}</p>}
     {error !== undefined && <p className="partner-delegation-inline__stale" role="status"><TriangleAlert aria-hidden="true" /><span>{error}</span>{actions.get !== undefined && <Button tone="ghost" disabled={refreshing} onClick={() => setRefreshToken((value) => value + 1)}><RefreshCcw aria-hidden="true" />{t("common.retry")}</Button>}</p>}
     {(delegation.childSessionId !== undefined || active && actions.cancel !== undefined) && <footer>
-      {delegation.childSessionId !== undefined && actions.openSession !== undefined && <Button tone="secondary" onClick={() => actions.openSession?.(delegation.childSessionId!)}><FileText aria-hidden="true" />{t("partners.openDelegatedTask")}</Button>}
       {active && actions.cancel !== undefined && <Button tone="ghost" disabled={cancelling} onClick={() => void cancel()}><Square aria-hidden="true" />{cancelling ? t("common.working") : t("partners.stopDelegation")}</Button>}
+      {delegation.childSessionId !== undefined && actions.openSession !== undefined && <Button tone="secondary" onClick={() => actions.openSession?.(delegation.childSessionId!)}><FileText aria-hidden="true" />{t("partners.openDelegatedTask")}</Button>}
     </footer>}
   </article>;
 }
