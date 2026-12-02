@@ -8,10 +8,14 @@ import { profilePartner } from "./test/mobile-partner-profile";
 
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const element = (tag: string) => ({ children, accessibilityLabel, disabled, onPress }: {
-    children?: ReactNode; accessibilityLabel?: string; disabled?: boolean; onPress?: () => void;
-  }) => React.createElement(tag, { "aria-label": accessibilityLabel, disabled, onClick: onPress }, children);
-  return { ActivityIndicator: () => null, View: element("div"), Text: element("span"), Pressable: element("button"),
+  const flattenStyle = (style: unknown): Record<string, unknown> | undefined => {
+    if (!Array.isArray(style)) return style as Record<string, unknown> | undefined;
+    return Object.assign({}, ...style.filter(Boolean).map((entry) => flattenStyle(entry)));
+  };
+  const element = (tag: string) => ({ children, accessibilityLabel, disabled, onPress, style, testID }: {
+    children?: ReactNode; accessibilityLabel?: string; disabled?: boolean; onPress?: () => void; style?: unknown; testID?: string;
+  }) => React.createElement(tag, { "aria-label": accessibilityLabel, "data-testid": testID, disabled, onClick: onPress, style: flattenStyle(style) }, children);
+  return { ActivityIndicator: () => null, StyleSheet: { create: <T,>(styles: T) => styles }, View: element("div"), Text: element("span"), Pressable: element("button"),
     TextInput: ({ value, editable, accessibilityLabel, onChangeText }: { value: string; editable: boolean; accessibilityLabel: string; onChangeText: (value: string) => void }) => React.createElement("input", {
       value, disabled: !editable, "aria-label": accessibilityLabel, onChange: () => undefined,
       onInput: (event: React.ChangeEvent<HTMLInputElement>) => onChangeText(event.target.value)
@@ -46,7 +50,12 @@ function transport(): MobilePartnerDeletionTransport {
 describe("Mobile Partner deletion", () => {
   it("requires a full-name confirmation and closes only on a confirmed result", async () => {
     const active = transport(); const view = await mount(active);
+    const panel = () => document.querySelector<HTMLElement>('[data-testid="partnerDeletion.panel"]')!;
+    expect(panel().style.paddingTop).toBe("16px");
     await act(async () => { button("Delete Partner").click(); await settle(); });
+    expect(panel().style.paddingTop).toBe("20px");
+    expect(panel().style.overflow).toBe("hidden");
+    expect(panel().firstElementChild?.getAttribute("style") ?? "").toContain("height: 4px");
     expect(button("Delete Partner").disabled).toBe(true);
     await act(async () => { button("Cancel").click(); await settle(); }); expect(active.delete).not.toHaveBeenCalled();
     await confirm(); expect(active.delete).toHaveBeenCalledWith("deletion-native-intent", profilePartner, profilePartner.displayName, expect.any(AbortSignal));

@@ -15,6 +15,7 @@ import { mobilePhotoLibrarySupported } from "./mobile-photo-library";
 import { insertMobileStructuredClipboardText, mobileComposerDraftsEqual, type MobileComposerDraft, type MobileComposerSelection } from "./mobile-composer-document";
 import { MobileComposerImagePaste } from "./mobile-composer-image-paste";
 import type { MobileNewTaskDraft, MobileNewTaskDraftIdentity, MobileNewTaskDraftStore } from "./new-task-draft-store";
+import { mobileRadius } from "./mobile-surface-style";
 
 /** The original message is immutable; further edits belong to this creation's durable local outbox. */
 export function MobilePendingNewTaskConversation({ client, store, identity, draft, colors, locale, onBack, error }: {
@@ -138,7 +139,7 @@ export function MobilePendingNewTaskConversation({ client, store, identity, draf
 
 const styles = StyleSheet.create({
   screen: { padding: 20, gap: 16, paddingBottom: 40 }, title: { fontSize: 24, fontWeight: "700" },
-  message: { alignSelf: "flex-end", padding: 16, borderRadius: 16, borderWidth: 1, gap: 8, maxWidth: "94%" },
-  status: { fontSize: 12 }, button: { minHeight: 44, padding: 12, borderWidth: 1, borderRadius: 12, justifyContent: "center" },
+  message: { alignSelf: "flex-end", padding: 16, borderRadius: mobileRadius.control, borderWidth: 1, gap: 8, maxWidth: "94%" },
+  status: { fontSize: 12 }, button: { minHeight: 44, padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, justifyContent: "center" },
   tools: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }
 });

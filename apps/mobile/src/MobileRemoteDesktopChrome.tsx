@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { MobileRemoteDesktopColors } from "./MobileRemoteDesktopScreen";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileRemoteDesktopToolbarAction {
   readonly id: string;
@@ -85,7 +86,8 @@ export function MobileRemoteDesktopPanel(props: MobileRemoteDesktopPanelProps) {
     <View accessibilityViewIsModal testID="remoteDesktop.panelSurface" style={[styles.panel,
       { backgroundColor: props.colors.surface, borderColor: props.colors.border }, props.landscape
         ? { top: props.top, bottom: props.bottom, right: 0, width: Math.min(360, props.width - props.left - props.right - 92) }
-        : { left: props.left + 8, right: props.right + 8, bottom: 0, maxHeight: Math.max(144, props.height * .6) }]}>
+        : { left: props.left + 8, right: props.right + 8, bottom: 0, maxHeight: Math.max(144, props.height * .6),
+          borderRadius: 0, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet }]}>
       {props.header}
       <ScrollView key={props.page} testID="remoteDesktop.operations" keyboardShouldPersistTaps="handled"
         style={styles.scroll} contentContainerStyle={{ paddingBottom: props.landscape ? 8 : props.bottom }}>
@@ -96,11 +98,11 @@ export function MobileRemoteDesktopPanel(props: MobileRemoteDesktopPanelProps) {
 }
 
 const styles = StyleSheet.create({
-  toolbar: { flexDirection: "row", padding: 4, gap: 4, borderWidth: StyleSheet.hairlineWidth, borderRadius: 18 },
+  toolbar: { flexDirection: "row", padding: 4, gap: 4, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.panel },
   rail: { flexDirection: "column" }, tool: { minWidth: 44, minHeight: 56, maxWidth: 84, flex: 1,
-    alignItems: "center", justifyContent: "center", gap: 3, padding: 4, borderRadius: 14 },
+    alignItems: "center", justifyContent: "center", gap: 3, padding: 4, borderRadius: mobileRadius.control },
   label: { fontSize: 10, lineHeight: 13, textAlign: "center" },
-  panel: { position: "absolute", borderWidth: StyleSheet.hairlineWidth, borderRadius: 18, overflow: "hidden" },
+  panel: { position: "absolute", borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.panel, overflow: "hidden" },
   scroll: { flexGrow: 0, minHeight: 0 }, disabled: { opacity: .42 }, pressed: { opacity: .65 },
   displayRow: { minHeight: 52, padding: 8, flexDirection: "row", alignItems: "center", gap: 8, borderBottomWidth: StyleSheet.hairlineWidth }
 });

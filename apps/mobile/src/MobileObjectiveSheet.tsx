@@ -7,6 +7,7 @@ import { MobileObjectiveNativeSheet } from "./MobileObjectiveNativeSheet";
 import { mobileMessage } from "./mobile-messages";
 import type { MobileObjectiveApi, MobileObjectiveInput, MobileObjectiveLimits } from "./mobile-objective";
 import { useMobileObjective } from "./use-mobile-objective";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileObjectiveSheetProps extends Pick<MobileObjectiveViewProps, "colors" | "locale" | "dark"> {
   readonly visible: boolean;
@@ -92,7 +93,7 @@ export function MobileObjectiveSheet(props: MobileObjectiveSheetProps) {
   </Modal>;
 }
 const styles = StyleSheet.create({ root: { flex: 1, justifyContent: "flex-end" }, backdrop: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.3)" },
-  sheet: { maxHeight: "92%", borderTopWidth: 1, borderTopLeftRadius: 22, borderTopRightRadius: 22 },
+  sheet: { maxHeight: "92%", borderTopWidth: 1, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet },
   header: { flexDirection: "row", alignItems: "center", paddingLeft: 18, paddingRight: 8, minHeight: 60 },
   title: { fontSize: 20, fontWeight: "600", flex: 1 }, close: { minHeight: 44, minWidth: 44, alignItems: "center", justifyContent: "center" },
   content: { padding: 18, gap: 14 } });

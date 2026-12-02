@@ -5,6 +5,7 @@ import { DEFAULT_PROVIDER_ACCOUNT_RESET_SETTINGS, parseProviderAccountResetSetti
   type ProviderAccountResetSettingsValue, type ProviderAccountResetState } from "@joko/contracts";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileUsageTimestamp } from "./mobile-account-usage";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileAccountResets(props: { readonly api: ProviderAccountResetApi; readonly backendId: string; readonly providerId: string;
   readonly locale: MobileSupportedLocale; readonly colors: { readonly ink: string; readonly muted: string; readonly border: string } }) {
@@ -104,6 +105,6 @@ function ResetControls({ api, backendId, providerId, locale, colors }: Parameter
   </View>;
 }
 const styles = StyleSheet.create({ card: { gap: 10, paddingVertical: 12, borderTopWidth: StyleSheet.hairlineWidth }, title: { fontSize: 14, fontWeight: "700" },
-  credit: { gap: 6 }, button: { minHeight: 44, padding: 10, borderWidth: 1, borderRadius: 8, justifyContent: "center" },
-  toggle: { flexDirection: "row", alignItems: "center", gap: 10 }, label: { flex: 1 }, input: { minHeight: 44, borderWidth: 1, borderRadius: 8, padding: 10 },
+  credit: { gap: 6 }, button: { minHeight: 44, padding: 10, borderWidth: 1, borderRadius: mobileRadius.control, justifyContent: "center" },
+  toggle: { flexDirection: "row", alignItems: "center", gap: 10 }, label: { flex: 1 }, input: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, padding: 10 },
   options: { flexDirection: "row", flexWrap: "wrap", gap: 8 } });

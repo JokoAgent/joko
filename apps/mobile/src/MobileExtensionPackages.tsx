@@ -5,6 +5,7 @@ import type { MobileExtensionPackagePreview } from "./mobile-extension-packages"
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileExtensionPackages({ extension, transport, colors, locale, disabled, onChanged }: {
   readonly extension: MobileExtension;
@@ -77,11 +78,11 @@ export function MobileExtensionPackages({ extension, transport, colors, locale, 
   };
   const button = (key: Parameters<typeof mobileMessage>[1], press: () => void, label = mobileMessage(locale, key), itemKey: string = key) => <Pressable key={itemKey}
     accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: disabled || busy || !foreground }}
-    disabled={disabled || busy || !foreground} onPress={press} style={{ padding: 12, borderWidth: 1, borderColor: colors.border, borderRadius: 10 }}>
+    disabled={disabled || busy || !foreground} onPress={press} style={{ minHeight: 44, justifyContent: "center", padding: 12, borderWidth: 1, borderColor: colors.border, borderRadius: mobileRadius.control }}>
     <Text style={{ color: colors.ink }}>{label}</Text>
   </Pressable>;
   if (!transport.previewPackage && !transport.removePackage) return null;
-  return <View testID="extensions.package" style={{ gap: 10, padding: 12, borderWidth: 1, borderColor: colors.border, borderRadius: 12 }}>
+  return <View testID="extensions.package" style={{ gap: 10, padding: 12, borderWidth: 1, borderColor: colors.border, borderRadius: mobileRadius.panel }}>
     <Text style={{ color: colors.ink, fontWeight: "600" }}>{mobileMessage(locale, "extension.package.title")}</Text>
     {transport.previewPackage && (!extension.installed || extension.updateAvailable) && (transport.packageBackends?.() ?? []).map(backend =>
       button(`extension.package.${extension.installed ? "update" : "install"}`, () => prepare(backend.backendId),

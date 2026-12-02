@@ -25,6 +25,7 @@ import {
 } from "./mobile-workspace-mentions";
 import type { MobileWorkspaceLineRange } from "./mobile-composer-document";
 import { workspaceParentPath } from "./workspace-files";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileWorkspaceMentionSheet({
   visible,
@@ -370,7 +371,7 @@ function errorText(error: unknown, locale: MobileSupportedLocale): string {
 const styles = StyleSheet.create({
   modalRoot: { flex: 1, justifyContent: "flex-end" },
   backdrop: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.42)" },
-  sheet: { maxHeight: "94%", borderTopWidth: 1, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: "hidden" },
+  sheet: { maxHeight: "94%", borderTopWidth: 1, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, overflow: "hidden" },
   header: { minHeight: 78, paddingHorizontal: 14, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 6 },
   headerText: { flex: 1, gap: 2 },
   eyebrow: { fontSize: 12, lineHeight: 17, fontWeight: "700", textTransform: "uppercase" },
@@ -379,14 +380,14 @@ const styles = StyleSheet.create({
   iconButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   iconText: { fontSize: 28, lineHeight: 33, fontWeight: "500" },
   searchRow: { paddingHorizontal: 14, paddingBottom: 9, flexDirection: "row", alignItems: "center", gap: 6 },
-  search: { flex: 1, minHeight: 48, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, fontSize: 16 },
+  search: { flex: 1, minHeight: 48, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 14, fontSize: 16 },
   errorRow: { paddingHorizontal: 18, paddingBottom: 8, flexDirection: "row", alignItems: "center", gap: 10 },
   error: { flex: 1, fontSize: 13, lineHeight: 19, fontWeight: "600" },
   retryButton: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
   retry: { fontSize: 14, lineHeight: 20, fontWeight: "800" },
-  lineCard: { marginHorizontal: 18, marginBottom: 8, borderWidth: 1, borderRadius: 14, padding: 12, gap: 9 },
+  lineCard: { marginHorizontal: 18, marginBottom: 8, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, gap: 9 },
   lineInputs: { flexDirection: "row", gap: 8 },
-  lineInput: { flex: 1, minHeight: 44, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, fontSize: 15 },
+  lineInput: { flex: 1, minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 12, fontSize: 15 },
   lineActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
   textButton: { minHeight: 44, paddingHorizontal: 10, alignItems: "center", justifyContent: "center" },
   content: { paddingHorizontal: 18, paddingBottom: 28 },

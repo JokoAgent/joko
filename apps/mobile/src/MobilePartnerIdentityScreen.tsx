@@ -6,6 +6,7 @@ import type { MobilePartnerIdentityApi } from "./mobile-partner-identity";
 import type { MobilePartnerDirectoryProfile, MobilePartnerDirectoryTransport } from "./mobile-partner-directory";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobilePartnerIdentityScreen({ api, directory, colors, locale, onBack, onOpen }: {
   api?: MobilePartnerIdentityApi; directory?: MobilePartnerDirectoryTransport; colors: MobilePartnersColors; locale: MobileSupportedLocale;
@@ -68,4 +69,4 @@ export function MobilePartnerIdentityScreen({ api, directory, colors, locale, on
   </ScrollView>;
 }
 const styles = StyleSheet.create({ content: { padding: 20, gap: 12 }, row: { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }, title: { fontSize: 20, fontWeight: "600", flex: 1 },
-  button: { borderWidth: 1, borderRadius: 10, padding: 10 }, field: { borderWidth: 1, borderRadius: 10, padding: 10 }, card: { borderWidth: 1, borderRadius: 14, padding: 12, gap: 8 } });
+  button: { borderWidth: 1, borderRadius: mobileRadius.control, padding: 10 }, field: { borderWidth: 1, borderRadius: mobileRadius.control, padding: 10 }, card: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, gap: 8 } });

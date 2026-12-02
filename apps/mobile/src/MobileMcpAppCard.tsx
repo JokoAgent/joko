@@ -6,6 +6,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobileMcpAppView, MobileMcpAppState } from "./mobile-mcp-app-view";
 import { MobileMcpAppSlot, useMobileMcpAppViews } from "./MobileMcpAppViews";
 import { mobileMcpAppMessages } from "./mobile-mcp-app-messages";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileMcpAppCard({ card, colors, locale, enabled, visible, readOnly }: { readonly card: McpAppCard;
   readonly colors: MobileInteractionSheetColors & { readonly dark: boolean }; readonly locale: MobileSupportedLocale;
@@ -44,7 +45,7 @@ export function MobileMcpAppCard({ card, colors, locale, enabled, visible, readO
       {!!card.text && <Text selectable style={[styles.history, { color: colors.ink }]}>{card.text}</Text>}</>}
   </View>;
 }
-const styles = StyleSheet.create({ card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, overflow: "hidden", marginVertical: 12 },
+const styles = StyleSheet.create({ card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, overflow: "hidden", marginVertical: 12 },
   header: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 8 },
   title: { flex: 1, fontSize: 13, fontWeight: "500" }, retry: { minHeight: 44, minWidth: 44, alignItems: "center", justifyContent: "center" },
   caption: { fontSize: 12, lineHeight: 18, paddingHorizontal: 16, paddingBottom: 16 }, history: { fontSize: 14, lineHeight: 21, paddingHorizontal: 16, paddingBottom: 16 }, fill: { flex: 1 } });

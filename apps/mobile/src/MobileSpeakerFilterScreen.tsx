@@ -10,6 +10,7 @@ import { enrollMobileSpeaker, readMobileSpeakerSettings, removeMobileSpeakerProf
 import { DEFAULT_SPEAKER_GATE_STRICTNESS, SPEAKER_ENROLLMENT_CLIP_COUNT, SPEAKER_ENROLLMENT_MAX_CLIP_SEC,
   SPEAKER_GATE_STRICTNESS_VALUES } from "@joko/voice-speaker";
 import { isSpeakerOnnxAvailable } from "./speaker-filter/native";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileSpeakerFilterScreen({ owner, colors, locale, foreground, onBack }: {
   readonly owner: string;
@@ -137,7 +138,7 @@ export function MobileSpeakerFilterScreen({ owner, colors, locale, foreground, o
   const disabled = busy !== undefined || recording || !foreground;
   const button = (label: string, onPress: () => void, unavailable = disabled, selected?: boolean) =>
     <Pressable key={label} accessibilityRole="button" accessibilityState={{ disabled: unavailable, selected }}
-      disabled={unavailable} onPress={onPress} style={{ padding: 11, borderWidth: 1, borderRadius: 8,
+      disabled={unavailable} onPress={onPress} style={{ padding: 11, borderWidth: 1, borderRadius: mobileRadius.control,
         borderColor: selected ? colors.accent : colors.border, opacity: unavailable ? 0.55 : 1 }}>
       <Text style={{ color: colors.ink }}>{label}</Text>
     </Pressable>;

@@ -4,6 +4,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobileRemoteDesktopSnapshot } from "./remote-desktop-controller";
 import type { MobileRemoteDesktopColors } from "./MobileRemoteDesktopScreen";
 import { mobileRemoteDesktopCopy } from "./remote-desktop-presentation";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileRemoteDesktopSystemActions({ snapshot, interactive, foreground, routeFocused, online, locale, colors, onAction, onRetry }: {
   readonly snapshot: Pick<MobileRemoteDesktopSnapshot, "capabilities" | "status" | "controlling" | "wantedControl" | "exitStatus" | "displayModeBusy" | "systemActionPending" | "systemActionFailure">;
@@ -45,8 +46,8 @@ export function MobileRemoteDesktopSystemActions({ snapshot, interactive, foregr
 
 const styles = StyleSheet.create({
   row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: 6 },
-  button: { minHeight: 36, minWidth: 52, maxWidth: 160, paddingHorizontal: 11, paddingVertical: 7,
-    alignItems: "center", justifyContent: "center", borderWidth: StyleSheet.hairlineWidth, borderRadius: 10 },
+  button: { minHeight: 44, minWidth: 52, maxWidth: 160, paddingHorizontal: 11, paddingVertical: 7,
+    alignItems: "center", justifyContent: "center", borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control },
   label: { fontSize: 12, lineHeight: 16, textAlign: "center" },
   notice: { fontSize: 12, lineHeight: 17, minHeight: 17, textAlign: "center" }
 });

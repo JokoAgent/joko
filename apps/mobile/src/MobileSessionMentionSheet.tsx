@@ -19,6 +19,7 @@ import {
   type MobileSessionMentionCandidate,
   type MobileSessionMentionControls
 } from "./mobile-session-mentions";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileSessionMentionSheet({
   visible,
@@ -106,14 +107,14 @@ export function MobileSessionMentionSheet({
 const styles = StyleSheet.create({
   modalRoot: { flex: 1, justifyContent: "flex-end" },
   backdrop: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.42)" },
-  sheet: { maxHeight: "88%", borderTopWidth: 1, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: "hidden" },
+  sheet: { maxHeight: "88%", borderTopWidth: 1, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, overflow: "hidden" },
   header: { minHeight: 76, paddingHorizontal: 16, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 10 },
   headerText: { flex: 1, gap: 3 },
   eyebrow: { fontSize: 12, lineHeight: 17, fontWeight: "700", textTransform: "uppercase" },
   title: { fontSize: 22, lineHeight: 28, fontWeight: "700" },
   closeButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   closeText: { fontSize: 30, lineHeight: 34, fontWeight: "500" },
-  search: { minHeight: 48, marginHorizontal: 18, marginBottom: 8, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, fontSize: 16 },
+  search: { minHeight: 48, marginHorizontal: 18, marginBottom: 8, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 14, fontSize: 16 },
   error: { paddingHorizontal: 18, paddingVertical: 8, fontSize: 14, lineHeight: 20, fontWeight: "600" },
   content: { paddingHorizontal: 18, paddingTop: 6, paddingBottom: 26, gap: 4 },
   row: { minHeight: 60, borderBottomWidth: 1, paddingVertical: 9, flexDirection: "row", alignItems: "center", gap: 12 },

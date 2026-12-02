@@ -42,6 +42,8 @@ function press(label: string): void { act(() => button(label).click()); }
 
 it("keeps collaboration bodies folded by default, selectable when expanded and remembered only within their owner", () => {
   render(); expect(host.textContent).not.toContain(dispatch.body); expect(host.querySelector('[role="progressbar"]')).not.toBeNull();
+  const card = host.firstElementChild as HTMLElement;
+  expect([card.style.borderWidth, card.style.borderRadius, card.style.borderColor]).toEqual(["1px", "2px", "rgb(204, 204, 204)"]);
   expect(button("Expand Assign work to Developer").style.minHeight).toBe("44px");
   press("Expand Assign work to Developer"); expect(host.textContent).toContain(dispatch.body); expect(host.querySelector('[data-selectable="true"]')).not.toBeNull();
   render({ message: { ...dispatch, state: "succeeded" } }, "remount"); expect(button("Collapse Assign work to Developer")).not.toBeNull();

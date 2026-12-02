@@ -5,6 +5,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { formatMobileObjectiveTokens, mobileObjectiveDefaultLimits, mobileObjectivePresets,
   type MobileObjective, type MobileObjectiveInput, type MobileObjectiveLimits } from "./mobile-objective";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileObjectiveViewProps {
   readonly objective?: MobileObjective;
@@ -104,7 +105,7 @@ function LimitRow({ field, value, busy, colors, locale, onChange }: {
 const styles = StyleSheet.create({
   stack: { gap: 12 }, flex: { flex: 1 }, label: { fontSize: 13, fontWeight: "600", lineHeight: 18 },
   text: { fontSize: 16, lineHeight: 24 }, caption: { fontSize: 13, lineHeight: 20 },
-  input: { minHeight: 120, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 14, fontSize: 16, lineHeight: 24, textAlignVertical: "top" },
+  input: { minHeight: 120, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, padding: 14, fontSize: 16, lineHeight: 24, textAlignVertical: "top" },
   action: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 10 },
-  start: { minHeight: 48, borderRadius: 12, borderWidth: 1, alignItems: "center", justifyContent: "center", marginTop: 4 }, disabled: { opacity: 0.5 }
+  start: { minHeight: 48, borderRadius: mobileRadius.control, borderWidth: 1, alignItems: "center", justifyContent: "center", marginTop: 4 }, disabled: { opacity: 0.5 }
 });

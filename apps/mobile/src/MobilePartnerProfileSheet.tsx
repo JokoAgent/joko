@@ -28,6 +28,7 @@ import { MobilePartnerNightlyLearningSheet } from "./MobilePartnerNightlyLearnin
 import { nightlyLearningMessages, type PartnerNightlyLearningEditor } from "@joko/contracts";
 import { MobilePartnerOutputsView } from "./MobilePartnerOutputsView";
 import type { MobilePartnerTaskOutput } from "./mobile-partner-task-outputs";
+import { mobileRadius } from "./mobile-surface-style";
 
 interface OutputHandoff {
   readonly owner: string;
@@ -368,12 +369,12 @@ const styles = StyleSheet.create({
   content: { gap: 12, padding: 16, paddingBottom: 28 },
   section: { gap: 10, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   label: { fontSize: 14, lineHeight: 20, fontWeight: "600" }, body: { fontSize: 15, lineHeight: 22 },
-  action: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderRadius: 12,
+  action: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderRadius: mobileRadius.control,
     alignItems: "center", justifyContent: "center" },
-  input: { minHeight: 44, padding: 12, borderWidth: 1, borderRadius: 12, fontSize: 16, lineHeight: 23 },
+  input: { minHeight: 44, padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, fontSize: 16, lineHeight: 23 },
   identity: { minHeight: 170, textAlignVertical: "top" },
   choices: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  avatar: { padding: 4, borderWidth: 2, borderRadius: 18 },
+  avatar: { padding: 4, borderWidth: 2, borderRadius: mobileRadius.control },
   toggle: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44 },
   center: { flex: 1, padding: 24, gap: 16, alignItems: "center", justifyContent: "center" },
   notice: { padding: 24, fontSize: 15, lineHeight: 22 }, disabled: { opacity: 0.45 }

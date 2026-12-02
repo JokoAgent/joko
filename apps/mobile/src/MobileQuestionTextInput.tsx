@@ -9,6 +9,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { useMobileVoicePermissionSettings } from "./use-mobile-voice-permission-settings";
 import { mobileSpeakerMessage } from "./speaker-filter/messages";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileQuestionTextInput({ ownerKey, transport, speakerFilter, enabled, label, value, multiline, placeholder, style, colors, locale, onFocus, onChange, onError }: {
   readonly ownerKey: string;
@@ -55,7 +56,7 @@ export function MobileQuestionTextInput({ ownerKey, transport, speakerFilter, en
         accessibilityState={{ disabled: !enabled || voice.checking || voice.state === "submitting", busy: voice.busy }}
         disabled={!enabled || voice.checking || voice.state === "submitting"}
         onPressIn={() => { pressing.current = true; }} onPressOut={() => { pressing.current = false; }}
-        onPress={() => { void voice.toggle(); }} style={{ padding: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 8 }}>
+        onPress={() => { void voice.toggle(); }} style={{ padding: 10, borderWidth: 1, borderColor: colors.border, borderRadius: mobileRadius.control }}>
         <Text style={{ color: colors.ink }}>{voice.state === "submitting" ? mobileMessage(locale, "voice.transcribing") : recording ? voice.elapsedLabel ?? "0:00" : mobileMessage(locale, "voice.label")}</Text>
       </Pressable>
       {voice.busy && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "voice.cancel")}

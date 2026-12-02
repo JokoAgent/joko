@@ -9,6 +9,7 @@ import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileInputHandoffText } from "./mobile-input-handoff-text";
 import { MobileInputHandoffFields } from "./MobileInputHandoffFields";
+import { mobileRadius } from "./mobile-surface-style";
 
 interface Props { readonly api: MobileInputHandoffApi; readonly colors: MobileInteractionSheetColors & { readonly dark?: boolean }; readonly locale: MobileSupportedLocale }
 /** Owner-only transient UI. Closing, backgrounding or changing owner destroys its native fields and pixels. */
@@ -146,7 +147,7 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
   </View>;
 }
 
-const styles = StyleSheet.create({ fill: { flex: 1 }, stack: { gap: 10 }, card: { borderWidth: 1, borderRadius: 16, padding: 14, gap: 10 },
+const styles = StyleSheet.create({ fill: { flex: 1 }, stack: { gap: 10 }, card: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 14, gap: 10 },
   heading: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }, title: { fontSize: 17, fontWeight: "600" },
-  actions: { flexDirection: "row", flexWrap: "wrap", gap: 8 }, button: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12 },
+  actions: { flexDirection: "row", flexWrap: "wrap", gap: 8 }, button: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control, paddingVertical: 10, paddingHorizontal: 12 },
   sheet: { padding: 18, gap: 18, paddingBottom: 40 }, code: { fontSize: 28, fontWeight: "600", letterSpacing: 3 } });

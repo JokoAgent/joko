@@ -2,6 +2,7 @@ import { Text, View } from "react-native";
 import { backgroundWorkflowDuration, backgroundWorkflowMessages, backgroundWorkflowStateLabel, projectBackgroundWorkflow,
   type BackgroundWorkflowProgress } from "@joko/contracts";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileBackgroundWorkflowTree({ workflow, taskState, colors, locale }: {
   readonly workflow: BackgroundWorkflowProgress; readonly taskState?: string;
@@ -21,7 +22,7 @@ export function MobileBackgroundWorkflowTree({ workflow, taskState, colors, loca
     {model.groups.map((group, index) => <View key={index} style={{ gap: 6 }}>
       <Text selectable style={{ ...text, fontWeight: "600" }}>{group.title ?? t.other}</Text>
       {group.detail && <Text selectable style={muted}>{group.detail}</Text>}
-      {group.agents.map((agent, ordinal) => <View key={ordinal} style={{ gap: 5, padding: 8, borderWidth: 1, borderColor: colors.border, borderRadius: 8 }}>
+      {group.agents.map((agent, ordinal) => <View key={ordinal} style={{ gap: 5, padding: 8, borderWidth: 1, borderColor: colors.border, borderRadius: mobileRadius.control }}>
         <Text selectable style={text}>{agent.label}</Text><Text style={muted}>{backgroundWorkflowStateLabel(agent.state, locale)}</Text>
         {agent.model && <Text selectable style={muted}>{`${t.model}: ${agent.model}`}</Text>}
         {agent.attempt !== undefined && agent.attempt > 1 && <Text style={muted}>{`${t.attempt}: ${agent.attempt}`}</Text>}

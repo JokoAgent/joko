@@ -7,6 +7,7 @@ import { mobileMessage } from "./mobile-messages";
 import { mobileSideChatCopy } from "./mobile-side-chat";
 import { mobileSelectionQuoteMaximumCharacters, type MobileComposerSelection } from "./mobile-composer-document";
 import type { MobileQuoteSelectionLease } from "./mobile-composer-quote";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 export function MobileQuoteSelectionSheet({
   lease,
@@ -80,7 +81,7 @@ export function MobileQuoteSelectionSheet({
           <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "quote.addLabel")}
             accessibilityState={{ disabled: !canAdd }} disabled={!canAdd} onPress={() => onAdd(selection)}
             style={[styles.button, { backgroundColor: colors.accent, borderColor: colors.accent }, !canAdd && styles.disabled]}>
-            <Text style={[styles.buttonText, { color: colors.surface }]}>{mobileMessage(locale, "quote.add")}</Text>
+            <Text style={[styles.buttonText, { color: mobileAccentInk }]}>{mobileMessage(locale, "quote.add")}</Text>
           </Pressable>
         </View>
       </SafeAreaView>
@@ -91,7 +92,7 @@ export function MobileQuoteSelectionSheet({
 const styles = StyleSheet.create({
   root: { flex: 1, justifyContent: "flex-end" },
   backdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0,0,0,0.42)" },
-  sheet: { maxHeight: "88%", borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 18, gap: 12 },
+  sheet: { maxHeight: "88%", borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, padding: 18, gap: 12 },
   header: { flexDirection: "row", alignItems: "center", gap: 12 },
   headerText: { flex: 1, gap: 2 },
   eyebrow: { fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.7 },
@@ -100,10 +101,10 @@ const styles = StyleSheet.create({
   closeText: { fontSize: 28, lineHeight: 30 },
   help: { fontSize: 13, lineHeight: 19 },
   content: { flexGrow: 1 },
-  text: { minHeight: 180, maxHeight: 420, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 14, fontSize: 15, lineHeight: 22, textAlignVertical: "top" },
+  text: { minHeight: 180, maxHeight: 420, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, padding: 14, fontSize: 15, lineHeight: 22, textAlignVertical: "top" },
   count: { fontSize: 12, fontWeight: "600" },
   actions: { flexDirection: "row", justifyContent: "flex-end", flexWrap: "wrap", gap: 10 },
-  button: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 16, alignItems: "center", justifyContent: "center" },
+  button: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, paddingHorizontal: 16, alignItems: "center", justifyContent: "center" },
   buttonText: { fontSize: 14, fontWeight: "800" },
   disabled: { opacity: 0.45 }
 });

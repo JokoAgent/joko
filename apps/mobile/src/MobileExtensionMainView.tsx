@@ -20,6 +20,7 @@ import { mobileMessage } from "./mobile-messages";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import { allowExtensionDocumentNavigation, prepareExtensionMainViewDocument, type PreparedExtensionMainViewDocument } from "./mobile-extension-main-view-document";
 import { MOBILE_EXTENSION_RESOURCE_MAXIMUM_BYTES, MOBILE_EXTENSION_STYLE_MAXIMUM_BYTES, MobileExtensionMainViewResourceNotFound } from "./mobile-extension-main-view-resource";
+import { mobileRadius } from "./mobile-surface-style";
 
 type SurfaceState =
   | { readonly phase: "opening" }
@@ -478,7 +479,7 @@ const styles = StyleSheet.create({
   body: { fontSize: 15, lineHeight: 21 },
   centered: { alignItems: "center", flex: 1, gap: 12, justifyContent: "center", padding: 24 },
   centeredText: { maxWidth: 380, textAlign: "center" },
-  action: { alignItems: "center", borderRadius: 12, borderWidth: StyleSheet.hairlineWidth,
+  action: { alignItems: "center", borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center", minHeight: 44, minWidth: 44, paddingHorizontal: 12 },
   actionText: { fontSize: 14, fontWeight: "600" },
   actionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },

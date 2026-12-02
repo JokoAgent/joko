@@ -6,6 +6,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileNewTaskWorktree as WorktreeSelection } from "./new-task-draft-store";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, colors, locale }: {
   readonly ownerKey: string | undefined;
@@ -63,4 +64,4 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
 }
 
 const styles = StyleSheet.create({ section: { gap: 8, paddingHorizontal: 16 },
-  choice: { minHeight: 44, borderWidth: 1, borderRadius: 12, padding: 12, justifyContent: "center" }, disabled: { opacity: 0.45 } });
+  choice: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, padding: 12, justifyContent: "center" }, disabled: { opacity: 0.45 } });

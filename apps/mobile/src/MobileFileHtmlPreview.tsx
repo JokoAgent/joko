@@ -13,6 +13,7 @@ import { allowMobileHtmlNavigation, allowMobileHtmlWebsiteNavigation, isMobileHt
 import { collectHtmlLocalResourceRefs, planHtmlResourceFetches } from "./mobile-file-html-resources";
 import type { MobileFileHtmlDescriptor } from "./mobile-file-html-reader";
 import { useMobilePreviewResourceLifecycle } from "./use-mobile-preview-resource-lifecycle";
+import { mobileRadius } from "./mobile-surface-style";
 
 export type MobileFileHtmlClient = Pick<MobileClient, "filesHtmlResourceOwnerKey" | "prepareFilesHtmlResources" | "assertFilesHtmlResourcesCurrent" | "releaseFilesHtmlResources" | "subscribe">;
 interface Props {
@@ -231,6 +232,6 @@ const styles = StyleSheet.create({
   fill: { flex: 1 }, notice: { paddingHorizontal: 16, paddingVertical: 6 },
   controls: { paddingHorizontal: 10, paddingBottom: 6, borderBottomWidth: 1 },
   row: { flexDirection: "row", alignItems: "center", gap: 4 },
-  address: { flex: 1, minHeight: 44, borderRadius: 8, borderWidth: 1, paddingHorizontal: 10 },
+  address: { flex: 1, minHeight: 44, borderRadius: mobileRadius.control, borderWidth: 1, paddingHorizontal: 10 },
   button: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8 }
 });

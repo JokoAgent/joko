@@ -18,6 +18,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { MobileTaskTagsNative, mobileTaskTagsNativeAvailable } from "./MobileTaskTagsNative";
 import { MobileTaskTagReorderList } from "./MobileTaskTagReorderList";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileTaskTagColors {
   readonly background: string;
@@ -59,12 +60,12 @@ export function MobileTaskTagQuickChoices({ tags, selected, locale, colors, disa
   readonly colors: { readonly ink: string; readonly border: string; readonly dark?: boolean };
   readonly disabled: boolean; readonly onSelect: (id: string) => void;
 }) {
-  return <View style={{ flexDirection: "row", justifyContent: "space-evenly" }}>
+  return <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-evenly" }}>
     {tags.slice(0, 7).map(tag => {
       const checked = selected.some(value => value.taskTagId === tag.taskTagId);
       return <Pressable key={tag.taskTagId} accessibilityRole="checkbox" accessibilityLabel={mobileTaskTagName(tag, locale)}
         accessibilityState={{ checked, disabled }} disabled={disabled} onPress={() => onSelect(tag.taskTagId)}
-        style={{ minWidth: 36, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+        style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
         <View style={{ width: 24, height: 24, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border,
           backgroundColor: mobileTaskTagColor(tag.color, colors.dark), alignItems: "center", justifyContent: "center" }}>
           <Text style={{ color: colors.ink }}>{checked ? "✓" : ""}</Text>
@@ -334,11 +335,11 @@ const styles = StyleSheet.create({
   root: { flex: 1 }, fill: { flex: 1, minWidth: 0 }, header: { minHeight: 64, flexDirection: "row", alignItems: "center", gap: 12, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingVertical: 8 },
   title: { fontSize: 18, lineHeight: 24, fontWeight: "700" }, caption: { fontSize: 12, lineHeight: 17 }, help: { fontSize: 13, lineHeight: 19 }, content: { padding: 16, gap: 10, paddingBottom: 32 },
   dots: { flexDirection: "row", alignItems: "center" }, dot: { width: 9, height: 9, borderRadius: 5, borderWidth: StyleSheet.hairlineWidth, borderColor: "rgba(0,0,0,.18)" }, overlappingDot: { marginLeft: -3 }, more: { fontSize: 10, color: "#777" },
-  row: { minHeight: 52, flexDirection: "row", alignItems: "center", gap: 8, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 8 }, rowName: { flex: 1, minWidth: 0, fontSize: 14, fontWeight: "600" },
-  check: { width: 30, height: 30, alignItems: "center", justifyContent: "center", borderWidth: 1, borderRadius: 8 }, empty: { paddingVertical: 24, textAlign: "center", fontSize: 13 },
-  create: { gap: 9, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 12, marginTop: 4 }, label: { fontSize: 14, fontWeight: "700" }, input: { minHeight: 44, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, fontSize: 15 },
-  palette: { flexDirection: "row", flexWrap: "wrap", paddingVertical: 7 }, swatchShell: { width: "16.666%", height: 48, alignItems: "center", justifyContent: "center", borderWidth: 2, borderRadius: 10 }, swatch: { width: 24, height: 24, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: "rgba(0,0,0,.2)" },
-  button: { minHeight: 40, alignItems: "center", justifyContent: "center", borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12 }, buttonCompact: { width: 34, minHeight: 34, paddingHorizontal: 0 }, buttonText: { fontSize: 13, fontWeight: "600" }, buttonCompactText: { fontSize: 15, fontWeight: "700" },
-  actions: { flexDirection: "row", alignItems: "center", gap: 8 }, dialogRoot: { flex: 1, alignItems: "center", justifyContent: "center", padding: 20, backgroundColor: "rgba(0,0,0,.46)" }, dialog: { width: "100%", maxWidth: 520, gap: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16 },
+  row: { minHeight: 52, flexDirection: "row", alignItems: "center", gap: 8, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.panel, padding: 8 }, rowName: { flex: 1, minWidth: 0, fontSize: 14, fontWeight: "600" },
+  check: { width: 30, height: 30, alignItems: "center", justifyContent: "center", borderWidth: 1, borderRadius: 0 }, empty: { paddingVertical: 24, textAlign: "center", fontSize: 13 },
+  create: { gap: 9, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.panel, padding: 12, marginTop: 4 }, label: { fontSize: 14, fontWeight: "700" }, input: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 12, fontSize: 15 },
+  palette: { flexDirection: "row", flexWrap: "wrap", paddingVertical: 7 }, swatchShell: { width: "16.666%", height: 48, alignItems: "center", justifyContent: "center", borderWidth: 2, borderRadius: mobileRadius.control }, swatch: { width: 24, height: 24, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: "rgba(0,0,0,.2)" },
+  button: { minHeight: 44, alignItems: "center", justifyContent: "center", borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, paddingHorizontal: 12 }, buttonCompact: { width: 44, minHeight: 44, paddingHorizontal: 0 }, buttonText: { fontSize: 13, fontWeight: "600" }, buttonCompactText: { fontSize: 15, fontWeight: "700" },
+  actions: { flexDirection: "row", alignItems: "center", gap: 8 }, dialogRoot: { flex: 1, alignItems: "center", justifyContent: "center", padding: 20, backgroundColor: "rgba(0,0,0,.46)" }, dialog: { width: "100%", maxWidth: 520, gap: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.panel, padding: 16 },
   error: { fontSize: 12, lineHeight: 18 }, busy: { position: "absolute", top: 18, right: 100 }, disabled: { opacity: .45 }, pressed: { opacity: .68 }
 });

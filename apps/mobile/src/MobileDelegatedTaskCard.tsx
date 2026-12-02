@@ -15,6 +15,7 @@ import { MobileToolCallCard } from "./MobileToolCallCard";
 import { MobileBackgroundTaskOutput } from "./MobileBackgroundTaskOutput";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
+import { mobileRadius } from "./mobile-surface-style";
 
 const idle: MobileDelegatedDetailState = { phase: "idle", entries: [], childId: "", nextPageToken: "", tailPageToken: "", transcriptAvailable: false };
 const noSubscription = (): (() => void) => () => {};
@@ -51,7 +52,7 @@ export const MobileDelegatedTaskCard = memo(function MobileDelegatedTaskCard({ e
     && child.run?.subagentRunId !== run?.subagentRunId && !ancestors.includes(child.key)) : [];
   const summary = selectedChild?.result ?? projection.summary;
   const showResult = !mobileDelegatedResultIsInTranscript(summary, content, !detail.nextPageToken && detail.phase !== "loading");
-  const metadata = [t(projection.state), projection.model, projection.thinkingLevel,
+  const metadata = [projection.model, projection.thinkingLevel,
     projection.tokens === undefined ? "" : t("tokens", { count: projection.tokens }),
     projection.toolUses === undefined ? "" : t("tools", { count: projection.toolUses }),
     projection.durationMs === undefined ? "" : `${Math.round(projection.durationMs / 1_000)}s`,
@@ -82,11 +83,10 @@ export const MobileDelegatedTaskCard = memo(function MobileDelegatedTaskCard({ e
   return <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
     <Pressable accessibilityRole="button" accessibilityLabel={t(expanded ? "collapse" : "expand", { name: title })}
       accessibilityState={{ expanded, disabled: !interactive }} disabled={!interactive} onPress={toggle} style={styles.heading}>
-      <Text style={{ color: projection.state === "failed" ? colors.negative : colors.muted }}>
-        {projection.state === "completed" ? "✓" : projection.state === "failed" ? "!" : projection.state === "stopped" ? "×" : "○"}
-      </Text>
       <View style={styles.fill}><Text style={[styles.title, { color: colors.ink }]}>{title}</Text>
-        <Text style={[styles.caption, { color: colors.muted }]}>{metadata.join(" · ")}</Text></View>
+        {metadata.length > 0 && <Text style={[styles.caption, { color: colors.muted }]}>{metadata.join(" · ")}</Text>}</View>
+      <Text style={[styles.caption, styles.badge, { color: projection.state === "failed" ? colors.negative : colors.muted,
+        borderColor: colors.border, backgroundColor: colors.background }]}>{t(projection.state)}</Text>
       <Text style={{ color: colors.muted }}>{expanded ? "⌄" : "›"}</Text>
     </Pressable>
     {!expanded && projection.summary !== "" && <Text selectable numberOfLines={3} style={[styles.summary, { color: colors.ink }]}>{projection.summary}</Text>}
@@ -141,11 +141,12 @@ export const MobileDelegatedTaskCard = memo(function MobileDelegatedTaskCard({ e
 });
 
 const styles = StyleSheet.create({
-  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 12, gap: 8, minWidth: 0 },
+  card: { borderWidth: 1, borderRadius: mobileRadius.control, padding: 12, gap: 8, minWidth: 0 },
+  badge: { maxWidth: "45%", borderWidth: 1, paddingHorizontal: 6, paddingVertical: 2 },
   heading: { flexDirection: "row", alignItems: "center", gap: 9, minHeight: 44 }, fill: { flex: 1, minWidth: 0 },
   title: { fontSize: 14, fontWeight: "600" }, caption: { fontSize: 12, lineHeight: 18 },
   summary: { fontSize: 13, lineHeight: 19 }, details: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 10, gap: 12 },
   section: { fontSize: 12, fontWeight: "600", marginBottom: 6 },
-  actions: { flexDirection: "row", flexWrap: "wrap", gap: 8 }, action: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 7, padding: 8, minHeight: 44, justifyContent: "center", alignItems: "center" },
+  actions: { flexDirection: "row", flexWrap: "wrap", gap: 8 }, action: { borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, padding: 8, minHeight: 44, justifyContent: "center", alignItems: "center" },
   message: { gap: 5 }
 });

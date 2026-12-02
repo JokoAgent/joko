@@ -10,6 +10,7 @@ import type { MobileVoiceSettingsTransport } from "./mobile-voice-service-settin
 import type { MobileVoicePreferencesStoreState } from "./mobile-voice-preferences-store";
 import { mobileVoiceServiceMessage } from "./mobile-voice-service-messages";
 import type { MobileVoiceCapability } from "./mobile-voice-input";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileVoiceServiceDraft {
   readonly value: VoiceInputServiceSettings;
@@ -228,8 +229,8 @@ export function MobileVoiceServiceSettings(props: {
 }
 
 const styles = StyleSheet.create({
-  group: { gap: 12, marginVertical: 10, padding: 12, borderWidth: 1, borderRadius: 12 }, title: { fontSize: 17, fontWeight: "600" },
-  field: { gap: 6 }, input: { borderWidth: 1, borderRadius: 10, padding: 12, minHeight: 44 },
-  button: { padding: 10, borderWidth: 1, borderRadius: 10, minHeight: 44 }, row: { flexDirection: "row", alignItems: "center", gap: 12 },
+  group: { gap: 12, marginVertical: 10, padding: 12, borderWidth: 1, borderRadius: mobileRadius.panel }, title: { fontSize: 17, fontWeight: "600" },
+  field: { gap: 6 }, input: { borderWidth: 1, borderRadius: mobileRadius.control, padding: 12, minHeight: 44 },
+  button: { padding: 10, borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 44 }, row: { flexDirection: "row", alignItems: "center", gap: 12 },
   wrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 }, fill: { flex: 1 }
 });

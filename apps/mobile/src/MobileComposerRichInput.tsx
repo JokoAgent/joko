@@ -37,6 +37,7 @@ import {
 } from "./mobile-composer-rich-input-protocol";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileComposerRichInputHandle {
   blur(): void;
@@ -593,7 +594,7 @@ export const mobileComposerRichInputTesting = {
 };
 
 const styles = StyleSheet.create({
-  bordered: { borderRadius: 12, borderWidth: 1 },
+  bordered: { borderRadius: mobileRadius.control, borderWidth: 1 },
   frame: { flex: 1, minHeight: 44, minWidth: 0, overflow: "hidden" },
   webView: { backgroundColor: "transparent", flex: 1 }
 });

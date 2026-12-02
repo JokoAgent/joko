@@ -12,6 +12,7 @@ import { useMobilePreviewResourceLifecycle } from "./use-mobile-preview-resource
 import richRuntime from "./rich-markdown-runtime.richjs";
 import { mobileFileTextMaximumLines, mobileFileTextSource } from "./mobile-file-text-source";
 import { MobileFileHtmlPreview, type MobileFileHtmlClient } from "./MobileFileHtmlPreview";
+import { mobileRadius } from "./mobile-surface-style";
 
 type TextPreview = Extract<MobileFilePreview, { kind: "text" }>;
 type ResourceClient = Pick<MobileClient, "filesMarkdownResourceOwnerKey" | "prepareFilesMarkdownResources" | "assertMarkdownResourcesCurrent" | "releaseMarkdownResources" | "subscribe"> & MobileFileHtmlClient;
@@ -171,7 +172,7 @@ function FileMarkdownReader({ preview, text, colors, locale, client, focusLine, 
 
 const styles = StyleSheet.create({
   fill: { flex: 1 }, notice: { paddingHorizontal: 16, paddingVertical: 6 }, toolbar: { flexDirection: "row", gap: 6, paddingHorizontal: 16, borderBottomWidth: 1 },
-  mode: { minHeight: 44, justifyContent: "center", paddingHorizontal: 14, borderRadius: 16, marginBottom: 8 },
+  mode: { minHeight: 44, justifyContent: "center", paddingHorizontal: 14, borderRadius: mobileRadius.control, marginBottom: 8 },
   sourceContent: { paddingHorizontal: 12, paddingBottom: 36 }, line: { flexDirection: "row", alignItems: "flex-start", minHeight: 20 },
   lineNumber: { fontSize: 12, lineHeight: 20, textAlign: "right", paddingRight: 12, fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }) },
   text: { flex: 1, fontSize: 13, lineHeight: 20, fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }) }

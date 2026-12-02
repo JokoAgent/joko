@@ -10,7 +10,7 @@ import { Platform } from "react-native";
 vi.mock("./MobileCollaborationNativeSheet", () => import("./MobileCollaborationNativeSheet.ios"));
 vi.mock("@expo/ui", () => ({ Host: ({ children }: { children: ReactNode }) => children }));
 vi.mock("@expo/ui/swift-ui/modifiers", () => Object.fromEntries([
-  "accessibilityLabel", "buttonStyle", "disabled", "font", "foregroundStyle", "frame", "lineLimit",
+  "accessibilityLabel", "buttonBorderShape", "buttonStyle", "disabled", "font", "foregroundStyle", "frame", "lineLimit",
   "onLongPressGesture", "pickerStyle", "presentationDragIndicator", "tag"
 ].map(key => [key, (value: unknown) => value])));
 vi.mock("@expo/ui/swift-ui", async () => {

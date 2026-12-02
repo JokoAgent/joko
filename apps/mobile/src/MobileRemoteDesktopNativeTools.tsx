@@ -3,6 +3,7 @@ import type { MobileRemoteDesktopColors } from "./MobileRemoteDesktopScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobileRemoteDesktopPipPreferenceState } from "./mobile-remote-desktop-pip-preference";
 import { mobileRemoteDesktopCopy } from "./remote-desktop-presentation";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileRemoteDesktopNativeTools({ colors, locale, preference, disabled, backgroundAvailable, rotation,
   onBackgroundChange, onPreferenceRetry, onRotate }: {
@@ -74,9 +75,9 @@ export function MobileRemoteDesktopNetworkStatus({ network, colors, locale }: {
 }
 const styles = StyleSheet.create({
   tools: { gap: 6 }, row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: 6 },
-  button: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10,
+  button: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control,
     paddingHorizontal: 10, paddingVertical: 8, flexDirection: "row", alignItems: "center", gap: 6 },
   notice: { fontSize: 12, lineHeight: 18, flexShrink: 1 },
   network: { position: "absolute", right: 10, top: 10, maxWidth: "90%", borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 8, paddingHorizontal: 7, paddingVertical: 4 }
+    borderRadius: mobileRadius.panel, paddingHorizontal: 7, paddingVertical: 4 }
 });

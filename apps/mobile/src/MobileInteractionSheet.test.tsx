@@ -15,15 +15,17 @@ const native = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => {
-  const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
+  const box = ({ children, style, pointerEvents }: { children?: ReactNode; style?: object | object[]; pointerEvents?: string }) =>
+    createElement("div", { "data-native-style": JSON.stringify(Array.isArray(style) ? Object.assign({}, ...style) : style),
+      "data-pointer-events": pointerEvents }, children);
   return {
     Alert: { alert: native.alert },
     Platform: { OS: "android" },
     StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 },
     Modal: ({ children, visible }: { children?: ReactNode; visible: boolean }) => createElement("div", { hidden: !visible }, children),
-    Pressable: ({ children, onPress, disabled, accessibilityLabel }: {
-      children?: ReactNode; onPress?: () => void; disabled?: boolean; accessibilityLabel?: string;
-    }) => createElement("button", { onClick: onPress, disabled, "aria-label": accessibilityLabel }, children),
+    Pressable: ({ children, onPress, disabled, accessibilityLabel, accessibilityRole }: {
+      children?: ReactNode; onPress?: () => void; disabled?: boolean; accessibilityLabel?: string; accessibilityRole?: string;
+    }) => createElement("button", { onClick: onPress, disabled, "aria-label": accessibilityLabel, "data-native-role": accessibilityRole }, children),
     ScrollView: box,
     Text: ({ children, selectable, accessibilityRole }: {
       children?: ReactNode; selectable?: boolean; accessibilityRole?: string;
@@ -76,6 +78,10 @@ it.each(["text", "singleChoice", "multipleChoice"] as const)("passes the task vo
   });
   try {
     await render();
+    if (kind !== "text") {
+      const mark = host.querySelector<HTMLElement>(`[data-native-role="${kind === "singleChoice" ? "radio" : "checkbox"}"] > div`)!;
+      expect(JSON.parse(mark.dataset.nativeStyle!)).toMatchObject({ width: 24, height: 24, borderRadius: kind === "singleChoice" ? 12 : 0 });
+    }
     expect(native.questionInput.mock.lastCall?.[0]).toMatchObject({
       speakerFilter: true, enabled: true, ownerKey: expect.stringMatching(kind === "text" ? /:answer$/u : /:answer:other$/u)
     });
@@ -172,6 +178,9 @@ it("keeps the exact permission evidence selectable through confirmation and reti
   const evidence = () => host.querySelector("[data-selectable]")?.textContent;
   try {
     await render(initial);
+    const stripe = host.querySelector<HTMLElement>('[data-pointer-events="none"]')!;
+    expect(JSON.parse(stripe.dataset.nativeStyle!)).toMatchObject({ height: 4, experimental_backgroundRepeat: "repeat-x",
+      experimental_backgroundImage: expect.stringContaining(colors.negative) });
     await press("Allow once");
     expect(evidence()).toBe(original);
     expect(host.textContent).toContain(warning);

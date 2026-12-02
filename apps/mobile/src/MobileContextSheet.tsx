@@ -20,6 +20,7 @@ import {
   type MobileContextControls,
   type MobileContextUsage
 } from "./mobile-context-controls";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 interface CompactConfirmation {
   readonly authorityKey: string;
@@ -161,10 +162,14 @@ function ContextDetails({ controls, disabled, feedback, colors, locale, onCompac
   return <View style={styles.stack}>
     {usage ? <>
       <View style={[styles.usageCard, { borderColor: colors.border, backgroundColor: colors.background }]}>
-        <View accessibilityLabel={mobileMessage(locale, "context.percentLabel", { percent: usage.percent })}
-          style={[styles.meter, { borderColor: usage.percent >= 90 ? colors.negative : colors.accent }]}>
+        <View accessible accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: usage.percent }}
+          accessibilityLabel={mobileMessage(locale, "context.percentLabel", { percent: usage.percent })}
+          style={[styles.meter, { borderColor: colors.border, backgroundColor: colors.surface }]}>
           <Text style={[styles.meterValue, { color: usage.percent >= 90 ? colors.negative : colors.ink }]}>{usage.percent}%</Text>
           <Text style={[styles.meterLabel, { color: colors.muted }]}>{mobileMessage(locale, "context.used")}</Text>
+          <View style={[styles.meterTrack, { backgroundColor: colors.border }]}>
+            <View style={{ width: `${usage.percent}%`, height: "100%", backgroundColor: usage.percent >= 90 ? colors.negative : colors.accent }} />
+          </View>
         </View>
         <View style={styles.usageSummary}>
           <Text style={[styles.modelTitle, { color: colors.ink }]}>{mobileMessage(locale, "context.window")}</Text>
@@ -286,7 +291,7 @@ function SheetButton({ label, disabled, quiet, colors, onPress }: {
   readonly onPress: () => void;
 }) {
   const backgroundColor = disabled ? colors.border : quiet ? colors.surface : colors.accent;
-  const color = disabled ? colors.muted : quiet ? colors.accent : "#2b2316";
+  const color = disabled ? colors.muted : quiet ? colors.accent : mobileAccentInk;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
     disabled={disabled} onPress={onPress}
     style={[styles.button, quiet && { borderWidth: 1, borderColor: colors.border }, { backgroundColor }]}>
@@ -301,7 +306,7 @@ function errorText(error: unknown, locale: MobileSupportedLocale): string {
 const styles = StyleSheet.create({
   modalRoot: { flex: 1, justifyContent: "flex-end" },
   backdrop: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.42)" },
-  sheet: { maxHeight: "92%", borderTopWidth: 1, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: "hidden" },
+  sheet: { maxHeight: "92%", borderTopWidth: 1, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, overflow: "hidden" },
   header: { minHeight: 76, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 8 },
   headerText: { flex: 1, gap: 3 },
   eyebrow: { fontSize: 12, lineHeight: 17, fontWeight: "700", textTransform: "uppercase" },
@@ -311,27 +316,28 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 18, paddingTop: 8, paddingBottom: 26 },
   stack: { gap: 12 },
   flex: { flex: 1 },
-  usageCard: { minHeight: 136, borderWidth: 1, borderRadius: 18, padding: 15, flexDirection: "row", alignItems: "center", gap: 16 },
-  meter: { width: 92, height: 92, borderWidth: 7, borderRadius: 46, alignItems: "center", justifyContent: "center" },
-  meterValue: { fontSize: 23, lineHeight: 28, fontWeight: "800" },
+  usageCard: { minHeight: 136, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 15, flexDirection: "row", alignItems: "center", gap: 16 },
+  meter: { width: 92, minHeight: 92, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 8, gap: 4, alignItems: "center", justifyContent: "center" },
+  meterTrack: { width: "100%", height: 4 },
+  meterValue: { fontSize: 23, lineHeight: 28, fontWeight: "800", fontVariant: ["tabular-nums"] },
   meterLabel: { fontSize: 12, lineHeight: 16, fontWeight: "700" },
   usageSummary: { flex: 1, gap: 4 },
   modelTitle: { fontSize: 18, lineHeight: 24, fontWeight: "800" },
   body: { fontSize: 15, lineHeight: 22 },
   caption: { fontSize: 13, lineHeight: 18 },
   sectionTitle: { marginTop: 4, fontSize: 12, lineHeight: 17, fontWeight: "800", textTransform: "uppercase" },
-  metrics: { borderWidth: 1, borderRadius: 16, padding: 13, flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  metrics: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 13, flexDirection: "row", flexWrap: "wrap", gap: 10 },
   metric: { minWidth: "45%", flexGrow: 1, gap: 2 },
   metricValue: { fontSize: 17, lineHeight: 23, fontWeight: "800" },
-  settingRow: { minHeight: 60, borderWidth: 1, borderRadius: 14, paddingHorizontal: 13, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 12 },
+  settingRow: { minHeight: 60, borderWidth: 1, borderRadius: mobileRadius.panel, paddingHorizontal: 13, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 12 },
   rowLabel: { fontSize: 16, lineHeight: 22, fontWeight: "700" },
   value: { minHeight: 44, lineHeight: 44, fontSize: 14, fontWeight: "800" },
-  noticeCard: { borderWidth: 1, borderRadius: 16, padding: 15, gap: 8 },
-  riskCard: { borderWidth: 1, borderRadius: 16, padding: 15, gap: 10 },
+  noticeCard: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 15, gap: 8 },
+  riskCard: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 15, gap: 10 },
   feedback: { fontSize: 14, lineHeight: 20, fontWeight: "700" },
   warning: { fontSize: 13, lineHeight: 18, fontWeight: "600" },
   actions: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 9 },
-  button: { minHeight: 48, borderRadius: 13, paddingHorizontal: 17, paddingVertical: 11, alignItems: "center", justifyContent: "center" },
+  button: { minHeight: 48, borderRadius: mobileRadius.control, paddingHorizontal: 17, paddingVertical: 11, alignItems: "center", justifyContent: "center" },
   buttonText: { fontSize: 14, lineHeight: 20, fontWeight: "800" },
   disabled: { opacity: 0.5 }
 });

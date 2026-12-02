@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { mobileMessage } from "./mobile-messages";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobileGroupCatalogTransport, MobileTaskModelGroupCatalog, MobileTaskModelGroupChoice } from "./mobile-task-model-groups";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileTaskModelGroupPicker({ catalog, transport, value, onSelect, colors, locale, disabled }: {
   catalog?: MobileTaskModelGroupCatalog; transport?: MobileGroupCatalogTransport; value?: string;
@@ -40,4 +41,4 @@ export function MobileTaskModelGroupPicker({ catalog, transport, value, onSelect
   </View>;
 }
 
-const styles = StyleSheet.create({ group: { gap: 5 }, choice: { padding: 9, borderWidth: 1, borderRadius: 8 } });
+const styles = StyleSheet.create({ group: { gap: 5 }, choice: { padding: 9, borderWidth: 1, borderRadius: mobileRadius.control } });

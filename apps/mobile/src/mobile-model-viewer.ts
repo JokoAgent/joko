@@ -1,3 +1,4 @@
+import { mobileRadius } from "./mobile-surface-style";
 import { MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES } from "./network";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
@@ -263,8 +264,8 @@ export function buildMobileModelViewerHtml({
     body { display: flex; flex-direction: column; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; overflow: hidden; }
     #toolbar { align-items: center; background: ${cssColor(surface)}; border-bottom: 1px solid ${cssColor(border)}; display: flex; flex: 0 0 auto; gap: 8px; min-height: 48px; padding: 6px 10px; }
     #status { color: ${cssColor(muted)}; flex: 1; font-size: 13px; line-height: 18px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    button { background: ${cssColor(background)}; border: 1px solid ${cssColor(border)}; border-radius: 10px; color: ${cssColor(ink)}; font: inherit; font-weight: 650; min-height: 44px; min-width: 44px; padding: 8px 10px; }
-    button:focus-visible { outline: 3px solid ${cssColor(accent)}; outline-offset: 1px; }
+    button { background: ${cssColor(background)}; border: 1px solid ${cssColor(border)}; border-radius: ${mobileRadius.control}px; color: ${cssColor(ink)}; font: inherit; font-weight: 650; min-height: 44px; min-width: 44px; padding: 8px 10px; }
+    button:focus-visible { outline: 2px solid ${cssColor(accent)}; outline-offset: 1px; }
     #stage { align-items: center; display: flex; flex: 1 1 auto; justify-content: center; min-height: 0; overflow: hidden; position: relative; touch-action: none; }
     model-viewer { background: ${cssColor(background)}; height: 100%; width: 100%; }
     #empty { color: ${cssColor(muted)}; max-width: 80%; text-align: center; }

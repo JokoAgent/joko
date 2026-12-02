@@ -1,3 +1,4 @@
+import { mobileRadius } from "./mobile-surface-style";
 import { mobileCodeHighlight } from "./mobile-code-highlight";
 import { parseMobileMarkdown, type MobileMarkdownBlock, type MobileMarkdownInline } from "./mobile-markdown";
 import { escapeMobileMarkdownHtml as escapeHtml, mobileMarkdownScriptValue, wrapMobileMarkdownHtmlMarks,
@@ -58,7 +59,7 @@ export function buildMobileFileMarkdownHtml(input: {
     + `<style>html,body{margin:0;background:${c.background};color:${c.ink};font:16px/24px system-ui,sans-serif}main{padding:16px 16px 36px;display:flex;flex-direction:column;gap:10px;overflow-wrap:anywhere}
       p,h1,h2,h3,h4,h5,h6,blockquote,pre{margin:0}h1,h2{font-size:20px;line-height:28px}h3,h4,h5,h6{font-size:18px;line-height:28px}
       blockquote{border-left:3px solid ${c.accent};padding-left:12px;color:${c.muted}}a{color:${c.accent};text-decoration:underline}
-      code,pre{font:13px/20px ui-monospace,Menlo,monospace}pre{background:${c.surface};border:1px solid ${c.border};border-radius:8px;padding:12px;white-space:pre;overflow-x:auto}
+      code,pre{font:13px/20px ui-monospace,Menlo,monospace}pre{background:${c.surface};border:1px solid ${c.border};border-radius:${mobileRadius.panel}px;padding:12px;white-space:pre;overflow-x:auto}
       code{background:${c.surface}}.syntax-keyword,.syntax-number,.syntax-literal{color:${c.accent}}.syntax-comment,.syntax-meta{color:${c.muted}}
       .list-row{display:flex;gap:8px}.list-marker{min-width:24px}
       .table-scroll{overflow-x:auto}table{width:100%;table-layout:fixed;border-collapse:collapse}

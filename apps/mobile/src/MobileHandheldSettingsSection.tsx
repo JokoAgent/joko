@@ -3,6 +3,7 @@ import { Pressable, Switch, Text, View } from "react-native";
 import type { MobileSettingsColors } from "./MobileSettingsScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileHandheld, type MobileHandheldSettings } from "./mobile-handheld";
+import { mobileRadius } from "./mobile-surface-style";
 
 const labels = {
   en: ["Handheld mode", "Voice button", "Press a controller button", "Use the secondary display", "Secondary display disconnected", "Couldn't save handheld settings"],
@@ -57,7 +58,7 @@ export function MobileHandheldSettingsSection({ colors, locale, foreground }: {
     };
   }, [foreground, native]);
   if (!native || (!settings && !failed)) return null;
-  return <View style={{ backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 10, padding: 12, gap: 10 }}>
+  return <View style={{ backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, gap: 10 }}>
     {settings && <>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
         <Text style={{ color: colors.ink, flexShrink: 1 }}>{title}</Text>

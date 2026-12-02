@@ -1,7 +1,8 @@
 import { Host } from "@expo/ui";
 import { BottomSheet, Button, Form, Group, Picker, ProgressView, Section, Text, TextField, useNativeState } from "@expo/ui/swift-ui";
 import { mobileModelSpeedChoices } from "./MobileModelSpeedControl";
-import { accessibilityLabel, buttonStyle, disabled, font, foregroundStyle, frame, lineLimit, onLongPressGesture, pickerStyle, presentationDragIndicator, tag } from "@expo/ui/swift-ui/modifiers";
+import { accessibilityLabel, buttonBorderShape, buttonStyle, disabled, font, foregroundStyle, frame, lineLimit, onLongPressGesture, pickerStyle, presentationDragIndicator, tag } from "@expo/ui/swift-ui/modifiers";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 import { CollaborationWorkerStatus, type PairedWorker } from "@joko/contracts";
 import { useState } from "react";
 import { mobilePairedActions } from "./mobile-paired-workers";
@@ -118,7 +119,8 @@ function WorkerForm(props: MobileCollaborationNativeSheetProps & { readonly form
       <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(props.colors.muted)]}>{copy.taskHint}</Text>
     </Section>
     <Section><Button label={props.configure ? copy.confirm : props.view?.role === "lead" ? copy.create : copy.enable} onPress={props.onSubmit}
-      modifiers={[buttonStyle("borderedProminent"), disabled(block || !mobileWorkerFormValid(form, props.targets)), frame({ minHeight: 44 })]} />
+      modifiers={[buttonStyle("borderedProminent"), buttonBorderShape("roundedRectangle", mobileRadius.control),
+        foregroundStyle(mobileAccentInk), disabled(block || !mobileWorkerFormValid(form, props.targets)), frame({ minHeight: 44 })]} />
       {props.view?.role === "lead" && <Button label={copy.cancel} onPress={props.onCancel} modifiers={[disabled(block)]} />}
     </Section>
   </>;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createRequire } from "node:module";
 import {
   buildMobileComposerRichApplyScript,
   buildMobileComposerRichConfigScript,
@@ -136,5 +137,16 @@ describe("mobile composer rich input HTML", () => {
     expect(html).not.toContain("sourceSessionId");
     expect(html).not.toContain("sourceMessageId");
     expect(html).not.toContain("sourceEventId");
+    const { JSDOM } = createRequire(import.meta.url)("jsdom");
+    const dom = new JSDOM(html, { runScripts: "dangerously" });
+    try {
+      const quote = dom.window.document.querySelector(".occurrence.quote");
+      expect(quote.getAttribute("aria-label")).toBe("Quote from Assistant");
+      const style = dom.window.getComputedStyle(quote);
+      expect([style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth])
+        .toEqual(["1px", "1px", "1px", "1px"]);
+      expect(style.borderRadius).toBe("2px");
+      expect(style.whiteSpace).toBe("normal");
+    } finally { dom.window.close(); }
   });
 });

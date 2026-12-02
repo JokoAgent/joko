@@ -1,3 +1,4 @@
+import { mobileRadius } from "./mobile-surface-style";
 import type { MobileComposerSelection } from "./mobile-composer-document";
 import type { MobileComposerRichDocument } from "./mobile-composer-rich-document";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
@@ -74,10 +75,10 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
 #root{width:100%;min-height:${singleLineHeight}px;overflow-y:auto;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;outline:none;border:0;padding:8px 4px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:16px;line-height:22px;-webkit-text-size-adjust:100%;caret-color:var(--focus);color:var(--text);background:var(--background)}
 #root:empty:before{content:attr(data-placeholder);color:var(--placeholder);pointer-events:none}
 #root[aria-disabled="true"]{opacity:.62}
-.occurrence{display:inline-block;max-width:92%;margin:1px 2px;padding:2px 7px;border:1px solid var(--border);border-radius:9px;background:var(--chip);color:var(--text);font-size:13px;line-height:18px;font-weight:650;vertical-align:baseline;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;-webkit-user-select:all;user-select:all}
-.occurrence.quote{display:block;width:max-content;max-width:100%;margin:5px 0;padding:7px 9px;border-left:3px solid var(--focus);border-radius:8px;color:var(--text-secondary)}
+.occurrence{display:inline-block;max-width:92%;margin:1px 2px;padding:2px 7px;border-width:1px;border-style:solid;border-color:var(--border);border-radius:${mobileRadius.control}px;background:var(--chip);color:var(--text);font-size:13px;line-height:18px;font-weight:650;vertical-align:baseline;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;-webkit-user-select:all;user-select:all}
+.occurrence.quote{display:block;width:max-content;max-width:100%;margin:4px 0;padding:8px;white-space:normal;overflow-wrap:anywhere;color:var(--text-secondary)}
 .occurrence:focus{outline:2px solid var(--focus);outline-offset:1px}
-.slash-command{display:inline;margin:0 1px;padding:1px 5px;border:1px solid var(--border);border-radius:6px;background:var(--chip);color:var(--text);box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.slash-command{display:inline;margin:0 1px;padding:1px 5px;border:1px solid var(--border);border-radius:${mobileRadius.control}px;background:var(--chip);color:var(--text);box-decoration-break:clone;-webkit-box-decoration-break:clone}
 </style></head><body><div id="root" role="textbox" aria-multiline="true"></div>
 <script>
 (() => {

@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { mobileRadius } from "./mobile-surface-style";
 import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import type { CollaborationReportOrigin } from "@joko/contracts";
 import type { MobileCollaborationMessage } from "./mobile-collaboration-timeline";
@@ -40,10 +41,11 @@ export const MobileCollaborationMessageCard = memo(function MobileCollaborationM
   const state = message.state;
   const stateLabel = state === undefined ? undefined : mobileMessage(locale, `tool.state.${state}`);
   const heading = <>
-    {state === "running" ? <ActivityIndicator size="small" color={colors.muted} /> : <Text accessibilityElementsHidden style={{ color: state === "failed" ? colors.negative : colors.muted }}>
-      {state === "succeeded" ? "✓" : state === "failed" ? "!" : state === "aborted" ? "×" : "◇"}</Text>}
-    <View style={styles.fill}><Text style={[styles.title, { color: colors.ink }]} numberOfLines={1}>{title}</Text>
-      {stateLabel && <Text style={[styles.caption, { color: colors.muted }]}>{stateLabel}</Text>}</View>
+    <Text style={[styles.title, styles.fill, { color: colors.ink }]}>{title}</Text>
+    {stateLabel && <View style={[styles.badge, { borderColor: colors.border, backgroundColor: colors.background }]}>
+      {state === "running" && <ActivityIndicator size="small" color={colors.muted} />}
+      <Text style={[styles.caption, { flexShrink: 1, color: state === "failed" ? colors.negative : colors.muted }]}>{stateLabel}</Text>
+    </View>}
     {body && <Text accessibilityElementsHidden style={{ color: colors.muted }}>{expanded ? "⌄" : "›"}</Text>}
   </>;
   const open = async (): Promise<void> => {
@@ -53,7 +55,7 @@ export const MobileCollaborationMessageCard = memo(function MobileCollaborationM
     catch { if (!controller.signal.aborted && pending.current === controller && current.current.ownerKey === ownerKey) setFailed(true); }
     finally { if (pending.current === controller) { pending.current = undefined; setOpening(false); } }
   };
-  return <View style={styles.card}>
+  return <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
     {message.origin && <Pressable accessibilityRole="button" accessibilityLabel={copy.reportSource.replace("{name}", message.label)}
       accessibilityState={{ disabled: !interactive || !props.canOpen || opening }} disabled={!interactive || !props.canOpen || opening}
       onPress={() => void open()} style={styles.source}>
@@ -70,7 +72,8 @@ export const MobileCollaborationMessageCard = memo(function MobileCollaborationM
 });
 
 const styles = StyleSheet.create({
-  card: { minWidth: 0, gap: 6 }, fill: { flex: 1, minWidth: 0 },
+  card: { minWidth: 0, gap: 8, padding: 12, borderWidth: 1, borderRadius: mobileRadius.control }, fill: { flex: 1, minWidth: 0 },
+  badge: { maxWidth: "45%", borderWidth: 1, paddingHorizontal: 6, paddingVertical: 2, flexDirection: "row", alignItems: "center", gap: 4 },
   heading: { flexDirection: "row", alignItems: "center", gap: 9, minHeight: 44 },
   source: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 },
   title: { fontSize: 14, fontWeight: "600" }, caption: { fontSize: 12, lineHeight: 18 },

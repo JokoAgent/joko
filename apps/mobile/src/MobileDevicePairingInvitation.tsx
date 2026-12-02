@@ -4,6 +4,7 @@ import { formatTrustedNodeInvitation, type NodePairingInvitation } from '@joko/c
 import type { MobileClient } from './mobile-client';
 import type { MobileSettingsColors } from './MobileSettingsScreen';
 import { randomUUID } from 'expo-crypto';
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileDevicePairingInvitation({ client, owner, colors, locale, iroh = false }: {
   readonly client: Pick<MobileClient, 'authorizeNewDevice' | 'cancelDevicePairing'>;
@@ -46,7 +47,7 @@ export function MobileDevicePairingInvitation({ client, owner, colors, locale, i
   if (value) { try { sharedInvitation = recipientOrigin === value.origin ? value.trustedInvitation : formatTrustedNodeInvitation({ ...value, origin: recipientOrigin }); } catch { /* Keep invalid address drafts editable. */ } }
   const text = { color: colors.ink, fontSize: 15, lineHeight: 22 };
   const caption = { color: colors.muted, fontSize: 13, lineHeight: 18 };
-  const field = { color: colors.ink, borderColor: colors.border, borderWidth: 1, borderRadius: 12, minHeight: 48, paddingHorizontal: 14, paddingVertical: 10, fontSize: 16 };
+  const field = { color: colors.ink, borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 48, paddingHorizontal: 14, paddingVertical: 10, fontSize: 16 };
   const manualLabel = zh ? '手动配置' : 'Manual setup';
   return <View style={{ gap: 8 }}>
     <Pressable accessibilityRole="button" accessibilityLabel={manualLabel} accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)}
@@ -54,7 +55,7 @@ export function MobileDevicePairingInvitation({ client, owner, colors, locale, i
       <Text style={[caption, { flex: 1 }]}>{manualLabel}</Text>
       <Text accessibilityElementsHidden importantForAccessibility="no" style={{ color: colors.muted, fontSize: 22, lineHeight: 24 }}>{expanded ? '⌄' : '›'}</Text>
     </Pressable>
-    {expanded && <View style={{ padding: 16, gap: 12, backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 14 }}>
+    {expanded && <View style={{ padding: 16, gap: 12, backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.panel }}>
     <View style={{ gap: 4 }}>
       <Text style={[text, { fontWeight: '600' }]}>{zh ? '授权新设备' : 'Authorize a new device'}</Text>
       <Text style={caption}>{zh ? '请私下向新设备交付可信邀请与一次性码。取消会使未用码失效；若结果不确定，请在设备列表核对并撤销意外连接。' : 'Privately give the new device this trusted invitation and one-time code. Cancel invalidates the unused code. Check and revoke unexpected connections if the result is uncertain.'}</Text>
@@ -73,7 +74,7 @@ export function MobileDevicePairingInvitation({ client, owner, colors, locale, i
       <View style={{ gap: 4 }}><Text selectable style={{ color: colors.ink, fontSize: 24, lineHeight: 32 }}>{value.humanCode}</Text>
         <Text style={caption}>{zh ? '有效期至 ' : 'Expires '}{new Date(value.expiresAt).toLocaleTimeString()}</Text></View>
     </>}
-    <Pressable accessibilityRole="button" accessibilityState={{ disabled: busy }} disabled={busy} onPress={() => void perform(active)} style={{ alignSelf: 'flex-start', alignItems: 'center', justifyContent: 'center', minHeight: 46, borderRadius: 12, paddingHorizontal: 16, paddingVertical: 9, opacity: busy ? 0.55 : 1 }}>
+    <Pressable accessibilityRole="button" accessibilityState={{ disabled: busy }} disabled={busy} onPress={() => void perform(active)} style={{ alignSelf: 'flex-start', alignItems: 'center', justifyContent: 'center', minHeight: 46, borderRadius: mobileRadius.control, paddingHorizontal: 16, paddingVertical: 9, opacity: busy ? 0.55 : 1 }}>
       <Text style={{ color: colors.accent, fontSize: 15, lineHeight: 22, fontWeight: '600' }}>{active ? (zh ? '取消此邀请' : 'Cancel invitation') : (zh ? '授权新设备' : 'Authorize a new device')}</Text>
     </Pressable>
     {error !== '' && <Text accessibilityRole="alert" style={[text, { color: colors.negative }]}>{error}</Text>}

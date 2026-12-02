@@ -10,6 +10,7 @@ import * as Clipboard from 'expo-clipboard';
 import { authorizationView, formatDeviceInvitation, formatDeviceTarget, type DeviceAuthorizationOwner, type DeviceAuthorizationView, type DeviceInvitation, type DeviceAuthorizationReview } from '@joko/connection-transport/device-authorization';
 import type { MobileSettingsColors } from './MobileSettingsScreen';
 import { MobileDeviceInvitationScanner } from './MobileDeviceInvitationScanner';
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node, route, reviewRequest }: {
   readonly getApi: () => DeviceAuthorizationOwner; readonly colors: MobileSettingsColors; readonly locale: string; readonly node: string;
@@ -59,9 +60,9 @@ export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node
   }, []);
   const text = { color: colors.ink, fontSize: 15, lineHeight: 22 };
   const caption = { color: colors.muted, fontSize: 13, lineHeight: 18 };
-  const field = { color: colors.ink, borderColor: colors.border, borderWidth: 1, borderRadius: 12, minHeight: 48, paddingHorizontal: 14, paddingVertical: 10, fontSize: 16 };
+  const field = { color: colors.ink, borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 48, paddingHorizontal: 14, paddingVertical: 10, fontSize: 16 };
   const button = (label: string, action: () => void, disabled = busy, primary = false) => <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={action}
-    style={{ paddingHorizontal: 16, paddingVertical: 9, minHeight: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: primary ? colors.brandBackground : undefined, opacity: disabled ? 0.55 : 1 }}>
+    style={{ paddingHorizontal: 16, paddingVertical: 9, minHeight: 46, alignItems: 'center', justifyContent: 'center', borderRadius: mobileRadius.control, backgroundColor: primary ? colors.brandBackground : undefined, opacity: disabled ? 0.55 : 1 }}>
     <Text style={{ color: colors.accent, fontSize: 15, lineHeight: 22, fontWeight: primary ? '700' : '600' }}>{label}</Text></Pressable>;
   const chosen = rows.find(row => reviewRequest ? row.invitationId === reviewRequest.invitationId && row.requestId === reviewRequest.requestId : row.invitationId === selected);
   const invited = rows.find(row => row.invitationId === invitation?.invitationId);
@@ -105,14 +106,14 @@ export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node
   if (reviewRequest && !chosen) return <View style={{ padding: 16, gap: 12 }}><Text accessibilityLiveRegion="polite" style={text}>{error || (loaded
     ? (zh ? '此请求已不可用，未发送批准。' : 'This request is unavailable. No approval was sent.') : (zh ? '正在读取请求…' : 'Loading request…'))}</Text>
     {button(zh ? '重试' : 'Retry', () => void run(refresh))}</View>;
-  return <View style={{ backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, padding: 16, borderRadius: 14, gap: 12 }}>
+  return <View style={{ backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, padding: 16, borderRadius: mobileRadius.panel, gap: 12 }}>
     <View style={{ gap: 4 }}><Text accessibilityRole="header" style={{ ...text, fontSize: 16, fontWeight: '600' }}>{zh ? '添加设备' : 'Add a device'}</Text>
       <Text style={caption}>{node}</Text></View>
     {chosen ? <>
       <View style={{ gap: 4 }}><Text accessibilityRole="header" style={{ ...text, fontWeight: '600' }}>{zh ? '允许这台设备连接？' : 'Allow this device to connect?'}</Text>
         <Text style={text}>{chosen.deviceName} · {chosen.platform}</Text>
         <Text style={caption}>{zh ? '设备名称和平台由请求方提供。' : 'Device name and platform are provided by the requesting client.'}</Text></View>
-      <View style={{ alignItems: 'center', gap: 8, padding: 16, borderWidth: 1, borderColor: colors.border, borderRadius: 14 }}>
+      <View style={{ alignItems: 'center', gap: 8, padding: 16, borderWidth: 1, borderColor: colors.border, borderRadius: mobileRadius.panel }}>
         <Text style={caption}>{zh ? '匹配码' : 'Matching code'}</Text>
         <Text selectable style={{ ...text, fontSize: 30, lineHeight: 38, fontWeight: '600', letterSpacing: 2 }}>{chosen.userCode}</Text>
       </View>

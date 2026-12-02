@@ -1,3 +1,4 @@
+import { mobileRadius } from "./mobile-surface-style";
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { Image as NativeImage, Platform, StyleSheet, View } from "react-native";
 import Svg, { Image as SvgImage, Rect, SvgXml, Text as SvgText, TSpan } from "react-native-svg";
@@ -122,7 +123,7 @@ export const MobileConversationShareSvg = forwardRef<MobileConversationShareRend
 function ViewlessBubble({ bubble }: { readonly bubble: ReturnType<typeof buildConversationShareSvgLayout>["bubbles"][number] }) {
   return <>
     {(bubble.fill || bubble.stroke) && <Rect x={bubble.x} y={bubble.y} width={bubble.width} height={bubble.height}
-      rx={12} fill={bubble.fill ?? "none"} stroke={bubble.stroke} strokeWidth={bubble.stroke ? 1 : undefined} />}
+      rx={mobileRadius.control} fill={bubble.fill ?? "none"} stroke={bubble.stroke} strokeWidth={bubble.stroke ? 1 : undefined} />}
     {bubble.textBlocks.map((block, index) => <SvgText key={index} x={block.x} y={block.y}
       fill={block.color} fontSize={block.fontSize} fontFamily="Arial">
       {block.lines.map((line, lineIndex) => <TSpan key={lineIndex} x={block.x} dy={lineIndex === 0 ? 0 : block.lineHeight}>{line || " "}</TSpan>)}

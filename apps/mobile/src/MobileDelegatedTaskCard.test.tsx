@@ -13,7 +13,8 @@ const native = vi.hoisted(() => ({ listeners: new Set<(state: string) => void>()
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("./MobileMarkdownMessage", () => ({ MobileMarkdownMessage: ({ text }: { text: string }) => createElement("div", { "data-markdown": true }, text) }));
 vi.mock("react-native", () => {
-  const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
+  const box = ({ children, style }: { children?: ReactNode; style?: object | object[] }) =>
+    createElement("div", { "data-native-style": JSON.stringify(Array.isArray(style) ? Object.assign({}, ...style) : style) }, children);
   return { View: box, ScrollView: box, Text: ({ children }: { children?: ReactNode }) => createElement("span", {}, children),
     Modal: ({ visible, children }: { visible: boolean; children?: ReactNode }) => visible ? createElement("div", { role: "dialog" }, children) : null,
     Pressable: ({ children, onPress, accessibilityLabel, accessibilityState, disabled, style }: { children?: ReactNode; onPress?: () => void;
@@ -74,6 +75,8 @@ describe("native delegated inline card", () => {
     const entries = [{ key: "delegated:run", run }, { key: "delegated:nested", run: nested }];
     await render(client, controls, entries);
     expect(host.querySelector('button[aria-label="Expand Investigate"]')?.getAttribute("data-native-style")).toContain('"minHeight":44');
+    expect(JSON.parse((host.firstElementChild as HTMLElement).dataset.nativeStyle!))
+      .toMatchObject({ borderWidth: 1, borderRadius: 2, borderColor: colors.border });
     expect(host.textContent).toContain("31 tokens"); expect(host.textContent).toContain("Found a race");
     expect(host.textContent).not.toContain("Inspect the logs"); expect(client.loadTaskDelegatedDetail).not.toHaveBeenCalled();
     await click("Expand Investigate"); expect(host.textContent).toContain("Inspect the logs"); expect(host.textContent).toContain("Nested worker");

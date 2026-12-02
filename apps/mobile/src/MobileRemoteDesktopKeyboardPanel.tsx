@@ -6,6 +6,7 @@ import type { MobileRemoteDesktopController, MobileRemoteDesktopKeyPress, Mobile
 import { mobileRemoteDesktopKeyboardLabel, mobileRemoteDesktopKeyPages, mobileRemoteDesktopModifiers,
   mobileRemoteDesktopShortcuts, type MobileRemoteDesktopKeyCode } from "./remote-desktop-keyboard";
 import { mobileRemoteDesktopCopy } from "./remote-desktop-presentation";
+import { mobileRadius } from "./mobile-surface-style";
 
 export type MobileRemoteDesktopKeyboardController = Pick<MobileRemoteDesktopController, "selectKeyboardMode" | "selectKeyboardPage"
   | "toggleKeyboardCombo" | "toggleKeyboardModifier" | "pressKeyboardKey" | "releaseKeyboardKey" | "closeKeyboard" | "performKeyboardShortcut">;
@@ -110,9 +111,9 @@ function PanelButton({ label, colors, onPress, disabled = false, selected = fals
 const styles = StyleSheet.create({
   panel: { gap: 6 }, row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: 4 },
   button: { minHeight: 44, paddingHorizontal: 9, paddingVertical: 7, alignItems: "center", justifyContent: "center",
-    borderWidth: StyleSheet.hairlineWidth, borderRadius: 10 },
+    borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control },
   key: { flex: 1, minWidth: 44, minHeight: 44, paddingHorizontal: 3, alignItems: "center", justifyContent: "center",
-    borderWidth: StyleSheet.hairlineWidth, borderRadius: 8 },
+    borderWidth: StyleSheet.hairlineWidth, borderRadius: 0 },
   emptyKey: { flex: 1, minWidth: 44, minHeight: 44 }, keyRow: { flexDirection: "row", gap: 4 },
   keyRows: { paddingVertical: 2 }, label: { fontSize: 12, lineHeight: 16, textAlign: "center" }
 });

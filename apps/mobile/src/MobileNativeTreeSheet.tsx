@@ -21,6 +21,7 @@ import type {
   MobileNativeTreeRow,
   MobileNativeTreeSnapshot
 } from "./mobile-native-tree";
+import { mobileRadius } from "./mobile-surface-style";
 
 type NavigationOutcome = "navigated" | "rejected" | "unknown";
 
@@ -295,7 +296,7 @@ function errorText(error: unknown, locale: MobileSupportedLocale): string {
 const styles = StyleSheet.create({
   modalRoot: { flex: 1, justifyContent: "flex-end" },
   backdrop: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.42)" },
-  sheet: { maxHeight: "94%", borderTopWidth: 1, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: "hidden" },
+  sheet: { maxHeight: "94%", borderTopWidth: 1, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, overflow: "hidden" },
   header: { minHeight: 76, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 8 },
   headerText: { flex: 1, gap: 3 },
   eyebrow: { fontSize: 12, lineHeight: 17, fontWeight: "700", textTransform: "uppercase" },
@@ -304,25 +305,25 @@ const styles = StyleSheet.create({
   iconText: { fontSize: 29, lineHeight: 34, fontWeight: "500" },
   content: { paddingHorizontal: 18, paddingTop: 8, paddingBottom: 28, gap: 12 },
   flex: { flex: 1 },
-  notice: { borderWidth: 1, borderRadius: 16, padding: 14, gap: 6 },
+  notice: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 14, gap: 6 },
   noticeTitle: { fontSize: 16, lineHeight: 22, fontWeight: "800" },
   body: { fontSize: 14, lineHeight: 20 },
   caption: { fontSize: 12, lineHeight: 17 },
-  summaryCard: { borderWidth: 1, borderRadius: 16, padding: 13, gap: 10 },
+  summaryCard: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 13, gap: 10 },
   settingRow: { minHeight: 54, flexDirection: "row", alignItems: "center", gap: 12 },
   rowLabel: { fontSize: 15, lineHeight: 21, fontWeight: "700" },
-  instructions: { minHeight: 84, maxHeight: 150, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10,
+  instructions: { minHeight: 84, maxHeight: 150, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 10,
     fontSize: 14, lineHeight: 20, textAlignVertical: "top" },
   warning: { fontSize: 13, lineHeight: 18, fontWeight: "600" },
   feedback: { fontSize: 14, lineHeight: 20, fontWeight: "700" },
-  errorCard: { minHeight: 56, borderWidth: 1, borderRadius: 14, padding: 12, flexDirection: "row", alignItems: "center", gap: 12 },
+  errorCard: { minHeight: 56, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, flexDirection: "row", alignItems: "center", gap: 12 },
   retry: { fontSize: 14, lineHeight: 20, fontWeight: "800" },
   loading: { minHeight: 120, alignItems: "center", justifyContent: "center" },
   empty: { minHeight: 90, padding: 20, textAlign: "center", fontSize: 14, lineHeight: 20 },
   tree: { gap: 7 },
-  node: { minHeight: 58, borderWidth: 1, borderRadius: 14, paddingRight: 12, paddingVertical: 9,
+  node: { minHeight: 58, borderWidth: 1, borderRadius: mobileRadius.control, paddingRight: 12, paddingVertical: 9,
     flexDirection: "row", alignItems: "flex-start", gap: 10 },
-  nodeIcon: { width: 28, height: 28, borderWidth: 1, borderRadius: 14, alignItems: "center", justifyContent: "center" },
+  nodeIcon: { width: 28, height: 28, borderWidth: 1, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center" },
   nodeGlyph: { fontSize: 17, lineHeight: 21, fontWeight: "800" },
   nodeMeta: { fontSize: 11, lineHeight: 15, fontWeight: "800", textTransform: "uppercase" },
   nodeLabel: { fontSize: 15, lineHeight: 21 },

@@ -52,6 +52,7 @@ import { avoidReservedRegions, keyboardControlRegion, safeWindowRect, windowDivi
 import { MobileRemoteDesktopDisplaySelector, MobileRemoteDesktopPanel, MobileRemoteDesktopToolbar,
   type MobileRemoteDesktopPanelProps, type MobileRemoteDesktopToolbarAction } from "./MobileRemoteDesktopChrome";
 import { MobileRemoteDesktopPermissionGuide } from "./MobileRemoteDesktopPermissionGuide";
+import { mobileRadius } from "./mobile-surface-style";
 
 const displayModePreferences = Platform.OS === "ios" ? createMobileRemoteDesktopDisplayModePreferenceStore(AsyncStorage) : undefined;
 
@@ -907,10 +908,10 @@ const styles = StyleSheet.create({
   root: { flex: 1 }, body: { flex: 1, minHeight: 0, position: "relative" }, flex: { flex: 1 }, center: { alignItems: "center", justifyContent: "center", gap: 16, padding: 24 },
   header: { minHeight: 62, paddingHorizontal: 8, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: "row", alignItems: "center", gap: 8 },
-  back: { width: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 22 },
+  back: { width: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: mobileRadius.control },
   backText: { fontSize: 32, lineHeight: 36 }, heading: { flex: 1, minWidth: 0 },
   title: { fontSize: 18, lineHeight: 24, fontWeight: "700" }, caption: { fontSize: 12, lineHeight: 17 },
-  badge: { fontSize: 12, fontWeight: "700", borderWidth: StyleSheet.hairlineWidth, borderRadius: 999,
+  badge: { fontSize: 12, fontWeight: "700", borderWidth: StyleSheet.hairlineWidth, borderRadius: 0,
     paddingHorizontal: 10, paddingVertical: 5 },
   viewer: { flex: 1, minHeight: 0, overflow: "hidden" }, webView: { flex: 1, backgroundColor: "transparent" },
   overlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0,
@@ -918,7 +919,7 @@ const styles = StyleSheet.create({
   overlayActions: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8 },
   message: { fontSize: 15, lineHeight: 22, textAlign: "center" },
   floatingStatus: { position: "absolute", top: 12, left: 12, right: 12, borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, flexDirection: "row", alignItems: "center", gap: 9 },
+    borderRadius: mobileRadius.panel, paddingHorizontal: 12, paddingVertical: 9, flexDirection: "row", alignItems: "center", gap: 9 },
   controls: { borderTopWidth: StyleSheet.hairlineWidth, padding: 8, gap: 7 },
   panelHeader: { minHeight: 64, flexDirection: "row", alignItems: "center", gap: 4, padding: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   panelHeaderAction: { width: 44, minHeight: 44 }, panelTitle: { fontSize: 16, lineHeight: 22, fontWeight: "600", textAlign: "center" },
@@ -926,7 +927,7 @@ const styles = StyleSheet.create({
   panelNavigation: { minHeight: 58, flexDirection: "row", alignItems: "center", padding: 8, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   compactToolbar: { padding: 8, gap: 8, alignItems: "center" }, compactRail: { flexDirection: "column", flexGrow: 1, justifyContent: "center", paddingHorizontal: 2 },
   compactButton: { width: 44, height: 44, flexShrink: 0, alignItems: "center", justifyContent: "center",
-    borderWidth: StyleSheet.hairlineWidth, borderRadius: 10 },
+    borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control },
   controlRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, justifyContent: "center" },
   controlLabel: { fontSize: 12, lineHeight: 17, alignSelf: "center", paddingHorizontal: 3 },
   displayModeSection: { gap: 6 },
@@ -934,12 +935,12 @@ const styles = StyleSheet.create({
   displayModeList: { flexGrow: 1, gap: 6, justifyContent: "center", paddingHorizontal: 2 },
   clipboardNotice: { fontSize: 12, lineHeight: 17, minHeight: 17, textAlign: "center" },
   button: { minHeight: 44, minWidth: 52, maxWidth: 160, paddingHorizontal: 11, paddingVertical: 7,
-    alignItems: "center", justifyContent: "center", borderWidth: StyleSheet.hairlineWidth, borderRadius: 10 },
+    alignItems: "center", justifyContent: "center", borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control },
   buttonText: { fontSize: 12, lineHeight: 17, fontWeight: "600" },
   selection: { width: "100%", maxWidth: 520, maxHeight: "85%", gap: 12 },
   selectionTitle: { fontSize: 20, lineHeight: 27, fontWeight: "700", textAlign: "center" },
   selectionList: { gap: 8, paddingBottom: 8 },
-  selectionItem: { minHeight: 58, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 12,
+  selectionItem: { minHeight: 58, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, padding: 12,
     flexDirection: "row", alignItems: "center", gap: 8 },
   label: { fontSize: 15, lineHeight: 21, fontWeight: "600" }, chevron: { fontSize: 25 },
   disabled: { opacity: 0.42 }, pressed: { opacity: 0.65 }

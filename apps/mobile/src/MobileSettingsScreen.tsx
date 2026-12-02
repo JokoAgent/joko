@@ -41,6 +41,7 @@ import type { MobilePushControllerState } from "./mobile-push-controller";
 import type { MobileVoiceSettingsTransport } from "./mobile-voice-service-settings";
 import type { MobileVoiceServiceDraft } from "./MobileVoiceServiceSettings";
 import type { MobileWallpaperStore } from "./mobile-wallpaper";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 export interface MobileSettingsColors {
   readonly canvas?: string;
@@ -724,7 +725,7 @@ function Button({ label, disabled, onPress, colors }: {
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
     disabled={disabled} onPress={onPress}
     style={[styles.button, { backgroundColor: disabled ? colors.border : colors.accent }]}>
-    <Text style={[styles.buttonText, { color: disabled ? colors.muted : "#2b2316" }]}>{label}</Text>
+    <Text style={[styles.buttonText, { color: disabled ? colors.muted : mobileAccentInk }]}>{label}</Text>
   </Pressable>;
 }
 
@@ -778,11 +779,11 @@ const styles = StyleSheet.create({
   caption: { fontSize: 13, lineHeight: 18 },
   label: { fontSize: 16, fontWeight: "600" },
   section: { fontSize: 13, fontWeight: "700", marginTop: 12, textTransform: "uppercase" },
-  card: { borderWidth: 1, borderRadius: 14, padding: 16, gap: 8 },
+  card: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 16, gap: 8 },
   choice: { minHeight: 54, flexDirection: "row", alignItems: "center", gap: 12 },
   radio: { width: 24, height: 24, borderWidth: 2, borderRadius: 12, alignItems: "center", justifyContent: "center" },
   radioDot: { width: 12, height: 12, borderRadius: 6 },
-  navigationRow: { minHeight: 72, borderWidth: 1, borderRadius: 14, paddingHorizontal: 16,
+  navigationRow: { minHeight: 72, borderWidth: 1, borderRadius: mobileRadius.panel, paddingHorizontal: 16,
     paddingVertical: 16, flexDirection: "row", alignItems: "center", gap: 12 },
   chevron: { fontSize: 28 },
   infoRow: { minHeight: 38, flexDirection: "row", alignItems: "flex-start", gap: 12, paddingVertical: 4 },
@@ -790,15 +791,15 @@ const styles = StyleSheet.create({
   infoValue: { flex: 1, fontSize: 14, lineHeight: 20 },
   actionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 6 },
   toggleRow: { minHeight: 54, flexDirection: "row", alignItems: "center", gap: 12 },
-  button: { minHeight: 46, borderRadius: 12, alignItems: "center", justifyContent: "center",
+  button: { minHeight: 46, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center",
     paddingHorizontal: 16, paddingVertical: 9 },
   buttonText: { fontSize: 15, fontWeight: "700" },
   back: { minHeight: 44, justifyContent: "center" },
   backText: { fontSize: 16, fontWeight: "600" },
   field: { gap: 7 },
-  input: { borderWidth: 1, borderRadius: 12, minHeight: 48, paddingHorizontal: 14, fontSize: 16 },
+  input: { borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 48, paddingHorizontal: 14, fontSize: 16 },
   disabled: { opacity: 0.55 },
   warning: { fontSize: 14, lineHeight: 20 },
   error: { paddingHorizontal: 4, paddingVertical: 8, fontSize: 14, lineHeight: 20 },
-  noticeText: { borderWidth: 1, borderRadius: 14, padding: 12, fontSize: 14, lineHeight: 20 }
+  noticeText: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, fontSize: 14, lineHeight: 20 }
 });

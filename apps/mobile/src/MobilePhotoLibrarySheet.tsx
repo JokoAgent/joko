@@ -19,6 +19,7 @@ import {
   type MobilePhotoLibraryCatalog,
   type MobilePhotoLibraryKind
 } from "./mobile-photo-library";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 const PhotoPreviewImage = ExpoImage as unknown as ComponentType<ExpoImageProps>;
 
@@ -258,7 +259,7 @@ export function MobilePhotoLibrarySheet({
           accessibilityState={{ disabled: selected.length === 0 || submitting }}
           disabled={selected.length === 0 || submitting} onPress={() => void submit()}
           style={[styles.primary, { backgroundColor: selected.length === 0 ? colors.border : colors.accent }]}>
-          {submitting ? <ActivityIndicator color="#2b2316" />
+          {submitting ? <ActivityIndicator color={mobileAccentInk} />
             : <Text style={[styles.primaryText, selected.length === 0 && { color: colors.muted }]}>
                 {selected.length === 0 ? mobileMessage(locale, "photos.selectPhotos")
                   : selected.length === 1 ? mobileMessage(locale, "photos.addOne")
@@ -283,34 +284,34 @@ const styles = StyleSheet.create({
   caption: { fontSize: 13, lineHeight: 18 },
   close: { minWidth: 56, minHeight: 44, alignItems: "center", justifyContent: "center" },
   closeText: { fontSize: 15, fontWeight: "700" },
-  tabs: { minHeight: 52, marginHorizontal: 16, marginVertical: 10, borderWidth: 1, borderRadius: 14,
+  tabs: { minHeight: 52, marginHorizontal: 16, marginVertical: 10, borderWidth: 1, borderRadius: mobileRadius.control,
     padding: 4, flexDirection: "row", gap: 4 },
-  tab: { flex: 1, minHeight: 42, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+  tab: { flex: 1, minHeight: 44, borderRadius: 0, alignItems: "center", justifyContent: "center" },
   tabText: { fontSize: 14, fontWeight: "700" },
   notice: { marginHorizontal: 16, marginBottom: 8, paddingHorizontal: 12, paddingVertical: 10,
-    minHeight: 52, borderWidth: 1, borderRadius: 12, flexDirection: "row", alignItems: "center", gap: 10 },
+    minHeight: 52, borderWidth: 1, borderRadius: mobileRadius.panel, flexDirection: "row", alignItems: "center", gap: 10 },
   noticeText: { flex: 1, fontSize: 13, lineHeight: 18 },
   inlineAction: { minHeight: 44, justifyContent: "center", paddingHorizontal: 4 },
   inlineActionText: { fontSize: 14, fontWeight: "700" },
-  error: { marginHorizontal: 16, marginBottom: 8, paddingHorizontal: 12, borderWidth: 1, borderRadius: 12,
+  error: { marginHorizontal: 16, marginBottom: 8, paddingHorizontal: 12, borderWidth: 1, borderRadius: mobileRadius.panel,
     minHeight: 52, flexDirection: "row", alignItems: "center", gap: 8 },
   errorText: { flex: 1, fontSize: 13, lineHeight: 18 },
   grid: { paddingHorizontal: 16, paddingBottom: 28, flexGrow: 1 },
   gridRow: { gap: 8, marginBottom: 8 },
-  thumb: { borderRadius: 12, overflow: "hidden" },
+  thumb: { borderRadius: mobileRadius.control, overflow: "hidden" },
   image: { width: "100%", height: "100%" },
-  badge: { position: "absolute", right: 7, top: 7, width: 24, height: 24, borderRadius: 12,
+  badge: { position: "absolute", right: 7, top: 7, width: 24, height: 24, borderRadius: 0,
     alignItems: "center", justifyContent: "center" },
-  badgeText: { color: "#2b2316", fontSize: 12, lineHeight: 16, fontWeight: "800" },
+  badgeText: { color: mobileAccentInk, fontSize: 12, lineHeight: 16, fontWeight: "800" },
   center: { flexGrow: 1, minHeight: 180, padding: 24, alignItems: "center", justifyContent: "center", gap: 10 },
   stateTitle: { fontSize: 17, lineHeight: 23, fontWeight: "700", textAlign: "center" },
   stateCopy: { fontSize: 14, lineHeight: 20, textAlign: "center" },
   footer: { minHeight: 76, paddingHorizontal: 16, paddingVertical: 10, borderTopWidth: 1,
     flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 10 },
-  primary: { minWidth: 142, minHeight: 48, paddingHorizontal: 18, borderRadius: 12,
+  primary: { minWidth: 142, minHeight: 48, paddingHorizontal: 18, borderRadius: mobileRadius.control,
     alignItems: "center", justifyContent: "center" },
-  primaryText: { color: "#2b2316", fontSize: 15, fontWeight: "700" },
-  secondary: { minWidth: 92, minHeight: 48, paddingHorizontal: 14, borderWidth: 1, borderRadius: 12,
+  primaryText: { color: mobileAccentInk, fontSize: 15, fontWeight: "700" },
+  secondary: { minWidth: 92, minHeight: 48, paddingHorizontal: 14, borderWidth: 1, borderRadius: mobileRadius.control,
     alignItems: "center", justifyContent: "center" },
   secondaryText: { fontSize: 15, fontWeight: "700" },
   disabled: { opacity: 0.5 }

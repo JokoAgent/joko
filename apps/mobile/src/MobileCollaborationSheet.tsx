@@ -13,6 +13,7 @@ import type { MobileWorkerStorage } from "./mobile-worker-storage";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileCollaborationSheet(props: {
   readonly visible: boolean;
@@ -190,5 +191,5 @@ function defaultForm(target: MobileWorkerTarget): MobileWorkerForm {
 }
 function errorText(value: unknown, locale: MobileSupportedLocale): string { return value instanceof Error ? value.message : mobileCollaborationCopy(locale).error; }
 const styles = StyleSheet.create({ root: { flex: 1, justifyContent: "flex-end" }, backdrop: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.3)" },
-  sheet: { maxHeight: "92%", borderTopWidth: 1, borderTopLeftRadius: 22, borderTopRightRadius: 22 }, header: { flexDirection: "row", alignItems: "center", paddingLeft: 18 },
+  sheet: { maxHeight: "92%", borderTopWidth: 1, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet }, header: { flexDirection: "row", alignItems: "center", paddingLeft: 18 },
   title: { fontSize: 20, fontWeight: "600", flex: 1 }, close: { minHeight: 52, minWidth: 52, alignItems: "center", justifyContent: "center" }, content: { padding: 18 } });

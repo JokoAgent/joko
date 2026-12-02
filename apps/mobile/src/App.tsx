@@ -413,6 +413,7 @@ import {
 import { mobileIncomingShareTaskDestinations } from "./mobile-incoming-share-destinations";
 import { MobileWallpaperStore } from "./mobile-wallpaper";
 import { MobileWallpaperBackdrop } from "./MobileWallpaperBackdrop";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 const mobileWallpaper = new MobileWallpaperStore(mobilePlainStorage, Platform.OS === "ios");
 
@@ -1284,7 +1285,7 @@ export function App() {
         </SafeAreaView>}
         {remoteDesktopEntry?.retained && page !== "remote-desktop" && <Pressable accessibilityRole="button"
           accessibilityLabel={mobileRemoteDesktopCopy(locale.effectiveLocale).returnToDesktop} onPress={restoreRemoteDesktop}
-          style={{ position: "absolute", bottom: 24, right: 16, padding: 12, borderRadius: 16,
+          style={{ position: "absolute", bottom: 24, right: 16, padding: 12, borderRadius: mobileRadius.panel,
             backgroundColor: colors.surface, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth }}>
           <Text style={{ color: colors.ink }}>{mobileRemoteDesktopCopy(locale.effectiveLocale).returnToDesktop}</Text>
         </Pressable>}
@@ -7354,6 +7355,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         const sourceLabel = taskSource && (sourceName ? mobileMessage(locale, taskSource.senderPartnerName?.trim()
           ? "task.messageSourcePartner" : "task.messageSourceNamed", { name: sourceName }) : mobileMessage(locale, "task.messageSource"));
         const delegatedOnly = delegatedCards.length > 0 && item.tool === undefined;
+        const hasInlineCard = delegatedOnly || !!item.collaboration;
         const quoteSource = item.replyQuote ? latestObservedRows.find(row => row.id === item.replyQuote!.messageId && ['user', 'assistant'].includes(row.kind)) : undefined;
         const quoteSourceText = quoteSource ? buildMobileMessageCopyText(quoteSource, locale).replace(/\s+/gu, ' ').trim() : item.replyQuote?.excerpt;
         const replyQuoteText = quoteSourceText && quoteSourceText.length > 280 ? quoteSourceText.slice(0, 279) + '…' : quoteSourceText;
@@ -7374,10 +7376,11 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
             else screenshotMessageViewsRef.current.delete(item.id);
           }}
           style={[styles.message, partnerIdentity.partner && item.kind === "assistant" && styles.partnerReply,
-            linked && styles.messageFocused,
+            linked && !hasInlineCard && styles.messageFocused,
             { backgroundColor: linked ? colors.brandBackground : colors.surface,
               borderColor: linked ? colors.accent : colors.border },
-            partnerIdentity.partner && item.kind === "assistant" && !linked && { backgroundColor: "transparent" }]}>
+            partnerIdentity.partner && item.kind === "assistant" && !linked && { backgroundColor: "transparent" },
+            hasInlineCard && styles.inlineCardMessage]}>
         {linked && <Text style={[styles.caption, { color: colors.accent }]}>
           {mobileMessage(locale, "intent.linkedMessage", { label: item.label })}
         </Text>}
@@ -7828,7 +7831,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       ListFooterComponent={canLoadNewerHistory || delegatedControls ? <View style={styles.list} pointerEvents={conversationShare.active ? "none" : "auto"}
         onLayout={(event) => { if (searchOwnerRef.current.scope === searchScope) { searchFooterRef.current.y = event.nativeEvent.layout.y; scrollSearchFooter(); } }}>
         {delegatedAffinity.orphanEntries.map((entry) => <View key={entry.key}
-          style={searchVisible && searchFocus?.scope === searchScope && searchFocus.sourceKey === entry.key ? { borderLeftWidth: 2, borderLeftColor: colors.accent } : undefined}
+          style={searchVisible && searchFocus?.scope === searchScope && searchFocus.sourceKey === entry.key ? { outlineWidth: 1, outlineOffset: 1, outlineColor: colors.accent } : undefined}
           onLayout={(event) => { if (searchOwnerRef.current.scope === searchScope) { searchFooterRef.current.items.set(`delegated/${entry.key}`, event.nativeEvent.layout.y); scrollSearchFooter(); } }}>{renderDelegatedCard(entry)}</View>)}
         {delegated.phase === "loading" && <View accessibilityLiveRegion="polite" style={styles.connectionNotice}>
           <ActivityIndicator color={colors.muted} />
@@ -7846,7 +7849,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       renderItem={({ item }) => {
         const focused = searchVisible && searchFocus?.scope === searchScope && searchFocus.itemKey === item.id;
         const content = renderTimelineItem(item, focused);
-        return <View style={focused ? { borderLeftWidth: 2, borderLeftColor: colors.accent } : undefined}>{partnerIdentity.partner && !isWorkGroup(item) ? <MobilePartnerConversationRow row={item}
+        return <View style={focused ? { outlineWidth: 1, outlineOffset: 1, outlineColor: colors.accent } : undefined}>{partnerIdentity.partner && !isWorkGroup(item) ? <MobilePartnerConversationRow row={item}
           ownerKey={partnerConversationTransport!.ownerKey} preset={partnerIdentity.partner.avatar} partner={partnerIdentity.partner} timestamp={partnerTimeGroups.get(item.id)}
           colors={colors} locale={locale} animate={state.status === "connected" && state.window === undefined && !state.historyBusy}>
           {content}
@@ -9279,8 +9282,8 @@ function ModeTab({ label, selected, onPress, colors, disabled }: {
 }) {
   return <Pressable accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{ selected, disabled }}
     disabled={disabled} onPress={onPress}
-    style={[styles.modeTab, selected && styles.modeTabSelected, disabled && styles.disabled,
-      { backgroundColor: selected ? colors.brandBackground : colors.surface }]}>
+    style={[styles.modeTab, disabled && styles.disabled,
+      { borderColor: selected ? colors.accent : colors.surface, backgroundColor: selected ? colors.brandBackground : colors.surface }]}>
     <Text style={[styles.modeTabText, { color: colors.ink }]}>{label}</Text>
   </Pressable>;
 }
@@ -9420,7 +9423,7 @@ function MobileVoiceAction({ voice, colors, locale, disabled }: {
       }, controlDisabled && styles.disabled]}>
       {voice.checking ? <ActivityIndicator color={colors.muted} size="small" /> : <>
         {recording && <View style={[styles.voiceDot, { backgroundColor: colors.negative }]} />}
-        <Text style={[styles.voiceLabel, { color: recording ? colors.ink : controlDisabled ? colors.muted : "#2b2316" }]}>{label}</Text>
+        <Text style={[styles.voiceLabel, { color: recording ? colors.ink : controlDisabled ? colors.muted : mobileAccentInk }]}>{label}</Text>
       </>}
     </Pressable>
     {voice.busy && <Action label={mobileMessage(locale, "voice.cancel")} colors={colors} compact danger onPress={() => void voice.cancel()} />}
@@ -9434,7 +9437,7 @@ function Action({ label, accessibilityLabel = label, onPress, colors, disabled, 
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
     style={[styles.button, compact && styles.compact, { backgroundColor: disabled ? colors.border : danger ? colors.negative : colors.accent }]}>
-    <Text style={[styles.buttonText, { color: disabled ? colors.muted : danger ? "#fff" : "#2b2316" }]}>{label}</Text>
+    <Text style={[styles.buttonText, { color: disabled ? colors.muted : danger ? "#fff" : mobileAccentInk }]}>{label}</Text>
   </Pressable>;
 }
 
@@ -9660,48 +9663,47 @@ const styles = StyleSheet.create({
   description: { fontSize: 15, lineHeight: 22 }, caption: { fontSize: 13, lineHeight: 18 },
   label: { fontSize: 16, fontWeight: "600" }, body: { fontSize: 15, lineHeight: 22 },
   section: { fontSize: 13, fontWeight: "700", marginTop: 12, textTransform: "uppercase" },
-  field: { gap: 7 }, input: { borderWidth: 1, borderRadius: 12, minHeight: 48, paddingHorizontal: 14, fontSize: 16 },
+  field: { gap: 7 }, input: { borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 48, paddingHorizontal: 14, fontSize: 16 },
   choice: { minHeight: 48, flexDirection: "row", alignItems: "flex-start", gap: 12 },
-  choiceBox: { width: 24, height: 24, borderWidth: 1, borderRadius: 7, alignItems: "center", justifyContent: "center", marginTop: 1 },
-  choiceCheck: { color: "#2b2316", fontSize: 16, fontWeight: "800", lineHeight: 18 }, disabled: { opacity: 0.55 },
+  choiceBox: { width: 24, height: 24, borderWidth: 1, borderRadius: 0, alignItems: "center", justifyContent: "center", marginTop: 1 },
+  choiceCheck: { color: mobileAccentInk, fontSize: 16, fontWeight: "800", lineHeight: 18 }, disabled: { opacity: 0.55 },
   search: { marginHorizontal: 16, marginVertical: 10 },
   searchRow: { minHeight: 50, marginHorizontal: 16, marginTop: 6, flexDirection: "row", alignItems: "center", gap: 10 },
   searchInput: { flex: 1 },
   filterRow: { minHeight: 44, paddingHorizontal: 16, paddingVertical: 4, flexDirection: "row", alignItems: "center", gap: 8 },
-  filterChip: { minHeight: 36, minWidth: 72, borderWidth: 1, borderRadius: 18, paddingHorizontal: 14, alignItems: "center", justifyContent: "center" },
+  filterChip: { minHeight: 44, minWidth: 72, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 14, alignItems: "center", justifyContent: "center" },
   warning: { paddingHorizontal: 16, paddingVertical: 8, fontSize: 14, lineHeight: 20 },
-  card: { borderWidth: 1, borderRadius: 14, padding: 16, gap: 6 },
-  notice: { borderWidth: 1, borderRadius: 14, padding: 14, flexDirection: "row", alignItems: "center", gap: 12 },
-  modeTabs: { borderWidth: 1, borderRadius: 14, padding: 4, flexDirection: "row", gap: 4 },
-  modeTab: { flex: 1, minHeight: 42, borderRadius: 10, alignItems: "center", justifyContent: "center", paddingHorizontal: 8 },
-  modeTabSelected: { shadowColor: "#000", shadowOpacity: 0.08, shadowRadius: 4, shadowOffset: { width: 0, height: 1 } },
+  card: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 16, gap: 6 },
+  notice: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 14, flexDirection: "row", alignItems: "center", gap: 12 },
+  modeTabs: { borderWidth: 1, borderRadius: mobileRadius.control, padding: 4, flexDirection: "row", gap: 4 },
+  modeTab: { flex: 1, minHeight: 44, borderWidth: 1, borderRadius: 0, alignItems: "center", justifyContent: "center", paddingHorizontal: 8 },
   modeTabText: { fontSize: 14, fontWeight: "700" },
   sectionHeader: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
   statusTitle: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
-  taskUnreadDot: { width: 7, height: 7, borderRadius: 4 },
-  badge: { borderRadius: 999, overflow: "hidden", paddingHorizontal: 9, paddingVertical: 4, fontSize: 11, fontWeight: "700" },
+  taskUnreadDot: { width: 7, height: 7, borderRadius: mobileRadius.pip },
+  badge: { borderRadius: 0, overflow: "hidden", paddingHorizontal: 9, paddingVertical: 4, fontSize: 11, fontWeight: "700" },
   actionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 6 },
-  button: { minHeight: 48, borderRadius: 12, alignItems: "center", justifyContent: "center", paddingHorizontal: 18, paddingVertical: 10 },
+  button: { minHeight: 48, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center", paddingHorizontal: 18, paddingVertical: 10 },
   buttonText: { fontSize: 15, fontWeight: "700" }, compact: { minHeight: 44 },
   header: { padding: 16, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   homeHeader: { minHeight: 72, paddingHorizontal: 16, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 12 },
   homeTitle: { flex: 1, minWidth: 0, alignItems: "center" },
   homeTitleText: { maxWidth: "100%", fontSize: 20, lineHeight: 25, fontWeight: "700" },
-  headerIconButton: { width: 44, height: 44, borderWidth: 1, borderRadius: 22, alignItems: "center", justifyContent: "center" },
+  headerIconButton: { width: 44, height: 44, borderWidth: 1, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center" },
   headerIcon: { fontSize: 21, lineHeight: 24, fontWeight: "700" },
-  connectionNotice: { marginHorizontal: 16, marginBottom: 8, borderWidth: 1, borderRadius: 14, padding: 12, flexDirection: "row", alignItems: "center", gap: 10 },
-  statusDot: { width: 9, height: 9, borderRadius: 5 },
+  connectionNotice: { marginHorizontal: 16, marginBottom: 8, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, flexDirection: "row", alignItems: "center", gap: 10 },
+  statusDot: { width: 9, height: 9, borderRadius: mobileRadius.pip },
   stackHeader: { paddingHorizontal: 16, paddingTop: 8, gap: 6 },
   modalBackdrop: { position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.38)" },
   homeDrawer: { flex: 1, paddingHorizontal: 16, paddingBottom: 12, gap: 4 },
   drawerHeading: { paddingHorizontal: 8, paddingTop: 18, paddingBottom: 20, gap: 5 },
   drawerTitleRow: { flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 8, paddingTop: 12 },
-  drawerClose: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
+  drawerClose: { width: 44, height: 44, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center" },
   drawerSpacer: { flex: 1 },
   menuRow: { minHeight: 58, borderBottomWidth: 1, paddingHorizontal: 8, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 10 },
   back: { minHeight: 44, justifyContent: "center" },
   backText: { fontSize: 16, fontWeight: "600" }, list: { padding: 16, gap: 8, flexGrow: 1 },
-  row: { borderWidth: 1, borderRadius: 14, minHeight: 68, paddingLeft: 14, flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 8 },
+  row: { borderWidth: 1, borderRadius: mobileRadius.panel, minHeight: 68, paddingLeft: 14, flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 8 },
   sessionRowBody: { flex: 1, minHeight: 66, flexDirection: "row", alignItems: "center", paddingVertical: 12 },
   rowOptions: { width: 52, minHeight: 66, alignItems: "center", justifyContent: "center" },
   rowOptionsText: { fontSize: 16, letterSpacing: -1 },
@@ -9718,12 +9720,13 @@ const styles = StyleSheet.create({
   infoLabel: { width: 92, fontSize: 13, lineHeight: 20, fontWeight: "600" },
   infoValue: { flex: 1, fontSize: 14, lineHeight: 20 },
   devices: { flexGrow: 0, maxHeight: 50 }, deviceList: { paddingHorizontal: 16, gap: 8 },
-  deviceChip: { borderWidth: 1, borderRadius: 18, overflow: "hidden", paddingHorizontal: 12, paddingVertical: 8 },
-  message: { borderWidth: 1, borderRadius: 14, padding: 14, gap: 6, marginBottom: 8 },
+  deviceChip: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control, overflow: "hidden", paddingHorizontal: 12, paddingVertical: 8 },
+  message: { borderWidth: 1, borderRadius: mobileRadius.control, padding: 14, gap: 6, marginBottom: 8 },
   partnerReply: { borderWidth: 0, padding: 0, borderRadius: 0 },
+  inlineCardMessage: { borderWidth: 0, padding: 0, backgroundColor: "transparent" },
   messageFocused: { borderWidth: 2 },
   messageImages: { gap: 8, paddingTop: 4 },
-  messageImageTile: { minHeight: 58, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8,
+  messageImageTile: { minHeight: 58, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 8,
     flexDirection: "row", alignItems: "center", gap: 10 },
   messageImageGlyph: { fontSize: 24, color: "#ff9800" },
   messageActions: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 18 },
@@ -9734,7 +9737,7 @@ const styles = StyleSheet.create({
   queueRegion: { maxHeight: 272, paddingHorizontal: 12, paddingBottom: 8, gap: 6 },
   queueScroll: { flexGrow: 0 },
   queueList: { gap: 8 },
-  queueCard: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, gap: 4 },
+  queueCard: { borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 9, gap: 4 },
   queueActions: { flexDirection: "row", flexWrap: "wrap", gap: 7, paddingTop: 3 },
   queueEditBanner: { minHeight: 52, borderTopWidth: 1, paddingHorizontal: 12, paddingVertical: 4, flexDirection: "row", alignItems: "center", gap: 10 },
   interactionAwaiting: { minHeight: 68, borderTopWidth: 1, paddingHorizontal: 14, paddingVertical: 9, flexDirection: "row", alignItems: "center", gap: 12 },
@@ -9742,54 +9745,54 @@ const styles = StyleSheet.create({
   composer: { borderTopWidth: 1, paddingHorizontal: 12, paddingBottom: 8 },
   partnerWorkingFrame: { paddingHorizontal: 12 },
   composerResizeHandle: { minHeight: 44, alignItems: "center", justifyContent: "center" },
-  composerGrabber: { width: 88, height: 4, borderRadius: 2 },
+  composerGrabber: { width: 88, height: 4, borderRadius: mobileRadius.control },
   composerTools: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingBottom: 6 },
   voiceControls: { flexDirection: "row", alignItems: "center", gap: 8 },
-  voiceButton: { minWidth: 72, minHeight: 44, borderWidth: 1, borderRadius: 22, paddingHorizontal: 13,
+  voiceButton: { minWidth: 72, minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 13,
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7 },
-  voiceDot: { width: 8, height: 8, borderRadius: 4 },
+  voiceDot: { width: 8, height: 8, borderRadius: mobileRadius.pip },
   voiceLabel: { fontSize: 14, lineHeight: 18, fontWeight: "700", fontVariant: ["tabular-nums"] },
   mentionChips: { alignItems: "center", gap: 6, paddingRight: 8 },
-  mentionChip: { minHeight: 44, maxWidth: 220, borderWidth: 1, borderRadius: 18, paddingHorizontal: 12, justifyContent: "center" },
+  mentionChip: { minHeight: 44, maxWidth: 220, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 12, justifyContent: "center" },
   mentionChipText: { fontSize: 13, lineHeight: 18, fontWeight: "700" },
   attachmentTray: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingBottom: 8 },
   attachmentChip: { minHeight: 54, minWidth: 190, maxWidth: "100%", flexGrow: 1, flexBasis: 220,
-    borderWidth: 1, borderRadius: 12, paddingLeft: 12, paddingRight: 6, paddingVertical: 7,
+    borderWidth: 1, borderRadius: mobileRadius.control, paddingLeft: 12, paddingRight: 6, paddingVertical: 7,
     flexDirection: "row", alignItems: "center", gap: 8 },
   attachmentName: { fontSize: 13, lineHeight: 18, fontWeight: "700" },
-  attachmentPreview: { minWidth: 68, minHeight: 40, alignItems: "center", justifyContent: "center", paddingHorizontal: 8 },
+  attachmentPreview: { minWidth: 68, minHeight: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 8 },
   attachmentPreviewText: { fontSize: 13, lineHeight: 18, fontWeight: "700" },
-  attachmentRemove: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
+  attachmentRemove: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   attachmentRemoveText: { fontSize: 24, lineHeight: 26, fontWeight: "500" },
   composerRow: { flexDirection: "row", alignItems: "flex-end", gap: 10 },
   composerInput: { flex: 1, minHeight: 44, fontSize: 16, lineHeight: 22, paddingVertical: 8 },
   sheetRoot: { flex: 1, justifyContent: "flex-end" },
-  optionSheet: { borderTopWidth: 1, borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 18, gap: 4 },
-  homeDisplayOption: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, borderRadius: 8 },
+  optionSheet: { borderTopWidth: 1, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, padding: 18, gap: 4 },
+  homeDisplayOption: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, borderRadius: mobileRadius.control },
   dialogRoot: { flex: 1, justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,0.38)" },
-  renameDialog: { borderWidth: 1, borderRadius: 18, padding: 20, gap: 16 },
+  renameDialog: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 20, gap: 16 },
   taskDrawer: { flex: 1, paddingHorizontal: 14, paddingBottom: 12, gap: 10 },
   drawerList: { paddingHorizontal: 2, paddingBottom: 12, flexGrow: 1 },
-  drawerTaskRow: { minHeight: 62, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, gap: 2, marginBottom: 7 },
+  drawerTaskRow: { minHeight: 62, borderWidth: 1, borderRadius: mobileRadius.panel, paddingHorizontal: 12, paddingVertical: 10, gap: 2, marginBottom: 7 },
   drawerEmpty: { padding: 20, textAlign: "center" },
   drawerHome: { minHeight: 50, borderTopWidth: 1, alignItems: "center", justifyContent: "center" },
   filesList: { paddingHorizontal: 16, paddingBottom: 36, gap: 8, flexGrow: 1 },
   fileActionRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   fileRowMain: { flex: 1, minWidth: 0 },
-  fileRow: { borderWidth: 1, borderRadius: 14, minHeight: 68, paddingHorizontal: 14, paddingVertical: 10,
+  fileRow: { borderWidth: 1, borderRadius: mobileRadius.panel, minHeight: 68, paddingHorizontal: 14, paddingVertical: 10,
     flexDirection: "row", alignItems: "center", gap: 10 },
   fileGlyph: { width: 22, textAlign: "center", fontSize: 18 },
-  previewMetadata: { marginHorizontal: 16, marginBottom: 8, borderWidth: 1, borderRadius: 12, padding: 12, gap: 3 },
+  previewMetadata: { marginHorizontal: 16, marginBottom: 8, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, gap: 3 },
   previewMessage: { flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 28 },
   imagePreviewContainer: { flexGrow: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 16 },
   imagePreview: { width: "100%", minHeight: 320, flex: 1 },
   mediaPreviewContainer: { flex: 1, minHeight: 280, paddingHorizontal: 12, paddingBottom: 12 },
   audioPreviewContainer: { flexGrow: 1, minHeight: 280, gap: 12, paddingHorizontal: 12, paddingBottom: 12 },
-  mediaPreview: { flex: 1, minHeight: 240, overflow: "hidden", borderRadius: 16 },
+  mediaPreview: { flex: 1, minHeight: 240, overflow: "hidden", borderRadius: mobileRadius.panel },
   pdfPreviewContainer: { flex: 1, minHeight: 320, paddingHorizontal: 12, paddingBottom: 12 },
-  pdfPreview: { flex: 1, minHeight: 280, overflow: "hidden", borderRadius: 16 },
+  pdfPreview: { flex: 1, minHeight: 280, overflow: "hidden", borderRadius: mobileRadius.panel },
   modelPreviewContainer: { flex: 1, minHeight: 320, paddingHorizontal: 12, paddingBottom: 12 },
-  modelPreview: { flex: 1, minHeight: 280, overflow: "hidden", borderRadius: 16 },
+  modelPreview: { flex: 1, minHeight: 280, overflow: "hidden", borderRadius: mobileRadius.panel },
   textPreviewContainer: { paddingHorizontal: 16, paddingBottom: 36 },
   textPreview: { fontSize: 13, lineHeight: 20, fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }) }
 });

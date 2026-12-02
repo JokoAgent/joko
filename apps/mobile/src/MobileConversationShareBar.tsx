@@ -31,4 +31,4 @@ export function MobileConversationShareBar({ count, allSelected, busy, locale, c
 }
 
 const styles = StyleSheet.create({ bar: { padding: 12, borderTopWidth: 1, gap: 4 },
-  top: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }, button: { minHeight: 40, justifyContent: "center", paddingHorizontal: 8 } });
+  top: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }, button: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8 } });

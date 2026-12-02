@@ -6,6 +6,7 @@ import { applyMailInlineEdits, mailInlineBindingScript, mailInlineDocument, mail
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import { mobileExtensionCardMessages } from "./mobile-extension-card-messages";
 import { MobileExtensionCardRecipients } from "./MobileExtensionCardRecipients";
+import { mobileRadius } from "./mobile-surface-style";
 type Colors = MobileInteractionSheetColors & { readonly dark: boolean };
 export function MobileExtensionCardFields({ fields, values, colors, copy, disabled, foreground, onChange, images = [], onAttachment }: {
   fields: ExtensionCardFormField[]; values: Record<string, string>; colors: Colors; copy: ReturnType<typeof mobileExtensionCardMessages>;
@@ -68,13 +69,13 @@ export function MobileExtensionMailPreview({ html, images, disabled, onChange }:
       } catch { /* Only a known source span may change draft text. */ }
     }} />;
 }
-const styles = StyleSheet.create({ fill: { flex: 1 }, card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, overflow: "hidden", marginVertical: 12 },
+const styles = StyleSheet.create({ fill: { flex: 1 }, card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, overflow: "hidden", marginVertical: 12 },
   header: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44, paddingHorizontal: 16, paddingVertical: 4 }, title: { flex: 1, fontSize: 13, fontWeight: "500" },
   control: { minHeight: 44, minWidth: 44, paddingHorizontal: 8, alignItems: "center", justifyContent: "center", alignSelf: "flex-end" }, notice: { paddingHorizontal: 16, paddingVertical: 8, fontSize: 12 },
   failure: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16 }, failureText: { flex: 1, fontSize: 12, lineHeight: 18 },
   fields: { paddingHorizontal: 12 }, field: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4, borderBottomWidth: StyleSheet.hairlineWidth }, label: { fontSize: 12 },
   input: { flex: 1, minWidth: 0, padding: 8, fontSize: 14, lineHeight: 21 }, multiline: { paddingVertical: 8 }, bodyInput: { minHeight: 120, textAlignVertical: "top" },
-  prompt: { minHeight: 160, margin: 16, padding: 12, borderWidth: 1, borderRadius: 8, fontSize: 16, textAlignVertical: "top" },
-  chips: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 }, chip: { maxWidth: 160, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, paddingHorizontal: 8, paddingVertical: 4 }, chipText: { fontSize: 12 },
-  attachments: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingVertical: 8 }, attachment: { flexDirection: "row", alignItems: "center", maxWidth: "100%", borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, paddingLeft: 8 }, attachmentName: { flexShrink: 1, fontSize: 12 }
+  prompt: { minHeight: 160, margin: 16, padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, fontSize: 16, textAlignVertical: "top" },
+  chips: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 }, chip: { maxWidth: 160, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, paddingHorizontal: 8, paddingVertical: 4 }, chipText: { fontSize: 12 },
+  attachments: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingVertical: 8 }, attachment: { flexDirection: "row", alignItems: "center", maxWidth: "100%", borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, paddingLeft: 8 }, attachmentName: { flexShrink: 1, fontSize: 12 }
 });

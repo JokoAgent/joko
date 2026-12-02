@@ -4,6 +4,7 @@ import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileAudioMetadataDuration, mobileAudioMetadataSourceKey, type MobileAudioMetadataView } from "./mobile-audio-metadata";
 import { mobileAudioMetadataMessage } from "./mobile-audio-metadata-messages";
+import { mobileRadius } from "./mobile-surface-style";
 
 export type MobileAudioArtworkState = { readonly state: "placeholder" | "loading" | "error" }
   | { readonly state: "ready"; readonly uri: string; readonly sourceKey: string };
@@ -144,13 +145,13 @@ export const MobileAudioMetadataCard = memo(function MobileAudioMetadataCard({
 });
 
 const styles = StyleSheet.create({
-  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, minWidth: 0, padding: 12, gap: 10 },
+  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, minWidth: 0, padding: 12, gap: 10 },
   heading: { flexDirection: "row", alignItems: "flex-start", gap: 12, minWidth: 0 },
-  artwork: { width: 72, height: 72, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth },
+  artwork: { width: 72, height: 72, borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth },
   placeholder: { alignItems: "center", justifyContent: "center" }, glyph: { fontSize: 30 },
   fill: { flex: 1, minWidth: 0, gap: 3 }, title: { fontSize: 15, lineHeight: 22, fontWeight: "600" },
   caption: { fontSize: 12, lineHeight: 18 }, description: { fontSize: 13, lineHeight: 21 },
   actions: { alignItems: "flex-end" }, copy: { minHeight: 44, minWidth: 44, alignItems: "center", justifyContent: "center",
-    borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },
+    borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 8 },
   copyLabel: { fontSize: 13, lineHeight: 20 }, feedback: { fontSize: 12, lineHeight: 18 }
 });

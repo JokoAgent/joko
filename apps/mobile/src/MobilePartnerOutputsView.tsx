@@ -5,6 +5,7 @@ import type { MobilePartnerTaskOutput, MobilePartnerTaskOutputs } from "./mobile
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobilePartnerOutputsView({ snapshot, transport, online, foreground, colors, locale, onOpen }: {
   readonly snapshot: MobilePartnerProfileSnapshot;
@@ -71,6 +72,6 @@ const styles = StyleSheet.create({
   file: { gap: 3 }, title: { fontSize: 16, lineHeight: 23, fontWeight: "600" },
   body: { fontSize: 15, lineHeight: 22 }, note: { fontSize: 14, lineHeight: 20 },
   loading: { flexDirection: "row", gap: 10, alignItems: "center" },
-  action: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderRadius: 12,
+  action: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderRadius: mobileRadius.control,
     alignItems: "center", justifyContent: "center" }, disabled: { opacity: 0.45 }
 });

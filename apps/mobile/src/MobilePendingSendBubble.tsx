@@ -6,6 +6,7 @@ import type { MobileAttachmentFiles } from "./mobile-attachment-files";
 import type { MobileComposerAttachment } from "./mobile-attachments";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobilePendingSendBubble({ progress, colors, locale, files, profileId, children }: {
   readonly progress: MobilePendingSendProgress; readonly locale: MobileSupportedLocale;
@@ -65,6 +66,6 @@ function PendingImage({ files, profileId, attachment }: { readonly files: Pick<M
   return source?.key === key ? <Image source={{ uri: source.uri }} accessibilityLabel={attachment.fileName} style={styles.image} resizeMode="contain" onError={() => setSource(undefined)} /> : null;
 }
 const styles = StyleSheet.create({ root: { alignSelf: "flex-end", maxWidth: "100%", gap: 4 }, line: { flexDirection: "row", alignItems: "center", gap: 8 },
-  indicator: { width: 20, alignItems: "center" }, bubble: { padding: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, maxWidth: "90%", gap: 8 },
+  indicator: { width: 20, alignItems: "center" }, bubble: { padding: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, maxWidth: "90%", gap: 8 },
   body: { fontSize: 16, lineHeight: 23 }, attachment: { gap: 3 }, image: { width: 180, height: 140 }, note: { fontSize: 12, lineHeight: 17 },
   status: { paddingLeft: 28, paddingHorizontal: 4, fontSize: 12, lineHeight: 18 } });

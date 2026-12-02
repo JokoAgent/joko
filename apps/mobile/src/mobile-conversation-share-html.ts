@@ -1,3 +1,4 @@
+import { mobileRadius } from "./mobile-surface-style";
 import { mobileConnectionAppIcon } from "./connection-artwork";
 import { mobileCodeHighlight } from "./mobile-code-highlight";
 import { parseMobileMarkdown, type MobileMarkdownBlock, type MobileMarkdownInline } from "./mobile-markdown";
@@ -124,13 +125,13 @@ function shareCss(width: number, c: MobileConversationShareColors, dark: boolean
     .share-message{display:flex;flex-direction:column;width:100%;min-width:0}
     .share-message-user{align-items:flex-end}.share-message-assistant{align-items:flex-start}
     .share-bubble{box-sizing:border-box;min-width:0;display:flex;flex-direction:column;gap:${width <= 360 ? 12 : 14}px}
-    .share-bubble-user{max-width:86%;padding:12px;border:1px solid ${c.textSecondary};border-radius:12px;background:${c.surfaceElevated}}
+    .share-bubble-user{max-width:86%;padding:12px;border:1px solid ${c.textSecondary};border-radius:${mobileRadius.control}px;background:${c.surfaceElevated}}
     .share-bubble-assistant{width:100%;padding:4px 0}
     p,h1,h2,h3,h4,h5,h6,blockquote,pre,table{margin:0}h1,h2,h3,h4,h5,h6{font-size:16px;font-weight:500;line-height:23px}
     h1{font-size:20px;line-height:28px}h2{font-size:18px;line-height:28px}
     blockquote{border-left:2px solid ${c.textTertiary};padding-left:8px}
     .share-list-row{display:flex;gap:8px}.share-list-marker{flex:0 0 24px;text-align:right}.share-list-text{flex:1;min-width:0}
-    pre{box-sizing:border-box;padding:10px 12px;border-radius:12px;background:${c.surfaceElevated};white-space:pre;
+    pre{box-sizing:border-box;padding:10px 12px;border-radius:${mobileRadius.panel}px;background:${c.surfaceElevated};white-space:pre;
       font-family:Menlo,Monaco,Consolas,monospace;font-size:13px;line-height:21px;min-width:100%;width:max-content;overflow-wrap:normal}
     code{font-family:Menlo,Monaco,Consolas,monospace;font-size:13px;color:${c.textSecondary}}
     pre code{color:${c.textPrimary};background:transparent;font-size:inherit}
@@ -140,10 +141,10 @@ function shareCss(width: number, c: MobileConversationShareColors, dark: boolean
     .share-link{text-decoration:underline;color:inherit}
     .share-attachments{display:flex;flex-direction:column;gap:8px;max-width:86%;margin-bottom:4px}
     .share-message-user .share-attachments{align-items:flex-end}
-    .share-attachment{padding:5px 10px;border:1px solid ${c.textTertiary};border-radius:9999px;background:${c.surfaceElevated};
+    .share-attachment{padding:5px 10px;border:1px solid ${c.textTertiary};border-radius:${mobileRadius.control}px;background:${c.surfaceElevated};
       font-size:12px;line-height:18px;max-width:228px;box-sizing:border-box}
-    .share-image{display:block;align-self:flex-start;max-width:100%;max-height:320px;width:auto;height:auto;object-fit:contain;border-radius:12px}
-    .share-image-fallback{padding:1px 8px;border-radius:6px;background:${c.surfaceElevated};font-size:13px}
+    .share-image{display:block;align-self:flex-start;max-width:100%;max-height:320px;width:auto;height:auto;object-fit:contain;border-radius:${mobileRadius.control}px}
+    .share-image-fallback{padding:1px 8px;border-radius:${mobileRadius.control}px;background:${c.surfaceElevated};font-size:13px}
     table{border-collapse:separate;border-spacing:0;border-left:1px solid ${c.textTertiary};border-top:1px solid ${c.textTertiary};
       width:max-content;overflow:visible}
     th,td{border-right:1px solid ${c.textTertiary};border-bottom:1px solid ${c.textTertiary};padding:4px 8px;

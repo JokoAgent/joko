@@ -5,6 +5,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { mobileReadOnlyDictionaryEntryViews, mobileReadOnlyDictionaryScope } from "./mobile-voice-dictionary-readonly";
 import type { MobileVoiceDictionaryReadOnlyController } from "./mobile-voice-dictionary-readonly-controller";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileVoiceDictionaryReadOnlyScreen(props: {
   readonly colors: MobileSettingsColors; readonly locale: MobileSupportedLocale; readonly foreground: boolean;
@@ -88,6 +89,6 @@ export function MobileVoiceDictionaryReadOnlyScreen(props: {
 
 const styles = StyleSheet.create({ screen: { padding: 20, paddingBottom: 40, gap: 12 },
   title: { fontSize: 24, fontWeight: "600", marginVertical: 12 }, note: { fontSize: 13, lineHeight: 19, marginVertical: 5 },
-  host: { borderWidth: 1, borderRadius: 14, padding: 14, marginVertical: 6 },
-  entry: { borderWidth: 1, borderRadius: 14, padding: 16, marginVertical: 5 }, term: { fontSize: 17, fontWeight: "500" },
-  button: { borderWidth: 1, borderRadius: 12, minHeight: 44, padding: 12, alignItems: "center", marginVertical: 6 }, disabled: { opacity: 0.45 } });
+  host: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 14, marginVertical: 6 },
+  entry: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 16, marginVertical: 5 }, term: { fontSize: 17, fontWeight: "500" },
+  button: { borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 44, padding: 12, alignItems: "center", marginVertical: 6 }, disabled: { opacity: 0.45 } });

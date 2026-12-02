@@ -1,6 +1,7 @@
 import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function mobileModelSpeedChoices(locale: MobileSupportedLocale, supportsFast: boolean, supportsUltrafast = false) {
   const zh = locale === "zh-CN";
@@ -38,5 +39,5 @@ export function MobileModelSpeedControl({ value, supportsFast, supportsUltrafast
 }
 
 const styles = StyleSheet.create({ stack: { gap: 8 }, choices: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  choice: { minHeight: 44, minWidth: 72, padding: 12, alignItems: "center", justifyContent: "center", borderWidth: 1, borderRadius: 8 },
+  choice: { minHeight: 44, minWidth: 72, padding: 12, alignItems: "center", justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control },
   row: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 } });
