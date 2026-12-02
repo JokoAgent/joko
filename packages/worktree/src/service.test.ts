@@ -7,12 +7,13 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   symlink,
   unlink,
   writeFile
 } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -729,6 +730,220 @@ describe("EphemeralWorktreeService", () => {
       "refs/joko/worktree-snapshots"
     ])).toBe("");
     expect(await git(fixture.repositoryRoot, ["stash", "list", "--format=%H%x09%gs"])).toBe(cleanupStash);
+  });
+
+  test("reopens the exact conflicted merge across restart and refuses an occupied Session slot", { timeout: 45_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await service.initialize());
+    const sessionId = "conflicted-merge";
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd: fixture.repositoryRoot }));
+    await writeFile(join(fixture.repositoryRoot, "tracked.txt"), "main change\n");
+    await git(fixture.repositoryRoot, ["commit", "-am", "main change"]);
+    await writeFile(join(lease.path, "tracked.txt"), "Session change\n");
+    await git(lease.path, ["commit", "-am", "Session change"]);
+    await writeFile(join(lease.path, "src", "index.ts"), "pending autostash\n");
+    await expect(git(lease.path, ["merge", "--autostash", "main"])).rejects.toThrow();
+    await writeFile(join(lease.path, "staged.txt"), "index bytes\n");
+    await git(lease.path, ["add", "staged.txt"]);
+    await writeFile(join(lease.path, "staged.txt"), "worktree bytes\n");
+    const binary = Buffer.from([0, 255, 13, 10, 168]);
+    await writeFile(join(lease.path, "binary"), binary);
+    await writeFile(join(lease.path, "private.ignored"), binary);
+    const conflict = await readFile(join(lease.path, "tracked.txt"));
+    const index = await git(lease.path, ["ls-files", "--stage", "-z"]);
+    const status = await git(lease.path, ["status", "--porcelain=v2", "-z"]);
+    const mergeParent = await git(lease.path, ["rev-parse", "MERGE_HEAD"]);
+    const autostash = (await git(lease.path, ["rev-parse", "MERGE_AUTOSTASH"])).trim();
+    const autoMerge = (await git(lease.path, ["rev-parse", "AUTO_MERGE"])).trim();
+    expect(await git(lease.path, ["ls-files", "--unmerged"])).toMatch(/ 3\ttracked\.txt/u);
+    const archive = () => service.release(sessionId, { retainForRestore: true });
+    expect(unwrap(await archive())).toMatchObject({ reason: "restorable", pathRemoved: true });
+    expect(unwrap(await archive())).toMatchObject({ reason: "restorable", pathRemoved: true });
+    await expect(lstat(lease.path)).rejects.toMatchObject({ code: "ENOENT" });
+    const saved = join(dirname(lease.path), `operation-${lease.id}`);
+    expect(await git(saved, ["symbolic-ref", "--short", "HEAD"])).toBe(`${lease.branch}\n`);
+    await git(fixture.repositoryRoot, ["reflog", "expire", "--expire=now", "--all"]);
+    await git(fixture.repositoryRoot, ["gc", "--prune=now"]);
+    expect(await git(saved, ["cat-file", "-t", autoMerge])).toBe("tree\n");
+    expect(await git(saved, ["show", `${autostash}:src/index.ts`])).toBe("pending autostash\n");
+    await expect(acquireWorktreeSourceUse(saved, "other-writer", new AbortController())).rejects.toMatchObject({ code: "SESSION_CONFLICT" });
+    service.dispose();
+
+    const reopened = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    expect(unwrap(await reopened.initialize({ preserveSessionIds: [sessionId] }))).toMatchObject({ removed: 0, preserved: 1 });
+    expect(unwrap(await reopened.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "preserved", dirty: true });
+    await git(fixture.repositoryRoot, ["worktree", "add", "--detach", lease.path, "HEAD"]);
+    expectFailure(await reopened.acquire({ sessionId, cwd: fixture.repositoryRoot }), "SESSION_CONFLICT");
+    expectFailure(await reopened.release(sessionId), "SESSION_CONFLICT");
+    expect((await readFile(join(lease.path, "tracked.txt"), "utf8")).trim()).toBe("main change");
+    expect(await git(saved, ["ls-files", "--stage", "-z"])).toBe(index);
+    await git(fixture.repositoryRoot, ["worktree", "remove", lease.path]);
+
+    // A native rename landed but Git did not finish its backlink or the service state.
+    await rename(saved, lease.path);
+    expect(unwrap(await reopened.acquire({ sessionId, cwd: fixture.repositoryRoot })).lease).toEqual(lease);
+    expect(await git(lease.path, ["ls-files", "--stage", "-z"])).toBe(index);
+    expect(await git(lease.path, ["status", "--porcelain=v2", "-z"])).toBe(status);
+    expect(await git(lease.path, ["rev-parse", "MERGE_HEAD"])).toBe(mergeParent);
+    expect(await readFile(join(lease.path, "tracked.txt"))).toEqual(conflict);
+    expect(await readFile(join(lease.path, "staged.txt"), "utf8")).toBe("worktree bytes\n");
+    expect(await readFile(join(lease.path, "binary"))).toEqual(binary);
+    expect(await readFile(join(lease.path, "private.ignored"))).toEqual(binary);
+    await writeFile(join(lease.path, "tracked.txt"), "resolved\n");
+    await git(lease.path, ["add", "tracked.txt"]);
+    await git(lease.path, ["commit", "--no-edit"]);
+    expect(await git(lease.path, ["rev-parse", "HEAD^2"])).toBe(mergeParent);
+    expect(await git(fixture.repositoryRoot, ["for-each-ref", "--format=%(refname)", "refs/joko/worktree-operations"])).toBe("");
+    reopened.dispose();
+  });
+
+  test.each(["active", "archived"] as const)("preserves a status-clean pending merge on deletion of the %s Session", { timeout: 30_000 }, async state => {
+    const fixture = await createRepositoryFixture();
+    const sessionId = "clean-pending-merge";
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot, recycle: true });
+    unwrap(await service.initialize());
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd: fixture.repositoryRoot }));
+    await git(fixture.repositoryRoot, ["commit", "--allow-empty", "-m", "same tree"]);
+    await git(lease.path, ["merge", "--no-ff", "--no-commit", "main"]);
+    expect(await git(lease.path, ["status", "--porcelain"])).toBe("");
+    const parent = await git(lease.path, ["rev-parse", "MERGE_HEAD"]);
+    expect(unwrap(await service.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "active", dirty: true });
+    if (state === "archived") {
+      expect(unwrap(await service.release(sessionId, { retainForRestore: true }))).toMatchObject({ reason: "restorable", pathRemoved: true });
+    }
+    expect(unwrap(await service.release(sessionId))).toMatchObject({ status: "destroyed", pathRemoved: true, branchPreserved: true });
+    expect(await persistedEntries(fixture.storageRoot)).toHaveLength(0);
+    await expect(lstat(lease.path)).rejects.toMatchObject({ code: "ENOENT" });
+    const saved = join(dirname(lease.path), `operation-${lease.id}`);
+    const listing = await git(fixture.repositoryRoot, ["worktree", "list", "--porcelain", "-z"]);
+    expect(listing.split("\0").filter(field => field.startsWith("worktree ")).map(field => resolve(field.slice(9)))).toContain(saved);
+    expect(await git(saved, ["rev-parse", "MERGE_HEAD"])).toBe(parent);
+    const use = await acquireWorktreeSourceUse(saved, "repository-owner", new AbortController());
+    await use.verify();
+    await use.release({ writerRetired: true });
+    await git(saved, ["commit", "--no-edit"]);
+    expect(await git(saved, ["rev-parse", "HEAD^2"])).toBe(parent);
+    service.dispose();
+  });
+
+  test("preserves the detached HEAD, index and replay state of a conflicted rebase", { timeout: 35_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    const sessionId = "paused-rebase";
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await service.initialize());
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd: fixture.repositoryRoot }));
+    await writeFile(join(lease.path, "tracked.txt"), "Session patch\n");
+    await git(lease.path, ["commit", "-am", "Session patch"]);
+    await writeFile(join(fixture.repositoryRoot, "tracked.txt"), "upstream\n");
+    await git(fixture.repositoryRoot, ["commit", "-am", "upstream"]);
+    await expect(git(lease.path, ["rebase", "main"])).rejects.toThrow();
+    await expect(git(lease.path, ["symbolic-ref", "--quiet", "HEAD"])).rejects.toThrow();
+    const heads = ["rev-parse", "HEAD", "REBASE_HEAD", `refs/heads/${lease.branch}`];
+    const before = await git(lease.path, heads);
+    const index = await git(lease.path, ["ls-files", "--stage"]);
+    expect(unwrap(await service.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "active", dirty: true });
+    expect(unwrap(await service.release(sessionId, { retainForRestore: true }))).toMatchObject({ reason: "restorable", pathRemoved: true });
+    service.dispose();
+    const live = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await live.initialize({ retainSessionIds: [sessionId] }));
+    expect(unwrap(await live.acquire({ sessionId, cwd: fixture.repositoryRoot })).lease).toEqual(lease);
+    expect(await git(lease.path, heads)).toBe(before);
+    expect(await git(lease.path, ["ls-files", "--stage"])).toBe(index);
+    await writeFile(join(lease.path, "tracked.txt"), "resolved replay\n");
+    await git(lease.path, ["add", "tracked.txt"]);
+    await git(lease.path, ["-c", "core.editor=true", "rebase", "--continue"]);
+    expect((await git(lease.path, ["symbolic-ref", "--short", "HEAD"])).trim()).toBe(lease.branch);
+    expect(await git(lease.path, ["rev-parse", "HEAD^"])).toBe(await git(fixture.repositoryRoot, ["rev-parse", "main"]));
+    live.dispose();
+  });
+
+  test.each([false, true])("restores a running Git bisect across archival (no checkout %s)", { timeout: 35_000 }, async noCheckout => {
+    const fixture = await createRepositoryFixture();
+    const sessionId = "bisect-session";
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await service.initialize());
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd: fixture.repositoryRoot }));
+    const good = (await git(lease.path, ["rev-parse", "HEAD"])).trim();
+    await git(lease.path, ["commit", "--allow-empty", "-m", "intermediate"]);
+    await git(lease.path, ["commit", "--allow-empty", "-m", "bad"]);
+    const bad = await git(lease.path, ["rev-parse", "HEAD"]);
+    await git(lease.path, ["bisect", "start", ...(noCheckout ? ["--no-checkout"] : []), "HEAD", good]);
+    expect(await git(lease.path, ["status", "--porcelain"])).toBe("");
+    const revision = ["rev-parse", noCheckout ? "BISECT_HEAD" : "HEAD"];
+    const selected = await git(lease.path, revision);
+    const log = await git(lease.path, ["bisect", "log"]);
+    const refs = ["for-each-ref", "--format=%(refname) %(objectname)", "refs/bisect/"];
+    const marks = await git(lease.path, refs);
+    expect(unwrap(await service.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "active", dirty: true });
+    expect(unwrap(await service.release(sessionId, { retainForRestore: true }))).toMatchObject({ reason: "restorable", pathRemoved: true });
+    service.dispose();
+    await git(fixture.repositoryRoot, ["gc", "--prune=now"]);
+
+    const reopened = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await reopened.initialize({ retainSessionIds: [sessionId] }));
+    expect(unwrap(await reopened.acquire({ sessionId, cwd: fixture.repositoryRoot })).lease).toEqual(lease);
+    expect(await git(lease.path, revision)).toBe(selected);
+    expect(await git(lease.path, refs)).toBe(marks);
+    expect(await git(lease.path, ["bisect", "log"])).toBe(log);
+    await git(lease.path, ["bisect", "reset"]);
+    expect((await git(lease.path, ["symbolic-ref", "--short", "HEAD"])).trim()).toBe(lease.branch);
+    expect(await git(lease.path, ["rev-parse", "HEAD"])).toBe(bad);
+    reopened.dispose();
+  });
+
+  test("archives an unmerged index without operation markers", { timeout: 25_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    const sessionId = "unmerged-index";
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await service.initialize());
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd: fixture.repositoryRoot }));
+    const base = (await git(lease.path, ["rev-parse", "HEAD:tracked.txt"])).trim();
+    const theirs = (await git(lease.path, ["hash-object", "-w", "--stdin"], "index-only change\n")).trim();
+    await git(lease.path, ["update-index", "--index-info"], `0 ${"0".repeat(base.length)}\ttracked.txt\n100644 ${base} 1\ttracked.txt\n100644 ${theirs} 3\ttracked.txt\n`);
+    const unmerged = await git(lease.path, ["ls-files", "--unmerged"]);
+    expect(unmerged).toContain(`100644 ${theirs} 3\ttracked.txt`);
+    expect(unwrap(await service.release(sessionId, { retainForRestore: true }))).toMatchObject({ reason: "restorable", pathRemoved: true });
+    await expect(lstat(lease.path)).rejects.toMatchObject({ code: "ENOENT" });
+    await git(fixture.repositoryRoot, ["gc", "--prune=now"]);
+    unwrap(await service.acquire({ sessionId, cwd: fixture.repositoryRoot }));
+    expect(await git(lease.path, ["ls-files", "--unmerged"])).toBe(unmerged);
+    expect(await git(lease.path, ["cat-file", "-p", theirs])).toBe("index-only change\n");
+    service.dispose();
+  });
+
+  test("honors Git locks, late keep markers and the recorded recovery ref during operation recycling", { timeout: 35_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    const sessionId = "guarded-operation";
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await service.initialize());
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd: fixture.repositoryRoot }));
+    await git(fixture.repositoryRoot, ["commit", "--allow-empty", "-m", "merge candidate"]);
+    await git(lease.path, ["merge", "--no-ff", "--no-commit", "main"]);
+    const parent = await git(lease.path, ["rev-parse", "MERGE_HEAD"]);
+    const admin = (await git(lease.path, ["rev-parse", "--absolute-git-dir"])).trim();
+    await writeFile(join(admin, "index.lock"), "busy");
+    const archive = () => service.release(sessionId, { retainForRestore: true });
+    expectFailure(await archive(), "SESSION_CONFLICT");
+    expect(await git(lease.path, ["rev-parse", "MERGE_HEAD"])).toBe(parent);
+    await unlink(join(admin, "index.lock"));
+    let guardChecks = 0;
+    expect(unwrap(await service.release(sessionId, { retainForRestore: true }, async () => {
+      if (++guardChecks === 2) await writeFile(join(lease.path, ".worktree-keep"), "");
+      return true;
+    }))).toMatchObject({ reason: "keep", pathRemoved: false });
+    expect(unwrap(await service.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "active", dirty: true });
+    await unlink(join(lease.path, ".worktree-keep"));
+    expect(unwrap(await archive())).toMatchObject({ reason: "restorable", pathRemoved: true });
+    const ref = `refs/joko/worktree-operations/${lease.id}`;
+    const pin = (await git(fixture.repositoryRoot, ["rev-parse", ref])).trim();
+    await git(fixture.repositoryRoot, ["update-ref", "-d", ref, pin]);
+    expectFailure(await service.acquire({ sessionId, cwd: fixture.repositoryRoot }), "SESSION_CONFLICT");
+    await expect(lstat(lease.path)).rejects.toMatchObject({ code: "ENOENT" });
+    await git(fixture.repositoryRoot, ["update-ref", ref, pin, ""]);
+    unwrap(await service.acquire({ sessionId, cwd: fixture.repositoryRoot }));
+    expect(await git(lease.path, ["rev-parse", "MERGE_HEAD"])).toBe(parent);
+    service.dispose();
   });
 
   test("fails closed when a dirty archive loses its required owner ref", { timeout: 20_000 }, async () => {

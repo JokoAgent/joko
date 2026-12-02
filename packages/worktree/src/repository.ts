@@ -3,6 +3,7 @@ import { isAbsolute, resolve } from "node:path";
 import { WorktreeServiceError, isWorktreeServiceError } from "./errors.js";
 import { GitCommandError, runGit } from "./git.js";
 import { WorktreeOperationControl } from "./operation.js";
+import { hasGitOperation } from "./operation-checkout.js";
 import { pathInside, samePath, validateOrdinaryDirectory } from "./state.js";
 import {
   MAXIMUM_WORKTREE_SOURCE_REF_CHARACTERS,
@@ -302,7 +303,7 @@ export async function isWorktreeCompletelyClean(
   );
   if (status.stdout.trim() !== "") return false;
   const ignoredAndUntracked = await runGit(["clean", "-ndx"], path, control);
-  return ignoredAndUntracked.stdout.trim() === "";
+  return ignoredAndUntracked.stdout.trim() === "" && !(await hasGitOperation(path, control));
 }
 
 /** Git intentionally hides worktree changes behind skip-worktree and

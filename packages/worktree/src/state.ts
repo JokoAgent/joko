@@ -26,7 +26,19 @@ export type ManagedWorktreeStatus =
 
 export type ManagedWorktreeArchiveSnapshot =
   | { readonly kind: "clean"; readonly branchHeadSha: string }
-  | { readonly kind: "dirty"; readonly sha: string; readonly branchHeadSha: string };
+  | { readonly kind: "dirty"; readonly sha: string; readonly branchHeadSha: string }
+  | OperationCheckoutArchive;
+
+/** Git continues to own the interrupted operation in this exact linked checkout. */
+export interface OperationCheckoutArchive {
+  readonly kind: "operation";
+  readonly pinSha: string;
+  readonly branchHeadSha: string;
+  readonly headSha: string;
+  readonly detached: boolean;
+  readonly directoryId: string;
+  readonly gitDirectoryId: string;
+}
 
 export interface ManagedWorktreeOwnerRefTransition {
   readonly sha: string;
@@ -318,6 +330,9 @@ function validateEntry(value: unknown): ManagedWorktreeEntry {
   if (status === "preserved" && archiveSnapshot === undefined) {
     throw new WorktreeServiceError("STATE_CORRUPT", "A preserved worktree has no clean-or-dirty archive identity.");
   }
+  if (archiveSnapshot?.kind === "operation" && (status !== "preserved" || checkoutRemoval !== undefined)) {
+    throw new WorktreeServiceError("STATE_CORRUPT", "An interrupted Git checkout has incompatible removal state.");
+  }
   if (checkoutRemoval !== undefined && (archiveSnapshot === undefined || (status !== "preserved" && status !== "destroying"))) {
     throw new WorktreeServiceError("STATE_CORRUPT", "The pending checkout removal has no durable archive identity.");
   }
@@ -402,6 +417,16 @@ function validateArchiveSnapshot(value: unknown): ManagedWorktreeArchiveSnapshot
   }
   if (value["kind"] === "clean" && Object.keys(value).length === 2) {
     return { kind: "clean", branchHeadSha };
+  }
+  if (value["kind"] === "operation" && Object.keys(value).length === 7 && typeof value["detached"] === "boolean") {
+    const headSha = validateOptionalObjectId(value["headSha"]);
+    const pinSha = validateOptionalObjectId(value["pinSha"]);
+    const directoryId = value["directoryId"], gitDirectoryId = value["gitDirectoryId"];
+    const identity = /^\d+:[1-9]\d*:-?\d+$/u;
+    if (pinSha && headSha && typeof directoryId === "string" && identity.test(directoryId)
+      && typeof gitDirectoryId === "string" && identity.test(gitDirectoryId)) {
+      return { kind: "operation", pinSha, branchHeadSha, headSha, detached: value["detached"], directoryId, gitDirectoryId };
+    }
   }
   if (value["kind"] === "dirty" && Object.keys(value).length === 3
     && typeof value["sha"] === "string" && /^[a-f0-9]{40,64}$/u.test(value["sha"])) {
