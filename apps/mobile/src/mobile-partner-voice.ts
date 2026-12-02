@@ -205,6 +205,7 @@ export class MobilePartnerVoice {
         this.#current(owner);
         if (!snapshot.call || snapshot.call.endedAtMs !== undefined) { await this.end(); return; }
         this.#set({ ...this.#state, call: snapshot.call, history: snapshot.history });
+        if (snapshot.call.turns.some(turn => turn.role === "user" && !turn.complete && turn.text.trim())) this.keepTalking();
         for (const turn of snapshot.call.turns.slice(reviewedTurns)) {
           if (!turn.complete) break;
           reviewedTurns++;
@@ -263,7 +264,9 @@ export class MobilePartnerVoice {
     const owner = this.#owner;
     if (!owner) return;
     this.#owner = undefined; owner.abort.abort(); owner.discardInput?.(); this.keepTalking();
-    this.#set({ ...this.#state, phase: error ? "error" : "ended", muted: false, error });
+    const currentCall = this.#state.call;
+    this.#set({ ...this.#state, phase: error ? "error" : "ended", muted: false, error,
+      call: currentCall && { ...currentCall, turns: currentCall.turns.filter(turn => turn.complete) } });
     if (!owner.sentStart) return;
     const end = create(ControlDesktopVoiceConversationRequestSchema, { action: Action.END, sessionId: owner.partner.sessionId,
       sessionGeneration: owner.partner.generation, callId: owner.callId, operationId: owner.startId });

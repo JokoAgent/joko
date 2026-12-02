@@ -1,7 +1,30 @@
-import type { CarPlayBinding } from "./mobile-carplay-native";
+import type { DesktopVoiceCallRecord } from "@joko/contracts";
+import type { CarPlayBinding, CarPlayCaptions } from "./mobile-carplay-native";
 import type { MobilePartnerVoice, MobilePartnerVoiceTransport, VoicePartner } from "./mobile-partner-voice";
 
 type PortResolver = (connected: () => boolean, signal: AbortSignal) => Promise<MobilePartnerVoiceTransport | undefined>;
+
+export function carPlayCaptions(call?: DesktopVoiceCallRecord): CarPlayCaptions {
+  const items: CarPlayCaptions["items"] = [];
+  let liveDraft = "";
+  const handoffs = new Map(call?.handoffs.map(item => [item.inputId, item]));
+  for (const turn of call?.turns ?? []) {
+    if (turn.role === "user" && !turn.complete) { liveDraft = turn.text.trim(); continue; }
+    const handoff = handoffs.get(turn.id);
+    handoffs.delete(turn.id);
+    const text = turn.text.trim() || handoff?.text.trim();
+    if (!text && !handoff) continue;
+    const date = new Date(Number(turn.createdAtMs));
+    const time = turn.createdAtMs > 0n && Number.isFinite(date.getTime())
+      ? String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0") : undefined;
+    items.push({ id: turn.id, kind: turn.role, text: text ?? "", time, handoffState: handoff?.state,
+      failed: turn.role === "user" && turn.failed && !handoff ? "1" : undefined });
+  }
+  for (const item of handoffs.values()) {
+    if (item.text.trim()) items.push({ id: item.id, kind: "task", text: item.text.trim(), handoffState: item.state });
+  }
+  return { liveDraft, items: items.slice(-24).reverse() };
+}
 
 /** One native scene and one paired scope share the phone's call controller. */
 export class MobilePartnerCarPlay {
@@ -118,18 +141,20 @@ export class MobilePartnerCarPlay {
     const renderVersion = ++this.#renderVersion;
     const state = this.voice.state;
     const own = this.#port !== undefined && this.#port.ownerKey === this.voice.ownerKey;
-    let reason = this.#reason;
-    if (!reason && (!own && state.phase !== "ended" || !state.selection)) reason = state.phase === "error" ? "voiceFailed" : "configureVoice";
+    const active = own && this.voice.active;
+    const partner = active ? state.partner : undefined;
+    const selected = partner?.id ?? this.#selected;
+    const partners = partner && !this.#partners.some(row => row.id === partner.id) ? [...this.#partners, partner] : this.#partners;
+    let reason = active ? "" : this.#reason;
+    if (!active && !reason && (!own && state.phase !== "ended" || !state.selection)) reason = state.phase === "error" ? "voiceFailed" : "configureVoice";
     if (state.phase === "error" && state.partner?.id === this.#selected) reason = /permission/i.test(state.error ?? "") ? "microphone" : "voiceFailed";
     const phase = reason ? "unavailable" : state.phase === "speaking" || state.phase === "listening" ? state.phase :
       state.phase === "connecting" || state.phase === "reconnecting" ? "processing" : "ready";
-    const turns = own ? state.call?.turns.slice(-10).reverse() ?? [] : [];
     try {
-      await this.native.configure(scope, this.#partners.map(row => ({ id: row.id, name: row.name, hostOnline: "1" })), this.#selected, reason);
+      await this.native.configure(scope, partners.map(row => ({ id: row.id, name: row.name, hostOnline: "1" })), selected, reason);
       if (scope !== this.#scope || !this.connected || this.#renderVersion !== renderVersion) return;
       await Promise.all([this.native.update(scope, phase), this.native.setMuted(scope, own && state.muted),
-        this.native.setTranscript(scope, { liveDraft: "", items: turns.map(turn => ({ id: turn.id, kind: turn.role,
-          text: turn.text, handoffState: state.call?.handoffs.find(item => item.inputId === turn.id)?.state })) })]);
+        this.native.setTranscript(scope, carPlayCaptions(active ? state.call : undefined))]);
     } catch { /* iOS may disconnect the scene before Expo delivers the connection event. */ }
   }
   dispose() {

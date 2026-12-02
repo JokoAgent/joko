@@ -104,8 +104,9 @@ it('carries paired mobile audio over the host WebSocket and retires the original
     const control = (key: string, action: contract.DesktopVoiceConversationAction, input: MessageInitShape<typeof contract.ControlDesktopVoiceConversationRequestSchema> = {}) =>
       rpc.controlMobilePartnerVoice({ partnerId: profile.id, control: { sessionId: f.base.sessionId, sessionGeneration: f.base.sessionGeneration, action, callId, ...input } },
         { headers: { authorization: 'Bearer ' + key } });
-    let frames = 0, closed = false, credential = '';
+    let frames = 0, closed = false, credential = '', socket: WebSocket | undefined;
     f.server.on('connection', (peer, request) => {
+      socket = peer;
       credential = request.headers.authorization ?? '';
       peer.on('close', () => { closed = true; });
       peer.on('message', raw => {
@@ -136,10 +137,29 @@ it('carries paired mobile audio over the host WebSocket and retires the original
     const output = (await control(phone.authKey, A.REALTIME_READ, { audioSequence: 1n })).state;
     expect(frames).toBe(1); expect(output?.sampleRate).toBe(24_000);
     expect(output?.pcm).toEqual(Uint8Array.of(1, 0, 2, 0));
+    const emit = (event: object) => socket!.send(JSON.stringify(event));
+    emit({ type: 'response.output_audio_transcript.delta', response_id: 'reply', item_id: 'answer', delta: 'First ' });
+    emit({ type: 'response.output_audio_transcript.delta', response_id: 'reply', item_id: 'answer', delta: 'words' });
+    const snapshot = async () => (await control(phone.authKey, A.SNAPSHOT)).state?.call;
+    await vi.waitFor(async () => expect((await snapshot())?.turns).toMatchObject([{ role: 'assistant', text: 'First words', complete: false }]));
+    const assistantId = (await snapshot())!.turns[0]!.id;
+    expect((await control(phone.authKey, A.PROMOTE, { inputId: assistantId })).state?.call?.handoffs).toEqual([]);
+    expect((await control(other.authKey, A.SNAPSHOT)).state?.call).toBeUndefined();
+    emit({ type: 'response.output_audio_transcript.done', response_id: 'reply', item_id: 'answer' });
+    emit({ type: 'input_audio_buffer.committed', item_id: 'speaker' });
+    emit({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'speaker', delta: 'Hello' });
+    await vi.waitFor(async () => expect((await snapshot())?.turns).toMatchObject([
+      { id: assistantId, text: 'First words', complete: true }, { role: 'user', text: 'Hello', complete: false }]));
+    const userId = (await snapshot())!.turns[1]!.id;
+    expect((await control(phone.authKey, A.PROMOTE, { inputId: userId })).state?.call?.handoffs).toEqual([]);
+    expect(f.store.listRuns({ sessionId: f.base.sessionId })).toHaveLength(0);
+    emit({ type: 'conversation.item.input_audio_transcription.text', item_id: 'speaker', text: 'Replacement', stash: ' draft' });
+    await vi.waitFor(async () => expect((await snapshot())?.turns.at(-1)).toMatchObject({ id: userId, text: 'Replacement draft' }));
     f.connections.revoke(phone.connection.id);
     await expect(control(phone.authKey, A.REALTIME_INPUT, { ...input, audioSequence: 2n })).rejects.toBeDefined();
     await vi.waitFor(() => expect(closed).toBe(true), { timeout: 3000 });
-    expect((await control(other.authKey, A.SNAPSHOT)).state?.call?.endedAtMs).toBeDefined();
+    const ended = (await control(other.authKey, A.SNAPSHOT)).state?.call;
+    expect(ended?.endedAtMs).toBeDefined(); expect(ended?.turns).toMatchObject([{ id: assistantId, complete: true }]);
   } finally { await f.close(); partners.close(); }
 });
 
@@ -549,6 +569,39 @@ it('requires the private committed Desktop proof and never makes an ordinary bea
     expect((await f.control(contract.DesktopVoiceConversationAction.SNAPSHOT)).models).toHaveLength(1);
     f.connections.revoke(f.desktop.connection.id);
     await expect(f.control(contract.DesktopVoiceConversationAction.SNAPSHOT)).rejects.toBeDefined();
+  } finally { await f.close(); }
+});
+
+it('keeps recent public task messages in the call reference across progress, private messages and internal continuations', async () => {
+  const f = await fixture();
+  try {
+    const session = f.store.getSession(f.base.sessionId).descriptor;
+    const origin = { backendId: session.backendId, sessionId: session.id, targetId: session.targetId,
+      generation: session.binding.generation, traceId: 'call-history', emittedAt: Date.now() };
+    f.store.transaction(() => {
+      f.store.appendEvent({ ...origin, id: 'public-question', payload: {
+        type: 'message_complete', role: 'user', blocks: [],
+        acceptedInput: { text: 'Which branch?', disposition: 'prompt', images: [], files: [], mentions: [] } } });
+      f.store.appendEvent({ ...origin, id: 'public-reply', emittedAt: origin.emittedAt + 1, payload: {
+        type: 'message_complete', role: 'assistant', blocks: [{ kind: 'text', text: 'The release branch.' }] } });
+      for (let index = 0; index < 60; index++) {
+        const later = { ...origin, emittedAt: origin.emittedAt + index + 2 };
+        f.store.appendEvent({ ...later, id: `progress-${index}`, payload: { type: 'session_changed' } });
+        f.store.appendEvent({ ...later, id: `resume-${index}`, payload: { type: 'message_complete', role: 'user',
+          automaticContinuation: { recoveryId: `recovery-${index}` }, blocks: [{ kind: 'text', text: 'Resume internally' }] } });
+      }
+      f.store.appendEvent({ ...origin, id: 'private-reply', emittedAt: origin.emittedAt + 62, payload: {
+        type: 'message_complete', role: 'assistant', blocks: [{ kind: 'text', text: 'Private reply' }],
+        partnerPrivateOrigin: { messageId: 'message', threadId: 'thread', senderPartnerId: 'sender',
+          recipientPartnerId: 'recipient', senderDisplayName: 'Sender' } } });
+    });
+    await f.start();
+    await f.control(contract.DesktopVoiceConversationAction.SUBMIT, { callId: 'call-one', inputId: 'recap', text: 'Remind me.' });
+    await vi.waitFor(() => expect(f.infer).toHaveBeenCalledOnce());
+    const prompt = JSON.parse(f.infer.mock.calls[0]![1].user);
+    expect(JSON.parse(prompt.reference)).toEqual([
+      { role: 'user', text: 'Which branch?' }, { role: 'assistant', text: 'The release branch.' }
+    ]);
   } finally { await f.close(); }
 });
 
