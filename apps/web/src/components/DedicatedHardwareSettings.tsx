@@ -581,5 +581,6 @@ function message(t: Translator, key: string, fallback: string, values?: Readonly
     const translated = t(key as Parameters<Translator>[0], values);
     if (typeof translated === "string" && translated.length > 0 && translated !== key) return translated;
   } catch { /* Translation entries are added by the composition owner. */ }
-  return Object.entries(values ?? {}).reduce((value, [name, replacement]) => value.replaceAll(`{${name}}`, String(replacement)), fallback);
+  return fallback.replace(/\{([^{}]+)\}/gu, (placeholder, name: string) =>
+    values && Object.hasOwn(values, name) ? String(values[name]) : placeholder);
 }

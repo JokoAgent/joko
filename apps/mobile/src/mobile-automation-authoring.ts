@@ -385,7 +385,7 @@ export function applyMobileAutomationTemplate(
   const value = parameterValue.trim();
   if (template.parameter && !value) throw new Error(`Enter ${template.parameter.label.toLocaleLowerCase("en-US")}.`);
   const prompt = template.parameter === undefined
-    ? template.prompt : template.prompt.replaceAll(`{{${template.parameter.key}}}`, value);
+    ? template.prompt : template.prompt.replaceAll(`{{${template.parameter.key}}}`, () => value);
   return {
     ...draft,
     name: template.name,

@@ -289,7 +289,8 @@ function GroupComposer({ view, group, partners, controller, m, t, running, dropF
   useLayoutEffect(() => { const element = editor.current; if (element) { element.style.height = "auto"; element.style.height = `${Math.min(240, element.scrollHeight)}px`; } }, [text]);
   const send = () => { void view.action(async signal => {
     const { mentions, ambiguousLabels } = groupWire.inspectPartnerGroupMentions(text, { members: group.members, tracked: tracked.current });
-    if (ambiguousLabels[0]) throw new Error(m.ambiguousMention.replace("{name}", ambiguousLabels[0]));
+    const ambiguous = ambiguousLabels[0];
+    if (ambiguous) throw new Error(m.ambiguousMention.replace("{name}", () => ambiguous));
     const signature = JSON.stringify([text, division, files.map(item => [item.id, item.annotationStrokes]), mentions]);
     if (pending.current?.signature !== signature) pending.current = { id: view.api.newRequestId(), signature };
     const id = pending.current.id, attachments = [];

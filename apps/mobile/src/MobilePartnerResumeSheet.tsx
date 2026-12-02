@@ -33,7 +33,7 @@ export function MobilePartnerResumeSheet({ editor, colors, locale, onClose, onCh
   return <Modal visible animationType="slide" presentationStyle="pageSheet" allowSwipeDismissal={false} onRequestClose={close}>
     <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]} edges={["top", "bottom"]}>
       <View style={styles.header}>{action(m.close, close, foreground && editor.busy)}<Text accessibilityRole="header"
-        style={[styles.title, { color: colors.ink }]}>{m.title.replace("{name}", foreground ? state.profile?.displayName ?? editor.initial.displayName : "")}</Text></View>
+        style={[styles.title, { color: colors.ink }]}>{m.title.replace("{name}", () => foreground ? state.profile?.displayName ?? editor.initial.displayName : "")}</Text></View>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={[styles.body, { color: colors.muted }]}>{m.body}</Text>
         {foreground && editor.busy && <ActivityIndicator color={colors.accent} />}

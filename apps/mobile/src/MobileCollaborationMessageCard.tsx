@@ -36,7 +36,9 @@ export const MobileCollaborationMessageCard = memo(function MobileCollaborationM
   }, [ownerKey, blockKey]);
   useEffect(() => { if (!props.canOpen) { pending.current?.abort(); pending.current = undefined; setOpening(false); } }, [props.canOpen]);
   const title = (message.action === "create" ? copy.dispatchTitle : message.action === "batch" ? copy.batchTitle
-    : message.action === "send" ? copy.sendTitle : copy.reportTitle).replace("{name}", message.label).replace("{count}", String(message.count ?? 0));
+    : message.action === "send" ? copy.sendTitle : copy.reportTitle).replace(/\{(name|count)\}/gu,
+      (_placeholder, key: string) => key === "name" ? message.label : String(message.count ?? 0));
+  const reportSource = copy.reportSource.replace("{name}", () => message.label);
   const interactive = props.enabled && foreground, body = message.body.trim() ? message.body : undefined;
   const state = message.state;
   const stateLabel = state === undefined ? undefined : mobileMessage(locale, `tool.state.${state}`);
@@ -56,13 +58,13 @@ export const MobileCollaborationMessageCard = memo(function MobileCollaborationM
     finally { if (pending.current === controller) { pending.current = undefined; setOpening(false); } }
   };
   return <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-    {message.origin && <Pressable accessibilityRole="button" accessibilityLabel={copy.reportSource.replace("{name}", message.label)}
+    {message.origin && <Pressable accessibilityRole="button" accessibilityLabel={reportSource}
       accessibilityState={{ disabled: !interactive || !props.canOpen || opening }} disabled={!interactive || !props.canOpen || opening}
       onPress={() => void open()} style={styles.source}>
-      <Text style={[styles.caption, { color: props.canOpen ? colors.accent : colors.muted }]}>{copy.reportSource.replace("{name}", message.label)}</Text>
+      <Text style={[styles.caption, { color: props.canOpen ? colors.accent : colors.muted }]}>{reportSource}</Text>
       {opening && <ActivityIndicator size="small" color={colors.muted} />}
     </Pressable>}
-    {body ? <Pressable accessibilityRole="button" accessibilityLabel={(expanded ? copy.collapse : copy.expand).replace("{name}", title)}
+    {body ? <Pressable accessibilityRole="button" accessibilityLabel={(expanded ? copy.collapse : copy.expand).replace("{name}", () => title)}
       accessibilityState={{ expanded, disabled: !interactive }} disabled={!interactive} onPress={toggle} style={styles.heading}>{heading}</Pressable>
       : <View style={styles.heading}>{heading}</View>}
     {body && expanded && <Text selectable style={[styles.body, { color: colors.ink, borderColor: colors.border }]}>{body}</Text>}

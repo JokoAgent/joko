@@ -61,6 +61,7 @@ export function MobileAccountUsageSummary({ snapshot, modelId, modelScope, provi
   const stale = failed || snapshot !== undefined && mobileAccountUsageStale(snapshot, now);
   const extra = snapshot?.extraUsage;
   const credits = snapshot?.credits;
+  const plan = snapshot?.planType;
   const creditBalance = credits?.balance?.slice(0, 128);
   const creditsDepleted = credits?.unlimited !== true && credits?.hasCredits === false;
   const creditStatus = credits?.unlimited === true ? copy.unlimited : creditsDepleted ? copy.none
@@ -72,7 +73,7 @@ export function MobileAccountUsageSummary({ snapshot, modelId, modelScope, provi
   const known = (value: number | undefined): value is number => value !== undefined && Number.isFinite(value) && value >= 0;
   return <View accessibilityLabel={copy.title} style={[styles.card, { borderColor: colors.border }]}>
     <Text style={[styles.title, { color: colors.ink }]}>{copy.title}{providerName ? ` · ${providerName}` : ""}</Text>
-    {snapshot?.planType && <Text style={[styles.note, { color: colors.muted }]}>{copy.plan.replace("{plan}", snapshot.planType.slice(0, 512))}</Text>}
+    {plan && <Text style={[styles.note, { color: colors.muted }]}>{copy.plan.replace("{plan}", () => plan.slice(0, 512))}</Text>}
     {windows.map(row => <View key={row.id} style={styles.row}>
       <Text style={[styles.label, { color: colors.ink }]}>{[row.label,
         row.minutes === undefined ? row.id.endsWith("secondary") ? copy.secondary : copy.primary
