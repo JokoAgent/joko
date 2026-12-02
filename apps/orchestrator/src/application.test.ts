@@ -14,7 +14,7 @@ import { createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { OperationService, RemoteHostAuthenticationMode, RemoteHostService, RemoteHostStatus, SshKeyService } from "@joko/contracts";
 import { SshKeyManager, type ResolvedAgentAuthConnectorRequest } from "@joko/remote-ssh";
-import { VoiceDictionaryPeerStore } from "@joko/store";
+import { OperationalStore, VoiceDictionaryPeerStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -132,7 +132,7 @@ describe("Orchestrator application composition", () => {
     expect(memory.read(targetId, entry.id)).toEqual(entry);
   }, 60_000);
 
-  it("keeps a healthy Backend and the connection service available when Pi initialization fails", async () => {
+  it("dismisses old interactions before probing and keeps a healthy Backend and the connection service available when Pi initialization fails", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-application-pi-unavailable-"));
     const workspace = join(root, "workspace"), dataDirectory = join(root, "data");
     await mkdir(workspace, { recursive: true });
@@ -145,8 +145,31 @@ describe("Orchestrator application composition", () => {
       workspace: { id: "workspace-healthy-backend", root: workspace, displayName: "Healthy Backend", trusted: true },
       webDirectory: join(root, "no-web-build"), corsOrigins: []
     };
-    const failPi = vi.spyOn(PiBackendAdapter.prototype, "describe")
-      .mockRejectedValueOnce(new Error("controlled Pi session directory provisioning failure"));
+    const previous = new OperationalStore(config.databasePath);
+    try {
+      previous.upsertBackend({ id: "previous", displayName: "Previous Backend", adapterKind: "fixture", instanceGeneration: 1,
+        version: "fixture", health: "healthy", installationState: "installed", authenticationState: "not_required",
+        capabilities: new Map(), models: [], tools: [], diagnostics: [] });
+      previous.upsertTarget({ id: "previous-project", backendId: "previous", displayName: "Previous project", workspaceRoot: workspace,
+        trusted: true, managed: false });
+      previous.createSession({ id: "previous-task", backendId: "previous", targetId: "previous-project", title: "Previous task",
+        binding: { opaqueRef: "previous-native", generation: 1 }, pinned: false, archived: false, permissionMode: "ask", planMode: true,
+        fastMode: false, createdAt: 1, updatedAt: 1 });
+      previous.openInteraction({ sessionId: "previous-task", generation: 1, traceId: "before-restart", payload:
+        { id: "previous-plan", kind: "plan_review", title: "Review plan", markdown: "Review the plan.", choices: ["execute", "stay"] } });
+      expect(previous.findSessionAttention("previous-task")?.unread).toBe(true);
+    } finally { previous.close(); }
+    const reservations = vi.spyOn(OperationalStore.prototype, "reserveBackendInstanceGeneration");
+    const failure = "controlled Pi session directory provisioning failure";
+    let observedAtProbe: { status: string; unread: boolean; sameRevision: boolean } | undefined;
+    const failPi = vi.spyOn(PiBackendAdapter.prototype, "describe").mockImplementationOnce(async () => {
+      const owner = reservations.mock.contexts[0];
+      if (!(owner instanceof OperationalStore)) throw new Error("The Backend probe ran before the Store reserved its generation.");
+      const interaction = owner.getInteraction("previous-plan");
+      const attention = owner.getSessionAttention(interaction.sessionId);
+      observedAtProbe = { status: interaction.status, unread: attention.unread, sameRevision: interaction.revision === attention.revision };
+      throw new Error(failure);
+    });
     const healthyCodex = vi.spyOn(CodexBackendAdapter.prototype, "describe").mockResolvedValue({
       id: "codex", adapterKind: "codex", instanceGeneration: 1, displayName: "Codex", version: "fixture",
       health: "healthy", installationState: "installed", authenticationState: "not_required",
@@ -156,6 +179,9 @@ describe("Orchestrator application composition", () => {
     let server: Awaited<ReturnType<typeof createPublicServer>> | undefined;
     try {
       application = await createOrchestratorApplication(config);
+      expect(failPi).toHaveBeenCalledTimes(1);
+      await expect(failPi.mock.results[0]!.value).rejects.toThrow(failure);
+      expect(observedAtProbe).toEqual({ status: "dismissed", unread: false, sameRevision: true });
       expect(application.store.getBackend("pi").descriptor).toMatchObject({ health: "unavailable",
         error: { code: "BACKEND_INSTANCE_INITIALIZATION_FAILED", retryable: true } });
       expect(application.store.getBackend("codex").descriptor.health).toBe("healthy");
@@ -172,7 +198,7 @@ describe("Orchestrator application composition", () => {
       await application.restartBackend("pi");
       expect(application.store.getBackend("pi").descriptor).toMatchObject({ health: "healthy", instanceGeneration: 2 });
     } finally {
-      failPi.mockRestore(); healthyCodex.mockRestore();
+      reservations.mockRestore(); failPi.mockRestore(); healthyCodex.mockRestore();
       await server?.close();
       await application?.close();
       await rm(root, { recursive: true, force: true, maxRetries: 3 });
