@@ -150,11 +150,17 @@ export class TaskShareStore {
     if (item.sessionId !== author.sessionId || item.state !== "accepted" || original?.shareId !== author.shareId
       || original.memberId !== author.memberId || original.memberGeneration !== author.memberGeneration) throw new StoreError("Only your own pending input may be changed.");
   }
-  receipt(proof: TaskShareGuestProof, operationId: string, request: unknown): TaskShareActionReceipt | undefined {
+  receiptForMember(proof: TaskShareGuestProof, operationId: string): TaskShareActionReceipt | undefined {
     const author = this.author(proof);
     const receipt = this.store.findSetting<TaskShareActionReceipt>("service", SCOPE, `operation:${id(operationId)}`)?.value;
-    if (receipt && (receipt.format !== 1 || operationBodyHash(receipt.author) !== operationBodyHash(author)
-      || receipt.requestHash !== operationBodyHash(request))) throw new StoreError("The shared operation identity does not match its original request.");
+    if (receipt && (receipt.format !== 1 || receipt.operationId !== operationId || operationBodyHash(receipt.author) !== operationBodyHash(author))) {
+      throw new StoreError("The shared operation identity does not match its original request.");
+    }
+    return receipt;
+  }
+  receipt(proof: TaskShareGuestProof, operationId: string, request: unknown): TaskShareActionReceipt | undefined {
+    const receipt = this.receiptForMember(proof, operationId);
+    if (receipt && receipt.requestHash !== operationBodyHash(request)) throw new StoreError("The shared operation identity does not match its original request.");
     return receipt;
   }
   admit(proof: TaskShareGuestProof, operationId: string, request: unknown): TaskShareActionReceipt {

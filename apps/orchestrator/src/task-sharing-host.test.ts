@@ -146,6 +146,31 @@ it("replays only an exact durable member receipt and denies it immediately after
   await expect(f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, request, signal())).rejects.toThrow();
   expect(f.prepare).toHaveBeenCalledTimes(1);
 });
+it("replays an answered question only for its original member, request and operation", async () => {
+  const f = await fixture(), member = f.member("a"), other = f.member("b");
+  const question = f.store.openInteraction({ sessionId: "session", generation: 1, traceId: "ask", payload: {
+    id: "question", kind: "question", title: "Confirmation", prompt: "Continue?",
+    fields: [{ id: "answer", kind: "boolean", label: "Continue", required: true, defaultValue: false }]
+  } });
+  const answer = (operationId: string, value: boolean) => toBinary(contract.SubmitOperationRequestSchema,
+    create(contract.SubmitOperationRequestSchema, { operationId, mutation: { payload: { case: "resolveInteraction", value: {
+      interactionId: question.id, interactionGeneration: 1n, resolution: { decision: { case: "question", value: {
+        answers: [{ fieldId: "answer", value: { case: "boolean", value } }]
+      } } }
+    } } } }));
+  f.prepare.mockReturnValueOnce({ kind: "transactional", commit: store => {
+    store.resolveInteraction(question.id, 1, { kind: "question", answers: { answer: { kind: "boolean", value: true } } }, "answer");
+    return Uint8Array.of(7);
+  } });
+  const method = contract.TaskShareMethod.SUBMIT_OPERATION;
+  expect(Array.from(await f.host.invoke(member.lease, method, answer("answer", true), signal()))).toEqual([7]);
+  expect(f.store.getInteraction(question.id).status).toBe("resolved");
+  expect(Array.from(await f.host.invoke(member.lease, method, answer("answer", true), signal()))).toEqual([7]);
+  await expect(f.host.invoke(other.lease, method, answer("answer", true), signal())).rejects.toThrow();
+  await expect(f.host.invoke(member.lease, method, answer("answer", false), signal())).rejects.toThrow();
+  await expect(f.host.invoke(member.lease, method, answer("new-answer", true), signal())).rejects.toThrow();
+  expect(f.prepare).toHaveBeenCalledTimes(1);
+});
 it.each(["removed", "left"] as const)("requires a fresh invitation after a participant is %s", async status => {
   const f = await fixture(), original = f.member("a"), retained = f.member("b");
   const guest = createClient(contract.TaskSharingGuestService, createRouterTransport(router =>
@@ -186,6 +211,24 @@ it("rolls failed synchronous admission back and never repeats an admitted unknow
   await expect(f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, operation("unknown"), signal())).rejects.toThrow("lost native reply");
   await expect(f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, operation("unknown"), signal())).rejects.toThrow(/will not be replayed/);
   expect(f.prepare).toHaveBeenCalledTimes(2);
+});
+it("replays the completed native effect after the guest disconnects before receiving the reply", async () => {
+  const f = await fixture(), member = f.member("a");
+  const request = operation("disconnect-after-effect"), controller = new AbortController();
+  const result = Uint8Array.of(3, 4);
+  const execute = vi.fn(async () => {
+    controller.abort(new Error("Guest disconnected"));
+    return result;
+  });
+  f.prepare.mockReturnValueOnce({ kind: "effect", execute });
+  await expect(f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, request, controller.signal))
+    .rejects.toThrow("Guest disconnected");
+  f.host.release(member.lease);
+  const reconnected = f.host.authenticate(`TaskShareGuest ${member.secret}`);
+  const replayed = await f.host.invoke(reconnected, contract.TaskShareMethod.SUBMIT_OPERATION, request, signal());
+  expect(Array.from(replayed)).toEqual(Array.from(result));
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(f.prepare).toHaveBeenCalledTimes(1);
 });
 it("rejects a forged task, host-only mutation and late snapshot after membership retirement", async () => {
   const f = await fixture(), member = f.member("a");

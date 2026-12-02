@@ -176,10 +176,12 @@ export class TaskSharingHost {
       lease.assertCurrent(); signal.throwIfAborted(); return result;
     }
     const request = fromBinary(contract.SubmitOperationRequestSchema, requestBytes);
+    if (request.connectionId !== "" || !request.operationId) throw denied("Task guest operations cannot claim a node Connection.");
     const prepared = this.options.store.transaction(() => {
-      lease.assertCurrent(); this.assertMutation(lease, request);
+      lease.assertCurrent();
       const receipt = this.shares.receipt(lease.proof, request.operationId, requestBytes);
       if (receipt) return { receipt };
+      this.assertMutation(lease, request);
       const operation = this.options.runtime.prepareOperation(lease, request, inputTraceparent);
       this.shares.recordAuthor(request.operationId, lease.author);
       this.shares.admit(lease.proof, request.operationId, requestBytes);
@@ -193,13 +195,13 @@ export class TaskSharingHost {
     });
     if ("receipt" in prepared) return replay(prepared.receipt!);
     if ("response" in prepared) { prepared.afterCommit?.(); lease.assertCurrent(); return prepared.response!; }
+    let response: Uint8Array;
     try {
-      const response = await prepared.effect!(lease.author, AbortSignal.any([signal, lease.signal]));
+      response = await prepared.effect!(lease.author, AbortSignal.any([signal, lease.signal]));
       this.options.store.transaction(() => {
         lease.assertCurrent(); this.shares.settle(lease.proof, request.operationId, requestBytes,
           { status: "completed", responseHex: Buffer.from(response).toString("hex") });
       });
-      lease.assertCurrent(); signal.throwIfAborted(); return response;
     } catch (error) {
       // An admitted native effect is never automatically replayed, including
       // loss of its membership or request transport while settling.
@@ -207,6 +209,9 @@ export class TaskSharingHost {
         { status: "unknown", errorCode: "outcome_unknown" })); } catch { /* Revoked author cannot publish a receipt. */ }
       throw error;
     }
+    lease.assertCurrent();
+    signal.throwIfAborted();
+    return response;
   }
   leave(lease: TaskShareLease, operationId: string): { share: contract.TaskShare; member: contract.TaskShareMember } {
     const result = this.options.store.transaction(() => {
@@ -264,7 +269,6 @@ export class TaskSharingHost {
   }
   private origin(): string { return contract.taskShareOrigin(typeof this.options.origin === "string" ? this.options.origin : this.options.origin()); }
   private assertMutation(lease: TaskShareLease, request: contract.SubmitOperationRequest): void {
-    if (request.connectionId !== "" || !request.operationId) throw denied("Task guest operations cannot claim a node Connection.");
     const payload = request.mutation?.payload;
     if (!payload || !new Set(["sendInput", "resumeSession", "resumeQueue", "setSessionModel", "setSessionRuntime", "abortRun",
       "cancelQueueItem", "editQueueItem", "setQueueItemEditLock", "resolveInteraction"]).has(payload.case ?? "")) throw denied("This action requires the task owner.");

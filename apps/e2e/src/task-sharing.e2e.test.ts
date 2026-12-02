@@ -119,7 +119,9 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
     expect(queueItemFrom(await guestSubmit(visitorApi, joined.joinId, mutation, requestId, retryTrace)).queueItemId).toBe(item.queueItemId);
     const lockToken = randomUUID();
     item = queueItemFrom(await guestSubmit(visitorApi, joined.joinId, setQueueItemEditLockMutation(item, lockToken, true)));
-    item = queueItemFrom(await guestSubmit(visitorApi, joined.joinId, editQueuedInputMutation(item, "Edited guest draft", contract.QueueDeliveryMode.PROMPT, lockToken)));
+    const edit = editQueuedInputMutation(item, "Edited guest draft", contract.QueueDeliveryMode.PROMPT, lockToken);
+    const editId = randomUUID(), editReceipt = await guestSubmit(visitorApi, joined.joinId, edit, editId);
+    item = queueItemFrom(editReceipt);
     await guestSubmit(visitorApi, joined.joinId, setQueueItemEditLockMutation(item, lockToken, false));
     const ordinaryOperationId = randomUUID(), ordinaryItem = queueItemFrom(await submit(owner.clients.operation, owner.connectionId, sendInputMutation(sessionId, generation, "Owner pending"), ordinaryOperationId));
     await expect(invoke(visitorApi, joined.joinId, contract.TaskShareMethod.GET_OPERATION, { operationId: ordinaryOperationId }))
@@ -165,6 +167,8 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
     const currentControl = (await host.clients(owner.authKey).queue.getQueueControl({ sessionId })).queueControl!;
     await guestSubmit(visitorApi, joined.joinId, create(contract.OperationMutationSchema, { preconditions: [{ entity: { kind: contract.EntityKind.QUEUE_CONTROL, id: sessionId }, expectedRevision: currentControl.version!.revision }], payload: { case: "resumeQueue", value: { sessionId } } }));
     await waitFor(() => host!.clients(owner.authKey).run.getRun({ runId: item.runId }), response => response.run?.state === contract.RunState.SUCCEEDED, "original shared input to settle");
+    expect(await guestSubmit(visitorApi, joined.joinId, edit, editId)).toEqual(editReceipt);
+    await expect(guestSubmit(visitorApi, joined.joinId, edit)).rejects.toMatchObject({ code: Code.PermissionDenied });
     const batch = (await visitorApi.readJoinedTaskEvents({ joinId: joined.joinId, after: restored.resumeCursor, limit: 500 })).batch!;
     expect(batch.events.every(event => event.identity?.sessionId === sessionId)).toBe(true);
     expect(batch.resyncRequired).toBe(false);
@@ -174,6 +178,7 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
     expect(input?.identity?.trace).toMatchObject({ traceId: parentTrace.slice(3, 35), parentSpanId: parentTrace.slice(36, 52) });
     await ownerApi.removeTaskShareMember({ operationId: randomUUID(), shareId: share.shareId, memberId: joined.member!.memberId, memberGeneration: joined.member!.memberGeneration });
     await expect(visitorApi.getJoinedTaskSnapshot({ joinId: joined.joinId })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(guestSubmit(visitorApi, joined.joinId, edit, editId)).rejects.toMatchObject({ code: Code.PermissionDenied });
     await ownerApi.endTaskShare({ operationId: randomUUID(), shareId: share.shareId });
     expect((await host.clients(owner.authKey).session.getSession({ sessionId })).session?.sessionId).toBe(sessionId);
     expect(host.application.store.listSessions({ includeArchived: true }).filter(row => row.descriptor.id === sessionId)).toHaveLength(1);
@@ -251,9 +256,12 @@ it("uses the Host model runtime and all three current Interaction kinds through 
       const resolution = create(contract.InteractionResolutionSchema, { decision: text === "[permission]" ? { case: "permission", value: { decision: contract.PermissionDecisionKind.ALLOW_ONCE } }
         : text === "[question]" ? { case: "question", value: { answers: [{ fieldId: "continue", value: { case: "boolean", value: true } }] } }
         : { case: "planReview", value: { decision: contract.PlanReviewDecisionKind.EXECUTE } } });
-      await guestSubmit(visitorApi, joined.joinId, create(contract.OperationMutationSchema, { payload: { case: "resolveInteraction", value: {
-        interactionId: interaction.interactionId, interactionGeneration: interaction.version!.generation, resolution } } }));
+      const operationId = randomUUID();
+      const answer = create(contract.OperationMutationSchema, { payload: { case: "resolveInteraction", value: {
+        interactionId: interaction.interactionId, interactionGeneration: interaction.version!.generation, resolution } } });
+      const receipt = await guestSubmit(visitorApi, joined.joinId, answer, operationId);
       await waitFor(() => owner.clients.run.getRun({ runId }), response => response.run?.state === contract.RunState.SUCCEEDED, `${text} original run`);
+      expect(await guestSubmit(visitorApi, joined.joinId, answer, operationId)).toEqual(receipt);
     }
     expect(host.adapter().sendCalls).toHaveLength(3);
   } finally { await home?.close(); await host?.close(); }
