@@ -225,7 +225,7 @@ describe("AndroidAutomationRuntime service lifecycle", () => {
     await expect(runtime.listDevices()).resolves.toEqual([READY_DEVICE]);
     expect(adb.startServer).toHaveBeenCalledTimes(2);
     expect(listDevices).toHaveBeenCalledTimes(3);
-    expect(delay).toHaveBeenCalledWith(10, undefined);
+    expect(delay).toHaveBeenCalledWith(10, expect.any(AbortSignal));
     expect(delay).toHaveBeenCalledTimes(2);
   });
 
@@ -246,6 +246,30 @@ describe("AndroidAutomationRuntime service lifecycle", () => {
     const second = runtime.listDevices();
     release?.();
     await expect(Promise.all([first, second])).resolves.toEqual([[READY_DEVICE], [READY_DEVICE]]);
+    expect(listDevices).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a shared device enumeration alive when the first caller cancels", async () => {
+    let started!: () => void;
+    let release!: () => void;
+    const listing = new Promise<void>(resolve => { started = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const listDevices = vi.fn(async (signal?: AbortSignal) => {
+      started();
+      await gate;
+      signal?.throwIfAborted();
+      return [READY_DEVICE];
+    });
+    const runtime = new AndroidAutomationRuntime({ platform: "linux", adapter: adapter({ listDevices }), portProbe: async () => true });
+    const controller = new AbortController();
+    const cancelled = runtime.listDevices(controller.signal);
+    const remaining = runtime.listDevices();
+    await listing;
+    controller.abort();
+    release();
+
+    await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+    await expect(remaining).resolves.toEqual([READY_DEVICE]);
     expect(listDevices).toHaveBeenCalledTimes(1);
   });
 });
@@ -350,7 +374,7 @@ describe("AndroidAutomationRuntime devices and actions", () => {
   it("checks direct tap and swipe coordinates against the actual screen", async () => {
     const adb = adapter({
       listDevices: vi.fn(async () => [READY_DEVICE]),
-      snapshot: vi.fn(async () => snapshot(READY_DEVICE.serial))
+      snapshot: vi.fn(async () => { throw new Error("Screen capture unavailable."); })
     });
     const runtime = new AndroidAutomationRuntime({
       platform: "linux",
@@ -363,8 +387,16 @@ describe("AndroidAutomationRuntime devices and actions", () => {
     await expect(runtime.swipe({
       sessionId: "session-a",
       start: { x: 0, y: 0 },
+      end: { x: 1079, y: 2399 }
+    })).resolves.toMatchObject({ deviceSerial: READY_DEVICE.serial });
+    await expect(runtime.swipe({
+      sessionId: "session-a",
+      start: { x: 0, y: 0 },
       end: { x: 1080, y: 1 }
     })).rejects.toMatchObject({ code: "invalid_coordinate" });
+    expect(adb.swipe).toHaveBeenCalledTimes(1);
+    expect(adb.snapshot).not.toHaveBeenCalled();
+    await expect(runtime.tap({ sessionId: "session-a", elementIndex: 1 })).rejects.toMatchObject({ code: "invalid_node" });
   });
 
   it("never echoes text input and clears the calling session snapshot", async () => {

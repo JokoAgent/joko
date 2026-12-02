@@ -237,6 +237,36 @@ describe("Android ADB candidate resolution", () => {
     await resolver.resolve();
     expect(probe).toHaveBeenCalledTimes(2);
   });
+
+  it.each([true, false])("cancels the ADB lookup only when its final caller leaves (preparation %s)", async allowPreparation => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const probe = vi.fn(async (signal?: AbortSignal) => {
+      await gate;
+      signal?.throwIfAborted();
+      return "ADB 35";
+    });
+    const resolver = new AndroidAdbResolver({
+      platform: "linux", environment: {}, homeDirectory: "/home/tester", customPath: "/tools/adb",
+      pathExists: () => true, adapterFactory: () => adapter({ probe })
+    });
+    const first = new AbortController(), second = new AbortController();
+    const requests = Promise.allSettled([resolver.resolve(first.signal, { allowPreparation }), resolver.resolve(second.signal, { allowPreparation })]);
+    const shared = probe.mock.calls[0]?.[0];
+    first.abort();
+    expect(shared?.aborted).toBe(false);
+    second.abort();
+    expect(shared?.aborted).toBe(true);
+
+    const retry = resolver.resolve(undefined, { allowPreparation });
+    release();
+    expect(await requests).toEqual([
+      { status: "rejected", reason: expect.objectContaining({ name: "AbortError" }) },
+      { status: "rejected", reason: expect.objectContaining({ name: "AbortError" }) }
+    ]);
+    await expect(retry).resolves.toMatchObject({ version: "ADB 35" });
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
 });
 
 function adapter(overrides: Partial<AndroidAdbAdapter> = {}): AndroidAdbAdapter {

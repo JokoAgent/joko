@@ -9,6 +9,7 @@ import {
   type AndroidCommandRunner
 } from "./process-runner.js";
 import { redactAndroidOutput } from "./redaction.js";
+import { SharedAndroidQuery } from "./shared-query.js";
 import {
   AndroidAdbResolver,
   buildAndroidAdbCandidates,
@@ -129,7 +130,7 @@ export class AndroidAutomationRuntime {
   readonly #onActivityStateChange: ((state: AndroidRuntimeActivityState) => void) | undefined;
   readonly #snapshots = new Map<string, CachedSnapshot>();
   readonly #deviceTails = new Map<string, Promise<void>>();
-  #deviceQuery: Promise<readonly AndroidConnectedDevice[]> | undefined;
+  readonly #deviceQuery = new SharedAndroidQuery<readonly AndroidConnectedDevice[]>();
   #ownsServer = false;
   #serverOwner: AndroidAdbAdapter | undefined;
   #disposed = false;
@@ -338,16 +339,7 @@ export class AndroidAutomationRuntime {
 
   async listDevices(signal?: AbortSignal): Promise<readonly AndroidConnectedDevice[]> {
     this.#assertSupported();
-    if (signal?.aborted === true) throw abortError();
-    const existing = this.#deviceQuery;
-    if (existing !== undefined) return withSignal(existing, signal);
-    const query = this.#listDevicesNow(signal);
-    this.#deviceQuery = query;
-    try {
-      return await query;
-    } finally {
-      if (this.#deviceQuery === query) this.#deviceQuery = undefined;
-    }
+    return this.#deviceQuery.run(signal, shared => this.#listDevicesNow(shared));
   }
 
   async startServer(signal?: AbortSignal): Promise<{ readonly managedByRuntime: boolean }> {
@@ -485,10 +477,11 @@ export class AndroidAutomationRuntime {
       throw new AndroidRuntimeError("invalid_coordinate", "Swipe duration must be between zero and 60 seconds.");
     }
     return this.#enqueueDevice(device.serial, async () => {
-      const screen = await this.#screenForAction(sessionId, device.serial, input.signal);
+      const adapter = await this.#useAdapter(input.signal);
+      const screen = this.#freshSnapshot(sessionId, device.serial)?.snapshot.screen
+        ?? await adapter.readScreenSize(device.serial, input.signal);
       assertPointInScreen(input.start, screen);
       assertPointInScreen(input.end, screen);
-      const adapter = await this.#useAdapter(input.signal);
       this.#dropSnapshotsForSerial(device.serial);
       await adapter.swipe(device.serial, input.start, input.end, durationMs, input.signal);
       return { deviceSerial: device.serial, start: input.start, end: input.end, durationMs };
@@ -652,19 +645,6 @@ export class AndroidAutomationRuntime {
     const offline = devices.find((device) => device.state === "offline");
     if (offline !== undefined) throw new AndroidRuntimeError("device_offline", "Android device is offline.");
     throw new AndroidRuntimeError("no_device", "No Android device is connected.");
-  }
-
-  async #screenForAction(
-    sessionId: string,
-    serial: string,
-    signal?: AbortSignal
-  ): Promise<AndroidScreenState> {
-    const cached = this.#freshSnapshot(sessionId, serial);
-    if (cached !== undefined) return cached.snapshot.screen;
-    const adapter = await this.#useAdapter(signal);
-    const snapshot = await adapter.snapshot(serial, signal);
-    this.#snapshots.set(snapshotKey(sessionId, serial), { snapshot, capturedAt: this.#now() });
-    return snapshot.screen;
   }
 
   #freshSnapshot(sessionId: string, serial: string): CachedSnapshot | undefined {
@@ -991,16 +971,6 @@ function isLocalPortListening(port: number): Promise<boolean> {
     socket.once("connect", () => finish(true));
     socket.once("timeout", () => finish(false));
     socket.once("error", () => finish(false));
-  });
-}
-
-function withSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (signal === undefined) return promise;
-  if (signal.aborted) return Promise.reject(abortError());
-  return new Promise<T>((resolvePromise, reject) => {
-    const onAbort = (): void => reject(abortError());
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(resolvePromise, reject).finally(() => signal.removeEventListener("abort", onAbort)).catch(() => undefined);
   });
 }
 
