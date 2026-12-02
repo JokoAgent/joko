@@ -147,6 +147,7 @@ export function useDraftVoiceInput<T>(options: DraftVoiceInputOptions<T>) {
       const speakerApi = ownerWindow.jokoDesktop?.voiceSpeaker;
       const profileId = latest.current.controller.state.activeProfile?.id;
       const media = new VoiceInputMediaSession({
+        dictation: true,
         api: latest.current.controller, ownerWindow, subscribeMicrophoneRelease: window.jokoDesktop?.microphone?.onRelease,
         ...(speakerApi && profileId ? { speaker: { api: speakerApi, profileId } } : {}),
         onSpeakerNotice: notice => {

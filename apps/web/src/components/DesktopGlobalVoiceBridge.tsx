@@ -260,6 +260,7 @@ export function createDesktopGlobalVoiceSession(
 ): VoiceInputMediaSession {
   const locale = voiceInputLocale(preferences);
   return new VoiceInputMediaSession({
+    dictation: true,
     api: controller,
     ownerWindow: window,
     subscribeMicrophoneRelease: window.jokoDesktop?.microphone?.onRelease,

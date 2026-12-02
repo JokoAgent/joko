@@ -12,6 +12,7 @@ export const SPEECH_PROTOCOLS = [
 ] as const;
 export type SpeechProtocol = (typeof SPEECH_PROTOCOLS)[number];
 export type RealtimeProtocol = 'openai-realtime' | 'qwen-audio-realtime' | 'glm-realtime';
+export const OPENAI_REALTIME_SPEED = { min: 0.25, max: 1.5, default: 1.1 } as const;
 export function isRealtimeProtocol(value: string): value is RealtimeProtocol {
   return value === 'openai-realtime' || value === 'qwen-audio-realtime' || value === 'glm-realtime';
 }

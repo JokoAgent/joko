@@ -6,6 +6,7 @@ import type {
   VoiceInputSessionView
 } from "./model.js";
 import { randomUuid } from "./web-crypto.js";
+import { claimDictationMicrophone } from "./dictation-microphone.js";
 import { playVoiceInputCue } from "./voice-input-cue.js";
 import {
   WebAudioVoicePcmCapture,
@@ -57,6 +58,7 @@ export interface VoiceMediaPreferences {
 }
 
 export interface VoiceMediaSessionOptions {
+  readonly dictation?: boolean;
   readonly api: OperationApi;
   readonly ownerWindow: Window & typeof globalThis;
   readonly subscribeMicrophoneRelease?: (listener: () => void) => () => void;
@@ -89,6 +91,8 @@ const VOICE_MEDIA_ERROR_MESSAGES: Readonly<Record<VoiceMediaErrorCode, string>> 
  * values exist only in this instance and are never written to browser storage.
  */
 export class VoiceInputMediaSession {
+  private readonly dictation: boolean;
+  private releaseDictation?: () => void;
   private readonly ownerWindow: Window & typeof globalThis;
   private readonly subscribeMicrophoneRelease: VoiceMediaSessionOptions["subscribeMicrophoneRelease"];
   private readonly api: OperationApi;
@@ -128,6 +132,7 @@ export class VoiceInputMediaSession {
   private stopRequested = false;
 
   constructor(options: VoiceMediaSessionOptions) {
+    this.dictation = options.dictation === true;
     this.api = options.api;
     this.ownerWindow = options.ownerWindow;
     this.subscribeMicrophoneRelease = options.subscribeMicrophoneRelease;
@@ -176,6 +181,7 @@ export class VoiceInputMediaSession {
       const mimeType = selectVoiceMediaType(capability, this.MediaRecorderClass, this.pcmCaptureFactory !== undefined);
       const chunkDuration = boundedChunkDuration(capability);
       this.capability = capability;
+      if (this.dictation) this.releaseDictation = claimDictationMicrophone(this.ownerWindow);
       const stream = this.stream ?? await this.mediaDevices.getUserMedia({
           audio: {
             channelCount: 1,
@@ -512,6 +518,7 @@ export class VoiceInputMediaSession {
     this.trackCleanup.splice(0).forEach((cleanup) => cleanup());
     stopMediaStream(this.stream);
     this.stream = undefined;
+    this.releaseDictation?.(); this.releaseDictation = undefined;
     this.releaseSubscription?.();
     this.releaseSubscription = undefined;
   }

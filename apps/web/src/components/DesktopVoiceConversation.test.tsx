@@ -2,11 +2,12 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
-import { ControlDesktopVoiceConversationRequestSchema, ControlDesktopVoiceConversationResponseSchema, DesktopVoiceConversationAction as Action,
+import { ControlDesktopVoiceConversationRequestSchema, ControlDesktopVoiceConversationResponseSchema, DesktopRealtimeCaptureState as CaptureState, DesktopVoiceConversationAction as Action,
   DesktopVoiceConversationPreferenceSchema, type ControlDesktopVoiceConversationRequest } from '@joko/contracts';
 import { expect, it, vi } from 'vitest';
 import type { AppController } from '../controller.js';
 import type { SessionView } from '../model.js';
+import { claimDictationMicrophone } from '../dictation-microphone.js';
 import { WebAudioVoicePcmCapture } from '../voice-input-pcm.js';
 import { DesktopVoiceConversationPanel } from './DesktopVoiceConversation.js';
 
@@ -49,13 +50,17 @@ it('keeps the original save operation after a lost reply and restores focus when
   }
 });
 
-it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['button', 'glm-realtime']])('reports audible PCM on %s interruption of %s and releases the original call on window loss', async (trigger, protocol) => {
+it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['button', 'glm-realtime'],
+  ['missing gap receipt', 'openai-realtime'], ['mismatched gap receipt', 'openai-realtime']])('handles %s on the original %s capture and playback lease', async (trigger, protocol) => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const desktop = Object.getOwnPropertyDescriptor(window, 'jokoDesktop');
   const devices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
-  const track = { enabled: true, addEventListener: vi.fn(), stop: vi.fn() };
+  const track = { enabled: true, addEventListener: vi.fn<(name: string, listener: () => void) => void>(), stop: vi.fn() };
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
-  const getUserMedia = vi.fn(async () => stream);
+  const getUserMedia = vi.fn(async () => {
+    const next = { enabled: true, addEventListener: vi.fn<(name: string, listener: () => void) => void>(), stop: vi.fn() };
+    return { getTracks: () => [next], getAudioTracks: () => [next] };
+  }).mockResolvedValueOnce(stream);
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
   const decoded = new Float32Array(2400), pcm = new Uint8Array(4800);
   pcm.set([0, 64]);
@@ -68,6 +73,7 @@ it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['b
     createBuffer = allocateBuffer;
     createBufferSource() { return output; }
     async resume() {}
+    async suspend() {}
     async close() {}
   });
   const capture = vi.spyOn(WebAudioVoicePcmCapture.prototype, 'start').mockImplementation(async (_stream, publish) => {
@@ -89,11 +95,14 @@ it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['b
       const firstAudio = request.action === Action.REALTIME_READ && request.audioSequence === 1n;
       if (request.action === Action.REALTIME_READ && !firstAudio) await new Promise<void>(resolve => { finishRead = resolve; });
       const speechStarted = trigger === 'speech start' && request.action === Action.REALTIME_READ && request.audioSequence === 2n;
+      const gapFrame = trigger === 'button' && protocol === 'openai-realtime' && request.action === Action.REALTIME_INPUT && request.audioSequence === 2n;
+      const badReceipt = trigger.endsWith('gap receipt') && request.action === Action.REALTIME_INPUT;
       return toBinary(ControlDesktopVoiceConversationResponseSchema, create(ControlDesktopVoiceConversationResponseSchema, {
         preference, realtimeModels: [{ ...selection, protocolLocked: true, displayName: 'Realtime', providerName: 'My key' }],
-        ...(callId ? { call: { callId, kind: 'realtime' } } : {}), audioSequence: request.audioSequence,
+        ...(callId ? { call: { callId, kind: 'realtime' } } : {}), audioSequence: badReceipt && trigger === 'mismatched gap receipt' ? 99n : request.audioSequence,
         ...(firstAudio ? { pcm, realtimePlayback: { itemId: 'speaking', contentIndex: 1, sampleOffset: 4800 } } : {}),
-        ...(speechStarted ? { audioInterrupted: true, interruptThroughResponse: 1 } : {}), sampleRate: 24_000, accepted: true
+        ...(speechStarted ? { audioInterrupted: true, interruptThroughResponse: 1 } : {}), sampleRate: 24_000, accepted: !gapFrame && !badReceipt,
+        ...(gapFrame || badReceipt && trigger === 'mismatched gap receipt' ? { realtimeReconnecting: true } : {})
       }));
     } }
   } });
@@ -110,11 +119,20 @@ it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['b
     await act(async () => button('Start call').click());
     expect(getUserMedia).toHaveBeenCalledOnce(); expect(capture).toHaveBeenCalledOnce();
     const input = requests.find(row => row.action === Action.REALTIME_INPUT)!;
+    if (trigger.endsWith('gap receipt')) {
+      await vi.waitFor(() => expect(requests.find(row => row.action === Action.END)?.callId).toBe(input.callId));
+      expect(track.stop).toHaveBeenCalledOnce(); expect(requests.filter(row => row.action === Action.REALTIME_INPUT)).toHaveLength(1);
+      return;
+    }
     expect(input).toMatchObject({ callId, sessionId: 'owner-task', sessionGeneration: 4n, audioSequence: 1n });
     expect(Array.from(input.microphonePcm)).toEqual([42, 0]);
     expect(allocateBuffer).toHaveBeenCalledWith(1, 2400, 24_000);
     expect(decoded[0]).toBe(0.5); expect(output.start).toHaveBeenCalledOnce();
     await act(async () => button('Mute microphone').click()); expect(track.enabled).toBe(false);
+    if (trigger === 'button') {
+      await act(async () => finishRead());
+      expect(requests.filter(row => row.action === Action.REALTIME_READ).at(-1)?.realtimeCaptureState).toBe(CaptureState.MUTED);
+    }
     audioTime = 0.05;
     if (trigger === 'button') await act(async () => button('Interrupt reply').click());
     else await act(async () => finishRead());
@@ -122,6 +140,22 @@ it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['b
     expect(requests.find(row => row.action === Action.INTERRUPT)).toMatchObject({ callId: input.callId,
       realtimePlayback: { itemId: 'speaking', contentIndex: 1, sampleOffset: 6000 } });
     expect(requests.find(row => row.action === Action.INTERRUPT)?.interruptThroughResponse).toBe(trigger === 'button' ? undefined : 1);
+    if (trigger === 'button' && protocol === 'openai-realtime') {
+      expect(track.stop).toHaveBeenCalledOnce();
+      await act(async () => button('Resume listening').click());
+      const current = (await getUserMedia.mock.results[1]!.value).getTracks()[0]!;
+      const endTrack = current.addEventListener.mock.calls.find((args: readonly unknown[]) => args[0] === 'ended')![1];
+      await act(async () => { endTrack(); await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(3)); });
+      let releaseDictation!: () => void;
+      await act(async () => { releaseDictation = claimDictationMicrophone(window); });
+      expect(document.body.textContent).toContain('Dictation is using the microphone.');
+      await act(async () => finishRead());
+      expect(requests.filter(row => row.action === Action.REALTIME_READ).at(-1)?.realtimeCaptureState).toBe(CaptureState.DICTATION);
+      await act(async () => { releaseDictation(); await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(4)); });
+      expect(requests.filter(row => row.action === Action.START)).toHaveLength(1);
+      expect(requests.find(row => row.action === Action.END)).toBeUndefined();
+      expect(requests.filter(row => row.action === Action.REALTIME_INPUT).map(row => row.audioSequence)).toEqual([1n, 2n, 3n, 4n]);
+    }
     await act(async () => release());
     expect(track.stop).toHaveBeenCalledOnce(); expect(detach).toHaveBeenCalledOnce();
     expect(requests.find(row => row.action === Action.END)?.callId).toBe(input.callId);
@@ -139,16 +173,35 @@ it.each([
 ] as const)('uses the %s for controls, voice discovery, preview and saved selections', async (_label, speedSupport, expectedSpeed) => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const before = Object.getOwnPropertyDescriptor(window, 'jokoDesktop');
+  const devices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+  const getUserMedia = vi.fn(), schedule = vi.fn();
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+  vi.stubGlobal('AudioContext', class {
+    state = 'running'; destination = {}; get currentTime() { return performance.now() / 1000; }
+    createBuffer() { return { getChannelData: () => new Float32Array(2) }; }
+    createBufferSource() { return { connect() {}, start: schedule }; }
+    async resume() {} async close() {}
+  });
   const requests: ControlDesktopVoiceConversationRequest[] = [];
+  let previewCall = '', previewReads = 0;
   let preference = create(DesktopVoiceConversationPreferenceSchema, { revision: 0n, sentencePlayback: true,
     conversation: { backendId: 'backend', providerId: 'provider', modelId: 'tts-1', protocol: 'openai', voice: 'alloy', speed: 3 },
-    playback: { backendId: 'backend', providerId: 'provider', modelId: 'tts-1', protocol: 'openai', voice: 'nova', speed: 3 } });
+    playback: { backendId: 'backend', providerId: 'provider', modelId: 'tts-1', protocol: 'openai', voice: 'nova', speed: 3 },
+    realtime: { backendId: 'backend', providerId: 'provider', modelId: 'custom-realtime', protocol: 'openai-realtime', voice: 'marin' } });
   Object.defineProperty(window, 'jokoDesktop', { configurable: true, value: { voiceConversation: { control: vi.fn(async (_serverId: string, bytes: Uint8Array) => {
     const request = fromBinary(ControlDesktopVoiceConversationRequestSchema, bytes);
     requests.push(request);
-    if (request.action === Action.START) throw new Error('The controlled preview stops before capturing audio.');
+    if (request.action === Action.START) {
+      if (request.selection?.protocol !== 'openai-realtime') throw new Error('The controlled TTS preview stops before playback.');
+      previewCall = request.callId;
+    }
+    if (request.action === Action.END && request.callId === previewCall) previewCall = '';
     if (request.action === Action.SAVE_PREFERENCE) preference = create(DesktopVoiceConversationPreferenceSchema, { ...request.preference!, revision: 1n });
     return toBinary(ControlDesktopVoiceConversationResponseSchema, create(ControlDesktopVoiceConversationResponseSchema, { preference,
+      ...(previewCall ? { call: { callId: previewCall, kind: 'playback' } } : {}),
+      ...(request.action === Action.SPEAK ? { accepted: true, sampleRate: 24_000 } : {}),
+      ...(request.action === Action.READ_SPEECH ? { pcm: previewReads++ ? new Uint8Array() : Uint8Array.of(1, 0, 2, 0), speechDone: previewReads > 1 } : {}),
+      realtimeModels: [{ backendId: 'backend', providerId: 'provider', modelId: 'custom-realtime', displayName: 'Realtime', providerName: 'My BYOK', protocol: 'openai-realtime' }],
       models: [{ backendId: 'backend', providerId: 'provider', modelId: 'tts-1', displayName: 'Speech', providerName: 'My BYOK', protocol: 'openai',
         protocolLocked: true, ...(speedSupport ? { speedSupport } : {}) }], voices: { source: 'provider', voices: [] } }));
   }) } } });
@@ -168,15 +221,43 @@ it.each([
     }
     await act(async () => button('Load voices').click());
     expect(requests.find(request => request.action === Action.VOICES)?.selection?.speed).toBe(expectedSpeed);
-    await act(async () => button('Preview voice').click());
+    const previewIn = (legend: string) => {
+      const field = [...document.querySelectorAll('fieldset')].find(row => row.querySelector('legend')?.textContent === legend)!;
+      return [...field.querySelectorAll('button')].find(row => row.textContent === 'Preview voice')!;
+    };
+    await act(async () => previewIn('Conversation voice').click());
     expect(requests.find(request => request.action === Action.START)?.selection?.speed).toBe(expectedSpeed);
+    const slider = document.querySelector<HTMLInputElement>('fieldset input[type=range]')!;
+    expect([slider.min, slider.max, slider.value]).toEqual(['0.25', '1.5', '1.1']);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(slider, '1.35');
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => previewIn('Two-way realtime voice').click());
+    const preview = requests.filter(request => request.action === Action.START).at(-1)!;
+    expect(preview).toMatchObject({ playbackOnly: true,
+      selection: { backendId: 'backend', providerId: 'provider', modelId: 'custom-realtime', protocol: 'openai-realtime', voice: 'marin', speed: 1.35 } });
+    await act(async () => { await vi.waitFor(() => expect(requests.some(row => row.callId === preview.callId && row.action === Action.END)).toBe(true)); });
+    expect(requests.filter(row => row.callId === preview.callId).map(row => row.action)).toEqual([
+      Action.START, Action.SPEAK, Action.READ_SPEECH, Action.READ_SPEECH, Action.END,
+    ]);
+    expect(getUserMedia).not.toHaveBeenCalled(); expect(schedule).toHaveBeenCalledOnce();
+    expect(requests.some(request => request.action === Action.REALTIME_INPUT)).toBe(false);
     await act(async () => button('Save voice settings').click());
     const saved = requests.find(request => request.action === Action.SAVE_PREFERENCE);
     expect(saved).toBeDefined();
     expect(saved!.preference!.conversation!.speed).toBe(expectedSpeed);
     expect(saved!.preference!.playback!.speed).toBe(expectedSpeed);
+    expect(saved!.preference!.realtime!.speed).toBeCloseTo(1.35);
+    await act(async () => button('Speech settings').click());
+    const protocol = [...document.querySelectorAll<HTMLSelectElement>('fieldset select')].find(select => select.value === 'openai-realtime')!;
+    await act(async () => { protocol.value = 'qwen-audio-realtime'; protocol.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(document.querySelector('fieldset input[type=range]')).toBeNull();
+    await act(async () => button('Save voice settings').click());
+    expect(requests.filter(request => request.action === Action.SAVE_PREFERENCE).at(-1)?.preference?.realtime?.speed).toBeUndefined();
   } finally {
-    await act(async () => root.unmount()); container.remove();
+    await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals();
     if (before) Object.defineProperty(window, 'jokoDesktop', before); else delete (window as { jokoDesktop?: unknown }).jokoDesktop;
+    if (devices) Object.defineProperty(navigator, 'mediaDevices', devices); else Reflect.deleteProperty(navigator, 'mediaDevices');
   }
 });

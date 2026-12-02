@@ -1,6 +1,6 @@
 import type { DesktopSpeechModel, DesktopSpeechSelection } from '@joko/contracts';
 import { create } from '@bufbuild/protobuf';
-import { DesktopSpeechModelSchema } from '@joko/contracts';
+import { DesktopSpeechModelSchema, OPENAI_REALTIME_SPEED } from '@joko/contracts';
 import type { OperationalStore } from '@joko/store';
 import type { CredentialModelRoute, ModelRouteCatalog } from '../personalization-inference.js';
 import { SPEECH_PROTOCOLS, isCosyVoiceHttpModel, isQwenAudioHttpModel, isQwenHttpModel, isSpeechSpeedSupported, type SpeechProtocol } from './protocol.js';
@@ -10,6 +10,7 @@ import { isRealtimeProtocol, officialRealtimeProtocol, type RealtimeProtocol } f
 
 export interface RealtimeConnection {
   readonly url: string; readonly headers: Readonly<Record<string, string>>; readonly protocol: RealtimeProtocol;
+  readonly speed?: number;
 }
 export function realtimeHeaders(input: Readonly<Record<string, string>>, authorization: string): Record<string, string> {
   const headers = Object.fromEntries(Object.entries(input).filter(([name]) =>
@@ -70,12 +71,17 @@ export class SpeechModelCatalog {
       if (!route?.authorization && !route?.headers['x-api-key']) return [];
       const protocol = officialRealtimeProtocol(apiBase(route.baseUrl), row.modelId);
       return [create(DesktopSpeechModelSchema, { ...row, displayName: row.displayName ?? row.modelId, providerName: row.providerName ?? row.providerId,
-        ...(protocol ? { protocol } : {}), protocolLocked: !!protocol, speedSupport: { case: 'speedUnsupported', value: true } })];
+        ...(protocol ? { protocol, speedSupport: protocol === 'openai-realtime'
+          ? { case: 'speedRange' as const, value: { min: OPENAI_REALTIME_SPEED.min, max: OPENAI_REALTIME_SPEED.max } }
+          : { case: 'speedUnsupported' as const, value: true } } : {}), protocolLocked: !!protocol })];
     });
   }
   resolveRealtime(selection: SpeechSelection): { connection: RealtimeConnection; assertCurrent(): void } {
     const route = this.routes.resolve(selection, { purpose: 'audio_realtime' });
-    if (!route || !isRealtimeProtocol(selection.protocol) || selection.speed !== undefined || !normalizeSpeechVoiceId(selection.voice)) throw new Error('model_unavailable');
+    if (!route || !isRealtimeProtocol(selection.protocol) || !normalizeSpeechVoiceId(selection.voice)) throw new Error('model_unavailable');
+    const speed = selection.speed;
+    if (speed !== undefined && (selection.protocol !== 'openai-realtime' || !Number.isFinite(speed)
+      || speed < OPENAI_REALTIME_SPEED.min || speed > OPENAI_REALTIME_SPEED.max)) throw new Error('model_unavailable');
     const url = apiBase(route.baseUrl), fixed = officialRealtimeProtocol(url, selection.modelId);
     if ((fixed && fixed !== selection.protocol) || !fixed && (selection.protocol === 'glm-realtime' || url.hostname === 'open.bigmodel.cn'
       || url.hostname === 'api.openai.com' || url.hostname.endsWith('.aliyuncs.com'))) throw new Error('model_unavailable');
@@ -85,7 +91,8 @@ export class SpeechModelCatalog {
     url.pathname = fixed === 'qwen-audio-realtime' ? '/api-ws/v1/realtime' : (url.pathname.replace(/\/+$/, '') || '/v1') + '/realtime';
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     if (fixed !== 'glm-realtime') url.searchParams.set('model', selection.modelId);
-    return { connection: { url: url.href, headers, protocol: selection.protocol }, assertCurrent: () => {
+    return { connection: { url: url.href, headers, protocol: selection.protocol,
+      ...(speed === undefined ? {} : { speed: Math.round(speed * 100) / 100 }) }, assertCurrent: () => {
       const generation = this.routes.realtimeGeneration ? this.routes.realtimeGeneration(selection)
         : this.routes.resolve(selection, { purpose: 'audio_realtime' })?.generationId;
       if (generation !== route.generationId) throw new Error('connection_changed');
