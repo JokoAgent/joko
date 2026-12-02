@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { assertPairedReportBinding, pairedReportStillAuthorized } from "./paired-worker-controller.js";
 import { sessionReferenceMessage, truncateUnicodeText } from "./session-reference-text.js";
-import { capabilityNames, codexRetryProgressKind, portableSessionNativeFormat, queuePauseForStopReason, supportedExtraDirectoryAccessModes, taskMessageReferenceHref, validInputMessageReferences } from "@joko/contracts";
+import { capabilityNames, codexRetryProgressKind, portableSessionNativeFormat, queuePauseForStopReason, supportedExtraDirectoryAccessModes, supportsConversationOutput, taskMessageReferenceHref, validInputMessageReferences } from "@joko/contracts";
 import { MAXIMUM_EDITABLE_PLAN_LENGTH, modelPricesWithOverride, NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD, NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD,
   parseNativeModelUsage, parseNativeUsageRequests, type ModelPriceOverride } from "@joko/core";
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
@@ -1769,7 +1769,7 @@ export class SessionHost {
     return this.#store.listBackends().flatMap(({ descriptor: backend }) => {
       if (backend.health === "unavailable" || !["installed", "update_available"].includes(backend.installationState)
         || backend.capabilities.get("input.text")?.supported !== true || backend.capabilities.get("model.switch")?.supported !== true) return [];
-      return backend.models.filter(model => this.providerAuthenticationAvailable(backend.id, model.providerId)
+      return backend.models.filter(model => supportsConversationOutput(model) && this.providerAuthenticationAvailable(backend.id, model.providerId)
         && this.#modelRoutingEnabled(backend.id, model.providerId, model.modelId)).map(model => ({
           id: JSON.stringify([backend.id, model.providerId, model.modelId]), backendId: backend.id, providerId: model.providerId, modelId: model.modelId,
           effort: backend.capabilities.get("model.effort")?.supported === true ? model.thinkingLevels[0] ?? "" : "", fastMode: false,
@@ -1788,7 +1788,7 @@ export class SessionHost {
     if (!this.#backendEnabled(backendId) || backend.health === "unavailable"
       || !["installed", "update_available"].includes(backend.installationState)
       || backend.capabilities.get("input.text")?.supported !== true) return [];
-    return (catalog ?? backend.models).filter(model => this.providerAuthenticationAvailable(backendId, model.providerId)
+    return (catalog ?? backend.models).filter(model => supportsConversationOutput(model) && this.providerAuthenticationAvailable(backendId, model.providerId)
       && this.#modelRoutingEnabled(backendId, model.providerId, model.modelId));
   }
 
@@ -7795,8 +7795,12 @@ export class SessionHost {
     const backend = this.#store.getBackend(durable.descriptor.backendId).descriptor;
     this.assertProviderAuthenticationAvailable(backend.id, profile.providerId);
     const changes = runtimeProfileChanges(current, profile);
-    if (changes.model && !this.#modelRoutingEnabled(backend.id, profile.providerId, profile.modelId)) {
-      throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The pending model was disabled before it could be applied.");
+    if (changes.model) {
+      const selected = (this.sessionModelOptions(durable) ?? backend.models).find(model =>
+        model.providerId === profile.providerId && model.modelId === profile.modelId);
+      if (selected && !supportsConversationOutput(selected) || !this.#modelRoutingEnabled(backend.id, profile.providerId, profile.modelId)) {
+        throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The pending model is unavailable for new task routes.");
+      }
     }
     this.assertSessionRuntimeProfileCapabilities(backend, changes);
     const lease = this.beginActiveBackendSideEffect(sessionId, active);
@@ -8597,10 +8601,10 @@ export class SessionHost {
       ? undefined
       : (this.sessionModelOptions(stored) ?? backend.models).find((candidate) =>
           candidate.providerId === providerId && candidate.modelId === modelId);
-    if (hasProvider && selectedModel === undefined) {
+    if (hasProvider && (selectedModel === undefined || modelChanged && !supportsConversationOutput(selectedModel))) {
       throw turnOverrideError(
         "SESSION_MODEL_UNAVAILABLE",
-        "The selected task model is not present in the current Backend catalog."
+        "The selected model is unavailable for this task."
       );
     }
     if (providerId !== undefined) this.assertProviderAuthenticationAvailable(backend.id, providerId);
@@ -8820,10 +8824,10 @@ export class SessionHost {
       ? undefined
       : (this.sessionModelOptions(stored) ?? backend.models).find((candidate) =>
           candidate.providerId === effectiveProviderId && candidate.modelId === effectiveModelId);
-    if (hasProvider && effectiveModel === undefined) {
+    if (hasProvider && (effectiveModel === undefined || modelChanged && !supportsConversationOutput(effectiveModel))) {
       throw turnOverrideError(
         "TURN_OVERRIDE_MODEL_UNAVAILABLE",
-        "The requested per-turn model is not present in the current Backend catalog."
+        "The requested model is unavailable for this turn."
       );
     }
     if (
@@ -15219,7 +15223,7 @@ export class SessionHost {
       return input;
     }
     const candidates = backend.models.filter((model) => {
-      return this.providerAuthenticationAvailable(backendId, model.providerId)
+      return supportsConversationOutput(model) && this.providerAuthenticationAvailable(backendId, model.providerId)
         && this.#modelRoutingEnabled(backendId, model.providerId, model.modelId);
     });
     if (backend.models.length === 0) {
@@ -15229,7 +15233,7 @@ export class SessionHost {
       return input;
     }
     if (candidates.length === 0) {
-      throw modelAccessUnavailable("Every available model for this Backend is disabled for new tasks.");
+      throw modelAccessUnavailable("No enabled conversation model is available for a new task on this Backend.");
     }
     const configured = this.#sessionRuntimeFallbackContext(backendId).explicitDefault;
     const nativeDefault = configured ?? backend.models[0]!;
@@ -15335,10 +15339,10 @@ export class SessionHost {
     const selectedModel = hasProvider && hasModel
       ? backend.models.find((model) => model.providerId === input.providerId && model.modelId === input.modelId)
       : undefined;
-    if (hasProvider && selectedModel === undefined) {
+    if (hasProvider && (selectedModel === undefined || !supportsConversationOutput(selectedModel))) {
       throw new JokoError({
         code: "MODEL_ROUTE_UNAVAILABLE",
-        message: "The selected model does not belong to this Backend instance.",
+        message: "This Backend does not offer the selected model for conversation.",
         phase: "capability",
         retryable: true,
         stateMayHaveChanged: false,

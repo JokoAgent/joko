@@ -468,6 +468,8 @@ export interface ProviderModel {
   readonly contextWindowDisplayOnly?: true;
   readonly maxOutputTokensSource?: "declared" | "estimated";
   readonly supportsImages: boolean;
+  /** Outputs delivered by this route. Native chat adapters default to text. */
+  readonly outputModalities?: readonly ("text" | "image" | "audio")[];
   /** Explicit catalog denial used by tool-dependent routing; absence remains unknown. */
   readonly supportsTools?: boolean;
   /** Catalog default only; clients may keep an owner-scoped visibility override. */

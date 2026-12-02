@@ -2077,6 +2077,35 @@ describe("SessionHost", () => {
     });
   });
 
+  it("admits only conversation outputs for new model routes and preserves an existing task after its catalog changes", async () => {
+    const speech = { ...PI_LIKE_PROFILE.models[0]!, outputModalities: ["audio"] as const, declaredOutputModalities: ["text", "audio"] };
+    const mixed = { ...PI_LIKE_PROFILE.models[1]!, declaredOutputModalities: ["image", "text"] };
+    const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE, models: [speech, mixed] });
+    const f = await createFixture(adapter);
+    const createNative = vi.spyOn(adapter, "createSession");
+    const input = { connection: f.connection, targetId: "target-one", title: "Outputs", fastMode: false, permissionMode: "ask" as const, planMode: false };
+    const speechRoute = { providerId: speech.providerId, modelId: speech.modelId };
+    expect(f.host.listSelectableTaskModels(adapter.id).map(model => model.modelId)).toEqual([mixed.modelId]);
+    expect(f.host.appDefaultModelChoices().map(model => model.modelId)).toEqual([mixed.modelId]);
+    await expect(f.host.createSession({ ...input, operationId: "reject-speech-task", ...speechRoute }))
+      .rejects.toMatchObject({ storedError: { code: "MODEL_ROUTE_UNAVAILABLE", stateMayHaveChanged: false } });
+    expect(createNative).not.toHaveBeenCalled();
+    const { value: { sessionId } } = await f.host.createSession({ ...input, operationId: "default-chat" });
+    const binding = f.store.getSession(sessionId).descriptor.binding;
+    expect(createNative).toHaveBeenCalledWith(expect.objectContaining({ providerId: mixed.providerId, modelId: mixed.modelId }), expect.anything());
+    await expect(f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: 0, patch: speechRoute }))
+      .rejects.toMatchObject({ code: "ROUTE_UNAVAILABLE" });
+    await expect(f.host.applySessionSettings(sessionId, speechRoute)).rejects.toMatchObject({ publicError: { code: "SESSION_MODEL_UNAVAILABLE" } });
+    const prompt = { text: "Continue the original task", images: [], files: [], mentions: [], disposition: "prompt" as const };
+    expect(() => f.host.enqueueInput({ operationId: "reject-speech-turn", connection: f.connection, sessionId, prompt, overrides: speechRoute }))
+      .toThrow(expect.objectContaining({ publicError: expect.objectContaining({ code: "TURN_OVERRIDE_MODEL_UNAVAILABLE" }) }));
+    f.store.upsertBackend({ ...f.store.getBackend(adapter.id).descriptor, models: [speech, { ...mixed, declaredOutputModalities: ["audio"] }] });
+    expect(f.host.listSelectableTaskModels(adapter.id)).toEqual([]);
+    const queued = f.host.enqueueInput({ operationId: "keep-admitted-model", connection: f.connection, sessionId, prompt });
+    await eventually(() => f.store.getQueueItem(queued.value.queueItemId).state === "completed");
+    expect(f.store.getSession(sessionId).descriptor).toMatchObject({ providerId: mixed.providerId, modelId: mixed.modelId, binding });
+  });
+
   it("explicitly selects an enabled route when the published catalog has already removed disabled defaults", async () => {
     const enabledModel = PI_LIKE_PROFILE.models.find((model) =>
       model.providerId === "vision" && model.modelId === "multimodal")!;
@@ -2150,6 +2179,20 @@ describe("SessionHost", () => {
       planMode: false
     })).rejects.toMatchObject({ storedError: { code: "MODEL_ACCESS_DISABLED", stateMayHaveChanged: false } });
     expect(createNative).not.toHaveBeenCalled();
+  });
+
+  it("leaves an unrestricted non-switching native default to its Backend", async () => {
+    const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE,
+      models: [{ ...PI_LIKE_PROFILE.models[0]!, declaredOutputModalities: ["audio"] }],
+      capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "model.switch"
+        ? { key: capability.key, supported: false, reason: "upstream_missing" as const } : capability) });
+    const f = await createFixture(adapter), createNative = vi.spyOn(adapter, "createSession");
+    await f.host.createSession({ operationId: "use-opaque-native-default", connection: f.connection,
+      targetId: "target-one", title: "Native default", fastMode: false, permissionMode: "ask", planMode: false });
+    const input = createNative.mock.calls[0]?.[0];
+    expect(input).toBeDefined();
+    expect(input?.providerId).toBeUndefined();
+    expect(input?.modelId).toBeUndefined();
   });
 
   it("rejects a new native child when its inherited route cannot be proven enabled", async () => {

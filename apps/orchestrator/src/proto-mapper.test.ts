@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { piProviderModel, type PiManagedModel } from "@joko/adapter-pi";
+import { ModelOutputModality } from "@joko/contracts";
 import { CapabilitySupport, PermissionMode, ProviderApiCompatibility, ProviderConfigurationField, WorkspaceLocationSchema, capabilityNames } from "@joko/contracts";
 import { AuthenticationState, BackgroundTaskState, CompactionState, ContextRebuildReason, EventSchema, InlineTextRangeSchema, InputContentSchema, InputMentionRangeSchema, InstallationState, InteractionState, MessageInputDelivery, ModelPriceSource, QueueSourceKind, ResourceUsageActivity, ReviewFreshnessState, RetryState, RunState, ScheduleExecutionMode, ScheduleFireSource, ScheduleRunPhase, ScheduleSessionMode, ToolCallOutputMode } from "@joko/contracts";
 import type { EventPayload, PiEventMetadata, PromptInput, ProviderModel, RunUsageSummary, SubagentRunDetail, SubagentTranscriptEntry } from "@joko/core";
@@ -177,6 +179,25 @@ describe("proto mapper", () => {
       proto.payload.kind.value.userInputAccepted = true;
       proto.payload.kind.value.collaborationReportOrigin!.workerSessionId = "lead";
       expect(() => fromProtoEvent(proto)).toThrow(ProtoMappingError);
+    }
+  });
+  it("publishes effective conversation and speech outputs separately from the Provider declaration", () => {
+    const provider = { id: "owner", api: "openai-completions" as const, baseUrl: "https://provider.example/v1", models: [] };
+    const project = (model: PiManagedModel) => toProtoModelDescriptor("pi", piProviderModel(provider, model));
+    const mixed = ["text", "audio", "image"];
+    const chat = project({ id: "mixed", mode: "chat", declaredOutputModalities: mixed });
+    expect(chat.outputModalities).toEqual([ModelOutputModality.TEXT]);
+    expect(chat.declaredModalities?.output?.values).toEqual(mixed);
+    const speech = project({ id: "synth", mode: "audio_speech", declaredOutputModalities: mixed });
+    expect(speech.outputModalities).toEqual([ModelOutputModality.AUDIO]);
+    expect(speech.declaredModalities?.output?.values).toEqual(mixed);
+    expect(project({ id: "tts-1" }).outputModalities).toEqual([ModelOutputModality.AUDIO]);
+    expect(project({ id: "custom/tts-1" }).outputModalities).toEqual([ModelOutputModality.TEXT]);
+    expect(project({ id: "future", declaredOutputModalities: ["new-modality"] }).outputModalities).toEqual([ModelOutputModality.TEXT]);
+    for (const declared of [[], ["image"], ["audio"], ["video"], ["embedding"]]) {
+      const wire = project({ id: "explicit", declaredOutputModalities: declared });
+      expect(wire.outputModalities).toEqual([]);
+      expect(wire.declaredModalities?.output?.values).toEqual(declared);
     }
   });
   it("preserves declared model metadata presence, exact effort defaults and estimated capacities", () => {

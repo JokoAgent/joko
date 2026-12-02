@@ -30,6 +30,15 @@ const models = [
 ] as const;
 
 describe("session runtime control", () => {
+  it("resolves an unqualified model to a conversation source and keeps the bound route for an axis-only change", () => {
+    const speech = { ...models[0]!, providerId: "speech", modelId: "shared", outputModalities: ["audio"] as const };
+    const text = { ...models[1]!, modelId: "shared" };
+    const options = { baseline, current: baseline, models: [speech, text], fastModeSupported: false };
+    expect(resolveSessionRuntimeProfile({ ...options, patch: { modelId: "shared" } })).toMatchObject({ providerId: text.providerId });
+    expect(resolveSessionRuntimeProfile({ ...options, patch: { providerId: speech.providerId, modelId: "shared" } })).toBeUndefined();
+    expect(resolveSessionRuntimeProfile({ ...options, current: { ...baseline, providerId: "speech", modelId: "shared" }, patch: { effort: "high" } }))
+      .toMatchObject({ providerId: "speech", modelId: "shared", effort: "high" });
+  });
   it("retains Ultrafast only on a route that explicitly advertises that speed", () => {
     const supported = { ...models[0], supportsUltrafastMode: true };
     expect(resolveSessionRuntimeProfile({ baseline, current: baseline, patch: { fastMode: "ultrafast" }, models: [supported], fastModeSupported: true }))

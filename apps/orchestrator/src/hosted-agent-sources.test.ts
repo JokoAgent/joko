@@ -19,7 +19,7 @@ import { DevicePeerOwner } from "./device-peer-owner.js";
 import { HostedAgentExchange } from "./hosted-agent-exchange.js";
 import { HostedAgentSources } from "./hosted-agent-sources.js";
 import { decodeHostedAgentOpen, decodeHostedAgentInvocation, decodeHostedAgentReply, encodeHostedAgentValue } from "./hosted-agent-wire.js";
-import { toProtoBackend, toProtoCapability } from "./proto-mapper.js";
+import { toProtoBackend, toProtoCapability, toProtoModelDescriptor } from "./proto-mapper.js";
 import { RemoteExecutionRouter } from "./remote-execution-router.js";
 import { RemoteWorkspaceService } from "./remote-workspace-service.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
@@ -79,7 +79,8 @@ it("preserves a paired Source's remote project authority and follows an adopted 
               ],
               providers: [{ providerId: "provider", displayName: "Provider", connected: true, remoteInvocationEnabled: true,
                 models: [{ backendId: "device-pi", key: { providerId: "provider", modelId: "model" }, displayName: "Model",
-                  api: "openai-completions", contextWindowTokens: 32_768n, maximumOutputTokens: 1_024n, inputModalities: [contract.ModelInputModality.TEXT] }] }] }]
+                  api: "openai-completions", contextWindowTokens: 32_768n, maximumOutputTokens: 1_024n, inputModalities: [contract.ModelInputModality.TEXT],
+                  outputModalities: [contract.ModelOutputModality.TEXT] }] }] }]
           }));
         case contract.HostedAgentPeerMethod.GROUP_SCHEDULING_STATE: {
           const request = fromBinary(contract.GetProviderSchedulingStateRequestSchema, bytes);
@@ -489,9 +490,13 @@ it("publishes actual paired native sources, retains paused and offline choices, 
         toProtoCapability({ key: "permission.modes", supported: true, options: ["ask", "acceptEdits", "auto", "bypassPermissions"] })
       ], providers: [{ providerId: "provider", displayName: "Provider", connected: true, remoteInvocationEnabled: remoteEnabled,
         models: [{ backendId: "native-sdk", key: { providerId: "provider", modelId: "native-model" }, displayName: "Model", logicalId: "stable-model", api: "openai-responses",
-          contextWindowTokens: 32768n, contextWindowMaxTokens: 262144n, maximumOutputTokens: 1024n, inputModalities: [contract.ModelInputModality.TEXT], description: "Native model description",
+          contextWindowTokens: 32768n, contextWindowMaxTokens: 262144n, maximumOutputTokens: 1024n, inputModalities: [contract.ModelInputModality.TEXT],
+          outputModalities: [contract.ModelOutputModality.TEXT], description: "Native model description",
           displayThinkingLevels: ["low", "high"], defaultVisible: false, declaredSupportsFastMode: false, referenceApi: "openai-responses",
-          inputCostMicrosPerMillion: 2500000n, currencyCode: "USD", priceSource: contract.ModelPriceSource.UPSTREAM }] }] };
+          inputCostMicrosPerMillion: 2500000n, currencyCode: "USD", priceSource: contract.ModelPriceSource.UPSTREAM },
+          ...([["speech", [contract.ModelOutputModality.AUDIO]], ["empty", []], ["future", [99 as contract.ModelOutputModality]]] as const)
+            .map(([modelId, outputs]) => ({ backendId: "native-sdk", key: { providerId: "provider", modelId }, displayName: modelId,
+              api: "openai-responses", outputModalities: [...outputs] }))] }] };
       return toBinary(contract.GetHostedAgentCatalogResponseSchema, create(contract.GetHostedAgentCatalogResponseSchema, {
         format: 1, remoteControlEnabled: true, backends: malformed ? [backend, { ...backend, backendId: "invalid", providers: backend.providers }] : [backend]
       }));
@@ -529,13 +534,17 @@ it("publishes actual paired native sources, retains paused and offline choices, 
     expect(descriptor.providers?.[0]?.displayName).toBe("Provider · Native Agent · Native computer");
     expect(descriptor.models[0]).toMatchObject({ logicalId: "stable-model", displayThinkingLevels: ["low", "high"], defaultVisible: false,
       contextWindow: 32768, contextWindowMax: 262144, declaredSupportsFastMode: false, cost: { input: 2.5 }, pricing: { source: "upstream", currencyCode: "USD" } });
+    expect(descriptor.models.map(model => [model.modelId, toProtoModelDescriptor(id, model).outputModalities])).toEqual([
+      ["native-model", [contract.ModelOutputModality.TEXT]], ["speech", [contract.ModelOutputModality.AUDIO]], ["empty", []], ["future", []]
+    ]);
+    expect(host.listSelectableTaskModels(id).map(model => model.modelId)).toEqual(["native-model"]);
     expect(host.currentAdapter(id)?.id).toBe(id); expect(sources.modelAvailable(id, "provider", "native-model")).toBe(true);
     expect(await host.currentAdapter(id)!.inferNativeText!({ backendInstanceGeneration: descriptor.instanceGeneration, providerId: "provider", modelId: "native-model",
       system: "Private reply", user: "Hello", maxTokens: 256, purpose: "memory_tidy", timeoutMs: 12 * 60_000, signal: new AbortController().signal,
       assertCurrent() {}, assertModelAllowed(providerId, modelId) { expect([providerId, modelId]).toEqual(["provider", "native-model"]); } })).toBe("Source isolated reply");
     expect(inferred).toBe(1); expect(store.listSessions()).toEqual([]);
     remoteEnabled = false; await sources.refresh(controller);
-    expect(sources.modelAvailable(id, "provider", "native-model")).toBe(false); expect(store.getBackend(id).descriptor.models).toHaveLength(1);
+    expect(sources.modelAvailable(id, "provider", "native-model")).toBe(false); expect(store.getBackend(id).descriptor.models).toHaveLength(4);
     remoteEnabled = true; malformed = true; await sources.refresh(controller);
     expect(store.listBackends()).toHaveLength(1); expect(sources.modelAvailable(id, "provider", "native-model")).toBe(false);
     malformed = false; await sources.refresh(controller); expect(sources.modelAvailable(id, "provider", "native-model")).toBe(true);

@@ -283,13 +283,17 @@ it("selects a live brand route directly or as one slot in a manual group and rec
   vi.spyOn(f.groups, "sources").mockImplementation(() => directory().map(source => source.providerId === "test" && source.backendId !== "third-backend"
     ? { ...source, brand: "openai", providerName: "OpenAI", models: [
       ...source.models.map(model => secondEffort && source.backendId === f.second.id ? { ...model, thinkingLevels: [...model.thinkingLevels, "catalog-extra"] } : model),
-      { ...source.models[0]!, modelId: "speech-only", declaredOutputModalities: ["audio"] }
+      { ...source.models[0]!, modelId: "speech-only", declaredOutputModalities: ["audio"] },
+      { ...source.models[0]!, modelId: "synth", outputModalities: ["audio"] as const, declaredOutputModalities: ["text", "audio"] },
+      { ...source.models[0]!, modelId: "new-format", declaredOutputModalities: ["upstream-format"] }
     ] } : source));
   const owner = createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(contract.ProviderGroupService,
     createProviderGroupConnectService(f.groups.connectOptions(() => ({ id: "owner", management: true, trust: "owner", assertCurrent() {} }))))));
   const list = await owner.listTaskModelGroups({});
   expect(list.config?.groups).toHaveLength(0);
   expect(list.sources.some(row => row.source?.modelId === "speech-only")).toBe(false);
+  expect(list.sources.some(row => row.source?.modelId === "synth")).toBe(false);
+  expect(list.sources.some(row => row.source?.modelId === "new-format")).toBe(true);
   const automatic = list.automaticGroups.find(group => group.candidates[0]?.source?.modelId === "text")!;
   const route = automatic.candidates[0]!.source!;
   expect(route).toMatchObject({ providerRouteId: "provider-family/openai", backendId: "", providerId: "", modelId: "text" });
