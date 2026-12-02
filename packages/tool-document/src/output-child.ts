@@ -74,14 +74,13 @@ async function assertApproval(): Promise<void> {
   await new Promise<void>((accept, reject) => {
     process.once("message", (message: unknown) => {
       if (message !== null && typeof message === "object" && "approved" in message && message.approved === true) accept();
-      else reject(new WriterError("PATH_NOT_ALLOWED", "The external document approval was retired."));
+      else reject(new WriterError("PATH_NOT_ALLOWED", "The document output is no longer authorized."));
     });
     process.send?.({ checkApproval: true });
   });
 }
 
 async function enterApprovedParent(request: WriterRequest): Promise<BigIntStats> {
-  await assertApproval();
   let parent = "";
   let identity = await fs.lstat(".", { bigint: true });
   if (String(identity.dev) !== request.rootDev || String(identity.ino) !== request.rootIno) {
@@ -105,7 +104,6 @@ async function enterApprovedParent(request: WriterRequest): Promise<BigIntStats>
 }
 
 async function assertApprovedTarget(request: WriterRequest, identity: BigIntStats): Promise<void> {
-  await assertApproval();
   await assertParent(request, identity);
   let version: string | null = null;
   try {
@@ -129,6 +127,7 @@ async function write(request: WriterRequest): Promise<boolean> {
   if (bytes.length === 0 || bytes.length > 64 * 1024 * 1024 || bytes.toString("base64") !== request.bytesBase64) {
     throw new WriterError("OUTPUT_FAILED", "Document writer bytes are invalid.");
   }
+  await assertApproval();
   const approvedParent = request.approvedTargetVersion === undefined ? undefined : await enterApprovedParent(request);
   if (approvedParent === undefined) await enterParent(request);
   const staging = `.joko-document-${randomUUID()}.tmp`;
@@ -144,6 +143,7 @@ async function write(request: WriterRequest): Promise<boolean> {
     } finally {
       await handle.close();
     }
+    await assertApproval();
     if (approvedParent === undefined) await assertParent(request);
     else await assertApprovedTarget(request, approvedParent);
     if (request.overwrite && request.approvedTargetVersion !== null) {
