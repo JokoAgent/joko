@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
+import { createServer, Server, type ListenOptions } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -123,10 +123,35 @@ describe("Voice dictionary peer authority and exchange", () => {
     expect(() => manager.subscribe(() => undefined)).toThrow(/unavailable/u);
   });
 
+  it("keeps the configured invitation port when the kernel would assign it to LAN discovery", async () => {
+    const f = await localFixture("listener-port"), reservation = await reserveListenerPort();
+    const port = reservation.port, multicastPort = await temporaryMulticastPort();
+    const manager = new VoiceDictionaryPeerManager({ ...f.options, enableLan: true, transportFactory: options =>
+      createVoiceDictionaryPeerTransport({ ...options, multicastInterface: "127.0.0.1", multicastPort }, f.peers, true) });
+    cleanups.push(reservation.release, () => manager.close());
+    await manager.initialize();
+    manager.configureListener(manager.status().configurationRevision, { listenPort: port, host: "127.0.0.1", port });
+    const listen = Server.prototype.listen;
+    let claimed = false;
+    const allocator = vi.spyOn(Server.prototype, "listen").mockImplementation(function(this: Server, ...args: unknown[]) {
+      const options = args[0] as ListenOptions | undefined;
+      if (options?.port === port) claimed = true;
+      else if (options?.port === 0 && !claimed) args[0] = { ...options, port };
+      return Reflect.apply(listen, this, args) as Server;
+    });
+    try {
+      await reservation.release();
+      await manager.setEnabled(f.dictionary.snapshot().revision, true);
+      expect(JSON.parse(await manager.invitation())).toMatchObject({ nodeId: f.options.nodeId, port });
+    } finally { allocator.mockRestore(); }
+  });
+
   it("coalesces concurrent durable exchanges when LAN and direct routes coexist and retains LAN sharing after clearing direct routes", { timeout: 25_000 }, async ({ onTestFailed }) => {
     const first = await localFixture("coexisting-first");
     const second = await localFixture("coexisting-second");
-    const [firstPort, secondPort] = await temporaryListenerPorts();
+    const [firstListener, secondListener] = await Promise.all([reserveListenerPort(), reserveListenerPort()]);
+    cleanups.push(firstListener.release, secondListener.release);
+    const firstPort = firstListener.port, secondPort = secondListener.port;
     const multicastPort = await temporaryMulticastPort();
     const startupErrors: string[] = [];
     onTestFailed(() => console.error("LAN/direct startup diagnostics:", { multicastPort, startupErrors }));
@@ -163,8 +188,8 @@ describe("Voice dictionary peer authority and exchange", () => {
     firstManager.configureListener(firstManager.status().configurationRevision, { listenPort: firstPort, host: "127.0.0.1", port: firstPort });
     secondManager.configureListener(secondManager.status().configurationRevision, { listenPort: secondPort, host: "127.0.0.1", port: secondPort });
     first.dictionary.addManualTerm(first.dictionary.snapshot().revision, "Initial shared state");
-    await firstManager.setEnabled(first.dictionary.snapshot().revision, true);
-    await secondManager.setEnabled(second.dictionary.snapshot().revision, true);
+    await firstListener.release(); await firstManager.setEnabled(first.dictionary.snapshot().revision, true);
+    await secondListener.release(); await secondManager.setEnabled(second.dictionary.snapshot().revision, true);
     // Neither owner has an explicit peer route yet; real multicast discovery stays on this host's loopback interface.
     await waitUntil(() => firstManager.status().candidates.some((value) => value.nodeId === second.options.nodeId) &&
       secondManager.status().candidates.some((value) => value.nodeId === first.options.nodeId), 7_000);
@@ -658,25 +683,18 @@ async function temporaryMulticastPort(): Promise<number> {
   }
 }
 
-async function temporaryListenerPorts(): Promise<readonly [number, number]> {
-  const servers = [createServer(), createServer()];
-  try {
-    const ports = await Promise.all(servers.map((server) => new Promise<number>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
-        const address = server.address();
-        if (address === null || typeof address === "string") reject(new Error("A temporary TCP listener did not expose its port."));
-        else resolve(address.port);
-      });
-    })));
-    return [ports[0]!, ports[1]!];
-  } finally {
-    await Promise.all(servers.map((server) => new Promise<void>((resolve, reject) => {
-      if (!server.listening) { resolve(); return; }
-      server.close((error) => { if (error === undefined) resolve(); else reject(error); });
-    })));
-  }
+async function reserveListenerPort() {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "0.0.0.0", () => { server.off("error", reject); resolve(); });
+  });
+  const release = async () => {
+    if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  };
+  const address = server.address();
+  if (!address || typeof address === "string") { await release(); throw new Error("Missing TCP listener port."); }
+  return { port: address.port, release };
 }
 
 async function lanFixture(name: string, multicastPort: number) {
