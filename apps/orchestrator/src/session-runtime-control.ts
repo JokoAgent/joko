@@ -1,4 +1,5 @@
 import type { ProviderModel } from "@joko/core";
+import { supportsConversationOutput } from "@joko/contracts";
 
 export type SessionRuntimeMutationSource = "agent" | "fallback";
 
@@ -266,11 +267,14 @@ export function resolveSessionRuntimeProfile(input: {
   let providerId = requestedProvider === null
     ? input.baseline.modelId === modelId ? input.baseline.providerId : undefined
     : requestedProvider ?? input.current.providerId;
+  const eligible = (model: ProviderModel) => model.modelId === modelId && (
+    model.providerId === input.current.providerId && model.modelId === input.current.modelId || supportsConversationOutput(model)
+  );
   let model = providerId === undefined
     ? undefined
-    : input.models.find((candidate) => candidate.providerId === providerId && candidate.modelId === modelId);
+    : input.models.find((candidate) => candidate.providerId === providerId && eligible(candidate));
   if (model === undefined && requestedProvider === undefined) {
-    model = input.models.find((candidate) => candidate.modelId === modelId);
+    model = input.models.find(eligible);
     providerId = model?.providerId;
   }
   if (model === undefined || providerId === undefined) return undefined;
@@ -353,6 +357,7 @@ export function pickSessionRuntimeFallback(input: {
   const candidates = input.models.filter((model) =>
       model.modelId === input.current.modelId
       && model.providerId !== input.current.providerId
+      && supportsConversationOutput(model)
       && input.availableProviderIds.has(model.providerId)
       && (!input.requireMatchingApi || currentApi !== undefined && currentApi !== "unknown" && currentApi !== "" && model.api === currentApi));
   for (const candidate of candidates) {

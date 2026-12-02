@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { create } from "@bufbuild/protobuf";
+import { ModelOutputModality, SnapshotSchema } from "@joko/contracts";
+import { mapSnapshot } from "../gateway.js";
 import type { BackendView, ModelView, TargetView } from "../model.js";
 import { defaultNewSessionSelection, dialogueBackends, newSessionSelectionValue, newSessionTargets, parseNewSessionSelection, resolveNewSessionExecutionOptions } from "./new-session-options.js";
 
@@ -50,6 +53,34 @@ describe("new-session target choices", () => {
 
     expect(options.availableModels.map((item) => item.modelId)).toEqual(["enabled"]);
     expect(options.selectedModel).toBeUndefined();
+  });
+
+  it("uses the actual route output and rejects a media-only declaration from older catalogs", () => {
+    const backend = { ...capable, capabilities: new Map([...capable.capabilities,
+      ["model.switch", { name: "model.switch", supported: true, options: [] }]]) };
+    const route = (id: string, effective: ModelView["outputModalities"], declared?: readonly string[]): ModelView => ({
+      ...model("capable"), modelId: id, outputModalities: effective,
+      ...(declared === undefined ? {} : { metadata: { outputModalities: declared } })
+    });
+    const routes = [route("native", ["text"]), route("legacy-speech", ["text"], ["audio"]),
+      route("speech", ["audio"], ["text", "audio"]), route("mixed", ["text"], ["text", "image"]),
+      route("future", ["text"], ["upstream-format"]), route("withdrawn", ["text"], [])];
+    const options = resolveNewSessionExecutionOptions(backend, routes, "provider\u0000legacy-speech");
+    expect(options.availableModels.map(item => item.modelId)).toEqual(["native", "mixed", "future"]);
+    expect(options.selectedModel).toBeUndefined();
+  });
+
+  it("requires a recognized text output on the wire before offering an ordinary task route", () => {
+    const future = 99 as ModelOutputModality;
+    const outputs = [[], [ModelOutputModality.UNSPECIFIED], [future], [future, ModelOutputModality.TEXT]];
+    const wire = create(SnapshotSchema, { models: outputs.map((outputModalities, index) => ({
+      backendId: "capable", key: { providerId: "provider", modelId: String(index) }, available: true,
+      displayName: "Native route", declaredModalities: { output: { values: ["text"] } }, outputModalities
+    })) });
+    const routes = mapSnapshot(wire).models;
+    expect(routes.map(route => route.outputModalities)).toEqual([[], [], [], ["text"]]);
+    const options = resolveNewSessionExecutionOptions(capable, routes, "");
+    expect(options.availableModels.map(route => route.modelId)).toEqual(["3"]);
   });
 });
 

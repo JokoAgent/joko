@@ -1,5 +1,6 @@
 import "./protobuf-text-encoding.js";
 export * from "./model-speed.js";
+export * from "./model-output.js";
 export * from "./task-model-group-catalog.js";
 export * from "./subscription-model-visibility.js";
 export * from "./paired-worker-options.js";

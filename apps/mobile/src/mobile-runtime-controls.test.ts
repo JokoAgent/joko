@@ -9,6 +9,7 @@ import {
   DeviceKind,
   DeviceSchema,
   EntityVersionSchema,
+  ModelDeclaredModalitiesSchema,
   ModelDescriptorSchema,
   ModelInputModality,
   ModelKeySchema,
@@ -107,12 +108,18 @@ describe("mobile runtime controls", () => {
     expect(controls.favorites[0]?.effortId).toBe("low");
   });
   it("projects only current Backend text routes allowed by Provider and model-access settings", () => {
+    const declaredOutputs = (...values: string[]) => create(ModelDeclaredModalitiesSchema, { output: { values } });
     const modelA = model("alpha", "a", "Alpha Model", { context: 128_000n });
     const modelB = model("beta", "b", "Beta Model");
     const imageOnly = model("alpha", "image", "Image only", { outputs: [ModelOutputModality.IMAGE] });
+    const legacySpeech = create(ModelDescriptorSchema, { ...model("alpha", "speech", "Old speech catalog"),
+      declaredModalities: declaredOutputs("audio") });
+    const speech = create(ModelDescriptorSchema, { ...model("alpha", "synth", "Synth", { outputs: [ModelOutputModality.AUDIO] }),
+      declaredModalities: declaredOutputs("text", "audio") });
     const ownerManaged = model("managed", "private", "Private Model");
     const { owner, detail } = snapshots({
-      models: [modelB, imageOnly, ownerManaged, modelA],
+      models: [modelB, imageOnly, legacySpeech, speech, ownerManaged,
+        create(ModelDescriptorSchema, { ...modelA, declaredModalities: declaredOutputs("image", "text") })],
       providers: [
         provider("beta", "Zeta Provider"),
         provider("alpha", "Alpha Provider"),

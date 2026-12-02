@@ -1962,7 +1962,10 @@ export function toProtoModelDescriptor(backendId: string, model: ProviderModel):
     inputModalities: model.supportsImages
       ? [ModelInputModality.TEXT, ModelInputModality.IMAGE]
       : [ModelInputModality.TEXT],
-    outputModalities: [ModelOutputModality.TEXT],
+    outputModalities: (model.outputModalities ?? ["text"] as const)
+      .filter(output => output !== "text" || contract.supportsConversationOutput(model))
+      .map(output => output === "text" ? ModelOutputModality.TEXT
+        : output === "audio" ? ModelOutputModality.AUDIO : ModelOutputModality.IMAGE),
     effortLevels: model.thinkingLevels.map((level, index) => message<EffortLevel>("joko.v1.EffortLevel", {
       effortId: level,
       displayName: level,

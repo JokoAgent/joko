@@ -803,7 +803,11 @@ function validIdentity(value: unknown): value is string { return typeof value ==
 function fromModel(model: contract.ModelDescriptor): ProviderModel {
   const number = (value: bigint) => { const result = Number(value); if (!Number.isSafeInteger(result) || result < 0) throw new Error("The native source model limits are invalid."); return result; };
   if (!model.key || !model.displayName || !model.api) throw new Error("The native source model is invalid.");
+  const outputs = model.outputModalities.flatMap<"text" | "audio" | "image">(value =>
+    value === contract.ModelOutputModality.TEXT ? ["text"] : value === contract.ModelOutputModality.AUDIO ? ["audio"]
+      : value === contract.ModelOutputModality.IMAGE ? ["image"] : []);
   return { providerId: model.key.providerId, modelId: model.key.modelId, displayName: model.displayName, logicalId: model.logicalId || model.key.modelId,
+    outputModalities: outputs,
     api: model.api, contextWindow: number(model.contextWindowTokens), maxOutputTokens: number(model.maximumOutputTokens),
     supportsImages: model.inputModalities.includes(contract.ModelInputModality.IMAGE), thinkingLevels: model.effortLevels.map(level => level.effortId),
     ...(model.defaultEffort === undefined ? {} : { defaultEffort: model.defaultEffort }), supportsFastMode: model.supportsFastMode,

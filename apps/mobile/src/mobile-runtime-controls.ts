@@ -17,7 +17,7 @@ import {
   type Target
 } from "@joko/contracts";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
-import { decodeModelSpeed } from "@joko/contracts";
+import { allowsConversationOutput, decodeModelSpeed } from "@joko/contracts";
 import { mobileMessage } from "./mobile-messages";
 
 export interface MobileRuntimeOwnerIdentity {
@@ -676,7 +676,7 @@ function mobileModelRoute(
   const modelId = model.key?.modelId;
   if (!strictText(providerId) || !strictText(modelId) || !strictText(model.backendId)
     || !strictText(model.displayName) || !model.available
-    || !model.outputModalities.includes(ModelOutputModality.TEXT)) return undefined;
+    || !allowsConversationOutput(model.outputModalities.includes(ModelOutputModality.TEXT), model.declaredModalities?.output?.values)) return undefined;
   const effortIds = new Set<string>();
   const efforts: MobileEffortOption[] = [];
   let defaults = 0;

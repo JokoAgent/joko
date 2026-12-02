@@ -16740,7 +16740,7 @@ function mapModel(
     defaultVisible: model.defaultVisible ?? true,
     supportsImages: model.inputModalities.includes(ModelInputModality.IMAGE),
     inputModalities: model.inputModalities.map(inputModality),
-    outputModalities: model.outputModalities.map(outputModality),
+    outputModalities: model.outputModalities.flatMap(outputModality),
     supportsFast: model.supportsFastMode,
     supportsUltrafast: model.supportsUltrafastMode,
     efforts: model.effortLevels.sort((left, right) => left.order - right.order).map((effort) => effort.effortId),
@@ -25881,10 +25881,11 @@ function protoInputModality(value: ModelView["inputModalities"][number]): ModelI
   return ModelInputModality.TEXT;
 }
 
-function outputModality(value: ModelOutputModality): ModelView["outputModalities"][number] {
-  if (value === ModelOutputModality.IMAGE) return "image";
-  if (value === ModelOutputModality.AUDIO) return "audio";
-  return "text";
+function outputModality(value: ModelOutputModality): ModelView["outputModalities"] {
+  if (value === ModelOutputModality.TEXT) return ["text"];
+  if (value === ModelOutputModality.IMAGE) return ["image"];
+  if (value === ModelOutputModality.AUDIO) return ["audio"];
+  return [];
 }
 
 function protoProviderKind(value: ProviderDraft["kind"]): ProviderKind {

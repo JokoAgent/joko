@@ -338,7 +338,7 @@ export class TaskModelGroups {
   }
 
   private modelEnabled(source: ProviderGroupDirectorySource, model: ProviderModel): boolean {
-    return ordinaryAgents.has(source.agentKind) && (model.declaredOutputModalities?.includes("text") ?? true)
+    return ordinaryAgents.has(source.agentKind) && contract.supportsConversationOutput(model)
       && this.options.modelEnabled(source.backendId, source.providerId, model.modelId);
   }
 

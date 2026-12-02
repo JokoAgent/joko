@@ -645,6 +645,7 @@ export function piProviderModel(provider: PiManagedProvider, model: PiManagedMod
     && (model.discoveredMetadata === undefined || model.metadataOverrides?.includes("contextWindow") === true);
   const defaultWorkingContextTokens = explicitWindow || !isManagedChatModel(model) ? undefined
     : openAiDefaultWorkingContext({ id: model.id, api, baseUrl: model.baseUrl ?? provider.baseUrl }, contextWindow);
+  const speech = isManagedSpeechModel(model);
   return {
     providerId: provider.id,
     modelId: model.id,
@@ -661,8 +662,9 @@ export function piProviderModel(provider: PiManagedProvider, model: PiManagedMod
     ...(model.declaredInputModalities === undefined && model.input === undefined ? {} : {
       declaredInputModalities: [...(model.declaredInputModalities ?? model.input!)], declaredSupportsImages: model.input?.includes("image") === true
     }),
+    ...(speech ? { outputModalities: ["audio"] as const } : {}),
     ...(model.declaredOutputModalities === undefined
-      ? isManagedSpeechModel(model) ? { declaredOutputModalities: ["audio"] } : {}
+      ? speech ? { declaredOutputModalities: ["audio"] } : {}
       : { declaredOutputModalities: [...model.declaredOutputModalities] }),
     ...(model.supportsFastMode === undefined ? {} : { declaredSupportsFastMode: model.supportsFastMode }),
     contextWindow,
