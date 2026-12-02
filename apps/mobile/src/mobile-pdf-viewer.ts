@@ -1,3 +1,4 @@
+import { mobileRadius } from "./mobile-surface-style";
 import { MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES } from "./network";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
@@ -188,12 +189,12 @@ export function buildMobilePdfViewerHtml({
     body { display: flex; flex-direction: column; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; overflow: hidden; }
     form { align-items: center; background: ${cssColor(surface)}; border-bottom: 1px solid ${cssColor(border)}; display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; }
     [hidden] { display: none !important; }
-    form input { background: ${cssColor(background)}; border: 1px solid ${cssColor(border)}; border-radius: 8px; color: inherit; flex: 1; font: inherit; min-height: 44px; min-width: 7em; padding: 6px; }
+    form input { background: ${cssColor(background)}; border: 1px solid ${cssColor(border)}; border-radius: ${mobileRadius.control}px; color: inherit; flex: 1; font: inherit; min-height: 44px; min-width: 7em; padding: 6px; }
     form output:not(:empty) { flex-basis: 100%; }
-    button { background: ${cssColor(background)}; border: 1px solid ${cssColor(border)}; border-radius: 10px; color: ${cssColor(ink)}; font: inherit; font-weight: 650; min-height: 44px; min-width: 44px; padding: 8px 10px; }
-    button:focus-visible { outline: 3px solid ${cssColor(accent)}; outline-offset: 1px; }
+    button { background: ${cssColor(background)}; border: 1px solid ${cssColor(border)}; border-radius: ${mobileRadius.control}px; color: ${cssColor(ink)}; font: inherit; font-weight: 650; min-height: 44px; min-width: 44px; padding: 8px 10px; }
+    button:focus-visible { outline: 2px solid ${cssColor(accent)}; outline-offset: 1px; }
     #pages { align-items: flex-start; display: flex; flex: 1 1 auto; flex-direction: column; gap: 16px; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px; }
-    .page { align-items: center; background: ${cssColor(surface)}; border: 1px solid ${cssColor(border)}; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.12); display: flex; flex: 0 0 auto; justify-content: center; min-height: 320px; overflow: hidden; position: relative; width: min(100%, 760px); }
+    .page { align-items: center; background: ${cssColor(surface)}; border: 1px solid ${cssColor(border)}; border-radius: ${mobileRadius.panel}px; display: flex; flex: 0 0 auto; justify-content: center; min-height: 320px; overflow: hidden; position: relative; width: min(100%, 760px); }
     .page { margin-inline: auto; }
     .page-label { color: ${cssColor(muted)}; font-size: 13px; left: 12px; pointer-events: none; position: absolute; top: 10px; z-index: 1; }
     .page-content { max-width: 100%; position: relative; -webkit-user-select: none; user-select: none; }

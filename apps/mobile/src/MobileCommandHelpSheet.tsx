@@ -8,6 +8,7 @@ import {
   isMobileAppCommandCandidate,
   type MobileCommandPaletteCandidate
 } from "./mobile-app-commands";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileCommandHelpSheet({ visible, items, colors, locale, onClose }: {
   readonly visible: boolean;
@@ -63,7 +64,7 @@ function sourceLabel(candidate: MobileCommandPaletteCandidate, locale: MobileSup
 
 const styles = StyleSheet.create({
   backdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0,0,0,0.42)" },
-  close: { alignItems: "center", borderRadius: 10, borderWidth: 1, justifyContent: "center", minHeight: 44, paddingHorizontal: 14 },
+  close: { alignItems: "center", borderRadius: mobileRadius.control, borderWidth: 1, justifyContent: "center", minHeight: 44, paddingHorizontal: 14 },
   closeText: { fontSize: 14, fontWeight: "700" },
   command: { fontSize: 15, fontWeight: "700" },
   content: { gap: 8, padding: 16, paddingBottom: 32 },
@@ -73,10 +74,10 @@ const styles = StyleSheet.create({
   header: { alignItems: "center", borderBottomWidth: 1, flexDirection: "row", gap: 12, padding: 16 },
   headerText: { flex: 1, minWidth: 0 },
   modalRoot: { flex: 1, justifyContent: "flex-end" },
-  row: { alignItems: "center", borderRadius: 12, borderWidth: 1, flexDirection: "row", minHeight: 64, padding: 12 },
+  row: { alignItems: "center", borderRadius: mobileRadius.panel, borderWidth: 1, flexDirection: "row", minHeight: 64, padding: 12 },
   rowText: { flex: 1, minWidth: 0 },
   source: { fontSize: 12, fontWeight: "700", marginLeft: 12 },
-  sheet: { borderTopLeftRadius: 22, borderTopRightRadius: 22, borderTopWidth: StyleSheet.hairlineWidth,
+  sheet: { borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, borderTopWidth: StyleSheet.hairlineWidth,
     maxHeight: "88%", overflow: "hidden" },
   subtitle: { fontSize: 12, lineHeight: 17, marginTop: 3 },
   title: { fontSize: 19, fontWeight: "800" }

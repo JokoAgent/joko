@@ -5,6 +5,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { useMobileExpandedBlock } from "./mobile-expanded-block-memory";
 import { mobilePlanMessage } from "./mobile-plan-messages";
 import type { MobileInlinePlan } from "./mobile-plan-projection";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobilePlanCardProps {
   readonly plan: MobileInlinePlan;
@@ -51,7 +52,7 @@ export const MobilePlanCard = memo(function MobilePlanCard({ plan, ownerKey, col
 });
 
 const styles = StyleSheet.create({
-  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, minWidth: 0 },
+  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, minWidth: 0 },
   heading: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 12, paddingVertical: 10 },
   fill: { flex: 1, minWidth: 0 }, title: { fontSize: 14, lineHeight: 20, fontWeight: "600" },
   subtitle: { fontSize: 12, lineHeight: 18 }, steps: { borderTopWidth: StyleSheet.hairlineWidth, gap: 12, padding: 12 },

@@ -5,6 +5,7 @@ import { pickMobilePartnerPhoto, type MobilePartnerAvatarDraft, type MobilePartn
 import { mobileMessage } from "./mobile-messages";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobilePartnerPhotoPicker({ value, presets, partner, colors, locale, disabled, onChange, onPreparing }: {
   readonly value: MobilePartnerAvatarDraft; readonly presets: readonly string[]; readonly partner?: MobilePartnerAvatarIdentity;
@@ -41,4 +42,4 @@ export function MobilePartnerPhotoPicker({ value, presets, partner, colors, loca
 }
 
 const styles = StyleSheet.create({ container: { gap: 8 }, choices: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  choice: { borderWidth: 2, borderRadius: 17, padding: 3, minWidth: 54, minHeight: 54, alignItems: "center", justifyContent: "center" } });
+  choice: { borderWidth: 2, borderRadius: mobileRadius.control, padding: 3, minWidth: 54, minHeight: 54, alignItems: "center", justifyContent: "center" } });

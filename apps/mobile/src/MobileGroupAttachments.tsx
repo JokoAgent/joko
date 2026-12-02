@@ -17,6 +17,7 @@ import { MobileMediaPlayer } from "./MobileMediaPlayer";
 import { MobileModelViewer } from "./MobileModelViewer";
 import { MobileFileTextPreview } from "./MobileFileTextPreview";
 import type { MobileGroupFilePreview } from "./mobile-partner-group-media";
+import { mobileRadius } from "./mobile-surface-style";
 
 const PreviewImage = ExpoImage as unknown as ComponentType<ImageProps>;
 export function MobileGroupAttachments({ group, message, transport, colors, locale }: { group: PartnerGroupSummary; message: PartnerGroupMessage; transport?: MobileGroupAttachmentTransport; colors: MobilePartnersColors; locale: MobileSupportedLocale }) {
@@ -149,8 +150,8 @@ function GroupThumbnail({ group, message, attachment, transport, colors, locale,
 }
 const styles = StyleSheet.create({
   attachments: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  image: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 6, gap: 4 },
-  file: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 10, minHeight: 44 },
+  image: { borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, padding: 6, gap: 4 },
+  file: { borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, padding: 10, minHeight: 44 },
   fileViewer: { flex: 1 },
   fileToolbar: { flexDirection: "row", alignItems: "center", borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 8 },
   fileTitle: { flex: 1, textAlign: "center", fontWeight: "600" },

@@ -5,6 +5,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage, type MobileMessageKey } from "./mobile-messages";
 import { mobileAndroidInstaller } from "./mobile-android-installer";
 import type { MobileUpdateSurfaceColors } from "./MobileUpdateSurface";
+import { mobileRadius } from "./mobile-surface-style";
 
 /** Shared by optional and forced updates, outside the business navigation tree. */
 export function MobileAndroidUpdateSheet({ colors, locale }: {
@@ -60,10 +61,10 @@ function InstallButton({ label, colors, onPress }: {
 const styles = StyleSheet.create({
   overlay: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.48)" },
   sheet: { gap: 16, padding: 24, paddingBottom: 40, borderWidth: StyleSheet.hairlineWidth,
-    borderTopLeftRadius: 20, borderTopRightRadius: 20 },
+    borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet },
   title: { fontSize: 20, fontWeight: "600" },
   status: { fontSize: 15, lineHeight: 22 },
-  button: { minHeight: 44, padding: 12, alignItems: "center", justifyContent: "center", borderWidth: 1, borderRadius: 10 },
+  button: { minHeight: 44, padding: 12, alignItems: "center", justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control },
   buttonText: { fontSize: 15, fontWeight: "600" },
   pressed: { opacity: 0.72 }
 });

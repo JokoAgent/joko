@@ -5,6 +5,7 @@ import type { MobileTaskTagColors } from "./MobileTaskTags";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { MobileReorderHandle } from "./MobileReorderHandle";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileTaskTagReorderList(props: {
   readonly tags: readonly TaskTag[]; readonly revision: bigint; readonly attached: ReadonlySet<string>;
@@ -93,7 +94,7 @@ export function MobileTaskTagReorderList(props: {
 
 const styles = StyleSheet.create({
   fill: { flex: 1 }, content: { paddingHorizontal: 16, gap: 10, paddingBottom: 16 },
-  row: { minHeight: 56, flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 12, paddingHorizontal: 4 },
+  row: { minHeight: 56, flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: mobileRadius.panel, paddingHorizontal: 4 },
   label: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10, minHeight: 48 },
   name: { flex: 1, minWidth: 0, fontSize: 14 }, handle: { minWidth: 44, minHeight: 48, alignItems: "center", justifyContent: "center" },
   swatch: { width: 24, height: 24, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },

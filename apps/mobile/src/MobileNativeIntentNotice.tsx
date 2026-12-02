@@ -5,6 +5,7 @@ import { mobileMessage } from "./mobile-messages";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobileNativeIntentRecovery } from "./mobile-native-intent";
 import { partnerGroupMessages } from "@joko/contracts";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileNativeIntentNoticeProps {
   readonly colors: {
@@ -49,7 +50,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 12,
     marginBottom: 8,
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: mobileRadius.panel,
     paddingHorizontal: 14,
     paddingVertical: 10,
     flexDirection: "row",

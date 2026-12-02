@@ -1,3 +1,4 @@
+import { mobileRadius } from "./mobile-surface-style";
 import type { MobileRemoteDesktopViewerCommand } from "./remote-desktop-controller";
 import { REMOTE_DESKTOP_ICE_LIMITS } from '@joko/contracts';
 
@@ -26,15 +27,15 @@ export function remoteDesktopViewerHtml(surface: string, foreground: string, nat
   const background = color(surface, "#15191d");
   const ink = color(foreground, "#f4f4f2");
   return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src blob:; connect-src 'none'"><style>
-  *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:${nativeMedia ? "transparent" : background};touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none}#stage{position:absolute;inset:0;overflow:hidden}video,img{position:absolute;max-width:none;pointer-events:none;transform-origin:0 0;border:0;outline:0}video{display:none;z-index:2}#image{z-index:1}img:not([src]){visibility:hidden}#cursor{position:absolute;z-index:3;width:18px;height:18px;border:2px solid ${ink};border-radius:50%;transform:translate(-50%,-50%);display:none;pointer-events:none}#cursor-image{position:absolute;inset:0;width:100%;height:100%}#keyboard{position:absolute;left:0;bottom:0;width:1px;height:1px;opacity:.01;font-size:16px;pointer-events:none;border:0;padding:0}
+  *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:${nativeMedia ? "transparent" : background};touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none}#stage{position:absolute;inset:0;overflow:hidden}video,img{position:absolute;max-width:none;pointer-events:none;transform-origin:0 0;border:0;outline:0}video{display:none;z-index:2}#image{z-index:1}img:not([src]){visibility:hidden}#cursor{position:absolute;z-index:3;width:18px;height:18px;border:2px solid ${ink};border-radius:${mobileRadius.pip}px;transform:translate(-50%,-50%);display:none;pointer-events:none}#cursor-image{position:absolute;inset:0;width:100%;height:100%}#keyboard{position:absolute;left:0;bottom:0;width:1px;height:1px;opacity:.01;font-size:16px;pointer-events:none;border:0;padding:0}
   :root{--surface:${background};--foreground:${ink}}
   #bg{position:absolute;inset:0;overflow:hidden;z-index:0;display:none;pointer-events:none}#bg-canvas{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;filter:blur(16px);transform:scale(1.12);transform-origin:center;opacity:.72}
   #mouse-buttons{position:absolute;inset:0;pointer-events:none;display:none;color:var(--foreground);opacity:.85}
   #mouse-buttons button{pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;color:inherit;background:color-mix(in srgb,var(--surface) 90%,var(--foreground));border:1px solid color-mix(in srgb,var(--foreground) 18%,transparent)}
-  .mouse-button{position:absolute;width:56px;height:56px;border-radius:9999px;padding:14px}.mouse-button svg{width:100%;height:100%;pointer-events:none}
+  .mouse-button{position:absolute;width:56px;height:56px;border-radius:${mobileRadius.control}px;padding:14px}.mouse-button svg{width:100%;height:100%;pointer-events:none}
   .mouse-button[aria-pressed="true"]{background:var(--foreground)!important;color:var(--surface)!important}
   #mouse-left{left:calc(50% - 96px);bottom:16px}#mouse-right{left:calc(50% + 40px);bottom:16px}
-  #mouse-wheel{position:absolute;right:12px;bottom:80px;width:56px;height:120px;padding:12px 0;border-radius:9999px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;font-size:20px}
+  #mouse-wheel{position:absolute;right:12px;bottom:80px;width:56px;height:120px;padding:12px 0;border-radius:${mobileRadius.control}px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;font-size:20px}
   #mouse-wheel:active{background:var(--foreground);color:var(--surface)}#mouse-wheel>*{pointer-events:none}#mouse-wheel-grip{width:20px;height:34px}
   @media(max-height:400px){#mouse-wheel{bottom:12px}}
   </style></head><body><div id="stage"><div id="bg"><canvas id="bg-canvas"></canvas></div><img id="image" alt=""><video id="video" autoplay muted playsinline></video><div id="cursor"><img id="cursor-image" alt=""></div></div>

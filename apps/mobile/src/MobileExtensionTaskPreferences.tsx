@@ -6,6 +6,7 @@ import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { mobileExtensionTaskTarget, type MobileExtension, type MobileExtensionTaskWriteRetry, type MobileExtensionTransport } from "./mobile-extensions";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
+import { mobileRadius } from "./mobile-surface-style";
 
 const key = (route: ExtensionTaskRoute) => JSON.stringify([route.backendId, route.providerId, route.modelId]);
 export function MobileExtensionTaskPreferences({ extension, transport, colors, locale, disabled }: {
@@ -79,5 +80,5 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
     {error && <Text accessibilityRole="alert" style={{ color: colors.ink }}>{label("Could not save. Refresh and try again.", "保存失败，请刷新后重试。")}</Text>}
   </View>;
 }
-const styles = StyleSheet.create({ card: { padding: 16, gap: 12, borderWidth: 1, borderRadius: 16 }, title: { fontSize: 18, fontWeight: "600" },
-  action: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 12, minHeight: 44 }, row: { flexDirection: "row", flexWrap: "wrap", gap: 8 }, choices: { maxHeight: 280 } });
+const styles = StyleSheet.create({ card: { padding: 16, gap: 12, borderWidth: 1, borderRadius: mobileRadius.panel }, title: { fontSize: 18, fontWeight: "600" },
+  action: { borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 12, minHeight: 44 }, row: { flexDirection: "row", flexWrap: "wrap", gap: 8 }, choices: { maxHeight: 280 } });

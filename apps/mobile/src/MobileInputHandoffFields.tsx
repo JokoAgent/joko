@@ -4,6 +4,7 @@ import type { InputHandoffContentType, InputHandoffSnapshot, InputHandoffValues 
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileInputHandoffText } from "./mobile-input-handoff-text";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileInputHandoffFieldsProps {
   readonly snapshot: InputHandoffSnapshot;
@@ -42,7 +43,7 @@ export function MobileInputHandoffFields(props: MobileInputHandoffFieldsProps) {
         editable={!props.disabled} maxLength={4096} multiline={control.multiline === true && control.contentType !== "password"}
         returnKeyType={next ? "next" : "go"} submitBehavior={next ? "submit" : "blurAndSubmit"}
         onSubmitEditing={() => { if (!props.disabled) { if (next) inputs.current.get(next.id)?.focus(); else props.onSubmit(); } }}
-        style={{ minHeight: 48, borderWidth: 1, borderRadius: 12, padding: 12, color: props.colors.ink, backgroundColor: props.colors.surface, borderColor: props.colors.border }}
+        style={{ minHeight: 48, borderWidth: 1, borderRadius: mobileRadius.control, padding: 12, color: props.colors.ink, backgroundColor: props.colors.surface, borderColor: props.colors.border }}
         {...mobileInputHandoffFieldTraits(control.contentType)} />
       {control.filled && <Text style={{ color: props.colors.muted }}>{mobileInputHandoffText(props.locale, "filled")}</Text>}
       {control.suggestions?.slice(0, 12).map(option => <Text key={option.id} accessibilityRole="button" accessibilityState={{ disabled: props.disabled }}

@@ -3,6 +3,7 @@ import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import type { MobileSessionOriginControls } from "./mobile-session-origin";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileSessionDerivationMarker({ controls, busy, colors, locale, onOpen }: {
   readonly controls?: MobileSessionOriginControls; readonly busy: boolean;
@@ -69,6 +70,6 @@ export function MobileSessionDerivationMarker({ controls, busy, colors, locale, 
 const styles = StyleSheet.create({
   container: { gap: 4, paddingVertical: 8 }, row: { flexDirection: "row", alignItems: "center", gap: 12 },
   line: { flex: 1, height: StyleSheet.hairlineWidth },
-  button: { minHeight: 44, minWidth: 44, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, justifyContent: "center", alignItems: "center", gap: 3 },
+  button: { minHeight: 44, minWidth: 44, paddingHorizontal: 12, paddingVertical: 8, borderRadius: mobileRadius.control, justifyContent: "center", alignItems: "center", gap: 3 },
   label: { fontSize: 12, lineHeight: 18, fontWeight: "500", textAlign: "center" }, disabled: { opacity: 0.5 }
 });

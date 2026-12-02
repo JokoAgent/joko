@@ -4,6 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { PartnerHomeBusyAction, PartnerHomeMovePhase, PermissionMode, partnerHomeDestinationKey, partnerHomeMessages,
   type ListPartnerHomeTargetsResponse, type PartnerHomeApi, type PartnerHomeDestination, type PartnerHomeMove, type PartnerHomeModelChoice } from "@joko/contracts";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobilePartnerHomeSheet({ api, partnerId, revision, inputHandoff = true, locale, colors, newRequestId, onClose, onChanged }: {
   readonly api: PartnerHomeApi; readonly partnerId: string; readonly revision: bigint; readonly locale: string;
@@ -49,7 +50,7 @@ export function MobilePartnerHomeSheet({ api, partnerId, revision, inputHandoff 
   const choice = model === undefined ? undefined : models[model];
   const running = !!move && move.phase !== PartnerHomeMovePhase.READY && move.phase !== PartnerHomeMovePhase.NEEDS_ATTENTION;
   const action = (label: string, onPress: () => void, disabled = false, selected = false, key = label) => <Pressable key={key} accessibilityRole="button" accessibilityState={{ disabled, selected }} disabled={disabled} onPress={onPress}
-    style={{ minHeight: 44, borderWidth: 1, borderColor: selected ? colors.accent : colors.border, borderRadius: 10, padding: 12, opacity: disabled ? .5 : 1 }}><Text style={{ color: selected ? colors.accent : colors.ink }}>{label}</Text></Pressable>;
+    style={{ minHeight: 44, borderWidth: 1, borderColor: selected ? colors.accent : colors.border, borderRadius: mobileRadius.control, padding: 12, opacity: disabled ? .5 : 1 }}><Text style={{ color: selected ? colors.accent : colors.ink }}>{label}</Text></Pressable>;
   const submit = async () => {
     if (!catalog?.home?.identity || !target || !choice?.route || busy) return;
     setChanging(true); setError(false);
@@ -75,7 +76,7 @@ export function MobilePartnerHomeSheet({ api, partnerId, revision, inputHandoff 
         })}
         {target !== undefined && !busy && !models.length && <Text style={{ color: colors.muted }}>{text.unavailable}</Text>}
         {!!models.length && <><Text style={{ color: colors.muted }}>{text.channel}</Text><Text style={{ color: colors.ink }}>{text.model}</Text>
-          <TextInput accessibilityLabel={text.model} value={query} onChangeText={setQuery} style={{ minHeight: 44, color: colors.ink, borderColor: colors.border, borderWidth: 1, borderRadius: 10, padding: 10 }} />
+          <TextInput accessibilityLabel={text.model} value={query} onChangeText={setQuery} style={{ minHeight: 44, color: colors.ink, borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.control, padding: 10 }} />
           {models.map((item, index) => ({ item, index })).filter(({ item }) => item.displayName.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 100).map(({ item, index }) => action(item.displayName, () => { sent.current = undefined; setModel(index); setPermission(PermissionMode.ASK); setPlan(false); }, busy, model === index))}
           {choice && <><Text style={{ color: colors.ink }}>{text.permissions}</Text>{choice.permissionModes.map(mode => action(mode === PermissionMode.ASK ? text.ask : mode === PermissionMode.ACCEPT_EDITS ? text.edits : mode === PermissionMode.AUTO ? text.auto : text.full, () => { sent.current = undefined; setPermission(mode); }, busy, permission === mode))}
             {choice.canSetPlanMode && action(text.plan, () => { sent.current = undefined; setPlan(!plan); }, busy, plan)}</>}

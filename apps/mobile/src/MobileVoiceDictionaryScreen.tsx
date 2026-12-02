@@ -17,6 +17,7 @@ import type { MobileSettingsColors } from "./MobileSettingsScreen";
 import { MobileVoiceServiceSettings, type MobileVoiceServiceDraft } from "./MobileVoiceServiceSettings";
 import type { MobileVoiceSettingsTransport } from "./mobile-voice-service-settings";
 import type { MutableRefObject } from "react";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileVoiceDictionaryScreenProps {
   readonly colors: MobileSettingsColors;
@@ -201,17 +202,17 @@ const styles = StyleSheet.create({
   section: { marginTop: 10, fontSize: 12, fontWeight: "800", letterSpacing: 0.8, textTransform: "uppercase" },
   label: { fontSize: 15, lineHeight: 21, fontWeight: "700" },
   caption: { fontSize: 13, lineHeight: 19 },
-  input: { minHeight: 48, borderWidth: 1, borderRadius: 12, paddingHorizontal: 13, paddingVertical: 11, fontSize: 15 },
+  input: { minHeight: 48, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 13, paddingVertical: 11, fontSize: 15 },
   instructionInput: { minHeight: 112, textAlignVertical: "top" },
-  card: { minHeight: 58, borderWidth: 1, borderRadius: 14, padding: 13, flexDirection: "row", alignItems: "center", gap: 12 },
-  toggleRow: { minHeight: 76, borderWidth: 1, borderRadius: 14, padding: 13, flexDirection: "row", alignItems: "center", gap: 12 },
-  notice: { borderWidth: 1, borderRadius: 12, padding: 12 },
+  card: { minHeight: 58, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 13, flexDirection: "row", alignItems: "center", gap: 12 },
+  toggleRow: { minHeight: 76, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 13, flexDirection: "row", alignItems: "center", gap: 12 },
+  notice: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12 },
   noticeText: { fontSize: 14, lineHeight: 20, fontWeight: "600" },
   fill: { flex: 1 },
   actionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   inlineEnd: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   statRow: { flex: 1, gap: 2 },
-  button: { minHeight: 42, borderWidth: 1, borderRadius: 11, paddingHorizontal: 13, justifyContent: "center" },
+  button: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 13, justifyContent: "center" },
   buttonText: { fontSize: 14, fontWeight: "700" },
   disabled: { opacity: 0.45 }
 });

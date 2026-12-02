@@ -34,6 +34,7 @@ import { mobileMarkdownResourceKey, type MobileMarkdownResourceReference } from 
 import { chatPathLabelReadsAsFileReference, classifyChatPathLinkTarget } from "./mobile-markdown-path-candidate";
 import { useMobileMarkdownResources, type MobileMarkdownResourceClient } from "./use-mobile-markdown-resources";
 import { MobileSelectableMessageText, type MobileMessageQuoteAction } from "./MobileSelectableMessageText";
+import { mobileRadius } from "./mobile-surface-style";
 
 interface Props {
   readonly text: string;
@@ -402,7 +403,7 @@ function MobileMarkdownImageSpan({ inline, reference, colors, label, onOpen }: {
   return <Pressable accessibilityRole={open ? "button" : "image"} accessibilityLabel={label} onPress={open}
     disabled={!open} style={size}>
     <NativeImage source={{ uri: image.uri }} accessibilityLabel={label} accessible={false} contentFit="cover" cachePolicy="none"
-      style={[size, { borderRadius: 6, backgroundColor: colors.background }]}
+      style={[size, { borderRadius: mobileRadius.control, backgroundColor: colors.background }]}
       onLoad={(event) => {
         if (alive.current && (!mobileImageGalleryDimensionsMatch(image, event.source.width, event.source.height) || event.source.isAnimated)) setFailed(true);
       }}
@@ -579,7 +580,7 @@ const styles = StyleSheet.create({
   inlineImageBody: { fontSize: 15 },
   strong: { fontWeight: "700" }, emphasis: { fontStyle: "italic" }, strike: { textDecorationLine: "line-through" },
   inlineCode: { fontFamily: "monospace", fontSize: 13 }, code: { fontFamily: "monospace", fontSize: 13, lineHeight: 20 },
-  caption: { fontSize: 12, lineHeight: 18 }, frame: { borderWidth: 1, borderRadius: 8, overflow: "hidden" },
+  caption: { fontSize: 12, lineHeight: 18 }, frame: { borderWidth: 1, borderRadius: mobileRadius.panel, overflow: "hidden" },
   toolbar: { minHeight: 44, flexDirection: "row", alignItems: "center", paddingHorizontal: 10, gap: 8 },
   action: { minHeight: 44, paddingHorizontal: 8, justifyContent: "center", alignItems: "center" },
   codeContent: { padding: 12 }, tableRow: { flexDirection: "row" }, cell: { padding: TABLE_CELL_PADDING, borderRightWidth: 1, borderBottomWidth: 1 },

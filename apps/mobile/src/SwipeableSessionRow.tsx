@@ -5,6 +5,7 @@ import { resolveSwipeRelease, shouldClaimHorizontalSwipe, type SwipeRowRegistry 
 import { useReducedMotion } from "./MobileDrawer";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 export interface SwipeableSessionRowProps {
   readonly session: Session;
@@ -108,14 +109,14 @@ export function SwipeableSessionRow({
       {onMarkRead !== undefined && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.markTaskRead")}
         accessibilityState={{ disabled }} disabled={disabled}
         onPress={() => animateTo(0, () => { registry.onRowClose(rowKey); onMarkRead(session); })}
-        style={[styles.roundAction, { backgroundColor: colors.surface }]}>
+        style={[styles.actionButton, { backgroundColor: colors.surface }]}>
         <Text style={[styles.actionText, { color: colors.ink }]}>{mobileMessage(locale, "home.markTaskRead")}</Text>
       </Pressable>}
       <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale,
         session.pinned ? "home.swipe.unpinTask" : "home.swipe.pinTask")}
         accessibilityState={{ disabled }} disabled={disabled}
         onPress={() => animateTo(0, () => { registry.onRowClose(rowKey); onTogglePin(session); })}
-        style={[styles.roundAction, { backgroundColor: colors.accent }]}>
+        style={[styles.actionButton, { backgroundColor: colors.accent }]}>
         <Text style={[styles.actionText, styles.darkText]}>{mobileMessage(locale,
           session.pinned ? "common.unpin" : "common.pin")}</Text>
       </Pressable>
@@ -124,14 +125,14 @@ export function SwipeableSessionRow({
       <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.swipe.options")}
         accessibilityState={{ disabled }} disabled={disabled}
         onPress={() => animateTo(0, () => { registry.onRowClose(rowKey); onShowOptions(session); })}
-        style={[styles.roundAction, { backgroundColor: colors.surface }]}>
+        style={[styles.actionButton, { backgroundColor: colors.surface }]}>
         <Text style={[styles.actionText, { color: colors.ink }]}>{mobileMessage(locale, "common.more")}</Text>
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale,
         session.archived ? "home.swipe.restoreTask" : "home.swipe.archiveTask")}
         accessibilityState={{ disabled }} disabled={disabled}
         onPress={() => animateTo(0, () => { registry.onRowClose(rowKey); onArchive(session); })}
-        style={[styles.roundAction, { backgroundColor: colors.negative }]}>
+        style={[styles.actionButton, { backgroundColor: colors.negative }]}>
         <Text style={[styles.actionText, styles.lightText]}>{mobileMessage(locale,
           session.archived ? "common.restore" : "common.archive")}</Text>
       </Pressable>
@@ -146,8 +147,8 @@ const styles = StyleSheet.create({
   shell: { position: "relative", overflow: "hidden" },
   leftActions: { ...StyleSheet.absoluteFill, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 12 },
   rightActions: { ...StyleSheet.absoluteFill, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 8, paddingRight: 12 },
-  roundAction: { width: 70, height: 52, borderRadius: 26, alignItems: "center", justifyContent: "center" },
+  actionButton: { width: 70, height: 52, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center" },
   actionText: { fontSize: 12, fontWeight: "700", textAlign: "center" },
-  darkText: { color: "#2b2316" },
+  darkText: { color: mobileAccentInk },
   lightText: { color: "#fff" }
 });

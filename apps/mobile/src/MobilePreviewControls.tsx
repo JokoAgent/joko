@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobilePreviewControlBar({
   accessibilityLabel,
@@ -58,7 +59,7 @@ const styles = StyleSheet.create({
   button: {
     minWidth: 44,
     minHeight: 44,
-    borderRadius: 10,
+    borderRadius: mobileRadius.control,
     paddingHorizontal: 10,
     alignItems: "center",
     justifyContent: "center"

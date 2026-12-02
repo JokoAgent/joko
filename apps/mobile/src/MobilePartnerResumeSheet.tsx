@@ -4,6 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { partnerResumeMessages, type PartnerResumeEditor } from "@joko/contracts";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobilePartnerResumeSheet({ editor, colors, locale, onClose, onChanged, onBusyChange }: {
   readonly editor: PartnerResumeEditor; readonly colors: MobilePartnersColors; readonly locale: MobileSupportedLocale;
@@ -52,5 +53,5 @@ export function MobilePartnerResumeSheet({ editor, colors, locale, onClose, onCh
 const styles = StyleSheet.create({ screen: { flex: 1 }, header: { minHeight: 60, paddingHorizontal: 16,
   flexDirection: "row", alignItems: "center", gap: 12 }, title: { flex: 1, fontSize: 18, lineHeight: 26, fontWeight: "600" },
   content: { gap: 12, padding: 16 }, body: { fontSize: 15, lineHeight: 22 }, action: { minHeight: 44,
-    paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderRadius: 12, alignItems: "center", justifyContent: "center" },
+    paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center" },
   disabled: { opacity: 0.45 } });

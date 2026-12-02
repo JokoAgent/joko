@@ -8,6 +8,7 @@ import {
   isMobileAppCommandCandidate,
   type MobileCommandPaletteCandidate
 } from "./mobile-app-commands";
+import { mobileRadius } from "./mobile-surface-style";
 
 export type MobileRuntimeCommandPaletteStatus = "loading" | "refreshing" | "ready" | "error";
 
@@ -145,15 +146,15 @@ const styles = StyleSheet.create({
   errorRow: { alignItems: "center", flexDirection: "row", gap: 10, paddingHorizontal: 12, paddingVertical: 10 },
   header: { alignItems: "center", flexDirection: "row", minHeight: 42, paddingLeft: 12, paddingRight: 4 },
   headerAction: { fontSize: 20, fontWeight: "700" },
-  headerButton: { alignItems: "center", justifyContent: "center", minHeight: 40, minWidth: 40 },
+  headerButton: { alignItems: "center", justifyContent: "center", minHeight: 44, minWidth: 44 },
   headerText: { flex: 1, minWidth: 0 },
-  item: { alignItems: "center", borderRadius: 10, borderWidth: 1, flexDirection: "row", minHeight: 52, paddingHorizontal: 10, paddingVertical: 7 },
+  item: { alignItems: "center", borderRadius: mobileRadius.control, borderWidth: 1, flexDirection: "row", minHeight: 52, paddingHorizontal: 10, paddingVertical: 7 },
   itemText: { flex: 1, minWidth: 0 },
   list: { maxHeight: 224 },
   listContent: { gap: 6, paddingBottom: 10, paddingHorizontal: 8 },
-  palette: { borderRadius: 12, borderWidth: 1, marginBottom: 8, overflow: "hidden" },
+  palette: { borderRadius: mobileRadius.panel, borderWidth: 1, marginBottom: 8, overflow: "hidden" },
   query: { fontSize: 11, marginTop: 1 },
-  retry: { borderRadius: 8, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 7 },
+  retry: { borderRadius: mobileRadius.control, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 7 },
   retryText: { fontSize: 12, fontWeight: "700" },
   screenReaderStatus: { height: 1, left: -10_000, overflow: "hidden", position: "absolute", width: 1 },
   selected: { fontSize: 16, fontWeight: "700", marginLeft: 8 },

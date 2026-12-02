@@ -70,6 +70,7 @@ import { mobileImageOutputMediaType } from "./mobile-image-output-format";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES } from "./network";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 interface MobileImageLightboxGalleryControls {
   readonly descriptor: MobileImageGalleryDescriptor;
@@ -1104,12 +1105,12 @@ const styles = StyleSheet.create({
   toolbar: { minHeight: 64, paddingHorizontal: 10, paddingVertical: 8, flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8 },
   pageCount: { color: "#f7f6f3", minHeight: 44, minWidth: 52, textAlign: "center", textAlignVertical: "center",
     paddingHorizontal: 6, paddingVertical: 12, fontSize: 14, lineHeight: 18, fontWeight: "700" },
-  toolButton: { minHeight: 44, borderWidth: 1, borderColor: "#566064", borderRadius: 22,
+  toolButton: { minHeight: 44, borderWidth: 1, borderColor: "#566064", borderRadius: mobileRadius.control,
     paddingHorizontal: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#171b1e" },
   toolSelected: { borderColor: "#ff9800", backgroundColor: "#3c2b14" },
   toolEmphasized: { borderColor: "#ff9800", backgroundColor: "#ff9800" },
   toolText: { color: "#f7f6f3", fontSize: 14, lineHeight: 18, fontWeight: "700" },
-  toolEmphasizedText: { color: "#2b2316" },
+  toolEmphasizedText: { color: mobileAccentInk },
   disabled: { opacity: 0.45 },
   hint: { color: "#adb6b7", paddingHorizontal: 16, paddingBottom: 8, textAlign: "center", fontSize: 12, lineHeight: 17 }
 });

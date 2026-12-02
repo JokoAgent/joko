@@ -5,11 +5,10 @@ import { expect, it, vi } from "vitest";
 import { MobileConversationSearchNative } from "./MobileConversationSearchNative.ios";
 
 vi.mock("@expo/ui", async () => { const React = await import("react"); return { Host: ({ children }: { children: ReactNode }) => React.createElement("div", {}, children) }; });
-vi.mock("expo-glass-effect", () => ({ isLiquidGlassAvailable: () => true }));
 vi.mock("@expo/ui/swift-ui/modifiers", () => Object.fromEntries([
-  "accessibilityLabel", "autocorrectionDisabled", "background", "buttonStyle", "contentShape", "disabled", "font", "foregroundStyle",
-  "frame", "glassEffect", "labelStyle", "padding", "presentationDragIndicator", "submitLabel", "textInputAutocapitalization"
-].map((key) => [key, (value: unknown) => ({ key, value })]).concat([["shapes", { circle: () => ({}), capsule: () => ({}) }] as any])));
+  "accessibilityLabel", "autocorrectionDisabled", "background", "buttonBorderShape", "buttonStyle", "contentShape", "disabled", "font", "foregroundStyle",
+  "frame", "labelStyle", "padding", "presentationDragIndicator", "submitLabel", "textInputAutocapitalization"
+].map((key) => [key, (value: unknown) => ({ key, value })]).concat([["shapes", { roundedRectangle: (value: unknown) => value }] as any])));
 vi.mock("@expo/ui/swift-ui", async () => {
   const React = await import("react"); const container = ({ children }: { children: ReactNode }) => React.createElement("div", {}, children);
   return { Group: container, HStack: container, VStack: container, Text: container, Spacer: () => null,

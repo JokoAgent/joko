@@ -6,6 +6,7 @@ import type { MobileImageGalleryPageSummary } from "./mobile-image-gallery";
 import type { MobileTimelineImagePreview } from "./mobile-timeline-images";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { mobileRadius } from "./mobile-surface-style";
 
 interface Props {
   readonly client: Pick<MobileClient, "prepareTimelineImagePreview" | "prepareQueueImagePreview" | "confirmTimelineImagePreview" | "releaseTimelineImagePreview">;
@@ -130,7 +131,7 @@ export function MobileTimelineImage(props: Props) {
   </View>;
 }
 
-const styles = StyleSheet.create({ wrap: { alignItems: "flex-start" }, frame: { minWidth: 44, minHeight: 44, borderRadius: 12, overflow: "hidden", alignItems: "center", justifyContent: "center" },
-  image: { borderRadius: 12, overflow: "hidden" },
+const styles = StyleSheet.create({ wrap: { alignItems: "flex-start" }, frame: { minWidth: 44, minHeight: 44, borderRadius: mobileRadius.control, overflow: "hidden", alignItems: "center", justifyContent: "center" },
+  image: { borderRadius: mobileRadius.control, overflow: "hidden" },
   placeholder: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", gap: 8, padding: 8 },
   retry: { minHeight: 44, minWidth: 44, justifyContent: "center", paddingHorizontal: 8 }, caption: { fontSize: 12, lineHeight: 18 } });

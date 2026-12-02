@@ -7,6 +7,7 @@ import { mobileSessionAttention } from "./mobile-session-attention";
 import { partnerHomeMessages, type PartnerHomeApi, type ListPartnerHomeTargetsResponse } from "@joko/contracts";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visible, snapshot, colors, locale, onClose, onOpenTask, onHomeSettings }: {
   readonly api: PartnerAutonomyApi; readonly partnerId: string; readonly name: string; readonly visible: boolean; readonly snapshot?: Snapshot;
@@ -115,4 +116,4 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
 }
 const styles = StyleSheet.create({ screen: { flex: 1 }, header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: 14, gap: 10 },
   content: { padding: 16, gap: 16, paddingBottom: 30 }, section: { gap: 10 },
-  action: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: 10, padding: 12 } });
+  action: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control, padding: 12 } });

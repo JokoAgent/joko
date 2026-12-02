@@ -54,6 +54,8 @@ import { MobileQuestionTextInput } from "./MobileQuestionTextInput";
 import { splitQuestionReferences } from "@joko/contracts";
 import { MAXIMUM_EDITABLE_PLAN_LENGTH } from "@joko/core/events";
 import { clipBareHttpAutolinkText } from "./mobile-markdown-url-boundary";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
+import { MobileCautionStrip } from "./MobileCautionStrip";
 
 export interface MobileInteractionSheetColors {
   readonly background: string;
@@ -272,6 +274,7 @@ export function MobileInteractionSheet({
         style={sheetStyles.backdrop} />
       <SafeAreaView accessibilityViewIsModal edges={["bottom", "left", "right"]}
         style={[sheetStyles.sheet, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        {interaction.request.case === "permission" && highRiskPermission(interaction.request.value.risk) && <MobileCautionStrip color={colors.negative} />}
         <View style={sheetStyles.header}>
           <View style={sheetStyles.headerText}>
             <Text style={[sheetStyles.eyebrow, { color: colors.muted }]}>
@@ -342,9 +345,7 @@ function PermissionRequest({ interaction, disabled, colors, locale, onResolve }:
   const submittedConfirmation = useRef(false);
   if (interaction.request.case !== "permission") return null;
   const request = interaction.request.value;
-  const riskDanger = request.risk !== PermissionRisk.READ_ONLY
-    && request.risk !== PermissionRisk.LOW
-    && request.risk !== PermissionRisk.MEDIUM;
+  const riskDanger = highRiskPermission(request.risk);
   const details = mobilePermissionDetails(request.subject, locale);
   return <View style={sheetStyles.sectionStack}>
     <View style={[sheetStyles.riskPill, { backgroundColor: riskDanger ? colors.negative : colors.brandBackground }]}>
@@ -590,8 +591,11 @@ function ChoiceRow({ label, description, selected, disabled, role, colors, onOpe
 }) {
   return <Pressable accessibilityRole={role} accessibilityState={{ checked: selected, disabled }} disabled={disabled}
     onPress={onPress} style={[sheetStyles.choiceRow, disabled && sheetStyles.disabled, { borderColor: selected ? colors.accent : colors.border }]}>
-    <View style={[sheetStyles.choiceMark, { borderColor: selected ? colors.accent : colors.border, backgroundColor: selected ? colors.accent : colors.surface }]}>
-      {selected && <Text style={sheetStyles.choiceCheck}>✓</Text>}
+    <View style={[sheetStyles.choiceMark, role === "radio" && sheetStyles.radioMark, {
+      borderColor: selected ? colors.accent : colors.border, backgroundColor: selected && role === "checkbox" ? colors.accent : colors.surface
+    }]}>
+      {selected && (role === "radio" ? <View style={[sheetStyles.radioDot, { backgroundColor: colors.accent }]} />
+        : <Text style={sheetStyles.choiceCheck}>✓</Text>)}
     </View>
     <View style={sheetStyles.flex}>
       <QuestionReferenceText text={label} color={colors.ink} accent={colors.accent} onOpen={onOpenReference} />
@@ -615,7 +619,7 @@ function SheetButton({ label, colors, onPress, disabled, quiet, danger }: {
   readonly danger?: boolean;
 }) {
   const background = disabled ? colors.border : quiet ? colors.surface : danger ? colors.negative : colors.accent;
-  const foreground = disabled ? colors.muted : danger && !quiet ? "#fff" : quiet ? (danger ? colors.negative : colors.accent) : "#2b2316";
+  const foreground = disabled ? colors.muted : danger && !quiet ? "#fff" : quiet ? (danger ? colors.negative : colors.accent) : mobileAccentInk;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled}
     onPress={onPress} style={[sheetStyles.button, quiet && { borderWidth: 1, borderColor: danger ? colors.negative : colors.border }, { backgroundColor: background }]}>
     <Text style={[sheetStyles.buttonText, { color: foreground }]}>{label}</Text>
@@ -645,10 +649,14 @@ function errorText(error: unknown, locale: MobileSupportedLocale): string {
   return error instanceof Error ? error.message : mobileMessage(locale, "interaction.updateError");
 }
 
+function highRiskPermission(risk: PermissionRisk): boolean {
+  return risk !== PermissionRisk.READ_ONLY && risk !== PermissionRisk.LOW && risk !== PermissionRisk.MEDIUM;
+}
+
 const sheetStyles = StyleSheet.create({
   modalRoot: { flex: 1, justifyContent: "flex-end" },
   backdrop: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.42)" },
-  sheet: { maxHeight: "94%", borderTopWidth: 1, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: "hidden" },
+  sheet: { maxHeight: "94%", borderTopWidth: 1, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, overflow: "hidden" },
   header: { minHeight: 76, paddingHorizontal: 18, paddingVertical: 14, flexDirection: "row", alignItems: "center", gap: 12 },
   headerText: { flex: 1, gap: 3 },
   eyebrow: { fontSize: 12, lineHeight: 17, fontWeight: "700", textTransform: "uppercase" },
@@ -662,28 +670,30 @@ const sheetStyles = StyleSheet.create({
   caption: { fontSize: 13, lineHeight: 18 },
   error: { fontSize: 15, lineHeight: 22, paddingVertical: 14 },
   fieldError: { fontSize: 13, lineHeight: 18 },
-  riskPill: { alignSelf: "flex-start", borderRadius: 999, paddingHorizontal: 11, paddingVertical: 6 },
+  riskPill: { alignSelf: "flex-start", borderRadius: 0, paddingHorizontal: 11, paddingVertical: 6 },
   riskText: { fontSize: 12, lineHeight: 16, fontWeight: "700" },
-  detailCard: { borderWidth: 1, borderRadius: 14, paddingHorizontal: 13, paddingVertical: 8, gap: 4 },
+  detailCard: { borderWidth: 1, borderRadius: mobileRadius.panel, paddingHorizontal: 13, paddingVertical: 8, gap: 4 },
   detailRow: { minHeight: 44, paddingVertical: 7, flexDirection: "row", alignItems: "flex-start", gap: 12 },
   detailLabel: { width: 104, fontSize: 13, lineHeight: 19, fontWeight: "600" },
   detailValue: { flex: 1, fontSize: 14, lineHeight: 20 },
   decisionStack: { gap: 9 },
-  questionCard: { borderWidth: 1, borderRadius: 16, padding: 14, gap: 10 },
+  questionCard: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 14, gap: 10 },
   questionLabel: { fontSize: 16, lineHeight: 22, fontWeight: "700" },
-  textInput: { minHeight: 48, borderWidth: 1, borderRadius: 12, paddingHorizontal: 13, paddingVertical: 10, fontSize: 16, lineHeight: 22 },
+  textInput: { minHeight: 48, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 13, paddingVertical: 10, fontSize: 16, lineHeight: 22 },
   multilineInput: { minHeight: 112, textAlignVertical: "top" },
   choiceStack: { gap: 8 },
-  choiceRow: { minHeight: 52, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, flexDirection: "row", alignItems: "flex-start", gap: 10 },
-  choiceMark: { width: 24, height: 24, borderWidth: 1, borderRadius: 7, alignItems: "center", justifyContent: "center" },
-  choiceCheck: { color: "#2b2316", fontSize: 16, lineHeight: 18, fontWeight: "800" },
+  choiceRow: { minHeight: 52, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 10, flexDirection: "row", alignItems: "flex-start", gap: 10 },
+  choiceMark: { width: 24, height: 24, borderWidth: 1, borderRadius: 0, alignItems: "center", justifyContent: "center" },
+  radioMark: { borderRadius: 12 },
+  radioDot: { width: 12, height: 12, borderRadius: 6 },
+  choiceCheck: { color: mobileAccentInk, fontSize: 16, lineHeight: 18, fontWeight: "800" },
   choiceLabel: { fontSize: 15, lineHeight: 21, fontWeight: "600" },
   otherStack: { gap: 8 },
-  planText: { borderWidth: 1, borderRadius: 14, padding: 14, fontSize: 15, lineHeight: 22 },
+  planText: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 14, fontSize: 15, lineHeight: 22 },
   stepStack: { gap: 8 },
-  stepCard: { borderWidth: 1, borderRadius: 12, padding: 12, gap: 4 },
+  stepCard: { borderWidth: 1, borderRadius: mobileRadius.control, padding: 12, gap: 4 },
   footer: { minHeight: 64, borderTopWidth: 1, paddingHorizontal: 18, paddingVertical: 10, flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 8 },
-  button: { minHeight: 44, borderRadius: 12, paddingHorizontal: 16, paddingVertical: 10, alignItems: "center", justifyContent: "center" },
+  button: { minHeight: 44, borderRadius: mobileRadius.control, paddingHorizontal: 16, paddingVertical: 10, alignItems: "center", justifyContent: "center" },
   buttonText: { fontSize: 14, lineHeight: 20, fontWeight: "700" },
   flex: { flex: 1 },
   disabled: { opacity: 0.55 }

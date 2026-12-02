@@ -23,6 +23,7 @@ import {
   type MobileCatalogMentionCatalog,
   type MobileCatalogMentionControls
 } from "./mobile-catalog-mentions";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileCatalogMentionSheet({
   visible,
@@ -280,7 +281,7 @@ function errorText(error: unknown, locale: MobileSupportedLocale): string {
 const styles = StyleSheet.create({
   modalRoot: { flex: 1, justifyContent: "flex-end" },
   backdrop: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.42)" },
-  sheet: { maxHeight: "92%", borderTopWidth: 1, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: "hidden" },
+  sheet: { maxHeight: "92%", borderTopWidth: 1, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, overflow: "hidden" },
   header: { minHeight: 78, paddingHorizontal: 14, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 6 },
   headerText: { flex: 1, gap: 2 },
   eyebrow: { fontSize: 12, lineHeight: 17, fontWeight: "700", textTransform: "uppercase" },
@@ -288,7 +289,7 @@ const styles = StyleSheet.create({
   iconButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   refreshText: { fontSize: 26, lineHeight: 32, fontWeight: "500" },
   closeText: { fontSize: 30, lineHeight: 34, fontWeight: "500" },
-  search: { minHeight: 48, marginHorizontal: 18, marginBottom: 8, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, fontSize: 16 },
+  search: { minHeight: 48, marginHorizontal: 18, marginBottom: 8, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 14, fontSize: 16 },
   errorRow: { paddingHorizontal: 18, paddingBottom: 8, flexDirection: "row", alignItems: "center", gap: 10 },
   error: { flex: 1, fontSize: 13, lineHeight: 19, fontWeight: "600" },
   retryButton: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },

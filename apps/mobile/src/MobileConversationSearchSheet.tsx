@@ -9,6 +9,7 @@ import type { MobileWorkItem } from "./mobile-work-projection";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { MobileConversationSearchNative } from "./MobileConversationSearchNative";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileConversationSearchSheet({ visible, rows, additional, colors, locale, hasEarlier, loadingEarlier, canLoadEarlier,
   onClose, onFocus, onLoadEarlier }: {
@@ -99,10 +100,10 @@ export function MobileConversationSearchSheet({ visible, rows, additional, color
 
 const styles = StyleSheet.create({
   overlay: { flex: 1, justifyContent: "flex-end" }, backdrop: { flex: 1 },
-  sheet: { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20, gap: 16 },
+  sheet: { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, padding: 20, gap: 16 },
   header: { flexDirection: "row", alignItems: "center", gap: 12 }, title: { flex: 1, fontSize: 17, fontWeight: "600" },
-  inputRow: { flexDirection: "row", alignItems: "center", borderWidth: StyleSheet.hairlineWidth, borderRadius: 24, paddingHorizontal: 14, minHeight: 48 },
+  inputRow: { flexDirection: "row", alignItems: "center", borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, paddingHorizontal: 14, minHeight: 48 },
   input: { flex: 1, minWidth: 0, fontSize: 16, paddingVertical: 10 },
   toolbar: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }, counter: { flex: 1, fontSize: 14 },
-  action: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 9, minHeight: 40 }, disabled: { opacity: 0.45 }
+  action: { borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, paddingHorizontal: 10, paddingVertical: 9, minHeight: 44 }, disabled: { opacity: 0.45 }
 });

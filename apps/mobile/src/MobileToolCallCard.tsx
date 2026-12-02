@@ -7,6 +7,7 @@ import type { MobileToolCallView } from "./mobile-tool-call";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { mobileRadius } from "./mobile-surface-style";
 
 type Section = "input" | "output";
 
@@ -165,7 +166,7 @@ const styles = StyleSheet.create({
   caption: { fontSize: 12, lineHeight: 18 },
   details: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 8, gap: 12 },
   source: { fontFamily: "monospace", fontSize: 12, lineHeight: 18 },
-  action: { minHeight: 44, paddingHorizontal: 12, justifyContent: "center", borderWidth: StyleSheet.hairlineWidth, borderRadius: 8 },
+  action: { minHeight: 44, paddingHorizontal: 12, justifyContent: "center", borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control },
   toolbar: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, padding: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   filePicker: { flexGrow: 0, maxHeight: 84 },
   body: { padding: 16 },

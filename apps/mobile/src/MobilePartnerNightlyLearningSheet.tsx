@@ -6,6 +6,7 @@ import { NightlyLearningCandidateDecisionSchema, NightlyLearningChangeDecisionSc
   NightlyLearningScheduleSchema, nightlyLearningMessages, routineMessages, routineTime, type PartnerNightlyLearningEditor } from "@joko/contracts";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobilePartnerNightlyLearningSheet({ editor, locale, colors, online, onClose }: {
   readonly editor: PartnerNightlyLearningEditor;
@@ -89,6 +90,6 @@ export function MobilePartnerNightlyLearningSheet({ editor, locale, colors, onli
 
 const styles = StyleSheet.create({
   screen: { flex: 1 }, content: { padding: 16, gap: 12 }, toolbar: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, paddingHorizontal: 4 },
-  heading: { fontSize: 18, fontWeight: "600", flexShrink: 1 }, button: { minHeight: 42, justifyContent: "center", paddingHorizontal: 12, borderWidth: 1, borderRadius: 8 },
-  disabled: { opacity: 0.5 }, card: { padding: 12, gap: 8, borderWidth: 1, borderRadius: 8 }, change: { gap: 6 }
+  heading: { fontSize: 18, fontWeight: "600", flexShrink: 1 }, button: { minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderWidth: 1, borderRadius: mobileRadius.control },
+  disabled: { opacity: 0.5 }, card: { padding: 12, gap: 8, borderWidth: 1, borderRadius: mobileRadius.panel }, change: { gap: 6 }
 });

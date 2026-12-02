@@ -22,6 +22,7 @@ import { mobileExtensionKey, type MobileExtension, type MobileExtensionTransport
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
+import { mobileRadius } from "./mobile-surface-style";
 
 type LoadState =
   | { readonly phase: "loading" }
@@ -727,31 +728,31 @@ const styles = StyleSheet.create({
   body: { fontSize: 15, lineHeight: 21 },
   caption: { fontSize: 13, lineHeight: 18 },
   content: { gap: 12, padding: 16 },
-  hero: { alignItems: "center", borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, flexDirection: "row",
+  hero: { alignItems: "center", borderRadius: mobileRadius.panel, borderWidth: StyleSheet.hairlineWidth, flexDirection: "row",
     gap: 12, padding: 16 },
-  pill: { borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 5 },
+  pill: { borderRadius: 0, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 5 },
   pillText: { fontSize: 12, fontWeight: "700" },
   centered: { alignItems: "center", flex: 1, gap: 12, justifyContent: "center", padding: 24 },
   centeredText: { maxWidth: 380, textAlign: "center" },
-  action: { alignItems: "center", borderRadius: 12, borderWidth: StyleSheet.hairlineWidth,
+  action: { alignItems: "center", borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center", minHeight: 44, minWidth: 44, paddingHorizontal: 12, paddingVertical: 8 },
   actionText: { fontSize: 14, fontWeight: "600", textAlign: "center" },
   disabled: { opacity: 0.45 },
-  notice: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, gap: 8, padding: 14 },
+  notice: { borderRadius: mobileRadius.panel, borderWidth: StyleSheet.hairlineWidth, gap: 8, padding: 14 },
   summary: { gap: 8 },
-  summaryCard: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, gap: 3, padding: 14 },
-  card: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, gap: 8, padding: 14 },
+  summaryCard: { borderRadius: mobileRadius.panel, borderWidth: StyleSheet.hairlineWidth, gap: 3, padding: 14 },
+  card: { borderRadius: mobileRadius.panel, borderWidth: StyleSheet.hairlineWidth, gap: 8, padding: 14 },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   sectionBlock: { gap: 8 },
   section: { fontSize: 13, fontWeight: "700", letterSpacing: 0.4, textTransform: "uppercase" },
   progress: { alignItems: "center", flexDirection: "row", gap: 8, minHeight: 44 },
-  progressCard: { alignItems: "center", borderRadius: 14, borderWidth: StyleSheet.hairlineWidth,
+  progressCard: { alignItems: "center", borderRadius: mobileRadius.panel, borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row", gap: 12, padding: 14 },
   modalBackdrop: { alignItems: "center", backgroundColor: "rgba(16, 18, 24, 0.48)", flex: 1,
     justifyContent: "flex-end", padding: 12 },
-  dialog: { borderRadius: 20, borderWidth: StyleSheet.hairlineWidth, maxHeight: "88%", maxWidth: 680,
+  dialog: { borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, borderWidth: StyleSheet.hairlineWidth, maxHeight: "88%", maxWidth: 680,
     width: "100%" },
   dialogContent: { gap: 12, padding: 18 },
-  input: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, fontSize: 15, minHeight: 46,
+  input: { borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth, fontSize: 15, minHeight: 46,
     paddingHorizontal: 12, paddingVertical: 10 }
 });

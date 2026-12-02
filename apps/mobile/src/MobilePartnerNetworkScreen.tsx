@@ -17,6 +17,7 @@ import type { MobileComposerImageEditorSession } from "./mobile-composer-image-e
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
 import type { MobilePartnerDirectoryProfile, MobilePartnerDirectoryTransport } from "./mobile-partner-directory";
 import { useMobilePartnerNetworkFailures } from "./use-mobile-partner-network-failures";
+import { mobileRadius } from "./mobile-surface-style";
 type MobileNetworkDraft = { text: string; quoteId: string; tracked: contract.NetworkTrackedMention[]; mentions: string[] };
 const mobileNetworkDrafts = new Map<string, MobileNetworkDraft>();
 
@@ -346,4 +347,4 @@ function MobileNetworkPlan({ plan, room, colors, locale, busy, action }: { plan?
     {manager && plan && <View style={styles.actions}>{plan.status === "proposed" && <>{control(m.start, "start")}{control(m.dismiss, "dismiss")}</>}{plan.status === "waiting" && <>{control(plan.steps[plan.currentStep]?.status === "failed" ? m.retry : talk ? n.nextSpeaker : m.next, plan.steps[plan.currentStep]?.status === "failed" ? "retry" : "continue")}{control(talk ? n.endQueue : m.stop, "stop")}</>}</View>}
   </View>;
 }
-const styles = StyleSheet.create({ screen: { flex: 1 }, header: { minHeight: 54, padding: 12, gap: 12, flexDirection: "row", alignItems: "center" }, actions: { gap: 12, flexDirection: "row", flexWrap: "wrap" }, title: { flex: 1, fontWeight: "600", fontSize: 16 }, author: { fontSize: 12 }, button: { borderWidth: 1, borderRadius: 8, paddingVertical: 9, paddingHorizontal: 12 }, row: { padding: 16, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, maxWidth: "100%" }, notice: { padding: 16 }, timeline: { padding: 16, gap: 12 }, composer: { padding: 12, gap: 12, borderTopWidth: StyleSheet.hairlineWidth }, input: { padding: 12, borderWidth: 1, borderRadius: 8, minHeight: 52, maxHeight: 160 } });
+const styles = StyleSheet.create({ screen: { flex: 1 }, header: { minHeight: 54, padding: 12, gap: 12, flexDirection: "row", alignItems: "center" }, actions: { gap: 12, flexDirection: "row", flexWrap: "wrap" }, title: { flex: 1, fontWeight: "600", fontSize: 16 }, author: { fontSize: 12 }, button: { borderWidth: 1, borderRadius: mobileRadius.control, paddingVertical: 9, paddingHorizontal: 12 }, row: { padding: 16, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, maxWidth: "100%" }, notice: { padding: 16 }, timeline: { padding: 16, gap: 12 }, composer: { padding: 12, gap: 12, borderTopWidth: StyleSheet.hairlineWidth }, input: { padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 52, maxHeight: 160 } });

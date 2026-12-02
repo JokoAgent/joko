@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AppState, Platform, StyleSheet, Text, View } from "react-native";
 import { Image, type ImageLoadEventData } from "expo-image";
 import { mobileFilesThumbnailKind, type MobileFilesThumbnailAccess, type MobileFilesThumbnailPreview } from "./mobile-files-thumbnails";
+import { mobileRadius } from "./mobile-surface-style";
 import type { MobileFilesComposerSource } from "./workspace-files";
 
 export function MobileFileThumbnail({ client, source, ownerKey, scopeKey, enabled, grid, colors, children }: {
@@ -62,8 +63,8 @@ export function MobileFileThumbnail({ client, source, ownerKey, scopeKey, enable
   </View>;
 }
 const styles = StyleSheet.create({ fill: { width: "100%", height: "100%", alignItems: "center", justifyContent: "center", position: "relative" },
-  image: { position: "absolute", width: "92%", height: 104, borderRadius: 2, borderWidth: 1 }, smallImage: { width: "100%", height: "100%" },
-  hidden: { opacity: 0 }, paper: { position: "absolute", width: 80, maxWidth: "90%", height: 104, maxHeight: "95%", borderRadius: 2, borderWidth: 1,
+  image: { position: "absolute", width: "92%", height: 104, borderRadius: mobileRadius.control, borderWidth: 1 }, smallImage: { width: "100%", height: "100%" },
+  hidden: { opacity: 0 }, paper: { position: "absolute", width: 80, maxWidth: "90%", height: 104, maxHeight: "95%", borderRadius: mobileRadius.control, borderWidth: 1,
     paddingHorizontal: 8, paddingVertical: 9, overflow: "hidden", gap: 4 },
   smallPaper: { width: "90%", height: "90%", paddingHorizontal: 3, paddingVertical: 3, gap: 3 }, snippet: { fontSize: 4, lineHeight: 6, fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }) },
-  smallSnippet: { fontSize: 3.5, lineHeight: 4 }, line: { height: 2, borderRadius: 1 }, smallLine: { height: 1 } });
+  smallSnippet: { fontSize: 3.5, lineHeight: 4 }, line: { height: 2, borderRadius: 0 }, smallLine: { height: 1 } });

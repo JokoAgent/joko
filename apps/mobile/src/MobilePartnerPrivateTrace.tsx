@@ -5,6 +5,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import type { MobilePartnerAvatarIdentity } from "./mobile-partner-avatar";
 import type { TimelineRow } from "./timeline";
+import { mobileRadius } from "./mobile-surface-style";
 
 export type MobilePartnerPrivateTracePeer = MobilePartnerAvatarIdentity & { readonly displayName: string };
 
@@ -42,8 +43,8 @@ export function MobilePartnerPrivateTrace({ preview, direction, peer, colors, lo
 const styles = StyleSheet.create({
   trace: { flexDirection: "row", alignItems: "center" },
   touchTarget: { maxWidth: "100%", flexShrink: 1 },
-  action: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 32,
-    borderWidth: StyleSheet.hairlineWidth, borderRadius: 999, paddingLeft: 6, paddingRight: 10 },
+  action: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 44,
+    borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, paddingLeft: 6, paddingRight: 10 },
   label: { flexShrink: 1, fontSize: 12, lineHeight: 18, fontWeight: "400" },
   arrow: { fontSize: 20, lineHeight: 24 },
   dimmed: { opacity: 0.5 }

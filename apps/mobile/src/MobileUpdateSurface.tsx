@@ -7,6 +7,7 @@ import type {
   MobileUpdateManualOutcome
 } from "./mobile-update-controller";
 import type { MobileUpdateChannel, MobileUpdateRelease } from "./mobile-update";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 export interface MobileUpdateSurfaceColors {
   readonly background: string;
@@ -222,7 +223,7 @@ function UpdateButton({ label, disabled, secondary, colors, onPress }: {
     disabled={disabled} onPress={onPress}
     style={[styles.button, { backgroundColor: disabled ? colors.border : secondary ? colors.surface : colors.accent,
       borderColor: secondary ? colors.border : colors.accent }]}>
-    <Text style={[styles.buttonText, { color: disabled ? colors.muted : secondary ? colors.ink : "#2b2316" }]}>{label}</Text>
+    <Text style={[styles.buttonText, { color: disabled ? colors.muted : secondary ? colors.ink : mobileAccentInk }]}>{label}</Text>
   </Pressable>;
 }
 
@@ -249,7 +250,7 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   section: { marginTop: 24, marginBottom: 8, fontSize: 13, fontWeight: "700", textTransform: "uppercase" },
   subsection: { marginTop: 12, marginBottom: 8, fontSize: 12, fontWeight: "700", textTransform: "uppercase" },
-  card: { borderWidth: 1, borderRadius: 14, padding: 14, gap: 8 },
+  card: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 14, gap: 8 },
   description: { fontSize: 14, lineHeight: 20 },
   caption: { fontSize: 13, lineHeight: 18 },
   label: { fontSize: 15, lineHeight: 20, fontWeight: "700" },
@@ -261,15 +262,15 @@ const styles = StyleSheet.create({
   radioDot: { width: 10, height: 10, borderRadius: 5 },
   disabled: { opacity: 0.55 },
   actionRow: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 12 },
-  button: { minHeight: 48, minWidth: 120, borderWidth: 1, borderRadius: 12, paddingHorizontal: 18,
+  button: { minHeight: 48, minWidth: 120, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 18,
     paddingVertical: 10, alignItems: "center", justifyContent: "center", flexGrow: 1 },
   buttonText: { fontSize: 15, fontWeight: "700", textAlign: "center" },
-  notice: { borderWidth: 1, borderRadius: 12, marginTop: 10, padding: 12, fontSize: 14, lineHeight: 20 },
+  notice: { borderWidth: 1, borderRadius: mobileRadius.panel, marginTop: 10, padding: 12, fontSize: 14, lineHeight: 20 },
   error: { marginTop: 10, fontSize: 14, lineHeight: 20, fontWeight: "600" },
   overlay: { position: "absolute", inset: 0, zIndex: 50, alignItems: "center", justifyContent: "center", padding: 24 },
-  dialog: { width: "100%", maxWidth: 520, borderWidth: 1, borderRadius: 20, padding: 20, gap: 12 },
+  dialog: { width: "100%", maxWidth: 520, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 20, gap: 12 },
   gate: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
-  gateCard: { width: "100%", maxWidth: 540, borderWidth: 1, borderRadius: 22, padding: 24, gap: 14 },
+  gateCard: { width: "100%", maxWidth: 540, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 24, gap: 14 },
   brand: { fontSize: 18, lineHeight: 22, fontWeight: "800", letterSpacing: 0.5 },
   title: { fontSize: 24, lineHeight: 30, fontWeight: "800" },
   notes: { gap: 5, paddingVertical: 4 }

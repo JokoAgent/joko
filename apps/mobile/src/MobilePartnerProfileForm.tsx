@@ -9,6 +9,7 @@ import { mobileMessage } from "./mobile-messages";
 import type { MobilePartnerDirectoryProfile, MobilePartnerModelRoute } from "./mobile-partner-directory";
 import type { MobilePartnerDraftFields, MobilePartnerProfileDraft } from "./mobile-partner-profile";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobilePartnerProfileForm({ fields: snapshot, original, draft, disabled, avatarKey, onChange: change, onPreparing, colors, locale }: {
   readonly fields: MobilePartnerDraftFields; readonly original?: MobilePartnerDirectoryProfile; readonly draft: MobilePartnerProfileDraft;
@@ -177,8 +178,8 @@ export function MobilePartnerProfileForm({ fields: snapshot, original, draft, di
 const styles = StyleSheet.create({
   grow: { flex: 1, minWidth: 0 }, label: { fontSize: 14, lineHeight: 20, fontWeight: "600" }, body: { fontSize: 15, lineHeight: 22 },
   section: { gap: 10, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
-  action: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderRadius: 12, alignItems: "center", justifyContent: "center" },
-  input: { minHeight: 44, padding: 12, borderWidth: 1, borderRadius: 12, fontSize: 16, lineHeight: 23 },
+  action: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center" },
+  input: { minHeight: 44, padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, fontSize: 16, lineHeight: 23 },
   identity: { minHeight: 170, textAlignVertical: "top" }, choices: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   toggle: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44 }, disabled: { opacity: 0.45 }
 });

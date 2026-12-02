@@ -62,6 +62,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { resolveMobileNewTaskExecutionAuthority } from "./mobile-runtime-controls";
 import { mobileScheduleLocalDateTimeFromEpoch } from "./mobile-schedule-time";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileAutomationsColors {
   readonly canvas?: string;
@@ -990,13 +991,13 @@ const styles = StyleSheet.create({
   detailPane: { flex: 1, borderLeftWidth: 1 },
   detail: { padding: 16, gap: 12 },
   editor: { padding: 16, gap: 14, paddingBottom: 40 },
-  editorSection: { borderWidth: 1, borderRadius: 16, padding: 12, gap: 10 },
+  editorSection: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, gap: 10 },
   field: { gap: 5 },
-  input: { minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
+  input: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
   multilineInput: { minHeight: 112, textAlignVertical: "top" },
   optionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  choice: { minHeight: 40, borderWidth: 1, borderRadius: 12, justifyContent: "center", paddingHorizontal: 10, paddingVertical: 7 },
-  managedBox: { borderWidth: 1, borderRadius: 12, padding: 10, gap: 4 },
+  choice: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, justifyContent: "center", paddingHorizontal: 10, paddingVertical: 7 },
+  managedBox: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 10, gap: 4 },
   headerRow: { minHeight: 52, flexDirection: "row", alignItems: "center", gap: 10 },
   headerText: { flex: 1 },
   title: { fontSize: 24, lineHeight: 30, fontWeight: "700" },
@@ -1007,16 +1008,16 @@ const styles = StyleSheet.create({
   mono: { fontSize: 12, lineHeight: 17, fontFamily: "monospace" },
   flex: { flex: 1 },
   filterRow: { flexDirection: "row", gap: 8 },
-  filter: { minHeight: 44, minWidth: 72, borderWidth: 1, borderRadius: 12, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 },
+  filter: { minHeight: 44, minWidth: 72, borderWidth: 1, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 },
   scheduleList: { gap: 8, paddingBottom: 24 },
-  card: { borderWidth: 1, borderRadius: 14, padding: 12, gap: 6, marginBottom: 8 },
+  card: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, gap: 6, marginBottom: 8 },
   rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   actionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  button: { minHeight: 44, borderWidth: 1, borderRadius: 12, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, paddingVertical: 8 },
-  compactButton: { minHeight: 40, paddingHorizontal: 10, paddingVertical: 6 },
+  button: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, paddingVertical: 8 },
+  compactButton: { minHeight: 44, paddingHorizontal: 10, paddingVertical: 6 },
   buttonText: { fontSize: 13, lineHeight: 18, fontWeight: "600" },
-  badge: { borderRadius: 999, overflow: "hidden", paddingHorizontal: 8, paddingVertical: 3, fontSize: 11, lineHeight: 15 },
-  notice: { minHeight: 44, borderWidth: 1, borderRadius: 12, justifyContent: "center", paddingHorizontal: 12, paddingVertical: 8 },
+  badge: { borderRadius: 0, overflow: "hidden", paddingHorizontal: 8, paddingVertical: 3, fontSize: 11, lineHeight: 15 },
+  notice: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.panel, justifyContent: "center", paddingHorizontal: 12, paddingVertical: 8 },
   centered: { flex: 1, minHeight: 160, alignItems: "center", justifyContent: "center", gap: 10, padding: 20 },
   infoRow: { flexDirection: "row", justifyContent: "space-between", gap: 12 },
   infoValue: { flex: 1, textAlign: "right" },

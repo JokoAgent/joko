@@ -3,6 +3,7 @@ import { Alert, Pressable, Text, View } from "react-native";
 import { taskActivityMessages, type TaskActivityDevice, type TaskActivityState } from "@joko/contracts";
 import { followTaskActivity, type TaskActivityPort } from "@joko/connection-transport";
 import type { MobileClient, MobileState } from "./mobile-client";
+import { mobileRadius } from "./mobile-surface-style";
 
 type Colors = { readonly ink: string; readonly surface: string; readonly accent: string; readonly border: string };
 interface ActivityContext {
@@ -101,7 +102,7 @@ export function MobileTaskActivityBanner({ sessionId }: { readonly sessionId?: s
     style={{ minHeight: 44, minWidth: 44, justifyContent: "center", paddingHorizontal: 8 }}><Text style={{ color: context.colors.accent }}>{visible}</Text></Pressable>;
   return <View pointerEvents="box-none" style={sessionId ? { alignItems: "center", paddingHorizontal: 8 }
     : { position: "absolute", left: 16, right: 16, bottom: 16, zIndex: 20, alignItems: "center" }}>
-    <View style={{ flexDirection: "row", alignItems: "center", maxWidth: "100%", borderWidth: 1, borderRadius: 16,
+    <View style={{ flexDirection: "row", alignItems: "center", maxWidth: "100%", borderWidth: 1, borderRadius: mobileRadius.panel,
       borderColor: context.colors.border, backgroundColor: context.colors.surface, paddingHorizontal: 8 }}>
       {isCollapsed ? button(`${m.expand}: ${label}`, () => fold(false), "●") : <>
         <Text accessibilityLiveRegion="polite" accessibilityHint={context.devices.map(device => device.displayName).join(" · ")}

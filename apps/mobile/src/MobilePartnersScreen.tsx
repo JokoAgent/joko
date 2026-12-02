@@ -22,6 +22,7 @@ import type {
   MobilePrivateMessage,
   MobilePrivateThread
 } from "./mobile-partner-private";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobilePartnersColors {
   readonly canvas?: string;
@@ -530,16 +531,16 @@ const styles = StyleSheet.create({
   body: { fontSize: 14, lineHeight: 20 },
   caption: { fontSize: 12, lineHeight: 17 },
   rows: { gap: 8, paddingBottom: 24 },
-  row: { minHeight: 64, borderWidth: 1, borderRadius: 13, padding: 12, gap: 4, justifyContent: "center" },
-  action: { minHeight: 44, minWidth: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 11,
+  row: { minHeight: 64, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, gap: 4, justifyContent: "center" },
+  action: { minHeight: 44, minWidth: 44, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 11,
     paddingVertical: 8, alignItems: "center", justifyContent: "center" },
   actionText: { fontSize: 13, lineHeight: 18, fontWeight: "600" },
-  notice: { minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12,
+  notice: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.panel, paddingHorizontal: 12,
     paddingVertical: 9, justifyContent: "center" },
   centered: { flex: 1, minHeight: 140, alignItems: "center", justifyContent: "center", gap: 10, padding: 20 },
   centeredText: { textAlign: "center" },
   errorBody: { gap: 10 },
-  threadMeta: { borderWidth: 1, borderRadius: 13, padding: 12, gap: 4 },
+  threadMeta: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, gap: 4 },
   messages: { gap: 16, paddingTop: 16, paddingBottom: 24, flexGrow: 1 },
   messageRow: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
   messageRowOwn: { justifyContent: "flex-end" },
@@ -548,7 +549,7 @@ const styles = StyleSheet.create({
   messageColumnOwn: { alignItems: "flex-end" },
   messageColumnPeer: { alignItems: "flex-start" },
   messageMeta: { fontSize: 12, lineHeight: 18, paddingHorizontal: 4 },
-  messageBubble: { fontSize: 17, lineHeight: 26, fontWeight: "400", borderRadius: 12,
+  messageBubble: { fontSize: 17, lineHeight: 26, fontWeight: "400", borderRadius: mobileRadius.control,
     borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8, overflow: "hidden" },
   messageLimit: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 16 },
   messageLimitLine: { flex: 1, height: StyleSheet.hairlineWidth },

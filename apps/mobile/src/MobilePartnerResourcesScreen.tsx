@@ -21,6 +21,7 @@ import {
   type MobilePartnerResourceTransport
 } from "./mobile-partner-resources";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobilePartnerResourcesScreenProps {
   readonly colors: MobilePartnersColors;
@@ -361,21 +362,21 @@ const styles = StyleSheet.create({
   section: { fontSize: 13, fontWeight: "700", letterSpacing: 0.4, textTransform: "uppercase" },
   centered: { alignItems: "center", flex: 1, gap: 12, justifyContent: "center", padding: 24 },
   centeredText: { maxWidth: 360, textAlign: "center" },
-  action: { alignItems: "center", borderRadius: 12, borderWidth: StyleSheet.hairlineWidth,
+  action: { alignItems: "center", borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center", minHeight: 44, minWidth: 44, paddingHorizontal: 12 },
   actionText: { fontSize: 14, fontWeight: "600" },
   disabled: { opacity: 0.45 },
-  search: { alignItems: "center", borderRadius: 14, borderWidth: StyleSheet.hairlineWidth,
+  search: { alignItems: "center", borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row", gap: 8, marginHorizontal: 12, marginBottom: 8, paddingLeft: 12 },
   searchInput: { flex: 1, fontSize: 15, minHeight: 44, minWidth: 0 },
   rows: { gap: 8, padding: 12 },
   emptyList: { flexGrow: 1 },
-  row: { alignItems: "center", borderRadius: 14, borderWidth: StyleSheet.hairlineWidth,
+  row: { alignItems: "center", borderRadius: mobileRadius.panel, borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row", gap: 12, minHeight: 72, padding: 12 },
   avatar: { alignItems: "center", borderRadius: 24, height: 48, justifyContent: "center", width: 48 },
   avatarText: { fontSize: 15, fontWeight: "700" },
   chevron: { fontSize: 28 },
   detailContent: { gap: 12, padding: 16 },
   sectionRow: { alignItems: "center", flexDirection: "row", gap: 12, marginTop: 8 },
-  card: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, gap: 4, padding: 14 }
+  card: { borderRadius: mobileRadius.panel, borderWidth: StyleSheet.hairlineWidth, gap: 4, padding: 14 }
 });

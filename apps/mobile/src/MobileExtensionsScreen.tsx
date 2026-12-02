@@ -34,6 +34,7 @@ import { MobileExtensionTaskPreferences } from "./MobileExtensionTaskPreferences
 import { MobileExtensionMainView } from "./MobileExtensionMainView";
 import { MobileExtensionPackages } from "./MobileExtensionPackages";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileExtensionsScreenProps {
   readonly colors: MobilePartnersColors;
@@ -1007,26 +1008,26 @@ const styles = StyleSheet.create({
   section: { fontSize: 13, fontWeight: "700", letterSpacing: 0.4, marginTop: 8, textTransform: "uppercase" },
   centered: { alignItems: "center", flex: 1, gap: 12, justifyContent: "center", padding: 24 },
   centeredText: { maxWidth: 360, textAlign: "center" },
-  action: { alignItems: "center", borderRadius: 12, borderWidth: StyleSheet.hairlineWidth,
+  action: { alignItems: "center", borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center", minHeight: 44, minWidth: 44, paddingHorizontal: 12 },
   actionText: { fontSize: 14, fontWeight: "600" },
   disabled: { opacity: 0.45 },
-  notice: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, marginHorizontal: 12, marginBottom: 8, padding: 12 },
-  search: { alignItems: "center", borderRadius: 14, borderWidth: StyleSheet.hairlineWidth,
+  notice: { borderRadius: mobileRadius.panel, borderWidth: StyleSheet.hairlineWidth, marginHorizontal: 12, marginBottom: 8, padding: 12 },
+  search: { alignItems: "center", borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row", gap: 8, marginHorizontal: 12, marginBottom: 8, paddingLeft: 12 },
   searchInput: { flex: 1, fontSize: 15, minHeight: 44, minWidth: 0 },
   rows: { gap: 8, padding: 12 },
   emptyList: { flexGrow: 1 },
-  row: { alignItems: "center", borderRadius: 14, borderWidth: StyleSheet.hairlineWidth,
+  row: { alignItems: "center", borderRadius: mobileRadius.panel, borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row", gap: 12, minHeight: 82, padding: 12 },
-  monogram: { alignItems: "center", borderRadius: 24, height: 48, justifyContent: "center", width: 48 },
+  monogram: { alignItems: "center", borderRadius: mobileRadius.control, height: 48, justifyContent: "center", width: 48 },
   monogramText: { fontSize: 14, fontWeight: "700" },
   chevron: { fontSize: 28 },
   detailContent: { gap: 12, padding: 16 },
-  card: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, gap: 4, padding: 14 },
+  card: { borderRadius: mobileRadius.panel, borderWidth: StyleSheet.hairlineWidth, gap: 4, padding: 14 },
   setupFields: { gap: 12 },
   setupField: { borderTopWidth: StyleSheet.hairlineWidth, gap: 10, paddingTop: 12 },
-  setupInput: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, fontSize: 15, minHeight: 46,
+  setupInput: { borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth, fontSize: 15, minHeight: 46,
     paddingHorizontal: 12, paddingVertical: 10 },
   capability: { alignItems: "center", flexDirection: "row", gap: 12, minHeight: 30 },
   controlRow: { alignItems: "center", flexDirection: "row", gap: 12, minHeight: 52 },
@@ -1035,7 +1036,7 @@ const styles = StyleSheet.create({
   actionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   modalBackdrop: { alignItems: "center", backgroundColor: "rgba(16, 18, 24, 0.48)", flex: 1,
     justifyContent: "flex-end", padding: 12 },
-  useSheet: { borderRadius: 20, borderWidth: StyleSheet.hairlineWidth, maxHeight: "88%", maxWidth: 680,
+  useSheet: { borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, borderWidth: StyleSheet.hairlineWidth, maxHeight: "88%", maxWidth: 680,
     overflow: "hidden", width: "100%" },
   useContent: { gap: 10, padding: 16 },
   useSearch: { marginHorizontal: 0, marginBottom: 0 }

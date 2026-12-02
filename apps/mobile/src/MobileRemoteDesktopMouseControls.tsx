@@ -5,6 +5,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobileRemoteDesktopColors } from "./MobileRemoteDesktopScreen";
 import type { MobileRemoteDesktopMouseControl, MobileRemoteDesktopMouseGrant } from "./remote-desktop-controller";
 import { mobileRemoteDesktopCopy } from "./remote-desktop-presentation";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileRemoteDesktopMouseController {
   beginMouseControl(control: MobileRemoteDesktopMouseControl, y?: number): MobileRemoteDesktopMouseGrant | undefined;
@@ -82,5 +83,5 @@ MobileRemoteDesktopMouseControlsProps & { readonly control: MobileRemoteDesktopM
 }
 const styles = StyleSheet.create({
   control: { position: "absolute", width: 56, height: 56 },
-  surface: { flex: 1, borderRadius: 28, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", alignItems: "center", justifyContent: "center" }
+  surface: { flex: 1, borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", alignItems: "center", justifyContent: "center" }
 });

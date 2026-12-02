@@ -2,6 +2,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import type { MobileFilesSearchMode } from "./workspace-files";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 export interface MobileFilesToolbarColors {
   readonly surface: string;
@@ -78,25 +79,24 @@ function ModeTab({ label, selected, onPress, colors, disabled }: {
 }) {
   return <Pressable accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{ selected, disabled }}
     disabled={disabled} onPress={onPress}
-    style={[styles.modeTab, selected && styles.modeTabSelected, disabled && styles.disabled,
-      { backgroundColor: selected ? colors.brandBackground : colors.surface }]}>
+    style={[styles.modeTab, disabled && styles.disabled,
+      { borderColor: selected ? colors.accent : colors.surface, backgroundColor: selected ? colors.brandBackground : colors.surface }]}>
     <Text style={[styles.modeTabText, { color: colors.ink }]}>{label}</Text>
   </Pressable>;
 }
 
 const styles = StyleSheet.create({
-  input: { borderWidth: 1, borderRadius: 12, minHeight: 48, paddingHorizontal: 14, fontSize: 16 },
+  input: { borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 48, paddingHorizontal: 14, fontSize: 16 },
   searchInput: { flex: 1 },
   filesTabs: { paddingHorizontal: 16, paddingVertical: 8, flexDirection: "row", gap: 8 },
   filesSearchControls: { minHeight: 52, paddingHorizontal: 16, paddingTop: 4, flexDirection: "row", alignItems: "center", gap: 10 },
   filesSearchOptions: { paddingHorizontal: 16, paddingVertical: 8, flexDirection: "row", alignItems: "center", gap: 12 },
   filesSearchModes: { flex: 1, flexDirection: "row", gap: 6 },
-  modeTab: { flex: 1, minHeight: 42, borderRadius: 10, alignItems: "center", justifyContent: "center", paddingHorizontal: 8 },
-  modeTabSelected: { shadowColor: "#000", shadowOpacity: 0.08, shadowRadius: 4, shadowOffset: { width: 0, height: 1 } },
+  modeTab: { flex: 1, minHeight: 44, borderWidth: 1, borderRadius: 0, alignItems: "center", justifyContent: "center", paddingHorizontal: 8 },
   modeTabText: { fontSize: 14, fontWeight: "700" },
   caseChoice: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 7 },
-  choiceBox: { width: 24, height: 24, borderWidth: 1, borderRadius: 7, alignItems: "center", justifyContent: "center", marginTop: 1 },
-  choiceCheck: { color: "#2b2316", fontSize: 16, fontWeight: "800", lineHeight: 18 },
+  choiceBox: { width: 24, height: 24, borderWidth: 1, borderRadius: 0, alignItems: "center", justifyContent: "center", marginTop: 1 },
+  choiceCheck: { color: mobileAccentInk, fontSize: 16, fontWeight: "800", lineHeight: 18 },
   caption: { fontSize: 13, lineHeight: 18 },
   disabled: { opacity: 0.55 }
 });

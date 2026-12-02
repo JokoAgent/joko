@@ -5,6 +5,7 @@ import { partnerConnectionsMessages, type PartnerConnectionsEditor, type Connect
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobilePartnerConnectionsSheet({ editor, colors, locale, onClose }: {
   readonly editor: PartnerConnectionsEditor; readonly colors: MobilePartnersColors; readonly locale: MobileSupportedLocale; readonly onClose: () => void;
@@ -62,4 +63,4 @@ export function MobilePartnerConnectionsSheet({ editor, colors, locale, onClose 
 }
 const styles = StyleSheet.create({ screen: { flex: 1 }, header: { flexDirection: "row", alignItems: "center", gap: 10, padding: 12 }, title: { fontSize: 18, fontWeight: "600", flexShrink: 1 },
   content: { padding: 16, gap: 12 }, section: { gap: 10 }, row: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
-  rowText: { flex: 1 }, input: { borderWidth: 1, borderRadius: 12, padding: 12, fontSize: 16 }, action: { borderWidth: 1, borderRadius: 12, padding: 12, alignItems: "center" }, disabled: { opacity: .45 } });
+  rowText: { flex: 1 }, input: { borderWidth: 1, borderRadius: mobileRadius.control, padding: 12, fontSize: 16 }, action: { borderWidth: 1, borderRadius: mobileRadius.control, padding: 12, alignItems: "center" }, disabled: { opacity: .45 } });

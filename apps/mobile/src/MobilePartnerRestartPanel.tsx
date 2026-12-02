@@ -6,6 +6,7 @@ import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobilePartnerRestartPanel({ transport, partner, colors, locale, onChanged, onBusyChange, startConfirming = false, onCancelConfirmation, disabled = false }: {
   readonly transport?: MobilePartnerRestartTransport; readonly partner?: MobilePartnerDirectoryProfile;
@@ -74,7 +75,7 @@ export function MobilePartnerRestartPanel({ transport, partner, colors, locale, 
   };
   const button = (label: string, onPress: () => void, disabled = false, destructive = false) => <Pressable
     accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
-    style={{ minHeight: 44, padding: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 12, opacity: disabled ? .5 : 1 }}>
+    style={{ minHeight: 44, padding: 10, borderWidth: 1, borderColor: colors.border, borderRadius: mobileRadius.control, opacity: disabled ? .5 : 1 }}>
     <Text style={{ color: destructive ? colors.negative : colors.ink }}>{label}</Text></Pressable>;
   if (!partner && rows.size === 0 && !error) return null;
   return <View style={{ padding: 16, gap: 10 }} testID="partnerRestart.panel">

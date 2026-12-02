@@ -7,6 +7,7 @@ import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyb
 import { MobilePartnerPhotoPicker } from "./MobilePartnerPhotoPicker";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
+import { mobileRadius } from "./mobile-surface-style";
 
 const categories = [PartnerImportCategory.PERSONALITY, PartnerImportCategory.MEMORY, PartnerImportCategory.SKILLS,
   PartnerImportCategory.CONNECTIONS, PartnerImportCategory.AUTOMATIONS, PartnerImportCategory.BOTS];
@@ -117,6 +118,6 @@ export function MobilePartnerImportSheet({ editor, colors, locale, onClose, onSa
 }
 const styles = StyleSheet.create({ screen: { flex: 1 }, header: { flexDirection: "row", alignItems: "center", gap: 12, padding: 16 },
   content: { padding: 16, gap: 14, paddingBottom: 32 }, title: { flex: 1, fontSize: 20, lineHeight: 27, fontWeight: "600" }, body: { fontSize: 15, lineHeight: 22 },
-  input: { minHeight: 44, padding: 12, borderWidth: 1, borderRadius: 12, fontSize: 16 }, section: { gap: 8 }, grow: { flex: 1 },
+  input: { minHeight: 44, padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, fontSize: 16 }, section: { gap: 8 }, grow: { flex: 1 },
   row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }, disabled: { opacity: 0.45 },
-  action: { minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, justifyContent: "center" } });
+  action: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 14, paddingVertical: 10, justifyContent: "center" } });

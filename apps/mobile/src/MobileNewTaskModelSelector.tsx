@@ -11,6 +11,7 @@ import type { MobileNewTaskSourceSelection } from "./mobile-new-task-model-memor
 import { useMobileAccountUsage } from "./use-mobile-account-usage";
 import { mobileUsageProviderKey, mobileAccountResetControls, type MobileProviderUsageTransport } from "./mobile-account-usage";
 import { MobileAccountUsageSummary, MobileModelAccountQuota, mobileModelAccountQuota } from "./MobileAccountUsageSummary";
+import { mobileRadius } from "./mobile-surface-style";
 
 /** The new-task entry consumes the same authoritative source routes as the
  * task picker, while its selected configuration stays a draft until send. */
@@ -112,6 +113,6 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
     </View>}
   </View>;
 }
-const styles = StyleSheet.create({ stack: { gap: 12 }, row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, padding: 12, borderWidth: 1, borderRadius: 10 },
-  panel: { padding: 12, borderWidth: 1, borderRadius: 10 }, input: { padding: 10, borderWidth: 1, borderRadius: 8 }, list: { maxHeight: 280 },
-  model: { paddingVertical: 10, gap: 4 }, options: { flexDirection: "row", gap: 8, flexWrap: "wrap" }, option: { padding: 10, borderWidth: 1, borderRadius: 8 } });
+const styles = StyleSheet.create({ stack: { gap: 12 }, row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, padding: 12, borderWidth: 1, borderRadius: mobileRadius.panel },
+  panel: { padding: 12, borderWidth: 1, borderRadius: mobileRadius.panel }, input: { padding: 10, borderWidth: 1, borderRadius: mobileRadius.control }, list: { maxHeight: 280 },
+  model: { paddingVertical: 10, gap: 4 }, options: { flexDirection: "row", gap: 8, flexWrap: "wrap" }, option: { padding: 10, borderWidth: 1, borderRadius: mobileRadius.control } });

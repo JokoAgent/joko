@@ -10,6 +10,7 @@ import { MobileTaskHeaderIcon } from "./MobileTaskHeaderIcon";
 import { useMobileAdaptiveWindow } from "./MobileAdaptiveWindow";
 import { useMobileNavigationHeader, type MobileNavigationButton } from "./mobile-navigation-header";
 import { mobileTaskHeaderLayout, mobileTaskHeaderTitleWidth } from "./mobile-task-header-layout";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileTaskHeaderAction {
   readonly id: "rename" | "pin" | "archive" | "delete" | "task-sharing" | "search" | "clone" | "side-chat" | "side-chats" | "side-chat-parent" | "branches" | "context" | "collaboration" | "controls" | "remote-desktop" | "copy-link" | "files" | "refresh" | "tags" | "partner-glance" | "reply-quotes" | `tag:${string}`;
@@ -174,7 +175,7 @@ const styles = StyleSheet.create({
   centeredText: { textAlign: "center" },
   selection: { minHeight: 52, paddingHorizontal: 16, justifyContent: "center" },
   selectionButton: { minHeight: 44, justifyContent: "center", alignSelf: "flex-start" },
-  iconButton: { width: 44, minHeight: 44, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 22 },
+  iconButton: { width: 44, minHeight: 44, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: mobileRadius.control },
   heading: { flex: 1, minWidth: 0 },
   identity: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44 },
   identityTitle: { fontSize: 16, lineHeight: 22, fontWeight: "600" },

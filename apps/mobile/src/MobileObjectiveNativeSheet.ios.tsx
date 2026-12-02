@@ -1,6 +1,7 @@
 import { Host } from "@expo/ui";
 import { BottomSheet, Button, DisclosureGroup, Form, Group, Picker, ProgressView, Section, Text, TextField, useNativeState } from "@expo/ui/swift-ui";
-import { accessibilityLabel, buttonStyle, disabled, font, foregroundStyle, frame, lineLimit, pickerStyle, presentationDragIndicator, tag } from "@expo/ui/swift-ui/modifiers";
+import { accessibilityLabel, buttonBorderShape, buttonStyle, disabled, font, foregroundStyle, frame, lineLimit, pickerStyle, presentationDragIndicator, tag } from "@expo/ui/swift-ui/modifiers";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 import { useState } from "react";
 import type { MobileObjectiveNativeSheetProps } from "./MobileObjectiveNativeSheet";
 import { mobileMessage } from "./mobile-messages";
@@ -71,7 +72,8 @@ function CreateForm(props: MobileObjectiveNativeSheetProps) {
       })}
     </DisclosureGroup></Section>
     <Section><Button onPress={() => { const value = nativeText.get().trim(); if (value && !busy && !props.disabled) props.onSet({ text: value, ...(touched ? { limits } : {}) }); }}
-      modifiers={[buttonStyle("borderedProminent"), frame({ maxWidth: Infinity, minHeight: 44 }), disabled(busy || props.disabled || !text.trim())]}>
+      modifiers={[buttonStyle("borderedProminent"), buttonBorderShape("roundedRectangle", mobileRadius.control),
+        foregroundStyle(mobileAccentInk), frame({ maxWidth: Infinity, minHeight: 44 }), disabled(busy || props.disabled || !text.trim())]}>
       {busy ? <ProgressView /> : <Text>{mobileMessage(locale, "objective.start")}</Text>}
     </Button></Section>
   </>;

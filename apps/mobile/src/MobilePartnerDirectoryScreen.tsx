@@ -52,6 +52,7 @@ import type { MobilePartnerGroupRoster, MobilePartnerGroupRosterShard, MobilePar
 import type { MobilePartnerOfflineConversation } from "./mobile-partner-offline-conversation";
 import { MobilePartnerOfflineConversationScreen } from "./MobilePartnerOfflineConversation";
 import type { MobileHomePartnerEntry } from "./MobileHomePartners";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobilePartnerDirectoryScreenProps {
   readonly colors: MobilePartnersColors;
@@ -727,19 +728,19 @@ const styles = StyleSheet.create({
   name: { flexShrink: 1, fontSize: 18, lineHeight: 28, fontWeight: "500" },
   body: { fontSize: 15, lineHeight: 21 },
   caption: { fontSize: 12, lineHeight: 17 },
-  action: { minHeight: 42, minWidth: 42, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12,
+  action: { minHeight: 44, minWidth: 44, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 12,
     alignItems: "center", justifyContent: "center" },
   actionLabel: { fontSize: 14, lineHeight: 19, fontWeight: "600" },
   disabled: { opacity: 0.45 },
   summary: { flexDirection: "row", flexWrap: "wrap", gap: 12, paddingHorizontal: 14, paddingTop: 12 },
   summaryText: { fontSize: 13, lineHeight: 18, fontWeight: "600" },
   controls: { gap: 10, paddingHorizontal: 14, paddingVertical: 12 },
-  segmented: { alignSelf: "flex-start", flexDirection: "row", borderWidth: 1, borderRadius: 12, overflow: "hidden" },
-  segment: { minHeight: 40, justifyContent: "center", paddingHorizontal: 16 },
-  searchField: { flexDirection: "row", alignItems: "center", minHeight: 44, borderWidth: 1, borderRadius: 22 },
+  segmented: { alignSelf: "flex-start", flexDirection: "row", borderWidth: 1, borderRadius: mobileRadius.control, overflow: "hidden" },
+  segment: { minHeight: 44, justifyContent: "center", paddingHorizontal: 16 },
+  searchField: { flexDirection: "row", alignItems: "center", minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control },
   search: { flex: 1, minWidth: 0, minHeight: 44, paddingHorizontal: 13, fontSize: 15 },
   clear: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
-  notice: { marginHorizontal: 14, marginBottom: 10, borderWidth: 1, borderRadius: 12, padding: 10 },
+  notice: { marginHorizontal: 14, marginBottom: 10, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 10 },
   center: { flex: 1, minHeight: 180, alignItems: "center", justifyContent: "center", gap: 12, padding: 24 },
   list: { paddingBottom: 28 },
   emptyList: { flexGrow: 1, justifyContent: "center" },
@@ -748,13 +749,13 @@ const styles = StyleSheet.create({
   managedRow: { flexDirection: "row", alignItems: "center" },
   deleteAction: { paddingRight: 12 },
   avatar: { width: 44, height: 44 },
-  presence: { position: "absolute", right: 0, bottom: 0, padding: 2, borderRadius: 7 },
-  presenceDot: { width: 10, height: 10, borderRadius: 5 },
+  presence: { position: "absolute", right: 0, bottom: 0, padding: 2, borderRadius: mobileRadius.pip },
+  presenceDot: { width: 10, height: 10, borderRadius: mobileRadius.pip },
   rowBody: { flex: 1, minWidth: 0, alignSelf: "stretch", justifyContent: "center", paddingRight: 16 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 4, height: 28 },
   time: { fontSize: 13, lineHeight: 22, fontVariant: ["tabular-nums"] },
   previewRow: { flexDirection: "row", alignItems: "center", gap: 8, height: 26 },
   preview: { flex: 1, minWidth: 0, fontSize: 15, lineHeight: 26 },
   unavailable: { opacity: 0.68 },
-  unread: { width: 10, height: 10, borderRadius: 5 }
+  unread: { width: 10, height: 10, borderRadius: mobileRadius.pip }
 });

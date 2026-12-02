@@ -14,6 +14,7 @@ import { useReducedMotion } from "./MobileDrawer";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { DeferredSheetAction } from "./task-actions";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileSheetActionItem<Action extends string> {
   readonly id: Action;
@@ -127,11 +128,12 @@ export function MobileActionSheet<Action extends string>({
   return <Modal transparent visible animationType="none" statusBarTranslucent onRequestClose={cancel}>
     <View style={styles.root}>
       <Pressable accessibilityRole="button" accessibilityLabel={cancelAccessibilityLabel ?? mobileMessage(locale, "actions.cancelMessage")} onPress={cancel} style={styles.backdrop} />
-      <Animated.View accessibilityViewIsModal importantForAccessibility="yes"
-        style={[styles.area, { paddingBottom: Math.max(12, insets.bottom), transform: [{ translateY }] }]}>
+      <Animated.View accessibilityViewIsModal importantForAccessibility="yes" pointerEvents="box-none"
+        style={[styles.area, { paddingTop: insets.top, paddingBottom: Math.max(12, insets.bottom), transform: [{ translateY }] }]}>
         <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          {maximumContentHeight === undefined ? <>{header}{rows}</>
-            : <ScrollView style={{ maxHeight: maximumContentHeight }} bounces={false}>{header}{rows}</ScrollView>}
+          <ScrollView style={[styles.content, maximumContentHeight !== undefined && { maxHeight: maximumContentHeight }]} bounces={false}>
+            {header}{rows}
+          </ScrollView>
         </View>
         <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "common.cancel")} onPress={cancel}
           style={({ pressed }) => [styles.cancel, { backgroundColor: colors.surface, borderColor: colors.border }, pressed && styles.pressed]}>
@@ -145,14 +147,15 @@ export function MobileActionSheet<Action extends string>({
 const styles = StyleSheet.create({
   root: { flex: 1, justifyContent: "flex-end" },
   backdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0,0,0,0.38)" },
-  area: { gap: 8, paddingHorizontal: 12 },
-  card: { borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  area: { maxHeight: "100%", gap: 8, paddingHorizontal: 12 },
+  card: { flexShrink: 1, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  content: { flexGrow: 0 },
   separator: { height: StyleSheet.hairlineWidth },
   row: { minHeight: 54, justifyContent: "center", paddingHorizontal: 18 },
-  swatches: { flexDirection: "row", justifyContent: "space-evenly", paddingHorizontal: 8 },
-  swatchButton: { minWidth: 36, minHeight: 44, alignItems: "center", justifyContent: "center" },
+  swatches: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-evenly", paddingHorizontal: 8 },
+  swatchButton: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
   swatch: { width: 24, height: 24, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
-  cancel: { minHeight: 54, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
+  cancel: { minHeight: 54, borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
   label: { fontSize: 16, fontWeight: "700" },
   disabled: { opacity: 0.48 },
   pressed: { opacity: 0.7 }

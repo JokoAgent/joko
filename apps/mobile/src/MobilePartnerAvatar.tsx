@@ -57,13 +57,13 @@ export function MobilePartnerAvatar({ preset, partner, colors, size = 44 }: {
   const uri = typeof preset !== "string" && "base64" in preset ? `data:image/jpeg;base64,${preset.base64}`
     : loaded?.key === key && transport ? loaded.uri : undefined;
   if (typeof preset !== "string") return <View accessible={false} testID="partner.avatar.photo"
-    style={[styles.avatar, { width: size, height: size, backgroundColor: colors.brandBackground, borderColor: colors.border }]}>
+    style={[styles.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: colors.brandBackground, borderColor: colors.border }]}>
     {uri && <Image source={{ uri }} style={{ width: size, height: size }} resizeMode="cover" />}
   </View>;
   const shape = preset === "spark" ? styles.spark : preset === "leaf" ? styles.leaf
     : preset === "wave" ? styles.wave : styles.orbit;
   return <View accessible={false} testID={`partner.avatar.${preset}`}
-    style={[styles.avatar, { width: size, height: size, backgroundColor: colors.brandBackground,
+    style={[styles.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: colors.brandBackground,
       borderColor: colors.border }]}>
     <View style={[styles.shape, { borderColor: colors.accent }, shape]} />
     {(preset === "orbit" || !["spark", "leaf", "wave"].includes(preset))
@@ -72,7 +72,7 @@ export function MobilePartnerAvatar({ preset, partner, colors, size = 44 }: {
 }
 
 const styles = StyleSheet.create({
-  avatar: { borderRadius: 14, borderWidth: 1, alignItems: "center", justifyContent: "center", overflow: "hidden" },
+  avatar: { borderWidth: 1, alignItems: "center", justifyContent: "center", overflow: "hidden" },
   shape: { width: 17, height: 17, borderWidth: 4 },
   orbit: { borderRadius: 9, transform: [{ rotate: "-12deg" }] },
   satellite: { position: "absolute", width: 7, height: 7, borderRadius: 4, right: 9, bottom: 9 },

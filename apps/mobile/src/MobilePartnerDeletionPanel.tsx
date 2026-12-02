@@ -6,6 +6,8 @@ import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { mobileRadius } from "./mobile-surface-style";
+import { MobileCautionStrip } from "./MobileCautionStrip";
 
 export function MobilePartnerDeletionPanel({ transport, partner, colors, locale, onChanged, onBusyChange, startConfirming = false, onCancelConfirmation, disabled: blocked = false }: {
   readonly transport?: MobilePartnerDeletionTransport; readonly partner?: MobilePartnerDirectoryProfile;
@@ -66,10 +68,11 @@ export function MobilePartnerDeletionPanel({ transport, partner, colors, locale,
   };
   const button = (label: string, onPress: () => void, disabled = false, destructive = false) => <Pressable
     accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: disabled || blocked }} disabled={disabled || blocked} onPress={onPress}
-    style={{ minHeight: 44, padding: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 12, opacity: disabled ? .5 : 1 }}>
+    style={{ minHeight: 44, padding: 10, borderWidth: 1, borderColor: colors.border, borderRadius: mobileRadius.control, opacity: disabled ? .5 : 1 }}>
     <Text style={{ color: destructive ? colors.negative : colors.ink }}>{label}</Text></Pressable>;
   if (!partner && rows.size === 0 && !error) return null;
-  return <View style={{ padding: 16, gap: 10 }} testID="partnerDeletion.panel">
+  return <View style={{ paddingHorizontal: 16, paddingBottom: 16, paddingTop: partner && confirming ? 20 : 16, gap: 10, overflow: "hidden" }} testID="partnerDeletion.panel">
+    {partner && confirming && <MobileCautionStrip color={colors.negative} />}
     {error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{mobileMessage(locale, "partnerDeletion.unknown")}</Text>}
     {busy && <ActivityIndicator color={colors.accent} />}
     {[...rows].map(([id, record]) => <View key={id} style={{ gap: 8 }}>
@@ -86,7 +89,7 @@ export function MobilePartnerDeletionPanel({ transport, partner, colors, locale,
       <Text style={{ color: colors.muted }}>{mobileMessage(locale, "partnerDeletion.typeName", { name: partner.displayName })}</Text>
       <TextInput accessibilityLabel={mobileMessage(locale, "partnerDeletion.typeName", { name: partner.displayName })} value={name}
         onChangeText={setName} editable={!busy && rows.size === 0} autoCorrect={false} autoCapitalize="none"
-        style={{ minHeight: 44, padding: 10, borderWidth: 1, borderRadius: 12, borderColor: colors.border, color: colors.ink }} />
+        style={{ minHeight: 44, padding: 10, borderWidth: 1, borderRadius: mobileRadius.control, borderColor: colors.border, color: colors.ink }} />
       {button(mobileMessage(locale, "common.cancel"), () => { setName(""); setConfirming(false); onCancelConfirmation?.(); }, busy)}
       {button(mobileMessage(locale, "partnerDeletion.delete"), remove, !ready || busy || rows.size > 0 || name !== partner.displayName, true)}
     </> : button(mobileMessage(locale, "partnerDeletion.delete"), () => { setName(""); setConfirming(true); }, !ready || busy || rows.size > 0, true))}

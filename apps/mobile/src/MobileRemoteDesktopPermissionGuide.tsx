@@ -1,5 +1,6 @@
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { MobileRemoteDesktopColors } from "./MobileRemoteDesktopScreen";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileRemoteDesktopPermissionGuideProps {
   readonly title: string;
@@ -47,8 +48,8 @@ const styles = StyleSheet.create({
   viewport: { width: "100%", maxWidth: 520, maxHeight: "100%", flexGrow: 0 },
   panel: { padding: 16, gap: 16 }, title: { fontSize: 22, lineHeight: 28, fontWeight: "600" },
   text: { fontSize: 15, lineHeight: 21, flexShrink: 1 }, caption: { fontSize: 13, lineHeight: 19, flexShrink: 1 },
-  group: { padding: 12, gap: 16, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14 },
+  group: { padding: 12, gap: 16, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.panel },
   row: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 8 },
-  button: { minHeight: 44, padding: 12, alignItems: "center", justifyContent: "center", borderRadius: 22, borderWidth: StyleSheet.hairlineWidth },
+  button: { minHeight: 44, padding: 12, alignItems: "center", justifyContent: "center", borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth },
   action: { textAlign: "center" }, disabled: { opacity: .5 }, pressed: { opacity: .65 }
 });

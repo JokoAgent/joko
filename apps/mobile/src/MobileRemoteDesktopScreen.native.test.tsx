@@ -100,12 +100,11 @@ vi.mock("./MobileRemoteDesktopPermissionGuide", async () => {
   return { MobileRemoteDesktopPermissionGuide: (props: import("./MobileRemoteDesktopPermissionGuide").MobileRemoteDesktopPermissionGuideProps) =>
     React.createElement((native.platform === "ios" ? ios : ordinary).MobileRemoteDesktopPermissionGuide, props) };
 });
-vi.mock("expo-glass-effect", () => ({ isLiquidGlassAvailable: () => true }));
 vi.mock("@expo/ui/swift-ui/modifiers", () => ({ ...Object.fromEntries([
   "accessibilityAddTraits", "accessibilityElement", "accessibilityLabel", "background", "buttonStyle", "contentShape",
-  "disabled", "frame", "glassEffect", "presentationDetents", "presentationDragIndicator", "buttonBorderShape", "controlSize",
+  "disabled", "frame", "presentationDetents", "presentationDragIndicator", "controlSize",
   "fixedSize", "font", "foregroundStyle", "multilineTextAlignment", "padding"
-].map(name => [name, (value: unknown) => ({ name, value })])), shapes: { circle: () => "circle", capsule: () => "capsule", rectangle: () => "rectangle",
+].map(name => [name, (value: unknown) => ({ name, value })])), buttonBorderShape: (shape: string, cornerRadius: number) => ({ name: "buttonBorderShape", shape, cornerRadius }), shapes: { rectangle: () => "rectangle",
   roundedRectangle: (value: unknown) => ({ roundedRectangle: value }) } }));
 vi.mock("@expo/ui", async () => {
   const React = await import("react");
@@ -347,7 +346,9 @@ describe("actual Mobile Remote Desktop Screen native composition", () => {
       if (platform === "ios") {
         expect(guide.querySelectorAll("[data-native-labeled-content]")).toHaveLength(2);
         expect(guide.querySelector('[data-native-theme="dark"]')).not.toBeNull();
-        expect(guide.querySelector('[data-native-modifiers*="glassProminent"]')).not.toBeNull();
+        const primary = JSON.parse(button(localized.openGuideOnComputer).dataset.nativeModifiers!);
+        expect(primary).toEqual(expect.arrayContaining([{ name: "buttonStyle", value: "borderedProminent" },
+          { name: "buttonBorderShape", shape: "roundedRectangle", cornerRadius: 2 }]));
       } else expect(button(localized.openGuideOnComputer).style.minHeight).toBe("44px");
     }
     await render(value, { colors: { ...colors, dark: true } });

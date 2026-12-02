@@ -9,6 +9,7 @@ import { mobileModelSupportsSpeed, mobilePermissionModeLabel } from "./mobile-ru
 import { useState } from "react";
 import { mobilePairedActions, sameWorkerPlacement, type MobilePairedAction } from "./mobile-paired-workers";
 import type { DevicePeerDescriptor, PairedWorker } from "@joko/contracts";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileCollaborationViewProps {
   readonly devices?: readonly DevicePeerDescriptor[];
@@ -181,5 +182,5 @@ function WorkerForm(props: MobileCollaborationViewProps & { readonly form: Mobil
   </View>;
 }
 const styles = StyleSheet.create({ stack: { gap: 12 }, row: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  title: { fontSize: 18, fontWeight: "600" }, label: { fontSize: 14, fontWeight: "600" }, button: { minHeight: 44, padding: 12, justifyContent: "center", borderRadius: 12 },
-  input: { minHeight: 44, padding: 12, borderWidth: 1, borderRadius: 12, fontSize: 16 }, taskInput: { minHeight: 96, textAlignVertical: "top" }, worker: { minHeight: 64, padding: 12, gap: 4, borderWidth: 1, borderRadius: 12 }, disabled: { opacity: 0.45 } });
+  title: { fontSize: 18, fontWeight: "600" }, label: { fontSize: 14, fontWeight: "600" }, button: { minHeight: 44, padding: 12, justifyContent: "center", borderRadius: mobileRadius.control },
+  input: { minHeight: 44, padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, fontSize: 16 }, taskInput: { minHeight: 96, textAlignVertical: "top" }, worker: { minHeight: 64, padding: 12, gap: 4, borderWidth: 1, borderRadius: mobileRadius.panel }, disabled: { opacity: 0.45 } });

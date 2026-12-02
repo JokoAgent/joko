@@ -5,6 +5,7 @@ import type { MobileInputHandoffTask, MobileInputHandoffTasksApi } from "./mobil
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileInputHandoffText } from "./mobile-input-handoff-text";
+import { mobileRadius } from "./mobile-surface-style";
 
 /** Home advertises only a fixed attention label and the already-owned task title. */
 export function MobileInputHandoffTasks(props: { readonly api: MobileInputHandoffTasksApi; readonly sessions: readonly Session[];
@@ -30,7 +31,7 @@ export function MobileInputHandoffTasks(props: { readonly api: MobileInputHandof
   const tasks = result?.ownerKey === props.api.ownerKey ? result.tasks : [];
   const sessions = props.sessions.filter(session => !session.archived && tasks.some(task => task.sessionId === session.sessionId && task.generation === session.nativeBinding?.runtimeGeneration));
   if (!foreground || !props.api.isCurrent() || !sessions.length) return null;
-  return <View style={{ marginHorizontal: 16, marginBottom: 8, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: props.colors.border, backgroundColor: props.colors.brandBackground, gap: 8 }}>
+  return <View style={{ marginHorizontal: 16, marginBottom: 8, padding: 14, borderRadius: mobileRadius.panel, borderWidth: 1, borderColor: props.colors.border, backgroundColor: props.colors.brandBackground, gap: 8 }}>
     <Text accessibilityLiveRegion="polite" style={{ color: props.colors.ink, fontWeight: "600" }}>{mobileInputHandoffText(props.locale, "title")}</Text>
     {sessions.map(session => <Pressable key={session.sessionId} accessibilityRole="button" accessibilityLabel={`${mobileInputHandoffText(props.locale, "openTask")} · ${session.displayName}`}
       style={{ minHeight: 44, justifyContent: "center" }} onPress={() => { if (AppState.currentState === "active" && props.api.isCurrent()) props.onOpen(session.sessionId); }}>

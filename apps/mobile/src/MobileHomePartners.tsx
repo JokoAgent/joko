@@ -11,6 +11,7 @@ import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import type { MobilePartnerRoster, MobilePartnerRosterShard } from "./mobile-partner-roster";
 import type { MobilePartnerGroupRoster, MobilePartnerGroupDisplay } from "./mobile-partner-group-roster";
+import { mobileRadius } from "./mobile-surface-style";
 
 export type MobileHomePartnerEntry = { readonly kind: "create" } | { readonly kind: "create-group" }
   | { readonly kind: "partner"; readonly sourceKey: string; readonly id: string }
@@ -171,10 +172,10 @@ const styles = StyleSheet.create({
   heading: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 }, title: { fontSize: 18, lineHeight: 28, fontWeight: "500", flexShrink: 1 },
   action: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
   strip: { paddingHorizontal: 16, paddingBottom: 12, gap: 8 }, cell: { width: 64, alignItems: "center", gap: 4 }, cellName: { fontSize: 12, lineHeight: 18 },
-  addAvatar: { width: 56, height: 56, borderRadius: 28, borderWidth: StyleSheet.hairlineWidth, textAlign: "center", fontSize: 28, lineHeight: 54 },
-  groupAvatars: { flexDirection: "row", flexWrap: "wrap", overflow: "hidden", borderRadius: 10 },
+  addAvatar: { width: 56, height: 56, borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth, textAlign: "center", fontSize: 28, lineHeight: 54 },
+  groupAvatars: { flexDirection: "row", flexWrap: "wrap", overflow: "hidden", borderRadius: mobileRadius.panel },
   row: { height: 78, paddingLeft: 16, gap: 12, flexDirection: "row", alignItems: "center" }, rowBody: { flex: 1, minWidth: 0, alignSelf: "stretch", justifyContent: "center", paddingRight: 16 },
   rowTitle: { flexDirection: "row", alignItems: "center", gap: 4 }, grow: { flex: 1, minWidth: 0 }, device: { maxWidth: "35%", fontSize: 13, lineHeight: 28 },
-  preview: { fontSize: 15, lineHeight: 26 }, time: { fontSize: 13, lineHeight: 22 }, unread: { width: 10, height: 10, borderRadius: 5 },
+  preview: { fontSize: 15, lineHeight: 26 }, time: { fontSize: 13, lineHeight: 22 }, unread: { width: 10, height: 10, borderRadius: mobileRadius.pip },
   stripUnread: { position: "absolute", right: 0, top: 0 }, more: { minHeight: 48, alignItems: "center", justifyContent: "center" }, offline: { opacity: 0.5 }
 });

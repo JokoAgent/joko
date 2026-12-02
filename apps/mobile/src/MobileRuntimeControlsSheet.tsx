@@ -38,6 +38,8 @@ import {
 
 import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
 import type { MobileGroupCatalogTransport, MobileTaskModelGroupChoice } from "./mobile-task-model-groups";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
+import { MobileCautionStrip } from "./MobileCautionStrip";
 
 type RuntimeControlsView =
   | { readonly kind: "root" }
@@ -519,6 +521,7 @@ function PermissionConfirmation({ disabled, colors, locale, onCancel, onConfirm 
 }) {
   return <View style={styles.stack}>
     <View style={[styles.riskCard, { borderColor: colors.negative, backgroundColor: colors.background }]}>
+      <MobileCautionStrip color={colors.negative} />
       <Text style={[styles.modelTitle, { color: colors.negative }]}>{mobileMessage(locale, "controls.fullAccessTitle")}</Text>
       <Text style={[styles.body, { color: colors.ink }]}>{mobileMessage(locale, "controls.fullAccessBody")}</Text>
     </View>
@@ -575,7 +578,7 @@ function SheetButton({ label, disabled, quiet, danger, colors, onPress }: {
   readonly onPress: () => void;
 }) {
   const backgroundColor = disabled ? colors.border : quiet ? colors.surface : danger ? colors.negative : colors.accent;
-  const color = disabled ? colors.muted : quiet ? colors.accent : danger ? "#fff" : "#2b2316";
+  const color = disabled ? colors.muted : quiet ? colors.accent : danger ? "#fff" : mobileAccentInk;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
     disabled={disabled} onPress={onPress}
     style={[styles.button, quiet && { borderWidth: 1, borderColor: colors.border }, { backgroundColor }]}>
@@ -641,7 +644,7 @@ function errorText(error: unknown, locale: MobileSupportedLocale): string {
 const styles = StyleSheet.create({
   modalRoot: { flex: 1, justifyContent: "flex-end" },
   backdrop: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.42)" },
-  sheet: { maxHeight: "94%", borderTopWidth: 1, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: "hidden" },
+  sheet: { maxHeight: "94%", borderTopWidth: 1, borderTopLeftRadius: mobileRadius.sheet, borderTopRightRadius: mobileRadius.sheet, overflow: "hidden" },
   header: { minHeight: 76, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 8 },
   headerText: { flex: 1, gap: 3 },
   eyebrow: { fontSize: 12, lineHeight: 17, fontWeight: "700", textTransform: "uppercase" },
@@ -652,21 +655,21 @@ const styles = StyleSheet.create({
   stack: { gap: 12 },
   flex: { flex: 1 },
   sectionTitle: { marginTop: 4, fontSize: 12, lineHeight: 17, fontWeight: "800", textTransform: "uppercase" },
-  currentCard: { minHeight: 68, borderWidth: 1, borderRadius: 16, padding: 13, flexDirection: "row", alignItems: "center", gap: 10 },
-  settingRow: { minHeight: 60, borderWidth: 1, borderRadius: 14, paddingHorizontal: 13, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 12 },
-  routeRow: { minHeight: 56, borderWidth: 1, borderRadius: 14, paddingHorizontal: 13, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 10 },
+  currentCard: { minHeight: 68, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 13, flexDirection: "row", alignItems: "center", gap: 10 },
+  settingRow: { minHeight: 60, borderWidth: 1, borderRadius: mobileRadius.panel, paddingHorizontal: 13, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 12 },
+  routeRow: { minHeight: 56, borderWidth: 1, borderRadius: mobileRadius.panel, paddingHorizontal: 13, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 10 },
   rowLabel: { fontSize: 16, lineHeight: 22, fontWeight: "700" },
   modelTitle: { fontSize: 18, lineHeight: 24, fontWeight: "800" },
   caption: { fontSize: 13, lineHeight: 18 },
   body: { fontSize: 15, lineHeight: 22 },
   warning: { fontSize: 13, lineHeight: 18, fontWeight: "600" },
   disclosure: { minHeight: 44, minWidth: 44, textAlign: "right", textAlignVertical: "center", fontSize: 14, lineHeight: 44, fontWeight: "700" },
-  search: { minHeight: 48, borderWidth: 1, borderRadius: 14, paddingHorizontal: 13, paddingVertical: 9, fontSize: 16, lineHeight: 22 },
+  search: { minHeight: 48, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 13, paddingVertical: 9, fontSize: 16, lineHeight: 22 },
   providerHeading: { marginTop: 4, marginBottom: -4, fontSize: 12, lineHeight: 17, fontWeight: "700" },
   choiceStack: { gap: 9 },
-  riskCard: { borderWidth: 1, borderRadius: 16, padding: 15, gap: 10 },
+  riskCard: { borderWidth: 1, borderRadius: mobileRadius.panel, paddingHorizontal: 16, paddingTop: 20, paddingBottom: 16, gap: 8, overflow: "hidden" },
   actions: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 9 },
-  button: { minHeight: 48, borderRadius: 13, paddingHorizontal: 17, paddingVertical: 11, alignItems: "center", justifyContent: "center" },
+  button: { minHeight: 48, borderRadius: mobileRadius.control, paddingHorizontal: 17, paddingVertical: 11, alignItems: "center", justifyContent: "center" },
   buttonText: { fontSize: 14, lineHeight: 20, fontWeight: "800" },
   disabled: { opacity: 0.5 }
 });

@@ -4,6 +4,7 @@ import { SessionTitleSuggestionStatus, type SuggestSessionTitleResponse } from "
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { mobileRadius } from "./mobile-surface-style";
 
 /** A suggestion edits only this occurrence's draft; saving remains an explicit action. */
 export function MobileTaskRenameSheet({ visible, ownerKey, name, busy, colors, locale, isCurrent, onClose, onSuggest, onConfirm }: {
@@ -81,8 +82,8 @@ export function MobileTaskRenameSheet({ visible, ownerKey, name, busy, colors, l
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, alignItems: "center", justifyContent: "center", padding: 20, backgroundColor: "rgba(0,0,0,0.38)" },
-  card: { width: "100%", maxWidth: 400, padding: 20, borderWidth: 1, borderRadius: 18, gap: 16 },
-  title: { fontSize: 22, fontWeight: "700" }, input: { minHeight: 48, padding: 12, borderWidth: 1, borderRadius: 12, fontSize: 16 },
+  card: { width: "100%", maxWidth: 400, padding: 20, borderWidth: 1, borderRadius: mobileRadius.panel, gap: 16 },
+  title: { fontSize: 22, fontWeight: "700" }, input: { minHeight: 48, padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, fontSize: 16 },
   actions: { flexDirection: "row", gap: 12, justifyContent: "flex-end" },
-  button: { minHeight: 44, paddingHorizontal: 16, justifyContent: "center", borderRadius: 12, borderWidth: 1 }, disabled: { opacity: 0.45 }
+  button: { minHeight: 44, paddingHorizontal: 16, justifyContent: "center", borderRadius: mobileRadius.control, borderWidth: 1 }, disabled: { opacity: 0.45 }
 });

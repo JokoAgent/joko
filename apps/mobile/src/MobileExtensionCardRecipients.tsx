@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { extensionCardRecipients, fitExtensionCardRecipients, extensionCardFieldMaxValue, type ExtensionCardFormField } from "@joko/contracts";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
+import { mobileRadius } from "./mobile-surface-style";
 
 interface Props {
   readonly fields: ExtensionCardFormField[]; readonly values: Record<string, string>; readonly colors: MobileInteractionSheetColors;
@@ -62,6 +63,6 @@ const styles = StyleSheet.create({ root: { width: "100%", borderBottomWidth: Sty
   row: { flexDirection: "row", alignItems: "flex-start", gap: 8 }, summary: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 },
   group: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }, control: { minHeight: 44, justifyContent: "center", flexShrink: 0 }, toggle: { marginLeft: "auto" },
   label: { fontSize: 12, lineHeight: 18 }, editLabel: { paddingTop: 12 }, input: { flex: 1, minWidth: 0, minHeight: 44, padding: 4, textAlignVertical: "top", fontSize: 14, lineHeight: 21 },
-  chip: { maxWidth: 160, borderRadius: 16, paddingHorizontal: 8, paddingVertical: 4, fontSize: 12, lineHeight: 18 }, more: { paddingHorizontal: 4, fontSize: 12, lineHeight: 18 },
+  chip: { maxWidth: 160, borderRadius: mobileRadius.control, paddingHorizontal: 8, paddingVertical: 4, fontSize: 12, lineHeight: 18 }, more: { paddingHorizontal: 4, fontSize: 12, lineHeight: 18 },
   measure: { position: "absolute", top: 0, left: 0, opacity: 0, flexDirection: "row", width: 100000 }, measureGroup: { flexDirection: "row", alignItems: "center" }
 });

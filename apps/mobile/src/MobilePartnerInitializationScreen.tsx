@@ -6,6 +6,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import type { MobilePartnerInitializationModel, MobilePartnerInitializationTransport } from "./mobile-partner-initialization";
+import { mobileRadius } from "./mobile-surface-style";
 
 interface InitializationState {
   readonly binding?: string;
@@ -144,5 +145,5 @@ const styles = StyleSheet.create({
   center: { flexGrow: 1, gap: 18, alignItems: "center", justifyContent: "center", padding: 24 },
   centered: { textAlign: "center" }, stage: { flexDirection: "row", alignItems: "center", gap: 10 },
   notice: { alignItems: "center", gap: 14 }, action: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 10,
-    borderWidth: 1, borderRadius: 12, alignItems: "center", justifyContent: "center" }, disabled: { opacity: 0.45 }
+    borderWidth: 1, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center" }, disabled: { opacity: 0.45 }
 });

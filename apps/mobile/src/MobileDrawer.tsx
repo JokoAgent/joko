@@ -159,6 +159,5 @@ export function useReducedMotion(initiallyReduced = false): boolean {
 const styles = StyleSheet.create({
   root: { flex: 1, flexDirection: "row" },
   backdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0,0,0,0.38)" },
-  panel: { height: "100%", borderRightWidth: 1, shadowColor: "#000", shadowOpacity: 0.2,
-    shadowRadius: 18, shadowOffset: { width: 5, height: 0 }, elevation: 18 }
+  panel: { height: "100%", borderRightWidth: 1 }
 });

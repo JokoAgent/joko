@@ -7,6 +7,7 @@ import type { MobileClient, MobileState } from "./mobile-client";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import type { MobileSettingsColors } from "./MobileSettingsScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function mobileTaskSharingCopy(locale: MobileSupportedLocale) {
   const language = locale.startsWith("zh") ? "zh" : locale;
@@ -269,7 +270,7 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
       void openJoined(accepted);
     });
   };
-  const inputStyle = { color: colors.ink, borderColor: colors.border, borderWidth: 1, borderRadius: 8, padding: 12 };
+  const inputStyle = { color: colors.ink, borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.control, padding: 12 };
   return <ScrollView contentContainerStyle={{ padding: 16, gap: 12, backgroundColor: colors.background }} keyboardShouldPersistTaps="handled">
     {button(t.back, onBack, false)}<Text accessibilityRole="header" style={{ color: colors.ink, fontSize: 24 }}>{t.title}</Text>
     {!api ? <Text style={{ color: colors.muted }}>{t.connect}</Text> : <>
@@ -283,7 +284,7 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
           const result = await service.create(operationId, selectedId!, signal);
           if (result.operationId !== operationId) throw new Error("The sharing receipt belongs to another action.");
         })), busy || !selectedId)}
-        {(catalog?.owned ?? []).map(share => <View key={share.shareId} style={{ borderColor: colors.border, borderWidth: 1, borderRadius: 12, padding: 12 }}>
+        {(catalog?.owned ?? []).map(share => <View key={share.shareId} style={{ borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12 }}>
           <Text style={{ color: colors.ink }}>{share.title || share.sessionId} · {share.status === "active" ? t.active : t.ended}</Text>
           {button(t.open, () => void client.select(share.sessionId).then(onOpenTask).catch(failure => setError(errorText(failure))))}
           {share.status === "active" && <>
@@ -311,7 +312,7 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
             if (result.failedShareIds.length) setError(`${t.failed}: ${result.failedShareIds.length}`);
           })); }, busy || !(catalog?.owned.some(item => item.status === "active")))}
       </> : <>
-        {(catalog?.joined ?? []).map(joined => <View key={joined.joinId} style={{ borderColor: colors.border, borderWidth: 1, borderRadius: 12, padding: 12 }}>
+        {(catalog?.joined ?? []).map(joined => <View key={joined.joinId} style={{ borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12 }}>
           <Text style={{ color: colors.ink }}>{joined.share?.title || joined.share?.sessionId} · {joined.status === "active" ? t.active : joined.status === "disconnected" ? t.reconnect : t.ended}</Text>
           {button(joined.status === "active" ? t.open : t.reconnect, () => void openJoined(joined), busy || !["active", "disconnected"].includes(joined.status))}
           {button(t.leave, () => confirm(t.leave, () => void run("leave", async (service, operationId, signal) => {

@@ -1,3 +1,4 @@
+import { mobileRadius } from "./mobile-surface-style";
 import {
   Mail,
   CalendarDays,
@@ -52,7 +53,7 @@ import Svg, {
 import { useRichAnswerMessages as useTranslation } from "./mobile-rich-answer-theme";
 import {
   MobileRichAnswerTheme, useRichAnswerTheme as useTheme, useRichAnswerStyles as useThemedStyles,
-  richAnswerSpacing as spacing, richAnswerRadius as radius, richAnswerTextStyles as textStyles,
+  richAnswerSpacing as spacing, richAnswerTextStyles as textStyles,
   richAnswerFontWeight as fontWeight, richAnswerIconSize as iconSize, richAnswerIconStroke as iconStroke,
   type RichAnswerColors as ThemeColors
 } from "./mobile-rich-answer-theme";
@@ -879,7 +880,7 @@ const makeStyles = (colors: ThemeColors) =>
       paddingHorizontal: spacing.lg,
       paddingVertical: spacing.sm,
       backgroundColor: colors.surfaceElevated,
-      borderRadius: radius.pill,
+      borderRadius: mobileRadius.control,
       alignSelf: "flex-start",
     },
     selected: { borderWidth: 1, borderColor: colors.borderStrong },
@@ -892,7 +893,7 @@ const makeStyles = (colors: ThemeColors) =>
       ...textStyles.body,
       color: colors.textPrimary,
       backgroundColor: colors.surfaceElevated,
-      borderRadius: radius.pill,
+      borderRadius: mobileRadius.control,
       minHeight: 44,
       paddingHorizontal: spacing.lg,
     },
@@ -900,7 +901,6 @@ const makeStyles = (colors: ThemeColors) =>
     track: {
       height: 8,
       backgroundColor: colors.surfaceElevated,
-      borderRadius: radius.micro,
       overflow: "hidden",
     },
     bar: { height: "100%", backgroundColor: colors.textSecondary },
@@ -909,13 +909,12 @@ const makeStyles = (colors: ThemeColors) =>
       height: 4,
       marginHorizontal: 14,
       backgroundColor: colors.borderStrong,
-      borderRadius: radius.pill,
     },
     thumb: {
       position: "absolute",
       height: 28,
       width: 28,
-      borderRadius: radius.pill,
+      borderRadius: 14,
       backgroundColor: colors.textPrimary,
     },
   });

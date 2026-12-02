@@ -8,6 +8,7 @@ import { mobileMessage } from "./mobile-messages";
 import { MobileNewTaskModelSelector } from "./MobileNewTaskModelSelector";
 import type { MobileModelRoute } from "./mobile-runtime-controls";
 import type { MobileNewTaskSourceSelection } from "./mobile-new-task-model-memory";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 export function MobileTaskDerivationSheet({ visible, kind, controls, busy, colors, locale, onClose, onSubmit, onOpen, onError }: {
   readonly visible: boolean; readonly kind: "clone" | "fork";
@@ -82,7 +83,7 @@ export function MobileTaskDerivationSheet({ visible, kind, controls, busy, color
   const button = (label: string, action: () => void, disabled = false) => <Pressable accessibilityRole="button"
     accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={action}
     style={[styles.button, { backgroundColor: colors.accent }, disabled && styles.disabled]}>
-    <Text style={[styles.buttonText, { color: colors.ink }]}>{label}</Text>
+    <Text style={[styles.buttonText, { color: mobileAccentInk }]}>{label}</Text>
   </Pressable>;
   const computers = new Map<string, { name: string; models: MobileModelRoute[] }>();
   for (const route of controls?.historyModels ?? []) {
@@ -134,7 +135,7 @@ export function MobileTaskDerivationSheet({ visible, kind, controls, busy, color
 
 const styles = StyleSheet.create({
   fill: { flex: 1 }, content: { padding: 20, gap: 18 }, title: { fontSize: 22, fontWeight: "700" },
-  body: { fontSize: 15, lineHeight: 22 }, input: { minHeight: 48, borderWidth: 1, borderRadius: 12, padding: 12, fontSize: 16 },
-  button: { minHeight: 48, borderRadius: 12, justifyContent: "center", alignItems: "center", padding: 12 },
+  body: { fontSize: 15, lineHeight: 22 }, input: { minHeight: 48, borderWidth: 1, borderRadius: mobileRadius.control, padding: 12, fontSize: 16 },
+  button: { minHeight: 48, borderRadius: mobileRadius.control, justifyContent: "center", alignItems: "center", padding: 12 },
   buttonText: { fontSize: 15, fontWeight: "700" }, disabled: { opacity: 0.5 }
 });

@@ -1,11 +1,10 @@
-import { useMemo } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { Host } from "@expo/ui";
 import { BottomSheet, Button, Group, HStack, Menu, Popover, RNHostView, Spacer, Toggle, VStack } from "@expo/ui/swift-ui";
 import { accessibilityAddTraits, accessibilityElement, accessibilityLabel, background, buttonStyle, contentShape,
-  disabled, frame, glassEffect, presentationDetents, presentationDragIndicator, shapes } from "@expo/ui/swift-ui/modifiers";
-import { isLiquidGlassAvailable } from "expo-glass-effect";
+  disabled, frame, presentationDetents, presentationDragIndicator, shapes } from "@expo/ui/swift-ui/modifiers";
 import type { MobileRemoteDesktopDisplaySelectorProps, MobileRemoteDesktopPanelProps, MobileRemoteDesktopToolbarProps } from "./MobileRemoteDesktopChrome";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileRemoteDesktopDisplaySelector(props: MobileRemoteDesktopDisplaySelectorProps) {
   const current = props.displays.find(display => display.displayId === props.selectedDisplayId);
@@ -28,16 +27,13 @@ export function MobileRemoteDesktopDisplaySelector(props: MobileRemoteDesktopDis
 }
 
 export function MobileRemoteDesktopToolbar({ actions, landscape, colors }: MobileRemoteDesktopToolbarProps) {
-  const glass = useMemo(() => { try { return isLiquidGlassAvailable(); } catch { return false; } }, []);
   const Stack = landscape ? VStack : HStack;
   return <Host colorScheme={colors.dark ? "dark" : "light"} seedColor={colors.ink} ignoreSafeArea="all" testID="remoteDesktop.toolbar"
     style={{ width: landscape ? 44 : 44 * actions.length, height: landscape ? 44 * actions.length : 44 }}>
-    <Stack spacing={0} modifiers={glass
-      ? [glassEffect({ glass: { variant: "clear" }, shape: "capsule" })]
-      : [background(colors.surface, shapes.capsule())]}>
+    <Stack spacing={0} modifiers={[background(colors.surface, shapes.roundedRectangle({ cornerRadius: mobileRadius.panel }))]}>
       {(landscape ? [...actions].reverse() : actions).map(action => <Button key={action.id} onPress={action.onPress}
         testID={`remoteDesktop.toolbar.${action.id}`} modifiers={[buttonStyle("borderless"), disabled(action.disabled === true),
-          frame({ width: 44, height: 44 }), ...(action.selected ? [background(`${colors.accent}22`, shapes.circle())] : []),
+          frame({ width: 44, height: 44 }), ...(action.selected ? [background(`${colors.accent}22`, shapes.roundedRectangle({ cornerRadius: mobileRadius.control }))] : []),
           accessibilityElement("ignore"), accessibilityLabel(action.label),
           accessibilityAddTraits(action.selected ? ["isButton", "isSelected"] : ["isButton"])]}>
         <VStack modifiers={[frame({ width: 44, height: 44 }), contentShape(shapes.rectangle())]}>

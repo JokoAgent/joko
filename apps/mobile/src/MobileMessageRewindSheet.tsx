@@ -7,6 +7,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { mobileWorkspaceRewindExpiresAt, type MobileMessageRewindControls, type MobileMessageRewindPreview,
   type MobileMessageRewindResult } from "./mobile-message-rewind";
+import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 export function MobileMessageRewindSheet({ visible, controls, busy, colors, locale, onClose, onLoad, onCommit, onCheckOperation, onError }: {
   readonly visible: boolean; readonly controls?: MobileMessageRewindControls; readonly busy: boolean;
@@ -95,7 +96,7 @@ export function MobileMessageRewindSheet({ visible, controls, busy, colors, loca
   const button = (label: string, action: () => void, disabled = false) => <Pressable accessibilityRole="button"
     accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={action}
     style={[styles.button, { backgroundColor: colors.accent }, disabled && styles.disabled]}>
-    <Text style={[styles.buttonText, { color: colors.ink }]}>{label}</Text>
+    <Text style={[styles.buttonText, { color: mobileAccentInk }]}>{label}</Text>
   </Pressable>;
   const files = preview?.files; const expired = expires !== undefined && expires <= Date.now();
   const ready = phase === "ready" && !busy && preview?.controls.authorityKey === controls?.authorityKey;
@@ -142,8 +143,8 @@ export function MobileMessageRewindSheet({ visible, controls, busy, colors, loca
 const styles = StyleSheet.create({
   fill: { flex: 1 }, content: { padding: 20, gap: 16 }, title: { fontSize: 22, fontWeight: "700" },
   heading: { fontSize: 16, fontWeight: "700" }, body: { fontSize: 15, lineHeight: 22 },
-  section: { gap: 12 }, source: { padding: 12, borderRadius: 12, fontSize: 14, lineHeight: 20 },
+  section: { gap: 12 }, source: { padding: 12, borderRadius: mobileRadius.control, fontSize: 14, lineHeight: 20 },
   path: { fontFamily: "monospace", fontSize: 13, lineHeight: 20 },
-  button: { minHeight: 48, borderRadius: 12, justifyContent: "center", alignItems: "center", padding: 12 },
+  button: { minHeight: 48, borderRadius: mobileRadius.control, justifyContent: "center", alignItems: "center", padding: 12 },
   buttonText: { fontSize: 15, fontWeight: "700" }, disabled: { opacity: 0.5 }
 });

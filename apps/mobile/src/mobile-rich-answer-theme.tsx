@@ -33,7 +33,6 @@ export function useRichAnswerMessages() {
     : locale.startsWith("zh") ? "内容尚未完整，已保留收到的部分。" : "The answer is incomplete. Received content is preserved." };
 }
 export const richAnswerSpacing = { xs: 4, sm: 8, md: 12, lg: 16 };
-export const richAnswerRadius = { pill: 12, micro: 2 };
 export const richAnswerTextStyles = {
   bodyLarge: { fontSize: 16, lineHeight: 24 }, body: { fontSize: 14, lineHeight: 20 },
   subtitle: { fontSize: 20, lineHeight: 28 }, footnote: { fontSize: 12, lineHeight: 18 },

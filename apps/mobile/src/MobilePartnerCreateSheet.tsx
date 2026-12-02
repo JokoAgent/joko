@@ -11,6 +11,7 @@ import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
+import { mobileRadius } from "./mobile-surface-style";
 
 interface CreationState {
   readonly ownerKey?: string; readonly snapshot?: MobilePartnerCreationSnapshot;
@@ -233,5 +234,5 @@ const styles = StyleSheet.create({
   title: { flex: 1, fontSize: 18, lineHeight: 26, fontWeight: "600" }, content: { gap: 12, padding: 16, paddingBottom: 28 },
   body: { fontSize: 15, lineHeight: 22 }, choices: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   section: { gap: 12, paddingVertical: 12 }, action: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1,
-    borderRadius: 12, alignItems: "center", justifyContent: "center" }, disabled: { opacity: 0.45 }
+    borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center" }, disabled: { opacity: 0.45 }
 });

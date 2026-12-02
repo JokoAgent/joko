@@ -11,6 +11,7 @@ import { MobileWorkingStatusText } from "./MobileWorkingStatusText";
 import { useMobileReducedMotion } from "./use-mobile-reduced-motion";
 import type { MobilePartnerWorkingTransport } from "./mobile-partner-working";
 import { useMobilePartnerWorkingCaption } from "./use-mobile-partner-working-caption";
+import { mobileRadius } from "./mobile-surface-style";
 
 const AVATAR_SIZE = 20;
 const CYCLE_MS = 1200;
@@ -59,6 +60,6 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 32, paddingHorizontal: 4, paddingVertical: 4 },
   avatar: { flexShrink: 0, width: AVATAR_SIZE, height: AVATAR_SIZE },
   dots: { flexDirection: "row", alignItems: "center", gap: 3 },
-  dot: { width: 4, height: 4, borderRadius: 2 },
+  dot: { width: 4, height: 4, borderRadius: mobileRadius.pip },
   text: { fontSize: 13, lineHeight: 18 }
 });

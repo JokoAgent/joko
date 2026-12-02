@@ -4,6 +4,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobileRemoteDesktopColors } from "./MobileRemoteDesktopScreen";
 import type { MobileRemoteDesktopTouchpadGrant } from "./remote-desktop-controller";
 import { mobileRemoteDesktopCopy } from "./remote-desktop-presentation";
+import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileRemoteDesktopTouchpadController {
   beginTouchpad(): MobileRemoteDesktopTouchpadGrant | undefined;
@@ -64,4 +65,4 @@ export function MobileRemoteDesktopFoldTouchpad({ controller, enabled, colors, l
 }
 
 const styles = StyleSheet.create({ pad: { flex: 1, minHeight: 44, margin: 8,
-  overflow: "hidden", borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, alignItems: "center", justifyContent: "center" } });
+  overflow: "hidden", borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center" } });

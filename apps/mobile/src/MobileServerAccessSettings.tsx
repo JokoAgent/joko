@@ -7,6 +7,7 @@ import { submitServerAccessRequest, type ServerAccessClient } from '@joko/connec
 import type { MobileSettingsColors } from './MobileSettingsScreen';
 import { mobileMessage } from './mobile-messages';
 import type { MobileSupportedLocale } from './mobile-locale-preference';
+import { mobileRadius } from "./mobile-surface-style";
 
 interface Draft { entryId: string; revision: string; provider: string; mode: string; name: string; fields: Record<string, string>; secrets: readonly string[] }
 export function MobileServerAccessSettings({ getApi, colors, locale }: { readonly getApi: () => ServerAccessClient; readonly colors: MobileSettingsColors; readonly locale: MobileSupportedLocale }) {
@@ -18,10 +19,10 @@ export function MobileServerAccessSettings({ getApi, colors, locale }: { readonl
   const [confirm, setConfirm] = useState<{ entry: ServerAccessEntry; action: string }>(), [confirmed, setConfirmed] = useState(false);
   const t = (key: string) => serverAccessText(key, key => mobileMessage(locale, key));
   const text = { color: colors.ink, fontSize: 15, lineHeight: 22 }, caption = { color: colors.muted, fontSize: 13, lineHeight: 19 };
-  const input = { color: colors.ink, borderColor: colors.border, borderWidth: 1, borderRadius: 12, minHeight: 48, paddingHorizontal: 14, paddingVertical: 10, fontSize: 16 };
+  const input = { color: colors.ink, borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 48, paddingHorizontal: 14, paddingVertical: 10, fontSize: 16 };
   const disabled = busy || pending;
   const button = (label: string, action: () => void, primary = false, blocked = disabled) => <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: blocked }} disabled={blocked} onPress={action}
-    style={{ minHeight: 46, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, justifyContent: 'center', backgroundColor: primary ? colors.brandBackground : undefined, opacity: blocked ? 0.55 : 1 }}>
+    style={{ minHeight: 46, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 10, justifyContent: 'center', backgroundColor: primary ? colors.brandBackground : undefined, opacity: blocked ? 0.55 : 1 }}>
     <Text style={{ ...text, color: colors.accent, fontWeight: primary ? '700' : '600' }}>{label}</Text></Pressable>;
   const refresh = async () => {
     if (!alive.current) return;
@@ -83,7 +84,7 @@ export function MobileServerAccessSettings({ getApi, colors, locale }: { readonl
       <Text style={text}>{label}{definition.required ? ` · ${t('access.required')}` : ''}</Text>
       {definition.kind === 'toggle' ? <Switch accessibilityLabel={label} value={value === 'true'} onValueChange={value => update(String(value))} disabled={disabled} />
         : definition.kind === 'choice' ? <View style={{ gap: 4 }}>{definition.choices?.map(choice => <Pressable key={choice} accessibilityRole="radio" accessibilityState={{ selected: value === choice, disabled }} disabled={disabled}
-          onPress={() => update(choice)} style={{ minHeight: 46, padding: 12, borderRadius: 10, backgroundColor: value === choice ? colors.brandBackground : undefined }}>
+          onPress={() => update(choice)} style={{ minHeight: 46, padding: 12, borderRadius: mobileRadius.control, backgroundColor: value === choice ? colors.brandBackground : undefined }}>
           <Text style={text}>{value === choice ? '✓ ' : ''}{definition.key === 'resourceMode' ? t(`access.resource.${choice}`) : choice}</Text></Pressable>)}</View>
         : <TextInput accessibilityLabel={label} style={[input, definition.kind === 'multiline' || definition.multiline ? { minHeight: 112, textAlignVertical: 'top' } : {}]} value={value} editable={!disabled}
           onChangeText={value => update(value)} autoCapitalize="none" autoCorrect={false} secureTextEntry={secret && !definition.multiline} multiline={definition.kind === 'multiline' || definition.multiline}
@@ -94,7 +95,7 @@ export function MobileServerAccessSettings({ getApi, colors, locale }: { readonl
     </View>;
   };
   const entries = settings?.entries ?? [], capability = settings?.capabilities.find(value => value.provider === draft?.provider && value.mode === draft.mode);
-  return <View style={{ backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 14, padding: 16, gap: 16 }}>
+  return <View style={{ backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 16, gap: 16 }}>
     <View style={{ gap: 6 }}><Text accessibilityRole="header" style={{ ...text, fontSize: 17, fontWeight: '600' }}>{t('access.title')}</Text><Text style={caption}>{t('access.description')}</Text></View>
     {button(t(pending ? 'access.retry' : 'access.refresh'), () => void run(() => refresh()), false, busy)}
     {!!error && <Text accessibilityRole="alert" style={{ ...text, color: colors.negative }}>{error}</Text>}
@@ -126,7 +127,7 @@ export function MobileServerAccessSettings({ getApi, colors, locale }: { readonl
       {button(t('access.back'), () => provider ? setProvider('') : setCatalog(undefined))}
     </View> : (['connection', 'media'] as const).map(purpose => <View key={purpose} style={{ gap: 12, marginTop: purpose === 'media' ? 8 : 0 }}>
       {purpose === 'media' && <><Text accessibilityRole="header" style={{ ...text, fontWeight: '600' }}>{t('access.media')}</Text><Text style={caption}>{t('access.mediaHelp')}</Text></>}
-      {entries.filter(entry => (serverAccessModes(entry.provider).find(mode => mode.id === entry.mode)?.purpose === 'media') === (purpose === 'media')).map(entry => <View key={entry.entryId} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 12, padding: 16, gap: 12 }}>
+      {entries.filter(entry => (serverAccessModes(entry.provider).find(mode => mode.id === entry.mode)?.purpose === 'media') === (purpose === 'media')).map(entry => <View key={entry.entryId} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: mobileRadius.panel, padding: 16, gap: 12 }}>
         <Text style={{ ...text, fontWeight: '600' }}>{entry.name}</Text><Text style={caption}>{serverAccessProvider(entry.provider)?.name} · {t(`access.${entry.source}`)}</Text>
         <Text accessibilityLiveRegion="polite" style={text}>{t(`access.state.${entry.state}`)}</Text>
         {!!entry.publicOrigin && <Text selectable style={caption}>{entry.publicOrigin}</Text>}

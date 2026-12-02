@@ -10,6 +10,7 @@ import { mobileFilesGeneratedItems, mobileFilesGridColumns, mobileFilesPathLevel
 import type { MobileFilesComposerSource, MobileFilesState } from "./workspace-files";
 import { MobileFileThumbnail } from "./MobileFileThumbnail";
 import type { MobileFilesThumbnailAccess } from "./mobile-files-thumbnails";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileFilesBrowser({ files, preferences, colors, locale, disabled, preferencesDisabled, onPreferences,
   onOpen, onAdd, canAddDirectory, onAddCurrentDirectory, onShare, canShare, onDirectory, onCopy, onCopyDirectory, thumbnailClient }: {
@@ -190,17 +191,17 @@ const styles = StyleSheet.create({
   headingRow: { flexDirection: "row", alignItems: "center", gap: 8 }, up: { minWidth: 44, minHeight: 44, justifyContent: "center", alignItems: "center", paddingHorizontal: 8 },
   headingText: { fontSize: 17, fontWeight: "700", flexShrink: 1 }, summary: { fontSize: 12, lineHeight: 18 }, content: { paddingHorizontal: 16, paddingBottom: 36, flexGrow: 1 },
   gridRow: { gap: 12 }, item: { gap: 6 }, listItem: { flexDirection: "row", alignItems: "center", marginBottom: 8 },
-  main: { borderWidth: 1, borderRadius: 12, minHeight: 64, padding: 8 }, gridMain: { alignItems: "center", gap: 8 },
-  itemOptions: { minWidth: 44, minHeight: 44, borderRadius: 10, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+  main: { borderWidth: 1, borderRadius: mobileRadius.panel, minHeight: 64, padding: 8 }, gridMain: { alignItems: "center", gap: 8 },
+  itemOptions: { minWidth: 44, minHeight: 44, borderRadius: mobileRadius.control, borderWidth: 1, alignItems: "center", justifyContent: "center" },
   gridItemOptions: { position: "absolute", top: 4, right: 4 }, listItemOptions: { marginLeft: 6 },
-  listMain: { flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }, glyphBox: { alignItems: "center", justifyContent: "center", borderRadius: 9, overflow: "hidden" },
+  listMain: { flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }, glyphBox: { alignItems: "center", justifyContent: "center", borderRadius: mobileRadius.control, overflow: "hidden" },
   gridGlyph: { width: "100%", height: 112 }, listGlyph: { width: 36, height: 40 }, glyph: { fontSize: 30 }, gridLabels: { width: "100%", minHeight: 64 },
   name: { fontSize: 14, lineHeight: 20, fontWeight: "600" }, meta: { fontSize: 11, lineHeight: 16 }, actions: { flexDirection: "row", gap: 6 },
-  gridActions: { flexWrap: "wrap" }, action: { minHeight: 44, minWidth: 44, paddingHorizontal: 8, borderRadius: 9, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+  gridActions: { flexWrap: "wrap" }, action: { minHeight: 44, minWidth: 44, paddingHorizontal: 8, borderRadius: mobileRadius.control, borderWidth: 1, alignItems: "center", justifyContent: "center" },
   actionText: { fontSize: 12, fontWeight: "600" }, empty: { fontSize: 14, paddingVertical: 16 }, disabled: { opacity: 0.5 },
   overlay: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "rgba(0,0,0,0.4)", padding: 20 },
-  panel: { width: "100%", maxWidth: 440, maxHeight: "85%", borderRadius: 18, padding: 16, borderWidth: 1 },
+  panel: { width: "100%", maxWidth: 440, maxHeight: "85%", borderRadius: mobileRadius.panel, padding: 16, borderWidth: 1 },
   panelHeading: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }, close: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   optionSection: { fontSize: 12, fontWeight: "600", marginTop: 12, marginBottom: 5 }, option: { minHeight: 44, paddingHorizontal: 10, paddingVertical: 8,
-    flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 9 }, optionText: { flex: 1, fontSize: 15 }
+    flexDirection: "row", alignItems: "center", gap: 8, borderRadius: mobileRadius.control }, optionText: { flex: 1, fontSize: 15 }
 });

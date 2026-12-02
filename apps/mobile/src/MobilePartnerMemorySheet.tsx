@@ -5,6 +5,7 @@ import { partnerMemoryMessages, type PartnerMemoryEditor, type MemorySummary, ty
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
+import { mobileRadius } from "./mobile-surface-style";
 
 export function MobilePartnerMemorySheet({ editor, colors, locale, onClose }: {
   readonly editor: PartnerMemoryEditor; readonly colors: MobilePartnersColors; readonly locale: MobileSupportedLocale; readonly onClose: () => void;
@@ -93,7 +94,7 @@ export function MobilePartnerMemorySheet({ editor, colors, locale, onClose }: {
   </Modal>;
 }
 const styles = StyleSheet.create({ screen: { flex: 1 }, header: { padding: 16, gap: 12, flexDirection: "row", alignItems: "center" }, toolbar: { paddingHorizontal: 16, gap: 8, flexDirection: "row" },
-  content: { padding: 16, gap: 12 }, section: { gap: 12 }, action: { minHeight: 44, padding: 12, borderWidth: 1, borderRadius: 12, justifyContent: "center" },
+  content: { padding: 16, gap: 12 }, section: { gap: 12 }, action: { minHeight: 44, padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, justifyContent: "center" },
   disabled: { opacity: 0.45 }, title: { fontSize: 20, fontWeight: "600", flexShrink: 1 }, body: { fontSize: 16, lineHeight: 24 }, group: { fontSize: 14, paddingTop: 16 },
-  input: { minHeight: 44, borderWidth: 1, borderRadius: 12, padding: 12, fontSize: 16 }, multiline: { minHeight: 220, textAlignVertical: "top" },
-  row: { minHeight: 76, padding: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, flexDirection: "row", gap: 12 }, rowText: { flex: 1, gap: 4 }, date: { fontSize: 12 } });
+  input: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, padding: 12, fontSize: 16 }, multiline: { minHeight: 220, textAlignVertical: "top" },
+  row: { minHeight: 76, padding: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.panel, flexDirection: "row", gap: 12 }, rowText: { flex: 1, gap: 4 }, date: { fontSize: 12 } });
