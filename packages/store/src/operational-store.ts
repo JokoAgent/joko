@@ -13187,6 +13187,10 @@ export class OperationalStore {
       clauses.push("event.session_id = ?");
       params.push(query.sessionId);
     }
+    if (query.runId !== undefined) {
+      clauses.push("event.run_id = ?");
+      params.push(nonBlank(query.runId, "Event history Run ID"));
+    }
     if (query.sessionIds !== undefined) {
       if (query.sessionIds.length === 0) return [];
       if (query.sessionIds.length > 500) throw new StoreError("Event history cannot query more than 500 Sessions at once.");
