@@ -1,5 +1,23 @@
 import { expect, it } from "vitest";
-import { resolveNetworkMentions, retainNetworkTrackedMentions } from "./partner-network-mentions.js";
+import { findNetworkMentionQuery, quoteNetworkAuthor, resolveNetworkMentions, retainNetworkTrackedMentions } from "./partner-network-mentions.js";
+
+it("replaces only the quoted author's prefix and retains a hand-picked namesake in the body", () => {
+  const first = { actorId: "one", name: "Nova" }, second = { actorId: "two", name: "Nova" };
+  const manual = { actorId: first.actorId, label: "Nova", start: 4 };
+  const quoted = quoteNetworkAuthor("ask @Nova", [manual], first)!;
+  const changed = quoteNetworkAuthor(quoted.text, quoted.tracked, second)!;
+  expect(changed.text).toBe("@Nova ask @Nova");
+  expect(resolveNetworkMentions(changed.text, { members: [first, second], allLabels: [], tracked: changed.tracked }).actorIds)
+    .toEqual(["two", "one"]);
+  expect(quoteNetworkAuthor(changed.text, changed.tracked)).toEqual({ text: "ask @Nova", tracked: [manual], caret: 0 });
+});
+
+it("keeps a spaced name query open only while it can match a member", () => {
+  const members = [{ name: "Ada Lovelace" }];
+  expect(findNetworkMentionQuery("To @Ada L", 9, members)).toEqual({ start: 3, query: "Ada L" });
+  expect(findNetworkMentionQuery("@Ada ", 5, members)).toBeNull();
+  expect(findNetworkMentionQuery("@Ada X", 6, members)).toBeNull();
+});
 
 it("retains exact picked identities through edits and membership removal without retargeting namesakes", () => {
   const members = [{ actorId: "a", name: "Nova" }, { actorId: "b", name: "Nova" }], text = "@Nova please", tracked = [{ actorId: "b", label: "Nova", start: 0 }];

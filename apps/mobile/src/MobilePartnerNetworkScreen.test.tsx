@@ -119,6 +119,16 @@ it("restores an unknown native send after reconnect and explicitly retries its o
   await mount(f, { ...f.api, ownerKey: "authority:browser:2" }); await click("Shared room"); expect(f.send).toHaveBeenCalledTimes(1); expect(document.body.textContent).toContain("Keep the same send");
   await click("Retry"); expect(f.send).toHaveBeenCalledTimes(2); expect(f.send.mock.calls[1]![0]).toEqual(original); expect(f.rows).toHaveLength(1);
 });
+
+it("keeps a quote and its exact addressee on the original native outbox request", async () => {
+  const f = fixture();
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "original", text: "Ready?", authorId: "partner", authorName: "Nova", sequence: 1n }));
+  f.send.mockRejectedValueOnce(new ConnectError("reply lost", Code.Unavailable));
+  await mount(f); await click("Shared room"); await fill("yes"); await click("Quote reply"); await click("Send");
+  const original = f.send.mock.calls[0]![0];
+  expect(original).toMatchObject({ roomId: "room", text: "@Nova (Owner) yes", quoteId: "original", mentions: ["partner"] });
+  await click("Retry"); expect(f.send.mock.calls[1]![0]).toEqual(original);
+});
 it("keeps owner settings reachable and hides last-owner leave until transfer or dissolution", async () => {
   const f = fixture(); await mount(f); await click("Shared room"); await click("Group settings");
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Invite my companion"); expect(Array.from(document.querySelectorAll("button")).some(button => button.textContent === "Leave group")).toBe(false);

@@ -17,7 +17,7 @@ import type { MobileComposerImageEditorSession } from "./mobile-composer-image-e
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
 import type { MobilePartnerDirectoryProfile, MobilePartnerDirectoryTransport } from "./mobile-partner-directory";
 import { useMobilePartnerNetworkFailures } from "./use-mobile-partner-network-failures";
-type MobileNetworkDraft = { text: string; tracked: contract.NetworkTrackedMention[]; mentions: string[] };
+type MobileNetworkDraft = { text: string; quoteId: string; tracked: contract.NetworkTrackedMention[]; mentions: string[] };
 const mobileNetworkDrafts = new Map<string, MobileNetworkDraft>();
 
 export function MobilePartnerNetworkScreen({ api, directory, colors, locale, foreground, storage, onBack }: {
@@ -28,6 +28,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [snapshot, setSnapshot] = useState<contract.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<contract.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [busy, setBusy] = useState(false), [draft, setDraft] = useState(""), [mentions, setMentions] = useState<string[]>([]), [members, setMembers] = useState(false), [history, setHistory] = useState(false), [image, setImage] = useState<MobileComposerImageEditorSession>();
   const [retained, setRetained] = useState<readonly contract.PartnerNetworkOutboxEntry[]>([]), [journalReady, setJournalReady] = useState(false);
   const [name, setName] = useState(""), [owned, setOwned] = useState<readonly MobilePartnerDirectoryProfile[]>([]);
+  const [quoteId, setQuoteId] = useState("");
   const [thread, setThread] = useState(""), [threadList, setThreadList] = useState(false);
   const openedRead = useRef<bigint | undefined>(undefined);
   const followAttempt = useRef<{ id: string; following: boolean; through: bigint } | undefined>(undefined);
@@ -62,14 +63,14 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const failures = useMobilePartnerNetworkFailures(api, target, messages, foreground, () => { setMessages([]); setSnapshot(undefined); setError(m.denied); });
   const mentionMembers = room?.members.filter(actor => actor.state === "joined" && actor.id !== room.selfId).map(actor => ({ actorId: actor.id, name: contract.partnerNetworkActorName(actor, room), displayName: actor.name, nickname: actor.nickname })) ?? [];
   const mentionInput = { members: mentionMembers, allLabels: [m.everyone, "all", "everyone", "所有人"], allPartnerLabels: [m.allPartners, "All companions", "所有伙伴"], tracked: trackedMentions.current };
-  const mentionQuery = caret === undefined ? null : contract.findNetworkMentionQuery(draft, caret);
+  const mentionQuery = caret === undefined ? null : contract.findNetworkMentionQuery(draft, caret, mentionMembers);
   const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch, room?.members.filter(actor => actor.state === "joined") ?? [],
     actor => contract.partnerNetworkActorName(actor, room!)), [room]);
   const visibleMembers = members ? searchMembers(memberQuery) : [];
-  const draftKey = selected && api ? JSON.stringify([api.ownerKey.replace(/:\d+$/u, ""), selected.hostServerId, selected.id, selected.joinId, ...(thread ? [thread] : [])]) : undefined, activeDraftKey = useRef<string | undefined>(undefined), activeDraft = useRef<MobileNetworkDraft>({ text: "", mentions: [], tracked: [] });
-  activeDraft.current = { text: draft, mentions, tracked: trackedMentions.current };
+  const draftKey = selected && api ? JSON.stringify([api.ownerKey.replace(/:\d+$/u, ""), selected.hostServerId, selected.id, selected.joinId, ...(thread ? [thread] : [])]) : undefined, activeDraftKey = useRef<string | undefined>(undefined), activeDraft = useRef<MobileNetworkDraft>({ text: "", quoteId: "", mentions: [], tracked: [] });
+  activeDraft.current = { text: draft, quoteId, mentions, tracked: trackedMentions.current };
   useEffect(() => { if (activeDraftKey.current === draftKey) return; if (activeDraftKey.current) mobileNetworkDrafts.set(activeDraftKey.current, activeDraft.current);
-    const restored = draftKey && mobileNetworkDrafts.get(draftKey); activeDraftKey.current = draftKey; setDraft(restored ? restored.text : ""); setMentions(restored ? restored.mentions : []); trackedMentions.current = restored ? [...restored.tracked] : []; mentionSelection.current = undefined; request.current = undefined;
+    const restored = draftKey && mobileNetworkDrafts.get(draftKey); activeDraftKey.current = draftKey; setDraft(restored ? restored.text : ""); setQuoteId(restored ? restored.quoteId : ""); setMentions(restored ? restored.mentions : []); trackedMentions.current = restored ? [...restored.tracked] : []; mentionSelection.current = undefined; request.current = undefined;
     while (mobileNetworkDrafts.size > 100) mobileNetworkDrafts.delete(mobileNetworkDrafts.keys().next().value!); }, [draftKey]);
   useEffect(() => () => { if (activeDraftKey.current) mobileNetworkDrafts.set(activeDraftKey.current, activeDraft.current); }, []);
   const updateText = (value: string) => {
@@ -84,15 +85,25 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     setCaret(selection ? Math.max(0, selection.end + value.length - draft.length) : value.length);
     updateText(value);
   };
-  const pickMention = (actorId?: string, audience = m.everyone, append = false) => {
-    const label = actorId ? mentionMembers.find(member => member.actorId === actorId)?.name : audience;
-    if (!foreground || !canSend || busy || !label) return;
-    const range = !append && mentionQuery && caret !== undefined ? { start: mentionQuery.start, end: caret } : undefined;
-    const next = contract.pickNetworkMention(draft, range, label, actorId, { ...mentionInput, tracked: trackedMentions.current });
+  const applyMention = (next: ReturnType<typeof contract.pickNetworkMention>) => {
     if (next.text.length > 8000) return;
     trackedMentions.current = next.tracked; updateText(next.text); setCaret(next.caret);
     const selection = { start: next.caret, end: next.caret };
     mentionSelection.current = selection; setForcedSelection(selection); editor.current?.focus();
+  };
+  const pickMention = (actorId?: string, audience = m.everyone, append = false) => {
+    const label = actorId ? mentionMembers.find(member => member.actorId === actorId)?.name : audience;
+    if (!foreground || !canSend || busy || !label) return;
+    const range = !append && mentionQuery && caret !== undefined ? { start: mentionQuery.start, end: caret } : undefined;
+    applyMention(contract.pickNetworkMention(draft, range, label, actorId, { ...mentionInput, tracked: trackedMentions.current }));
+  };
+  const quoteMessage = (item: contract.PartnerNetworkMessage) => {
+    if (!foreground || !canSend || busy || thread || item.deleted) return;
+    const next = contract.quoteNetworkAuthor(draft, trackedMentions.current, mentionMembers.find(member => member.actorId === item.authorId));
+    if (next && next.text.length > 8000) return;
+    draftVersion.current++;
+    setQuoteId(item.id);
+    if (next) applyMention(next);
   };
   const failure = (reason: unknown) => reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code) ? m.denied : m.unavailable;
   const selectRoom = (next?: contract.PartnerNetworkRoom, rootId = "") => {
@@ -166,24 +177,24 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const send = async (previous?: contract.PartnerNetworkOutboxEntry) => {
     if (!api || !target || !canSend || !journal || !journalReady || busy || roomSignal.aborted || !previous && !draft.trim()) return;
     const { mentions: resolved, ambiguousLabels } = contract.inspectNetworkMentions(draft, mentionInput);
-    const body = JSON.stringify([target, thread, draft, resolved]); if (request.current?.body !== body) request.current = { body, id: randomUUID() };
+    const body = JSON.stringify([target, thread, draft, resolved, quoteId]); if (request.current?.body !== body) request.current = { body, id: randomUUID() };
     const version = draftVersion.current;
     const matchesDraft = (input: contract.SendPartnerNetworkRequest) => input.roomId === target.roomId && input.joinId === target.joinId
-      && input.threadRootId === thread && input.text === draft && input.mentionAll === resolved.all && input.mentionAllPartners === resolved.allPartners
+      && input.threadRootId === thread && input.quoteId === quoteId && input.text === draft && input.mentionAll === resolved.all && input.mentionAllPartners === resolved.allPartners
       && JSON.stringify(input.mentions) === JSON.stringify(resolved.actorIds);
     const retainedRequest = retained.find(entry => !entry.messageId && matchesDraft(entry.request))?.request;
     if (!previous && !retainedRequest && ambiguousLabels[0]) {
       setError(contract.partnerGroupMessages(locale).ambiguousMention.replace("{name}", ambiguousLabels[0])); return;
     }
     if (!previous && !retainedRequest && resolved.allPartners && !room?.allowMentionAllPartners) { setError(m.partnerBroadcastDisabled); return; }
-    const input = previous?.request ?? retainedRequest ?? create(contract.SendPartnerNetworkRequestSchema, { ...target, threadRootId: thread, operationId: request.current.id, text: draft,
+    const input = previous?.request ?? retainedRequest ?? create(contract.SendPartnerNetworkRequestSchema, { ...target, threadRootId: thread, quoteId, operationId: request.current.id, text: draft,
       mentions: resolved.actorIds, mentionAll: resolved.all, mentionAllPartners: resolved.allPartners });
     setBusy(true); setError(undefined);
     try { await journal.prepare(input, previous?.createdAt); roomSignal.throwIfAborted(); setRetained(journal.list());
       const result = await api.sendPartnerNetwork(input, { signal: roomSignal }); roomSignal.throwIfAborted(); if (!result.message) throw new Error();
       await journal.acknowledge(input.operationId, result.message.id); roomSignal.throwIfAborted();
       if (request.current?.id === input.operationId) request.current = undefined;
-      if (draftVersion.current === version && matchesDraft(input)) { setDraft(""); setMentions([]); trackedMentions.current = []; }
+      if (draftVersion.current === version && matchesDraft(input)) { setQuoteId(""); setDraft(""); setMentions([]); trackedMentions.current = []; }
       await load();
     } catch (reason) { if (!roomSignal.aborted) { setRetained(journal.list()); setError(failure(reason)); } } finally { if (!roomSignal.aborted) setBusy(false); }
   };
@@ -283,13 +294,17 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               accessibilityLabel={row.emoji + " " + row.actorIds.length} accessibilityState={{ selected: row.actorIds.includes(room!.selfId), disabled: !canSend }}
               disabled={!canSend} onPress={() => { void react(item, row.emoji); }} style={[styles.button, { borderColor: colors.border }]}>
               <Text style={{ color: colors.ink }}>{row.emoji} {row.actorIds.length}</Text></Pressable>)}
+              {!thread && canSend && button(m.quote, () => quoteMessage(item), busy)}
               {canSend && button(m.reaction, () => setReactionPicker(open => open === item.id ? "" : item.id))}</View>
             {canSend && reactionPicker === item.id && <View style={styles.actions}>{contract.partnerNetworkReactionChoices.map(emoji =>
               <Pressable key={emoji} accessibilityRole="button" onPress={() => { setReactionPicker(""); void react(item, emoji); }}
                 style={[styles.button, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{emoji}</Text></Pressable>)}</View>}
           </View>}
           {failures.bySource.get(item.id)?.map(job => <Text accessibilityLiveRegion="polite" key={`${job.id}:${job.lease}`} style={{ color: colors.negative }}>{room?.members.find(actor => actor.id === job.actorId)?.name}: {contract.partnerNetworkFailureMessage(job.failureCode, locale)}</Text>)}</View>} />
-        <View style={[styles.composer, { borderColor: colors.border }]}><ScrollView horizontal>{button(`@${m.everyone}`, () => pickMention(), !canSend)}
+        <View style={[styles.composer, { borderColor: colors.border }]}>
+          {!!quoteId && <View><Text style={{ color: colors.muted }}>{messages.find(row => row.id === quoteId && !row.deleted)?.text.slice(0, 120) || m.quote}</Text>
+            {button(m.clearQuote, () => { draftVersion.current++; setQuoteId(""); }, busy)}</View>}
+          <ScrollView horizontal>{button(`@${m.everyone}`, () => pickMention(), !canSend)}
           {room?.allowMentionAllPartners && button(`@${m.allPartners}`, () => pickMention(undefined, m.allPartners), !canSend)}
           {searchMembers(mentionQuery?.query ?? "").filter(actor => actor.id !== room?.selfId).map(actor => <Pressable accessibilityRole="button" accessibilityState={{ selected: mentions.includes(actor.id) }} key={actor.id} disabled={!canSend || busy} onPress={() => pickMention(actor.id)} style={[styles.button, { borderColor: mentions.includes(actor.id) ? colors.accent : colors.border }]}><Text style={{ color: colors.ink }}>@{contract.partnerNetworkActorName(actor, room!)}</Text></Pressable>)}</ScrollView><TextInput ref={editor} selection={forcedSelection} accessibilityLabel={m.message} multiline maxLength={8000} value={draft} onChangeText={editDraft}
             onSelectionChange={event => { const selection = event.nativeEvent.selection; mentionSelection.current = selection;

@@ -308,7 +308,7 @@ function GroupComposer({ view, group, partners, controller, m, t, running, dropF
     ...searchMembers(query.query).map(member => ({ name: member.name, partnerId: member.partnerId }))
   ] : [];
   const activeIndex = candidates.length ? highlight % candidates.length : 0, pickerId = `partner-group-mentions-${group.id}`;
-  const syncQuery = (value: string, caret: number) => { const found = findPartnerGroupMentionQuery(value, caret); setQuery(found ? { ...found, end: caret } : null); setHighlight(0); };
+  const syncQuery = (value: string, caret: number) => { const found = findPartnerGroupMentionQuery(value, caret, group.members); setQuery(found ? { ...found, end: caret } : null); setHighlight(0); };
   const addFiles = (incoming: readonly File[]) => { if (files.length + incoming.length > 20) { setFileError(m.attachmentsLimit); return; } setFileError(undefined); pending.current = undefined; setFiles(current => [...current, ...incoming.map(file => ({ file, id: crypto.randomUUID(), kind: file.type.startsWith("image/") ? "image" as const : "file" as const }))]); };
   useLayoutEffect(() => { dropFiles.current = disabled ? undefined : addFiles; return () => { dropFiles.current = undefined; }; });
   return <div className="partner-group-composer"><div className="partner-group-composer-frame">

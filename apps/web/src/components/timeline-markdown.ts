@@ -13,6 +13,44 @@ export const TIMELINE_REMARK_PLUGINS: PluggableList = [
   remarkStrictTimelineInlineMath, remarkChatUrlBoundaries
 ];
 const parser = unified().use(remarkParse).use(TIMELINE_REMARK_PLUGINS);
+
+interface GroupTextNode {
+  type: string;
+  value?: string;
+  children?: GroupTextNode[];
+  position?: { start: { line: number }; end: { line: number } };
+  data?: { hProperties?: Record<string, unknown> };
+}
+
+function preserveGroupLines() {
+  return (root: GroupTextNode) => {
+    let previousEnd: number | undefined;
+    for (const block of root.children ?? []) {
+      if (block.type === "paragraph" && block.position) {
+        const gap = previousEnd === undefined ? 0 : block.position.start.line - previousEnd - 1;
+        if (gap > 0) {
+          block.data ??= {};
+          block.data.hProperties = { ...block.data.hProperties, style: `margin-top: ${gap}lh` };
+        }
+        previousEnd = block.position.end.line;
+      } else previousEnd = undefined;
+    }
+    const visit = (node: GroupTextNode) => {
+      if (!node.children) return;
+      node.children = node.children.flatMap(child => {
+        if (child.type === "text" && child.value?.includes("\n")) {
+          return child.value.split(/\r?\n/u).flatMap((value, i) => [
+            ...(i ? [{ type: "break" }] : []), { type: "text", value }
+          ]);
+        }
+        visit(child);
+        return [child];
+      });
+    };
+    visit(root);
+  };
+}
+export const GROUP_MESSAGE_REMARK_PLUGINS: PluggableList = [...TIMELINE_REMARK_PLUGINS, preserveGroupLines];
 interface MarkdownNode {
   readonly type: string;
   readonly value?: string;

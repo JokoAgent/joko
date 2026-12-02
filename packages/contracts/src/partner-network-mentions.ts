@@ -24,6 +24,7 @@ export interface NetworkMentionMember {
 export interface NetworkTrackedMention {
   actorId: string;
   label: string;
+  replyAuthor?: true;
   /** UTF-16 index of this picked token's `@` in the untrimmed draft. */
   start: number;
 }
@@ -183,12 +184,15 @@ export function retainNetworkTrackedMentions(
 }
 
 /** The `@query` being typed right before the caret, if any. */
-export function findNetworkMentionQuery(text: string, caret: number): NetworkMentionQuery | null {
+export function findNetworkMentionQuery(text: string, caret: number, members: readonly { name: string }[] = []): NetworkMentionQuery | null {
   const before = text.slice(0, Math.max(0, Math.min(caret, text.length)));
   const at = before.lastIndexOf('@');
   if (at < 0 || !isMentionStart(before, at)) return null;
   const query = before.slice(at + 1);
-  if (query.length > MAX_MENTION_QUERY_CHARS || /\s/.test(query)) return null;
+  if (query.length > MAX_MENTION_QUERY_CHARS || /\s/.test(query)) {
+    const prefix = query.normalize('NFKC').toLowerCase();
+    if (/\s$/u.test(query) || !members.some(member => member.name.normalize('NFKC').trim().toLowerCase().startsWith(prefix))) return null;
+  }
   return { start: at, query };
 }
 
@@ -232,6 +236,20 @@ export function pickNetworkMention(
   const tracked = retainNetworkTrackedMentions(text, result.text, { ...input, editStart: range.start, editEnd: range.end });
   if (actorId) tracked.push({ actorId, label, start: range.start });
   return { ...result, tracked };
+}
+
+/** Replacing a quote changes only its intact, automatically inserted addressee. */
+export function quoteNetworkAuthor(text: string, tracked: readonly NetworkTrackedMention[], author?: NetworkMentionMember) {
+  const previous = tracked.find(pick => pick.replyAuthor && pick.start === 0 && validPick(text, pick));
+  const label = author?.name.trim();
+  if (!previous && !label) return undefined;
+  let end = previous ? previous.label.length + 1 : 0;
+  if (previous && text[end] === " ") end++;
+  const result = label ? insertNetworkMention(text, { start: 0, end }, label) : { text: text.slice(end), caret: 0 };
+  const offset = result.text.length - text.length;
+  const picks = tracked.filter(pick => pick !== previous).map(pick => ({ ...pick, start: pick.start + offset }));
+  if (author && label) picks.unshift({ actorId: author.actorId, label, start: 0, replyAuthor: true });
+  return { ...result, tracked: picks };
 }
 
 export interface NetworkTextSegment {
