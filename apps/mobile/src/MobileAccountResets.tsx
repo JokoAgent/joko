@@ -21,9 +21,8 @@ function ResetControls({ api, backendId, providerId, locale, colors }: Parameter
   const lifetime = useRef(new AbortController());
   const confirming = useRef(false);
   const copy = locale === "zh-CN" ? providerAccountResetChinese : providerAccountResetEnglish;
-  const t = (key: keyof typeof copy, values: Record<string, string | number> = {}) => {
-    let text: string = copy[key]; for (const [name, value] of Object.entries(values)) text = text.replaceAll(`{${name}}`, String(value)); return text;
-  };
+  const t = (key: keyof typeof copy, values: Record<string, string | number> = {}) =>
+    copy[key].replace(/\{([^{}]+)\}/gu, (placeholder, name: string) => Object.hasOwn(values, name) ? String(values[name]) : placeholder);
   useEffect(() => { const owner = new AbortController(); lifetime.current = owner; return () => owner.abort(); }, []);
   useEffect(() => {
     const abort = new AbortController(); let live = true; setLoading(true); setFailed(false); const timer = setTimeout(() => abort.abort(), 30_000);

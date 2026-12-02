@@ -112,7 +112,7 @@ jobs:
       - name: Verify native touch targets, warning states and embedded composer styling
         run: >-
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose
-          src/MobileInteractionSheet.test.tsx src/MobileOfflineNotice.test.tsx
+          src/MobileInteractionSheet.test.tsx src/MobileOfflineNotice.test.tsx src/MobileAccountResets.test.tsx
           src/MobileCollaborationMessageCard.test.tsx src/MobileDelegatedTaskCard.test.tsx
           src/MobileConversationSearchNative.ios.test.tsx src/MobileRemoteDesktopScreen.native.test.tsx
           src/mobile-composer-rich-input-html.test.ts
