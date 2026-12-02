@@ -246,6 +246,25 @@ jobs:
           rg --version
       - *regression_linkspan
       - *regression_build
+      - name: Verify paired subscription choices and the first model group request
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/paired-subscription-source.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'first group list or preview|selects a live brand route'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ModelPicker.test.tsx -t 'covered subscription|ordinary representative'
+      - name: Verify ordinary conversation choices and dedicated speech routes
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/proto-mapper.test.ts src/session-host.test.ts src/hosted-agent-sources.test.ts src/session-runtime-control.test.ts -t 'effective conversation and speech outputs|only conversation outputs|unrestricted non-switching native default|publishes actual paired native sources|unqualified model to a conversation source'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/voice-conversation/model-purpose.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/new-session-options.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-runtime-controls.test.ts -t 'current Backend text routes'
+      - name: Verify a completed Nightly review across a host restart
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-learning.test.ts -t 'Nightly timer'
       - name: Verify published model choices, GLM audio and group identities
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
