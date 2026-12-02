@@ -485,6 +485,7 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/computer-tool-bridge.test.ts
           pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/provider.test.ts
+          pnpm --filter @joko/tool-android exec vitest run --reporter=verbose src/runtime.test.ts src/resolver.test.ts
       - name: Check native output limits, empty replies and owner continuations
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

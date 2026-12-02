@@ -2,6 +2,7 @@ import { join } from "node:path";
 
 import type { AndroidAdbAdapter } from "./adb-adapter.js";
 import { redactAndroidOutput } from "./redaction.js";
+import { SharedAndroidQuery } from "./shared-query.js";
 import { AndroidRuntimeError, type AndroidAdbPathSource } from "./types.js";
 
 export interface AndroidAdbCandidate {
@@ -51,8 +52,8 @@ export interface AndroidAdbResolverOptions {
 export class AndroidAdbResolver {
   readonly #options: AndroidAdbResolverOptions;
   #resolved: AndroidResolvedAdb | undefined;
-  #resolvingWithPreparation: Promise<AndroidResolvedAdb> | undefined;
-  #resolvingWithoutPreparation: Promise<AndroidResolvedAdb> | undefined;
+  readonly #resolvingWithPreparation = new SharedAndroidQuery<AndroidResolvedAdb>();
+  readonly #resolvingWithoutPreparation = new SharedAndroidQuery<AndroidResolvedAdb>();
   #preparation: AndroidAdbPreparationState;
 
   constructor(options: AndroidAdbResolverOptions) {
@@ -89,21 +90,10 @@ export class AndroidAdbResolver {
     if (signal?.aborted === true) return Promise.reject(abortError());
     if (this.#resolved !== undefined) return Promise.resolve(this.#resolved);
     const allowPreparation = options.allowPreparation !== false;
-    const existing = allowPreparation
+    const query = allowPreparation
       ? this.#resolvingWithPreparation
       : this.#resolvingWithoutPreparation;
-    if (existing !== undefined) return withSignal(existing, signal);
-    const resolving = this.#resolveNow(signal, allowPreparation);
-    if (allowPreparation) this.#resolvingWithPreparation = resolving;
-    else this.#resolvingWithoutPreparation = resolving;
-    return resolving.finally(() => {
-      if (allowPreparation && this.#resolvingWithPreparation === resolving) {
-        this.#resolvingWithPreparation = undefined;
-      }
-      if (!allowPreparation && this.#resolvingWithoutPreparation === resolving) {
-        this.#resolvingWithoutPreparation = undefined;
-      }
-    });
+    return query.run(signal, shared => this.#resolveNow(shared, allowPreparation));
   }
 
   invalidate(): void {
@@ -119,6 +109,7 @@ export class AndroidAdbResolver {
     for (const candidate of this.candidates()) {
       try {
         const resolved = await this.#probeCandidate(candidate, signal);
+        signal?.throwIfAborted();
         this.#resolved = resolved;
         return resolved;
       } catch (error) {
@@ -146,6 +137,7 @@ export class AndroidAdbResolver {
           strict: true
         };
         const resolved = await this.#probeCandidate(candidate, signal);
+        signal?.throwIfAborted();
         this.#preparation = {
           supported: true,
           attempted: true,
@@ -301,16 +293,6 @@ function boundedPath(value: string): string {
     throw new TypeError("ADB executable path is invalid.");
   }
   return path;
-}
-
-function withSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (signal === undefined) return promise;
-  if (signal.aborted) return Promise.reject(abortError());
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => reject(abortError());
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort)).catch(() => undefined);
-  });
 }
 
 function abortError(): Error {
