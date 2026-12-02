@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { normalizeSchedulePluginSources } from "@joko/contracts";
 import type { SchedulePluginEventQueue } from "./schedule-plugin-event-queue.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
+import { isExtensionTaskControlled } from "./extension-tasks.js";
+import type { SessionHost } from "./session-host.js";
+import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 
 import { redactSecrets, type PermissionMode, type PromptInput, type SessionDescriptor } from "@joko/core";
 import {
@@ -81,7 +84,20 @@ export interface SchedulerToolProviderOptions {
   readonly hookScripts: ScheduleHookScriptInstaller;
   readonly runNotifications: ScheduleRunNotificationController;
   readonly now?: () => number;
+  readonly dedicatedSessions?: () => { host: Pick<SessionHost, "createServiceSession">; worktrees: Pick<SessionWorktreeCoordinator, "probe">;
+    groupSession(id: string): boolean } | undefined;
 }
+
+const dedicatedSessionSchema = {
+  type: "object", additionalProperties: false, properties: {
+    sourceSessionId: { type: "string", description: "Defaults to the calling task and must match its authenticated identity." },
+    title: { type: "string", maxLength: 256 }, workingDir: { type: "string", maxLength: 4096,
+      description: "The original trusted target directory or the source task's managed checkout." },
+    useWorktree: { anyOf: [{ type: "boolean" }, { enum: ["auto"] }] },
+    baseRef: { type: "string", maxLength: 256 }
+  },
+  description: "Create a separate empty task now and bind this schedule to it. Auto creates a managed worktree for a Git project."
+} as const;
 
 const ID_SCHEMA = {
   type: "string",
@@ -190,7 +206,7 @@ export const SCHEDULER_TOOLS: readonly McpToolDescriptor[] = [
   tool(
     "schedule_create",
     "Create a durable one-shot, cron, interval, or manual schedule. Agent mode requires prompt; script mode requires scriptConfig and executes without model tokens.",
-    objectSchema(CREATE_PROPERTIES, ["name"]),
+    objectSchema({ ...CREATE_PROPERTIES, dedicatedSession: dedicatedSessionSchema }, ["name"]),
     true
   ),
   tool(
@@ -288,6 +304,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
   readonly #coordinator: () => SchedulerToolCoordinator | undefined;
   readonly #hookScripts: ScheduleHookScriptInstaller;
   readonly #runNotifications: ScheduleRunNotificationController;
+  readonly #dedicatedSessions: SchedulerToolProviderOptions["dedicatedSessions"];
   readonly #now: () => number;
 
   constructor(options: SchedulerToolProviderOptions) {
@@ -295,6 +312,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     this.#coordinator = options.coordinator;
     this.#hookScripts = options.hookScripts;
     this.#runNotifications = options.runNotifications;
+    this.#dedicatedSessions = options.dedicatedSessions;
     this.#now = options.now ?? Date.now;
   }
 
@@ -334,7 +352,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
           return toolResult(schedule === undefined ? null : publicSchedule(schedule));
         }
         case "schedule_create":
-          return toolResult(publicSchedule(await this.#create(arguments_, caller)));
+          return toolResult(await this.#create(arguments_, caller, context, signal));
         case "schedule_update":
           return toolResult(publicSchedule(await this.#update(arguments_, caller)));
         case "schedule_delete": {
@@ -482,9 +500,24 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     }
   }
 
-  async #create(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor): Promise<ScheduleRecord> {
-    assertKeys(input, Object.keys(CREATE_PROPERTIES));
+  async #create(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal): Promise<Readonly<Record<string, unknown>>> {
+    assertKeys(input, [...Object.keys(CREATE_PROPERTIES), "dedicatedSession"]);
     validateAgentKind(input["agentKind"], caller.backendId);
+    const dedicated = input["dedicatedSession"];
+    const requestId = context.requestIdentity;
+    const hash = context.requestBodyHash;
+    const receipt = () => this.#store.findSetting<{ hash: string; result: Readonly<Record<string, unknown>> }>("session", caller.id, "dedicated-schedule:" + requestId)?.value;
+    if (dedicated !== undefined) {
+      if (!requestId || !hash || !/^[a-f0-9]{64}$/u.test(requestId) || !/^sha256:[a-f0-9]{64}$/u.test(hash)) {
+        throw new SchedulerToolError("STALE_SCOPE", "A dedicated task requires its original native tool call.");
+      }
+      context.assertCurrent?.();
+      const saved = receipt();
+      if (saved) {
+        if (saved.hash !== hash) throw new SchedulerToolError("INVALID_ARGS", "The original dedicated Schedule request changed.");
+        return saved.result;
+      }
+    }
     const now = this.#now();
     const timing = createTiming(input, now);
     const enabled = optionalBoolean(input["enabled"], "enabled") ?? true;
@@ -500,8 +533,8 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       : requiredText(input, "prompt", 262_144));
     assertExecutionCompatibility(extension, scheduleWorktreeConfiguration(executionSnapshot), binding, prompt);
     this.#assertScriptWorkspace(extension, caller.targetId);
-    return this.#store.upsertSchedule({
-      id: randomUUID(),
+    const draft: UpsertScheduleInput = {
+      id: dedicated === undefined ? randomUUID() : "schedule-" + requestId,
       backendId: caller.backendId,
       targetId: caller.targetId,
       sessionMode: binding.mode,
@@ -519,7 +552,80 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       ...(timing.nextRunAt === undefined ? {} : { nextRunAt: timing.nextRunAt }),
       expectedRevision: 0n,
       now
+    };
+    if (dedicated === undefined) return publicSchedule(this.#store.upsertSchedule(draft));
+    if (!isRecord(dedicated) || binding.mode !== "fresh" || extension.executionMode !== "agent") {
+      throw new SchedulerToolError("INVALID_ARGS", "A dedicated agent task cannot be combined with a bound, persistent or script schedule.");
+    }
+    if (scheduleWorktreeConfiguration(executionSnapshot).useWorktree) {
+      throw new SchedulerToolError("INVALID_ARGS", "Choose the dedicated task's worktree inside dedicatedSession.");
+    }
+    const permissions: readonly PermissionMode[] = ["ask", "acceptEdits", "auto", "bypassPermissions"];
+    if (permissions.indexOf(permissionModeValue(executionSnapshot.permissionMode)) > permissions.indexOf(caller.permissionMode)) {
+      throw new SchedulerToolError("INVALID_ARGS", "A dedicated schedule inherits the source task's permission limit.");
+    }
+    assertKeys(dedicated, Object.keys(dedicatedSessionSchema.properties));
+    if (dedicated.sourceSessionId !== undefined && dedicated.sourceSessionId !== caller.id) throw new SchedulerToolError("STALE_SCOPE", "The source must be the calling task.");
+    const title = optionalText(dedicated.title, "title", 256) ?? draft.name;
+    const useWorktree = dedicated.useWorktree ?? "auto";
+    if (typeof useWorktree !== "boolean" && useWorktree !== "auto") throw new SchedulerToolError("INVALID_ARGS", "Choose true, false or auto for useWorktree.");
+    const ref = optionalText(dedicated.baseRef, "baseRef", 256);
+    if (ref && (!useWorktree || ref.startsWith("-") || /[\p{Cc}]/u.test(ref))) throw new SchedulerToolError("INVALID_ARGS", "Choose a valid base ref for a managed worktree.");
+    const port = this.#dedicatedSessions?.();
+    if (!port) throw new SchedulerToolError("UNAVAILABLE", "The dedicated task host is unavailable.");
+    const originalTarget = this.#store.getTarget(caller.targetId);
+    const source = (value: SessionDescriptor) => JSON.stringify([value.binding, value.projectId, value.worktree, value.permissionMode,
+      value.planMode, value.providerId, value.modelId, value.effort, value.fastMode]);
+    const originalSource = source(caller);
+    const assertCurrent = () => {
+      signal?.throwIfAborted(); context.assertCurrent?.();
+      const live = this.#requireCaller(context);
+      if (live.hidden || live.remoteWorkspace || originalTarget.descriptor.remoteWorkspace || source(live) !== originalSource
+        || this.#store.getTarget(caller.targetId).revision !== originalTarget.revision || this.#store.findSessionRuntimePolicy(caller.id)
+        || isExtensionTaskControlled(this.#store, caller.id) || port.groupSession(caller.id)) {
+        throw new SchedulerToolError("STALE_SCOPE", "Select an active local task in its original trusted workspace.");
+      }
+    };
+    assertCurrent();
+    const directory = optionalText(dedicated.workingDir, "workingDir", 4096);
+    let sourceRef = ref ?? caller.worktree?.branch;
+    if (directory) {
+      if (!isAbsolute(directory)) throw new SchedulerToolError("PATH_NOT_ALLOWED", "Choose an absolute registered workspace.");
+      const path = resolveComparablePath(directory);
+      if (path === resolveComparablePath(originalTarget.descriptor.workspaceRoot)) sourceRef = ref;
+      else if (!caller.worktree || path !== resolveComparablePath(caller.worktree.path) || useWorktree === false) {
+        throw new SchedulerToolError("PATH_NOT_ALLOWED", "Choose the registered workspace or create an independent worktree from the calling task.");
+      }
+    }
+    let worktree: { sourceRef?: string; refreshRemote: false } | undefined;
+    if (!caller.projectId && !directory && (useWorktree === true || ref)) throw new SchedulerToolError("INVALID_ARGS", "Choose a project or its working directory for a worktree.");
+    if (useWorktree !== false && (caller.projectId || directory)) {
+      const probe = await port.worktrees.probe(originalTarget.descriptor); assertCurrent();
+      if (probe.eligibility === "eligible") worktree = { sourceRef, refreshRemote: false };
+      else if (useWorktree === true || ref || probe.eligibility !== "not_git_repository") {
+        throw new SchedulerToolError("WORKTREE_UNAVAILABLE", "The original repository cannot provide this managed worktree: " + probe.eligibility);
+      }
+    }
+    await port.host.createServiceSession({
+      serviceKind: "dedicated_schedule", operationId: "schedule-task-" + requestId, assertServiceScope: assertCurrent,
+      originSessionId: caller.id, originSessionGeneration: caller.binding.generation, targetId: caller.targetId, title,
+      providerId: caller.providerId, modelId: caller.modelId, effort: caller.effort, fastMode: caller.fastMode,
+      permissionMode: caller.permissionMode, planMode: caller.planMode, worktree,
+      dedicatedSchedule: { requestHash: hash!, adopt: (store, created) => {
+        assertCurrent();
+        if (created.descriptor.projectId !== caller.projectId) store.moveSessionProject({
+          sessionId: created.descriptor.id, expectedRevision: created.revision, projectId: caller.projectId, movedAt: this.#now() });
+        const row = store.upsertSchedule({ ...draft, sessionMode: "bound", sessionId: created.descriptor.id });
+        const checkout = created.descriptor.worktree;
+        const result = { ...publicSchedule(row), dedicatedSession: { sessionId: created.descriptor.id, title: created.descriptor.title,
+          ...(checkout ? { worktreeStatus: "ready", worktreePath: checkout.path } : useWorktree === "auto" ? { worktreeStatus: "skipped-non-git" } : {}) } };
+        store.setSetting("session", caller.id, "dedicated-schedule:" + requestId, { hash, result });
+      } }
     });
+    assertCurrent();
+    const saved = receipt();
+    if (!saved || saved.hash !== hash) throw new SchedulerToolError("UNAVAILABLE", "The dedicated Schedule receipt is unavailable.");
+    return saved.result;
   }
 
   async #update(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor): Promise<ScheduleRecord> {

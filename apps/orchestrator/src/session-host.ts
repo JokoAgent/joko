@@ -675,7 +675,9 @@ export interface CreateScheduledSessionInput {
 export interface CreateServiceSessionInput {
   readonly savedModelGroupId?: string;
   readonly operationId: string;
-  readonly serviceKind: "session_handoff" | "partner" | "collaboration" | "messaging" | "learning" | "personal_development" | "extension";
+  readonly serviceKind: "session_handoff" | "partner" | "collaboration" | "messaging" | "learning" | "personal_development" | "extension" | "dedicated_schedule";
+  /** Persist the bound schedule in the same transaction as its new, empty native task. */
+  readonly dedicatedSchedule?: { readonly requestHash: string; readonly adopt: (store: OperationalStore, session: StoredSession) => void };
   /** Approved plugin ownership is adopted atomically with its normal Session. */
   readonly hidden?: boolean;
   readonly onExtensionAdmitted?: (store: OperationalStore, session: StoredSession) => void;
@@ -2508,6 +2510,11 @@ export class SessionHost {
   async createServiceSession(input: CreateServiceSessionInput): Promise<OperationExecution<{ readonly sessionId: string }>> {
     this.#assertOpen();
     input.assertServiceScope?.();
+    if ((input.serviceKind === "dedicated_schedule" || input.dedicatedSchedule) && (input.serviceKind !== "dedicated_schedule"
+      || !input.dedicatedSchedule || !input.assertServiceScope || !input.originSessionId || !input.originSessionGeneration
+      || input.nativeStart || input.catalogImport || !/^sha256:[0-9a-f]{64}$/u.test(input.dedicatedSchedule.requestHash))) {
+      throw new StoreError("A dedicated Schedule requires its authenticated source and a new native task.");
+    }
     if ((input.onPairedWorkerAdmitted || input.onGroupWorkerAdmitted) && (input.serviceKind !== "collaboration" || !input.assertServiceScope)) {
       throw new StoreError("A Worker requires its original execution authority.");
     }
@@ -14024,7 +14031,7 @@ export class SessionHost {
     const operationKind = authorized
       ? historyFork ? "fork_history_session" : "create_session"
       : "serviceKind" in input
-        ? input.serviceKind === "partner"
+        ? input.serviceKind === "dedicated_schedule" ? "create_dedicated_schedule_session" : input.serviceKind === "partner"
           ? "create_partner_session"
           : input.serviceKind === "collaboration"
             ? "create_collaboration_worker_session"
@@ -14483,6 +14490,7 @@ export class SessionHost {
               }
               if (privateCreationSessionId !== undefined) this.#store.setSetting("service", privateCreationSessionId, PRIVATE_CREATION_RECEIPT_KEY,
                 { version: 1, operationId: claim.operation.id, phase: "creating" } satisfies PrivateCreationReceipt);
+              if ("dedicatedSchedule" in input && input.dedicatedSchedule) personalNativeCreationDispatched = true;
               binding = await adapter.createSession({ target: runtimeTarget, name: input.title, ...creationAuthority,
                 ...(!attaching && routedInput.providerId !== undefined ? { providerId: routedInput.providerId } : {}),
                 ...(!attaching && routedInput.modelId !== undefined ? { modelId: routedInput.modelId } : {}),
@@ -14491,6 +14499,10 @@ export class SessionHost {
                 ...(nativeAppendSystemPrompt === undefined ? {} : { appendSystemPrompt: nativeAppendSystemPrompt }), nativeStart }, context);
               break;
             } catch (error) {
+              if ("dedicatedSchedule" in input && input.dedicatedSchedule) {
+                personalNativeCreationClosed = providerGroupFailureSignals(error).stateMayHaveChanged === false;
+                throw error;
+              }
               if (!pairedWorkerCreation && !groupAssignment && !taskModelAssignment && !historyFork) throw error;
               const evidence = providerGroupFailureSignals(error);
               const closed = evidence.stateMayHaveChanged === false;
@@ -14681,6 +14693,7 @@ export class SessionHost {
             if (savedGroupId && taskModelAssignment && !creationCancelled) this.#providerGroups!.taskModels.commitBoundRotation(sessionId);
             this.#runtimeHandoffs.finishCreation(claim.operation.id);
             if ("onAdmitted" in input && input.onAdmitted !== undefined) input.onAdmitted(store, created);
+            if ("dedicatedSchedule" in input) input.dedicatedSchedule?.adopt(store, created);
             if ("onMessagingAdmitted" in input) input.onMessagingAdmitted?.(store, created);
             if ("onPairedWorkerAdmitted" in input) input.onPairedWorkerAdmitted?.(store, created);
             if ("serviceKind" in input && input.serviceKind === "extension") {
@@ -14826,7 +14839,8 @@ export class SessionHost {
         this.#worktrees?.unregisterWorkerWorkspace(preparedWorkerSessionId);
         this.#store.deleteSetting("service", preparedWorkerSessionId, WORKER_WORKSPACE_BINDING_KEY);
       }
-      if (preparedWorkerSessionId !== undefined && personalNativeCreationDispatched && !personalNativeCreationClosed) {
+      if ((preparedWorkerSessionId !== undefined || "dedicatedSchedule" in input && input.dedicatedSchedule)
+        && personalNativeCreationDispatched && !personalNativeCreationClosed) {
         throw new OperationInProgressError(claim.operation.id);
       }
       return this.failClaimedEffect(operationKind, claim.operation.id, claim.operation.bodyHash, error);
@@ -22791,6 +22805,7 @@ function createSessionOperationBody(input: SessionCreationInput): unknown {
       ? { frozenOccurrenceRouting: input.frozenOccurrenceRouting }
       : {}),
     ...("serviceKind" in input ? { serviceKind: input.serviceKind } : {}),
+    ...("dedicatedSchedule" in input && input.dedicatedSchedule ? { scheduleRequestHash: input.dedicatedSchedule.requestHash } : {}),
     ...("serviceKind" in input && input.hidden !== undefined ? { hidden: input.hidden === true } : {}),
     ...("originSessionId" in input && input.originSessionId !== undefined ? {
       originSessionId: input.originSessionId, originSessionGeneration: input.originSessionGeneration

@@ -11,12 +11,14 @@ import type {
   TargetDescriptor
 } from "@joko/core";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
-import { OperationalStore, type StoredSession } from "@joko/store";
+import { OperationalStore, operationBodyHash, type StoredSession } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
+import { ScheduleHookScriptInstaller } from "./schedule-hook-script-installer.js";
+import { SchedulerToolBridgeProvider } from "./scheduler-tool-provider.js";
 import { ScheduleRunNotificationController } from "./schedule-run-notifications.js";
 import {
   SCHEDULED_WORKTREE_OWNER_SETTING_KEY,
@@ -32,6 +34,51 @@ afterEach(async () => {
 });
 
 describe("scheduled isolated workspaces", () => {
+  it("creates and binds a dedicated native task before the first run, replays its receipt and rolls back an unadopted task", async () => {
+    const f = await createFixture();
+    const source = await f.host.createServiceSession({ operationId: "source-new", serviceKind: "session_handoff", targetId: "target-one",
+      title: "Caller", providerId: "test", modelId: "text", fastMode: false, permissionMode: "ask", planMode: false });
+    const caller = f.store.getSession(source.value.sessionId).descriptor;
+    const scheduler = new ScheduleCoordinator(f.store, f.host);
+    const bridge = new SchedulerToolBridgeProvider({ store: f.store, coordinator: () => scheduler, runNotifications: f.notifications,
+      hookScripts: new ScheduleHookScriptInstaller(), dedicatedSessions: () => ({ host: f.host, groupSession: () => false,
+        worktrees: { probe: async () => ({ targetId: caller.targetId, eligibility: "eligible", canRefreshRemote: false }) } }) });
+    const fields = { name: "Separate task", manual: true, prompt: "Do the scheduled work", dedicatedSession: { baseRef: "main" } };
+    const call = (input: Record<string, unknown>, id: string, owner = caller) => bridge.callTool("schedule_create", input, undefined, { sessionId: owner.id,
+      generation: owner.binding.generation, targetId: owner.targetId, requestIdentity: id.repeat(64), requestBodyHash: operationBodyHash(input) });
+    const before = f.adapter.creationRoots.length;
+    for (const invalid of [{ targetSessionId: caller.id }, { persistentSession: true }, { useWorktree: true }, { permissionMode: "bypassPermissions" },
+      { dedicatedSession: { sourceSessionId: "elsewhere" } }, { dedicatedSession: { useWorktree: false, baseRef: "main" } }]) {
+      expect((await call({ ...fields, ...invalid }, "2")).isError).toBe(true);
+    }
+    expect(f.adapter.creationRoots).toHaveLength(before);
+    const first = await call(fields, "1");
+    expect(first.isError, JSON.stringify(first.structuredContent)).toBe(false);
+    const data = first.structuredContent!.data as { id: string; targetSessionId: string; dedicatedSession: { worktreeStatus: string; sessionId: string } };
+    expect(data.dedicatedSession).toMatchObject({ worktreeStatus: "ready", sessionId: data.targetSessionId });
+    const target = f.store.getSession(data.targetSessionId).descriptor;
+    expect(target).toMatchObject({ title: "Separate task", permissionMode: "ask", providerId: "test", projectId: caller.projectId, worktree: { sourceRef: "main" } });
+    expect(f.store.listRuns({ sessionId: target.id })).toHaveLength(0);
+    expect((await call(fields, "1")).structuredContent).toEqual(first.structuredContent);
+    expect((await call({ ...fields, name: "Changed body" }, "1")).isError).toBe(true);
+    expect(f.adapter.creationRoots).toHaveLength(before + 1);
+    expect((await scheduler.runNowWithResult(data.id, "first-dedicated-tick")).sessionId).toBe(target.id);
+    expect(f.adapter.creationRoots).toHaveLength(before + 1);
+    await eventually(() => f.store.listRuns({ sessionId: target.id })[0]?.descriptor.state === "completed");
+    const liveCount = f.store.listSessions().length;
+    const fail = vi.spyOn(f.store, "upsertSchedule").mockImplementationOnce(() => { throw new Error("Cannot adopt schedule"); });
+    try { expect((await call(fields, "3")).isError).toBe(true); } finally { fail.mockRestore(); }
+    expect(f.store.listSessions()).toHaveLength(liveCount);
+    expect(f.store.listSchedules()).toHaveLength(1);
+    expect(f.worktrees.releases).toContain(f.worktrees.acquisitions.at(-1)!.sessionId);
+    const isolated = target.worktree!;
+    expect((await call({ ...fields, dedicatedSession: { workingDir: isolated.path, useWorktree: false } }, "4", target)).isError).toBe(true);
+    expect((await call({ ...fields, dedicatedSession: { workingDir: isolated.path } }, "5", target)).isError).toBe(false);
+    expect(f.worktrees.acquisitions.at(-1)?.sourceRef).toBe(isolated.branch);
+    const root = process.platform === "win32" ? f.directory.toUpperCase() : f.directory;
+    expect((await call({ ...fields, dedicatedSession: { workingDir: root } }, "6", target)).isError).toBe(false);
+    expect(f.worktrees.acquisitions.at(-1)?.sourceRef).toBeUndefined();
+  });
   it("restores an archived ordinary task without creating another native context", async () => {
     const fixture = await createFixture(), scheduler = new ScheduleCoordinator(fixture.store, fixture.host), id = "restore-plain";
     const executionSnapshot = withoutNewWorktree(worktreeSchedule(id).executionSnapshot);

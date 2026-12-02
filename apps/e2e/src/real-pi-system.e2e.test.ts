@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -769,6 +770,29 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
     const updated = store.getSchedule(id);
     expect(updated).toMatchObject({ kind: "cron", expression: "0 9 * * *", sessionMode: "fresh" });
     expect(updated.sessionId).toBeUndefined();
+
+    const git = (...args: string[]) => execFileSync("git", ["-C", fixture!.workspaceDirectory, ...args], { encoding: "utf8" }).trim();
+    git("init", "--initial-branch=main");
+    git("add", "README.md");
+    git("-c", "user.name=Schedule fixture", "-c", "user.email=schedule@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "Original workspace");
+    const before = fixture.providerRequests.length;
+    await callTool("schedule_create", { name: "Separate workspace", manual: true, prompt: "Run the dedicated task",
+      dedicatedSession: { workingDir: fixture.workspaceDirectory, useWorktree: true, baseRef: "main" } });
+    const dedicated = store.listSchedules().find(row => row.name === "Separate workspace");
+    expect(dedicated?.sessionMode).toBe("bound");
+    const task = store.getSession(dedicated!.sessionId!).descriptor;
+    expect(task).toMatchObject({ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
+      worktree: { state: "active", sourceRef: "main" } });
+    expect(task.id).not.toBe(sessionId);
+    expect(execFileSync("git", ["-C", task.worktree!.path, "rev-parse", "HEAD"], { encoding: "utf8" }).trim()).toBe(git("rev-parse", "main"));
+    expect(store.listRuns({ sessionId: task.id })).toHaveLength(0);
+    expect(fixture.providerRequests.length - before).toBe(2); // Only the calling task's tool request and answer.
+    reply = { kind: "text", text: "Dedicated task completed" };
+    expect((await submit(clients.operation, connectionId, triggerScheduleMutation(dedicated!.id))).state).toBe(OperationState.SUCCEEDED);
+    const [occurrence] = store.listScheduleRuns(dedicated!.id);
+    const completed = await waitForRealSystem(async () => store.getRun(occurrence!.runId).descriptor,
+      run => run.endedAt !== undefined, "the first dedicated schedule run", 15_000);
+    expect(completed).toMatchObject({ sessionId: task.id, state: "completed" });
   });
 
   it("lets a published Pi Schedule finish after pausing or deleting itself", { timeout: 90_000 }, async () => {
