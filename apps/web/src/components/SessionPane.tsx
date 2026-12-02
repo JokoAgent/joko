@@ -197,7 +197,7 @@ export function SessionPane(props: Parameters<typeof SessionPaneContent>[0]): JS
   </PartnerConversationProvider>;
 }
 
-function SessionPaneContent({ controller, session, target, backend, reviewReadOnly = false, presentation = "standard", composerAutoFocus = true, allowSplitMessageDelete = false, onSplitMessageForkOpened, models, timeline, timelineUnloadedGapBefore, timelineHasEarlier, timelineHistoryLoading, timelineHistoryError, onLoadEarlierTimeline, timelineFocusRequest, extensionWidgets, extensionStatuses, queue, queueControl, workspace, extraDirectories, resources, commandRefreshSignal, interaction, remainingInteractions, navigationOpen, inspectorOpen, inspectorAvailable = true, selectionQuoteInsertion, onSelectionQuoteInsertionApplied, attachmentInsertion, objectiveDialogHandoff, onObjectiveDialogHandoffHandled, t, runAction, onOpenNavigation, onOpenInspector, onOpenSubagent, onOpenTurnReview, onRename, onManageTaskTags = () => undefined, onPin, onArchive, onPrefetchRemoval, onDelete, onMoveSessionProject, movingSessionProject = false, onCopyTaskLink, onExportPortableSession, onSplitSession, onSideChatOpened, onOpenSessionWindow }: {
+function SessionPaneContent({ controller, session, target, backend, reviewReadOnly = false, presentation = "standard", composerAutoFocus = true, allowSplitMessageDelete = false, onSplitMessageForkOpened, models, timeline, timelineUnloadedGapBefore, timelineHasEarlier, timelineHistoryLoading, timelineHistoryError, onLoadEarlierTimeline, timelineFocusRequest, latestNavigation, extensionWidgets, extensionStatuses, queue, queueControl, workspace, extraDirectories, resources, commandRefreshSignal, interaction, remainingInteractions, navigationOpen, inspectorOpen, inspectorAvailable = true, selectionQuoteInsertion, onSelectionQuoteInsertionApplied, attachmentInsertion, objectiveDialogHandoff, onObjectiveDialogHandoffHandled, t, runAction, onOpenNavigation, onOpenInspector, onOpenSubagent, onOpenTurnReview, onRename, onManageTaskTags = () => undefined, onPin, onArchive, onPrefetchRemoval, onDelete, onMoveSessionProject, movingSessionProject = false, onCopyTaskLink, onExportPortableSession, onSplitSession, onSideChatOpened, onOpenSessionWindow }: {
   readonly controller: AppController;
   readonly session: SessionView;
   readonly target?: TargetView;
@@ -215,6 +215,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   readonly timelineHistoryError?: string;
   readonly onLoadEarlierTimeline: () => Promise<void>;
   readonly timelineFocusRequest?: { readonly itemId: string; readonly requestId: number };
+  readonly latestNavigation?: number;
   readonly extensionWidgets: readonly ExtensionWidgetView[];
   readonly extensionStatuses: readonly ExtensionStatusView[];
   readonly queue: readonly QueueItemView[];
@@ -292,6 +293,9 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const [rewindPreview, setRewindPreview] = useState<WorkspaceRewindPreviewView & { readonly workspaceId: string; readonly execute: AppController["executeWorkspaceRewind"]; readonly isCurrent: () => boolean }>();
   const [dialogueOnlyRewind, setDialogueOnlyRewind] = useState(false);
   const [followLatestSignal, setFollowLatestSignal] = useState(0);
+  useLayoutEffect(() => {
+    if (latestNavigation !== undefined) setFollowLatestSignal(value => value + 1);
+  }, [latestNavigation]);
   const [composerFocusRequest, setComposerFocusRequest] = useState<() => boolean>();
   const [liveCommands, setLiveCommands] = useState<readonly RuntimeCommandView[]>([]);
   const [liveResourceCatalog, setLiveResourceCatalog] = useState<{

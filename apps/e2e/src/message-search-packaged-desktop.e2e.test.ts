@@ -259,9 +259,9 @@ packagedIt("searches completed and paged older messages through packaged Desktop
   await searchInput.fill("mosaicneedle");
   await betaResult.waitFor({ state: "visible", timeout: 30_000 });
   await chooseSearchFilter(page, 1, 2);
-  const projectCheckboxes = filter.locator('.conversation-search-filter__projects button[role="checkbox"]');
   await openSearchFilter(page);
-  await projectCheckboxes.nth(2).click();
+  const betaProjectName = fixture.application.store.getTarget(fixture.targetId(SECONDARY_BACKEND_ID)).descriptor.displayName;
+  await filter.locator(".conversation-search-filter__projects label").filter({ has: page.getByText(betaProjectName, { exact: true }) }).click();
   await betaResult.waitFor({ state: "visible", timeout: 30_000 });
   await alphaResult.waitFor({ state: "hidden", timeout: 30_000 });
   await filter.locator(".conversation-search-filter__header button").click();
@@ -335,6 +335,12 @@ packagedIt("searches completed and paged older messages through packaged Desktop
     .waitFor({ state: "visible", timeout: 30_000 });
   const oldAlphaFocus = focused.filter({ hasText: "mosaicneedle alpha one" });
   await oldAlphaFocus.waitFor({ state: "visible", timeout: 30_000 });
+  await searchInput.fill("mosaicneedle alpha one");
+  await alphaResult.locator(".conversation-search-result__session").click();
+  await page.waitForFunction(id => {
+    const root = document.querySelector<HTMLElement>(`.timeline[data-timeline-session-id="${CSS.escape(id)}"]`);
+    return root && root.scrollHeight - root.clientHeight - root.scrollTop < 8 && !root.querySelector(".is-search-focus");
+  }, alphaSessionId, { timeout: 30_000 });
   await searchInput.fill("mosaicneedle beta one");
   await betaResult.waitFor({ state: "visible", timeout: 30_000 });
   await betaResult.locator(".conversation-search-result__hit").first().click();

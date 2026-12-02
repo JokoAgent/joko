@@ -40,7 +40,7 @@ export interface MachineSessionCacheView {
   readonly targetName?: string;
   readonly backendId?: string;
   /** Null identifies a Dialogue. Older caches did not carry navigation membership. */
-  readonly project?: { readonly id: string; readonly name: string } | null;
+  readonly project?: { readonly id: string; readonly name: string; readonly pinned?: true } | null;
   readonly pinned: boolean;
   readonly archived: boolean;
   readonly lastActivityAt: number;

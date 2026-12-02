@@ -1,4 +1,4 @@
-import type { AppSnapshot, ConnectionProfile, MachineCacheView, MachinePresenceView, MachineSessionCacheView, TaskTagColorView, TaskTagDisplayView } from "./model.js";
+import type { AppSnapshot, ConnectionProfile, MachineCacheView, MachinePresenceView, MachineSessionCacheView, SessionMessageSearchCollectionOptions, SessionMessageSearchMatchView, SessionMessageSearchResultView, TaskTagColorView, TaskTagDisplayView } from "./model.js";
 import { liveInboxSources } from "./task-inbox-sources.js";
 
 export type MachineSelection = "all" | readonly string[];
@@ -50,6 +50,42 @@ export function navigationProjectSessionIds(snapshot: Pick<AppSnapshot, "targets
   return projects;
 }
 
+export function pinnedNavigationSessionIds(snapshot: Pick<AppSnapshot, "targets" | "workspaces" | "sessions">): ReadonlySet<string> {
+  const projects = navigationProjectSessionIds(snapshot);
+  const pinned = new Set(snapshot.targets.filter(target => target.pinned).flatMap(target => projects.get(target.id) ?? []));
+  for (const session of snapshot.sessions) {
+    if (session.pinned && !session.hidden && !session.derivationOrigin?.sideChat) pinned.add(session.id);
+  }
+  return pinned;
+}
+
+/** Search disjoint navigation members within the v1 limit of 1,000 identifiers per filter. */
+export async function collectNavigationMessageMatches(
+  client: { searchAllSessionMessages(query: string, options: SessionMessageSearchCollectionOptions): Promise<SessionMessageSearchResultView> },
+  query: string,
+  options: SessionMessageSearchCollectionOptions
+): Promise<readonly SessionMessageSearchMatchView[]> {
+  const limit = 1_000;
+  const ids = options.filters?.sessionIds;
+  if (!ids || ids.length <= limit) return (await client.searchAllSessionMessages(query, options)).matches;
+  const members = [...new Set(ids)];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let revision: bigint | undefined;
+    const matches: SessionMessageSearchMatchView[] = [];
+    for (let offset = 0; offset < members.length; offset += limit) {
+      options.signal?.throwIfAborted();
+      const batch = await client.searchAllSessionMessages(query, {
+        ...options, filters: { ...options.filters, sessionIds: members.slice(offset, offset + limit) }
+      });
+      if (revision !== undefined && revision !== batch.revision) break;
+      revision = batch.revision;
+      matches.push(...batch.matches);
+      if (offset + limit >= members.length) return matches;
+    }
+  }
+  throw new Error("Message-search results changed while the navigation selection was loading.");
+}
+
 export function toggleMachineProfile(
   selection: MachineSelection,
   profileId: string,
@@ -68,6 +104,7 @@ export function toggleMachineProfile(
 
 export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: AppSnapshot, now = Date.now()): MachineCacheView {
   const targets = new Map(snapshot.targets.map((target) => [target.id, target] as const));
+  const navigationTargets = new Set(snapshot.workspaces.filter(workspace => workspace.kind === "userProject").map(workspace => workspace.targetId));
   const interactions = new Map(snapshot.interactions.map((interaction) => [interaction.sessionId, interaction.kind] as const));
   const cursor = snapshot.generation > 0n && snapshot.cursor >= 0n
     ? { generation: snapshot.generation.toString(), sequence: snapshot.cursor.toString() }
@@ -98,7 +135,7 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
           ...(targetName === "" ? {} : { targetName }),
           ...(safeIdentifier(session.backendId) ? { backendId: session.backendId } : {}),
           project: project !== undefined && !project.archived && safeIdentifier(project.id) && projectName !== ""
-            ? { id: project.id, name: projectName } : null,
+            ? { id: project.id, name: projectName, ...(project.pinned && navigationTargets.has(project.id) ? { pinned: true as const } : {}) } : null,
           pinned: session.pinned,
           archived: session.archived,
           lastActivityAt: session.updatedAt,
@@ -296,9 +333,10 @@ function normalizeCachedProject(value: unknown): MachineSessionCacheView["projec
   if (typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   const name = boundedText(record["name"], MAX_NAME_LENGTH);
-  if (Object.keys(record).sort().join(",") !== "id,name" || !safeIdentifier(record["id"])
+  if (Object.keys(record).some(key => !["id", "name", "pinned"].includes(key)) || !safeIdentifier(record["id"])
+    || (record["pinned"] !== undefined && record["pinned"] !== true)
     || name === "" || name !== record["name"]) return undefined;
-  return { id: record["id"], name };
+  return { id: record["id"], name, ...(record["pinned"] === true ? { pinned: true } : {}) };
 }
 
 function normalizeCachedTaskTag(value: unknown): TaskTagDisplayView | undefined {
