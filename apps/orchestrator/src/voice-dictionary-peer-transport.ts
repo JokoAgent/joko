@@ -29,11 +29,16 @@ export function createVoiceDictionaryPeerTransport(
     }])
   });
   let stopped = false;
+  const requireCurrent = () => { if (stopped) throw new Error("Dictionary peer transport was retired."); };
   return {
     start: async () => {
-      try { await Promise.all([lan?.start(), direct?.start()]); }
+      try {
+        requireCurrent();
+        // Reserve the advertised TCP port before discovery asks the kernel for an ephemeral one.
+        if (direct) { await direct.start(); requireCurrent(); }
+        await lan?.start(); requireCurrent();
+      }
       catch (error) { stopped = true; lan?.stop(); direct?.stop(); throw error; }
-      if (stopped) throw new Error("Dictionary peer transport was retired.");
     },
     stop: () => { stopped = true; lan?.stop(); direct?.stop(); },
     listenerPort: () => direct?.listenerPort(),
