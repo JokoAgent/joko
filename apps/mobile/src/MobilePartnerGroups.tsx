@@ -225,7 +225,8 @@ function MobileGroupComposer({ view, group, colors, locale, transport, running, 
   const fileOwner = useRef(transport), nativePick = useRef<AbortController | undefined>(undefined); if (transport) fileOwner.current = transport;
   const uploads = useRef(new Map<string, wire.PartnerGroupAttachment>()), attempt = useRef<{ id: string; signature: string } | undefined>(undefined);
   const tracked = useRef<wire.PartnerGroupTrackedMention[]>([]);
-  const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch, group.members), [group.members, view.api.ownerKey]);
+  const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch,
+    group.members.filter(member => member.status === wire.PartnerGroupMemberStatus.ACTIVE)), [group.members, view.api.ownerKey]);
   const disabled = picking || state.busy || state.status !== "ready" || group.deleting, query = wire.findPartnerGroupMentionQuery(text, caret, group.members);
   const divisionBlocked = !!group.openPlan && group.openPlan.status !== wire.PartnerGroupPlanStatus.PROPOSED, showStop = running && !text.trim() && !files.length;
   useEffect(() => () => { nativePick.current?.abort(); if (fileOwner.current) for (const file of staged.current) void fileOwner.current.remove(file).catch(() => undefined); }, []);

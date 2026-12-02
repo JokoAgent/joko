@@ -3,6 +3,8 @@
 .partner-groups-navigation > header { display: flex; align-items: center; justify-content: space-between; color: var(--text-soft); font-size: var(--text-12); }
 .partner-groups-navigation .partner-group-directory-row { padding: 8px; border-color: transparent; min-height: 50px; }
 .partner-groups-navigation .partner-group-directory-row.is-active { background: var(--surface-hover); }
+.partner-group-pin-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.partner-group-pin-row [aria-pressed="true"] { color: var(--accent); }
 .partner-groups-navigation .partner-group-directory-row small { max-width: 150px; }
 .partner-groups-section > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .partner-groups-section h2 { display: flex; align-items: center; gap: 8px; font-size: var(--text-14); }

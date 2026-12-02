@@ -254,6 +254,13 @@ jobs:
         run: |
           pnpm --filter @joko/adapter-pi exec vitest run src/config.test.ts src/model-catalog-additions.test.ts
           pnpm --filter @joko/orchestrator exec vitest run src/provider-model-discovery.test.ts src/credential-manager.test.ts src/partner-home-inference.test.ts
+      - name: Verify group navigation and acknowledged reactions
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/contracts exec vitest run src/partner-network-presentation.test.ts src/partner-network-mentions.test.ts
+          pnpm --filter @joko/web exec vitest run src/components/PartnerGroupPins.test.ts src/components/PartnerGroups.test.tsx src/components/PartnerNetwork.test.tsx src/provider-presets.test.ts
+          pnpm --filter @joko/mobile exec vitest run src/MobilePartnerNetworkScreen.test.tsx
       - name: Verify paired subscription choices and the first model group request
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

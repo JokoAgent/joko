@@ -57,8 +57,12 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const room = snapshot?.room ?? selected, self = room?.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), canSend = self?.state === "joined" && room?.state === "active" && !!snapshot;
   const target = room ? { roomId: room.id, joinId: room.joinId } : undefined;
   const [, refreshReactions] = useState(0), [reactionPicker, setReactionPicker] = useState("");
-  const reactions = useMemo(() => new contract.PartnerNetworkReactions(room?.selfId ?? "", randomUUID, () => refreshReactions(value => value + 1)),
-    [api?.ownerKey, room?.id, room?.joinId, room?.selfId]);
+  const recentScope = api?.ownerKey.replace(/:\d+$/u, "");
+  const recents = useMemo(() => recentScope ? new contract.PartnerReactionRecents(storage, recentScope, () => refreshReactions(value => value + 1)) : undefined, [storage, recentScope]);
+  const [fullPicker, setFullPicker] = useState(false);
+  useEffect(() => { setFullPicker(false); if (reactionPicker) void recents?.load(); }, [reactionPicker, recents]);
+  const reactions = useMemo(() => new contract.PartnerNetworkReactions(room?.selfId ?? "", randomUUID, () => refreshReactions(value => value + 1), recents),
+    [api?.ownerKey, room?.id, room?.joinId, room?.selfId, recents]);
   const reactionOwner = useRef({ api, foreground, canSend }); reactionOwner.current = { api, foreground, canSend };
   useEffect(() => reactions.reconcile(messages), [messages, reactions]);
   const failures = useMobilePartnerNetworkFailures(api, target, messages, foreground, () => { setMessages([]); setSnapshot(undefined); setError(m.denied); });
@@ -67,7 +71,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const mentionQuery = caret === undefined ? null : contract.findNetworkMentionQuery(draft, caret, mentionMembers);
   const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch, room?.members.filter(actor => actor.state === "joined") ?? [],
     actor => contract.partnerNetworkActorName(actor, room!)), [room]);
-  const visibleMembers = members ? searchMembers(memberQuery) : [];
+  const visibleMembers = members && room ? contract.orderPartnerNetworkMembers(searchMembers(memberQuery), room.selfId) : [];
   const draftKey = selected && api ? JSON.stringify([api.ownerKey.replace(/:\d+$/u, ""), selected.hostServerId, selected.id, selected.joinId, ...(thread ? [thread] : [])]) : undefined, activeDraftKey = useRef<string | undefined>(undefined), activeDraft = useRef<MobileNetworkDraft>({ text: "", quoteId: "", mentions: [], tracked: [] });
   activeDraft.current = { text: draft, quoteId, mentions, tracked: trackedMentions.current };
   useEffect(() => { if (activeDraftKey.current === draftKey) return; if (activeDraftKey.current) mobileNetworkDrafts.set(activeDraftKey.current, activeDraft.current);
@@ -297,9 +301,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               <Text style={{ color: colors.ink }}>{row.emoji} {row.actorIds.length}</Text></Pressable>)}
               {!thread && canSend && button(m.quote, () => quoteMessage(item), busy)}
               {canSend && button(m.reaction, () => setReactionPicker(open => open === item.id ? "" : item.id))}</View>
-            {canSend && reactionPicker === item.id && <View style={styles.actions}>{contract.partnerNetworkReactionChoices.map(emoji =>
+            {canSend && reactionPicker === item.id && <View style={styles.actions}>{(fullPicker ? contract.partnerNetworkReactionChoices : recents?.choices ?? contract.partnerNetworkReactionChoices.slice(0, 6)).map(emoji =>
               <Pressable key={emoji} accessibilityRole="button" onPress={() => { setReactionPicker(""); void react(item, emoji); }}
-                style={[styles.button, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{emoji}</Text></Pressable>)}</View>}
+                style={[styles.button, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{emoji}</Text></Pressable>)}{!fullPicker && button(m.moreReactions, () => setFullPicker(true))}</View>}
           </View>}
           {failures.bySource.get(item.id)?.map(job => <Text accessibilityLiveRegion="polite" key={`${job.id}:${job.lease}`} style={{ color: colors.negative }}>{room?.members.find(actor => actor.id === job.actorId)?.name}: {contract.partnerNetworkFailureMessage(job.failureCode, locale)}</Text>)}</View>} />
         <View style={[styles.composer, { borderColor: colors.border }]}>
