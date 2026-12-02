@@ -2,8 +2,9 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
+import { TimestampSchema } from "@bufbuild/protobuf/wkt";
 import { ProviderAccountResetStateSchema, ProviderAccountResetResultSchema, ProviderAccountResetAvailability, ProviderAccountResetOutcome,
-  ProviderAccountResetOfferSchema, ProviderAccountResetAutomaticSettingsSchema, ProviderAccountUsageSnapshotSchema,
+  ProviderAccountResetCreditSchema, ProviderAccountResetOfferSchema, ProviderAccountResetAutomaticSettingsSchema, ProviderAccountUsageSnapshotSchema,
   DEFAULT_PROVIDER_ACCOUNT_RESET_SETTINGS, type ProviderAccountResetApi, type ProviderAccountResetState } from "@joko/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const native = vi.hoisted(() => ({ alert: vi.fn() }));
@@ -55,6 +56,21 @@ it("mounts resets in the original mobile usage summary, confirms consumption, an
   f.consume.mockImplementationOnce(async () => { f.state = create(ProviderAccountResetStateSchema, { ...f.state, defaultOffer: create(ProviderAccountResetOfferSchema, { offerId, retryOnly: true }) }); throw new Error("Unknown"); });
   await confirm(); expect(host.textContent).toContain("unconfirmed result"); await click("Retry original reset"); await confirm();
   expect(f.consume.mock.calls.map(call => call[1].offerId)).toEqual([offerId, offerId]); expect(host.textContent).toContain("The original reset already completed.");
+});
+it("shows literal account and credit labels before confirming a reset", async () => {
+  const f = fixture();
+  const account = "Account {credit} $&", title = "Credit {expiry} $$";
+  f.state = create(ProviderAccountResetStateSchema, { ...f.state, accountLabel: account, detailsAvailable: true,
+    credits: [create(ProviderAccountResetCreditSchema, {
+      title,
+      grantedAt: create(TimestampSchema, { seconds: 1n }),
+      offer: create(ProviderAccountResetOfferSchema, { offerId })
+    })] });
+  await f.render();
+  await click("Use reset");
+  expect(native.alert.mock.calls[0]![1]).toContain(account);
+  expect(native.alert.mock.calls[0]![1]).toContain(title);
+  expect(f.consume).not.toHaveBeenCalled();
 });
 it("retires the original mobile account read and ignores its late result after the owner changes", async () => {
   const f = fixture(); let finish!: (value: ProviderAccountResetState) => void;
