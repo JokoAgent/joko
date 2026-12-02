@@ -1,4 +1,4 @@
-import { redactSecrets } from "@joko/core";
+import { isInternalContinuation, redactSecrets } from "@joko/core";
 import type { PersistedEvent } from "@joko/store";
 
 export interface HandoffSourceMessage {
@@ -465,7 +465,7 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[]): Hando
     const key = event.runId ?? "unscoped";
     const base = { createdAt: event.emittedAt };
     if (payload.type === "message_complete") {
-      if (payload.automaticContinuation !== undefined || payload.objectiveContinuation !== undefined || payload.inputHandoffContinuation !== undefined) continue;
+      if (isInternalContinuation(payload)) continue;
       const text = payload.blocks.flatMap(block => {
         if (block.kind === "text") return [redactSecrets(block.text)];
         if (block.kind === "image") return ["[Image attachment]"];

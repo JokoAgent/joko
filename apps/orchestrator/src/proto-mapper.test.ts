@@ -1218,6 +1218,10 @@ describe("proto mapper", () => {
     const restored = fromProtoQueueItem(wire);
     expect(restored.body).toEqual(publicInput);
     expect(restored.body).not.toHaveProperty("artifactReferenceSnapshots");
+    const internal = toProtoQueueItem({ ...queue, body: { ...queue.body, backgroundCommandContinuation: true } },
+      { backendId: "backend-target", targetId: "target-target", source: "system", parentRunId: "parent", generation: 2 });
+    expect(internal.input).toBeUndefined(); expect(internal.editLocked).toBe(true);
+    expect(internal.sourceId).toBe(queue.operationId); expect(internal.queueItemId).toBe(queue.id);
   });
 
   it("rejects malformed task mention identity at the wire boundary", () => {

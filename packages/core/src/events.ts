@@ -21,6 +21,15 @@ import type { SubagentRunDetail, SubagentTranscriptEntry } from "./subagents.js"
 import type { RuntimeCommand } from "./adapter.js";
 import type { AudioArtifactMetadata } from "./audio-artifact.js";
 
+type ContinuationMarkers = Pick<Extract<EventPayload, { type: "message_complete" }>,
+  "automaticContinuation" | "objectiveContinuation" | "inputHandoffContinuation" | "backgroundCommandContinuation">;
+
+/** Host-authored continuations can be recorded on an accepted input or its completed message. */
+export function isInternalContinuation(value: ContinuationMarkers & { readonly acceptedInput?: ContinuationMarkers }): boolean {
+  return [value, value.acceptedInput].some(row => row !== undefined && (row.automaticContinuation !== undefined
+    || row.objectiveContinuation !== undefined || row.inputHandoffContinuation !== undefined || row.backgroundCommandContinuation === true));
+}
+
 export interface EventEnvelope {
   readonly id: EventId;
   readonly sequence: bigint;
@@ -206,6 +215,7 @@ export type EventPayload =
       };
       /** Host-authored input handoff completion; hidden from authored history. */
       readonly inputHandoffContinuation?: { readonly requestId: string };
+      readonly backgroundCommandContinuation?: true;
       /** Opaque Backend-owned history semantics used only for branch navigation/reconciliation. */
       readonly nativeHistory?: NativeHistoryEventContext;
     }

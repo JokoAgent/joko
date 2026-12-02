@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { create } from '@bufbuild/protobuf';
 import { Code, ConnectError } from '@connectrpc/connect';
 import * as contract from '@joko/contracts';
-import type { NativeTextInferenceInput } from '@joko/core';
+import { isInternalContinuation, type NativeTextInferenceInput } from '@joko/core';
 import type { ConnectionRecord, OperationalStore } from '@joko/store';
 import { NotFoundError } from '@joko/store';
 import type { SessionHost } from '../session-host.js';
@@ -342,7 +342,7 @@ export class DesktopVoiceConversationManager {
   }
   #reference(sessionId: string): string {
     return JSON.stringify(this.options.store.listEvents({ sessionId, activeNativeTimeline: true, order: 'desc', limit: 60 }).reverse()
-      .flatMap(event => event.payload.type === 'message_complete' ? [{ role: event.payload.role,
+      .flatMap(event => event.payload.type === 'message_complete' && !event.payload.partnerPrivateOrigin && !isInternalContinuation(event.payload) ? [{ role: event.payload.role,
         text: event.payload.blocks.flatMap(block => block.kind === 'text' ? [block.text] : []).join('\n').slice(0, 8000) }] : []).slice(-12)).slice(-40_000);
   }
   #collectResults(call: Call): void {

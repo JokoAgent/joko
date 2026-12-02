@@ -164,7 +164,8 @@ function planRows(events: readonly Event[], owner: MobilePlanOwner): readonly Pl
     const kind = event.payload?.kind; const identity = event.identity!;
     const base = { eventId: event.eventId, sequence: event.cursor!.sequence, nativeGeneration: identity.generation, runId: identity.runId };
     if (kind?.case === "messageStarted" && kind.value.role === MessageRole.USER && kind.value.userInputAccepted
-      && !kind.value.automaticContinuation && !kind.value.automationOrigin && !kind.value.runtimeRecoveryId) {
+      && !kind.value.automaticContinuation && !kind.value.objectiveContinuation && !kind.value.inputHandoffContinuation
+      && !kind.value.backgroundCommandContinuation && !kind.value.automationOrigin && !kind.value.runtimeRecoveryId) {
       const key = JSON.stringify(["user", identity.generation.toString(), kind.value.messageId]);
       if (acceptedMessages.has(key)) continue;
       acceptedMessages.add(key); rows.push({ ...base, id: event.eventId, user: true });

@@ -14237,6 +14237,7 @@ function projectTimelineEvent(
               turn: rawObjectiveContinuation.turn
             } }),
         ...(handoffContinuation ? { inputHandoffContinuation: { requestId: handoffContinuation.requestId } } : {}),
+        ...(kind.value.role === 1 && kind.value.backgroundCommandContinuation ? { backgroundCommandContinuation: true } : {}),
         streaming: kind.value.role !== 1
       });
       break;

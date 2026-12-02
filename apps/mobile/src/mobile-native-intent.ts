@@ -234,7 +234,7 @@ export class MobileExternalIntentFence {
 
 export function projectMobileNativeIntentSnapshot(state: MobileState): MobileNativeIntentSnapshot {
   const events = state.window ?? [...state.older, ...(state.detail?.timeline ?? []), ...state.live];
-  const messages = timelineRows(events).flatMap((row) => row.kind === "user" || row.kind === "assistant"
+  const messages = timelineRows(events).flatMap((row) => !row.internalInput && (row.kind === "user" || row.kind === "assistant")
     ? [{ messageId: row.id, eventId: row.eventId }]
     : []);
   const first = events[0];

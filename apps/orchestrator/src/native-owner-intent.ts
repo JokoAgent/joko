@@ -1,4 +1,4 @@
-import { redactSecrets, validInlineTextRanges, validInputMentionRanges, type AdapterContext, type PromptInput } from "@joko/core";
+import { isInternalContinuation, redactSecrets, validInlineTextRanges, validInputMentionRanges, type AdapterContext, type PromptInput } from "@joko/core";
 import { validInputMessageReferences } from "@joko/contracts";
 import type { OperationalStore } from "@joko/store";
 
@@ -7,7 +7,7 @@ import type { OperationalStore } from "@joko/store";
 export function ownerAuthoredPromptText(input: PromptInput): string {
   const text = input.text, pasted = input.pastedTextRanges ?? [], mentions = input.mentionRanges ?? [];
   const references = input.messageReferences ?? [];
-  if (input.automaticContinuation || input.objectiveContinuation || input.inputHandoffContinuation
+  if (isInternalContinuation(input)
     || !validInlineTextRanges(text, pasted) || !validInputMentionRanges(text, input.mentions ?? [], mentions, pasted)
     || !validInputMessageReferences(text, references, [...pasted, ...mentions])) return "";
   const excluded: { start: number; end: number }[] = [...pasted, ...mentions, ...references];
@@ -50,8 +50,7 @@ export function readNativeOwnerInstructions(store: OperationalStore, context: Pi
       ...(afterCursor === undefined ? {} : { afterCursor }) });
     for (const event of events) {
       const value = event.payload;
-      if (value.type === "message_complete" && value.role === "user" && !value.automaticContinuation && !value.objectiveContinuation
-        && !value.inputHandoffContinuation && !value.partnerPrivateOrigin && event.operationId) active.add(event.operationId);
+      if (value.type === "message_complete" && value.role === "user" && !isInternalContinuation(value) && !value.partnerPrivateOrigin && event.operationId) active.add(event.operationId);
     }
     if (events.length < 500) { complete = true; break; }
     afterCursor = events.at(-1)!.globalCursor;

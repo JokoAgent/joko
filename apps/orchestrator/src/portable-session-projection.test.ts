@@ -397,8 +397,15 @@ describe("portable Session message projection", () => {
   });
 
   it("rejects service-owned continuation identity in decoded portable input", () => {
+    const hidden = { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "private command result" }] } as const;
+    expect(projectPortableSessionMessages([
+      event({ payload: { ...hidden, backgroundCommandContinuation: true } }),
+      event({ payload: { ...hidden, acceptedInput: { ...acceptedInput(), backgroundCommandContinuation: true } } }),
+    ]).messages).toEqual([]);
     const projection = projectPortableSessionMessages([acceptedEvent()]);
     const message = projection.messages[0]!;
+    expect(() => decodePortableSessionProjection(Buffer.from(JSON.stringify({ ...projection,
+      messages: [{ ...message, acceptedInput: { ...message.acceptedInput, backgroundCommandContinuation: true } }] })))).toThrowError(PortableSessionProjectionError);
     expect(() => decodePortableSessionProjection(Buffer.from(JSON.stringify({
       ...projection,
       messages: [{

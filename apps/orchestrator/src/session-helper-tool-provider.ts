@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
 
-import { TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
+import { isInternalContinuation, TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
 import {
   InvalidStateTransitionError,
   NotFoundError,
@@ -2245,7 +2245,7 @@ function historyMessageFromEvent(event: PersistedEvent): HistoryMessage | undefi
       };
   switch (event.payload.type) {
     case "message_complete":
-      if (event.payload.automaticContinuation !== undefined || event.payload.objectiveContinuation !== undefined || event.payload.inputHandoffContinuation !== undefined) return undefined;
+      if (isInternalContinuation(event.payload)) return undefined;
       return {
         event,
         role: event.payload.role,

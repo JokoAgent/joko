@@ -1,3 +1,4 @@
+import { isInternalContinuation } from "@joko/core";
 import {
   CodeHostProjectionCoordinator,
   CodeHostPullRequestNotFoundError,
@@ -432,8 +433,7 @@ function* sessionCodeHostContext(
       ...(beforeCursor === undefined ? {} : { beforeCursor })
     });
     for (const event of page) {
-      if (event.payload.type !== "message_complete" || event.payload.automaticContinuation !== undefined
-        || event.payload.objectiveContinuation !== undefined || event.payload.inputHandoffContinuation !== undefined
+      if (event.payload.type !== "message_complete" || isInternalContinuation(event.payload)
         || event.payload.partnerPrivateOrigin !== undefined) continue;
       for (const block of event.payload.blocks) {
         if (block.kind === "text") yield block.text;

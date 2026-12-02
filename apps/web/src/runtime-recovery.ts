@@ -37,7 +37,8 @@ export function activeRuntimeRecovery(
 
 /** A host-owned continuation is product bookkeeping, never authored history. */
 export function isInternalContinuationTimelineItem(item: TimelineItemView): boolean {
-  return item.automaticContinuation !== undefined || item.objectiveContinuation !== undefined || item.inputHandoffContinuation !== undefined;
+  return item.automaticContinuation !== undefined || item.objectiveContinuation !== undefined
+    || item.inputHandoffContinuation !== undefined || item.backgroundCommandContinuation === true;
 }
 
 /**

@@ -10,7 +10,7 @@ import type { SessionHost } from "./session-host.js";
 import type { AppDefaultModelCoordinator } from "./app-default-model.js";
 import type { CollaborationGoalManager } from "./collaboration-goal-manager.js";
 import type { NativeToolAuthorization, NativeToolAuthorizationDecision, NativeToolAuthorizationRequest } from "@joko/core";
-import { classifyToolCall, evaluateOrderedPolicyRules, policyObservationForToolCall, type PolicyContext, type PolicySnapshot } from "@joko/core";
+import { classifyToolCall, evaluateOrderedPolicyRules, isInternalContinuation, policyObservationForToolCall, type PolicyContext, type PolicySnapshot } from "@joko/core";
 import { modelRoutingEnabled } from "./backend-model-access.js";
 import { policySnapshotFor } from "./policy-settings.js";
 import type { ArtifactStore } from "./artifact-store.js";
@@ -621,7 +621,9 @@ export class ExtensionTasks {
         if (request.after !== undefined && !/^(?:0|[1-9][0-9]{0,19})$/u.test(text(request.after, 20))) failure("INVALID_REQUEST", "A decimal event cursor is required.");
         const after = request.after === undefined ? 0n : BigInt(text(request.after));
         const events = this.options.store.listEvents({ sessionId: task.descriptor.id, afterCursor: after, limit: limit(request.limit), activeNativeTimeline: true });
-        return { items: events.filter(event => event.payload.type === "message_complete").map(event => ({ id: event.id, cursor: event.globalCursor.toString(), createdAt: event.emittedAt, message: event.payload })), nextCursor: events.length === limit(request.limit) ? events.at(-1)?.globalCursor.toString() : null };
+        return { items: events.filter(event => event.payload.type === "message_complete" && !isInternalContinuation(event.payload))
+          .map(event => ({ id: event.id, cursor: event.globalCursor.toString(), createdAt: event.emittedAt, message: event.payload })),
+          nextCursor: events.length === limit(request.limit) ? events.at(-1)?.globalCursor.toString() : null };
       }
       const view = this.#view(task);
       if (kind === "send") {

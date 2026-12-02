@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { redactSecrets } from "@joko/core";
+import { isInternalContinuation, redactSecrets } from "@joko/core";
 import { mobilePushProviderForEnvironment, TaskShareStore } from "@joko/store";
 import type {
   ClaimedMobilePushDelivery,
@@ -298,7 +298,7 @@ export class MobilePushCoordinator {
         || run.state !== "completed" || run.activeAttemptId !== event.attemptId
         || payload.type !== "message_complete" || payload.role !== "assistant" || payload.automationOrigin
         || payload.partnerPrivateOrigin || payload.collaborationReportOrigin || payload.taskMessageOrigin
-        || payload.automaticContinuation || payload.objectiveContinuation || payload.inputHandoffContinuation) return undefined;
+        || isInternalContinuation(payload)) return undefined;
       const title = compactPreviewText(this.#redactText(session.title), 72);
       const body = compactPreviewText(this.#redactText(payload.blocks.flatMap(block => block.kind === "text" ? [block.text] : []).join(" ")), 160);
       return title && body ? { title, body } : undefined;

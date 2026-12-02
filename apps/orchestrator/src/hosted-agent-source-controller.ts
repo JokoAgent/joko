@@ -22,6 +22,7 @@ export function createHostedAgentSourceController(options: {
   readonly poller: HostedAgentPoller; readonly runId: string; readonly shadow: string; readonly context: AdapterContext;
   readonly remote?: HostedAgentPeerWorkspace;
   readonly seedSearchPathsBeforeInputAliases?: boolean;
+  readonly allowClaudeBackgroundCommand?: boolean;
   readonly binding: () => NativeSessionBinding; readonly temporaryRoot: string;
   readonly readPolicy: (context: AdapterContext) => HostedAgentExecutorPolicy;
   readonly aliases?: (context: AdapterContext) => readonly ExecutorPathAlias[];
@@ -62,6 +63,19 @@ export function createHostedAgentSourceController(options: {
       ...(options.resolveProxy === undefined ? {} : { resolveProxy: options.resolveProxy }),
       ...(options.environmentProxyForTarget === undefined ? {} : { environmentProxyForTarget: options.environmentProxyForTarget }) });
     const claudeAuthorization = { execute: (value: unknown, active?: AbortSignal, effects?: Parameters<HostedAgentExecutor["execute"]>[2]) => ownerExecutor.execute(value, active, effects), webFetch,
+      ...(options.allowClaudeBackgroundCommand && context.openHostedBackgroundCommand ? {
+        backgroundCommand: (id: string, wakeOnExit: boolean) => {
+          const receipt = context.openHostedBackgroundCommand!(id, wakeOnExit, () => { options.assertContext(context); options.assertCurrent(); });
+          if (!receipt) return;
+          const commandExecutor = executor({ ...context, nativeToolAuthorization: receipt.authorization });
+          return {
+            execute: commandExecutor.execute.bind(commandExecutor),
+            exited: (code: number | null) => { commandExecutor.dispose(); receipt.exited(code); },
+            observed: receipt.observed,
+            close: () => { commandExecutor.dispose(); receipt.close(); }
+          };
+        }
+      } : {}),
       readPdf: async (bytes: Buffer, pages: string | undefined, signal: AbortSignal) => {
         ownerExecutor.assertCurrent(signal); const result = await readHostedAgentClaudePdf(bytes, pages, signal); ownerExecutor.assertCurrent(signal); return result;
       } };
@@ -202,7 +216,7 @@ export function createHostedAgentSourceController(options: {
         }
       }) });
     },
-    start: () => controller.start(), abortPending: () => controller.abortPending(),
+    start: () => controller.start(), abortPending: () => { claudeExecutor.stopNotifications(); controller.abortPending(); },
     get idleReclaimed() { return controller.idleReclaimed; },
     projectResult: value => controller.projectResult(value), projectState: state => controller.projectState(state), projectHistory: history => controller.projectHistory(history),
     stop: async () => { lifetime.abort(); await claudeExecutor.dispose(); await controller.stop(); await nativeRelay?.close(); port.detach(); initialExecutor.dispose(); for (const owner of owners.values()) owner.executor.dispose(); owners.clear();

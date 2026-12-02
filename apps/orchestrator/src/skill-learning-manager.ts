@@ -4,7 +4,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
 
 import { parse as parseJavascript } from "@babel/parser";
-import { redactSecrets, type FileInput, type SessionDescriptor } from "@joko/core";
+import { isInternalContinuation, redactSecrets, type FileInput, type SessionDescriptor } from "@joko/core";
 import { operationBodyHash, type ConnectionRecord, type OperationalStore } from "@joko/store";
 
 import type { PiLearnedSkillPreview, PiMarketSkillDiffChange, PiResourceManager } from "./resource-manager.js";
@@ -602,8 +602,7 @@ export class SkillLearningManager {
       for (const event of page) {
         const payload = event.payload;
         if (payload.type !== "message_complete" || payload.role !== "assistant" && payload.role !== "user"
-          || payload.automaticContinuation !== undefined || payload.objectiveContinuation !== undefined
-          || payload.inputHandoffContinuation !== undefined || payload.role === "user" && payload.partnerPrivateOrigin !== undefined) continue;
+          || isInternalContinuation(payload) || payload.role === "user" && payload.partnerPrivateOrigin !== undefined) continue;
         const text = redactPrivateText(payload.blocks.filter(block => block.kind === "text").map(block => block.text).join("\n")).trim();
         if (text === "" || payload.role === "user" && /^\/(?:skill:)?learn\s*$/iu.test(text)) continue;
         const clipped = text.length > MAX_SESSION_MESSAGE_TEXT

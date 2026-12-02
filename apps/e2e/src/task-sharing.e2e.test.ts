@@ -75,6 +75,13 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
     expect(joined.share?.sessionId).toBe(sessionId);
     expect((await sharing(home, sibling).listTaskShares({})).joined[0]?.joinId).toBe(joined.joinId);
     const initial = (await visitorApi.getJoinedTaskSnapshot({ joinId: joined.joinId })).state!.snapshot!;
+    host.application.store.appendEvent({ id: "private-command-result", backendId: host.adapter().id, targetId: host.targetId(), sessionId,
+      generation: host.application.store.getSession(sessionId).descriptor.binding.generation, traceId: "private-command-result", emittedAt: Date.now(),
+      payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "private-command-result-text" }], backgroundCommandContinuation: true } });
+    const guestEvents = (await visitorApi.readJoinedTaskEvents({ joinId: joined.joinId, after: initial.resumeCursor })).batch!;
+    expect(Buffer.from(toBinary(contract.TaskShareEventBatchSchema, guestEvents)).includes(Buffer.from("private-command-result"))).toBe(false);
+    const refreshed = (await visitorApi.getJoinedTaskSnapshot({ joinId: joined.joinId })).state!.snapshot!;
+    expect(Buffer.from(toBinary(contract.SnapshotSchema, refreshed)).includes(Buffer.from("private-command-result"))).toBe(false);
     expect(initial.sessions.map(session => session.sessionId)).toEqual([sessionId]);
     expect(initial.connections).toEqual([]); expect(initial.devices).toEqual([]); expect(initial.workspaces).toEqual([]);
     const unrelatedId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,

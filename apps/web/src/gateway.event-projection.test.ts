@@ -2571,6 +2571,17 @@ describe("incremental event projection", () => {
     expect(projectedObjectivePrompt.snapshot.timelineBySession.get("session-1")?.find((item) => item.id === "message-objective-continuation"))
       .toMatchObject({ objectiveContinuation: { ownerGeneration: 7n, turn: 2 } });
 
+    const commandPrompt = create(EventSchema, {
+      eventId: "command-completion", cursor: { generation: 1n, sequence: 4n },
+      identity: { sessionId: "session-1", runId: "command-run" },
+      payload: { kind: { case: "messageStarted", value: { messageId: "command-notice", role: MessageRole.USER,
+        userInputAccepted: true, backgroundCommandContinuation: true,
+        userInput: { parts: [{ content: { case: "text", value: "Command exited" } }] } } } }
+    });
+    const projectedCommand = projectSnapshotEvent(projectedObjectivePrompt.rawSnapshot, projectedObjectivePrompt.snapshot, commandPrompt);
+    expect(projectedCommand.snapshot.timelineBySession.get("session-1")?.find(item => item.id === "command-notice"))
+      .toMatchObject({ backgroundCommandContinuation: true });
+
     const succeeded = create(EventSchema, {
       eventId: "runtime-recovery-succeeded",
       cursor: { generation: 1n, sequence: 3n },

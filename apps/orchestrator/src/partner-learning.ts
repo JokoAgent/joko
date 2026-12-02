@@ -1,3 +1,4 @@
+import { isInternalContinuation } from "@joko/core";
 import type { PartnerLearningReceipt, PartnerLearningTurnSource } from "@joko/core";
 import { TaskShareStore, type MakerMemoryEntry, type OperationalStore, type PartnerLearningTurnRecord, type PartnerStore, type PersistedEvent, type QueueItemRecord } from "@joko/store";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
@@ -395,8 +396,7 @@ export class PartnerLearningManager {
         }
         if (event.payload.type === "message_complete" && event.payload.role === "user"
           && event.runId === turn.source.sourceRunId && event.payload.acceptedInput !== undefined) {
-          if (event.payload.partnerPrivateOrigin !== undefined || event.payload.automaticContinuation !== undefined
-            || event.payload.objectiveContinuation !== undefined || event.payload.inputHandoffContinuation !== undefined) return [];
+          if (event.payload.partnerPrivateOrigin !== undefined || isInternalContinuation(event.payload)) return [];
           foundBoundary = true; break;
         }
       }
@@ -438,7 +438,7 @@ function sameSource(left: PartnerLearningTurnSource, right: PartnerLearningTurnS
 function reviewMessage(event: PersistedEvent, clip = true): { readonly identity: string; readonly message: PartnerLearningReviewMessage } | undefined {
   const payload = event.payload;
   if (payload.type === "message_complete") {
-    if (payload.partnerPrivateOrigin !== undefined || payload.automaticContinuation !== undefined || payload.objectiveContinuation !== undefined || payload.inputHandoffContinuation !== undefined
+    if (payload.partnerPrivateOrigin !== undefined || isInternalContinuation(payload)
       || payload.role === "user" && payload.acceptedInput === undefined) return undefined;
     return { identity: `${payload.role}:${payload.nativeHistory?.identity?.entryId ?? event.id}`,
       message: { id: event.id, role: payload.role, text: payload.blocks.flatMap(block => block.kind === "text" ? [block.text] : []).join("\n").slice(0, clip ? 6000 : undefined) } };

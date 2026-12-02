@@ -23,12 +23,17 @@ import { CredentialManager, ProviderCatalogManager } from "./credential-manager.
 import { CredentialVault } from "./credential-vault.js";
 import { SessionHost } from "./session-host.js";
 import { snapshotSourceInstructions } from "./hosted-agent-source-instructions.js";
-import { CLAUDE_HOSTED_EXECUTOR_SERVER } from "@joko/adapter-claude-code";
+import { CLAUDE_HOSTED_EXECUTOR_SERVER, claudeNativeDerivationOperationId } from "@joko/adapter-claude-code";
 import { McpRouter } from "./mcp-router.js";
 import { HostedAgentSourceMcp } from "./hosted-agent-source-mcp.js";
+import { fromProtoEvent, toProtoEvent } from "./proto-mapper.js";
 
 describe("Claude native Source product Session", () => {
-  it("uses the durable product Queue, Source image and MCP, and persisted native history before closing the real SDK", async () => {
+  it("uses the durable product Queue, Source image and MCP, and persisted native history before closing the real SDK", () => runSourceSession(false), 90_000);
+  it("resumes a real Source background command once, retracts observed exits and honours KillShell", () => runSourceSession(true), 120_000);
+});
+
+async function runSourceSession(background: boolean) {
     const root = await realpath(await mkdtemp(join(tmpdir(), "joko-claude-source-session-"))), workspace = join(root, "workspace"), nativeRoot = join(root, "model-node");
     await mkdir(workspace); await mkdir(nativeRoot);
     const personalHome = join(root, "source-home"); await mkdir(join(personalHome, ".claude"), { recursive: true });
@@ -53,6 +58,7 @@ describe("Claude native Source product Session", () => {
     const principal = { id: "source-hub", deviceId: "source-device", trust: "owner" as const, assertCurrent: () => undefined };
     let created = 0, nativeWorkspace = "", nativeRunId = "", dispatchFingerprint = "";
     const nativeFailures: unknown[] = [], token = "sk-ant-oat01-controlled-source-queue-account";
+    let backgroundModel: ((body: Record<string, unknown>, index: number) => Promise<Response>) | undefined;
     const serialized = JSON.stringify({ format: 1, type: "oauth", accessToken: token, refreshToken: "controlled-source-refresh", expiresAt: Date.now() + 60 * 60_000,
       scopes: ["user:inference"], subscriptionType: "max", rateLimitTier: "default_claude_max_5x" });
     const assertModelAllowed = (providerId: string, modelId: string) => {
@@ -70,6 +76,7 @@ describe("Claude native Source product Session", () => {
             expect(String(url).startsWith("https://api.anthropic.com/v1/messages")).toBe(true);
             if (String(url).includes("count_tokens")) return new Response('{"input_tokens":5}', { headers: { "content-type": "application/json" } });
             const body = JSON.parse(Buffer.from(init?.body as Uint8Array).toString("utf8")) as Record<string, unknown>; requests.push(body); headers.push(new Headers(init?.headers));
+            if (backgroundModel) return backgroundModel(body, requests.length);
             expect(requests.length).toBeLessThanOrEqual(4);
             const tools = body.tools as { name: string }[], name = tools.find(tool => tool.name.endsWith("__Write"))?.name, mcpName = tools.find(tool => tool.name.endsWith("__owner_echo"))?.name;
             const used = JSON.stringify(body.messages).includes("created successfully");
@@ -83,6 +90,7 @@ describe("Claude native Source product Session", () => {
         adapter.createSession = async (input, context) => { try { return await create(input, context); } catch (error) { nativeFailures.push(error); throw error; } };
         const send = adapter.sendWithDurableNativeDispatchFence.bind(adapter);
         adapter.sendWithDurableNativeDispatchFence = (input, context, persist) => send(input, context, async preparation => {
+          if (background) { await persist(preparation); return; }
           expect(preparation.nativeHistory.activeLineage).toEqual([]); dispatchFingerprint = preparation.inputFingerprint;
           expect(requests).toHaveLength(0); await persist(preparation); expect(requests).toHaveLength(0);
         });
@@ -102,13 +110,14 @@ describe("Claude native Source product Session", () => {
     const assertContext = (context: AdapterContext) => { if (context.target.id !== "original-target" || context.target.workspaceRoot !== workspace) throw new Error("Wrong task Source."); };
     let sourceArtifacts: ArtifactStore;
     const adapter = new HostedAgentSourceAdapter({ id: sourceId, source: { controllerDeviceId: principal.deviceId, targetDeviceId: "model-node", backendId: "claude-code" },
+      nativeUserEntryIdForOperation: claudeNativeDerivationOperationId,
       describe: () => descriptor, assertContext, releaseWorkspace: async () => { await sourceMcp?.close(); }, workspace: async context => {
         sourceMcp = new HostedAgentSourceMcp({ store: sourceStore, router: sourceRouter, context, assertCurrent: () => assertContext(context), includeToolPolicy: () => true });
         return { platform: process.platform as "win32" | "darwin" | "linux", shell: "bash", isGitRepository: false, mcpEnabled: true,
           contextFiles: await snapshotSourceInstructions(context, { nativeKind: "claude-agent-sdk-stdio", home: personalHome, environment: {}, files: [], assertCurrent: () => assertContext(context) }) }; },
       readPolicy: () => ({ permissionMode: "bypassPermissions", fastMode: false }), capture: async runId => { nativeRunId = runId; return { client, assertCurrent: principal.assertCurrent,
         close: () => client.close(runId, new AbortController().signal), createController: input => createHostedAgentSourceController({ ...input, poller,
-          mcp: sourceMcp!,
+          mcp: sourceMcp!, allowClaudeBackgroundCommand: true,
           temporaryRoot: join(root, "incoming"), assertCurrent: principal.assertCurrent, assertContext, commandConcurrencyGate: gate,
           readBlob: async blob => (await sourceArtifacts.readBlob(blob)).data,
           readPolicy: () => ({ revision: "source-policy", permissionMode: "bypassPermissions", planMode: false, approvedRoots: [], confirmCredentials: true }) }) }; } });
@@ -127,6 +136,80 @@ describe("Claude native Source product Session", () => {
         });
       const sessionId = createdSession.value.sessionId, binding = sourceStore.getSession(sessionId).descriptor.binding.opaqueRef;
       expect(created).toBe(1); expect(slots.summary().total).toBe(1); expect(binding).not.toContain(nativeRoot);
+      if (background) {
+        const continuations = () => sourceStore.listQueueItems({ sessionId, limit: 32 }).filter(item => item.body.backgroundCommandContinuation);
+        const send = (operationId: string, text = operationId) => {
+          const item = host!.enqueueInput({ operationId, connection, sessionId,
+            prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+          host!.requestQueueDrain(sessionId); return item;
+        };
+        backgroundModel = async (body, index) => {
+          const tools = body.tools as { name: string }[], last = JSON.stringify((body.messages as unknown[]).at(-1));
+          const tool = (suffix: string) => tools.find(tool => tool.name.endsWith("__" + suffix))!.name;
+          if (index === 1 || index === 4) return modelResponse(body, index, [{ type: "tool_use", id: "launch-work-" + index,
+            name: tool("Bash"), input: { command: index === 1
+              ? "printf started > work-started; while ! test -f release-work; do sleep 0.1; done; printf private-work-output; exit 7"
+              : "printf private-observed-output", run_in_background: true } }]);
+          if (index === 5) {
+            const id = /shell-[0-9a-f-]{36}/u.exec(last)?.[0];
+            expect(id).toBeDefined();
+            await vi.waitFor(() => expect(continuations().some(item => item.state === "accepted")).toBe(true), { timeout: 15_000 });
+            return modelResponse(body, index, [{ type: "tool_use", id: "observe-finished-work", name: tool("BashOutput"), input: { bash_id: id } }]);
+          }
+          if (index === 3) {
+            expect(last).toMatch(/Background command shell-[a-f0-9-]+ exited \(7\)/u);
+            expect(last).not.toMatch(/private-work-output|release-work/u);
+          }
+          if (index === 6) expect(last).toContain("private-observed-output");
+          if (index === 7) return modelResponse(body, index, [{ type: "tool_use", id: "launch-killed-work", name: tool("Bash"),
+            input: { command: "printf started > kill-started; while ! test -f release-killed-work; do sleep 0.1; done; printf unexpected > killed-output", run_in_background: true } }]);
+          if (index === 8) {
+            const id = /shell-[0-9a-f-]{36}/u.exec(last)?.[0];
+            expect(id).toBeDefined();
+            await vi.waitFor(async () => expect(await readFile(join(workspace, "kill-started"), "utf8")).toBe("started"));
+            return modelResponse(body, index, [{ type: "tool_use", id: "kill-running-work", name: tool("KillShell"), input: { shell_id: id } }]);
+          }
+          if (index === 9) expect(last).toContain("Stopped background command");
+          expect(index).toBeLessThanOrEqual(10);
+          return modelResponse(body, index, [{ type: "text", text: "Controlled answer " + index }]);
+        };
+        const first = send("start-background-work");
+        await vi.waitFor(() => expect(sourceStore.getQueueItem(first.queueItemId).state).toBe("completed"), { timeout: 35_000 });
+        expect(await readFile(join(workspace, "work-started"), "utf8")).toBe("started");
+        expect(continuations()).toHaveLength(0);
+        await writeFile(join(workspace, "release-work"), "release");
+        await vi.waitFor(() => expect(continuations().map(item => item.state)).toEqual(["completed"]), { timeout: 30_000 });
+        const wake = continuations()[0]!;
+        expect(sourceStore.getRun(wake.runId).descriptor).toMatchObject({ source: "system", parentRunId: first.runId });
+        expect(sourceStore.getSession(sessionId).descriptor.binding.opaqueRef).toBe(binding);
+        const row = await vi.waitFor(() => {
+          const event = sourceStore.listEvents({ sessionId, limit: 1000 }).find(event => event.runId === wake.runId && event.payload.type === "message_complete" && event.payload.role === "user");
+          expect(event, "The original Session must own the SDK's persisted native user entry.").toBeDefined();
+          return event!;
+        }, { timeout: 10_000 });
+        const wire = toProtoEvent(row);
+        expect(wire.payload?.kind).toMatchObject({ case: "messageStarted", value: { backgroundCommandContinuation: true, userInputAccepted: true } });
+        expect(fromProtoEvent(wire).payload).toMatchObject({ type: "message_complete", role: "user", backgroundCommandContinuation: true });
+        expect(row.payload.type === "message_complete" && row.payload.nativeHistory?.identity?.entryId).toBe(claudeNativeDerivationOperationId(wake.operationId));
+
+        const observed = send("read-completed-work");
+        await vi.waitFor(() => expect(sourceStore.getQueueItem(observed.queueItemId).state).toBe("completed"), { timeout: 35_000 });
+        expect(continuations().map(item => item.state).sort()).toEqual(["cancelled", "completed"]);
+        expect(requests).toHaveLength(6);
+        const killed = send("kill-running-work");
+        await vi.waitFor(() => expect(sourceStore.getQueueItem(killed.queueItemId).state).toBe("completed"), { timeout: 35_000 });
+        await writeFile(join(workspace, "release-killed-work"), "release");
+        const typed = send("owner-repeats-the-exit-notice", wake.body.text);
+        await vi.waitFor(() => expect(sourceStore.getQueueItem(typed.queueItemId).state).toBe("completed"), { timeout: 35_000 });
+        await vi.waitFor(() => {
+          const event = sourceStore.listEvents({ sessionId, limit: 1000 }).find(event => event.runId === typed.runId && event.payload.type === "message_complete" && event.payload.role === "user");
+          expect(event && toProtoEvent(event).payload?.kind).toMatchObject({ case: "messageStarted", value: { backgroundCommandContinuation: false, userInputAccepted: true } });
+        });
+        await expect(readFile(join(workspace, "killed-output"))).rejects.toMatchObject({ code: "ENOENT" });
+        expect(continuations().map(item => item.state).sort()).toEqual(["cancelled", "completed"]);
+        expect(requests).toHaveLength(10);
+        return;
+      }
       const imageBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
       const image = await artifacts.ingestBytes(imageBytes, { fileName: "source.png", mimeType: "image/png" });
       const imageBlob = { id: image.id, sha256: image.sha256, byteLength: image.byteLength, mimeType: image.mimeType, fileName: image.fileName! };
@@ -171,8 +254,7 @@ describe("Claude native Source product Session", () => {
       if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe native Source cleanup.");
       await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
     }
-  }, 90_000);
-});
+}
 
 function modelResponse(body: Record<string, unknown>, count: number, content: ({ type: "tool_use"; id: string; name: string; input: Record<string, unknown> } | { type: "text"; text: string })[]): Response {
   const stop = content[0]?.type === "tool_use" ? "tool_use" : "end_turn";

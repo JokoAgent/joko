@@ -1,3 +1,4 @@
+import { isInternalContinuation } from "@joko/core";
 import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
@@ -525,9 +526,7 @@ function recentConversationEvents(store: OperationalStore, sessionId: string): P
       if (
         event.payload.type === "message_complete"
         && (event.payload.role === "user" || event.payload.role === "assistant")
-        && event.payload.automaticContinuation === undefined
-        && event.payload.objectiveContinuation === undefined
-        && event.payload.inputHandoffContinuation === undefined
+        && !isInternalContinuation(event.payload)
       ) selected.push(event);
       if (selected.length === 6) break;
     }
@@ -657,9 +656,7 @@ function conversationContext(events: readonly PersistedEvent[]): string {
   const messages = events.flatMap((event) => {
     if (
       event.payload.type !== "message_complete"
-      || event.payload.automaticContinuation !== undefined
-      || event.payload.objectiveContinuation !== undefined
-      || event.payload.inputHandoffContinuation !== undefined
+      || isInternalContinuation(event.payload)
       || (event.payload.role !== "user" && event.payload.role !== "assistant")
     ) return [];
     const text = event.payload.blocks

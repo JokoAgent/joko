@@ -57,6 +57,13 @@ export interface AdapterContext {
   /** Service-issued reverse tool channel; never supplied by a model or client. */
   readonly hostedExecution?: import("./hosted-execution.js").HostedExecution;
   readonly nativeToolAuthorization?: import("./native-tool-authorization.js").NativeToolAuthorization;
+  /** Local to the original project Host. A hosted tool cannot request a continuation over the wire. */
+  readonly openHostedBackgroundCommand?: (id: string, wakeOnExit: boolean, assertSourceCurrent: () => void) => {
+    readonly authorization: import("./native-tool-authorization.js").NativeToolAuthorization;
+    exited(exitCode: number | null): void;
+    observed(): void;
+    close(): void;
+  } | undefined;
   readonly sessionId: SessionId;
   readonly generation: number;
   /** Orchestrator-owned Backend process-instance fence, distinct from Session generation. */

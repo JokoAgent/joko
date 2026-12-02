@@ -421,6 +421,8 @@ export interface PromptInput {
   /** Queue-private completion of an owner input handoff. Public input never
    * accepts this marker; the originating live task must still authorize it. */
   readonly inputHandoffContinuation?: { readonly requestId: string };
+  /** Private admission by the project Host after a background command exited. */
+  readonly backgroundCommandContinuation?: true;
   /** Trusted message-service provenance. Never accepted from public input or
    * passed to an Adapter. The original Queue keeps it through edit and retry. */
   readonly messagingOrigin?: {

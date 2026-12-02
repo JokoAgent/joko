@@ -1167,11 +1167,11 @@ export function toProtoQueueItem(
     dispatchedAt: optionalTimestamp(item.dispatchedAt),
     version: toProtoEntityVersion(item.revision, routing.generation, item.updatedAt),
     error: queueError,
-    input: toProtoInputContent(item.body),
+    input: item.body.backgroundCommandContinuation === true ? undefined : toProtoInputContent(item.body),
     backendInstanceGeneration: item.backendInstanceGeneration === undefined
       ? undefined
       : unsignedBigInt(item.backendInstanceGeneration, "queue_item.backend_instance_generation"),
-    editLocked: item.editLocked,
+    editLocked: item.editLocked || item.body.backgroundCommandContinuation === true,
     retryBeforeDispatch: routing.retryBeforeDispatch ?? false,
     sharedTaskAuthor: routing.sharedTaskAuthor === undefined ? undefined : toProtoSharedTaskAuthor(routing.sharedTaskAuthor)
   });
@@ -3172,6 +3172,9 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
       if (payload.acceptedInput !== undefined && payload.role !== "user") {
         throw new ProtoMappingError("invalid_argument", "event.payload.accepted_input", "Only user messages may carry accepted input.");
       }
+      if (payload.backgroundCommandContinuation && (payload.role !== "user" || !payload.acceptedInput)) {
+        throw new ProtoMappingError("invalid_argument", "event.payload.background_command_continuation", "Only accepted task input can carry a background command continuation.");
+      }
       if (payload.role === "user") {
         if (payload.generationDurationMs !== undefined || payload.generationReliable !== undefined) {
           throw new ProtoMappingError(
@@ -3197,6 +3200,7 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
               }),
           nativeIdentity,
           automaticContinuation: payload.automaticContinuation !== undefined,
+          backgroundCommandContinuation: payload.backgroundCommandContinuation === true,
           runtimeRecoveryId: payload.automaticContinuation?.recoveryId ?? "",
           inputHandoffContinuation: payload.inputHandoffContinuation === undefined ? undefined
             : message<contract.InputHandoffContinuation>("joko.v1.InputHandoffContinuation", payload.inputHandoffContinuation),
@@ -3727,6 +3731,14 @@ function fromProtoEventPayload(
           automaticContinuation: {
             recoveryId: payload.kind.value.runtimeRecoveryId
           }
+        } : {}),
+        ...(payload.kind.value.backgroundCommandContinuation ? {
+          backgroundCommandContinuation: (() => {
+            if (payload.kind.value.role !== MessageRole.USER || !payload.kind.value.userInputAccepted) {
+              throw new ProtoMappingError("invalid_argument", "event.payload.background_command_continuation", "Only accepted task input can carry a background command continuation.");
+            }
+            return true as const;
+          })()
         } : {}),
         ...(payload.kind.value.objectiveContinuation === undefined ? {} : {
           objectiveContinuation: {
