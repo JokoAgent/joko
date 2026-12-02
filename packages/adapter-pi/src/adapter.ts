@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { type BigIntStats } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, rmdir, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, posix as posixPath, relative, resolve, sep, win32 as win32Path } from "node:path";
+import { basename, dirname, isAbsolute, join, posix as posixPath, relative, resolve, sep, toNamespacedPath, win32 as win32Path } from "node:path";
 import { promisify } from "node:util";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
@@ -2832,7 +2832,8 @@ export class PiBackendAdapter implements
     const parentIdentity = await lstat(parent, { bigint: true });
     if (!parentIdentity.isDirectory() || !samePath(await realpath(parent), parent)) throw unsafe();
     context.signal.throwIfAborted();
-    const directory = await mkdtemp(join(parent, "html-export-"));
+    const created = await mkdtemp(toNamespacedPath(join(parent, "html-export-")));
+    const directory = join(parent, basename(created));
     const path = join(directory, "session.html");
     let directoryIdentity: BigIntStats | undefined;
     let file: FileHandle | undefined;

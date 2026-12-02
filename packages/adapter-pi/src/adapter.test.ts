@@ -3473,7 +3473,9 @@ describe("PiBackendAdapter", () => {
 
   it.each(["different receipt", "cancelled", "native failure",
     ...(process.platform === "win32" ? [] : ["replaced directory"] as const)] as const)("does not adopt a Pi HTML export after %s", async (failure) => {
-    const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-export-home-"));
+    const root = await mkdtemp(join(tmpdir(), "joko-pi-export-home-"));
+    const agentHome = failure === "different receipt" ? join(root, "generations", "a".repeat(80), "b".repeat(80)) : root;
+    await mkdir(agentHome, { recursive: true });
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-export-workspace-"));
     const abort = new AbortController();
     let destination: string | undefined;
