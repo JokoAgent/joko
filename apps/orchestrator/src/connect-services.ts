@@ -2,7 +2,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { structuredPatch } from "diff";
 import { beginEngineAccountInput, manageEngineAccount, readEngineAccountReceipt } from "./extension-engine-account-control.js";
 import type { ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
-import { captureModelPriceReference, createModelPriceOverrideValues, modelPriceOverrideConflict, modelPricesWithOverride, modelTokenPricesAt, type ModelPriceReferenceSnapshot } from "@joko/core";
+import { isInternalContinuation, captureModelPriceReference, createModelPriceOverrideValues, modelPriceOverrideConflict, modelPricesWithOverride, modelTokenPricesAt, type ModelPriceReferenceSnapshot } from "@joko/core";
 import { priceMicros, toProtoModelPriceOverrideValues } from "./model-pricing-projection.js";
 import type { ExtensionSettingsManager } from "./extension-settings.js";
 import { ExtensionSecretCheckUpstreamError } from "./extension-secret-check.js";
@@ -8218,7 +8218,7 @@ export function mutationFromRecord(store: OperationalStore, record: OperationRec
       });
     }
     const prompt = body["prompt"] as PromptInput | undefined;
-    if (prompt !== undefined) {
+    if (prompt !== undefined && !prompt.backgroundCommandContinuation) {
       return create(contract.OperationMutationSchema, {
         preconditions: [],
         payload: { case: "sendInput", value: create(contract.SendInputMutationSchema, {
@@ -9013,8 +9013,7 @@ export async function sessionStatistics(dependencies: ConnectServiceDependencies
   let turnCount = 0n;
   let compactionCount = 0n;
   visitSessionEvents(dependencies.store, sessionId, (event) => {
-    if (event.payload.type === "message_complete" && event.payload.automaticContinuation === undefined
-      && event.payload.objectiveContinuation === undefined) {
+    if (event.payload.type === "message_complete" && !isInternalContinuation(event.payload)) {
       messageCount += 1n;
     }
     if (event.payload.type === "done") turnCount += 1n;
@@ -16366,6 +16365,7 @@ function durablePiMessage(event: PersistedEvent): contract.PiNativeMessage | und
   let role: contract.PiMessageRole;
   let parts: contract.PiMessagePart[];
   if (event.payload.type === "message_complete") {
+    if (isInternalContinuation(event.payload)) return undefined;
     role = event.payload.role === "user" ? contract.PiMessageRole.USER : contract.PiMessageRole.ASSISTANT;
     parts = event.payload.blocks.map((block): contract.PiMessagePart => {
       switch (block.kind) {
@@ -16585,6 +16585,7 @@ function durableEventPreview(event: PersistedEvent): string {
   let value = "";
   switch (event.payload.type) {
     case "message_complete":
+      if (isInternalContinuation(event.payload)) return "";
       value = event.payload.blocks.map((block) => block.kind === "text" || block.kind === "thinking"
         ? block.text
         : block.kind === "tool_call"

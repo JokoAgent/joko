@@ -1,3 +1,4 @@
+import { isInternalContinuation } from "@joko/core";
 import { createHash } from "node:crypto";
 import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -388,9 +389,7 @@ function visibleMessages(store: OperationalStore, sessionId: string, events: Lis
   return events.flatMap((event) => {
     if (
       event.payload.type !== "message_complete"
-      || event.payload.automaticContinuation !== undefined
-      || event.payload.objectiveContinuation !== undefined
-      || event.payload.inputHandoffContinuation !== undefined
+      || isInternalContinuation(event.payload)
       || deleted.has(event.id)
     ) return [];
     if (event.payload.role === "user" && event.runId !== undefined && disposition.get(event.runId) !== "prompt") return [];

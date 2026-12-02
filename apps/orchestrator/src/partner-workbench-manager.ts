@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { lstat, open, realpath } from "node:fs/promises";
 import { basename, extname, isAbsolute, relative, resolve, win32 } from "node:path";
 
-import { buildPartnerWorkbenchDigest, boundNativeSessionPreview, derivePartnerWorkbenchTaskState, derivePartnerWorkbenchAutomationState,
+import { isInternalContinuation, buildPartnerWorkbenchDigest, boundNativeSessionPreview, derivePartnerWorkbenchTaskState, derivePartnerWorkbenchAutomationState,
   partnerWorkbenchGroup, PARTNER_WORKBENCH_RECENT_WINDOW_MS, redactSecrets,
   type NativeSessionCatalogEntry, type PartnerWorkbenchState, type SessionDescriptor, type TargetDescriptor,
   type PartnerWorkbenchTask, type PartnerWorkbenchDetail, type PartnerWorkbenchJudgment, type PartnerWorkbenchProject, type PartnerWorkbenchProjectBrief,
@@ -737,7 +737,7 @@ export class PartnerWorkbenchManager {
     });
     const items = (events: readonly PersistedEvent[]): PartnerWorkbenchTranscriptItem[] => events.flatMap((event) => {
       const payload = event.payload;
-      if (payload.type !== "message_complete" || payload.automaticContinuation !== undefined || payload.objectiveContinuation !== undefined || payload.inputHandoffContinuation !== undefined
+      if (payload.type !== "message_complete" || isInternalContinuation(payload)
         || payload.role === "user" && (payload.partnerPrivateOrigin !== undefined || payload.automationOrigin !== undefined || payload.inputDelivery === "scheduler")) return [];
       if (payload.role === "user" && event.runId !== undefined) {
         try { if (this.#store.getRun(event.runId).descriptor.source === "system") return []; } catch { return []; }

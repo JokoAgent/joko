@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { redactSecrets, type MessageBlock, type SessionDescriptor } from "@joko/core";
+import { isInternalContinuation, redactSecrets, type MessageBlock, type SessionDescriptor } from "@joko/core";
 import { StoreError, type OperationalStore } from "@joko/store";
 import { visitActiveSessionTimelineEvents } from "./operational-pagination.js";
 import { buildSessionHandoffText } from "./session-handoff-text.js";
@@ -32,9 +32,7 @@ export function readHistoryForkPrefix(store: OperationalStore, source: HistoryFo
   visitActiveSessionTimelineEvents(store, source.sessionId, event => {
     if (finished) return;
     const row = event.payload;
-    if (row.type !== "message_complete" || row.partnerPrivateOrigin || row.automaticContinuation || row.objectiveContinuation
-      || row.inputHandoffContinuation || row.acceptedInput?.automaticContinuation || row.acceptedInput?.objectiveContinuation
-      || row.acceptedInput?.inputHandoffContinuation) return;
+    if (row.type !== "message_complete" || row.partnerPrivateOrigin || isInternalContinuation(row)) return;
     if (row.role === "user" && selected !== undefined) { finished = true; return; }
     if (event.id === source.eventId) selected = row.role;
     const blocks: MessageBlock[] = row.blocks.flatMap((block): MessageBlock[] => {

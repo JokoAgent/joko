@@ -1,4 +1,4 @@
-import { redactSecrets } from "@joko/core";
+import { isInternalContinuation, redactSecrets } from "@joko/core";
 import type { PersistedEvent } from "@joko/store";
 
 export function sessionReferenceMessage(
@@ -6,8 +6,7 @@ export function sessionReferenceMessage(
   maximumChars = 8_192
 ): { readonly role: "user" | "assistant"; readonly content: string } | undefined {
   if (event.payload.type !== "message_complete"
-    || event.payload.automaticContinuation !== undefined
-    || event.payload.objectiveContinuation !== undefined
+    || isInternalContinuation(event.payload)
     || event.payload.role === "user" && event.payload.partnerPrivateOrigin !== undefined
     || (event.payload.role !== "user" && event.payload.role !== "assistant")) return undefined;
   const acceptedText = event.payload.role === "user" ? event.payload.acceptedInput?.text : undefined;

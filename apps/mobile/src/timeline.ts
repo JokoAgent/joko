@@ -211,8 +211,10 @@ export function timelineRows(events: readonly Event[], sessionStreaming = false,
         const collaboration = mobileCollaborationReport(event);
         const origin = taskMessageOrigin(event);
         const automation = automationOrigin(event);
+        const internalInput = message.automaticContinuation || message.objectiveContinuation !== undefined
+          || message.inputHandoffContinuation !== undefined || message.backgroundCommandContinuation;
         const inputText = message.role === MessageRole.USER && message.userInputAccepted
-          && !message.automaticContinuation && message.objectiveContinuation === undefined && message.partnerPrivateOrigin === undefined
+          && !internalInput && message.partnerPrivateOrigin === undefined
           ? message.userInput?.parts.flatMap(part => part.content.case === "text" ? [part.content.value] : []).join("")
           : undefined;
         if (message.role === MessageRole.USER && message.userInputAccepted) acceptedUserInputs.add(message.messageId);
@@ -224,9 +226,7 @@ export function timelineRows(events: readonly Event[], sessionStreaming = false,
           ? message.sharedTaskAuthor.displayName : roleLabel(message.role),
           text: collaboration?.body || mobileInputSummary(message.userInput, message.userInputAccepted) || "…", sequence, eventId: event.eventId,
           kind: roleKind(message.role), completed: message.role === MessageRole.USER && message.userInputAccepted,
-          ...(message.role !== MessageRole.USER ? {} : {
-            internalInput: message.automaticContinuation || message.objectiveContinuation !== undefined
-          }),
+          ...(message.role !== MessageRole.USER ? {} : { internalInput }),
           ...(inputText === undefined ? {} : { sourceText: message.userInput?.quotesEncoded
             ? mobileVisibleSelectionQuoteText(inputText, []) ?? inputText : inputText }),
           ...(copyBody === undefined ? {} : { copySource: { body: copyBody, attachmentNames: [

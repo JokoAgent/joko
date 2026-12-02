@@ -6,6 +6,7 @@ import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv
 import sharp from "sharp";
 import { claudeHostedToolDefinitions } from "@joko/adapter-claude-code";
 import { HostedAgentExecutorError } from "./hosted-agent-executor.js";
+import { classifyBackgroundCommand } from "./hosted-background-command-kind.js";
 
 type Result = { readonly content: readonly Record<string, unknown>[]; readonly isError: boolean };
 const MAX_ACTIVE_BACKGROUND_COMMANDS = 16;
@@ -14,6 +15,12 @@ const MAX_BACKGROUND_OUTPUT_PAGE_BYTES = 4 * 1024 * 1024;
 const MAX_UNREAD_COMMAND_BYTES = 8 * 1024 * 1024;
 const MAX_UNREAD_BACKGROUND_BYTES = 64 * 1024 * 1024;
 export interface HostedAgentClaudeAuthorization {
+  readonly backgroundCommand?: (id: string, wakeOnExit: boolean) => {
+    execute: HostedAgentClaudeAuthorization["execute"];
+    exited(exitCode: number | null): void;
+    observed(): void;
+    close(): void;
+  } | undefined;
   readonly webFetch?: (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<Result>;
   readonly readPdf?: (bytes: Buffer, pages: string | undefined, signal: AbortSignal) => Promise<Result>;
   execute(input: unknown, signal?: AbortSignal, effects?: {
@@ -36,6 +43,8 @@ interface Scope {
   sequence: number;
   dispatched: boolean;
   background?: Job;
+  backgroundId?: string;
+  receipt?: ReturnType<NonNullable<HostedAgentClaudeAuthorization["backgroundCommand"]>>;
 }
 interface Job {
   readonly id: string;
@@ -70,6 +79,7 @@ export class HostedAgentClaudeExecutor {
   readonly #paths: typeof posix | typeof win32;
   #cwd: string;
   #unreadBackgroundBytes = 0;
+  #stopEpoch = 0;
   constructor(options: HostedAgentClaudeExecutorOptions) {
     this.#options = options; this.#cwd = options.workspaceRoot;
     this.#paths = /^[A-Za-z]:|^\\\\/u.test(options.workspaceRoot) ? win32 : posix;
@@ -95,13 +105,19 @@ export class HostedAgentClaudeExecutor {
       const validator = typeof name === "string" ? this.#validators.get(name) : undefined;
       if (!request || Object.keys(request).some(key => !["name", "arguments"].includes(key)) || !input || !validator?.(input).valid
         || Buffer.byteLength(JSON.stringify(input)) > 20 * 1024 * 1024) throw new HostedAgentExecutorError("INVALID_REQUEST");
+      const stopEpoch = this.#stopEpoch;
       const scope = await this.#begin(callId, String(name), structuredClone(input), authorization, active);
-      this.#assertCurrent(active); this.#scopes.set(callId, scope); return {};
+      try { this.#assertCurrent(active); }
+      catch (error) { scope.receipt?.close(); throw error; }
+      if (stopEpoch !== this.#stopEpoch) scope.receipt?.observed();
+      this.#scopes.set(callId, scope); return {};
     }
     if (!own || own.authorization !== authorization || Object.keys(payload).length !== 0) throw new HostedAgentExecutorError("ACCESS_DENIED");
     if (operation === "tool.end") {
       this.#scopes.delete(callId);
-      if (!own.background) await this.#primitive(own, "tool.end", {}, active);
+      if (!own.background) {
+        try { await this.#primitive(own, "tool.end", {}, active); } finally { own.receipt?.close(); }
+      }
       return {};
     }
     if (operation !== "claude.call" || own.dispatched) throw new HostedAgentExecutorError("REQUEST_REPLAYED");
@@ -110,9 +126,17 @@ export class HostedAgentClaudeExecutor {
     return { ...result };
   }
   get busy(): boolean { return [...this.#jobs.values()].some(job => !job.complete); }
+  stopNotifications(): void {
+    this.#stopEpoch++;
+    for (const scope of this.#scopes.values()) scope.receipt?.observed();
+    for (const job of this.#jobs.values()) job.scope.receipt?.observed();
+  }
   async dispose(): Promise<void> {
+    this.stopNotifications();
     this.#lifetime.abort(); for (const job of this.#jobs.values()) job.abort.abort();
     await Promise.allSettled([...this.#jobs.values()].map(job => job.settled));
+    for (const scope of this.#scopes.values()) scope.receipt?.close();
+    for (const job of this.#jobs.values()) job.scope.receipt?.close();
     this.#scopes.clear(); this.#reads.clear(); this.#jobs.clear(); this.#seen.clear();
     this.#unreadBackgroundBytes = 0;
   }
@@ -134,14 +158,20 @@ export class HostedAgentClaudeExecutor {
       const cwd = name === "Bash" ? this.#cwd : job!.scope.cwd!;
       const timeout = name === "Bash" ? Number(input.timeout ?? 120000) / 1000 : job!.scope.timeout!;
       Object.assign(scope, { command, cwd, timeout });
-      await this.#primitive(scope, "tool.begin", { name: "bash", input: { command, cwd, timeout } }, signal);
+      if (name === "Bash" && input.run_in_background === true) {
+        scope.backgroundId = "shell-" + randomUUID();
+        scope.receipt = authorization.backgroundCommand?.(scope.backgroundId, classifyBackgroundCommand(command) === "work");
+      }
+      try { await this.#primitive(scope, "tool.begin", { name: "bash", input: { command, cwd, timeout } }, signal); }
+      catch (error) { scope.receipt?.close(); throw error; }
     }
     return scope;
   }
   #primitive(scope: Scope, operation: string, payload: Record<string, unknown>, signal: AbortSignal, effects?: Parameters<HostedAgentClaudeAuthorization["execute"]>[2]): Promise<Record<string, unknown>> {
     this.#assertCurrent(signal);
     const callId = `${scope.callId}:native`;
-    return scope.authorization.execute({ format: 1, callId,
+    const executor = scope.receipt ?? scope.authorization;
+    return executor.execute({ format: 1, callId,
       requestId: `${callId}:${++scope.sequence}`, operation, payload }, signal, effects);
   }
   async #call(scope: Scope, signal: AbortSignal): Promise<Result> {
@@ -209,6 +239,7 @@ export class HostedAgentClaudeExecutor {
         job.unreadBytes -= consumedBytes;
         this.#unreadBackgroundBytes -= consumedBytes;
         const status = job.complete ? `completed (exit ${String(job.exitCode ?? "unknown")})` : "running";
+        if (job.complete) job.scope.receipt?.observed();
         const remaining = job.unreadBytes > 0 ? "\nMore output is available. Use BashOutput to continue reading." : "";
         const limit = job.truncated ? "\nOutput exceeded its retained limit." : "";
         return result(`Status: ${status}\n${text}${remaining}${limit}`);
@@ -216,7 +247,7 @@ export class HostedAgentClaudeExecutor {
       case "KillShell": {
         const job = this.#jobs.get(String(scope.input.shell_id));
         if (!job) throw new HostedAgentExecutorError("NOT_FOUND");
-        job.abort.abort(); await job.settled;
+        job.scope.receipt?.observed(); job.abort.abort(); await job.settled;
         return result(`Stopped background command ${job.id}.`);
       }
       case "WebFetch": return scope.authorization.webFetch!(scope.input, signal);
@@ -269,7 +300,7 @@ export class HostedAgentClaudeExecutor {
       return result("Too many background commands. Stop a running command first.", true);
     }
     const abort = new AbortController(), signal = AbortSignal.any([abort.signal, this.#lifetime.signal, this.#options.signal]);
-    const id = "shell-" + randomUUID(); let job!: Job;
+    const id = scope.backgroundId!; let job!: Job;
     const settled = Promise.resolve().then(async () => {
       let stopped = false;
       try {
@@ -284,13 +315,16 @@ export class HostedAgentClaudeExecutor {
           this.#appendBackgroundOutput(job, job.decoder.write(Buffer.from(response.output, "base64")));
         }
         job.exitCode = typeof response.exitCode === "number" || response.exitCode === null ? response.exitCode : undefined;
+        stopped = response.aborted === true || response.timedOut === true;
       } catch { stopped = true; }
       finally {
         this.#appendBackgroundOutput(job, job.decoder.end());
         if (stopped) this.#appendBackgroundOutput(job, "\nThe task command stopped or its execution authority changed.");
-        const callId = `${scope.callId}:native`;
-        await scope.authorization.execute({ format: 1, callId, requestId: `${callId}:${++scope.sequence}`, operation: "tool.end", payload: {} }, this.#options.signal).catch(() => undefined);
+        try { await this.#primitive(scope, "tool.end", {}, this.#options.signal); }
+        catch { stopped = true; }
         job.complete = true;
+        if (stopped || signal.aborted || job.exitCode === undefined) scope.receipt?.close();
+        else scope.receipt?.exited(job.exitCode);
       }
     });
     job = { id, scope, abort, settled, decoder: new StringDecoder("utf8"), text: "", unreadBytes: 0,
@@ -316,6 +350,7 @@ export class HostedAgentClaudeExecutor {
       if (job.unreadBytes === 0) { oldest = job; break; }
     }
     if (oldest === undefined) return false;
+    oldest.scope.receipt?.close();
     this.#jobs.delete(oldest.id);
     this.#unreadBackgroundBytes -= oldest.unreadBytes;
     oldest.unreadBytes = 0;

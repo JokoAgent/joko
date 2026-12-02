@@ -17,7 +17,7 @@ import { SessionRuntimeHandoffStore, type RuntimeHandoffSource } from "./session
 import { runtimeHandoffWorkspaceRoot } from "./worker-workspace-binding.js";
 import { guardOperationalDatabase, isOperationalSqliteCorruption } from "./operational-sqlite.js";
 import { TaskShareStore, taskShareQueueLockOwner, type TaskShareGuestProof } from "./task-share-store.js";
-import { captureModelPriceReference, parseNativeModelUsage, parseNativeUsageRequests, validateModelPriceOverrideValues, validModelSubstitution } from "@joko/core";
+import { isInternalContinuation, captureModelPriceReference, parseNativeModelUsage, parseNativeUsageRequests, validateModelPriceOverrideValues, validModelSubstitution } from "@joko/core";
 import { SIDE_CHAT_HISTORY_BOUNDARY_KEY } from "./side-chat-history.js";
 import { parseCurrentRunUsageEventPayload, parseRunUsageSummary, runUsageSettingKey } from "./run-usage-shape.js";
 
@@ -447,6 +447,12 @@ const REMOTE_HOST_STATUS_TRANSITIONS: Readonly<Record<RemoteHostStatus, Readonly
   ready: new Set(["failed", "disconnected"]),
   failed: new Set(["connecting", "disconnected"])
 };
+
+const WITHOUT_INTERNAL_CONTINUATIONS_SQL = ["$.payload", "$.payload.acceptedInput"].map(path => [
+  ...["automaticContinuation", "objectiveContinuation", "inputHandoffContinuation"].map(marker =>
+    `json_extract(event.payload_json, '${path}.${marker}') IS NULL`),
+  `json_extract(event.payload_json, '${path}.backgroundCommandContinuation') IS NOT 1`
+].join(" AND ")).join(" AND ");
 
 const DEFAULT_MESSAGE_SEARCH_LIMIT = 25;
 const MAX_MESSAGE_SEARCH_LIMIT = 100;
@@ -11628,8 +11634,7 @@ export class OperationalStore {
       const origin = this.findVisibleSessionMessageOrigin({ sessionId: turn.source.sessionId, eventId: completionEventId });
       const event = origin && this.findEvent(origin.eventId);
       if (!event || event.payload.type !== "message_complete" || event.payload.role !== "assistant"
-        || event.payload.partnerPrivateOrigin !== undefined || event.payload.automaticContinuation !== undefined
-        || event.payload.objectiveContinuation !== undefined || event.payload.inputHandoffContinuation !== undefined || event.backendId !== turn.source.backendId
+        || event.payload.partnerPrivateOrigin !== undefined || isInternalContinuation(event.payload) || event.backendId !== turn.source.backendId
         || event.targetId !== turn.source.targetId || event.generation !== turn.source.bindingGeneration) return false;
       if (turn.completionEventId !== undefined) {
         if (turn.completionEventId !== event.id || turn.messageId !== origin!.messageId) {
@@ -12122,9 +12127,7 @@ export class OperationalStore {
       "event.session_id = ?",
       "tombstone.event_id IS NULL",
       "json_extract(event.payload_json, '$.payload.type') = 'message_complete'",
-      "json_extract(event.payload_json, '$.payload.automaticContinuation') IS NULL",
-      "json_extract(event.payload_json, '$.payload.objectiveContinuation') IS NULL",
-      "json_extract(event.payload_json, '$.payload.inputHandoffContinuation') IS NULL",
+      WITHOUT_INTERNAL_CONTINUATIONS_SQL,
       "(json_extract(event.payload_json, '$.payload.role') <> 'user' OR json_extract(event.payload_json, '$.payload.partnerPrivateOrigin') IS NULL)"
     ];
     const params: Array<string | number | bigint | null> = [...(nativeVisibility?.params ?? []), sessionId];
@@ -13222,9 +13225,7 @@ export class OperationalStore {
         AND COALESCE(json_extract(event.metadata_json, '$.nativeHydration'), 0) <> 1
         AND json_extract(event.payload_json, '$.payload.type') = 'message_complete'
         AND json_extract(event.payload_json, '$.payload.role') = 'user'
-        AND json_extract(event.payload_json, '$.payload.automaticContinuation') IS NULL
-        AND json_extract(event.payload_json, '$.payload.objectiveContinuation') IS NULL
-        AND json_extract(event.payload_json, '$.payload.inputHandoffContinuation') IS NULL
+        AND ${WITHOUT_INTERNAL_CONTINUATIONS_SQL}
         AND json_extract(event.payload_json, '$.payload.partnerPrivateOrigin') IS NULL
       LIMIT 1`).get(sessionId, asSqlInteger(afterCursor)) !== undefined;
   }
@@ -13252,9 +13253,7 @@ export class OperationalStore {
         AND tombstone.event_id IS NULL
         AND json_extract(event.payload_json, '$.payload.type') = 'message_complete'
         AND json_extract(event.payload_json, '$.payload.role') = 'user'
-        AND json_extract(event.payload_json, '$.payload.automaticContinuation') IS NULL
-        AND json_extract(event.payload_json, '$.payload.objectiveContinuation') IS NULL
-        AND json_extract(event.payload_json, '$.payload.inputHandoffContinuation') IS NULL
+        AND ${WITHOUT_INTERNAL_CONTINUATIONS_SQL}
         AND json_extract(event.payload_json, '$.payload.partnerPrivateOrigin') IS NULL
       ORDER BY event.global_cursor DESC
       LIMIT 1
@@ -14998,6 +14997,11 @@ export class OperationalStore {
   }
 
   private indexVisibleMessage(event: PersistedEvent): void {
+    if (event.payload.type === "message_complete" && isInternalContinuation(event.payload)) {
+      // The baseline trigger also runs on older databases. Retire its provisional job in this same transaction.
+      this.database.prepare("DELETE FROM message_embedding_jobs WHERE event_cursor = ?").run(asSqlInteger(event.globalCursor));
+      return;
+    }
     const visibleText = visibleMessageText(event.payload, this.assistantTextForSearch);
     if (visibleText !== undefined) {
       this.database.prepare(`
@@ -15861,9 +15865,7 @@ export class OperationalStore {
         AND tombstone.event_id IS NULL
         AND json_extract(event.payload_json, '$.payload.type') = 'message_complete'
         AND json_extract(event.payload_json, '$.payload.role') IN ('user', 'assistant')
-        AND json_extract(event.payload_json, '$.payload.automaticContinuation') IS NULL
-        AND json_extract(event.payload_json, '$.payload.objectiveContinuation') IS NULL
-        AND json_extract(event.payload_json, '$.payload.inputHandoffContinuation') IS NULL
+        AND ${WITHOUT_INTERNAL_CONTINUATIONS_SQL}
         AND (json_extract(event.payload_json, '$.payload.role') <> 'user' OR json_extract(event.payload_json, '$.payload.partnerPrivateOrigin') IS NULL)
         AND ${nativeAssistantObservationVisible("event", "?")}
         AND (
@@ -15935,9 +15937,7 @@ export class OperationalStore {
       attempt?.includeDeltas ? `(${completeText} OR (json_extract(event.payload_json, '$.payload.type') = 'text_delta'
         AND length(json_extract(event.payload_json, '$.payload.delta')) > 0))` : completeText,
       "json_extract(event.payload_json, '$.payload.partnerPrivateOrigin') IS NULL",
-      "json_extract(event.payload_json, '$.payload.automaticContinuation') IS NULL",
-      "json_extract(event.payload_json, '$.payload.objectiveContinuation') IS NULL",
-      "json_extract(event.payload_json, '$.payload.inputHandoffContinuation') IS NULL"
+      WITHOUT_INTERNAL_CONTINUATIONS_SQL
     ];
     const params: (string | number | bigint)[] = [source.id];
     let queueEntries = "";
@@ -16120,9 +16120,7 @@ export class OperationalStore {
         AND tombstone.event_id IS NULL
         AND json_extract(event.payload_json, '$.payload.type') = 'message_complete'
         AND json_extract(event.payload_json, '$.payload.role') = 'assistant'
-        AND json_extract(event.payload_json, '$.payload.automaticContinuation') IS NULL
-        AND json_extract(event.payload_json, '$.payload.objectiveContinuation') IS NULL
-        AND json_extract(event.payload_json, '$.payload.inputHandoffContinuation') IS NULL
+        AND ${WITHOUT_INTERNAL_CONTINUATIONS_SQL}
         ${nativeVisibility.clause("event")}
       ORDER BY event.global_cursor DESC
       LIMIT 1
@@ -21741,7 +21739,7 @@ function visibleMessageText(
   questionDecision?: InteractionDecision
 ): string | undefined {
   if (payload.type === "message_complete"
-    && (payload.automaticContinuation !== undefined || payload.objectiveContinuation !== undefined || payload.inputHandoffContinuation !== undefined
+    && (isInternalContinuation(payload)
       || payload.role === "user" && payload.partnerPrivateOrigin !== undefined)) return undefined;
   let parts: readonly string[];
   if (payload.type === "message_complete" && (payload.role === "user" || payload.role === "assistant")) {
@@ -22710,8 +22708,7 @@ function nativeAssistantObservationVisible(eventAlias: string, throughCursor: st
 
 function isRunUsageCompletion(event: PersistedEvent): boolean {
   return event.payload.type === "message_complete" && event.payload.role === "assistant"
-    && event.payload.partnerPrivateOrigin === undefined && event.payload.automaticContinuation === undefined
-    && event.payload.objectiveContinuation === undefined && event.payload.inputHandoffContinuation === undefined && event.payload.blocks.some(block =>
+    && event.payload.partnerPrivateOrigin === undefined && !isInternalContinuation(event.payload) && event.payload.blocks.some(block =>
       block.kind === "image" || block.kind === "artifact" || block.kind === "text" && block.text.trim().length > 0);
 }
 

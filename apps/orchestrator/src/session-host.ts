@@ -78,7 +78,7 @@ import type {
   UserShellResult,
   UsageSnapshot
 } from "@joko/core";
-import { JokoError, NATIVE_HISTORY_LEGACY_REWIND_ANCHORS_FIELD, NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD, NATIVE_HISTORY_UNPROJECTED_PARENTS_FIELD, NATIVE_HISTORY_USER_IMAGES_FIELD, containsRecognizedCredential, decideToolCall, evaluateOrderedPolicyRules, policyRiskForToolRisk, nativeHistoryEventContext, redactSecrets, supportsNativeStartNavigation, toPublicError, validInlineTextRanges, validInputMentionRanges, type ToolRisk } from "@joko/core";
+import { isInternalContinuation, JokoError, NATIVE_HISTORY_LEGACY_REWIND_ANCHORS_FIELD, NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD, NATIVE_HISTORY_UNPROJECTED_PARENTS_FIELD, NATIVE_HISTORY_USER_IMAGES_FIELD, containsRecognizedCredential, decideToolCall, evaluateOrderedPolicyRules, policyRiskForToolRisk, nativeHistoryEventContext, redactSecrets, supportsNativeStartNavigation, toPublicError, validInlineTextRanges, validInputMentionRanges, type ToolRisk } from "@joko/core";
 import {
   AuthorizationError,
   ensureSideChatHistoryBoundary,
@@ -127,6 +127,7 @@ import { PROVIDER_GROUP_SUPERSEDED_ERROR, ProviderGroupUnavailableError, decideP
 import type { TaskModelGroupAssignment } from "./task-model-groups.js";
 import type { InputHandoffTaskScope } from "./input-handoff/coordinator.js";
 import { operationBodyHash } from "@joko/store";
+import { HostedBackgroundCommandContinuations } from "./hosted-background-command-continuations.js";
 import type { ArtifactStore } from "./artifact-store.js";
 import { resolveStoredArtifactSource, validateLocalArtifactSource } from "./artifact-source.js";
 import { ExtraDirectoryManager } from "./extra-directory-manager.js";
@@ -1079,6 +1080,29 @@ export class SessionHost {
   readonly #protectedMessagingPrompts = new Map<string, { readonly prompt: PromptInput; readonly expiry: ReturnType<typeof setTimeout> }>();
   readonly #inputHandoffQueueScopes = new Map<string, InputHandoffTaskScope>();
   readonly #inputHandoffAdmissions = new WeakSet<PromptInput>();
+  readonly #hostedCommandAdmissions = new WeakSet<PromptInput>();
+  readonly #hostedCommands = new HostedBackgroundCommandContinuations({
+    enqueue: (origin, operationId, text) => {
+      origin.assertCurrent();
+      const prompt: PromptInput = { text, images: [], files: [], mentions: [], disposition: "prompt", backgroundCommandContinuation: true };
+      this.#hostedCommandAdmissions.add(prompt);
+      this.enqueueServiceInput({ sessionId: origin.sessionId, operationId, parentRunId: origin.runId, source: "system", prompt });
+    },
+    cancel: operationId => {
+      if (this.#store.findOperation(operationId)?.kind !== "service_send_input") return false;
+      const item = this.#store.getQueueItem(stableId("queue", operationId));
+      if (!item.body.backgroundCommandContinuation) return false;
+      const preparing = this.#dispatchPreparations.get(item.sessionId);
+      if (item.state !== "accepted" && (item.state !== "dispatching" || preparing?.queueItemId !== item.id || preparing.nativeTurnDispatched)) return false;
+      this.#store.transaction(store => {
+        store.cancelQueueItem({ queueItemId: item.id, traceId: operationId });
+        if (item.attemptId) store.finishAttempt(item.attemptId);
+        removeNativeDispatchRecoveryEntry(store, item.sessionId, item.runId);
+      });
+      if (preparing?.queueItemId === item.id) preparing.cancellation.abort();
+      return true;
+    }
+  });
   #partnerHomeInputGuard: ((sessionId: string) => void) | undefined;
   #messagingQueueGuard: ((item: QueueItemRecord) => void) | undefined;
   #pairedWorkerQueueGuard?: (item: QueueItemRecord, claiming?: boolean) => void;
@@ -4430,6 +4454,7 @@ export class SessionHost {
 
   enqueueServiceInput(input: EnqueueServiceInput): OperationExecution<EnqueueResult> {
     this.#assertOpen();
+    if (input.prompt.backgroundCommandContinuation && !this.#hostedCommandAdmissions.delete(input.prompt)) throw new StoreError("Background command continuation requires its original project Host.");
     if (input.prompt.inputHandoffContinuation && !this.#inputHandoffAdmissions.has(input.prompt)) throw new StoreError("Input handoff completion requires its original coordinator scope.");
     const acceptedPrompt = this.canonicalQueuedPrompt(input.sessionId, this.collaborationPrompt(input));
     assertPromptInlineTextRanges(acceptedPrompt);
@@ -8953,6 +8978,7 @@ export class SessionHost {
     attachmentEditGeneration?: bigint,
     allowNewDirectories = false
   ): PromptInput {
+    if (current.body.backgroundCommandContinuation) throw new StoreError("A background command continuation cannot be edited.");
     assertPromptInlineTextRanges(current.body);
     assertPromptInlineTextRanges(proposed);
 
@@ -9100,6 +9126,7 @@ export class SessionHost {
       objectiveContinuation: _untrustedObjectiveContinuation,
       nativeSteerTarget: _untrustedNativeSteerTarget,
       inputHandoffContinuation: _untrustedInputHandoffContinuation,
+      backgroundCommandContinuation: _untrustedBackgroundCommandContinuation,
       quotesEncoded: _untrustedQuotesEncoded,
       pastedTextRanges: _untrustedPastedTextRanges,
       mentionRanges: _untrustedMentionRanges,
@@ -10256,7 +10283,7 @@ export class SessionHost {
     let portableMessageCount = 0;
     visitActiveSessionTimelineEvents(this.#store, input.sessionId, (event) => {
       if (event.payload.type === "message_complete") {
-        if (event.payload.automaticContinuation !== undefined || event.payload.objectiveContinuation !== undefined || event.payload.inputHandoffContinuation !== undefined) return;
+        if (isInternalContinuation(event.payload)) return;
         portableMessageCount += 1;
       } else if (event.payload.type !== "artifact" && !(event.payload.type === "status" && event.payload.key === "artifact_unavailable")) return;
       if (portableMessageCount > MAXIMUM_PORTABLE_SESSION_MESSAGES || events.length >= MAXIMUM_PORTABLE_SESSION_MESSAGES + 10_000) {
@@ -13263,6 +13290,7 @@ export class SessionHost {
     }
     this.#sessionRuntimeRecoveries.clear();
     this.#silentStop.dispose();
+    this.#hostedCommands.dispose();
     this.#backgroundTasks.clear();
     this.#messageDeletionLocks.clear();
     this.#sessionResetLocks.clear();
@@ -16808,6 +16836,10 @@ export class SessionHost {
         )) return;
         if (!bypassesCompaction && this.compactionBlocksDispatch(sessionId)) return;
         const claimSession = this.#store.getSession(sessionId);
+        if (pending.body.backgroundCommandContinuation && !this.#hostedCommands.valid(pending.operationId, sessionId)) {
+          this.#store.cancelQueueItem({ queueItemId: pending.id, traceId: pending.operationId });
+          continue;
+        }
         const silentStopError = this.silentStopDispatchError(pending, claimSession.descriptor);
         if (silentStopError) { this.#failExpiredApplicationInput(pending, silentStopError); continue; }
         const scheduled = this.#store.getRun(pending.runId).descriptor.source === "schedule";
@@ -17209,13 +17241,18 @@ export class SessionHost {
                   && this.resolveMessageReferenceAppendix(sessionId, originalPrompt) !== messageReferenceAppendix) {
                   throw inputCapabilityError("INPUT_MESSAGE_REFERENCE_UNAVAILABLE", "A referenced message changed before dispatch.");
                 }
-                return this.persistNativeDispatchRecoveryBaseline(
+                await this.persistNativeDispatchRecoveryBaseline(
                   item,
                   stored,
                   run.descriptor.id,
                   attemptId,
                   preparation
                 );
+                // Once the Source returns its durable fence the SDK may accept the native turn.
+                if (item.body.backgroundCommandContinuation) {
+                  if (!this.#hostedCommands.valid(item.operationId, item.sessionId)) throw new StoreError("The original background command continuation was withdrawn.");
+                  dispatchPreparation.nativeTurnDispatched = true;
+                }
               });
             }
             if (scheduleAccountKey !== undefined) throw scheduledSubscriptionChanged();
@@ -17702,6 +17739,40 @@ export class SessionHost {
       return workingBudgets.get(JSON.stringify([selection.providerId, selection.modelId]));
     };
     const context: AdapterContext = {
+      ...(backend.adapterKind === "hosted" && runId && attemptId && operationId && binding && !runtimePolicy && !nativeBackgroundTaskId
+        && target.trusted && !target.remoteWorkspace ? {
+        openHostedBackgroundCommand: (id: string, wakeOnExit: boolean, assertSourceCurrent: () => void) => {
+          let root = this.#store.findQueueItemByRunId(sessionId, runId);
+          const seen = new Set<string>();
+          while (root?.body.backgroundCommandContinuation && !seen.has(root.runId)) {
+            seen.add(root.runId);
+            const parent = this.#store.getRun(root.runId).descriptor.parentRunId;
+            root = parent ? this.#store.findQueueItemByRunId(sessionId, parent) : undefined;
+          }
+          if (!root || !this.isOwnerRunInput(root) || this.#store.sessionCreationServiceKind(sessionId) !== undefined) return;
+          const owner = this.#store.getOperation(root.operationId).connectionId!;
+          const targetRevision = this.#store.getTarget(target.id).revision;
+          const native = context.nativeToolAuthorization!;
+          native.assertCurrent();
+          const revision = native.capture();
+          const assertCurrent = () => {
+            assertSourceCurrent();
+            const session = this.#store.getSession(sessionId).descriptor, run = this.#store.getRun(runId).descriptor;
+            const queue = this.#store.findQueueItemByRunId(sessionId, runId), attempt = this.#store.getAttempt(attemptId).descriptor;
+            if (this.#disposed || session.archived || session.hidden || session.deletedAt !== undefined || session.targetId !== target.id
+              || session.backendId !== target.backendId || session.binding.generation !== generation || session.binding.opaqueRef !== binding.opaqueRef
+              || this.#store.getBackend(session.backendId).descriptor.instanceGeneration !== backendInstanceGeneration || this.#store.getConnection(owner).state !== "active"
+              || this.#store.getTarget(target.id).revision !== targetRevision || native.capture() !== revision || run.activeAttemptId !== attemptId
+              || run.error || !["queued","running","waiting","retrying","completed"].includes(run.state) || attempt.error || attempt.generation !== generation
+              || queue?.attemptId !== attemptId || queue.operationId !== operationId || !["dispatching","backend_accepted","completed"].includes(queue.state)) {
+              throw new StoreError("The original background command is no longer authorized.");
+            }
+          };
+          const receipt = this.#hostedCommands.register(id, { sessionId, generation, runId, attemptId, operationId, assertCurrent }, wakeOnExit);
+          try { return { ...receipt, authorization: native.forBackgroundTask!(id) }; }
+          catch (error) { receipt.close(); throw error; }
+        }
+      } : {}),
       nativeToolAuthorization: {
         required: this.#extensionNativeToolAuthorization?.(sessionId)?.required === true
           || runId !== undefined && this.#store.findQueueItemByRunId(sessionId, runId)?.body.messagingOrigin !== undefined,
@@ -17744,7 +17815,8 @@ export class SessionHost {
               && (queue.state === "dispatching" || queue.state === "backend_accepted");
             const foreground = ["running", "waiting", "retrying"].includes(run.state)
               && (attemptId === undefined || ownsDispatch && attempt.endedAt === undefined);
-            const task = nativeBackgroundTaskId === undefined ? undefined : this.#backgroundTasks.get(sessionId)?.get(nativeBackgroundTaskId);
+            const task = nativeBackgroundTaskId === undefined ? undefined :
+              this.#backgroundTasks.get(sessionId)?.get(nativeBackgroundTaskId) ?? this.#hostedCommands.active(nativeBackgroundTaskId);
             const background = nativeBackgroundTaskId !== undefined && ownsDispatch
               && task?.generation === generation && task.runId === runId && task.attemptId === attemptId && task.operationId === operationId
               && (preparing || foreground || run.state === "completed" && run.error === undefined
@@ -20181,6 +20253,7 @@ export class SessionHost {
       readonly automaticContinuation: Extract<EventPayload, { readonly type: "message_complete" }>["automaticContinuation"];
       readonly objectiveContinuation: Extract<EventPayload, { readonly type: "message_complete" }>["objectiveContinuation"];
       readonly inputHandoffContinuation: Extract<EventPayload, { readonly type: "message_complete" }>["inputHandoffContinuation"];
+      readonly backgroundCommandContinuation?: true;
       readonly collaborationReportOrigin: CollaborationReportOrigin | undefined;
       readonly taskMessageOrigin: TaskMessageOrigin | undefined;
     };
@@ -20242,7 +20315,7 @@ export class SessionHost {
           || event.payload.collaborationReportOrigin !== undefined
           || event.payload.taskMessageOrigin !== undefined
           || event.payload.objectiveContinuation !== undefined
-          || event.payload.inputHandoffContinuation !== undefined)
+          || event.payload.inputHandoffContinuation !== undefined || event.payload.backgroundCommandContinuation === true)
       ) {
         const metadata: AcceptedUserMetadata = {
           acceptedInput: event.payload.acceptedInput,
@@ -20251,6 +20324,7 @@ export class SessionHost {
           automaticContinuation: event.payload.automaticContinuation,
           objectiveContinuation: event.payload.objectiveContinuation,
           inputHandoffContinuation: event.payload.inputHandoffContinuation,
+          backgroundCommandContinuation: event.payload.backgroundCommandContinuation,
           collaborationReportOrigin: event.payload.collaborationReportOrigin,
           taskMessageOrigin: event.payload.taskMessageOrigin
         };
@@ -20283,7 +20357,7 @@ export class SessionHost {
     for (const incomingProjection of projections) {
       if (inheritedSideChatEntries?.has(nativeHistoryEventContext(incomingProjection.payload)?.identity?.entryId ?? "")) continue;
       const projection = incomingProjection.payload.type !== "message_complete" ? incomingProjection : (() => {
-        const { inputHandoffContinuation: _untrustedInputHandoffContinuation, ...payload } = incomingProjection.payload;
+        const { inputHandoffContinuation: _untrustedInputHandoffContinuation, backgroundCommandContinuation: _untrustedBackgroundCommand, ...payload } = incomingProjection.payload;
         return { ...incomingProjection, payload };
       })();
       const projectionEntryId = nativeHistoryEventContext(projection.payload)?.identity?.entryId;
@@ -20348,6 +20422,7 @@ export class SessionHost {
               ? {}
               : { objectiveContinuation: acceptedMetadata.objectiveContinuation }),
             ...(acceptedMetadata.inputHandoffContinuation === undefined ? {} : { inputHandoffContinuation: acceptedMetadata.inputHandoffContinuation }),
+            ...(acceptedMetadata.backgroundCommandContinuation ? { backgroundCommandContinuation: true } : {}),
             ...(acceptedMetadata.collaborationReportOrigin === undefined ? {} : { collaborationReportOrigin: acceptedMetadata.collaborationReportOrigin }),
             ...(acceptedMetadata.taskMessageOrigin === undefined ? {} : { taskMessageOrigin: acceptedMetadata.taskMessageOrigin })
           });
@@ -20503,7 +20578,8 @@ export class SessionHost {
   ): EventPayload {
     if (payload.type !== "message_complete") return payload;
     const { partnerPrivateOrigin: _untrustedPrivateOrigin, collaborationReportOrigin: _untrustedReportOrigin,
-      taskMessageOrigin: _untrustedTaskOrigin, inputHandoffContinuation: _untrustedInputHandoffContinuation, ...messagePayload } = payload;
+      taskMessageOrigin: _untrustedTaskOrigin, inputHandoffContinuation: _untrustedInputHandoffContinuation,
+      backgroundCommandContinuation: _untrustedBackgroundCommand, ...messagePayload } = payload;
     if (runId === undefined) return messagePayload;
     const queued = this.#store.findQueueItemByRunId(sessionId, runId);
     if (queued === undefined) return messagePayload;
@@ -20549,6 +20625,8 @@ export class SessionHost {
         ? {}
         : { objectiveContinuation: queued.body.objectiveContinuation }),
       ...(queued.body.inputHandoffContinuation === undefined ? {} : { inputHandoffContinuation: queued.body.inputHandoffContinuation }),
+      ...(queued.body.backgroundCommandContinuation && operation?.kind === "service_send_input" && !operation.connectionId
+        ? { backgroundCommandContinuation: true } : {}),
       inputDelivery
     };
   }
@@ -20842,6 +20920,9 @@ export class SessionHost {
       });
     }
     this.assertInputCapabilities(admitted.sessionId, current.body);
+    if (current.body.backgroundCommandContinuation && !this.#hostedCommands.valid(current.operationId, current.sessionId)) {
+      throw new StoreError("The original background command continuation was withdrawn.");
+    }
     const silentStopError = this.silentStopDispatchError(current, session.descriptor);
     if (silentStopError) throw new JokoError(silentStopError);
   }
@@ -21297,8 +21378,7 @@ function userMessageClassifier(
     if (event.payload.type !== "message_complete" || event.payload.role !== "user" || event.runId === undefined) continue;
     const disposition = dispositionByRunId.get(event.runId);
     if (
-      event.payload.automaticContinuation === undefined
-      && event.payload.objectiveContinuation === undefined
+      !isInternalContinuation(event.payload)
       && event.payload.partnerPrivateOrigin === undefined
       && (disposition === undefined || disposition === "prompt")
     ) continue;
@@ -21445,8 +21525,7 @@ function contextRebuildInput(
   const messages: ContextRebuildInput["messages"][number][] = survivingTimeline
     .filter((event): event is PersistedEvent & {
       readonly payload: Extract<PersistedEvent["payload"], { readonly type: "message_complete" }>;
-    } => event.payload.type === "message_complete" && event.payload.automaticContinuation === undefined
-      && event.payload.objectiveContinuation === undefined)
+    } => event.payload.type === "message_complete" && !isInternalContinuation(event.payload))
     .map((event) => ({
       role: event.payload.role,
       blocks: event.payload.blocks.flatMap(redactedHandoffBlock)

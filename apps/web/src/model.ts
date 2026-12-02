@@ -1814,6 +1814,7 @@ export interface TimelineItemView {
     readonly turn: number;
   };
   readonly inputHandoffContinuation?: { readonly requestId: string };
+  readonly backgroundCommandContinuation?: true;
   readonly tool?: ToolCallView;
   /** Inline projection replacing one or more raw plan tool rows. */
   readonly inlinePlan?: TimelinePlanView;

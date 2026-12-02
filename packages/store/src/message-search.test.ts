@@ -451,6 +451,17 @@ describe("OperationalStore visible message search", () => {
       objectiveContinuation: { ownerGeneration: 1, turn: 1 }
     });
     appendMessage(fixture.store, "event-visible-continuation-control", "session-a", 20, visible("visible control marker"));
+    for (const [id, marker] of [
+      ["command-notice", { backgroundCommandContinuation: true }],
+      ["accepted-command-notice", { acceptedInput: { backgroundCommandContinuation: true, text: "private command result", images: [], files: [], mentions: [], disposition: "prompt" } }],
+    ] as const) {
+      appendMessage(fixture.store, id, "session-a", 21, { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "private command result" }], ...marker });
+      expect(fixture.store.findVisibleSessionMessageOrigin({ sessionId: "session-a", eventId: id })).toBeUndefined();
+    }
+    expect(fixture.store.searchSessionMessages({ scope: { sessionId: "session-a" }, query: "private command result" }).matches).toEqual([]);
+    expect(fixture.store.listVisibleSessionConversation("session-a", { order: "asc", limit: 50 }).map(event => event.id)).toEqual(["event-visible-continuation-control"]);
+    expect(fixture.store.findLatestVisibleUserMessageAt("session-a")).toBeUndefined();
+    expect(fixture.store.hasSessionUserInputAfter("session-a", 0n)).toBe(false);
     appendMessage(fixture.store, "event-input-handoff-continuation", "session-a", 19, {
       type: "message_complete", role: "user", blocks: [{ kind: "text", text: "input handoff ended internal marker" }],
       inputHandoffContinuation: { requestId: "original-request" }

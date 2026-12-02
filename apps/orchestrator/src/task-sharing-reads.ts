@@ -1,5 +1,6 @@
 import { create, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
+import { isInternalContinuation } from "@joko/core";
 import * as contract from "@joko/contracts";
 import { TaskShareStore, type PersistedEvent } from "@joko/store";
 import { eventWithServiceCursor, mapSession, mapRun, mapQueueItem, mapQueueControl, mapInteraction, sessionStatistics,
@@ -27,7 +28,7 @@ export class TaskSharingReads {
         generation: this.generation(), server: serverInfo(this.dependencies, Date.now()), createdAt: toProtoTimestamp(Date.now()),
         resumeCursor: toProtoEventCursor(base.globalCursor, this.generation(), Date.now()),
         sessions: [this.session(lease)], runs: base.runs.map(row => mapRun(store, row)),
-        queueItems: base.queueItems.map((row, index) => mapQueueItem(store, row, BigInt(index), this.dependencies.taskShares)),
+        queueItems: base.queueItems.filter(row => !row.body.backgroundCommandContinuation).map((row, index) => mapQueueItem(store, row, BigInt(index), this.dependencies.taskShares)),
         queueControls: [mapQueueControl(store, lease.scope.sessionId)], interactions: base.interactions.map(row => mapInteraction(store, row)),
         artifacts: base.artifacts.map(toProtoArtifact), timeline: events.flatMap(event => { const projected = this.projectEvent(lease, event); return projected ? [projected] : []; }),
         backends: store.listBackends().map(row => ({ ...toProtoBackend(row), error: undefined })),
@@ -38,7 +39,9 @@ export class TaskSharingReads {
   projectEvent(lease: TaskShareLease, event: PersistedEvent): contract.Event | undefined {
     lease.assertCurrent();
     if (event.sessionId !== lease.scope.sessionId || !VISIBLE_EVENTS.has(event.payload.type)) return undefined;
+    if (event.payload.type === "message_complete" && isInternalContinuation(event.payload)) return undefined;
     const projected = eventWithServiceCursor(event, this.dependencies, this.generation());
+    if (projected.payload?.kind.case === "queueItemChanged" && !projected.payload.kind.value.queueItem?.input) return undefined;
     if (projected.payload?.kind.case === "sessionChanged") projected.payload.kind.value.session = this.session(lease);
     return projected;
   }
@@ -84,7 +87,7 @@ export class TaskSharingReads {
         output = { run: mapRun(store, run) }; break;
       }
       case contract.TaskShareMethod.LIST_QUEUE_ITEMS: {
-        exactSession(); const rows = store.getSessionSnapshot(sessionId).queueItems;
+        exactSession(); const rows = store.getSessionSnapshot(sessionId).queueItems.filter(row => !row.body.backgroundCommandContinuation);
         output = paged(rows.map((row, index) => mapQueueItem(store, row, BigInt(index), this.dependencies.taskShares)).filter(row => request["state"] === undefined || row.state === request["state"]), page, "queueItems"); break;
       }
       case contract.TaskShareMethod.GET_QUEUE_CONTROL: exactSession(); output = { queueControl: mapQueueControl(store, sessionId) }; break;

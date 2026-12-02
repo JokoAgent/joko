@@ -8,6 +8,7 @@ import * as contract from "@joko/contracts";
 import { CAPABILITIES, JokoError, NATIVE_TEXT_INFERENCE_STANDARD_MAX_TIMEOUT_MS, type AdapterContext, type BackendDescriptor, type Capability, type ProviderModel, type ToolCall, type NativeToolAuthorizationDecision,
   type ApprovedSkillSeed, type NativeSkillPolicyResolver, type ArtifactMentionResolver, type ProviderAccountUsageSnapshot } from "@joko/core";
 import { HostedAgentSourceAdapter, HostedAgentConnectionPool, type HostedAgentDeviceSource } from "@joko/adapter-hosted";
+import { claudeNativeDerivationOperationId } from "@joko/adapter-claude-code";
 import { HostedAgentSettings } from "./hosted-agent-settings.js";
 import { NotFoundError, SessionRuntimeHandoffStore, TaskShareStore, type ConnectionRecord, type OperationalStore } from "@joko/store";
 import type { BackendInstanceRegistry } from "./backend-instance-registry.js";
@@ -460,6 +461,7 @@ export class HostedAgentSources {
     const snapshot = await this.#options.registry.add({ instanceId: entry.id, adapterKind: "hosted", displayName: entry.catalog.displayName,
       create: ({ generation }) => new HostedAgentSourceAdapter({ id: entry.id, source: entry.record.source, describe: () => this.#descriptor(entry),
         nativeHistory: entry.catalog.nativeAdapterKind !== ACP_ENGINE_KIND,
+        ...(entry.catalog.nativeAdapterKind === "claude-agent-sdk-stdio" ? { nativeUserEntryIdForOperation: claudeNativeDerivationOperationId } : {}),
         ...(entry.record.received || entry.catalog.nativeAdapterKind !== ACP_ENGINE_KIND ? {} : { readEngineAccount: async (
           command: Extract<HostedNativeCommand, { kind: "engine_account_state" }>, requestSignal: AbortSignal
         ) => {
@@ -626,6 +628,7 @@ export class HostedAgentSources {
           const codexExecutable = peer ? "codex" : await this.#options.resolveCodexExecutable?.(); this.#assertContext(context); pool.assertCurrent();
           return { client: pool.client, assertCurrent: pool.assertCurrent, close: captured.close,
             createController: input => createHostedAgentSourceController({ ...input, poller: pool.poller, temporaryRoot: this.#options.temporaryRoot,
+              allowClaudeBackgroundCommand: entry.catalog.nativeAdapterKind === "claude-agent-sdk-stdio",
               // Ordinary inputs and resources can append aliases between turns.
               // Allocate Pi's local PATH aliases before those variable mounts.
               seedSearchPathsBeforeInputAliases: entry.catalog.nativeAdapterKind === "pi",

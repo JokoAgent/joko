@@ -44,6 +44,7 @@ export interface HostedAgentSourceConnection {
 export interface HostedAgentSourceAdapterOptions {
   /** Source may fence a native write only when the physical engine can inspect persisted input history. */
   readonly nativeHistory?: boolean;
+  readonly nativeUserEntryIdForOperation?: BackendAdapter["nativeUserEntryIdForOperation"];
   readonly readEngineAccount?: (command: HostedEngineAccountCommand, signal: AbortSignal) => Promise<unknown>;
   readonly readWorkflowProgress?: (command: Extract<HostedNativeCommand, { kind: "workflow_progress" }>, input: BackgroundWorkflowReadInput) => Promise<BackgroundTaskOutputResult>;
   readonly readAccountUsage?: (providerId: string, signal?: AbortSignal) => Promise<ProviderAccountUsageSnapshot>;
@@ -96,6 +97,7 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
   readonly getBackgroundWorkflowProgress?: (input: BackgroundWorkflowReadInput) => Promise<BackgroundTaskOutputResult>;
   readonly sendWithDurableNativeDispatchFence?: NonNullable<BackendAdapter["sendWithDurableNativeDispatchFence"]>;
   readonly getNativeHistoryProjection?: NonNullable<BackendAdapter["getNativeHistoryProjection"]>;
+  readonly nativeUserEntryIdForOperation?: BackendAdapter["nativeUserEntryIdForOperation"];
   readonly readAccountUsage?: HostedAgentSourceAdapterOptions["readAccountUsage"];
   readonly #options: HostedAgentSourceAdapterOptions;
   readonly #sessions = new Map<string, ActiveSourceSession>();
@@ -106,6 +108,7 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
     identity.parse(options.id); sourceSchema.parse(options.source);
     this.id = options.id; this.#options = { ...options, source: Object.freeze(sourceSchema.parse(options.source)) };
     if (options.nativeHistory !== false) {
+      this.nativeUserEntryIdForOperation = options.nativeUserEntryIdForOperation;
       this.sendWithDurableNativeDispatchFence = (input, context, persist) => this.#send(input, context, persist);
       this.getNativeHistoryProjection = async context => {
         const active = this.#active(context);
@@ -345,7 +348,8 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
     const preparedFence = fence && prepared ? async (value: DurableNativeDispatchPreparation) => {
       prepared.assertCurrent(); await fence(value); prepared.assertCurrent(); await prepared.commit?.(value); prepared.assertCurrent();
     } : fence;
-    await this.#call(active, { kind: "send", input: prepared?.input ?? input, durableFence: fence !== undefined,
+    const { backgroundCommandContinuation: _hostOnly, ...nativeInput } = prepared?.input ?? input;
+    await this.#call(active, { kind: "send", input: nativeInput, durableFence: fence !== undefined,
       ...(newGroupRound ? { newGroupRound: true } : {}) }, context, preparedFence);
   }
   #binding(context: AdapterContext, nativeSessionId: string): NativeSessionBinding {

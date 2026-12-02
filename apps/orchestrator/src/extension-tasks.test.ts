@@ -147,6 +147,8 @@ it("reads only the current native branch of a plugin-owned task", async () => {
   const nativeLeaf = (leafId: string) => f.store.appendEvent({ ...scope, id: `leaf-${leafId}`,
     payload: { type: "native_session_changed", opaqueRef: binding.opaqueRef, leafId } });
   nativeLeaf("reply");
+  f.store.appendEvent({ ...scope, id: "host-command-result", payload: { type: "message_complete", role: "user",
+    backgroundCommandContinuation: true, blocks: [{ kind: "text", text: "private command result" }] } });
   f.store.appendEvent({ ...scope, id: "product-message", payload: { type: "message_complete", role: "assistant",
     blocks: [{ kind: "text", text: "Product-owned message" }] } });
   const read = async (after?: string) => await f.request({ kind: "readMessages", taskId, limit: 100, ...(after === undefined ? {} : { after }) }) as {

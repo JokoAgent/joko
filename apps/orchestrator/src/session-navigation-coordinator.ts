@@ -1,4 +1,4 @@
-import { redactSecrets, type PromptInput } from "@joko/core";
+import { isInternalContinuation, redactSecrets, type PromptInput } from "@joko/core";
 import type { OperationalStore, PersistedEvent, StoredSession } from "@joko/store";
 
 import type { CredentialManager } from "./credential-manager.js";
@@ -319,8 +319,7 @@ export class SessionNavigationCoordinator {
           boundaryReached = true;
           break;
         }
-        if (event.payload.type !== "message_complete" || event.payload.automaticContinuation !== undefined
-          || event.payload.objectiveContinuation !== undefined || event.payload.inputHandoffContinuation !== undefined) continue;
+        if (event.payload.type !== "message_complete" || isInternalContinuation(event.payload)) continue;
         if (excludeActiveRuns && event.runId !== undefined && this.#runIsActive(event.runId)) continue;
         const text = event.payload.blocks
           .filter((block): block is Extract<(typeof event.payload.blocks)[number], { readonly kind: "text" }> => block.kind === "text")

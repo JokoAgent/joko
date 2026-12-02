@@ -207,6 +207,13 @@ describe("mobile Timeline metadata events", () => {
     start.payload.kind.value.objectiveContinuation = { $typeName: "joko.v1.ObjectiveContinuation", ownerGeneration: 1n, turn: 1 };
     expect(mobilePublicConversationInputs(timelineRows([start, end]))).toEqual([]);
     expect(timelineRows([start, end])[0]?.sourceText).toBeUndefined();
+    start.payload.kind.value.objectiveContinuation = undefined;
+    start.payload.kind.value.backgroundCommandContinuation = true;
+    const commandRows = timelineRows([start, end]);
+    expect(mobilePublicConversationInputs(commandRows)).toEqual([]);
+    expect(mobileMessageShareable(commandRows[0]!)).toBe(false);
+    expect(commandRows[0]?.sourceText).toBeUndefined();
+    expect(timelineRows([start])[0]?.copySource).toBeUndefined();
   });
 
   it("keeps pasted input source available for copying and sharing while rejecting unaccepted source labels", () => {
