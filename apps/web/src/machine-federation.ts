@@ -143,6 +143,7 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
             && safeIdentifier(session.targetId) && cacheTime(session.updatedAt) && session.generation > 0n ? {
             inbox: { targetId: session.targetId, generation: session.generation.toString(), allowed: session.inboxSnoozeAllowed,
               subscribed: source.subscribed, teammate: source.teammate,
+              ...(cacheTime(source.unreadActivityAt) ? { unreadActivityAt: source.unreadActivityAt } : {}),
               ...(session.lastUserInputAt === undefined ? {} : { lastUserInputAt: session.lastUserInputAt }),
               ...(session.snooze ? { snooze: { setAt: session.snooze.setAt, ...(session.snooze.until === undefined ? {} : { until: session.snooze.until }) } } : {})
             }
@@ -308,11 +309,12 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
 function normalizeCachedInbox(value: unknown): MachineSessionCacheView["inbox"] {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const data = value as Record<string, unknown>;
-  const { targetId, generation, allowed, subscribed, teammate, lastUserInputAt } = data;
-  if (Object.keys(data).some(key => !["targetId", "generation", "allowed", "subscribed", "teammate", "lastUserInputAt", "snooze"].includes(key))
+  const { targetId, generation, allowed, subscribed, teammate, lastUserInputAt, unreadActivityAt } = data;
+  if (Object.keys(data).some(key => !["targetId", "generation", "allowed", "subscribed", "teammate", "lastUserInputAt", "unreadActivityAt", "snooze"].includes(key))
     || !safeIdentifier(targetId) || typeof generation !== "string" || !/^[1-9][0-9]{0,19}$/u.test(generation)
     || BigInt(generation) > 0xffff_ffff_ffff_ffffn || typeof allowed !== "boolean" || typeof subscribed !== "boolean"
-    || typeof teammate !== "boolean" || lastUserInputAt !== undefined && !cacheTime(lastUserInputAt)) return undefined;
+    || typeof teammate !== "boolean" || lastUserInputAt !== undefined && !cacheTime(lastUserInputAt)
+    || unreadActivityAt !== undefined && !cacheTime(unreadActivityAt)) return undefined;
   let snooze: { setAt: number; until?: number } | undefined;
   if (data["snooze"] !== undefined) {
     if (data["snooze"] === null || typeof data["snooze"] !== "object" || Array.isArray(data["snooze"])) return undefined;
@@ -321,7 +323,8 @@ function normalizeCachedInbox(value: unknown): MachineSessionCacheView["inbox"] 
       || !cacheTime(raw["setAt"]) || raw["until"] !== undefined && !cacheTime(raw["until"])) return undefined;
     snooze = { setAt: raw["setAt"], ...(raw["until"] === undefined ? {} : { until: raw["until"] }) };
   }
-  return { targetId, generation, allowed, subscribed, teammate, ...(lastUserInputAt === undefined ? {} : { lastUserInputAt }), ...(snooze ? { snooze } : {}) };
+  return { targetId, generation, allowed, subscribed, teammate, ...(lastUserInputAt === undefined ? {} : { lastUserInputAt }),
+    ...(unreadActivityAt === undefined ? {} : { unreadActivityAt }), ...(snooze ? { snooze } : {}) };
 }
 
 function cacheTime(value: unknown): value is number {

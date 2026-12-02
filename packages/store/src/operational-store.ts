@@ -18194,6 +18194,18 @@ export class OperationalStore {
     });
   }
 
+  unreadScheduleRunsForSession(sessionId: string, through: number): readonly Pick<ScheduleRunRecord, "id" | "scheduleId">[] {
+    this.assertOpen();
+    const rows = this.database.prepare(`
+      SELECT id, schedule_id FROM schedule_run_history
+      WHERE session_id = ? AND finished_at <= ?
+        AND lower(status) IN ('success', 'succeeded', 'completed', 'aborted', 'interrupted', 'cancelled', 'failed')
+        AND json_extract(detail_json, '$.readAt') IS NULL
+      ORDER BY id
+    `).all(sessionId, through) as Row[];
+    return rows.map(row => ({ id: toBigInt(row["id"]), scheduleId: stringValue(row["schedule_id"]) }));
+  }
+
   markScheduleRunsRead(scheduleId: string, readAt = this.now()): number {
     const expectedScheduleId = nonBlank(scheduleId, "Schedule ID");
     if (!Number.isSafeInteger(readAt) || readAt < 0) throw new StoreError("Schedule run read time is invalid.");

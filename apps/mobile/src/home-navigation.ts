@@ -1,4 +1,4 @@
-import { classifyTaskInbox, InteractionState, ScheduleState, SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections,
+import { activeInboxSchedule, classifyTaskInbox, unreadInboxRunTimes, InteractionState, SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections,
   taskSnoozeDeadline, WorkspaceKind, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
 import { safeWindowRect, windowDivision, type MobileWindowGeometry } from "./mobile-window-geometry";
 
@@ -47,6 +47,7 @@ export interface MobileHomeSessionItem {
   readonly groupKind: "dialogue" | "project";
   readonly groupKey: string;
   readonly groupTitle: string;
+  readonly unreadRunAt?: number;
 }
 
 export interface MobileHomeSection {
@@ -131,21 +132,23 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
   }
   if (inboxLabels !== undefined) {
     const awaiting = new Set(snapshot.interactions.filter(item => item.state === InteractionState.PENDING).map(item => item.sessionId));
-    const schedules = snapshot.schedules.filter(mobileInboxScheduleActive);
+    const schedules = snapshot.schedules.filter(activeInboxSchedule);
+    const unreadRunTimes = unreadInboxRunTimes(snapshot.schedules);
     const subscribedSessions = new Set(schedules.map(schedule => schedule.sessionId));
     const activeScheduleIds = new Set(schedules.map(schedule => schedule.scheduleId));
     const now = options.now ?? Date.now();
     const grouped = new Map<TaskInboxSection, MobileHomeSessionItem[]>(taskInboxSections.map(section => [section, []]));
     for (const item of items) {
       const session = item.session;
-      const section = classifyTaskInbox({ archived: session.archived, snooze: mobileTaskSnooze(session),
-        awaiting: awaiting.has(session.sessionId) || session.state === SessionState.WAITING || session.attention?.kind === SessionAttentionKind.ERROR,
+      const unreadRunAt = unreadRunTimes.get(session.sessionId);
+      const section = classifyTaskInbox({ archived: session.archived, pinned: session.pinned, snooze: mobileTaskSnooze(session),
+        awaiting: awaiting.has(session.sessionId) || session.state === SessionState.WAITING || session.attention?.unread === true && session.attention.kind === SessionAttentionKind.ERROR,
         running: session.state === SessionState.RUNNING || session.state === SessionState.RECOVERING,
-        unread: session.attention?.unread === true, subscribed: subscribedSessions.has(session.sessionId)
+        unread: session.attention?.unread === true || unreadRunAt !== undefined, subscribed: subscribedSessions.has(session.sessionId)
           || (session.automationOrigin !== undefined && activeScheduleIds.has(session.automationOrigin.scheduleId)),
         teammate: session.inboxSnoozeAllowed === false || session.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE
       }, now);
-      if (section !== undefined) grouped.get(section)!.push(item);
+      if (section !== undefined) grouped.get(section)!.push(unreadRunAt === undefined ? item : { ...item, unreadRunAt });
     }
     return taskInboxSections.flatMap((section): MobileHomeSection[] => {
       const items = sortHomeItems(grouped.get(section)!);
@@ -215,12 +218,8 @@ export function mobileTaskSnooze(session: Session): { readonly until?: number } 
   return until === undefined ? {} : { until: Number(until.seconds) * 1_000 + until.nanos / 1_000_000 };
 }
 
-function mobileInboxScheduleActive(schedule: Snapshot["schedules"][number]): boolean {
-  return schedule.state === ScheduleState.ENABLED || schedule.state === ScheduleState.RUNNING || schedule.state === ScheduleState.ERROR;
-}
-
 export function mobileTaskFollowsActiveAutomation(snapshot: Snapshot | undefined, session: Session): boolean {
-  return snapshot?.schedules.some(schedule => mobileInboxScheduleActive(schedule) && (schedule.sessionId === session.sessionId
+  return snapshot?.schedules.some(schedule => activeInboxSchedule(schedule) && (schedule.sessionId === session.sessionId
       || schedule.scheduleId === session.automationOrigin?.scheduleId)) === true;
 }
 

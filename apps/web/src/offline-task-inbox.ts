@@ -3,7 +3,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { OfflineInboxJournal, offlineInboxOwner, taskSnoozeDeadline, type OfflineInboxChoice, type OfflineInboxEntry } from "@joko/contracts";
 import type { AppController } from "./controller.js";
 import type { InboxTaskView } from "./model.js";
-import { cachedInboxSources } from "./task-inbox-sources.js";
+import { cachedInboxSources, liveInboxSources } from "./task-inbox-sources.js";
 import { withLocalReceiptLock } from "./local-state.js";
 import { randomUuid } from "./web-crypto.js";
 
@@ -72,12 +72,14 @@ export function useOfflineTaskInbox(controller: AppController, report: (message:
     if (!journal || !owner || scope.owner !== owner || !scope.permitted || scope.controller.state.connectionState !== "offline") return;
     const matches = (row: InboxTaskView) => row.id === session.id && row.generation === session.generation
       && row.backendId === session.backendId && row.targetId === session.targetId;
-    const cached = scope.coldSources?.find(row => matches(row.session));
-    const task = cached?.session ?? (lastSnapshotOwner.current === owner ? scope.controller.state.snapshot.sessions.find(matches) : undefined);
-    if (choice === "complete" && (cached?.subscribed || task?.state === "running" || task?.state === "retrying")) return;
+    const sources = scope.coldSources ?? (lastSnapshotOwner.current === owner ? liveInboxSources(scope.controller.state.snapshot) : []);
+    const source = sources.find(row => matches(row.session));
+    const task = source?.session;
+    if (choice === "complete" && (task?.state === "running" || task?.state === "retrying")) return;
     if (!task?.inboxSnoozeAllowed || task.archived) return;
+    const activityAt = choice === "complete" ? Math.max(task.updatedAt, source?.unreadActivityAt ?? 0) : task.updatedAt;
     await journal.queue({ sessionId: task.id, backendId: task.backendId, targetId: task.targetId, generation: task.generation.toString(),
-      activityAt: task.updatedAt, userInputAt: task.lastUserInputAt, operationId: randomUuid(), createdAt: Date.now(), choice, sent: false
+      activityAt, userInputAt: task.lastUserInputAt, operationId: randomUuid(), createdAt: Date.now(), choice, sent: false
     }, taskSnoozeDeadline(task.snooze) > Date.now());
     const rows = await journal.list();
     if (current.current.owner === owner) {

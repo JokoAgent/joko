@@ -59,10 +59,10 @@ describe("mobile Home presentation", () => {
     const groups = (now: number) => buildMobileHomeSections({ ...options, now })
       .map(section => [section.key, section.items.map(item => item.session.sessionId)]);
     expect(groups(89_999)).toEqual([
-      ["inbox", ["pinned"]], ["working", ["same-b"]], ["snoozed", ["project-new", "dialogue"]], ["archived", ["archived"]]
+      ["working", ["same-b"]], ["snoozed", ["project-new", "dialogue"]], ["archived", ["archived"]]
     ]);
     expect(groups(90_000)).toEqual([
-      ["inbox", ["pinned", "project-new"]], ["working", ["same-b"]], ["snoozed", ["dialogue"]], ["archived", ["archived"]]
+      ["inbox", ["project-new"]], ["working", ["same-b"]], ["snoozed", ["dialogue"]], ["archived", ["archived"]]
     ]);
   });
 

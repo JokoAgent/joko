@@ -52,11 +52,14 @@ afterEach(async () => {
 });
 
 describe("Desktop system handoff App boundary", () => {
-  it("opens a cold offline inbox and persists only actions from its saved device and task", async () => {
-    const known = connectedState({ route: { kind: "session" }, sessions: [{ ...session("cold"), inboxSnoozeAllowed: true,
-      updatedAt: 100, lastUserInputAt: 90 }] });
+  it.each([false, true])("opens a cold offline inbox and persists only actions from its saved device and task (subscribed=%s)", async subscribed => {
+    const known = connectedState({ route: { kind: "session" }, sessions: [{ ...session("cold", { ...attention("done", 4n), updatedAt: 125 }), inboxSnoozeAllowed: true,
+      updatedAt: 100, lastUserInputAt: 90 }], schedules: subscribed
+      ? [{ ...schedule(scheduleRun("scheduled", "completed", { sessionId: "cold", finishedAt: 150 }), "Inbox schedule"), sessionMode: "bound", sessionId: "cold" }] : [] });
     const profile = known.activeProfile!;
-    const cache = normalizeMachineCache(JSON.parse(JSON.stringify(machineCacheFromSnapshot(profile, { ...known.snapshot, generation: 1n }))))!;
+    const saved = machineCacheFromSnapshot(profile, { ...known.snapshot, generation: 1n });
+    const cache = normalizeMachineCache(JSON.parse(JSON.stringify(saved,
+      (key, value: unknown) => !subscribed && key === "unreadActivityAt" ? undefined : value)))!;
     const initial: ControllerState = { ...known, snapshot: emptySnapshot(), connectionState: "offline", machineCaches: [cache] };
     const owner = offlineInboxOwner(profile.id, profile.id, profile.serverId, profile.deviceId)!;
     const journal = new OfflineInboxJournal(localStorage, owner);
@@ -78,7 +81,7 @@ describe("Desktop system handoff App boundary", () => {
       await act(async () => button(/^done$/i)!.click());
       const [entry] = await journal.list();
       expect(entry).toMatchObject({ sessionId: "cold", targetId: "target", backendId: "backend", generation: "3",
-        activityAt: 100, userInputAt: 90, choice: "complete", sent: false });
+        activityAt: subscribed ? 150 : 100, userInputAt: 90, choice: "complete", sent: false });
       await app.render({ ...opened, activeProfile: { ...profile, deviceId: "replacement" } });
       expect(app.container.textContent).not.toContain("Task cold");
       await app.render({ ...opened, machinePresenceByProfile: { [profile.id]: "accessDenied" } });
@@ -94,6 +97,32 @@ describe("Desktop system handoff App boundary", () => {
       if (oldLocks) Object.defineProperty(navigator, "locks", oldLocks); else Reflect.deleteProperty(navigator, "locks");
       localStorage.removeItem(journal.key);
     }
+  });
+  it.each(["pinned", "subscribed"] as const)("marks a %s inbox task read through its last observed reminder", async source => {
+    const original = source === "pinned" ? attention("error", 11n) : undefined;
+    const task = { ...session("retained", original), inboxSnoozeAllowed: true, pinned: source === "pinned" };
+    const newer = { ...session("newer"), inboxSnoozeAllowed: true, updatedAt: task.updatedAt + 1 };
+    const history = [scheduleRun("observed", "completed", { sessionId: task.id, finishedAt: 20 }),
+      scheduleRun("other", "failed", { sessionId: "another-task", finishedAt: 90 }),
+      scheduleRun("read", "completed", { sessionId: task.id, finishedAt: 60, readAt: 80 })];
+    const state = connectedState({ route: { kind: "taskInbox" }, sessions: [task, newer], schedules: source === "subscribed"
+      ? [{ ...schedule(history[0]!, "Inbox schedule"), sessionMode: "bound", sessionId: task.id, history }] : [] });
+    const completeRetainedInboxTask = vi.fn(async () => {}), archiveSession = vi.fn(async () => {});
+    const app = renderApp(state, { completeRetainedInboxTask, archiveSession });
+    await app.render();
+    await act(async () => { await import("./components/TaskInboxPage.js"); });
+    const rows = [...app.container.querySelectorAll(".task-inbox-page li")];
+    expect(rows.map(row => row.querySelector(".task-inbox-task")?.textContent)).toEqual([newer.name, task.name]);
+    const done = [...rows[1]!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Done");
+    expect(done?.disabled).toBe(false);
+    await act(async () => done!.click());
+    expect(completeRetainedInboxTask).toHaveBeenCalledExactlyOnceWith(task.id, task.generation, source === "pinned" ? 11 : 20);
+    expect(archiveSession).not.toHaveBeenCalled();
+    await app.render({ ...state, snapshot: { ...state.snapshot, sessions: [{ ...task, attention: original && { ...original, unread: false } }, newer],
+      schedules: state.snapshot.schedules.map(row => ({ ...row, history: row.history.map(run => run.sessionId === task.id ? { ...run, readAt: 21 } : run) })) } });
+    const retained = [...app.container.querySelectorAll(".task-inbox-page li")].find(row => row.textContent?.includes(task.name));
+    if (source === "pinned") expect(retained).toBeUndefined();
+    else expect(retained?.closest("section")?.querySelector("h2")?.textContent).toBe("Working");
   });
   it.each([false, true])("does not display or read a same-ID task from the previous public node (local profile=%s)", async localProfile => {
     const task = session("same-task");

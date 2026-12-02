@@ -287,14 +287,24 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/scheduler-tool-provider.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SchedulesPage.worktree.test.tsx -t 'plugin event'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/recovery-scheduler.e2e.test.ts -t 'plugin event'
-      - name: Verify offline task inbox ownership and original operation recovery
+      - name: Verify the Web inbox, cold cache and retained task actions
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
           pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/offline-task-inbox.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-inbox.test.tsx
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx src/desktop-system-handoff-app.test.tsx -t 'cold offline inbox'
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client-outbox.test.ts -t 'offline inbox'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx src/desktop-system-handoff-app.test.tsx -t 'cold offline inbox|last observed reminder'
+      - name: Verify Mobile inbox actions and persisted retry receipts
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/home-navigation.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx src/mobile-client-outbox.test.ts -t 'offline inbox'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/connection-storage.test.ts src/mobile-client.test.ts -t 'restores queue retry and inbox completion|reconciles the exact known queue retry'
+      - name: Verify inbox ownership across devices, reconnection and browser restart
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-inbox.e2e.test.ts -t 'offline inbox'
           if [ "$RUNNER_OS" = "Linux" ]; then
             export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"

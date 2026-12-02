@@ -23,7 +23,7 @@ interface InboxProps<T extends InboxTaskView> {
   readonly onBack?: () => void;
   readonly onOpen?: (session: T) => void;
   readonly onSnooze: (session: T) => void;
-  readonly onDone: (session: T, subscribed: boolean) => void;
+  readonly onDone: (session: T, subscribed: boolean, observedAt: number) => void;
 }
 
 export function TaskInboxPage({ snapshot, ...props }: InboxProps<SessionView> & { readonly snapshot: AppSnapshot }): JSX.Element {
@@ -41,7 +41,7 @@ export function ColdTaskInboxPage({ sources, onQueue, ...props }: Pick<InboxProp
   return <>
     <InboxContent {...props} sources={sources} editable navigationOpen offline
       onSnooze={session => { if (taskSnoozeDeadline(session.snooze) > Date.now()) onQueue(session, "wake"); else setSelected(session); }}
-      onDone={(session, subscribed) => { if (!session.archived && !subscribed) onQueue(session, "complete"); }} />
+      onDone={session => { if (!session.archived) onQueue(session, "complete"); }} />
     {current && <TaskSnoozeDialog session={current} t={props.t} locale={props.locale} onClose={() => setSelected(undefined)}
       onChoose={choice => { setSelected(undefined); onQueue(current, choice); }} />}
   </>;
@@ -67,14 +67,13 @@ function InboxContent<T extends InboxTaskView>({ sources, t, locale, editable, o
 
   const rows = sources.flatMap((source): InboxRow<T>[] => {
     const { session, subscribed, awaiting, unread, teammate } = source;
-    const section = classifyTaskInbox({ archived: session.archived, snooze: session.snooze, subscribed, awaiting,
+    const section = classifyTaskInbox({ archived: session.archived, pinned: session.pinned, snooze: session.snooze, subscribed, awaiting,
       running: session.state === "running" || session.state === "retrying", unread, teammate }, now);
     return section === undefined ? [] : [{ ...source, section }];
   }).sort((left, right) => {
     const deadline = left.section === "snoozed" && right.section === "snoozed"
       ? taskSnoozeDeadline(left.session.snooze) - taskSnoozeDeadline(right.session.snooze) : 0;
-    return deadline || Number(right.session.pinned) - Number(left.session.pinned)
-      || right.session.updatedAt - left.session.updatedAt || left.session.id.localeCompare(right.session.id);
+    return deadline || right.session.updatedAt - left.session.updatedAt || left.session.id.localeCompare(right.session.id);
   });
   const visible = frozen === undefined ? rows : holdInboxPlacement(rows, frozen, finished);
   const unfreeze = () => { heldAction.current = null; setFrozen(undefined); setFinished(undefined); };
@@ -98,7 +97,7 @@ function InboxContent<T extends InboxTaskView>({ sources, t, locale, editable, o
         return <section key={section} aria-labelledby={sectionId}>
           <h2 id={sectionId}>{t(`inbox.section.${section}`)}</h2>
           {listed.length === 0 ? <p className="task-inbox-empty">{t("inbox.empty")}</p> : <ul>
-            {listed.map(({ session, subscribed, unread }) => <li key={session.id}>
+            {listed.map(({ session, subscribed, unread, unreadActivityAt }) => <li key={session.id}>
               <button type="button" className="task-inbox-task" disabled={!onOpen} onClick={() => onOpen?.(session)}>
                 <span>{session.name}</span>
                 {section === "snoozed" && <small>{session.snooze?.until === undefined
@@ -112,11 +111,11 @@ function InboxContent<T extends InboxTaskView>({ sources, t, locale, editable, o
                   {t(section === "snoozed" ? "inbox.wake" : "inbox.snooze")}
                 </Button>}
                 {(session.archived || session.inboxSnoozeAllowed) && !(subscribed && section === "working") && <Button
-                  disabled={!editable || offline && (session.archived || subscribed) || !session.archived && (session.state === "running" || session.state === "retrying"
-                    || subscribed && !unread)}
+                  disabled={!editable || offline && session.archived || !session.archived && (session.state === "running" || session.state === "retrying"
+                    || (subscribed || session.pinned) && !unread)}
                   onPointerEnter={event => freeze(event.currentTarget)} onPointerLeave={unfreeze}
                   onFocus={event => freeze(event.currentTarget)} onBlur={unfreeze}
-                  onClick={() => { setFinished(session.id); onDone(session, subscribed); }}>
+                  onClick={() => { setFinished(session.id); onDone(session, subscribed, Math.max(session.updatedAt, unreadActivityAt ?? 0)); }}>
                   {t(session.archived ? "session.unarchive" : "inbox.done")}
                 </Button>}
               </div>

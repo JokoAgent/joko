@@ -5,11 +5,20 @@ export function liveInboxSources(snapshot: AppSnapshot): InboxTaskSource<Session
   const followed = new Set(enabled.flatMap(schedule => schedule.sessionId === undefined ? [] : [schedule.sessionId]));
   const enabledIds = new Set(enabled.map(schedule => schedule.id));
   const awaiting = new Set(snapshot.interactions.map(interaction => interaction.sessionId));
+  const unreadRunTimes = new Map<string, number>();
+  for (const schedule of snapshot.schedules) {
+    for (const run of schedule.history) {
+      if (!run.sessionId || run.finishedAt === undefined || run.readAt !== undefined || run.state === "running" || run.state === "skipped") continue;
+      unreadRunTimes.set(run.sessionId, Math.max(unreadRunTimes.get(run.sessionId) ?? 0, run.finishedAt));
+    }
+  }
   return snapshot.sessions.flatMap(session => {
     if (session.hidden || session.derivationOrigin?.sideChat || session.provisionalDraftId) return [];
+    const unreadActivityAt = Math.max(unreadRunTimes.get(session.id) ?? 0, session.attention?.unread ? session.attention.updatedAt : 0);
     return [{ session, subscribed: followed.has(session.id) || (session.automationOrigin !== undefined && enabledIds.has(session.automationOrigin.scheduleId)),
-      awaiting: awaiting.has(session.id) || session.state === "waiting" || session.attention?.kind === "error",
-      unread: session.attention?.unread === true,
+      awaiting: awaiting.has(session.id) || session.state === "waiting" || session.attention?.unread === true && session.attention.kind === "error",
+      unread: session.attention?.unread === true || unreadRunTimes.has(session.id),
+      ...(unreadActivityAt > 0 ? { unreadActivityAt } : {}),
       teammate: session.inboxSnoozeAllowed === false || session.taskActivity?.completionNotification === "teammate" }];
   });
 }
@@ -27,7 +36,7 @@ export function cachedInboxSources(profile: ConnectionProfile, caches: readonly 
     return [{ session: { id: row.id, name: row.name, backendId: row.backendId, targetId: inbox.targetId, generation: BigInt(inbox.generation),
       state: row.state, pinned: row.pinned, archived: row.archived, updatedAt: row.lastActivityAt,
       lastUserInputAt: inbox.lastUserInputAt, snooze: inbox.snooze, inboxSnoozeAllowed: inbox.allowed },
-      subscribed: inbox.subscribed, awaiting: row.interactionKind !== undefined || row.state === "waiting" || row.attentionKind === "error",
-      unread: row.attentionUnread === true, teammate: inbox.teammate }];
+      subscribed: inbox.subscribed, awaiting: row.interactionKind !== undefined || row.state === "waiting" || row.attentionUnread === true && row.attentionKind === "error",
+      unread: row.attentionUnread === true || inbox.unreadActivityAt !== undefined, unreadActivityAt: inbox.unreadActivityAt, teammate: inbox.teammate }];
   });
 }
