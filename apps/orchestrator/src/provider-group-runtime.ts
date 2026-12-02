@@ -22,6 +22,7 @@ import type { ProviderGroupNativeCapture } from "./provider-group-hosted.js";
 import { ProviderGroupRemoteRouter } from "./provider-group-remote.js";
 import { ProviderGroupReporter } from "./provider-group-reporter.js";
 import { TaskModelGroups } from "./task-model-groups.js";
+import { isPublicProviderFamily } from "./public-provider-family.js";
 import { LocalOpenAiPools, type LocalOpenAiAccountIdentity } from "./local-openai-pool.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 
@@ -29,6 +30,7 @@ export interface ProviderGroupRuntimeOptions {
   readonly store: OperationalStore; readonly registry: BackendInstanceRegistry; readonly sources: HostedAgentSources;
   readonly nodeId: string; readonly nodeName: () => string; readonly sessions: ProviderGroupSessionPort;
   readonly ownerGeneration: () => string;
+  readonly publicProviderFamily?: (backendId: string, providerId: string) => string | undefined;
   readonly taskModelEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
   readonly openAiAccount?: (backendId: string, providerId: string, modelId: string) => LocalOpenAiAccountIdentity | undefined;
   readonly readAccountUsage: (backendId: string, providerId: string, signal: AbortSignal) => Promise<ProviderAccountUsageSnapshot | undefined>;
@@ -124,6 +126,7 @@ export class ProviderGroupRuntime {
         return fromGroupAccountUsage(state.accountUsage, { includeBuckets: true });
       } });
     this.directory = new ProviderGroupDirectory({ sources: () => this.sources(), quotas, ownerGeneration: options.ownerGeneration,
+      modelEnabled: options.taskModelEnabled,
       running: source => source.kind === "local" ? options.activeTurns(source.backendId, source.providerId) : this.#remoteRunning.get(source.key) ?? 0,
       ...(options.refreshSources ? { refresh: options.refreshSources } : {}), ...(options.sharing ? { sharing: options.sharing } : {}) });
     this.localOpenAiPools = new LocalOpenAiPools(this.store, this.directory);
@@ -149,7 +152,8 @@ export class ProviderGroupRuntime {
         result.push({ backendId: backend.id, nativeBackendId: backend.id, nativeBackendInstanceGeneration: generation, providerId, key: providerGroupMemberKey(options.nodeId, backend.id, providerId), kind: "local", nodeId: options.nodeId,
           displayName: options.nodeName(), providerName: provider?.displayName ?? providerId, agentKind: backend.adapterKind,
           available: backend.health !== "unavailable" && models.length > 0 && (!provider || ["authenticated", "not_required"].includes(provider.authenticationState)), remotelyEnabled: true, models,
-          accessKind: provider?.accessKind, ...providerBrand(provider?.accessKind, provider?.accessProduct),
+          accessKind: provider?.accessKind, ...providerBrand(provider?.accessKind, provider?.accessProduct, options.publicProviderFamily?.(backend.id, providerId)),
+          subscriptionSourceKey: options.sources.subscriptionSourceKey?.(backend.id, providerId),
           ...(options.openAiAccount ? { openAiAccount: (modelId: string) => options.openAiAccount!(backend.id, providerId, modelId) } : {}),
           assertCurrent: () => { const current = options.registry.get(backend.id); if (current.generation !== generation || current.state !== "available") throw new Error("The Provider Backend incarnation changed."); } });
       }
@@ -163,7 +167,8 @@ export class ProviderGroupRuntime {
         providerId: provider.providerId, kind: entry.received ? "share" : "device", nodeId: executionNodeId,
         displayName: entry.name, providerName: provider.displayName, agentKind: entry.catalog.nativeAdapterKind, available: entry.available && provider.connected,
         remotelyEnabled: provider.remoteInvocationEnabled, models, ...(entry.received ? { received: entry.received } : {}),
-        accessKind: provider.accessKind, ...providerBrand(provider.accessKind, provider.accessProduct),
+        accessKind: provider.accessKind, ...providerBrand(provider.accessKind, provider.accessProduct, provider.publicProviderFamily),
+        subscriptionSourceKey: entry.received ? undefined : options.sources.subscriptionSourceKey?.(entry.backendId, provider.providerId),
         assertCurrent: () => {
           if (entry.received) { if (!options.sharing) throw new Error("The Provider share directory is unavailable."); options.sharing.assertReceived(entry.received); }
           else options.sources.captureGroupPeer(entry.backendId).assertCurrent();
@@ -249,7 +254,11 @@ export class ProviderGroupRuntime {
       if (!source?.available || member.paused || source.kind !== "local" && !source.remotelyEnabled) return [];
       try { source.assertCurrent(); } catch { return []; } return [source];
     });
-    const models = [...new Map(members.flatMap(member => member.models.map(model => ({ ...model, providerId }))).map(model => [model.logicalId ?? model.modelId, model])).values()];
+    const byModel = new Map<string, ProviderModel>();
+    for (const source of members) for (const model of source.models) {
+      if (this.directory.modelEnabled(source, model.modelId)) byModel.set(model.logicalId ?? model.modelId, { ...model, providerId });
+    }
+    const models = [...byModel.values()];
     const provider = backend.providers?.find(provider => provider.providerId === providerId);
     const assertCurrent = () => {
       const current = this.store.snapshot({ backendId, providerId });
@@ -267,7 +276,8 @@ export function providerGroupMemberKey(nodeId: string, nativeBackendId: string, 
   return "member-" + createHash("sha256").update(JSON.stringify([nodeId, nativeBackendId, providerId, joinId ?? null])).digest("hex").slice(0, 32);
 }
 export { providerGroupDefaultMember } from "./provider-group-directory.js";
-function providerBrand(accessKind: string | undefined, product: string | undefined): { readonly brand?: string } {
+function providerBrand(accessKind: string | undefined, product: string | undefined, family?: string): { readonly brand?: string } {
+  if (family && isPublicProviderFamily(family)) return { brand: family };
   if (accessKind !== "subscription") return {};
   switch (product?.trim().toLowerCase()) {
     case "claude": case "claude code": return { brand: "anthropic" };

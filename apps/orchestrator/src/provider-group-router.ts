@@ -75,7 +75,7 @@ export class ProviderGroupRouter {
     const snapshot = this.store.snapshot(input.group); if (!snapshot.config) throw new ProviderGroupUnavailableError();
     if (input.fresh) await this.directory.refresh(signal);
     const localAccounts = isLocalOpenAiPool(input.group);
-    const members = await this.directory.members(snapshot.config.members, { ...input, localAccounts }, signal); signal.throwIfAborted();
+    const members = await this.directory.members(snapshot.config.members, { ...input, localAccounts, newAssignment: true }, signal); signal.throwIfAborted();
     const current = this.store.snapshot(input.group); if (current.revision !== snapshot.revision || !current.config) throw new ProviderGroupUnavailableError();
     const cooling = this.store.cooling(input.group, this.now()), tried = this.tried(input.sessionId);
     const candidates = snapshot.config.members.map(member => {

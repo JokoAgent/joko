@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { BackendAuthenticationState } from "@joko/core";
+import { subscriptionFingerprint, subscriptionPrincipal, type BackendAuthenticationState } from "@joko/core";
 import type { ClaudeSdkOAuthTokenProvider } from "./sdk-runtime.js";
 
 const AUTHORIZE_URL = "https://claude.com/cai/oauth/authorize";
@@ -30,6 +30,8 @@ const ORGANIZATION_TYPE_TO_SUBSCRIPTION = new Map<string, string>([
 ]);
 
 export interface ClaudeCodeCredentialPort {
+  /** Synchronous fence supplied by the local sealed credential owner. */
+  fingerprintRevision?(): string | undefined;
   readSerialized(): Promise<string | undefined>;
   compareAndSet(input: {
     readonly expected: string | undefined;
@@ -88,6 +90,7 @@ interface OAuthCredential {
   readonly scopes: readonly string[];
   readonly subscriptionType: string | null;
   readonly rateLimitTier: string | null;
+  readonly subscriptionPrincipal?: string;
 }
 
 interface TokenResponse {
@@ -310,6 +313,45 @@ export class ClaudeCodeOAuthAccount {
       this.#usageIdentity = { serialized, generation, key: randomUUID() };
     }
     return this.#usageIdentity.key;
+  }
+
+  async captureSubscriptionFingerprint(audience: string, signal?: AbortSignal) {
+    const revisionOf = this.#credentials.fingerprintRevision;
+    if (!revisionOf || this.#activeLogin || this.#revoking || this.#disposed) return undefined;
+    const generation = this.#generation;
+    let revision = revisionOf();
+    let expiresAt: number | undefined;
+    if (!revision) return undefined;
+    const assertCurrent = () => {
+      if (!revision || this.#activeLogin || this.#revoking || this.#disposed || this.#generation !== generation || revisionOf() !== revision
+        || expiresAt !== undefined && expiresAt <= this.#now())
+        throw new Error("The native subscription changed.");
+    };
+    const observe = () => { signal?.throwIfAborted(); assertCurrent(); };
+    observe();
+    const original = await this.#credentials.readSerialized(); observe();
+    if (!original) return undefined;
+    const credential = parseCredential(original);
+    if (credential.expiresAt <= this.#now()) return undefined;
+    expiresAt = credential.expiresAt;
+    let principal = credential.subscriptionPrincipal;
+    if (!principal) {
+      const profile = await this.#readSubscriptionProfile(credential.accessToken, signal);
+      observe();
+      if (!profile?.subscriptionPrincipal) return undefined;
+      principal = profile.subscriptionPrincipal;
+      await this.#mutate(async () => {
+        observe();
+        const value = serializeCredential({ ...credential, ...profile });
+        if (!await this.#credentials.compareAndSet({ expected: original, value, expiresAt: credential.expiresAt }))
+          throw new Error("The native subscription changed.");
+        const committed = revisionOf();
+        if (!committed || await this.#credentials.readSerialized() !== value || revisionOf() !== committed) throw new Error("The native subscription changed.");
+        revision = committed; observe();
+      });
+    }
+    observe();
+    return { fingerprint: subscriptionFingerprint(audience, "anthropic-claude", principal), assertCurrent };
   }
 
   async beginLogin(beforeStart?: () => Promise<void>): Promise<ClaudeCodeBrowserLogin> {
@@ -739,10 +781,11 @@ export class ClaudeCodeOAuthAccount {
     const updated: OAuthCredential = {
       ...credential,
       subscriptionType: profile.subscriptionType ?? credential.subscriptionType,
-      rateLimitTier: profile.rateLimitTier ?? credential.rateLimitTier
+      rateLimitTier: profile.rateLimitTier ?? credential.rateLimitTier,
+      subscriptionPrincipal: profile.subscriptionPrincipal
     };
     if (updated.subscriptionType === credential.subscriptionType
-      && updated.rateLimitTier === credential.rateLimitTier) return;
+      && updated.rateLimitTier === credential.rateLimitTier && updated.subscriptionPrincipal === credential.subscriptionPrincipal) return;
     const nextSerialized = serializeCredential(updated);
     await this.#mutate(async () => {
       if (generation !== this.#generation || this.#revoking || this.#disposed) return;
@@ -759,7 +802,7 @@ export class ClaudeCodeOAuthAccount {
   async #readSubscriptionProfile(
     accessToken: string,
     parentSignal?: AbortSignal
-  ): Promise<{ readonly subscriptionType: string | null; readonly rateLimitTier: string | null } | undefined> {
+  ): Promise<{ readonly subscriptionType: string | null; readonly rateLimitTier: string | null; readonly subscriptionPrincipal?: string } | undefined> {
     const bounded = boundedAbort(parentSignal, this.#refreshTimeoutMs);
     try {
       const response = await this.#fetch(PROFILE_URL, {
@@ -780,8 +823,13 @@ export class ClaudeCodeOAuthAccount {
       const subscriptionType = typeof organizationType === "string"
         ? ORGANIZATION_TYPE_TO_SUBSCRIPTION.get(organizationType) ?? null
         : null;
+      const account = isRecord(value["account"]) ? value["account"]["uuid"] : undefined, organization = value["organization"]["uuid"];
+      const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu;
+      const principal = subscriptionType && typeof account === "string" && uuid.test(account) && typeof organization === "string" && uuid.test(organization)
+        ? subscriptionPrincipal(account.toLowerCase(), organization.toLowerCase()) : undefined;
       return {
         subscriptionType,
+        ...(principal ? { subscriptionPrincipal: principal } : {}),
         rateLimitTier: validNullableMetadata(rateLimitTier) && rateLimitTier !== null
           ? rateLimitTier
           : null
@@ -982,9 +1030,11 @@ function parseCredential(serialized: string): OAuthCredential {
       "rateLimitTier",
       "refreshToken",
       "scopes",
+      ...(value["subscriptionPrincipal"] === undefined ? [] : ["subscriptionPrincipal"]),
       "subscriptionType",
       "type"
     ])
+    || value["subscriptionPrincipal"] !== undefined && (typeof value["subscriptionPrincipal"] !== "string" || !/^[a-f0-9]{64}$/u.test(value["subscriptionPrincipal"]))
     || !validNullableMetadata(value["subscriptionType"])
     || !validNullableMetadata(value["rateLimitTier"])
     || !validScopes(value["scopes"])) {
@@ -997,6 +1047,7 @@ function parseCredential(serialized: string): OAuthCredential {
     refreshToken: value["refreshToken"],
     expiresAt: value["expiresAt"] as number,
     scopes: [...value["scopes"]],
+    ...(typeof value["subscriptionPrincipal"] === "string" ? { subscriptionPrincipal: value["subscriptionPrincipal"] } : {}),
     subscriptionType: value["subscriptionType"] as string | null,
     rateLimitTier: value["rateLimitTier"] as string | null
   };

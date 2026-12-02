@@ -13,7 +13,7 @@ import {
   View
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { ModelSourceKind, PermissionMode } from "@joko/contracts";
+import { ModelSourceKind, PermissionMode, foldDuplicateSubscriptionModels } from "@joko/contracts";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
@@ -349,7 +349,7 @@ function RootControls({ controls, routes, query, disabled, colors, locale, onQue
           </Pressable>;
         })}
       </>}
-      {routes.map((route) => {
+      {foldDuplicateSubscriptionModels(routes, controls.currentModel && { backendId: controls.backend.backendId, ...controls.currentModel }).map((route) => {
         const sourceKey = JSON.stringify([route.backendId, route.providerId]);
         const showProvider = sourceKey !== previousProvider;
         previousProvider = sourceKey;

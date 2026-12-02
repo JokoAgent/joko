@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexBackendAdapter } from "./adapter.js";
+import { subscriptionFingerprint, subscriptionPrincipal } from "@joko/core";
 import { AppServerHost } from "./host.js";
 import { FakeCodexAppServer, type ScriptedRpcTransport } from "./testing.js";
 import type { CodexHostedAuthenticationAuthority } from "./hosted-authentication.js";
@@ -12,7 +13,7 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())); });
 
 function tokens(account = "owned-account", revision = "initial", subject = "owned-user") {
-  const jwt = `test.${Buffer.from(JSON.stringify({ sub: subject, revision, exp: 4102444800,
+  const jwt = `test.${Buffer.from(JSON.stringify({ iss: "https://auth.openai.com", sub: subject, revision, exp: 4102444800,
     "https://api.openai.com/auth": { chatgpt_account_id: account, chatgpt_plan_type: "pro" } })).toString("base64url")}.not-a-signature`;
   return { id_token: jwt, access_token: jwt, refresh_token: "private-owner-refresh-token", account_id: account };
 }
@@ -36,6 +37,30 @@ function oauth(authority: CodexHostedAuthenticationAuthority) {
 }
 
 describe("original native account authority", () => {
+  it("binds a subscription fingerprint to the pairing, user and workspace across SDK credential refreshes", async () => {
+    const f = await fixture(), audience = "paired-controller";
+    const capture = () => f.adapter.captureSubscriptionFingerprint("openai", audience);
+    const original = await capture();
+    const request = new AbortController(), retained = await f.adapter.captureSubscriptionFingerprint("openai", audience, request.signal);
+    request.abort(); expect(() => retained!.assertCurrent()).not.toThrow();
+    expect(original?.fingerprint).toBe(subscriptionFingerprint(audience, "openai-chatgpt", subscriptionPrincipal("owned-user", "owned-account")!));
+    expect((await f.adapter.captureSubscriptionFingerprint("openai", "another-pair"))?.fingerprint).not.toBe(original?.fingerprint);
+    expect(await f.adapter.captureSubscriptionFingerprint("unknown-provider", audience)).toBeUndefined();
+    await writeFile(f.authPath, JSON.stringify({ tokens: tokens("owned-account", "refreshed-access") }));
+    expect(() => original!.assertCurrent()).toThrow();
+    const refreshed = await capture(); expect(refreshed?.fingerprint).toBe(original?.fingerprint);
+    f.fake.account = { type: "apiKey" };
+    expect(await capture()).toBeUndefined(); expect(() => refreshed!.assertCurrent()).toThrow();
+    f.fake.account = { type: "chatgpt" };
+    await writeFile(f.authPath, JSON.stringify({ tokens: tokens("owned-account", "new-login", "other-user") }));
+    expect(() => refreshed!.assertCurrent()).toThrow();
+    expect((await capture())?.fingerprint).not.toBe(refreshed?.fingerprint);
+    for (const subject of ["", "person@example.org"]) {
+      await writeFile(f.authPath, JSON.stringify({ tokens: tokens("owned-account", "partial", subject) }));
+      expect(await capture()).toBeUndefined();
+    }
+    await writeFile(f.authPath, JSON.stringify({ OPENAI_API_KEY: "private-test-key" })); expect(await capture()).toBeUndefined();
+  });
   it.each(["gpt-6.2-sol", "unlisted-future-model"])("projects native context for %s on the original account", async slug => {
     const f = await fixture();
     f.fake.modelList = [{ ...f.fake.modelList[0]!, id: "catalog-sol", model: slug, displayName: "GPT-6.2 Sol" }];

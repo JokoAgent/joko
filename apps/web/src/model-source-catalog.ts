@@ -7,7 +7,8 @@ export function projectModelSourceView(source: ModelSourceDescriptor | undefined
     : source.kind === ModelSourceKind.SHARE ? "share" : source.kind === ModelSourceKind.GROUP ? "group" : undefined;
   if (!kind || !source.displayName || !Number.isSafeInteger(source.groupMemberCount) || source.groupMemberCount < 0) return undefined;
   return { kind, displayName: source.displayName, nodeId: source.nodeId, nodeName: source.nodeName,
-    nativeAdapterKind: source.nativeAdapterKind, groupMemberCount: source.groupMemberCount, grouped: source.grouped };
+    nativeAdapterKind: source.nativeAdapterKind, groupMemberCount: source.groupMemberCount, grouped: source.grouped,
+    ...(kind === "device" ? { duplicateSubscriptionSource: source.duplicateSubscriptionSource, coveredSubscriptionSource: source.coveredSubscriptionSource } : {}) };
 }
 
 /** Every display row retains its complete route; names and model IDs never

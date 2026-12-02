@@ -10,6 +10,10 @@ import { OperationalStore, SessionRuntimeHandoffStore } from "@joko/store";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { BackendInstanceRegistry } from "./backend-instance-registry.js";
+import type { OrchestratorApplication } from "./application.js";
+import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
+import { registerConnectServices } from "./connect-services.js";
+import { modelRoutingEnabled, writeBackendModelAccess } from "./backend-model-access.js";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import { ProviderGroupRuntime, providerGroupDefaultMember, type ProviderGroupRuntimeOptions } from "./provider-group-runtime.js";
 import { SessionHost } from "./session-host.js";
@@ -17,12 +21,14 @@ import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { defaultScheduleExtensionSnapshot, withScheduleExtensionSnapshot } from "./schedule-extensions.js";
 import { ProviderGroupService } from "./provider-group-service.js";
 import { providerGroupQuota } from "./provider-group-quota.js";
-import { createClient, createRouterTransport } from "@connectrpc/connect";
+import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { createProviderGroupConnectService } from "./provider-group-connect-service.js";
 import { isOfficialOpenAiKeyModel, localOpenAiPoolKey, type LocalOpenAiAccountIdentity } from "./local-openai-pool.js";
 import { ProviderGroupRemoteRouter } from "./provider-group-remote.js";
 import { toProtoQueueItem } from "./proto-mapper.js";
+import { taskProviderRoutes } from "./task-model-group-provider-routes.js";
+import { configuredPublicProviderFamily } from "./public-provider-family.js";
 import { mkdtemp } from "./test-paths.js";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -42,6 +48,7 @@ async function fixture(taskModels = false, openAiAccount?: (backend: string, pro
   const sources = { groupCatalog: () => [], installGroupSwitch: () => {}, installGroupStore: () => {}, sourceKind: () => undefined } as unknown as HostedAgentSources;
   const groups = new ProviderGroupRuntime({ store, registry, sources, nodeId: "group-node", nodeName: () => "This node", ownerGeneration: () => "owner-1",
     now: () => Date.now(), ...(openAiAccount ? { openAiAccount } : {}),
+    taskModelEnabled: (backendId, providerId, modelId) => modelRoutingEnabled(store, backendId, providerId, modelId),
     sessions: host.providerGroupSessionPort(), readAccountUsage, activeTurns: (backend, provider) => host.activeProviderTurns(backend, provider), assertRemoteAllowed: () => {} }); host.installProviderGroupRuntime(groups);
   await host.registerTarget({ id: "target", backendId: first.id, displayName: "Workspace", workspaceRoot: root, managed: false, trusted: true });
   const connection = store.createConnection({ id: "controller", name: "Owner", authKeyDigest: "digest" });
@@ -52,6 +59,43 @@ async function fixture(taskModels = false, openAiAccount?: (backend: string, pro
   return { root, store, host, groups, registry, first, second, key, members, create, send, connection };
 }
 const prompt = (text: string): PromptInput => ({ text, images: [], files: [], mentions: [], disposition: "prompt" });
+
+it("refreshes the authenticated controller's cold model sources on its first group list or preview and fences a revoked read", async () => {
+  const f = await fixture(true), group = taskModelGroup(f, contract.TaskModelGroupStrategy.ROUND_ROBIN);
+  const key = "task-model-first-open-key", controller = f.store.createConnection({ id: "group-list-connection", deviceId: "group-list-device",
+    device: { defaultName: "Picker", kind: "web", platform: "web" }, name: "Picker", authKeyDigest: digestAuthKey(key) });
+  let ready = false;
+  const directory = f.groups.sources.bind(f.groups);
+  vi.spyOn(f.groups, "sources").mockImplementation(() => directory().map(source => ({ ...source, available: ready })));
+  const refresh = vi.fn(async (connection: typeof controller) => {
+    expect([connection.id, connection.deviceId]).toEqual([controller.id, controller.deviceId]);
+    ready = true;
+  });
+  const application = { config: { publicOrigin: "http://127.0.0.1" }, store: f.store, sessionHost: f.host, adapters: f.registry.availableAdapters(),
+    connections: new ConnectionManager(f.store), providerGroups: f.groups, hostedAgentSources: { refresh } } as unknown as OrchestratorApplication;
+  const client = createClient(contract.ProviderGroupService, createRouterTransport(router => registerConnectServices(router, application)));
+  const auth = { headers: { authorization: `Bearer ${key}` } };
+  await expect(client.listTaskModelGroups({})).rejects.toMatchObject({ code: Code.Unauthenticated });
+  expect(refresh).not.toHaveBeenCalled();
+  expect((await client.listTaskModelGroups({}, auth)).sources.find(row => row.source?.backendId === group.text.backendId
+    && row.source.modelId === group.text.modelId)?.available).toBe(true);
+  ready = false;
+  expect((await client.previewTaskModelGroup({ selection: group.selection() }, auth)).selected?.source).toEqual(group.text);
+  expect(refresh).toHaveBeenCalledTimes(2);
+
+  const list = vi.spyOn(f.groups.taskModels, "list");
+  let markRefreshStarted!: () => void;
+  let finishRefresh!: () => void;
+  const refreshStarted = new Promise<void>(resolve => { markRefreshStarted = resolve; });
+  const refreshFinished = new Promise<void>(resolve => { finishRefresh = resolve; });
+  refresh.mockImplementationOnce(() => { markRefreshStarted(); return refreshFinished; });
+  const request = client.listTaskModelGroups({}, auth);
+  await refreshStarted;
+  f.store.revokeConnection(controller.id);
+  finishRefresh();
+  await expect(request).rejects.toMatchObject({ code: Code.Unauthenticated });
+  expect(list).not.toHaveBeenCalled();
+});
 
 it("admits only authenticated official Responses API keys for the requested wire model", () => {
   const key = { enabled: true, authenticationState: "authenticated", kind: "custom_endpoint", credentialOrigin: "https://api.openai.com",
@@ -232,6 +276,83 @@ it("rotates across exact accounts and Backends after first input, and binds the 
   expect(f.store.getSession(exact).descriptor).toMatchObject({ backendId: f.first.id, providerId: "test", modelId: "text" });
 });
 
+it("selects a live brand route directly or as one slot in a manual group and rechecks the original member at admission", async () => {
+  const f = await fixture(true, undefined, "third-backend");
+  const directory = f.groups.sources.bind(f.groups);
+  let secondEffort = false;
+  vi.spyOn(f.groups, "sources").mockImplementation(() => directory().map(source => source.providerId === "test" && source.backendId !== "third-backend"
+    ? { ...source, brand: "openai", providerName: "OpenAI", models: [
+      ...source.models.map(model => secondEffort && source.backendId === f.second.id ? { ...model, thinkingLevels: [...model.thinkingLevels, "catalog-extra"] } : model),
+      { ...source.models[0]!, modelId: "speech-only", declaredOutputModalities: ["audio"] }
+    ] } : source));
+  const owner = createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(contract.ProviderGroupService,
+    createProviderGroupConnectService(f.groups.connectOptions(() => ({ id: "owner", management: true, trust: "owner", assertCurrent() {} }))))));
+  const list = await owner.listTaskModelGroups({});
+  expect(list.config?.groups).toHaveLength(0);
+  expect(list.sources.some(row => row.source?.modelId === "speech-only")).toBe(false);
+  const automatic = list.automaticGroups.find(group => group.candidates[0]?.source?.modelId === "text")!;
+  const route = automatic.candidates[0]!.source!;
+  expect(route).toMatchObject({ providerRouteId: "provider-family/openai", backendId: "", providerId: "", modelId: "text" });
+  expect((await owner.previewTaskModelGroup({ selection: { groupId: automatic.groupId, expectedRevision: 0n } })).selected?.source?.backendId).toBe(f.first.id);
+  const concrete = (backendId: string) => list.sources.find(row => row.source?.backendId === backendId && row.source.providerId === "test" && row.source.modelId === "text")!.source!;
+  const saved = await owner.saveTaskModelGroups({ expectedRevision: 0n, groups: [{ groupId: "manual", name: "Manual", effortId: "catalog-extra", strategy: contract.TaskModelGroupStrategy.ROUND_ROBIN,
+    candidates: [{ source: route }, { source: concrete(f.first.id) }, { source: concrete("third-backend") }] }] });
+  const selection = message(contract.TaskModelGroupSelectionSchema, { groupId: "manual", expectedRevision: saved.config!.revision });
+  secondEffort = true;
+  expect(await owner.previewTaskModelGroup({ selection })).toMatchObject({ effortId: "catalog-extra", selected: { source: { backendId: f.second.id } } });
+  secondEffort = false;
+  const captured = (await f.groups.taskModels.resolve(selection, { signal: new AbortController().signal }))!;
+  const access = (backendId: string, enabled: boolean) => writeBackendModelAccess(f.store, backendId,
+    message(contract.BackendModelAccessUpdateSchema, { providerId: "test", modelId: "text", enabled }));
+  access(f.first.id, false);
+  expect(() => captured.assertCurrent()).toThrow();
+  expect((await owner.previewTaskModelGroup({ selection })).selected?.source?.backendId).toBe(f.second.id);
+  access(f.first.id, true);
+  const id = (await f.host.createSession({ operationId: "create-provider-family", connection: f.connection, targetId: "target", title: "Grouped",
+    taskModelGroup: selection, providerId: "test", modelId: "text", permissionMode: "ask", planMode: false, fastMode: false })).value.sessionId;
+  expect(f.groups.taskModels.binding(id)).toMatchObject({ source: { backendId: f.first.id }, selectedSlot: { providerRouteId: route.providerRouteId } });
+  const input = f.send(id, "run-on-first-source");
+  await until(() => f.store.getQueueItem(input.queueItemId).state === "completed");
+  expect((await owner.previewTaskModelGroup({ selection })).selected?.source?.backendId).toBe("third-backend");
+  access(f.first.id, false); access(f.second.id, false);
+  const refreshed = await owner.listTaskModelGroups({});
+  expect(refreshed.sources.find(row => row.source?.providerRouteId === route.providerRouteId && row.source?.modelId === route.modelId)?.available).toBe(false);
+  expect((await owner.previewTaskModelGroup({ selection })).selected?.source?.backendId).toBe("third-backend");
+  expect(f.store.getSession(id).descriptor.backendId).toBe(f.first.id);
+});
+
+it("keeps unique paired models and unknown or shared accounts while removing a proven duplicate for the common model", async () => {
+  const f = await fixture(true), base = f.groups.sources().find(source => source.backendId === f.first.id && source.providerId === "test")!;
+  const model = base.models[0]!, proof = "1".repeat(64), sharedModel = { ...model, modelId: "chatgpt/common" };
+  const local = { ...base, brand: "openai", subscriptionSourceKey: proof, models: [sharedModel] };
+  const paired = { ...local, key: "paired", kind: "device" as const, models: [{ ...model, modelId: "common" }, { ...model, modelId: "unique" }] };
+  const unknown = { ...paired, key: "unknown", subscriptionSourceKey: undefined, models: [sharedModel] };
+  const share = { ...paired, key: "share", kind: "share" as const, models: [sharedModel] };
+  const custom = { ...unknown, key: "custom", providerName: "OpenAI", brand: undefined };
+  const routes = [...taskProviderRoutes([paired, unknown, share, custom, local], () => true).values()];
+  expect(routes.find(route => route.reference.modelId === "common")?.members.map(member => member.source.key)).toEqual([base.key, "unknown", "share"]);
+  expect(routes.find(route => route.reference.modelId === "unique")?.members.map(member => member.source.key)).toEqual(["paired"]);
+  expect([...taskProviderRoutes([paired, local], (source, model) => source !== paired || model.modelId !== "unique").values()].every(route => !route.listed)).toBe(true);
+  const only = [...taskProviderRoutes([paired, local], source => source !== local).values()].find(route => route.reference.modelId === "common");
+  expect(only?.members.map(member => member.source.key)).toEqual(["paired"]);
+  vi.spyOn(f.groups, "sources").mockReturnValue([paired, local]);
+  const scoped = await f.groups.taskModels.resolve(message(contract.TaskModelGroupSelectionSchema, { groupId: only!.groupId }), {
+    signal: new AbortController().signal, accepts: source => source.key === "paired" });
+  expect(scoped?.source.key).toBe("paired");
+  const differentiated = { ...paired, models: [{ ...sharedModel, supportsFastMode: true, thinkingLevels: [...sharedModel.thinkingLevels, "extended"] }] };
+  for (const extra of [differentiated, { ...paired, agentKind: "pi", models: [sharedModel] }]) {
+    const common = [...taskProviderRoutes([extra, local], () => true).values()].find(route => route.reference.modelId === "common");
+    expect(common?.members.map(member => member.source.key)).toEqual([base.key, "paired"]);
+  }
+  const settings = { id: "my-custom-id", baseUrl: "https://api.openai.com/v1", api: "openai-responses" as const, models: [{ id: "common" }] };
+  expect(configuredPublicProviderFamily(settings)).toBe("openai");
+  expect(configuredPublicProviderFamily({ ...settings, baseUrl: "https://api.z.ai/api/anthropic" })).toBe("zai");
+  expect(configuredPublicProviderFamily({ ...settings, baseUrl: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1" })).toBe("alibaba");
+  expect(configuredPublicProviderFamily({ ...settings, id: "openai", baseUrl: "https://custom.example/v1" })).toBeUndefined();
+  expect(configuredPublicProviderFamily({ ...settings, baseUrl: "http://127.0.0.1:1234/v1" })).toBeUndefined();
+  expect(configuredPublicProviderFamily({ ...settings, models: [...settings.models, { id: "elsewhere", baseUrl: "https://custom.example/v1" }] })).toBeUndefined();
+});
+
 function groupedScheduleSnapshot(fallback?: { providerId: string; modelId: string; effort?: string }) {
   return withScheduleExtensionSnapshot({ taskModelGroupId: "work", permissionMode: "ask", planMode: false,
     useWorktree: false, refreshWorktreeRemote: false, extraDirectoryIds: [], ...fallback }, defaultScheduleExtensionSnapshot());
@@ -304,6 +425,46 @@ it("keeps a bound group Schedule on its current task even when the saved fallbac
     await until(() => item()?.state === "completed");
     expect(f.store.getSession(session.id).descriptor.backendId).toBe(f.first.id);
   } finally { scheduler.stop(); }
+});
+
+it("rechecks a member's exact route after catalog discovery and before admitting new group work", async () => {
+  const f = await fixture(), member = f.members.find(row => row.backendId === f.second.id)!;
+  const config = f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members: [member] }, 0n);
+  const access = (enabled: boolean) => writeBackendModelAccess(f.store, member.backendId,
+    message(contract.BackendModelAccessUpdateSchema, { providerId: member.providerId, modelId: "text", enabled }));
+  const catalog = () => f.groups.sharedProvider(f.key.backendId, f.key.providerId)!;
+  const original = (await f.create("original-group-work")).value.sessionId;
+  const binding = f.store.getSession(original).descriptor.binding;
+  const captured = catalog();
+  expect(captured.models.map(model => model.modelId)).toContain("text");
+  const described = await f.second.describe();
+  const added = { ...described.models.find(model => model.modelId === "text")!, modelId: "newly-listed", contextWindow: 124_000 };
+  vi.spyOn(f.second, "describe").mockResolvedValueOnce({ ...described, models: [...described.models, added] });
+  await f.registry.refresh(f.second.id);
+  expect(catalog().models).toContainEqual(added);
+  const pending = await f.groups.service.assignBeforeStart({ sessionId: "pending-group-work", agentKind: "fake",
+    profile: { ...f.key, modelId: "text", fastMode: false } }, new AbortController().signal);
+  expect(pending?.member.backendId).toBe(f.second.id);
+
+  access(false);
+  expect(catalog().models.map(model => model.modelId)).toEqual(["newly-listed"]);
+  // The provider stays connected for admitted work while the pending model selection is retired.
+  expect(captured.assertCurrent).not.toThrow();
+  expect(() => pending!.assertCurrent()).toThrow();
+  pending!.release();
+  await expect(f.create("new-work-without-an-enabled-member")).rejects.toThrow();
+  expect(f.store.getSession(original).descriptor.binding).toEqual(binding);
+  const existingTurn = f.send(original, "keep-original-group-work");
+  await until(() => f.store.getQueueItem(existingTurn.queueItemId).state === "completed");
+  expect(f.store.getSession(original).descriptor.binding).toEqual(binding);
+
+  const fallback = f.members.find(row => row.backendId === f.first.id)!;
+  f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members: [member, fallback] }, config.revision);
+  const fresh = (await f.create("new-work-with-an-enabled-member")).value.sessionId;
+  expect(f.groups.store.binding(fresh)?.backendId).toBe(f.first.id);
+  access(true);
+  const restored = (await f.create("restored-route")).value.sessionId;
+  expect(f.groups.store.binding(restored)?.backendId).toBe(f.second.id);
 });
 
 it("shares smooth Provider group weights between authenticated peer reservations and local Session creation without counting catalog reads or replays", async () => {

@@ -17,6 +17,7 @@ import { isLocalOpenAiPool, type LocalOpenAiPools } from "./local-openai-pool.js
 
 export interface ProviderGroupPrincipal {
   readonly id: string; readonly trust: "owner"; readonly management: boolean; assertCurrent(): void;
+  refreshTaskModelSources?(): Promise<void>;
 }
 export interface ProviderGroupConnectOptions {
   readonly service: ProviderGroupService; readonly usage: ProviderGroupUsage;
@@ -79,6 +80,12 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
     if (!options.taskModels) throw new ConnectError("Task model groups are unavailable.", Code.Unimplemented);
     return options.taskModels;
   };
+  const liveTaskModels = async (principal: ProviderGroupPrincipal) => {
+    const groups = taskModels();
+    await principal.refreshTaskModelSources?.();
+    principal.assertCurrent();
+    return groups;
+  };
   return {
     getLocalOpenAiPool: (request, context) => invoke(context, true, async principal => {
       if (!options.localOpenAiPools) throw new ConnectError("Local account pooling is unavailable.", Code.Unimplemented);
@@ -89,12 +96,12 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
       const pool = options.localOpenAiPools.set(key(request.target, principal), key(request.source, principal), request.included, request.expectedRevision);
       return create(contract.SetLocalOpenAiPoolMemberResponseSchema, { pool });
     }),
-    listTaskModelGroups: (_request, context) => invoke(context, true, async () => taskModels().list()),
+    listTaskModelGroups: (_request, context) => invoke(context, true, async principal => (await liveTaskModels(principal)).list()),
     saveTaskModelGroups: (request, context) => invoke(context, true, async () =>
       create(contract.SaveTaskModelGroupsResponseSchema, { config: taskModels().save(request.expectedRevision, request.groups) })),
-    previewTaskModelGroup: (request, context) => invoke(context, true, async () => {
+    previewTaskModelGroup: (request, context) => invoke(context, true, async principal => {
       if (!request.selection) throw new ConnectError("A model group selection is required.", Code.InvalidArgument);
-      return await taskModels().preview(request.selection, context.signal);
+      return (await liveTaskModels(principal)).preview(request.selection, context.signal);
     }),
     getTaskModelGroupSwitch: (request, context) => invoke(context, true, async () => {
       identity(request.sessionId);

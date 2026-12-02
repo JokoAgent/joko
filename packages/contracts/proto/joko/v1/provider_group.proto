@@ -42,6 +42,8 @@ message TaskModelGroupSourceRef {
   string backend_id = 2;
   string provider_id = 3;
   string model_id = 4;
+  // Owner-generated provider route and logical model. Concrete Backend and Provider are selected at admission.
+  optional string provider_route_id = 5;
 }
 message TaskModelGroupCandidate {
   TaskModelGroupSourceRef source = 1;
@@ -83,6 +85,8 @@ message ListTaskModelGroupsRequest {}
 message ListTaskModelGroupsResponse {
   TaskModelGroupConfig config = 1;
   repeated TaskModelGroupSource sources = 2;
+  // Live per-model provider routes. These groups are selectable and never saved as user configuration.
+  repeated TaskModelGroup automatic_groups = 3;
 }
 message SaveTaskModelGroupsRequest {
   uint64 expected_revision = 1;

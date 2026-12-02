@@ -2,7 +2,7 @@ import { Code, ConnectError, createClient, type Interceptor, type Transport } fr
 import { encodeModelSpeed } from "@joko/contracts";
 import { createProviderAccountResetApi } from "@joko/connection-transport";
 import { streamTaskActivity } from "@joko/connection-transport";
-import { ProviderGroupService, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
+import { ProviderGroupService, selectableTaskModelGroupConfig, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
 import type { MobileTaskModelGroupCatalog, MobileTaskModelGroupChoice, MobileTaskModelGroupMedia } from "./mobile-task-model-groups";
 import { readSessionArchivePreview, type SessionArchivePreview } from "@joko/contracts";
 import { mobileMediaByteCache } from "./mobile-media-byte-cache";
@@ -1596,7 +1596,7 @@ function validRemoteDesktopDisplayModes(modes: readonly RemoteDesktopDisplayMode
 
 async function listTaskModelGroups(credential: PairedCredential, signal?: AbortSignal): Promise<MobileTaskModelGroupCatalog | undefined> {
   try {
-    const { config } = await createClient(ProviderGroupService, credentialTransport(credential)).listTaskModelGroups({}, options(signal));
+    const config = selectableTaskModelGroupConfig(await createClient(ProviderGroupService, credentialTransport(credential)).listTaskModelGroups({}, options(signal)));
     signal?.throwIfAborted();
     return config ? { revision: config.revision.toString(), groups: config.groups.map(group => ({ id: group.groupId, name: group.name })) } : undefined;
   } catch (error) {

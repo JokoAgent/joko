@@ -48,6 +48,7 @@ import { resolveModelSpeed } from "../model-speed.js";
 import { isConversationModel, isRoutableConversationModel } from "../model-capabilities.js";
 import { applyProviderDisplayOrder } from "../provider-display-order.js";
 import { modelSourceLabel, modelSourceSelectable } from "../model-source-catalog.js";
+import { foldDuplicateSubscriptionModels } from "@joko/contracts";
 import { placeModelPickerConfigFlyout, type ModelPickerConfigFlyoutRect } from "./model-picker-config-flyout.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, Tip, cx, CheckboxControl } from "./ui.js";
@@ -285,8 +286,10 @@ export function ModelPicker({
       const providerId = rail.slice("provider:".length);
       return [...favoriteRows, ...regularRows].filter((row) => providerPreferenceKey(row.model.backendId, row.model.providerId) === providerId && matches(row));
     }
-    return [...favoriteRows, ...regularRows].filter(matches);
-  }, [favoriteRows, query, rail, regularRows]);
+    const regular = regularRows.filter(matches);
+    const listed = new Set(foldDuplicateSubscriptionModels(regular.map(row => row.model), value));
+    return [...favoriteRows.filter(matches), ...regular.filter(row => listed.has(row.model))];
+  }, [favoriteRows, query, rail, regularRows, value]);
 
   const rowsByKey = useMemo(() => new Map(filteredRows.map((row) => [row.key, row] as const)), [filteredRows]);
   const activeIndex = Math.max(0, filteredRows.findIndex((row) => row.key === activeRowKey));

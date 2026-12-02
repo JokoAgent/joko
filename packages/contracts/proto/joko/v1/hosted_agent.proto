@@ -86,6 +86,11 @@ message HostedAgentProviderCatalog {
   HostedAgentModelAccess model_access = 9;
   // Only an authenticated management catalog includes selectable metadata.
   repeated ModelDescriptor manageable_models = 10;
+  // Only for the original authenticated service peer. Scoped to its controller,
+  // this identifies an equal subscription and conveys no execution permission.
+  string subscription_fingerprint = 11;
+  // Recognized public Provider family validated against the native configuration.
+  string public_provider_family = 12;
 }
 message HostedAgentBackendCatalog {
   string backend_id = 1;

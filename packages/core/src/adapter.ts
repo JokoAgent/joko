@@ -700,6 +700,10 @@ export interface BackendAdapter {
   describe(): Promise<BackendDescriptor>;
   /** Service-private account proof for a deferred native subscription effect. */
   captureNativeSubscriptionAuthority?(providerId: string, signal?: AbortSignal): Promise<NativeSubscriptionAuthority | undefined>;
+  /** Account equality within one authorized pairing audience. Issuers retain credentials and identities locally. */
+  captureSubscriptionFingerprint?(providerId: string, audience: string, signal?: AbortSignal): Promise<{
+    readonly fingerprint: string; assertCurrent(): void;
+  } | undefined>;
   /** Optional native-account inference; never borrows a product Session or its tools. */
   inferNativeText?(input: NativeTextInferenceInput): Promise<string>;
   /** A prepared remote registration has a live source but no stored Target yet. */

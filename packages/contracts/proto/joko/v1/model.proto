@@ -179,6 +179,8 @@ message ModelDescriptor {
   ModelPriceQuote owner_price_override = 37;
   // Reported model capacity, independent from the configured working window.
   optional uint64 context_window_max_tokens = 38;
+  // An absent value leaves tool support unknown for this exact route.
+  optional bool supports_tools = 39;
 }
 
 // Absence means no tariff metadata; a present empty list withdraws all tariffs.
@@ -222,6 +224,17 @@ message ModelSourceDescriptor {
   // A member is retained for existing tasks, but offered through its group
   // when selecting a source for new work. Saved favorites are not deleted.
   bool grouped = 7;
+  // Another eligible source for the same subscription covers this model's controls.
+  // Its original route stays addressable by existing tasks and device-specific choices.
+  ModelSourceRoute duplicate_subscription_source = 8;
+  // When this is the current task's route, it can also represent this other source without losing controls.
+  ModelSourceRoute covered_subscription_source = 9;
+}
+
+message ModelSourceRoute {
+  string backend_id = 1;
+  string provider_id = 2;
+  string model_id = 3;
 }
 
 message ModelModalityValues { repeated string values = 1; }

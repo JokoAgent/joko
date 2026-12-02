@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { chmod, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { validateHeaderValue } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { subscriptionFingerprint, subscriptionPrincipal } from "@joko/core";
 
 import {
   provisionManagedCatalog,
@@ -17,6 +18,7 @@ import { isSameOriginModelEndpoint } from "@joko/core";
 import { operationBodyHash, type OperationalStore } from "@joko/store";
 
 import { CredentialVault, type EncryptedCredential } from "./credential-vault.js";
+import { configuredPublicProviderFamily } from "./public-provider-family.js";
 import { isOwnedGgufProvider } from "./managed-gguf-provider.js";
 import { isOwnedProvider as isOwnedOllamaProvider } from "./local-model-runtime-coordinator.js";
 import { setupCredentialHttpsEndpoint } from "./setup-credential-exchange.js";
@@ -1363,6 +1365,15 @@ export class ProviderCatalogManager {
     return this.#entries.has(managedProviderKey(backendId, providerId));
   }
 
+  publicProviderFamily(backendId: string, providerId: string): string | undefined {
+    this.#assertInitialized();
+    const managed = this.#entries.get(managedProviderKey(backendId, providerId));
+    if (managed) return configuredPublicProviderFamily(managed.provider);
+    const native = backendId === this.#nativeBackendId ? this.#nativeEntries.get(providerId) : undefined;
+    if (native?.kind === "subscription" && providerId === "openai-codex") return "openai";
+    return native?.runtimeProvider && configuredPublicProviderFamily(native.runtimeProvider);
+  }
+
   localPiOpenAiSubscriptionGeneration(backendId: string, providerId: string, modelId: string): string | undefined {
     if (backendId !== this.#nativeBackendId || providerId !== "openai-codex" || this.hasManagedProvider(backendId, providerId)
       || !this.#providerEnabled(backendId, providerId) || !this.#modelEnabled(backendId, providerId, modelId)) return undefined;
@@ -1372,6 +1383,33 @@ export class ProviderCatalogManager {
     const credential = this.#credentials.find(native.credentialReferenceId);
     return credential?.configured && this.#nativeDescriptor(native).authenticationState === "authenticated"
       ? [native.version, credential.generation].join("/") : undefined;
+  }
+
+  async capturePiSubscriptionFingerprint(backendId: string, providerId: string, audience: string, signal?: AbortSignal) {
+    if (backendId !== this.#nativeBackendId || providerId !== "openai-codex" || this.hasManagedProvider(backendId, providerId)
+      || !this.#providerEnabled(backendId, providerId)) return undefined;
+    const identity = this.describeProviderAccountUsage(providerId);
+    const reference = this.#nativeEntries.get(providerId)?.credentialReferenceId;
+    const generation = reference && this.#credentials.find(reference)?.generation;
+    if (!identity || !reference || !generation) return undefined;
+    const assertCurrent = () => {
+      if (!this.#providerEnabled(backendId, providerId) || this.hasManagedProvider(backendId, providerId)
+        || this.#nativeEntries.get(providerId)?.credentialReferenceId !== reference || this.#credentials.find(reference)?.generation !== generation
+        || !sameProviderAccountUsageIdentity(this.describeProviderAccountUsage(providerId), identity)) throw new Error("The native subscription changed.");
+    };
+    signal?.throwIfAborted(); assertCurrent();
+    const principal = await this.useProviderAccountUsageCredential(identity, async ({ accessToken, accountId }) => {
+      if (!accountId || accessToken.length > 64 * 1024) return undefined;
+      const parts = accessToken.split(".");
+      if (parts.length !== 3 || !parts.every(part => /^[A-Za-z0-9_-]+$/u.test(part))) return undefined;
+      let claims: unknown;
+      try { claims = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8")); } catch { return undefined; }
+      if (!isRecord(claims) || claims.iss !== "https://auth.openai.com") return undefined;
+      const auth = claims["https://api.openai.com/auth"];
+      return isRecord(auth) && auth["chatgpt_account_id"] === accountId ? subscriptionPrincipal(claims.sub, accountId) : undefined;
+    }).catch(() => { assertCurrent(); return undefined; });
+    signal?.throwIfAborted(); assertCurrent();
+    return principal ? { fingerprint: subscriptionFingerprint(audience, "openai-chatgpt", principal), assertCurrent } : undefined;
   }
 
   listManaged(backendId: string): readonly ProviderDescriptor[] {

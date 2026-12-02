@@ -5,6 +5,40 @@ import {
 } from "./oauth-account.js";
 
 describe("ClaudeCodeOAuthAccount secret projection", () => {
+  it("derives pairing-scoped equality from the authenticated account and organization UUIDs and retires replaced proofs", async () => {
+    const originalUuid = "12345678-9abc-4def-8012-3456789abcde", org = "23456789-abcd-4efa-8123-456789abcdef";
+    let subject: string | undefined = originalUuid, revision = 1, profileCalls = 0;
+    const login = (token: string) => JSON.stringify({ format: 1, type: "oauth", accessToken: token, refreshToken: "test-refresh", expiresAt: 1_000_000,
+      scopes: ["user:inference", "user:profile"], subscriptionType: "team", rateLimitTier: null });
+    let serialized = login("first-access");
+    const owner = new ClaudeCodeOAuthAccount({ now: () => 1_000, fetch: async (url, init) => {
+      if (url.toString() === "https://platform.claude.com/v1/oauth/token") {
+        return Response.json({ access_token: "refreshed-access", refresh_token: "refreshed-token", expires_in: 3600, scope: "user:inference user:profile" });
+      }
+      expect(url.toString()).toBe("https://api.anthropic.com/api/oauth/profile");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + JSON.parse(serialized).accessToken); profileCalls++;
+      return Response.json({ account: { uuid: subject, email: "private@example.org" }, organization: { uuid: org, organization_type: "claude_team" } });
+    }, credentials: { fingerprintRevision: () => String(revision), readSerialized: async () => serialized,
+      compareAndSet: async input => { if (serialized !== input.expected) return false; serialized = input.value; revision++; return true; },
+      restoreExact: async () => false, deleteExact: async () => false } });
+    try {
+      const capture = () => owner.captureSubscriptionFingerprint("pair");
+      const first = await capture(); expect(first?.fingerprint).toMatch(/^[a-f0-9]{64}$/u);
+      const request = new AbortController(), retained = await owner.captureSubscriptionFingerprint("pair", request.signal);
+      request.abort(); expect(() => retained!.assertCurrent()).not.toThrow();
+      expect((await capture())?.fingerprint).toBe(first?.fingerprint); expect(profileCalls).toBe(1);
+      expect((await owner.captureSubscriptionFingerprint("another-pair"))?.fingerprint).not.toBe(first?.fingerprint);
+      expect(serialized).not.toContain(originalUuid); expect(serialized).not.toContain("private@example.org");
+      expect((await owner.readAccount(true)).authenticated).toBe(true);
+      await vi.waitFor(() => expect(JSON.parse(serialized)).toMatchObject({ accessToken: "refreshed-access", subscriptionPrincipal: expect.any(String) }));
+      expect(() => first!.assertCurrent()).toThrow();
+      const refreshed = await capture(); expect(refreshed?.fingerprint).toBe(first?.fingerprint);
+      subject = "3456789a-bcde-4fab-8234-56789abcdef0"; serialized = login("other-member"); revision++;
+      expect(() => refreshed!.assertCurrent()).toThrow(); expect((await capture())?.fingerprint).not.toBe(first?.fingerprint);
+      subject = undefined; serialized = login("no-subject"); revision++;
+      expect(await capture()).toBeUndefined();
+    } finally { await owner.dispose(); }
+  });
   it("retains every observed token for the lifetime of the account owner", async () => {
     let serialized: string | undefined;
     const credentials: ClaudeCodeCredentialPort = {

@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { mergeExtensionCardFormValues, omitExtensionCardFormPreview, readExtensionCardForm, readExtensionCardFormChange, extensionCardFormValuesToEntries,
   readMailCard, trackExtensionCardFormDelivery, releaseExtensionCardFormDelivery, type ExtensionCard as Card } from "@joko/contracts";
-import { ExtensionAuthorizationPhase, EXTENSION_OAUTH_CARD_ACTION, encodeModelSpeed, readExtensionCardModelPickers,
+import { ExtensionAuthorizationPhase, EXTENSION_OAUTH_CARD_ACTION, encodeModelSpeed, readExtensionCardModelPickers, selectableTaskModelGroupConfig,
   type AppDefaultModelRouteValue, type ExtensionCardModelPicker, type TaskModelGroupConfig } from "@joko/contracts";
 import { resolveExtensionCardMedia, extensionCardPosterMedia, extensionCardInlineImages, mailPreviewImages } from "@joko/contracts";
 import type { AppController } from "../controller.js";
@@ -137,7 +137,8 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
   useEffect(() => {
     if (!activePicker || !groupApi) return;
     const abort = new AbortController();
-    void groupApi.list(abort.signal).then(result => { if (!abort.signal.aborted && result.config) setGroups({ picker: activePicker, api: groupApi, config: result.config }); }).catch(() => {});
+    void groupApi.list(abort.signal).then(result => { const config = selectableTaskModelGroupConfig(result);
+      if (!abort.signal.aborted && config) setGroups({ picker: activePicker, api: groupApi, config }); }).catch(() => {});
     return () => abort.abort();
   }, [activePicker, groupApi]);
   const act = async (actionId: string, promptText = "", choice?: { picker: ExtensionCardModelPicker; model?: AppDefaultModelRouteValue; group?: { groupId: string; expectedRevision: bigint } }): Promise<void> => {

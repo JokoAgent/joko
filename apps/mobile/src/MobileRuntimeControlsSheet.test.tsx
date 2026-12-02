@@ -206,6 +206,33 @@ async function clickText(text: string): Promise<void> {
 }
 
 describe("MobileRuntimeControlsSheet model favorites", () => {
+  it.each(["new task", "existing task"] as const)("retains exact-machine search and selected routes while folding a covered subscription on %s", async surface => {
+    const local = controls.models[0]!;
+    const remote = { ...local, key: "studio-model", backendId: "studio", displayName: "Remote copy",
+      source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.DEVICE, nodeName: "Studio", displayName: "Paid account", nativeAdapterKind: "pi",
+        duplicateSubscriptionSource: local, coveredSubscriptionSource: local }) };
+    const models = [local, remote];
+    if (surface === "new task") {
+      await act(async () => root.render(createElement(MobileNewTaskModelSelector, { models, colors, locale: "en", disabled: false,
+        favorites: undefined, onSelect: async () => {} })));
+      await click("Model");
+    } else await render({ ...controls, models, favorites: [] });
+    const rows = () => Array.from(host.querySelectorAll('button[role="radio"]'), button => button.textContent);
+    expect(rows().some(text => text?.includes("Alpha Model"))).toBe(true);
+    expect(rows().some(text => text?.includes("Remote copy"))).toBe(false);
+    const search = host.querySelector("input")!;
+    await act(async () => { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(search, "Studio"); search.dispatchEvent(new Event("input", { bubbles: true })); });
+    expect(rows().filter(text => text?.includes("Remote copy"))).toHaveLength(1);
+    if (surface === "existing task") {
+      await act(async () => { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+        setter.call(search, ""); search.dispatchEvent(new Event("input", { bubbles: true })); });
+      await render({ ...controls, backend: create(BackendDescriptorSchema, { backendId: remote.backendId }), models, favorites: [],
+        currentModel: { ...controls.currentModel!, route: remote } });
+      expect(rows().filter(text => text?.includes("Remote copy"))).toHaveLength(1);
+      expect(rows().some(text => text?.includes("Alpha Model"))).toBe(false);
+    }
+  });
   it("shows reported capacity separately from the estimated working window in the actual model editor", async () => {
     await render({ ...controls, models: controls.models.map(route => ({ ...route, contextWindowMaxTokens: 1_000_000n, contextWindowSource: "estimated" })) });
     await click("Alpha Model, Saved favorite");

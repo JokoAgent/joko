@@ -1097,6 +1097,12 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     }
   }
 
+  async captureSubscriptionFingerprint(providerId: string, audience: string, signal?: AbortSignal) {
+    this.#assertUsable();
+    if (providerId !== PROVIDER_ID || this.#hostedSubscriptionTransport) return undefined;
+    return this.#oauthAccount?.captureSubscriptionFingerprint(audience, signal);
+  }
+
   async #fetchAccountUsage(signal: AbortSignal): Promise<ProviderAccountUsageSnapshot> {
     const authorization = await this.#oauthAccount?.runtimeAuthorization();
     if (authorization === undefined) throw new Error("Native account usage authorization is unavailable.");

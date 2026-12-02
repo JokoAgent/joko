@@ -61,9 +61,13 @@ export class ProviderGroupRemoteRouter implements ProviderGroupRemoteRouterPort 
     if (!source?.available || !model) throw new ProviderGroupUnavailableError(); source.assertCurrent();
     if (input.profile.fastMode === "ultrafast" && !model.supportsUltrafastMode || input.profile.fastMode === true && !model.supportsFastMode
       || input.profile.effort !== undefined && !model.thinkingLevels.includes(input.profile.effort)) throw new ProviderGroupUnavailableError();
-    const status: ProviderGroupMemberStatus = { member, model, available: true, reachable: true, running: picked.running, quota: picked.quota ? { ...picked.quota } : { limited: false },
-      assertCurrent: (active = signal) => { owner.assertCurrent(); source.assertCurrent(); active.throwIfAborted(); } };
     const profile = { ...input.profile, backendId: member.backendId, providerId: member.providerId, modelId: member.backendId === input.group.backendId ? input.modelId : model.modelId };
+    const status: ProviderGroupMemberStatus = { member, model, available: true, reachable: true, running: picked.running, quota: picked.quota ? { ...picked.quota } : { limited: false },
+      assertCurrent: (active = signal) => {
+        owner.assertCurrent(); source.assertCurrent(); active.throwIfAborted();
+        if (!this.options.directory.modelEnabled(member, profile.modelId)) throw new ProviderGroupUnavailableError();
+      } };
+    status.assertCurrent();
     const directMember = profile.backendId !== input.group.backendId || original.kind === "local" && original.nodeId === owner.ownerNodeId
       && original.nativeBackendId === owner.nativeBackendId && original.providerId === input.group.providerId;
     this.options.sources.prepareGroupMember(input.sessionId, directMember ? profile.backendId : "");

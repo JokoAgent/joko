@@ -13,6 +13,8 @@ export interface HostedAgentPrincipal {
   readonly deviceId: string;
   readonly trust: "owner" | "guest";
   readonly assertCurrent: () => void;
+  /** From the authenticated service-peer channel, independent of any client-supplied scope. */
+  readonly pairedControllerNodeId?: string;
   /** Issued only by the loopback application grant registry. */
   readonly localApplication?: true;
   /** Server-owned Provider capability. Never decoded from an open payload. */

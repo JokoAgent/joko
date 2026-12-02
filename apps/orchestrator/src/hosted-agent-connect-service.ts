@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { RevisionConflictError } from "@joko/store";
+import { pairedSubscriptionCatalog } from "./paired-subscription-catalog.js";
 import { HostedAgentHostError, type HostedAgentHost, type HostedAgentPrincipal } from "./hosted-agent-host.js";
 import { HostedAgentWireError, HOSTED_AGENT_WIRE_FORMAT, assertHostedAgentWireFormat,
   decodeHostedAgentOpen, decodeHostedAgentReply, decodeHostedAgentInvocation, encodeHostedAgentValue } from "./hosted-agent-wire.js";
@@ -20,6 +21,7 @@ export interface HostedAgentConnectOptions {
    * It must derive owner/guest, Device and Provider access from a current grant. */
   readonly authenticate: (context: HandlerContext) => HostedAgentPrincipal | Promise<HostedAgentPrincipal>;
   readonly catalog?: (principal: HostedAgentPrincipal) => contract.GetHostedAgentCatalogResponse;
+  readonly captureSubscriptionFingerprint?: import("./paired-subscription-catalog.js").CaptureSubscriptionFingerprint;
   readonly management?: { readonly settings: HostedAgentSettings; readonly slots: HostedAgentSessionSlots;
     readonly assertProviderExists: (backendId: string, providerId: string) => void; readonly onChanged?: () => Promise<void> };
 }
@@ -59,6 +61,10 @@ export function createHostedAgentConnectService(options: HostedAgentConnectOptio
   return {
     getHostedAgentCatalog: (request, context) => invoke(request.format, context, async principal => {
       if (!options.catalog) throw new ConnectError("Hosted Agent catalog is unavailable.", Code.Unimplemented);
+      if (principal.trust === "owner" && principal.pairedControllerNodeId && options.captureSubscriptionFingerprint) {
+        return pairedSubscriptionCatalog(() => options.catalog!(principal), principal.pairedControllerNodeId,
+          options.captureSubscriptionFingerprint, context.signal, principal.assertCurrent);
+      }
       return options.catalog(principal);
     }),
     getHostedAgentSettings: (_request, context) => invoke(format, context, async principal => create(contract.GetHostedAgentSettingsResponseSchema, { settings: settings(principal) })),

@@ -417,6 +417,8 @@ export interface ModelSourceView {
   readonly nativeAdapterKind: string;
   readonly groupMemberCount: number;
   readonly grouped: boolean;
+  readonly duplicateSubscriptionSource?: Pick<ModelView, "backendId" | "providerId" | "modelId">;
+  readonly coveredSubscriptionSource?: Pick<ModelView, "backendId" | "providerId" | "modelId">;
 }
 
 export interface ModelAdvancedMetadataView {

@@ -6,6 +6,8 @@ import { providerGroupDefaultMember, type ProviderGroupDirectory, type ProviderG
 import { selectProviderGroupMember } from "./provider-group-scheduler.js";
 import type { ProviderGroupQuota } from "./provider-group-quota.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
+import { autoProviderPrefix, physicalReference, taskProviderModelKey, taskProviderRoutes, type TaskProviderMember, type TaskProviderRoute } from "./task-model-group-provider-routes.js";
+import { isPublicProviderFamily } from "./public-provider-family.js";
 
 const CONFIG_KEY = "task-model-groups";
 const ROTATION_KEY = "task-model-group-rotation";
@@ -18,6 +20,7 @@ const USD_TO_CNY = 6.7;
 const ordinaryAgents: ReadonlySet<string> = new Set(["codex", "claude-agent-sdk-stdio", "pi"]);
 
 export interface TaskModelGroupSource {
+  readonly providerRouteId?: string;
   readonly sourceKey: string;
   readonly backendId: string;
   readonly providerId: string;
@@ -52,6 +55,7 @@ interface Configuration {
 }
 
 interface Choice {
+  readonly slot: TaskModelGroupSource;
   readonly source: ProviderGroupDirectorySource;
   readonly reference: TaskModelGroupSource;
   readonly status: ProviderGroupMemberStatus;
@@ -77,6 +81,7 @@ interface TaskModelGroupBinding {
   readonly effectiveGroupId: string;
   readonly revision: string;
   readonly source: TaskModelGroupSource;
+  readonly selectedSlot?: TaskModelGroupSource;
   readonly rotationCommitted: boolean;
   readonly weightDelta?: Readonly<Record<string, number>>;
 }
@@ -106,20 +111,35 @@ export class TaskModelGroups {
   list(): contract.ListTaskModelGroupsResponse {
     const config = this.config, saved = new Set(config.groups.flatMap(group => group.candidates.map(candidate => candidateKey(candidate.source))));
     const sources = this.options.directory.sources().filter(source => ordinaryAgents.has(source.agentKind));
+    const routes = [...this.providerRoutes(sources).values()];
+    const routeRows = routes.filter(route => route.listed || saved.has(candidateKey(route.reference))).map(route =>
+      create(contract.TaskModelGroupSourceSchema, { source: route.reference, modelName: route.modelName, providerName: route.name,
+        available: true, supportsImages: route.members.some(member => member.model.supportsImages) }));
+    const shown = new Set(routeRows.map(row => candidateKey(row.source!)));
+    for (const group of config.groups) for (const { source } of group.candidates) {
+      if (!source.providerRouteId || shown.has(candidateKey(source))) continue;
+      shown.add(candidateKey(source));
+      routeRows.push(create(contract.TaskModelGroupSourceSchema, { source, modelName: source.modelId, providerName: source.providerRouteId.slice("provider-family/".length) }));
+    }
     return create(contract.ListTaskModelGroupsResponseSchema, { config: wireConfig(config),
-      sources: sources.flatMap(source => {
+      automaticGroups: routes.filter(route => route.listed && !config.groups.some(group => group.groupId === route.groupId)).map(route => wireGroup(routeGroup(route))),
+      sources: [...routeRows, ...sources.flatMap(source => {
         const available = source.available && (source.kind === "local" || source.remotelyEnabled);
         return source.models.flatMap(model => {
           const usable = available && this.modelEnabled(source, model);
-          const reference = { sourceKey: source.key, backendId: source.backendId, providerId: source.providerId, modelId: model.modelId };
+          const reference = physicalReference(source, model);
           return usable || saved.has(candidateKey(reference)) ? [wireSource(source, model, usable)] : [];
         });
-      }) });
+      })] });
+  }
+
+  private providerRoutes(sources = this.options.directory.sources(), accepts?: ResolveOptions["accepts"]) {
+    return taskProviderRoutes(sources, (source, model) => this.modelEnabled(source, model) && accepts?.(source, model) !== false);
   }
 
   savedSelection(groupId: string): contract.TaskModelGroupSelection | undefined {
     const config = this.config;
-    return config.groups.some(group => group.groupId === groupId)
+    return (config.groups.some(group => group.groupId === groupId) || groupId.startsWith(autoProviderPrefix) && this.providerRoutes().has(groupId))
       ? create(contract.TaskModelGroupSelectionSchema, { groupId, expectedRevision: config.revision }) : undefined;
   }
 
@@ -133,7 +153,9 @@ export class TaskModelGroups {
 
   localFallbacks(groupId: string): SessionRuntimeProfile[] | undefined {
     const { groups } = this.config;
-    const original = groups.find(group => group.groupId === groupId);
+    const sources = this.options.directory.sources(), routes = this.providerRoutes(sources);
+    const route = routes.get(groupId);
+    const original = groups.find(group => group.groupId === groupId) ?? (route && routeGroup(route));
     if (!original) return undefined;
     const effective = scheduledGroup(original, groups, new Date(this.options.now()).getHours());
     const reachable = new Set([original]);
@@ -141,15 +163,11 @@ export class TaskModelGroups {
       const next = groups.find(item => item.groupId === window.useGroupId);
       if (next) reachable.add(next);
     }
-    const sources = this.options.directory.sources();
-    return [effective, ...[...reachable].filter(group => group !== effective)].flatMap(group => group.candidates.flatMap(candidate => {
-      const ref = candidate.source;
-      const source = sources.find(row => row.kind === "local" && row.key === ref.sourceKey && row.backendId === ref.backendId && row.providerId === ref.providerId);
-      const model = source?.models.find(row => row.modelId === ref.modelId);
-      return !candidate.disabled && source?.available && model && this.modelEnabled(source, model)
-        ? [{ backendId: ref.backendId, providerId: ref.providerId, modelId: ref.modelId, fastMode: false,
-          ...(model.thinkingLevels.includes(group.effortId) ? { effort: group.effortId } : {}) }] : [];
-    }));
+    return [effective, ...[...reachable].filter(group => group !== effective)].flatMap(group =>
+      candidateMembers(group, sources, routes).flatMap((members, index) => group.candidates[index]!.disabled ? [] :
+        members.flatMap(({ source, model }) => source.kind === "local" && source.available && this.modelEnabled(source, model)
+          ? [{ backendId: source.backendId, providerId: source.providerId, modelId: model.modelId, fastMode: false,
+            ...(model.thinkingLevels.includes(group.effortId) ? { effort: group.effortId } : {}) }] : [])));
   }
 
   save(expectedRevision: bigint, input: readonly contract.TaskModelGroup[]): contract.TaskModelGroupConfig {
@@ -157,6 +175,9 @@ export class TaskModelGroups {
     return this.options.store.transaction(store => {
       const current = this.config;
       assertRevision(expectedRevision, current.revision);
+      if (groups.some(group => group.groupId.startsWith(autoProviderPrefix) && !current.groups.some(prior => prior.groupId === group.groupId))) {
+        throw new StoreError("Automatic provider routes cannot be saved as user groups.");
+      }
       if (JSON.stringify(current.groups) === JSON.stringify(groups)) return wireConfig(current);
       const saved = store.setSetting("service", this.options.ownerId, CONFIG_KEY, groups);
       const weights = this.weights();
@@ -218,7 +239,7 @@ export class TaskModelGroups {
     this.options.store.transaction(store => {
       if (this.config.revision.toString() === binding.revision) {
         const current = store.findSetting<Record<string, string>>("service", this.options.ownerId, ROTATION_KEY)?.value ?? {};
-        store.setSetting("service", this.options.ownerId, ROTATION_KEY, { ...current, [binding.effectiveGroupId]: candidateKey(binding.source) });
+        store.setSetting("service", this.options.ownerId, ROTATION_KEY, { ...current, [binding.effectiveGroupId]: candidateKey(binding.selectedSlot ?? binding.source) });
         if (binding.weightDelta) {
           const groups = this.weights() ?? {}, counters = { ...groups[binding.effectiveGroupId] };
           for (const [key, delta] of Object.entries(binding.weightDelta)) counters[key] = (counters[key] ?? 0) + delta;
@@ -242,33 +263,45 @@ export class TaskModelGroups {
     };
     assertCurrent();
     assertRevision(selection.expectedRevision, config.revision);
-    const original = config.groups.find(group => group.groupId === selection.groupId);
+    const sources = this.options.directory.sources();
+    const stored = config.groups.find(group => group.groupId === selection.groupId);
+    const route = !stored && selection.groupId.startsWith(autoProviderPrefix) ? this.providerRoutes(sources).get(selection.groupId) : undefined;
+    const original = stored ?? (route && routeGroup(route));
     if (!original) throw new StoreError("The selected model group is no longer available.");
     const group = scheduledGroup(original, config.groups, new Date(now).getHours());
-    const sources = this.options.directory.sources();
-    const choices = await Promise.all(group.candidates.map(async candidate => {
+    const requestedRoutes = group.candidates.map(candidate => candidate.source).filter(ref => ref.providerRouteId);
+    const routesForScope = (directory: readonly ProviderGroupDirectorySource[]) => requestedRoutes.length === 0 ? new Map<string, TaskProviderRoute>()
+      : this.providerRoutes(directory, (source, model) => requestedRoutes.some(ref => ref.providerRouteId === "provider-family/" + source.brand
+        && ref.modelId === taskProviderModelKey(model)) && options.accepts?.(source, model) !== false);
+    const members = candidateMembers(group, sources, routesForScope(sources));
+    const read = async ({ source, model, reference }: TaskProviderMember, candidate: Candidate): Promise<Choice | undefined> => {
       if (candidate.disabled) return undefined;
-      const reference = candidate.source;
-      const source = sources.find(source => source.key === reference.sourceKey
-        && source.backendId === reference.backendId && source.providerId === reference.providerId);
-      const model = source?.models.find(model => model.modelId === reference.modelId);
-      if (!source || !model || !this.modelEnabled(source, model) || options.accepts?.(source, model) === false) return undefined;
+      if (!this.modelEnabled(source, model) || options.accepts?.(source, model) === false) return undefined;
       try {
         const status = await this.options.directory.read(providerGroupDefaultMember(source), {
-          agentKind: source.agentKind, modelId: reference.modelId, ownTask: true
+          agentKind: source.agentKind, modelId: reference.modelId, ownTask: true, newAssignment: true
         }, options.signal);
         if (!status.reachable || !status.model || (!status.available && !status.quota.limited)) return undefined;
-        return { source, reference, status, model, weight: candidate.weight ?? 1, cost: group.strategy === contract.TaskModelGroupStrategy.LOWEST_COST
+        return { source, reference, slot: candidate.source, status, model, weight: candidate.weight ?? 1, cost: group.strategy === contract.TaskModelGroupStrategy.LOWEST_COST
           ? this.cost(source, model, status, now) : Infinity } satisfies Choice;
       } catch {
         options.signal.throwIfAborted();
         return undefined;
       }
+    };
+    const choices = await Promise.all(group.candidates.map(async (candidate, index) => {
+      const optionsForSlot = await Promise.all(members[index]!.map(member => read(member, candidate)));
+      if (!candidate.source.providerRouteId) return optionsForSlot[0];
+      const withEffort = group.effortId && optionsForSlot.filter(option => option?.model.thinkingLevels.includes(group.effortId) && !option.status.quota.limited);
+      return pickChoice({ ...group, strategy: contract.TaskModelGroupStrategy.EXPIRING_QUOTA },
+        withEffort && withEffort.length > 0 ? withEffort : optionsForSlot, now, undefined, selection.hasImages);
     }));
     assertCurrent();
     const rotation = this.options.store.findSetting<Record<string, string>>("service", this.options.ownerId, ROTATION_KEY)?.value;
     // Keep positions of disabled or unavailable members so rotation resumes in list order.
-    const last = options.lastPicked === undefined ? rotation?.[group.groupId] : candidateKey(options.lastPicked);
+    const previousSlot = options.lastPicked && members.findIndex(slot => slot.some(member => candidateKey(member.reference) === candidateKey(options.lastPicked!)));
+    const last = options.lastPicked === undefined ? rotation?.[group.groupId]
+      : candidateKey(previousSlot !== undefined && previousSlot >= 0 ? group.candidates[previousSlot]!.source : options.lastPicked);
     const counters = group.strategy === contract.TaskModelGroupStrategy.WEIGHTED ? this.weights()?.[group.groupId] : undefined;
     const picked = pickChoice(group, choices, now, last, selection.hasImages, counters);
     if (!picked || options.requireReady === true && picked.status.quota.limited) return undefined;
@@ -276,8 +309,14 @@ export class TaskModelGroups {
     const assertChoice = () => {
       assertCurrent();
       picked.status.assertCurrent();
-      const live = this.options.directory.sources().find(source => source.key === picked.source.key && source.backendId === picked.source.backendId);
+      const currentSources = this.options.directory.sources();
+      const live = currentSources.find(source => source.key === picked.source.key && source.backendId === picked.source.backendId && source.providerId === picked.source.providerId);
       const currentModel = live?.models.find(model => model.modelId === picked.reference.modelId);
+      if (picked.slot.providerRouteId) {
+        const index = group.candidates.findIndex(candidate => candidateKey(candidate.source) === candidateKey(picked.slot));
+        if (!candidateMembers(group, currentSources, routesForScope(currentSources))[index]?.some(member => candidateKey(member.reference) === candidateKey(picked.reference))
+          || live?.subscriptionSourceKey !== picked.source.subscriptionSourceKey) throw new StoreError("The selected provider route member changed.");
+      }
       if (!live || !live.available || !currentModel || !this.modelEnabled(live, currentModel) || options.accepts?.(live, currentModel) === false
         || (effort !== undefined && !currentModel.thinkingLevels.includes(effort))) throw new StoreError("The selected model group source changed.");
     };
@@ -291,14 +330,16 @@ export class TaskModelGroups {
         assertChoice();
         this.options.store.setSetting("session", sessionId, BINDING_KEY, {
           groupId: original.groupId, effectiveGroupId: group.groupId, revision: config.revision.toString(),
-          source: picked.reference, rotationCommitted: keepRotation, ...(picked.weightDelta ? { weightDelta: picked.weightDelta } : {})
+          source: picked.reference, ...(picked.slot.providerRouteId ? { selectedSlot: picked.slot } : {}),
+          rotationCommitted: keepRotation, ...(picked.weightDelta ? { weightDelta: picked.weightDelta } : {})
         } satisfies TaskModelGroupBinding);
       }
     };
   }
 
   private modelEnabled(source: ProviderGroupDirectorySource, model: ProviderModel): boolean {
-    return ordinaryAgents.has(source.agentKind) && this.options.modelEnabled(source.backendId, source.providerId, model.modelId);
+    return ordinaryAgents.has(source.agentKind) && (model.declaredOutputModalities?.includes("text") ?? true)
+      && this.options.modelEnabled(source.backendId, source.providerId, model.modelId);
   }
 
   private cost(source: ProviderGroupDirectorySource, model: ProviderModel, status: ProviderGroupMemberStatus, at: number): number {
@@ -328,11 +369,11 @@ function pickChoice(group: Group, choices: readonly (Choice | undefined)[], now:
     case contract.TaskModelGroupStrategy.HEADROOM:
       return ready.reduce((best, choice) => (choice.status.quota.headroom ?? -1) > (best.status.quota.headroom ?? -1) ? choice : best);
     case contract.TaskModelGroupStrategy.WEIGHTED: {
-      const score = (choice: Choice) => (counters?.[candidateKey(choice.reference)] ?? 0) + choice.weight;
+      const score = (choice: Choice) => (counters?.[candidateKey(choice.slot)] ?? 0) + choice.weight;
       const picked = ready.reduce((best, choice) => score(choice) > score(best) ? choice : best);
       const total = ready.reduce((sum, choice) => sum + choice.weight, 0);
       return { ...picked, weightDelta: Object.fromEntries(ready.map(choice =>
-        [candidateKey(choice.reference), choice === picked ? choice.weight - total : choice.weight])) };
+        [candidateKey(choice.slot), choice === picked ? choice.weight - total : choice.weight])) };
     }
     case contract.TaskModelGroupStrategy.DRAIN:
     case contract.TaskModelGroupStrategy.ROUND_ROBIN: {
@@ -367,6 +408,30 @@ function scheduledGroup(base: Group, groups: readonly Group[], hour: number): Gr
   }
 }
 
+function routeGroup(route: TaskProviderRoute): Group {
+  return { groupId: route.groupId, name: route.name + " · " + route.modelName, strategy: contract.TaskModelGroupStrategy.EXPIRING_QUOTA,
+    candidates: [{ source: route.reference, disabled: false }], effortId: "", preferVisionWithImages: true, schedules: [] };
+}
+
+function candidateMembers(group: Group, sources: readonly ProviderGroupDirectorySource[], routes: ReadonlyMap<string, TaskProviderRoute>): TaskProviderMember[][] {
+  const bySource = new Map(sources.map(source => [source.key, source]));
+  const byRoute = new Map([...routes.values()].map(route => [candidateKey(route.reference), route.members]));
+  const seen = new Set<string>();
+  return group.candidates.map(({ source: ref }) => {
+    let members = ref.providerRouteId ? byRoute.get(candidateKey(ref)) ?? [] : [];
+    if (!ref.providerRouteId) {
+      const source = bySource.get(ref.sourceKey);
+      const model = source?.models.find(model => model.modelId === ref.modelId);
+      if (source && model && source.backendId === ref.backendId && source.providerId === ref.providerId) members = [{ source, model, reference: ref }];
+    }
+    return members.filter(member => {
+      const key = candidateKey(member.reference);
+      if (seen.has(key)) return false;
+      seen.add(key); return true;
+    });
+  });
+}
+
 function candidateKey(source: TaskModelGroupSource): string {
   return JSON.stringify([source.sourceKey, source.backendId, source.providerId, source.modelId]);
 }
@@ -397,8 +462,11 @@ function parseGroups(input: readonly contract.TaskModelGroup[]): Group[] {
       const source = candidate.source;
       if (!source) throw new StoreError("A model group candidate requires an exact source.");
       if (candidate.weight !== undefined && (!Number.isInteger(candidate.weight) || candidate.weight < 1 || candidate.weight > 1000)) throw new StoreError("Invalid model group weight.");
-      return { source: { sourceKey: key(source.sourceKey), backendId: key(source.backendId),
-        providerId: key(source.providerId), modelId: key(source.modelId) }, disabled: candidate.disabled,
+      if (source.providerRouteId !== undefined && (!source.providerRouteId.startsWith("provider-family/") || !isPublicProviderFamily(source.providerRouteId.slice("provider-family/".length))
+        || source.sourceKey !== source.providerRouteId || source.backendId !== "" || source.providerId !== "")) throw new StoreError("Invalid automatic provider route.");
+      const ref = source.providerRouteId ? { sourceKey: source.sourceKey, providerRouteId: source.providerRouteId, modelId: key(source.modelId), backendId: "", providerId: "" }
+        : { sourceKey: key(source.sourceKey), backendId: key(source.backendId), providerId: key(source.providerId), modelId: key(source.modelId) };
+      return { source: ref, disabled: candidate.disabled,
         ...(candidate.weight !== undefined && candidate.weight !== 1 ? { weight: candidate.weight } : {}) };
     });
     if (new Set(candidates.map(candidate => candidateKey(candidate.source))).size !== candidates.length) {
@@ -417,8 +485,12 @@ function parseGroups(input: readonly contract.TaskModelGroup[]): Group[] {
 function wireConfig(config: Configuration): contract.TaskModelGroupConfig {
   return create(contract.TaskModelGroupConfigSchema, {
     revision: config.revision,
-    groups: config.groups.map(group => ({ ...group, candidates: [...group.candidates], schedules: [...group.schedules] }))
+    groups: config.groups.map(wireGroup)
   });
+}
+
+function wireGroup(group: Group): contract.TaskModelGroup {
+  return create(contract.TaskModelGroupSchema, { ...group, candidates: [...group.candidates], schedules: [...group.schedules] });
 }
 
 function wireSource(source: ProviderGroupDirectorySource, model: ProviderModel, available: boolean): contract.TaskModelGroupSource {

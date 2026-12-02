@@ -44,7 +44,8 @@ export function createHostedAgentPeerPort(runtime: HostedAgentRuntime, controlle
       let scoped = principals.get(deviceId);
       if (!scoped) {
         const principal: HostedAgentPrincipal = { id: `service-peer:${createHash("sha256").update(JSON.stringify([controllerServerId, deviceId])).digest("hex")}`,
-          deviceId, trust: "owner", assertCurrent: () => { assertAuthorityCurrent(); lifetime.signal.throwIfAborted(); } };
+          deviceId, trust: "owner", pairedControllerNodeId: controllerServerId,
+          assertCurrent: () => { assertAuthorityCurrent(); lifetime.signal.throwIfAborted(); } };
         scoped = { principal, client: makeClient(principal) }; principals.set(deviceId, scoped);
       }
       const { principal, client } = scoped; principal.assertCurrent();

@@ -1971,6 +1971,7 @@ export function toProtoModelDescriptor(backendId: string, model: ProviderModel):
     })),
     supportsFastMode: model.supportsFastMode ?? false,
     supportsUltrafastMode: model.supportsUltrafastMode ?? false,
+    supportsTools: model.supportsTools,
     description: model.description,
     defaultEffort: model.defaultEffort !== undefined && model.thinkingLevels.includes(model.defaultEffort) ? model.defaultEffort : undefined,
     displayThinkingLevels: [...(model.displayThinkingLevels ?? [])],

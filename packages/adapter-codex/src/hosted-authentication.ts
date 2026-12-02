@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, lstatSync } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { join } from "node:path";
+import { subscriptionFingerprint, subscriptionPrincipal } from "@joko/core";
 import type { CodexChatgptTokens, CodexExternalAuth } from "./external-auth.js";
 
 export type CodexHostedAuthenticationAuthority =
   | { readonly kind: "chatgpt"; readonly readTokens: CodexExternalAuth["readTokens"] }
   | { readonly kind: "api_key"; readonly readApiKey: () => Promise<string> };
-type Authentication = { readonly kind: "chatgpt"; readonly principal: string; readonly tokens: CodexChatgptTokens } | { readonly kind: "api_key"; readonly apiKey: string };
+type Authentication = { readonly kind: "chatgpt"; readonly principal: string; readonly subscriptionPrincipal?: string; readonly tokens: CodexChatgptTokens } | { readonly kind: "api_key"; readonly apiKey: string };
 
 /** Exact SDK-owned credential reader. No token is projected to account status. */
 export async function readCodexOwnedAuthentication(home: string, environmentApiKey?: string): Promise<Authentication> {
@@ -34,7 +35,9 @@ export async function readCodexOwnedAuthentication(home: string, environmentApiK
       const subject = claims["sub"];
       if (typeof accountId !== "string" || !accountId || accountId.length > 1024 || typeof subject !== "string" || !subject) throw new Error();
       const plan = auth["chatgpt_plan_type"];
-      return { kind: "chatgpt", principal: createHash("sha256").update(`${subject}\0${accountId}`).digest("hex"), tokens: { accessToken: tokens["access_token"], chatgptAccountId: accountId,
+      const verified = auth["chatgpt_account_id"] === accountId && claims["iss"] === "https://auth.openai.com"
+        ? subscriptionPrincipal(subject, accountId) : undefined;
+      return { kind: "chatgpt", principal: createHash("sha256").update(`${subject}\0${accountId}`).digest("hex"), subscriptionPrincipal: verified, tokens: { accessToken: tokens["access_token"], chatgptAccountId: accountId,
         ...(typeof plan === "string" && plan ? { chatgptPlanType: plan } : {}) } };
     }
     const apiKey = decoded["OPENAI_API_KEY"];
@@ -44,6 +47,24 @@ export async function readCodexOwnedAuthentication(home: string, environmentApiK
     if ((error as NodeJS.ErrnoException).code === "ENOENT" && environmentApiKey) return { kind: "api_key", apiKey: environmentApiKey };
     throw new Error("The selected native account authentication is unavailable.");
   } finally { await handle?.close(); }
+}
+
+export async function captureCodexSubscriptionFingerprint(home: string, environmentApiKey: string | undefined, audience: string, current: () => void) {
+  const stamp = () => {
+    try {
+      const file = lstatSync(join(home, "auth.json"), { bigint: true });
+      if (file.isFile()) return [file.dev, file.ino, file.size, file.ctimeNs, file.mtimeNs].join(":");
+    } catch { /* Missing or replaced authentication cannot prove an account. */ }
+    return undefined;
+  };
+  current();
+  const original = stamp();
+  if (!original) return undefined;
+  const assertCurrent = () => { current(); if (stamp() !== original) throw new Error("The native subscription changed."); };
+  const account = await readCodexOwnedAuthentication(home, environmentApiKey).catch(() => undefined);
+  assertCurrent();
+  return account?.kind === "chatgpt" && account.subscriptionPrincipal
+    ? { fingerprint: subscriptionFingerprint(audience, "openai-chatgpt", account.subscriptionPrincipal), assertCurrent } : undefined;
 }
 
 /** The original Adapter owns refresh; isolated SDKs never receive refresh tokens. */

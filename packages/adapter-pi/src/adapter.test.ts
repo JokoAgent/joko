@@ -580,6 +580,20 @@ class ScriptedPiProcess extends EventEmitter {
 }
 
 describe("PiBackendAdapter", () => {
+  it("retains a paired subscription proof only for its original credential and adapter generation", async () => {
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-subscription-"));
+    let active = true;
+    const source = vi.fn(async () => ({ fingerprint: "a".repeat(64), assertCurrent: () => { if (!active) throw new Error("credential changed"); } }));
+    const adapter = createPiAdapter({ agentHome: home, sessionRoot: home, captureSubscriptionFingerprint: source });
+    try {
+      const request = new AbortController();
+      const proof = await adapter.captureSubscriptionFingerprint("openai-codex", "paired-node", request.signal);
+      expect(source).toHaveBeenCalledWith("openai-codex", "paired-node", request.signal); expect(proof?.fingerprint).toBe("a".repeat(64));
+      request.abort(); expect(() => proof!.assertCurrent()).not.toThrow();
+      active = false; expect(() => proof!.assertCurrent()).toThrow("credential changed");
+      active = true; await adapter.dispose(); expect(() => proof!.assertCurrent()).toThrow();
+    } finally { await adapter.dispose(); await rm(home, { recursive: true, force: true }); }
+  });
   it("keeps askpass in each local task process and refreshes its private route on resume", async () => {
     const directory = await mkdtemp(join(tmpdir(), "joko-pi-askpass-")), specs: PiProcessSpec[] = []; let route = "first";
     const taskShellEnv = vi.fn((context: AdapterContext) => ({ JOKO_INPUT_HANDOFF_ROUTE: `${context.sessionId}:${route}`, SUDO_ASKPASS: "/private/askpass" }));

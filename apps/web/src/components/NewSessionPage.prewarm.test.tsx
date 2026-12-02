@@ -37,7 +37,8 @@ async function renderDraft() {
   const api = { state: { activeProfile: { id: "connection", serverId: "node", deviceId: "device", origin: "https://node.example" }, snapshot,
     connectionGeneration: 1, navigationRevision: 1, connectionState: "connected", route: { kind: "newSession" }, preferences: { locale: "en", newSessionWorktreeEnabled: false } },
     readNewSessionDraft: vi.fn(async () => undefined), saveNewSessionDraft: vi.fn(async (draft: NewSessionLocalDraft) => { saved = draft; }),
-    providerGroups: { taskModels: { list: async () => ({ config: { revision: 7n, groups: [{ groupId: "work", name: "Work", candidates: [] }] }, sources: [] }),
+    providerGroups: { taskModels: { list: async () => ({ config: { revision: 7n, groups: [{ groupId: "work", name: "Work", candidates: [] }] },
+      automaticGroups: [{ groupId: "auto-provider-smart", name: "OpenAI · Model", candidates: [] }], sources: [] }),
       preview: async () => ({ selected: { modelName: "Group model", providerName: "Account", computerName: "Node" } }) } },
     prepareTargetWorkspace: vi.fn(async () => undefined), probeTargetWorktree: vi.fn(async () => ({ targetId: "project", eligibility: "notGitRepository", canRefreshRemote: false })),
     refreshProviderModels: vi.fn(async () => undefined), listTargetWorktreeSources: vi.fn(async () => []),
@@ -70,14 +71,14 @@ it("prepares on real input, discards a cleared draft, and sends by adopting the 
   expect(create).toHaveBeenCalledTimes(2);
 });
 
-it("retires the exact prepared task before sending through a newly selected model group and reuses a lost discard receipt", async () => {
+it.each(["work", "auto-provider-smart"])("retires the exact prepared task before sending through %s and reuses a lost discard receipt", async groupId => {
   const { container, create, discard, submit, saved } = await renderDraft();
   await act(async () => editor.onDocumentChange(plainTextToComposerDocument("Send this through the group"), false, ranges => ranges));
   await vi.waitFor(() => expect(saved()?.preparation?.sessionId).toBe("prepared-1"));
   const original = saved()!.preparation!;
   const group = container.querySelector<HTMLSelectElement>('select[aria-label="modelGroups.title"]')!;
   await act(async () => {
-    group.value = "group:work";
+    group.value = "group:" + groupId;
     group.dispatchEvent(new Event("change", { bubbles: true }));
   });
   discard.mockRejectedValueOnce(new Error("Discard receipt unavailable"));
@@ -93,6 +94,6 @@ it("retires the exact prepared task before sending through a newly selected mode
   expect(saved()?.preparation).toBeUndefined();
   expect(submit).toHaveBeenCalledOnce();
   const draft = submit.mock.calls[0]![0];
-  expect(draft.taskModelGroup).toEqual({ groupId: "work", expectedRevision: 7n, hasImages: false });
+  expect(draft.taskModelGroup).toEqual({ groupId, expectedRevision: 7n, hasImages: false });
   expect(draft.reuseProvisionalSessionId).toBeUndefined();
 });

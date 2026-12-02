@@ -8,6 +8,7 @@ import type { CredentialVault, EncryptedCredential } from "../credential-vault.j
 import type { ExtensionRuntimeDescriptor } from "../extension-surface-manifest.js";
 import { ExtensionCardService, type ExtensionCardScope, type ExtensionCardRow, type ExtensionCardPush } from "./service.js";
 import { MailCardService } from "./mail-cards.js";
+import { validTaskModelGroupRevision } from "@joko/contracts";
 import { EXTENSION_CARD_ACTION_ID_RE, EXTENSION_CARD_ACTION_PROMPT_MAX_LEN, extensionCardRootCallId, isExtensionCardLinkAllowed } from "./protocol.js";
 import type { ExtensionMailPreview, ExtensionMailPreviewRequest } from "./mail-reader.js";
 import { extensionCardMediaUris, type ExtensionCardMedia, type ExtensionMailAttachment, type ExtensionMailUploadMetadata } from "./media.js";
@@ -193,7 +194,7 @@ export class ExtensionCardsManager {
     const pickers = readExtensionCardModelPickers(scope.html);
     const clear = [...pickers.values()].find(picker => picker.clearAction?.id === input.actionId);
     const modelSelection = parseExtensionCardModelSelection(input.modelSelection);
-    if (modelSelection?.modelGroup !== undefined || input.modelGroup && (!modelSelection || input.modelGroup.hasImages || input.modelGroup.expectedRevision <= 0n
+    if (modelSelection?.modelGroup !== undefined || input.modelGroup && (!modelSelection || input.modelGroup.hasImages || !validTaskModelGroupRevision(input.modelGroup.groupId, input.modelGroup.expectedRevision)
       || !parseExtensionCardModelSelection({ ...modelSelection, modelGroup: input.modelGroup.groupId }))) return false;
     if (input.modelSelection !== undefined && (!modelSelection || !pickers.has(input.actionId) || !this.options.captureModelSelection || !connectionId)) return false;
     if ((modelSelection || clear) && (input.change || input.prompt || hasValues || input.uploadId)) return false;
