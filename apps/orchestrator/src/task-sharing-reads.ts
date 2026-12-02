@@ -1,4 +1,4 @@
-import { create, toBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { isInternalContinuation } from "@joko/core";
 import * as contract from "@joko/contracts";
@@ -156,6 +156,13 @@ export class TaskSharingReads {
         if (author?.shareId !== lease.proof.shareId || author.shareGeneration !== lease.proof.shareGeneration
           || author.sessionId !== sessionId || author.memberId !== lease.proof.memberId || author.memberGeneration !== lease.proof.memberGeneration) throw denied();
         if (!operation) throw new ConnectError("The original shared-task admission is still awaiting confirmation.", Code.FailedPrecondition);
+        const receipt = authors.receiptForMember(lease.proof, operationId);
+        if (receipt?.status === "completed" && receipt.responseHex !== undefined) {
+          const original = fromBinary(contract.SubmitOperationResponseSchema, Buffer.from(receipt.responseHex, "hex")).operation;
+          if (!original || original.operationId !== operationId) throw new ConnectError("The shared task receipt is invalid.", Code.DataLoss);
+          output = { operation: minimizeSharedTaskOperation(original, lease) };
+          break;
+        }
         output = { operation: minimizeSharedTaskOperation(toProtoOperation(this.dependencies, operation, mutationFromRecord(store, operation), outcomeFromRecord(operation), Date.now()), lease) }; break;
       }
       case contract.TaskShareMethod.LIST_ARTIFACTS: {
