@@ -76,6 +76,11 @@ describe("mobile Partner current working status", () => {
     const retry = event(2, { kind: { case: "retryChanged", value: { runId: "run", attemptId: "attempt",
       state: RetryState.WAITING, error: { code: "RATE_LIMITED", message: "Private provider error" } } } });
     expect(mobilePartnerWorkingStatus(partner, observation, [tool(1), retry])?.phase).toBe("rate-limit");
+    for (const [code, phase] of [["CODEX_RATE_LIMIT_BACKOFF", "rate-limit"], ["CODEX_CAPACITY_BACKOFF", "model-busy"], ["UPSTREAM_OVERLOADED", "model-busy"]]) {
+      const observed = event(2, { kind: { case: "retryChanged", value: { runId: "run", attemptId: "attempt",
+        state: RetryState.WAITING, error: { code, message: "Private provider error" } } } });
+      expect(mobilePartnerWorkingStatus(partner, observation, [observed])?.phase).toBe(phase);
+    }
     const resumed = event(3, { kind: { case: "retryChanged", value: { runId: "run", attemptId: "attempt", state: RetryState.STARTED } } });
     expect(mobilePartnerWorkingStatus(partner, observation, [tool(1), retry, resumed])?.phase).toBe("testing");
     snapshot.sessions[0]!.contextState = create(SnapshotSchema, { sessions: [{ contextState: { compacting: true } }] }).sessions[0]!.contextState;

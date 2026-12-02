@@ -3,6 +3,7 @@ import { CompositeArgumentKind, InteractionState, type DisplayArgument, type Int
 import { RunState, SessionState, type Session, type Run } from "./gen/joko/v1/runtime_pb.js";
 import { ToolCallState } from "./gen/joko/v1/tool_pb.js";
 import { PartnerWorkingPhase } from "./gen/joko/v1/partner_pb.js";
+import { codexRetryProgressKind } from "./assistant-stream.js";
 import { publicToolResultWorkingPhase, publicToolWorkingPhase, type ObservedWorkingPhase, type WorkingPhase } from "./working-status.js";
 
 export interface SessionWorkingStatus {
@@ -160,8 +161,9 @@ function displayInput(arguments_: readonly DisplayArgument[]): string {
 }
 
 function retryPhase(code: string | undefined): ObservedWorkingPhase {
-  if (["RATE_LIMITED", "rate_limited", "rate_limit_error", "429"].includes(code ?? "")) return "rate-limit";
-  if (["OVERLOADED", "overloaded_error", "MODEL_OVERLOADED", "at_capacity"].includes(code ?? "")) return "model-busy";
+  const native = codexRetryProgressKind(code);
+  if (native === "rate-limit" || ["RATE_LIMITED", "rate_limited", "rate_limit_error", "429"].includes(code ?? "")) return "rate-limit";
+  if (native === "capacity" || ["UPSTREAM_OVERLOADED", "OVERLOADED", "overloaded_error", "MODEL_OVERLOADED", "at_capacity"].includes(code ?? "")) return "model-busy";
   return "reconnecting";
 }
 function id(value: string): boolean { return value.length > 0 && value.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(value); }

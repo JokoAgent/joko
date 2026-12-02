@@ -478,6 +478,21 @@ it("shows unread task attention and sends the menu action for its original curso
   }), { kind: "manual" });
 });
 
+it("shows the inbox clearing acknowledgement only after the final Done succeeds in the same foreground view", async () => {
+  const { owner } = unreadTaskProjection();
+  const session = owner.sessions.find(item => item.sessionId === "current")!;
+  session.pinned = true; session.inboxSnoozeAllowed = true; owner.sessions = [session];
+  let settle!: (ok: boolean) => void;
+  completeRetainedInboxTask.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+  await render({ state: { ...state, owner }, viewState: { ...viewState, taskInbox: true } });
+  await press(message("taskInbox.done"));
+  await render({ state: { ...state, owner: create(SnapshotSchema, { ...owner, sessions: [] }) } });
+  expect(host.textContent).toContain(message("taskInbox.caughtUp"));
+  expect(host.textContent).not.toContain(message("taskInbox.cleared"));
+  await act(async () => { settle(true); });
+  expect(host.textContent).toContain(message("taskInbox.cleared"));
+});
+
 it.each(["pinned", "subscribed", "generated"] as const)("keeps a %s task when Done marks it read and queues the same offline inbox choice", async source => {
   const { owner } = unreadTaskProjection();
   const session = owner.sessions.find(item => item.sessionId === "current")!;

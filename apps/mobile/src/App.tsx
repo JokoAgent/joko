@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode, type RefObject } from "react";
 import {
-  AccessibilityInfo, ActivityIndicator, Alert, Appearance, AppState, BackHandler, FlatList, Keyboard, Linking, Modal, PanResponder, Platform,
+  AccessibilityInfo, ActivityIndicator, Alert, Animated, Appearance, AppState, BackHandler, FlatList, Keyboard, Linking, Modal, PanResponder, Platform,
   Image, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, findNodeHandle, useColorScheme,
   useWindowDimensions, View, type NativeScrollEvent
 } from "react-native";
@@ -8,6 +8,7 @@ import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-
 import { MobileAdaptiveWindowProvider, useMobileAdaptiveWindow } from "./MobileAdaptiveWindow";
 import { MobileNavigationFrame } from "./MobileNavigationFrame";
 import { MobileTaskHeaderButtons } from "./MobileTaskHeaderChrome";
+import { MobileInboxClear } from "./mobile-inbox-clear";
 import { MobileReorderHandle } from "./MobileReorderHandle";
 import { MobileTaskActivityProvider, MobileTaskActivityBanner, useMobileTaskActivityView } from "./MobileTaskActivity";
 import { useMobileTaskHeaderRole } from "./use-mobile-task-header-role";
@@ -210,7 +211,7 @@ import { projectMobilePendingOutboxRows, type MobilePendingSendProgress } from "
 import { MobilePendingSendBubble } from "./MobilePendingSendBubble";
 import { confirmMobileProviderRebalance } from "./mobile-provider-rebalance-confirmation";
 import type { MobileTimelineArtifact } from "./mobile-timeline-artifacts";
-import { MobileDrawer } from "./MobileDrawer";
+import { MobileDrawer, useReducedMotion } from "./MobileDrawer";
 import { MobileActionSheet } from "./MobileActionSheet";
 import { MobileTaskDerivationSheet } from "./MobileTaskDerivationSheet";
 import { MobileTaskRenameSheet } from "./MobileTaskRenameSheet";
@@ -1500,6 +1501,18 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     } : undefined,
     labels: mobileHomeSectionLabels(locale)
   }), [client, currentMessageMatches, display, filterNow, listStatusFilter, locale, offlineInboxAvailable, projectView, search, searchSort, state.offlineInbox, state.owner, taskInboxShown]);
+  const clearScope = taskInboxShown && foreground && state.status === "connected" && state.owner && !state.error
+    && state.offlineSnapshotAt === undefined && !hasMobileHomeDisplayFilters(display) ? JSON.stringify([homeScopeKey, state.owner.generation.toString()]) : undefined;
+  const [clearedInbox, setClearedInbox] = useState<MobileInboxClear>();
+  const inboxClear = useMemo(() => clearScope ? new MobileInboxClear(setClearedInbox) : undefined, [clearScope]);
+  const pendingInboxIds = useMemo(() => sections.find(section => section.kind === "taskInbox" && section.key === "inbox")?.items.map(item => item.session.sessionId) ?? [], [sections]);
+  useLayoutEffect(() => { inboxClear?.observe(pendingInboxIds); }, [inboxClear, pendingInboxIds]);
+  useLayoutEffect(() => () => inboxClear?.reset(), [inboxClear]);
+  useEffect(() => {
+    if (!clearedInbox) return;
+    const timer = setTimeout(() => setClearedInbox(undefined), 2500);
+    return () => clearTimeout(timer);
+  }, [clearedInbox]);
   const pendingProjectInteractions = useMemo(() => new Set(state.owner?.interactions
     .filter(interaction => interaction.state === InteractionState.PENDING).map(interaction => interaction.sessionId)), [state.owner?.interactions]);
   const hasLongProjectPreview = projectView === undefined && sections.some(section => section.kind === "project" && section.items.length > MOBILE_HOME_PROJECT_PREVIEW_LIMIT);
@@ -1654,25 +1667,27 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   const canArchiveOffline = (session: Session | undefined): boolean => offlineInboxAvailable && session?.inboxSnoozeAllowed === true
     && !session.archived && !session.pinned && session.state !== SessionState.RUNNING && session.state !== SessionState.RECOVERING
     && !mobileTaskFollowsActiveAutomation(state.owner, session);
+  const inboxDisposition = (session: Session, action: () => Promise<boolean>) => inboxClear ? inboxClear.act(session.sessionId, action) : action();
   const toggleArchive = (session: Session): void => {
     if (canArchiveOffline(session)) {
       runMutation(() => client.queueOfflineInbox(session.sessionId, session.nativeBinding?.runtimeGeneration, "complete"), true); return;
     }
     runMutation(() => session.archived
     ? client.setSessionArchived(session.sessionId, false)
-    : archiveMobileSession(client, session.sessionId, locale, () => foreground && mountedRef.current && AppState.currentState === "active"));
+    : inboxDisposition(session, () => archiveMobileSession(client, session.sessionId, locale, () => foreground && mountedRef.current && AppState.currentState === "active")));
   };
   const completeInboxTask = (item: MobileHomeSessionItem, keepActive: boolean): void => {
     if (mobileHomeSourceKey(client.state) !== homeScopeKey || client.state.owner?.generation !== state.owner?.generation) return;
     const session = item.session, generation = session.nativeBinding?.runtimeGeneration;
     if (offlineInboxAvailable) runMutation(() => client.queueOfflineInbox(session.sessionId, generation, "complete"), true);
-    else if (keepActive) runMutation(() => client.completeRetainedInboxTask(session.sessionId, generation, inboxCompletionTime(session, item.unreadRunAt)));
+    else if (keepActive) runMutation(() => inboxDisposition(session, () => client.completeRetainedInboxTask(session.sessionId, generation, inboxCompletionTime(session, item.unreadRunAt))));
     else toggleArchive(session);
   };
   const changeSnooze = (session: Session, choice: TaskSnoozeChoice): void => {
     setSnoozeTask(undefined);
     if (mobileHomeSourceKey(client.state) === homeScopeKey) runMutation(() => offlineInboxAvailable
-      ? client.queueOfflineInbox(session.sessionId, session.nativeBinding?.runtimeGeneration, choice) : client.setSessionSnooze(session.sessionId, choice), true);
+      ? client.queueOfflineInbox(session.sessionId, session.nativeBinding?.runtimeGeneration, choice) : choice === "wake" ? client.setSessionSnooze(session.sessionId, choice)
+        : inboxDisposition(session, () => client.setSessionSnooze(session.sessionId, choice)), true);
   };
   const openOptions = (session: Session): void => {
     if (!foreground || !mountedRef.current || AppState.currentState !== "active") return;
@@ -1867,6 +1882,8 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       onDismiss={() => setCopyNotice("")} />}
     <PendingReceipts items={state.pending.filter((item) => ["rename", "pin", "archive", "delete", "snooze", "task-tag"].includes(item.kind))}
       colors={colors} locale={locale} disabled={state.status !== "connected"} onError={setLocalError} />
+    {inboxClear && pendingInboxIds.length === 0 && <InboxCleared
+      label={mobileMessage(locale, clearedInbox === inboxClear ? "taskInbox.cleared" : "taskInbox.caughtUp")} celebrate={clearedInbox === inboxClear} colors={colors} />}
     <SectionList ref={listRef} key={scrollKey} sections={listSections} keyExtractor={(item) => item.session.sessionId}
       scrollEnabled={reorderProjects.marker === undefined} stickySectionHeadersEnabled={reorderEnabled ? false : undefined}
       onLayout={event => { listScroll.viewportHeight = event.nativeEvent.layout.height; restoreListScroll(); }}
@@ -1891,7 +1908,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         && section.data.length < section.items.length ? <Pressable accessibilityRole="button" onPress={() => openProjectView(section)} style={styles.homeProjectFooter}>
           <Text style={[styles.label, { color: colors.accent }]}>{mobileMessage(locale, "home.projectViewAll", { count: section.items.length })}</Text>
         </Pressable> : null}
-      ListEmptyComponent={searchPending ? undefined : <Centered label={mobileMessage(locale, state.offlineSnapshotAt !== undefined
+      ListEmptyComponent={searchPending || inboxClear && pendingInboxIds.length === 0 ? undefined : <Centered label={mobileMessage(locale, state.offlineSnapshotAt !== undefined
         ? "home.empty.offline" : state.status !== "connected" ? "home.empty.reconnect" : normalizedSearch
           ? "home.empty.search" : projectView === undefined && !taskInboxShown && hasMobileHomeDisplayFilters(display) ? "home.empty.filters"
           : listStatusFilter === "archived" ? "home.empty.archived" : "home.empty.default")} colors={colors} />}
@@ -9486,6 +9503,29 @@ function AutomaticEntryChoice({ checked, disabled, onPress, colors, locale }: {
   </Pressable>;
 }
 
+function InboxCleared({ label, colors, celebrate }: { label: string; colors: Colors; celebrate: boolean }) {
+  const reduced = useReducedMotion(true);
+  return <View style={{ alignSelf: "center", paddingVertical: 12 }}>
+    <Text accessibilityLiveRegion={celebrate ? "polite" : "none"} style={[styles.label, { color: celebrate ? colors.accent : colors.muted }]}>{label}</Text>
+    {celebrate && !reduced && <InboxConfetti colors={colors} />}
+  </View>;
+}
+function InboxConfetti({ colors }: { colors: Colors }) {
+  const progress = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const animation = Animated.timing(progress, { toValue: 1, duration: 720, useNativeDriver: true });
+    animation.start(); return () => animation.stop();
+  }, [progress]);
+  return <View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
+    {[-65, -48, -32, -14, 14, 32, 48, 65].map((x, i) => <Animated.View key={x} style={{ position: "absolute", left: "50%", top: "50%",
+      width: 4, height: i % 2 ? 4 : 7, backgroundColor: i % 2 ? colors.accent : colors.ink,
+      opacity: progress.interpolate({ inputRange: [0, 0.6, 1], outputRange: [1, 1, 0] }), transform: [
+        { translateX: progress.interpolate({ inputRange: [0, 1], outputRange: [0, x] }) },
+        { translateY: progress.interpolate({ inputRange: [0, 0.55, 1], outputRange: [0, -18 - i % 3 * 8, 8] }) },
+        { rotate: progress.interpolate({ inputRange: [0, 1], outputRange: ["0deg", x * 3 + "deg"] }) }
+      ] }} />)}
+  </View>;
+}
 function Banner({ text, colors }: { text: string; colors: Colors }) {
   return <Text accessibilityRole="alert" style={[styles.warning, { color: colors.negative }]}>{text}</Text>;
 }
