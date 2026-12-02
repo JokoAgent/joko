@@ -221,15 +221,15 @@ export class ComputerToolProvider {
       await withSignal(closingAll, signal);
       return this.openSession(sessionId, signal);
     }
-    const existing = this.#sessions.get(sessionId);
-    if (existing !== undefined && !existing.closed) return existing.fence;
-    const opening = this.#openings.get(sessionId);
-    if (opening !== undefined) return (await withSignal(opening, signal)).fence;
     const closing = this.#closings.get(sessionId);
     if (closing !== undefined) {
       await withSignal(closing, signal);
       return this.openSession(sessionId, signal);
     }
+    const existing = this.#sessions.get(sessionId);
+    if (existing !== undefined && !existing.closed) return existing.fence;
+    const opening = this.#openings.get(sessionId);
+    if (opening !== undefined) return (await withSignal(opening, signal)).fence;
 
     const generation = (this.#generations.get(sessionId) ?? 0) + 1;
     const fence: ComputerSessionFence = Object.freeze({
@@ -346,8 +346,18 @@ export class ComputerToolProvider {
 
   async closeProductSession(sessionId: string): Promise<void> {
     this.#sessionGoals.delete(sessionId);
+    const closing = this.#closings.get(sessionId);
+    if (closing !== undefined) return closing;
     const entry = this.#sessions.get(sessionId);
-    if (entry !== undefined) await this.closeSession(entry.fence);
+    if (entry !== undefined) return this.closeSession(entry.fence);
+    const opening = this.#openings.get(sessionId);
+    if (opening === undefined) return;
+    const retirement = opening.then(async opened => {
+      if (this.#sessions.get(sessionId) === opened) await this.closeSession(opened.fence);
+    }, () => undefined);
+    this.#closings.set(sessionId, retirement);
+    try { await retirement; }
+    finally { if (this.#closings.get(sessionId) === retirement) this.#closings.delete(sessionId); }
   }
 
   async #closeAllNow(): Promise<void> {
@@ -371,6 +381,7 @@ export class ComputerToolProvider {
     const connection = this.#newConnection(fence.sessionId);
     try {
       await connection.connect(signal);
+      signal?.throwIfAborted();
     } catch (error) {
       await closeQuietly(connection);
       if (isAbortError(error)) throw error;

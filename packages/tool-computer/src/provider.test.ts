@@ -190,6 +190,29 @@ describe("ComputerToolProvider sessions", () => {
     expect(later).toEqual({ sessionId: "later", generation: 1, token: "later-fence" });
     expect(second.connectCount).toBe(1);
   });
+
+  it("retires an opening product session before reusing its identity", async () => {
+    let finishConnect!: () => void;
+    const first = new FakeConnection({ connect: () => new Promise<void>(resolve => { finishConnect = resolve; }) });
+    const second = new FakeConnection();
+    const provider = new ComputerToolProvider({
+      connectionFactory: connectionHarness([first, second]).factory,
+      idFactory: sequenceIds("retired", "replacement")
+    });
+    const opening = provider.openSession("session");
+    const closing = provider.closeProductSession("session");
+    const reopening = provider.openSession("session");
+    expect(second.connectCount).toBe(0);
+    finishConnect();
+
+    const original = await opening;
+    await closing;
+    expect(first.closeCount).toBe(1);
+    expect(() => provider.listTools(original)).toThrowError(ComputerToolProviderError);
+    await expect(reopening).resolves.toMatchObject({ generation: 2, token: "replacement" });
+    expect(provider.activeSessionCount).toBe(1);
+    await provider.closeAll();
+  });
 });
 
 describe("ComputerToolProvider tool discovery and calls", () => {
