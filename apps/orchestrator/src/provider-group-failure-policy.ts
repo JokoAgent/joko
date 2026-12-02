@@ -54,10 +54,12 @@ export function decideProviderGroupFailure(signals: ProviderGroupFailureSignals 
   if (/\b(?:permission denied by (?:the )?user|user (?:denied|rejected|declined) (?:the )?(?:permission|request|tool))\b/iu.test(message)
     || ["USER_CANCELLED", "PERMISSION_DENIED_BY_USER", "CANCELED", "CANCELLED"].includes(code ?? "")) return stay("user");
   if (/\btool (?:execution|call) failed\b|\bworking directory is missing\b/iu.test(message)) return stay("local");
-  if (signals.codexErrorInfo === "serverOverloaded" || signals.errorStatus === 529 || /\bat capacity\b|\boverloaded_error\b/iu.test(message)) return change("overload");
-  if (signals.usageLimit || signals.sdkError === "rate_limit" || signals.sdkError === "billing_error" || signals.codexErrorInfo === "usageLimitExceeded"
+  if (code === "UPSTREAM_OVERLOADED" || signals.codexErrorInfo === "serverOverloaded" || signals.errorStatus === 529
+    || /\bat capacity\b|\bcurrently overloaded\b|\boverloaded_error\b/iu.test(message)) return change("overload");
+  if (["RATE_LIMITED", "QUOTA_EXCEEDED", "BILLING_ERROR"].includes(code ?? "") || signals.usageLimit || signals.sdkError === "rate_limit"
+    || signals.sdkError === "billing_error" || signals.codexErrorInfo === "usageLimitExceeded" || signals.errorStatus === 402
     || signals.errorStatus === 429 || /rate.?limit|usage.?limit|quota|too\s*many\s*requests|insufficient[_ ](?:credit|balance)|billing.{0,20}(?:exhaust|deplet)/iu.test(message)) return change("usage-limit");
-  if (signals.sdkError === "authentication_failed" || signals.codexErrorInfo === "unauthorized" || signals.errorStatus === 401
+  if (code === "AUTH_REQUIRED" || signals.sdkError === "authentication_failed" || signals.codexErrorInfo === "unauthorized" || signals.errorStatus === 401
     || /\b(?:authentication[_ ](?:failed|error)|invalid[_ -]?(?:x-)?api[_ -]?key|unauthorized|not (?:logged in|authenticated)|login (?:has )?expired|oauth token (?:has )?expired|token (?:has been )?revoked)\b/iu.test(message)) return change("auth");
   if (signals.sdkError === "invalid_request" || [400, 413, 422].includes(signals.errorStatus ?? 0)) return stay("invalid-request");
   if (["CONTENT_POLICY", "CONTENT_FILTER", "POLICY_VIOLATION"].includes(code ?? "")) return stay("policy");

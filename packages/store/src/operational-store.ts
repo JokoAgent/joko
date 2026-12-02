@@ -51,6 +51,8 @@ import type {
   TaskTagCatalog,
   TaskTagColor,
   SubagentRunDetail,
+  NativeSubagentUsageByRun,
+  SubagentUsage,
   SubagentRunState,
   SubagentTranscriptEntry,
   TargetDescriptor
@@ -13456,6 +13458,21 @@ export class OperationalStore {
       : { run: event.payload.run, event };
   }
 
+  readNativeSubagentUsage(sessionId: string, backendId: string): NativeSubagentUsageByRun {
+    this.assertOpen();
+    const events = this.latestSubagentRunEvents(sessionId, this.subagentResetCursor(sessionId), this.latestSubagentEventCursor(sessionId, "subagent_run"));
+    const result = new Map<string, Map<string, SubagentUsage>>();
+    for (const { backendId: source, payload } of events) {
+      if (source !== backendId || payload.type !== "subagent_run") continue;
+      const children = new Map<string, SubagentUsage>();
+      for (const child of payload.run.children ?? []) {
+        if (child.usage !== undefined) children.set(child.id, child.usage);
+      }
+      if (children.size > 0) result.set(payload.run.id, children);
+    }
+    return result;
+  }
+
   /** Append-order transcript paging plus a tail token for later observations. */
   listSubagentTranscript(input: ListSubagentTranscriptInput): SubagentTranscriptPage {
     this.assertOpen();
@@ -20210,9 +20227,14 @@ export class OperationalStore {
           throw new StoreError("Run usage token completeness must be explicitly boolean.");
         }
       }
-      const prior = this.database.prepare(`
+      const readCursor = this.database.prepare(`
         SELECT * FROM usage_session_cursors WHERE owner_id = ? AND session_id = ? AND source_id = ?
-      `).get(ownerId, sessionId, sourceId) as Row | undefined;
+      `);
+      let prior = readCursor.get(ownerId, sessionId, sourceId) as Row | undefined;
+      if (prior === undefined && input.threadLastRequest !== undefined && input.priorSourceId !== undefined) {
+        const legacy = readCursor.get(ownerId, sessionId, usageIdentity(input.priorSourceId, "previous usage source ID", 512, false)) as Row | undefined;
+        if (legacy !== undefined && numberValue(legacy["generation"]) === generation) prior = legacy;
+      }
       if (prior !== undefined) {
         const priorMeasuredAt = numberValue(prior["measured_at"]);
         const noChange = {
@@ -20250,6 +20272,16 @@ export class OperationalStore {
           return noChange;
         }
       }
+      const tokenKeys = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens"] as const;
+      const tail = input.threadLastRequest;
+      const previous = prior === undefined ? undefined : {
+        inputTokens: numberValue(prior["input_tokens"]), outputTokens: numberValue(prior["output_tokens"]),
+        cacheReadTokens: numberValue(prior["cache_read_tokens"]), cacheWriteTokens: numberValue(prior["cache_write_tokens"]),
+        totalTokens: numberValue(prior["total_tokens"])
+      };
+      if (tail !== undefined && previous !== undefined) {
+        for (const key of tokenKeys) current[key] = Math.max(current[key], previous[key]);
+      }
       const delta = {
         inputTokens: usageCounterDelta(current.inputTokens, prior?.["input_tokens"]),
         outputTokens: usageCounterDelta(current.outputTokens, prior?.["output_tokens"]),
@@ -20257,6 +20289,16 @@ export class OperationalStore {
         cacheWriteTokens: usageCounterDelta(current.cacheWriteTokens, prior?.["cache_write_tokens"]),
         totalTokens: usageCounterDelta(current.totalTokens, prior?.["total_tokens"])
       };
+      let referenceRequests = input.referenceRequests;
+      if (tail !== undefined) {
+        for (const key of tokenKeys) {
+          safeUsageInteger(tail[key], "thread request tokens");
+          if (previous === undefined) delta[key] = Math.min(delta[key], tail[key]);
+        }
+        // A missing frame can combine several requests into one delta. Only the
+        // latest request has a known boundary. The remainder uses the gap rates.
+        referenceRequests = tokenKeys.every(key => tail[key] <= delta[key]) ? [tail] : [];
+      }
       const priorReported = prior?.["reported_cost_micros"];
       const priorCacheWrite = prior === undefined ? 0 : numberValue(prior["cache_write_tokens"]);
       const priorOneHour = prior?.["cache_write_1h_tokens"];
@@ -20287,14 +20329,14 @@ export class OperationalStore {
         // baseline only; charging it again would double-count that prefix.
         costComplete = false;
         estimated = input.reportedCostEstimated === true;
-      } else if (input.referenceRequests === undefined) {
+      } else if (referenceRequests === undefined) {
         const estimate = usageEstimatedCost(delta, rates ?? {}, knownOneHourDelta);
         costMicros = estimate.costMicros;
         costComplete = rates !== undefined && estimate.complete;
         estimated = true;
       }
-      if (input.referenceRequests !== undefined) {
-        const requests = input.referenceRequests.map((request) => {
+      if (referenceRequests !== undefined) {
+        const requests = referenceRequests.map((request) => {
           const validated = {
             inputTokens: safeUsageInteger(request.inputTokens, "request input tokens"),
             outputTokens: safeUsageInteger(request.outputTokens, "request output tokens"),
@@ -23546,6 +23588,13 @@ function validateSubagentUsage(usage: SubagentRunDetail["usage"]): void {
   }
   if (usage.costUsd !== undefined && (!Number.isFinite(usage.costUsd) || usage.costUsd < 0)) {
     throw new StoreError("Subagent cost must be a finite non-negative number.");
+  }
+  for (const counts of [usage.threadUsageCursor, usage.closedThreadRequest]) {
+    if (counts !== undefined && (!counts || typeof counts !== "object"
+      || (["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens"] as const)
+        .some(key => !Number.isSafeInteger(counts[key]) || counts[key] < 0))) {
+      throw new StoreError("The delegated thread usage counters are invalid.");
+    }
   }
   const native = usage.nativeAccounting;
   if (native !== undefined) {

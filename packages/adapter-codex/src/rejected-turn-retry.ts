@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { nativeTurnErrorTag, publicNativeTurnError } from "./errors.js";
+import { isCodexCapacityRejection, nativeTurnErrorTag, publicNativeTurnError } from "./errors.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 
 export type CodexRejectedTurnKind = "capacity" | "rate-limit";
@@ -23,7 +23,7 @@ export function nextRejectedTurnRetryClientId(previous: unknown, next: unknown):
 export function codexRejectedTurnKind(error: JsonValue | undefined): CodexRejectedTurnKind | undefined {
   if (!isJsonObject(error)) return undefined;
   const tag = nativeTurnErrorTag(error);
-  if (tag === "serverOverloaded") return "capacity";
+  if (isCodexCapacityRejection(error)) return "capacity";
   if (tag === "responseTooManyFailedAttempts" && publicNativeTurnError(error).code === "RATE_LIMITED"
     && !(typeof error["message"] === "string" && /\b(?:usage limit|session budget|quota exceeded|insufficient quota)\b/iu.test(error["message"]))) {
     return "rate-limit";

@@ -17705,6 +17705,12 @@ export class SessionHost {
       ...(binding === undefined ? {} : { binding }),
       ...(operationId === undefined ? {} : { operationId }),
       signal,
+      ...(backend.adapterKind === "codex" && runtimePolicy === undefined ? {
+        readNativeSubagentUsage: () => {
+          const current = this.#store.getSession(sessionId).descriptor.binding;
+          return current.generation === generation ? this.#store.readNativeSubagentUsage(sessionId, target.backendId) : new Map();
+        }
+      } : {}),
       ...(runId !== undefined && attemptId !== undefined && runtimePolicy === undefined &&
         target.remoteWorkspace === undefined && backend.adapterKind === "pi" ? {
         canContinueManagedSubagentResult: (): boolean => {
@@ -17941,7 +17947,7 @@ export class SessionHost {
                   emittedAt,
                   `delegated-run:${durablePayload.run.id}`,
                   durablePayload.run.route?.providerId,
-                  durablePayload.run.route?.modelId,
+                  childUsage.closedThreadRequest?.modelId ?? durablePayload.run.route?.modelId,
                   false,
                   scheduleRunUsageTarget(store, [durablePayload.run.parentRunId, runId], "direct"), durablePayload.run.parentRunId ?? runId,
                   childUsage.inputTokens !== undefined && childUsage.outputTokens !== undefined
@@ -19363,7 +19369,13 @@ export class SessionHost {
         return combined!;
       });
     }
-    const accountingSourceId = native === undefined ? sourceId : `native-accounting:${native.sourceId}`;
+    const backend = store.getBackend(session.descriptor.backendId).descriptor;
+    const rootThread = sourceId === SESSION_RUNTIME_USAGE_SOURCE_ID;
+    const threadLastRequest = backend.adapterKind === "codex" && (rootThread || sourceId.startsWith("delegated-run:"))
+      ? usage.lastRequestTokens : undefined;
+    const accountingSourceId = threadLastRequest !== undefined && rootThread
+      ? `codex-thread:${createHash("sha256").update(session.descriptor.binding.opaqueRef).digest("hex")}`
+      : native === undefined ? sourceId : `native-accounting:${native.sourceId}`;
     const substitution = runUsageId === undefined ? undefined : store.findRunModelSubstitution(runUsageId);
     const canPriceReference = referencePricingKnown && (nativeReferenceRequest || native?.costComplete !== false
       && childAccounting?.costComplete !== false && !(substitution?.selectedModelId === modelId));
@@ -19372,7 +19384,6 @@ export class SessionHost {
     if (provesProviderAvailable) {
       clearProviderRateLimit(store, session.descriptor.backendId, providerId);
     }
-    const backend = store.getBackend(session.descriptor.backendId).descriptor;
     const pricingModelId = nativeReferenceRequest ? modelId.replace(/\[[^\]]*\]\s*$/u, "") : modelId;
     const model = backend.models.find((candidate) =>
       candidate.providerId === providerId && candidate.modelId === modelId
@@ -19385,13 +19396,14 @@ export class SessionHost {
     const reportedCostMicros = nativeSubscriptionValue ? 0 : usage.cost > 0 || native !== undefined || childAccounting?.costComplete !== undefined
       ? Math.round(usage.cost * 1_000_000)
       : undefined;
-    const previousMeasuredAt = store.findUsageObservationMeasuredAt(this.#usageOwnerId, session.descriptor.id, accountingSourceId);
+    const previousMeasuredAt = store.findUsageObservationMeasuredAt(this.#usageOwnerId, session.descriptor.id, accountingSourceId)
+      ?? (accountingSourceId === sourceId || threadLastRequest === undefined ? undefined : store.findUsageObservationMeasuredAt(this.#usageOwnerId, session.descriptor.id, sourceId));
     const piRequests = backend.adapterKind === "pi" && sourceId === SESSION_RUNTIME_USAGE_SOURCE_ID && native === undefined
       && usage.pricingContext === undefined
       ? this.consumePiUsageRequests(store, session.descriptor.id, generation, usage, measuredAt, previousMeasuredAt)
       : undefined;
-    const priced = !canPriceReference ? undefined : modelUsageCostRates(model, priceOverride, usage,
-      usage.pricingContext?.requestedAt ?? (runUsageId === undefined ? measuredAt : store.getRun(runUsageId).descriptor.startedAt ?? measuredAt));
+    const priceAt = usage.pricingContext?.requestedAt ?? (runUsageId === undefined ? measuredAt : store.getRun(runUsageId).descriptor.startedAt ?? measuredAt);
+    const priced = !canPriceReference ? undefined : modelUsageCostRates(model, priceOverride, usage, priceAt);
     const currencies = new Set<string>();
     // Pi's stats cost is cumulative across model changes. A positive total
     // can coexist with closed requests that had no native quote.
@@ -19456,7 +19468,11 @@ export class SessionHost {
       ...(reportedCostMicros === undefined || usageMoneyKind === "actual-cost" && native?.costEstimated !== true && childAccounting?.costEstimated !== true
         ? {}
         : { reportedCostEstimated: true }),
-      ...(costRates === undefined ? {} : { costRates }),
+      ...(threadLastRequest === undefined ? { costRates } : {
+        threadLastRequest: { ...threadLastRequest, costRates },
+        ...(accountingSourceId === sourceId ? {} : { priorSourceId: sourceId }),
+        costRates: codexGapHasInputBands(model, priceOverride, priceAt, usage.pricingContext?.fastMode) ? undefined : costRates
+      }),
       ...(referenceRequests === undefined || currencies.size > 1 ? {} : { referenceRequests }),
       ...(native === undefined && childAccounting?.costComplete === undefined ? {} : { observedCostComplete: nativeSubscriptionValue
         ? !unpricedReferenceDelta
@@ -22887,6 +22903,7 @@ function sameUsageSnapshot(left: UsageSnapshot | undefined, right: UsageSnapshot
     left.pricingContext?.cacheWriteTtl === right.pricingContext?.cacheWriteTtl &&
     left.pricingContext?.cacheWrite1hTokens === right.pricingContext?.cacheWrite1hTokens &&
     left.cost === right.cost &&
+    JSON.stringify(left.lastRequestTokens) === JSON.stringify(right.lastRequestTokens) &&
     left.nativeAccounting?.sourceId === right.nativeAccounting?.sourceId &&
     left.nativeAccounting?.tokensComplete === right.nativeAccounting?.tokensComplete &&
     left.nativeAccounting?.costComplete === right.nativeAccounting?.costComplete &&
@@ -22920,6 +22937,8 @@ function subagentUsageSnapshot(usage: NonNullable<SubagentRunDetail["usage"]>): 
     cacheWriteTokens,
     totalTokens: usage.totalTokens ?? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens,
     cost: usage.costUsd ?? 0,
+    ...(usage.closedThreadRequest === undefined ? {} : { lastRequestTokens: usage.closedThreadRequest,
+      pricingContext: { inputTokens: usage.closedThreadRequest.inputTokens + usage.closedThreadRequest.cacheReadTokens + usage.closedThreadRequest.cacheWriteTokens } }),
     ...(usage.nativeAccounting === undefined ? {} : { nativeAccounting: usage.nativeAccounting })
   };
 }
@@ -23094,6 +23113,18 @@ function backendAuthenticationRequiredFailure(backend: BackendDescriptor): Publi
     stateMayHaveChanged: false,
     recovery: backend.error?.recovery ?? "Complete the Backend authorization in Settings and submit the input again."
   };
+}
+
+function codexGapHasInputBands(model: ProviderModel | undefined, override: ModelPriceOverride | undefined, at: number, fastMode: boolean | "ultrafast" | undefined): boolean {
+  const hasBands = (pricing: ProviderModel["pricing"], measuredAt: number): boolean => {
+    if (pricing?.tariffs === undefined) return pricing?.longContext !== undefined;
+    const day = new Date(measuredAt).toISOString().slice(0, 10);
+    return pricing.tariffs.some(tariff => (fastMode === true ? tariff.variant === "fast" || tariff.variant === "priority" : tariff.variant === "standard")
+      && tariff.currencyCode === pricing.currencyCode && tariff.effectiveFrom <= day && (tariff.effectiveUntil === undefined || day < tariff.effectiveUntil)
+      && ((tariff.minInputTokens ?? 0) > 0 || tariff.maxInputTokens !== undefined));
+  };
+  const saved = override?.baseReference;
+  return hasBands(model?.pricing, at) || saved !== undefined && hasBands(saved.model.pricing, saved.at);
 }
 
 function modelUsageCostRates(model: ProviderModel | undefined, override: ModelPriceOverride | undefined, usage: UsageSnapshot, at: number) {

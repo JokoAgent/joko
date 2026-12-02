@@ -287,6 +287,31 @@ describe("OperationalStore", () => {
     expect(f.store.summarizeUsageLedger({ ownerId: "owner-1" })).toMatchObject({ totalTokens: 170, costMicros: 1700 });
   });
 
+  it("anchors inherited thread totals, settles the exact tail after a gap, and deduplicates replay across reopen", () => {
+    const f = createFixture();
+    const counts = (n: number) => ({ inputTokens: n, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: n });
+    const base = { ownerId: "owner-1", sessionId: "session-1", sourceId: "thread:a", generation: 0,
+      backendId: "pi", providerId: "account", modelId: "banded", runUsage: { runId: "run-1", currencyCode: "USD" } };
+    const observe = (total: number, last: number, measuredAt: number, flatRate?: number) => f.store.recordUsageObservation({
+      ...base, ...counts(total), measuredAt, threadLastRequest: { ...counts(last), costRates: { inputMicrosPerMillion: 2_000_000 } },
+      ...(flatRate === undefined ? {} : { costRates: { inputMicrosPerMillion: flatRate } })
+    });
+    expect(observe(110, 10, 1000)).toMatchObject({ totalTokens: 10, costMicros: 20, costComplete: true });
+    const path = f.store.filePath;
+    f.store.close();
+    f.replaceStore(new OperationalStore(path));
+    expect(observe(108, 8, 1001)).toMatchObject({ changed: false });
+    expect(observe(110, 10, 1002)).toMatchObject({ changed: false });
+    expect(observe(150, 6, 1003)).toMatchObject({ totalTokens: 40, costMicros: 12, costComplete: false });
+    expect(observe(180, 8, 1004, 2_000_000)).toMatchObject({ totalTokens: 30, costMicros: 60, costComplete: true });
+    expect(f.store.getRun("run-1").descriptor.usage).toMatchObject({ totalTokens: 80, costMicros: 92, costComplete: false });
+    f.store.recordUsageObservation({ ...base, ...counts(500), sourceId: "legacy", measuredAt: 2000 });
+    const migrated = { ...base, ...counts(512), sourceId: "thread:legacy", priorSourceId: "legacy", measuredAt: 2001,
+      threadLastRequest: { ...counts(5), costRates: { inputMicrosPerMillion: 2_000_000 } } };
+    expect(f.store.recordUsageObservation(migrated)).toMatchObject({ totalTokens: 12, costMicros: 10, costComplete: false });
+    expect(f.store.recordUsageObservation({ ...migrated, measuredAt: 2002 })).toMatchObject({ changed: false });
+  });
+
   it("keeps missing and mixed currency explicit and anchors only a public rendered completion", () => {
     const f = createFixture();
     const observe = (sourceId: string, tokens: number, currencyCode?: string, runId = "run-1") => f.store.recordUsageObservation({

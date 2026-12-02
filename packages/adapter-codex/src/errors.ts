@@ -20,7 +20,7 @@ export function adapterError(input: {
   });
 }
 
-/** Native tags and numeric HTTP status are the only data admitted to the public failure category. */
+/** Only the category crosses the public boundary, including the untagged rejection from older servers. */
 export function publicNativeTurnError(error: unknown): PublicError {
   const record = objectRecord(error), info = record?.["codexErrorInfo"], variant = objectRecord(info);
   const tag = nativeTurnErrorTag(error);
@@ -35,7 +35,7 @@ export function publicNativeTurnError(error: unknown): PublicError {
     : tag === "cyberPolicy" ? "CONTENT_POLICY"
     : tag === "sandboxError" ? "SANDBOX_ERROR"
     : tag === "unauthorized" || status === 401 || status === 403 ? "AUTH_REQUIRED"
-    : tag === "serverOverloaded" || status === 529 ? "UPSTREAM_OVERLOADED"
+    : isCodexCapacityRejection(error) || status === 529 ? "UPSTREAM_OVERLOADED"
     : status === 402 ? "BILLING_ERROR"
     : status === 429 ? "RATE_LIMITED"
     : networkTag ? "NETWORK_ERROR"
@@ -70,6 +70,13 @@ export function nativeTurnErrorTag(error: unknown): string | undefined {
   const info = objectRecord(error)?.["codexErrorInfo"], variant = objectRecord(info);
   const keys = variant === undefined ? [] : Object.keys(variant);
   return typeof info === "string" ? info : keys.length === 1 ? keys[0] : undefined;
+}
+
+export function isCodexCapacityRejection(error: unknown): boolean {
+  const record = objectRecord(error), tag = nativeTurnErrorTag(error);
+  if (tag === "serverOverloaded") return true;
+  if (!record || record["codexErrorInfo"] != null && tag !== "other" || typeof record["message"] !== "string") return false;
+  return /^(?:Selected model is at capacity(?:\. Please try a different model)?\.?|(?:rate limit exceeded:\s*)?The engine is currently overloaded\.?)$/iu.test(record["message"].trim());
 }
 
 function objectRecord(value: unknown): Record<string, unknown> | undefined {

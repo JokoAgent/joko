@@ -54,6 +54,17 @@ function usageSnapshot(value: unknown): UsageSnapshot | undefined {
     cacheWriteTokens === undefined || totalTokens === undefined || cost === undefined
   ) return undefined;
   const contextTokens = optionalNonnegative(value["contextTokens"]);
+  const tail = value["lastRequestTokens"];
+  let lastRequestTokens: UsageSnapshot["lastRequestTokens"];
+  if (tail !== undefined) {
+    if (!isRecord(tail)) return undefined;
+    const inputTokens = nonnegativeInteger(tail["inputTokens"]), outputTokens = nonnegativeInteger(tail["outputTokens"]);
+    const cacheReadTokens = nonnegativeInteger(tail["cacheReadTokens"]), cacheWriteTokens = nonnegativeInteger(tail["cacheWriteTokens"]);
+    const totalTokens = nonnegativeInteger(tail["totalTokens"]);
+    if (inputTokens === undefined || outputTokens === undefined || cacheReadTokens === undefined
+      || cacheWriteTokens === undefined || totalTokens === undefined) return undefined;
+    lastRequestTokens = { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens };
+  }
   const contextWindow = optionalNonnegative(value["contextWindow"]);
   const pricing = isRecord(value["pricingContext"]) ? value["pricingContext"] : undefined;
   const requestInputTokens = nonnegativeInteger(pricing?.["inputTokens"]);
@@ -80,6 +91,7 @@ function usageSnapshot(value: unknown): UsageSnapshot | undefined {
     cacheReadTokens,
     cacheWriteTokens,
     totalTokens,
+    ...(lastRequestTokens === undefined ? {} : { lastRequestTokens }),
     ...(native === undefined ? {} : { nativeAccounting: { ...native as unknown as NonNullable<UsageSnapshot["nativeAccounting"]>,
       ...(models === undefined ? {} : { models }), ...(requests === undefined ? {} : { requests }) } }),
     ...(contextTokens === undefined ? {} : { contextTokens }),

@@ -2355,6 +2355,10 @@ export interface RecordUsageObservationInput extends UsageTokenTotals {
   readonly costRates?: UsageCostRates;
   /** Unquoted closed requests estimated in the observation's currency, independently of any reported charge. */
   readonly referenceRequests?: readonly UsageReferenceRequest[];
+  /** Monotonic native thread totals can include inherited history before the first closed request. */
+  readonly threadLastRequest?: UsageReferenceRequest;
+  /** Cursor used before native thread identity was available, only within the same binding generation. */
+  readonly priorSourceId?: string;
   readonly currencyCode?: string;
   /** Service-owned Run attribution, committed atomically with the source cursor. */
   readonly runUsage?: { readonly runId: RunId; readonly currencyCode?: string; readonly tokensComplete?: boolean };

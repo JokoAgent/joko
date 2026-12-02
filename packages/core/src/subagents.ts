@@ -32,6 +32,10 @@ export interface SubagentCapabilities {
 export interface SubagentUsage {
   /** Private Adapter/Host accounting; public task projections keep their summary. */
   readonly nativeAccounting?: UsageSnapshot["nativeAccounting"];
+  /** Private high-water counters for reopening a delegated native thread. */
+  readonly threadUsageCursor?: UsageSnapshot["lastRequestTokens"];
+  /** Latest child request included in this run's aggregate, for per-request reference pricing. */
+  readonly closedThreadRequest?: NonNullable<UsageSnapshot["lastRequestTokens"]> & { readonly modelId?: string };
   readonly tokensComplete?: boolean;
   readonly costComplete?: boolean;
   readonly costEstimated?: boolean;
@@ -46,6 +50,8 @@ export interface SubagentUsage {
   readonly durationMs?: number;
   readonly costUsd?: number;
 }
+
+export type NativeSubagentUsageByRun = ReadonlyMap<string, ReadonlyMap<string, SubagentUsage>>;
 
 export interface SubagentRoute {
   readonly providerId?: string;
