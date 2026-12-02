@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { create } from '@bufbuild/protobuf';
 import { DesktopVoiceConversationAction as Action, DesktopSpeechSelectionSchema, DesktopVoiceConversationPreferenceSchema,
-  desktopSpeechModelSpeedRange, reconcileDesktopSpeechSelection, speechSpeedRange, defaultRealtimeVoice, GLM_REALTIME_VOICES, isRealtimeProtocol, type SpeechProtocol,
+  desktopSpeechModelSpeedRange, reconcileDesktopSpeechSelection, speechSpeedRange, defaultRealtimeVoice, GLM_REALTIME_VOICES, OPENAI_REALTIME_SPEED, isRealtimeProtocol, type SpeechProtocol,
   type DesktopSpeechSelection, type DesktopSpeechModel, type ControlDesktopVoiceConversationResponse, type DesktopSpeechVoiceCatalog, type DesktopVoiceCallRecord } from '@joko/contracts';
 import { Phone, Volume2 } from 'lucide-react';
 import type { AppController } from '../controller.js';
@@ -27,6 +27,7 @@ const en = { title: 'Voice conversation', body: 'Talk in a separate call context
   stop: 'Stop playback', read: 'Read aloud', readText: 'Text to read aloud', history: 'Recent calls', retry: 'Retry',
   readFailed: 'Read aloud failed. Check the selected voice and try again.',
   microphoneLost: 'The microphone disconnected. Start a new call to continue.', unsentMessage: 'Unsent message',
+  reconnecting: 'Reconnecting to the voice provider. Wait before speaking.',
   loading: 'Loading', noCalls: 'No calls yet', truncated: 'The voice list is limited. You can enter an exact ID.',
   voicesUnavailable: 'Account voices could not be loaded. Public reference voices remain available.',
   ready: 'Ready', close: 'Close', missing: 'Saved model is currently unavailable', inherited: 'Use conversation voice',
@@ -40,6 +41,7 @@ const zh: typeof en = { title: '持续语音', body: '在独立通话上下文�
   sentence: '逐句朗读回复', preview: '试听音色', previewText: '你好，这是你选择的音色。', stop: '停止朗读', read: '朗读', readText: '要朗读的文字', history: '最近通话', retry: '重试', loading: '加载中', noCalls: '暂无通话',
   readFailed: '朗读失败。请检查所选音色，再试一次。',
   microphoneLost: '麦克风已断开。请重新开始通话。', unsentMessage: '尚未发送的消息',
+  reconnecting: '正在重新连接语音服务，请稍后再说话。',
   truncated: '音色列表已达到上限，仍可输入准确 ID。', voicesUnavailable: '未能读取账号音色，仍可选择公开参考音色。', ready: '就绪', close: '关闭', missing: '已保存的模型当前不可用', inherited: '使用通话音色',
   speaker: '助手', user: '你', failed: '失败，请明确重试', accepted: '任务已接纳', completed: '任务已完成', sending: '正在发送', paused: '任务需要你的处理。完成原提问或批准后，再恢复收听。', microphone: '麦克风', none: '尚未选择', cancelled: '通话已结束', details: '查看通话', returned: '任务结果', countdown: '通话将在以下秒数后结束', continueCall: '继续聊', questionDraft: '尚未提交的问题答案', retryQuestion: '用于原问题', questionHint: '可口述当前提问卡的选项；自由回答和多选请明确说“确认”。', waiting: '正在等待任务接纳后结束通话' };
 const protocols = ['openai', 'elevenlabs', 'minimax', 'qwen-tts', 'dashscope-tts'] as const;
@@ -75,6 +77,7 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
   const [value, setValue] = useState<ControlDesktopVoiceConversationResponse>(), [error, setError] = useState(false), [busy, setBusy] = useState(false), [notice, setNotice] = useState('');
   const [playbackFailed, setPlaybackFailed] = useState(false);
   const [microphoneLost, setMicrophoneLost] = useState(false);
+  const [dictating, setDictating] = useState(false);
   const [conversation, setConversation] = useState<DesktopSpeechSelection>(), [playback, setPlayback] = useState<DesktopSpeechSelection>();
   const [realtime, setRealtime] = useState<DesktopSpeechSelection>();
   const realtimeVoiceList = useId();
@@ -302,8 +305,9 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
     try { await next.start(); } catch { next.stop(); if (current.current.live) { setMic(false); setError(true); } }
   };
   const start = async (playbackOnly: boolean, chosen: DesktopSpeechSelection | undefined): Promise<boolean> => {
-    const duplex = !playbackOnly && chosen !== undefined && isRealtimeProtocol(chosen.protocol);
-    if (!duplex) chosen = reconcileDesktopSpeechSelection(chosen, value?.models ?? []);
+    const realtimeSelection = chosen !== undefined && isRealtimeProtocol(chosen.protocol);
+    const duplex = !playbackOnly && realtimeSelection;
+    if (!realtimeSelection) chosen = reconcileDesktopSpeechSelection(chosen, value?.models ?? []);
     else if (!value?.realtimeModels.some(model => key(model) === key(chosen!)) || !chosen?.voice.trim()) chosen = undefined;
     if (blockedNow.current || current.current.ending) return false;
     if (!chosen) { setSettings(true); return false; }
@@ -335,7 +339,8 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
         const profileId = controller.state.activeProfile?.id, api = window.jokoDesktop?.voiceSpeaker;
         const audio = new DesktopRealtimeAudio(client, callId, () => {
           if (owner.live && owner.callId === callId) { setMicrophoneLost(true); setError(true); void stop(); }
-        }, profileId && api ? { profileId, api } : undefined);
+        }, profileId && api ? { profileId, api } : undefined, setDictating);
+        setDictating(false);
         realtimeAudio.current = audio; setMicrophoneLost(false);
         await audio.start(); if (canStart()) { setMic(true); setMicState('listening'); }
       } else if (!playbackOnly) { setMicrophoneLost(false); await startMic(); }
@@ -364,6 +369,7 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
     if (blocked) return;
     if (!body.trim() || !selected) { setSettings(true); return; }
     const owner = current.current;
+    if (isRealtimeProtocol(selected.protocol) && (owner.callId || owner.pendingStart)) return;
     setPlaybackFailed(false);
     try {
       if (owner.callId && owner.kind === 'conversation') { await interrupt(); await say(body); return; }
@@ -387,9 +393,12 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
     <div className="desktop-voice-conversation__actions">
       <Button disabled={busy || active || blocked} tone="primary" onClick={() => void action(() => start(false, realtime ?? conversation))}>{text.start}</Button>
       {active && <><Button disabled={busy} onClick={() => { void stop().then(read); }}>{text.end}</Button>
-        {current.current.kind === 'realtime' && <Button aria-pressed={mic} disabled={busy || blocked} onClick={() => {
-          realtimeAudio.current?.mute(mic); setMic(!mic);
-        }}>{mic ? text.mute : text.unmute}</Button>}
+        {current.current.kind === 'realtime' && <Button aria-pressed={mic} disabled={busy || blocked} onClick={() => void action(async () => {
+          const audio = realtimeAudio.current;
+          if (!audio) return;
+          await audio.mute(mic);
+          if (current.current.live && realtimeAudio.current === audio) setMic(!mic);
+        })}>{mic ? text.mute : text.unmute}</Button>}
         {current.current.kind === 'conversation' && <Button aria-pressed={mic} disabled={busy || blocked} onClick={() => {
           cancelExit();
           if (mic) {
@@ -410,8 +419,10 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
     {countdown && <div role="status">{countdown.waiting ? text.waiting : `${text.countdown} ${countdown.seconds}`}
       <Button onClick={cancelExit}>{text.continueCall}</Button></div>}
     {blocked && <p role="status">{text.paused}</p>}
+    {active && dictating && <p role="status">{controller.state.effectiveLocale === 'zh-CN' ? '听写正在使用麦克风。' : 'Dictation is using the microphone.'}</p>}
     {error && <p role="alert">{text.unavailable}<Button disabled={busy} onClick={() => { void read(); }}>{text.retry}</Button></p>}
     {microphoneLost && <p role="alert">{text.microphoneLost}</p>}
+    {active && value?.realtimeReconnecting && <p role="status">{text.reconnecting}</p>}
     {playbackFailed && <p role="alert">{text.readFailed}</p>}
     {settings && <div className="desktop-voice-conversation__settings">
       {!!value?.realtimeModels.length && <fieldset disabled={busy || blocked}><legend>{controller.state.effectiveLocale === 'zh-CN' ? '双向实时语音' : 'Two-way realtime voice'}</legend>
@@ -421,12 +432,21 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
             protocol: model.protocol ?? 'openai-realtime', voice: defaultRealtimeVoice(model.protocol, model.modelId) }) : undefined);
         }}><option value="">{text.none}</option>{value.realtimeModels.map(model => <option key={key(model)} value={key(model)}>{model.providerName} · {model.displayName}</option>)}</select></label>
         {realtime && <><label>{text.protocol}<select value={realtime.protocol} disabled={value.realtimeModels.find(row => key(row) === key(realtime))?.protocolLocked}
-          onChange={event => { changed(); setRealtime({ ...realtime, protocol: event.target.value }); }}>
+          onChange={event => { changed(); setRealtime({ ...realtime, protocol: event.target.value, speed: undefined,
+            voice: defaultRealtimeVoice(event.target.value, realtime.modelId) }); }}>
           {realtime.protocol === 'glm-realtime' ? <option value="glm-realtime">GLM Realtime</option> :
             <><option value="openai-realtime">OpenAI Realtime</option><option value="qwen-audio-realtime">Qwen Audio Realtime</option></>}</select></label>
           <label>{text.voice}<input list={realtime.protocol === 'glm-realtime' ? realtimeVoiceList : undefined} value={realtime.voice} maxLength={256}
             onChange={event => { changed(); setRealtime({ ...realtime, voice: event.target.value }); }} /></label>
-          {realtime.protocol === 'glm-realtime' && <datalist id={realtimeVoiceList}>{GLM_REALTIME_VOICES.map(id => <option key={id} value={id} />)}</datalist>}</>}
+          {realtime.protocol === 'openai-realtime' && <label>{text.speed}
+            <input type="range" min={OPENAI_REALTIME_SPEED.min} max={OPENAI_REALTIME_SPEED.max} step="0.05"
+              value={realtime.speed ?? OPENAI_REALTIME_SPEED.default} aria-label={text.speed}
+              aria-valuetext={`${realtime.speed ?? OPENAI_REALTIME_SPEED.default}×`}
+              onChange={event => { changed(); setRealtime({ ...realtime, speed: event.target.valueAsNumber }); }} />
+            <span aria-hidden="true">{realtime.speed ?? OPENAI_REALTIME_SPEED.default}×</span></label>}
+          {realtime.protocol === 'glm-realtime' && <datalist id={realtimeVoiceList}>{GLM_REALTIME_VOICES.map(id => <option key={id} value={id} />)}</datalist>}
+          <Button disabled={active || !realtime.voice.trim() || !value.realtimeModels.some(model => key(model) === key(realtime))}
+            onClick={() => playText(text.previewText, realtime)}>{text.preview}</Button></>}
       </fieldset>}
       {!value?.models.length && <p>{text.empty}</p>}
       <SpeechChoice title={text.conversation} value={conversation} models={value?.models ?? []} client={client} disabled={busy || blocked} language={controller.state.effectiveLocale}

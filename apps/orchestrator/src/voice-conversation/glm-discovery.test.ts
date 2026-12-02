@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { discoverVoiceCatalog } from "./glm-discovery.js";
 import { GLM_API_BASE, GLM_REALTIME_MODEL } from "./realtime-protocol.js";
 import { realtimeDial, RealtimeVoiceSession, type RealtimeDial } from "./realtime-session.js";
+import { RealtimeVoicePreview } from "./realtime-preview.js";
 
 const binding = { protocol: "glm-realtime" as const, url: "wss://open.bigmodel.cn/api/paas/v4/realtime", headers: { authorization: "Bearer voice-key" } };
 async function localEndpoint(denied = false) {
@@ -57,6 +58,39 @@ it("does not grant a custom host or dedicated Coding Plan the official voice pro
     expect(result.glmAccess).toBeUndefined();
   }
   expect(dial).not.toHaveBeenCalled();
+});
+
+it.each(["sample", "empty", "retired key"])("previews the original GLM voice with no microphone, tools or companion context: %s", async outcome => {
+  const wire = await localEndpoint(), frames: string[] = [];
+  let owned = true;
+  const preview = new RealtimeVoicePreview(binding, wire.dial, () => { if (!owned) throw new Error("retired key"); });
+  wire.server.on("connection", peer => {
+    peer.on("message", bytes => {
+      const event = JSON.parse(bytes.toString()); frames.push(event.type);
+      if (event.type === "session.update") {
+        expect(event.session).toMatchObject({ model: GLM_REALTIME_MODEL, voice: "tongtong", turn_detection: { type: "client_vad" } });
+        expect(event.session.tools).toBeUndefined(); expect(event.session.instructions).toBeUndefined();
+        peer.send(JSON.stringify({ type: "session.updated", session: { model: GLM_REALTIME_MODEL } }));
+      }
+      if (event.type === "response.create") {
+        if (outcome !== "empty") peer.send(JSON.stringify({ type: "response.audio.delta", delta: "AQACAA==" }));
+        peer.send(JSON.stringify({ type: "response.done", response: { status: "completed" } })); peer.close(1000);
+      }
+    });
+  });
+  try {
+    const opening = preview.start({ requestId: "glm-sample", modelId: GLM_REALTIME_MODEL, voice: "tongtong", text: "My sample." });
+    if (outcome === "empty") await expect(opening).rejects.toThrow("realtime_preview_empty");
+    else {
+      expect(await opening).toEqual({ sampleRate: 24_000 });
+      if (outcome === "retired key") { owned = false; await expect(preview.read("glm-sample")).rejects.toThrow("retired key"); }
+      else {
+        expect(new Uint8Array((await preview.read("glm-sample")).pcm)).toEqual(Uint8Array.of(1, 0, 2, 0));
+        expect((await preview.read("glm-sample")).done).toBe(true);
+      }
+    }
+    expect(frames).toEqual(["session.update", "conversation.item.create", "response.create"]);
+  } finally { preview.cancel(); await wire.close(); }
 });
 
 it("waits for one completed and unambiguous GLM handoff before sending the untagged result", async () => {

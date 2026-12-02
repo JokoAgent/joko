@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { Agent, ProxyAgent, WebSocket } from "undici";
-import type { DesktopRealtimePlaybackPosition } from "@joko/contracts";
+import { DesktopRealtimeCaptureState as CaptureState, OPENAI_REALTIME_SPEED, type DesktopRealtimePlaybackPosition } from "@joko/contracts";
 import { createSocks5Dispatcher } from "@joko/outbound-network";
 import type { RealtimeConnection } from "./models.js";
 import { GLM_REALTIME_MODEL, glmSessionUpdate } from "./realtime-protocol.js";
@@ -39,9 +40,25 @@ interface OutputItem {
   samples: number; delivered: number; done: boolean; reconciled: boolean;
 }
 type Transcript = (id: string, role: "user" | "assistant", text: string) => void;
-/** One socket and two monotonic PCM streams per authenticated call. Audio lives in memory. */
+function recoverableProviderError(error?: { type?: string; code?: string }): boolean {
+  return !["authentication_error", "permission_error", "invalid_request_error", "not_found_error"].includes(error?.type ?? "")
+    && !["invalid_api_key", "insufficient_quota", "billing_hard_limit_reached", "model_not_found", "account_deactivated", "unauthorized", "forbidden"].includes(error?.code ?? "");
+}
+/** The authenticated call owns one current socket and two monotonic PCM streams. */
 export class RealtimeVoiceSession {
   readonly #lifetime = new AbortController();
+  #wire?: AbortController;
+  #reconnecting = false;
+  #standby = false;
+  #captureState = CaptureState.UNSPECIFIED;
+  #connectedAt = 0;
+  #retryIndex = 0;
+  #lastInputAccepted = false;
+  readonly #pendingResults = new Map<string, string>();
+  #previewResponse?: string;
+  #previewBytes = 0;
+  #previewDone = false;
+  #preview = false;
   #socket?: WebSocket;
   #ready = false;
   #wake?: () => void;
@@ -75,7 +92,7 @@ export class RealtimeVoiceSession {
   #continuation = false;
   constructor(readonly binding: RealtimeConnection, readonly selectedVoice: string, readonly instructions: string,
     readonly assertCurrent: () => void, readonly transcript: Transcript, readonly dial: RealtimeDial,
-    handoff?: (inputId: string) => Promise<boolean>) {
+    handoff?: (inputId: string) => Promise<boolean>, readonly recovery?: { readonly context: () => string; readonly delays?: readonly number[] }) {
     if (handoff) this.#handoffs = new RealtimeTaskHandoffs(binding.protocol === "glm-realtime",
       id => { const input = this.#inputs.get(id); return input?.committed ? input.state : undefined; },
       id => { this.check(); return handoff(id); },
@@ -86,38 +103,63 @@ export class RealtimeVoiceSession {
       }, () => this.close());
   }
 
-  async open(): Promise<void> {
-    const signal = this.#lifetime.signal;
-    const timeout = setTimeout(() => this.close(), 15_000);
+  async open(mode: "conversation" | "preview" = "conversation"): Promise<void> {
+    if (this.#wire || this.#lifetime.signal.aborted || mode === "preview" && (this.#handoffs || this.recovery)) throw new Error("realtime_unavailable");
+    this.#preview = mode === "preview";
+    try { await this.#connect(false); } catch (error) { this.close(); throw error; }
+  }
+  async #connect(resume: boolean): Promise<void> {
+    this.assertCurrent();
+    const wire = new AbortController(); this.#wire = wire;
+    const signal = AbortSignal.any([this.#lifetime.signal, wire.signal]);
+    const timeout = setTimeout(() => wire.abort(), 15_000);
     try {
-      const socket = await this.dial(this.binding, signal, this.assertCurrent);
+      let httpStatus: number | undefined;
+      const socket = await this.dial(this.binding, signal, this.assertCurrent, status => { httpStatus = status; });
       if (signal.aborted) { socket.close(); throw new Error("realtime_unavailable"); }
       this.#socket = socket;
+      signal.addEventListener("abort", () => { try { socket.close(); } catch { /* The connection already closed. */ } }, { once: true });
       await new Promise<void>((resolve, reject) => {
         const aborted = () => reject(new Error("realtime_unavailable"));
         signal.addEventListener("abort", aborted, { once: true });
-        const opened = () => {
+        const disconnected = (recoverable: boolean) => {
+          if (signal.aborted || this.#wire !== wire) return;
+          if (this.#previewDone && recoverable) { this.#socket = undefined; wire.abort(); return; }
+          const wasReady = this.#ready;
+          this.#ready = false; this.#socket = undefined; wire.abort();
+          if (!recoverable || httpStatus === 401 || httpStatus === 403) { this.close(); return; }
+          if (wasReady && this.recovery) {
+            if (Date.now() - this.#connectedAt >= 30_000) this.#retryIndex = 0;
+            this.#recover();
+          }
+          else if (wasReady) this.close();
+        };
+        let speed = this.binding.protocol === "openai-realtime" ? this.binding.speed ?? OPENAI_REALTIME_SPEED.default : undefined;
+        const instructions = resume && this.recovery ? `${this.instructions}\n${this.recovery.context()}` : this.instructions;
+        const configure = () => {
+          if (signal.aborted || this.#wire !== wire) return;
           try {
             if (this.binding.protocol === "glm-realtime") {
-              this.#send(glmSessionUpdate(this.selectedVoice, this.instructions, this.#handoffs !== undefined));
+              this.#send(glmSessionUpdate(this.selectedVoice, this.#preview ? undefined : instructions, this.#handoffs !== undefined));
               return;
             }
             const turn = { type: "server_vad", silence_duration_ms: 500 };
             const session = this.binding.protocol === "openai-realtime" ? {
-              type: "realtime", instructions: this.instructions, output_modalities: ["audio"],
+              type: "realtime", instructions, output_modalities: ["audio"],
               audio: { input: { format: { type: "audio/pcm", rate: 24000 }, transcription: { model: "gpt-4o-mini-transcribe" },
-                turn_detection: { ...turn, create_response: true, interrupt_response: true } },
-                output: { format: { type: "audio/pcm", rate: 24000 }, voice: this.selectedVoice } }
-            } : { instructions: this.instructions, voice: this.selectedVoice, modalities: ["text", "audio"], input_audio_format: "pcm",
-              output_audio_format: "pcm", turn_detection: { ...turn, threshold: 0.5 } };
+                turn_detection: this.#preview ? null : { ...turn, create_response: true, interrupt_response: true } },
+                output: { format: { type: "audio/pcm", rate: 24000 }, voice: this.selectedVoice, speed } }
+            } : { instructions, voice: this.selectedVoice, modalities: ["text", "audio"], input_audio_format: "pcm",
+              output_audio_format: "pcm", turn_detection: this.#preview ? null : { ...turn, threshold: 0.5 } };
             const tools = this.binding.protocol === "qwen-audio-realtime"
               ? [{ type: "function", function: handoffTaskFunction }] : [{ type: "function", ...handoffTaskFunction }];
             this.#send({ type: "session.update", session: this.#handoffs ? { ...session, tools } : session });
           } catch { this.close(); }
         };
-        socket.addEventListener("open", opened, { once: true });
-        socket.addEventListener("close", () => this.close(), { once: true });
-        socket.addEventListener("error", () => this.close(), { once: true });
+        socket.addEventListener("open", configure, { once: true });
+        socket.addEventListener("close", event => disconnected(![1002, 1003, 1007, 1008, 4001, 4003, 4401, 4403].includes(event.code)), { once: true });
+        // undici follows a socket error with its classified close event.
+        socket.addEventListener("error", () => { if (!this.#ready) disconnected(true); }, { once: true });
         socket.addEventListener("message", event => {
           try {
             if (signal.aborted) return;
@@ -127,18 +169,72 @@ export class RealtimeVoiceSession {
             if (item.type === "session.updated") {
               if (this.binding.protocol === "glm-realtime" && (item.session?.model && item.session.model !== GLM_REALTIME_MODEL ||
                 item.session?.turn_detection?.create_response === true)) throw new Error("realtime_configuration");
+              if (!this.#ready) this.#connectedAt = Date.now();
               this.#ready = true; signal.removeEventListener("abort", aborted); resolve();
             }
             else if (item.type === "error") {
-              if (!this.#isCancellationReply(item.error)) throw new Error("realtime_failed");
+              const param = item.error?.param;
+              if (!this.#ready && speed !== undefined && (param === "speed" || param === "audio.output.speed"
+                || param === "session.audio.output.speed" || !param && item.error?.type === "invalid_request_error")) {
+                speed = undefined;
+                configure();
+                return;
+              }
+              if (!this.#isCancellationReply(item.error)) disconnected(recoverableProviderError(item.error));
             }
+            else if (!this.#preview && this.#ready && item.type === "response.done" && item.response?.status === "failed"
+              && item.response?.id === this.#wireResponse) disconnected(recoverableProviderError(item.response.status_details?.error));
             else if (this.#ready) this.#event(item);
           } catch { this.close(); }
         });
-        if (socket.readyState === WebSocket.OPEN) opened();
-        else if (socket.readyState !== WebSocket.CONNECTING) this.close();
+        if (socket.readyState === WebSocket.OPEN) configure();
+        else if (socket.readyState !== WebSocket.CONNECTING) disconnected(true);
       });
-    } finally { clearTimeout(timeout); }
+    } finally { clearTimeout(timeout); if (!this.#ready) wire.abort(); }
+  }
+
+  get reconnecting(): boolean { return this.#reconnecting && !this.#standby && !this.#ready; }
+  #canPark(): boolean {
+    return (this.#captureState === CaptureState.DICTATION || this.#captureState === CaptureState.MUTED) && !this.#pendingResults.size;
+  }
+  #wakeStandby(): void {
+    if (!this.#standby || this.#captureState === CaptureState.DICTATION || this.#canPark()) return;
+    this.#standby = false; this.#reconnect(true);
+  }
+  #recover(): void {
+    this.#handoffs?.clear();
+    for (const input of this.#inputs.values()) if (input.state === "pending") input.state = "failed";
+    this.#wireResponse = this.#requestedInput = this.#queuedInput = this.#speaking = this.#response = undefined;
+    this.#discardRequested = this.#continuation = false;
+    this.#resamplePosition = 0; this.#lastSample = undefined;
+    this.#outputs.clear(); this.#cancelEvents.clear(); this.#deletedItems.clear();
+    this.#dropAudio(this.#responseGeneration);
+    this.#interrupted = true; this.#interruptThrough = undefined; this.#wake?.();
+    if (this.#outputSequence > 0n) this.#lastRead = { pcm: new Uint8Array(), sampleRate: 24_000, audioSequence: this.#outputSequence, audioInterrupted: true };
+    if (this.#canPark()) { this.#standby = true; return; }
+    this.#reconnect(false);
+  }
+  #reconnect(immediate: boolean): void {
+    if (this.#reconnecting) return;
+    this.#reconnecting = true;
+    void (async () => {
+      try {
+        const delays = this.recovery?.delays ?? [1000, 2500, 5000];
+        while (immediate || this.#retryIndex < delays.length) {
+          if (!immediate) await delay(delays[this.#retryIndex]!, undefined, { signal: this.#lifetime.signal });
+          if (this.#canPark()) { this.#standby = true; return; }
+          if (!immediate) this.#retryIndex++;
+          immediate = false;
+          this.assertCurrent();
+          try { await this.#connect(true); } catch { this.#lifetime.signal.throwIfAborted(); continue; }
+          if (!this.#ready) continue;
+          this.#requestReply();
+          return;
+        }
+        this.close();
+      } catch { /* Endpoint, credential or call ownership was retired. */ }
+      finally { this.#reconnecting = false; if (!this.#ready && !this.#standby) this.close(); }
+    })();
   }
 
   #send(message: Record<string, unknown>): void {
@@ -165,6 +261,25 @@ export class RealtimeVoiceSession {
   }
   #event(event: RealtimeHandoffEvent & { type?: string; item_id?: string; content_index?: number; response?: { id?: string; status?: string }; delta?: string; transcript?: string }): void {
     const { type, item_id: id, response_id: responseId } = event;
+    if (this.#preview) {
+      if (this.#previewResponse === undefined || this.#previewDone) return;
+      const response = event.response?.id ?? responseId;
+      if (response && this.#previewResponse && this.#previewResponse !== response) throw new Error("realtime_preview_response");
+      if (response) this.#previewResponse = response;
+      if (type === "response.audio.delta" || type === "response.output_audio.delta") {
+        if (typeof event.delta !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/u.test(event.delta)) throw new Error("realtime_preview_audio");
+        const pcm = Buffer.from(event.delta, "base64");
+        this.#previewBytes += pcm.length;
+        if (!pcm.length || pcm.length % 2 || this.#previewBytes > 24_000 * 2 * 60) throw new Error("realtime_preview_audio");
+        const item: OutputItem = { response: this.#previewResponse, generation: 1, itemId: "", contentIndex: 0,
+          samples: pcm.length / 2, delivered: 0, done: true, reconciled: true };
+        this.#chunks.push({ item, pcm }); this.#bytes += pcm.length; this.#wake?.();
+      } else if (type === "response.done") {
+        if (event.response?.status !== "completed") throw new Error("realtime_preview_failed");
+        this.#previewDone = true; this.#wake?.();
+      }
+      return;
+    }
     if (type === "response.created" && event.response?.id) {
       const response = event.response.id;
       if (typeof response !== "string" || response.length > 256) throw new Error("realtime_unbound_response");
@@ -253,12 +368,16 @@ export class RealtimeVoiceSession {
       }
     }
   }
-  input(sequence: bigint, pcm: Uint8Array): void {
+  input(sequence: bigint, pcm: Uint8Array): boolean {
     this.check();
     if (!pcm.length || pcm.length % 2 || pcm.length > 32000) throw new Error("realtime_audio");
     const digest = createHash("sha256").update(pcm).digest("hex");
-    if (sequence === this.#inputSequence && digest === this.#lastInput) return;
+    if (sequence === this.#inputSequence && digest === this.#lastInput) return this.#lastInputAccepted;
     if (sequence !== this.#inputSequence + 1n) throw new Error("realtime_sequence");
+    if (this.reconnecting || this.#standby || this.recovery && this.#socket?.readyState !== WebSocket.OPEN) {
+      this.#inputSequence = sequence; this.#lastInput = digest; this.#lastInputAccepted = false;
+      return false;
+    }
     let bytes = Buffer.from(pcm);
     if (this.binding.protocol === "openai-realtime") {
       const samples: number[] = this.#lastSample === undefined ? [] : [this.#lastSample];
@@ -273,12 +392,16 @@ export class RealtimeVoiceSession {
       bytes = output.subarray(0, count * 2);
     }
     if (bytes.length) this.#send({ type: "input_audio_buffer.append", audio: bytes.toString("base64") });
-    this.#inputSequence = sequence; this.#lastInput = digest;
+    this.#inputSequence = sequence; this.#lastInput = digest; this.#lastInputAccepted = true; return true;
   }
-  async read(sequence: bigint): Promise<AudioRead> {
+  async read(sequence: bigint, captureState = CaptureState.UNSPECIFIED): Promise<AudioRead> {
     this.check();
     if (this.#lastRead?.audioSequence === sequence) return this.#lastRead;
     if (this.#reading || sequence !== this.#outputSequence + 1n) throw new Error("realtime_sequence");
+    if (captureState !== CaptureState.UNSPECIFIED && this.#captureState !== captureState) {
+      if (![CaptureState.LISTENING, CaptureState.MUTED, CaptureState.DICTATION].includes(captureState)) throw new Error("realtime_capture");
+      this.#captureState = captureState; this.#wakeStandby(); this.#requestReply();
+    }
     this.#reading = true;
     try {
       if (!this.#bytes && !this.#interrupted) await new Promise<void>(resolve => {
@@ -304,6 +427,7 @@ export class RealtimeVoiceSession {
   }
   interrupt(position?: PlaybackPosition, throughResponse?: number): void {
     this.check();
+    if (this.reconnecting || this.#standby) return;
     const through = throughResponse ?? this.#responseGeneration;
     if (through > this.#responseGeneration) throw new Error("realtime_sequence");
     if (through === this.#responseGeneration) this.#handoffs?.clear();
@@ -341,14 +465,32 @@ export class RealtimeVoiceSession {
 
   deliverResult(taskId: string, text: string): void {
     this.check();
-    this.#send({ type: "conversation.item.create", item: { type: "message", role: "system", content: [
-      { type: "input_text", text: JSON.stringify({ taskResult: { taskId, text: text.slice(0, 32_000) } }) }
-    ] } });
-    this.#continuation = true; this.#requestReply();
+    this.#pendingResults.set(taskId, text.slice(0, 32_000)); this.#wakeStandby(); this.#requestReply();
   }
 
+  startPreview(text: string): void {
+    this.check();
+    if (!this.#preview || this.#handoffs || this.recovery || this.#previewResponse !== undefined || !text.trim() || text.length > 512) throw new Error("realtime_preview");
+    this.#previewResponse = ""; this.#requestedInput = null;
+    this.#send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [
+      { type: "input_text", text: "Read this sample aloud exactly as written: " + text }
+    ] } });
+    this.#send({ type: "response.create" });
+  }
+  get previewComplete(): boolean { return this.#previewDone && this.#chunks.length === 0; }
+
   #requestReply(): void {
-    if (this.#speaking || this.#wireResponse || this.#requestedInput !== undefined || this.#handoffs?.waiting) return;
+    if (!this.#ready || this.#socket?.readyState !== WebSocket.OPEN || this.#captureState === CaptureState.DICTATION
+      || this.#speaking || this.#wireResponse || this.#requestedInput !== undefined || this.#handoffs?.waiting) return;
+    if (this.#queuedInput === undefined && this.#pendingResults.size) {
+      for (const [taskId, text] of this.#pendingResults) {
+        this.#send({ type: "conversation.item.create", item: { type: "message", role: "system", content: [
+          { type: "input_text", text: JSON.stringify({ taskResult: { taskId, text } }) }
+        ] } });
+        this.#pendingResults.delete(taskId);
+      }
+      this.#continuation = true;
+    }
     if (this.binding.protocol === "glm-realtime") {
       if (this.#queuedInput === undefined && !this.#continuation) return;
     } else if (!this.#continuation || this.#queuedInput !== undefined) return;
@@ -367,10 +509,11 @@ export class RealtimeVoiceSession {
     this.#bytes = this.#chunks.reduce((total, chunk) => total + chunk.pcm.length, 0);
     if (this.#lastReadGeneration <= through) this.#lastRead = undefined;
   }
-  check(): void { this.assertCurrent(); if (!this.#ready || this.#lifetime.signal.aborted) throw new Error("realtime_unavailable"); }
+  check(): void { this.assertCurrent(); if ((!this.#ready && !this.reconnecting && !this.#standby) || this.#lifetime.signal.aborted) throw new Error("realtime_unavailable"); }
   close(): void {
     if (this.#lifetime.signal.aborted) return;
-    this.#lifetime.abort(); this.#wake?.(); this.#chunks = []; this.#bytes = 0; this.#lastRead = undefined;
+    this.#lifetime.abort(); this.#wire?.abort(); this.#reconnecting = this.#standby = false; this.#pendingResults.clear();
+    this.#wake?.(); this.#chunks = []; this.#bytes = 0; this.#lastRead = undefined;
     this.#handoffs?.clear(); this.#outputs.clear(); this.#deletedItems.clear(); this.#inputs.clear(); this.#responses.clear();
     this.#cancelEvents.clear(); this.#socket?.close(); this.#socket = undefined;
   }

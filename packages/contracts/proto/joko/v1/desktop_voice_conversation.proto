@@ -97,6 +97,13 @@ message DesktopRealtimePlaybackPosition {
   uint32 content_index = 2;
   uint32 sample_offset = 3;
 }
+enum DesktopRealtimeCaptureState {
+  DESKTOP_REALTIME_CAPTURE_STATE_UNSPECIFIED = 0;
+  DESKTOP_REALTIME_CAPTURE_STATE_LISTENING = 1;
+  DESKTOP_REALTIME_CAPTURE_STATE_MUTED = 2;
+  DESKTOP_REALTIME_CAPTURE_STATE_DICTATION = 3;
+}
+
 message ControlDesktopVoiceConversationRequest {
   // Assigned by Desktop Main from the trusted top-level WebContents.
   string window_id = 1;
@@ -117,6 +124,8 @@ message ControlDesktopVoiceConversationRequest {
   DesktopRealtimePlaybackPosition realtime_playback = 16;
   // Set when acknowledging the provider's speech-start notification.
   optional uint32 interrupt_through_response = 17;
+  // On REALTIME_READ, the owning window reports whether a task result may wake a muted call.
+  DesktopRealtimeCaptureState realtime_capture_state = 18;
 }
 enum DesktopSpeechEncoding {
   DESKTOP_SPEECH_ENCODING_UNSPECIFIED = 0;
@@ -144,4 +153,6 @@ message ControlDesktopVoiceConversationResponse {
   // The first sample of this PCM chunk, when identified by the provider.
   DesktopRealtimePlaybackPosition realtime_playback = 16;
   optional uint32 interrupt_through_response = 17;
+  // The same owned call is reconnecting. Audio offered during this interval is not forwarded.
+  optional bool realtime_reconnecting = 18;
 }
