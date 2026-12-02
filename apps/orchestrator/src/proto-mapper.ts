@@ -384,6 +384,7 @@ export interface RunMappingContext {
 export interface SessionMappingContext {
   readonly pairedWorkerOrigin?: { readonly source?: import("./paired-worker-binding.js").WorkerSourceLabels; readonly released: boolean };
   readonly sideChatSourceAllowed?: boolean;
+  readonly historyForkSourceAllowed?: boolean;
   readonly inboxSnoozeAllowed?: boolean;
   readonly provisionalDraftId?: string;
   readonly localWorkspace?: { readonly workspaceId: string; readonly path: string };
@@ -682,6 +683,7 @@ export function toProtoSession(record: StoredSession, context: SessionMappingCon
   );
   return message<ProtoSession>("joko.v1.Session", {
     sideChatSourceAllowed: context.sideChatSourceAllowed,
+    historyForkSourceAllowed: context.historyForkSourceAllowed,
     provisionalDraftId: context.provisionalDraftId ?? "",
     ...(context.localWorkspace === undefined ? {} : { localWorkspace: message<contract.SessionLocalWorkspace>("joko.v1.SessionLocalWorkspace", context.localWorkspace) }),
     sessionId: session.id,

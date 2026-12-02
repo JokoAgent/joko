@@ -874,12 +874,21 @@ message DeleteTaskTagMutation {
   Revision expected_association_revision = 5;
 }
 
+// A user-selected runtime on the original project computer or an approved hosted Backend.
+message HistoryForkTarget {
+  string backend_id = 1;
+  ModelSelection model = 2;
+}
+
 message ForkSessionMutation {
   string source_session_id = 1;
   string native_entry_id = 2;
   string new_display_name = 3;
   optional string source_message_id = 4;
   optional string source_event_id = 5;
+  // Starts a fresh native context from this visible message boundary.
+  // Requires the original message/event and Session generation, with no native_entry_id.
+  HistoryForkTarget history_target = 6;
 }
 
 message OpenSideChatMutation {

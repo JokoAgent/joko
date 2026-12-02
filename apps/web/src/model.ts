@@ -1548,6 +1548,7 @@ export interface TaskTagDeletePreviewView {
 export interface SessionView {
   readonly pairedWorkerOrigin?: { readonly deviceName: string; readonly leadTitle: string; readonly released: boolean };
   readonly sideChatSourceAllowed?: boolean;
+  readonly historyForkSourceAllowed?: boolean;
   readonly inboxSnoozeAllowed?: boolean;
   readonly snooze?: { readonly setAt: number; readonly until?: number };
   readonly provisionalDraftId?: string;
@@ -5998,8 +5999,17 @@ export interface PendingMessageFork {
   readonly messageId: string;
   readonly eventId: string;
   readonly nativeEntryId: string;
+  readonly historyTarget?: MessageHistoryForkTarget;
   readonly displayName: string;
   readonly draft?: Pick<ComposerDraft, "text" | "editorDocument">;
+}
+
+export interface MessageHistoryForkTarget {
+  readonly backendId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly effort?: string;
+  readonly fastMode: boolean | "ultrafast";
 }
 
 export type SideChatOperationView =

@@ -118,6 +118,7 @@ import type { PendingRuntimeHandoff, RuntimeHandoffSource } from "@joko/store";
 import type { ImportProbeAction } from "@joko/agent-import";
 import { assertPersonalDevelopmentInput, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { buildSessionHandoffText, sessionHandoffMessages } from "./session-handoff-text.js";
+import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
 import { boundOneShotScheduleProvider, scheduleNativeSubscriptionKey } from "./schedule-extensions.js";
 import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
 import type { ProviderGroupSessionPort, ProviderGroupRecoveryLease, ProviderGroupRecoveryHandoff } from "./provider-group-service.js";
@@ -604,6 +605,8 @@ export interface CreateSessionInput {
   readonly requestOperationId?: string;
   readonly connection: ConnectionRecord;
   readonly targetId: string;
+  /** Prepared by the original project host from its visible product timeline. */
+  readonly historyFork?: { readonly source: HistoryForkSource; readonly backendId: string; readonly sourceScope: string; readonly prefixDigest: string; readonly assertTarget: () => void };
   readonly title: string;
   readonly provisionalDraftId?: string;
   readonly reuseProvisionalSessionId?: string;
@@ -1183,6 +1186,7 @@ export class SessionHost {
   readonly #partnerSessionPaused: (sessionId: string) => boolean;
   readonly #partnerSessionPolicy: (sessionId: string) => PartnerSessionPolicyObservation | undefined;
   readonly #sideChatSourceAllowed: (sessionId: string) => boolean;
+  readonly #captureHistoryForkTarget?: (backendId: string, providerId: string, modelId: string, controllerDeviceId: string) => (() => void) | undefined;
   readonly #partnerPolicyRetirements = new Map<string, {
     readonly active: ActiveSession; readonly stored: StoredSession; readonly assertOwner: () => void;
   }>();
@@ -1370,6 +1374,7 @@ export class SessionHost {
       readonly partnerSessionPaused?: (sessionId: string) => boolean;
       readonly partnerSessionPolicy?: (sessionId: string) => PartnerSessionPolicyObservation | undefined;
       readonly sideChatSourceAllowed?: (sessionId: string) => boolean;
+      readonly captureHistoryForkTarget?: (backendId: string, providerId: string, modelId: string, controllerDeviceId: string) => (() => void) | undefined;
       readonly partnerTargetRetired?: (targetId: string) => boolean;
       /** Private service identity resolved at native activation, never supplied through RPC or persisted in Session data. */
       readonly resolveServiceRuntimePrompt?: (session: SessionDescriptor, assertCurrent: () => void) => Promise<string | undefined>;
@@ -1467,6 +1472,7 @@ export class SessionHost {
     this.#partnerSessionPaused = options.partnerSessionPaused ?? (() => false);
     this.#partnerSessionPolicy = options.partnerSessionPolicy ?? (() => undefined);
     this.#sideChatSourceAllowed = options.sideChatSourceAllowed ?? (() => true);
+    this.#captureHistoryForkTarget = options.captureHistoryForkTarget;
     this.#partnerTargetRetired = options.partnerTargetRetired ?? (() => false);
     this.#resolveServiceRuntimePrompt = options.resolveServiceRuntimePrompt;
     this.#resolveServiceCreationPrompt = options.resolveServiceCreationPrompt;
@@ -2219,7 +2225,7 @@ export class SessionHost {
     const target = this.#store.getTarget(input.targetId);
     if (input.nativeStart?.kind !== "attach" && input.taskModelGroup === undefined) {
       this.validateFastSelection(
-        target.descriptor.backendId,
+        input.historyFork?.backendId ?? target.descriptor.backendId,
         input.providerId,
         input.modelId,
         input.fastMode,
@@ -6491,6 +6497,54 @@ export class SessionHost {
     if (!selected) throw new StoreError("A Side Chat requires a completed assistant reply in the current native history.");
     return this.deriveSession({ ...input, kind: "fork", sideChat: true, entryId: selected.nativeEntryId,
       sourceMessage: { messageId: selected.messageId, eventId: selected.eventId } });
+  }
+
+  async forkVisibleHistory(input: {
+    readonly operationId: string; readonly requestOperationId?: string; readonly connection: ConnectionRecord; readonly source: HistoryForkSource;
+    readonly title: string; readonly backendId: string; readonly providerId: string; readonly modelId: string;
+    readonly effort?: string; readonly fastMode: boolean | "ultrafast";
+  }): Promise<OperationExecution<{ readonly sessionId: string }>> {
+    this.#assertOpen();
+    this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+    const source = this.historyForkSource(input.source);
+    const remote = this.#store.getBackend(input.backendId).descriptor.adapterKind === "hosted";
+    const paired = remote ? this.#captureHistoryForkTarget?.(input.backendId, input.providerId, input.modelId, input.connection.deviceId) : undefined;
+    if (remote && !paired) throw new StoreError("The history fork requires an authorized execution device.");
+    const assertTarget = () => {
+      paired?.();
+      const backend = this.#store.getBackend(input.backendId).descriptor;
+      const selected = backend.models.find(row => row.providerId === input.providerId && row.modelId === input.modelId);
+      if (!selected || !supportsPermissionMode(backend, source.permissionMode) || source.planMode && backend.capabilities.get("plan_mode")?.supported !== true
+        || input.effort && !selected.thinkingLevels.includes(input.effort) && !(input.effort === "off" && selected.thinkingLevels.length === 0)) {
+        throw new StoreError("Choose an available model that supports the original task permissions.");
+      }
+      this.assertBackendCreationReady(input.backendId, input);
+      this.validateFastSelection(input.backendId, input.providerId, input.modelId, input.fastMode, "Forking visible history");
+    };
+    assertTarget();
+    const prefix = readHistoryForkPrefix(this.#store, input.source, this.hasDurableSessionWork(source.id));
+    return this.createSession({ operationId: input.operationId, requestOperationId: input.requestOperationId, connection: input.connection, targetId: source.targetId,
+      title: input.title, historyFork: { source: input.source, backendId: input.backendId, sourceScope: historyForkSourceScope(source), prefixDigest: prefix.digest, assertTarget },
+      providerId: input.providerId, modelId: input.modelId, effort: input.effort, fastMode: input.fastMode,
+      permissionMode: source.permissionMode, planMode: source.planMode });
+  }
+
+  historyForkSourceAllowed(stored: StoredSession): boolean {
+    const source = stored.descriptor;
+    const target = this.#store.getTarget(source.targetId).descriptor;
+    return target.trusted && !target.remoteWorkspace && !source.remoteWorkspace && source.deletedAt === undefined
+      && !source.hidden && !source.derivationOrigin?.sideChat && !this.isReviewReadOnlySession(source.id) && this.#sideChatSourceAllowed(source.id)
+      && this.#store.sessionCreationServiceKind(source.id) === undefined && this.#partnerSessionPolicy(source.id) === undefined
+      && this.#store.findPendingSessionLifecycleCleanup(source.id) === undefined
+      && (!source.worktree || source.worktree.state === "active" && this.#worktrees !== undefined);
+  }
+
+  private historyForkSource(anchor: HistoryForkSource): SessionDescriptor {
+    const stored = this.#store.getSession(anchor.sessionId);
+    if (stored.descriptor.binding.generation !== anchor.generation || !this.historyForkSourceAllowed(stored)) {
+      throw new StoreError("The original history fork project, task or authorization is unavailable.");
+    }
+    return stored.descriptor;
   }
 
   async deriveSession(input: DeriveSessionInput): Promise<OperationExecution<{ readonly sessionId: string }>> {
@@ -13934,9 +13988,10 @@ export class SessionHost {
     if ("assertServiceScope" in input) input.assertServiceScope?.();
     const logicalBody = createSessionOperationBody(input);
     const authorized = "connection" in input;
+    const historyFork = authorized ? input.historyFork : undefined;
     const provisionalReadiness = authorized && input.provisionalDraftId !== undefined ? this.assertProvisionalCreationReady(input) : undefined;
     const operationKind = authorized
-      ? "create_session"
+      ? historyFork ? "fork_history_session" : "create_session"
       : "serviceKind" in input
         ? input.serviceKind === "partner"
           ? "create_partner_session"
@@ -13968,6 +14023,14 @@ export class SessionHost {
     let createdBinding: NativeSessionBinding | undefined;
     const assertCreationAdoption = (): "active" | "cancelled" => {
       this.#assertOpen();
+      if (historyFork && authorized) {
+        this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+        historyFork.assertTarget();
+        const source = this.historyForkSource(historyFork.source);
+        if (historyForkSourceScope(source) !== historyFork.sourceScope) {
+          throw new StoreError("The original history fork workspace or permissions changed.");
+        }
+      }
       if (createdBinding !== undefined && "assertCreationAdoption" in input && input.assertCreationAdoption !== undefined) {
         return input.assertCreationAdoption();
       }
@@ -13994,8 +14057,8 @@ export class SessionHost {
           { version: 1, operationId: claim.operation.id, phase: "prepared" } satisfies PrivateCreationReceipt);
       }
       const registeredTarget = this.assertTargetAcceptsSessionCreation(this.#store, input.targetId);
-      const runtimeBackendId = "runtimeBackendId" in input ? input.runtimeBackendId : undefined;
-      if (runtimeBackendId !== undefined && (!("serviceKind" in input) || input.serviceKind !== "partner"
+      const runtimeBackendId = historyFork?.backendId ?? ("runtimeBackendId" in input ? input.runtimeBackendId : undefined);
+      if (runtimeBackendId !== undefined && (!historyFork && (!("serviceKind" in input) || input.serviceKind !== "partner")
         || !registeredTarget.descriptor.trusted || registeredTarget.descriptor.remoteWorkspace !== undefined)) {
         throw new StoreError("A private Partner runtime selection requires a trusted local home.");
       }
@@ -14043,7 +14106,7 @@ export class SessionHost {
       const groupStart = initialProfile ? { sessionId, profile: initialProfile, agentKind: initialSource?.agentKind ?? this.#store.getBackend(initialProfile.backendId).descriptor.adapterKind,
         ...(initialSource?.models.find(model => model.modelId === initialProfile.modelId)?.logicalId === undefined ? {} : {
           logicalModelId: initialSource.models.find(model => model.modelId === initialProfile.modelId)!.logicalId! }) } : undefined;
-      if (taskModelGroup === undefined && groupStart && input.catalogImport === undefined && (!input.nativeStart || input.nativeStart.kind === "new" && input.nativeStart.parentNativeReference === undefined)
+      if (!historyFork && taskModelGroup === undefined && groupStart && input.catalogImport === undefined && (!input.nativeStart || input.nativeStart.kind === "new" && input.nativeStart.parentNativeReference === undefined)
         && registeredTarget.descriptor.trusted && registeredTarget.descriptor.remoteWorkspace === undefined) {
         groupAssignment = await this.#providerGroups?.service.assignBeforeStart(groupStart, new AbortController().signal);
         if (groupAssignment) {
@@ -14182,7 +14245,10 @@ export class SessionHost {
           recovery: "Disable isolated workspace mode or use a service that advertises it."
         });
       }
-      const sessionWorktree = input.worktree === undefined
+      const forkWorktree = historyFork && this.historyForkSource(historyFork.source).worktree;
+      const sessionWorktree = forkWorktree && historyFork
+        ? await this.#worktrees!.derive({ sessionId, sourceSessionId: historyFork.source.sessionId })
+        : input.worktree === undefined
         ? undefined
         : await this.#worktrees!.acquire({
             sessionId,
@@ -14192,6 +14258,7 @@ export class SessionHost {
             ...(input.worktree.sourceRef === undefined ? {} : { sourceRef: input.worktree.sourceRef }),
             refreshRemote: input.worktree.refreshRemote
           });
+      if (forkWorktree && !sessionWorktree) throw new StoreError("The history fork could not preserve the source worktree.");
       if (sessionWorktree !== undefined) acquiredWorktreeSessionId = sessionId;
       if (sessionWorktree !== undefined && worktreeOwner !== undefined) {
         this.#store.setSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY, {
@@ -14369,7 +14436,8 @@ export class SessionHost {
               context = { ...context, appendSystemPrompt: nativeAppendSystemPrompt };
             }
             try {
-              if (groupAssignment || taskModelAssignment) {
+              if (historyFork) assertCreationAdoption();
+              if (historyFork || groupAssignment || taskModelAssignment) {
                 assertWorkerGroup();
                 groupAssignment?.assertCurrent();
                 taskModelAssignment?.assertCurrent();
@@ -14392,9 +14460,16 @@ export class SessionHost {
                 ...(nativeAppendSystemPrompt === undefined ? {} : { appendSystemPrompt: nativeAppendSystemPrompt }), nativeStart }, context);
               break;
             } catch (error) {
-              if (!pairedWorkerCreation && !groupAssignment && !taskModelAssignment) throw error;
+              if (!pairedWorkerCreation && !groupAssignment && !taskModelAssignment && !historyFork) throw error;
               const evidence = providerGroupFailureSignals(error);
               const closed = evidence.stateMayHaveChanged === false;
+              if (historyFork) {
+                if (groupCreationEffectDispatched) {
+                  this.#runtimeHandoffs.creationPhase(claim.operation.id, closed ? "closed" : "unknown");
+                  if (closed) groupCreationEffectDispatched = false;
+                }
+                throw error;
+              }
               if (pairedWorkerCreation && privateCreationSessionId !== undefined && closed) {
                 this.#store.setSetting("service", privateCreationSessionId, PRIVATE_CREATION_RECEIPT_KEY,
                   { version: 1, operationId: claim.operation.id, phase: "closed" } satisfies PrivateCreationReceipt);
@@ -14545,7 +14620,12 @@ export class SessionHost {
               format: 1, draftId: input.provisionalDraftId, connectionId: input.connection.id, authKeyDigest: input.connection.authKeyDigest,
               configuration: provisionalConfiguration(input), targetRevision: currentTarget.revision.toString()
             });
-            const created = store.createSession(descriptor, {
+            const forkSource = historyFork && this.historyForkSource(historyFork.source);
+            const prefix = historyFork && readHistoryForkPrefix(store, historyFork.source, this.hasDurableSessionWork(historyFork.source.sessionId));
+            if (prefix && prefix.digest !== historyFork!.prefixDigest) throw new StoreError("The selected history fork prefix changed before adoption.");
+            const created = store.createSession(historyFork && forkSource ? { ...descriptor, projectId: forkSource.projectId,
+              derivationOrigin: { kind: "fork", sourceSessionId: forkSource.id, sourceMessageId: historyFork.source.messageId, sourceEventId: historyFork.source.eventId } } : descriptor, {
+              ...(historyFork ? { historyForkOperationId: claim.operation.id } : {}),
               ...("frozenOccurrenceRouting" in input && input.frozenOccurrenceRouting !== undefined ? {
                 automationOccurrenceRouting: input.frozenOccurrenceRouting
               } : {}),
@@ -14554,6 +14634,15 @@ export class SessionHost {
               nativeSessionBlank: nativeStart.kind === "new"
                 && nativeStart.parentNativeReference === undefined
             });
+            if (prefix && forkSource) {
+              const handoff = historyForkHandoff(prefix.messages, sessionId, store.getBackend(forkSource.backendId).descriptor.displayName, store.getBackend(descriptor.backendId).descriptor.displayName);
+              if (handoff) this.#runtimeHandoffs.save(sessionId, { format: 1, generation: 0, parked: [], injection: { generation: 0, binding, text: handoff } });
+              for (const message of prefix.messages) store.appendEvent({
+                id: stableId("event", `${input.operationId}:history:${message.id}`), backendId: descriptor.backendId, targetId: descriptor.targetId, sessionId,
+                operationId: input.operationId, traceId: input.operationId, generation: binding.generation, emittedAt: message.at,
+                payload: { type: "message_complete", role: message.role, blocks: message.blocks }
+              });
+            }
             if (workerWorkspace) store.setSetting("service", sessionId, WORKER_WORKSPACE_BINDING_KEY, workerWorkspace);
             groupAssignment?.commit();
             if (routedWorker() && "onGroupWorkerAdmitted" in input) input.onGroupWorkerAdmitted?.(store, created);
@@ -14608,6 +14697,15 @@ export class SessionHost {
             );
             if (catalogAdoption !== undefined) {
               this.completeRequestingCatalogOperation(store, catalogAdoption, input.connection);
+            }
+            if (historyFork && input.requestOperationId !== undefined) {
+              const parent = store.getOperation(input.requestOperationId);
+              if (parent.kind !== "forkSession" || input.operationId !== stableId("internal", `forkSession:${parent.id}`)) {
+                throw new StoreError("The history fork does not belong to its original request.");
+              }
+              // A process exit after adoption must leave the public receipt and the child in the same state.
+              store.completeAuthorizedDeferredEffectOperation(input.connection.id, input.connection.authKeyDigest, parent.id, parent.bodyHash,
+                () => ({ accepted: true, resultCase: "session", entityId: sessionId }));
             }
             return execution;
           })
@@ -14686,6 +14784,7 @@ export class SessionHost {
             { version: 1, operationId: claim.operation.id, phase: "closed" } satisfies PrivateCreationReceipt);
         } catch { /* A failed native cleanup keeps the original creation unknown. */ }
       }
+      if (historyFork && (!groupCreationEffectDispatched || personalNativeCreationClosed)) this.#runtimeHandoffs.finishCreation(claim.operation.id);
       if (acquiredWorktreeSessionId !== undefined && this.#worktrees !== undefined) {
         if ((!personalNativeCreationDispatched && !groupCreationEffectDispatched) || personalNativeCreationClosed) {
           await this.#worktrees.release(acquiredWorktreeSessionId).catch(() => undefined);
@@ -22576,6 +22675,9 @@ function createSessionOperationBody(input: SessionCreationInput): unknown {
   const appendSystemPrompt = input.nativeStart?.kind === "attach" ? undefined : input.appendSystemPrompt;
   return {
     targetId: input.targetId,
+    ...("historyFork" in input && input.historyFork ? { historyFork: {
+      source: input.historyFork.source, backendId: input.historyFork.backendId, sourceScope: input.historyFork.sourceScope, prefixDigest: input.historyFork.prefixDigest
+    } } : {}),
     ...("runtimeBackendId" in input && input.runtimeBackendId !== undefined ? { runtimeBackendId: input.runtimeBackendId } : {}),
     ...("savedModelGroupId" in input && input.savedModelGroupId ? { savedModelGroupId: input.savedModelGroupId } : {}),
     title: input.title,

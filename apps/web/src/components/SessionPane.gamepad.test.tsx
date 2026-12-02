@@ -17,7 +17,10 @@ vi.mock("./Timeline.js", () => ({
   }) => onForkMessage === undefined ? null : <button type="button" data-testid="message-fork" onClick={() => onForkMessage(items[0]!)}>Fork message</button>,
   StreamingMarkdown: () => null
 }));
-vi.mock("./ModelPicker.js", () => ({ ModelPicker: () => null }));
+vi.mock("./ModelPicker.js", async load => {
+  const actual = await load<typeof import("./ModelPicker.js")>();
+  return { ModelPicker: (props: import("./ModelPicker.js").ModelPickerProps) => props.className === "control-select" ? null : <actual.ModelPicker {...props} /> };
+});
 const roots: Root[] = [];
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("requestAnimationFrame", () => 0); });
 afterEach(async () => {
@@ -37,6 +40,43 @@ const learningRun = { id: "learning", revision: 1n, state: "distilling" as const
   summary: "", createdAt: 1, updatedAt: 1, expiresAt: 100 };
 
 describe("session gamepad actions", () => {
+  it("hands a user message without a native boundary to the chosen computer, Provider and model", async () => {
+    const view = await mount();
+    const source = { ...session, historyForkSourceAllowed: true };
+    const prompt = { ...message, kind: "user" as const, text: "Resume this prompt", nativeEntryId: undefined };
+    const destination = { ...backend, id: "hosted-approved", name: "Pi · Design Computer",
+      capabilities: new Map(["input.text", "model.switch", "model.remote_execution"].map(name => [name, { name, supported: true, options: [] }])) };
+    const selectedModel = { ...model, backendId: destination.id, providerId: "studio", providerName: "Studio", modelId: "m2", name: "Studio Model",
+      source: { kind: "device" as const, displayName: "Design Computer", nodeId: "paired", nodeName: "Design Computer", nativeAdapterKind: "pi", groupMemberCount: 0, grouped: false } };
+    const available = { ...emptySnapshot(), generation: 1n, sessions: [source], backends: [destination],
+      providers: [{ id: "studio", backendId: destination.id, name: "Studio", authenticationState: "notRequired" as const, kind: "managed" as const,
+        compatibility: "native" as const, endpoint: "", ownerManaged: true, supportsLogin: false, supportsLogout: false, supportsRefresh: false,
+        loginMethods: [], credentialSurfaces: [], capabilities: new Set<string>() }],
+      models: [selectedModel], timelineBySession: new Map([[source.id, [prompt]]]) };
+    const sourceBackend = { ...backend, health: "unavailable" as const, capabilities: new Map() };
+    await view.render(source, sourceBackend, false, { snapshot: available }, [prompt]);
+    await act(async () => view.host.querySelector<HTMLButtonElement>('[data-testid="message-fork"]')!.click());
+    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const confirm = dialog.querySelector<HTMLButtonElement>('[data-message-fork-confirm]')!;
+    expect(confirm.disabled).toBe(true);
+    expect(dialog.querySelector('[aria-label="timeline.forkMethod"]')?.textContent).toContain("timeline.forkHistory");
+    await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="timeline.forkBackend"]')!.click());
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent === destination.name)!.click());
+    await act(async () => dialog.querySelector<HTMLButtonElement>(".model-picker-trigger")!.click());
+    const row = [...document.querySelectorAll<HTMLElement>(".model-picker__row")].find(candidate => candidate.textContent?.includes("Studio Model"));
+    expect(row).toBeDefined();
+    await act(async () => row!.click());
+    expect(confirm.disabled).toBe(false);
+    await act(async () => confirm.click());
+    await view.flush();
+    expect(view.api.forkMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sourceSessionId: source.id,
+      sourceGeneration: "1", backendId: source.backendId, targetId: source.targetId, nativeEntryId: "", eventId: prompt.sourceEventId,
+      messageId: prompt.id, historyTarget: expect.objectContaining({ backendId: destination.id, providerId: "studio", modelId: "m2", fastMode: false }),
+      draft: expect.objectContaining({ text: "Resume this prompt" }) }), expect.any(Function), false);
+    await view.render({ ...source, historyForkSourceAllowed: undefined }, sourceBackend, false, { snapshot: available }, [prompt]);
+    expect(view.host.querySelector('[data-testid="message-fork"]')).toBeNull();
+  });
+
   it("applies bounded reasoning and Fast changes to the current model and prevents overlapping model updates", async () => {
     const view = await mount();
     let complete!: () => void;
@@ -159,6 +199,20 @@ describe("session gamepad actions", () => {
       sourceSessionId: "task", nativeEntryId: "native-parent", displayName: "session.branchSuffix",
       messageId: "user-entry", eventId: "event", draft: expect.objectContaining({ text: "Cold prompt" })
     }), expect.any(Function), false);
+    expect(view.api.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: "forked" });
+  });
+
+  it("checks the original receipt without reopening cold history after interruption", async () => {
+    const view = await mount();
+    const record = { operationId: "552f5acb-0097-41e6-b653-03bd7010294e", sourceSessionId: "task", sourceGeneration: "1",
+      backendId: session.backendId, targetId: session.targetId, nativeEntryId: "native-entry", messageId: "message", eventId: "event", displayName: "Original branch" };
+    view.api.readPendingMessageFork.mockResolvedValueOnce(record);
+    view.api.loadSessionTimelineAround.mockRejectedValue(new Error("Source execution device offline"));
+    await view.render(session, backend, false, {}, [message], []);
+    await view.derive("fork");
+    await view.flush();
+    expect(view.api.loadSessionTimelineAround).not.toHaveBeenCalled();
+    expect(view.api.forkMessage).toHaveBeenCalledExactlyOnceWith(record, expect.any(Function), true);
     expect(view.api.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: "forked" });
   });
 

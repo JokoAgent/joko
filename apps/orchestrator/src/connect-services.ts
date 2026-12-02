@@ -2073,6 +2073,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         canRetryFailedQueueInput: item => dependencies.sessionHost.canRetryFailedQueueInput?.(item) === true,
         resolveSessionContextDefaults: dependencies.resolveSessionContextDefaults,
         resolveSideChatSourceAllowed: sessionId => dependencies.sessionHost.sideChatSourceAllowed(sessionId),
+        resolveHistoryForkSourceAllowed: session => dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
         resolveInboxSnoozeAllowed: session => dependencies.sessionHost.canSnoozeSession?.(session) === true,
         resolveSessionModelOptions: session => dependencies.sessionHost.sessionModelOptions?.(session),
         resolveSessionRuntimeModel: ({ sessionId }) =>
@@ -8737,6 +8738,7 @@ function eventContext(
   const sessionContext = item.payload.type === "session_changed" && session !== undefined
     ? sessionProjectionContext(store, session, {
         sideChatSourceAllowed: dependencies.sessionHost.sideChatSourceAllowed(session.descriptor.id),
+        historyForkSourceAllowed: dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
         inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
         modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
         ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
@@ -8910,6 +8912,7 @@ export function mapSession(
   const sessionActiveRun = activeRun(dependencies.store, session.descriptor.id);
   return toProtoSession(session, sessionProjectionContext(dependencies.store, session, {
     sideChatSourceAllowed: dependencies.sessionHost.sideChatSourceAllowed(session.descriptor.id),
+    historyForkSourceAllowed: dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
     inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
     modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
     ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
@@ -19389,6 +19392,13 @@ async function dispatchMutation(
       if (generation !== undefined && generation > BigInt(Number.MAX_SAFE_INTEGER)) {
         throw invalidArgument("fork_session has an invalid source Session generation precondition");
       }
+      const history = payload.value.historyTarget;
+      const model = history?.model?.model;
+      if (history && (payload.value.nativeEntryId !== "" || !sourceMessage || generation === undefined || mutation.preconditions.length !== 1
+        || !history.backendId.trim() || !model?.providerId.trim() || !model.modelId.trim() || !history.model
+        || history.model.fastMode && history.model.ultrafastMode)) {
+        throw invalidArgument("A visible history fork requires an exact source message, generation and selected Backend/model, without a native entry.");
+      }
       const nestedId = nestedOperationId(payload.case, operationId);
       const sessionId = stableId("session", nestedId);
       const execution = await host.mutate({
@@ -19398,7 +19408,12 @@ async function dispatchMutation(
         body: mutation,
         commit: () => ({ accepted: true, resultCase: "session", entityId: sessionId } satisfies OperationOutcome),
         effect: async () => {
-          const nested = await host.deriveSession({
+          const nested = history && model ? await host.forkVisibleHistory({
+            operationId: nestedId, requestOperationId: operationId, connection, title: payload.value.newDisplayName,
+            source: { sessionId: payload.value.sourceSessionId, generation: Number(generation!), messageId: sourceMessage!.messageId, eventId: sourceMessage!.eventId },
+            backendId: history.backendId, providerId: model.providerId, modelId: model.modelId,
+            ...(history.model!.effortId ? { effort: history.model!.effortId } : {}), fastMode: contract.decodeModelSpeed(history.model!)
+          }) : await host.deriveSession({
             operationId: nestedId,
             connection,
             sourceSessionId: payload.value.sourceSessionId,

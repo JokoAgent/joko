@@ -2214,6 +2214,7 @@ export async function createOrchestratorApplication(
       };
     },
     sideChatSourceAllowed: sessionId => partnerStore.getSessionLink(sessionId) === undefined,
+    captureHistoryForkTarget: (backendId, providerId, modelId, deviceId) => hostedAgentSources?.captureHistoryForkTarget(backendId, providerId, modelId, deviceId),
     decorateRuntimePrompt: answerDeliveryPrompt,
     resolveServiceCreationPrompt: input => {
       const existing = store.findSession(input.sessionId)?.descriptor;

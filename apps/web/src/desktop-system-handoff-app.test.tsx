@@ -547,9 +547,10 @@ describe("Desktop system handoff App boundary", () => {
     const initial = connectedState({ route: { kind: "session", sessionId: taskA.id }, sessions: [taskA, taskB] });
     const profile = { ...initial.activeProfile!, serverId: "message-fork-split-test" };
     const branch = deferred<string>();
-    const forkSession = vi.fn<AppController["forkSession"]>(() => branch.promise);
-    const readDraftSnapshot = vi.fn<AppController["readDraftSnapshot"]>(async () => ({ revision: 0 }));
-    const saveDraftIfRevision = vi.fn<AppController["saveDraftIfRevision"]>(async () => 1);
+    const original = { operationId: "original-fork", sourceSessionId: taskB.id, sourceGeneration: "7", backendId: taskB.backendId,
+      targetId: taskB.targetId, messageId: prompt.id, eventId: "event-b", nativeEntryId: "previous-native-entry", displayName: "Original branch" };
+    const readPendingMessageFork = vi.fn<AppController["readPendingMessageFork"]>(async () => lineage === "different" ? original : undefined);
+    const forkMessage = vi.fn<AppController["forkMessage"]>(() => branch.promise);
     const navigate = vi.fn();
     const state: ControllerState = {
       ...initial, profiles: [profile], activeProfile: profile,
@@ -562,7 +563,7 @@ describe("Desktop system handoff App boundary", () => {
     };
     window.location.hash = "#/tasks/task-a";
     writeSessionSplitLayout(profile.serverId, addSessionSplit({}, taskB.id, taskA.id, "right"));
-    const fixture = renderApp(state, { forkSession, readDraftSnapshot, saveDraftIfRevision, navigate });
+    const fixture = renderApp(state, { forkMessage, readPendingMessageFork, navigate });
     try {
       await fixture.render();
       const pane = (id: string) => fixture.container.querySelector(`[data-session-split-pane="${id}"]`);
@@ -572,12 +573,14 @@ describe("Desktop system handoff App boundary", () => {
       const confirm = fixture.container.querySelector<HTMLButtonElement>('[data-message-fork-confirm="true"]');
       expect(confirm).toBeInstanceOf(HTMLButtonElement);
       await act(async () => { confirm?.click(); confirm?.click(); });
-      expect(forkSession).toHaveBeenCalledExactlyOnceWith(taskB.id, "previous-native-entry", expect.any(String), {
-        messageId: prompt.id, eventId: "event-b", expectedGeneration: 8n
-      });
+      expect(readPendingMessageFork).toHaveBeenCalledExactlyOnceWith(taskB.id, "event-b");
+      if (lineage === "different") expect(forkMessage).toHaveBeenCalledExactlyOnceWith(original, expect.any(Function), true);
+      else expect(forkMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        operationId: expect.any(String), messageId: prompt.id, eventId: "event-b", sourceGeneration: "8", sourceSessionId: taskB.id,
+        nativeEntryId: "previous-native-entry", draft: expect.objectContaining({ text: "prompt-b" })
+      }), expect.any(Function), false);
       await act(async () => { pane(taskA.id)?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
       await act(async () => branch.resolve(child.id));
-      expect(saveDraftIfRevision).toHaveBeenCalledExactlyOnceWith(child.id, expect.objectContaining({ text: "prompt-b" }), 0);
       expect(pane(taskB.id)).not.toBeNull();
       expect(navigate).not.toHaveBeenCalled();
 

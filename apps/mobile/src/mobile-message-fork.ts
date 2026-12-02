@@ -11,7 +11,7 @@ export interface MobileMessageForkSource {
 
 /** Native boundaries are opaque public identities; visible history never supplies a missing parent. */
 export function resolveMobileMessageForkSource(events: readonly Event[], sessionId: string, eventId: string,
-  generation: bigint, sessionActive: boolean): MobileMessageForkSource | undefined {
+  generation: bigint, sessionActive: boolean, visibleHistory = false): MobileMessageForkSource | undefined {
   const matches = events.filter((event) => event.eventId === eventId);
   if (matches.length !== 1) return undefined;
   const event = matches[0]!; const payload = event.payload?.kind;
@@ -26,10 +26,10 @@ export function resolveMobileMessageForkSource(events: readonly Event[], session
   const start = starts[0]; const started = start?.payload?.kind.case === "messageStarted" ? start.payload.kind.value : undefined;
   if (started && started.role !== message.role) return undefined;
   const identity = mergeIdentity(message.nativeIdentity, started?.nativeIdentity);
-  const nativeEntryId = message.role === MessageRole.USER ? identity?.parentEntryId : identity?.entryId;
-  if (!nativeEntryId || !exactId(nativeEntryId)) return undefined;
+  const nativeEntryId = visibleHistory ? "" : (message.role === MessageRole.USER ? identity?.parentEntryId : identity?.entryId) ?? "";
+  if (visibleHistory ? payload.case !== "messageCompleted" : !exactId(nativeEntryId)) return undefined;
   if (sessionActive) {
-    if (message.role === MessageRole.USER && !stableInput(started?.inputDelivery)) return undefined;
+    if (message.role === MessageRole.USER && !visibleHistory && !stableInput(started?.inputDelivery)) return undefined;
     if (message.role === MessageRole.ASSISTANT && !events.some((candidate) => candidate.identity?.sessionId === sessionId
       && candidate.cursor?.generation === generation && (candidate.cursor.sequence ?? 0n) > (event.cursor?.sequence ?? 0n)
       && candidate.payload?.kind.case === "messageStarted" && candidate.payload.kind.value.role === MessageRole.USER
@@ -37,7 +37,7 @@ export function resolveMobileMessageForkSource(events: readonly Event[], session
   }
   try {
     const draft = message.role !== MessageRole.USER ? undefined
-      : started?.userInputAccepted && started.userInput
+      : !visibleHistory && started?.userInputAccepted && started.userInput
         ? restoreMobileComposerInput(started.userInput, { sessionId, messageId: message.messageId, eventId: start!.eventId }, false)
         : plainTextMobileComposerDraft(payload.case === "messageCompleted"
           ? payload.value.blocks.flatMap((block) => block.content.case === "text" ? [block.content.value] : []).join("\n") : "");

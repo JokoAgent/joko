@@ -14263,7 +14263,7 @@ describe("native message rewinds", () => {
 });
 
 describe("native message forks", () => {
-  function fixture() {
+  function fixture(history = false) {
     let inputDraft = insertMobileSessionMention(plainTextMobileComposerDraft("Discuss "), { start: 8, end: 8 },
       { sessionId: "related", displayText: "Related" }, "fork-mention").draft;
     inputDraft = insertMobilePastedText(inputDraft, { start: inputDraft.text.length, end: inputDraft.text.length },
@@ -14279,12 +14279,19 @@ describe("native message forks", () => {
         nativeIdentity: { entryId: "user-native", parentEntryId: "parent-native" },
         blocks: [{ content: { case: "text", value: "Compact display" } }]
       } } } });
-    const state = { source: runtimeSession, events: [started, completed], child: undefined as Snapshot["sessions"][number] | undefined };
+    const state = { source: history ? create(SessionSchema, { ...runtimeSession, historyForkSourceAllowed: true }) : runtimeSession,
+      events: [started, completed], child: undefined as Snapshot["sessions"][number] | undefined };
     const backend = create(BackendDescriptorSchema, { ...runtimeBackend, capabilities: create(CapabilityManifestSchema, {
       ...runtimeBackend.capabilities!, capabilities: [...runtimeBackend.capabilities!.capabilities,
-        create(CapabilitySchema, { name: capabilityNames.sessionFork, support: CapabilitySupport.SUPPORTED })]
+        ...(history ? [] : [create(CapabilitySchema, { name: capabilityNames.sessionFork, support: CapabilitySupport.SUPPORTED })])]
     }) });
-    const projection = (detail: boolean) => create(SnapshotSchema, { ...runtimeControlProjection(state.source, detail), backends: [backend],
+    const projection = (detail: boolean) => create(SnapshotSchema, { ...runtimeControlProjection(state.source, detail),
+      backends: history ? [backend, { ...backend, backendId: "paired", displayName: "Paired computer" }] : [backend],
+      ...(!detail && history ? { providers: [...runtimeProviders, ...runtimeProviders.map(provider => ({ ...provider, backendId: "paired" }))],
+        models: [...runtimeModels.map(model => ({ ...model, source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.LOCAL, nodeId: "home", displayName: "Project computer" }) })),
+          ...runtimeModels.map(model => ({ ...model, backendId: "paired", source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.DEVICE, nodeId: "remote", displayName: "Paired computer" }) })),
+          { ...runtimeModels[0]!, backendId: "paired", key: create(ModelKeySchema, { providerId: "alpha", modelId: "shared" }),
+            source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.SHARE, nodeId: "remote", displayName: "Another account" }) }] } : {}),
       ...(detail ? { timeline: state.events } : { sessions: [state.source, ...(state.child ? [state.child] : [])] }) });
     const network = fakeNetwork();
     network.readOwner = vi.fn(async () => ({ connection, device, snapshot: projection(false) }));
@@ -14302,6 +14309,53 @@ describe("native message forks", () => {
       connectionId: credential.connectionId, state: OperationState.SUCCEEDED, result: { payload: { case: "session", value } } });
     return { state, network, backend, child, operation, inputDraft };
   }
+
+  it("recovers a selected computer and model from the original history receipt using only the visible row", async () => {
+    const f = fixture(true), saved = memoryStorage(credential), drafts = memoryDraftStores();
+    for (const event of f.state.events) {
+      const payload = event.payload?.kind;
+      if (payload?.case === "messageCompleted" || payload?.case === "messageStarted") payload.value.nativeIdentity = undefined;
+    }
+    const selected = { backendId: "paired", providerId: "alpha", modelId: "a", effortId: "low", fastMode: false };
+    const child = create(SessionSchema, { ...f.child(), backendId: "paired", nativeBinding: { ...f.child().nativeBinding!, backendId: "paired" } });
+    let receipt: Operation | undefined;
+    vi.mocked(f.network.submit).mockImplementationOnce(async (_credential, operationId, mutation) => {
+      expect(operationId).toBe("history-original");
+      expect(mutation).toMatchObject({ preconditions: [{ entity: { id: "session" }, expectedGeneration: 8n }],
+        payload: { case: "forkSession", value: { nativeEntryId: "", sourceEventId: "fork-complete", sourceMessageId: "fork-user",
+          historyTarget: { backendId: "paired", model: { model: { providerId: "alpha", modelId: "a" }, effortId: "low" } } } } });
+      expect(saved.pending()).toMatchObject([{ operationId, historyForkTarget: selected, sourceGeneration: "8" }]);
+      expect(saved.pending()[0]).not.toHaveProperty("nativeEntryId");
+      const draft = await drafts.composer.readOperationInput({ profileId: credential.profileId, sessionId: "session" }, operationId);
+      expect(draft).toEqual(plainTextMobileComposerDraft("Compact display"));
+      receipt = f.operation(operationId, child, mutation);
+      throw new Error("response lost");
+    });
+    const original = client(f.network, saved.storage, undefined, undefined, () => "history-original", undefined, drafts);
+    await original.start();
+    const controls = original.taskMessageForkControls("fork-complete")!;
+    expect(controls.canNativeFork).toBe(false);
+    expect(controls.historyModels).toContainEqual(expect.objectContaining({ backendId: "paired", modelId: "a" }));
+    expect(controls.historyModels.some(route => route.modelId === "shared")).toBe(false);
+    await expect(original.forkTaskMessage(controls.authorityKey, "fork-complete", "Handoff", undefined, { ...selected, modelId: "absent" }))
+      .rejects.toThrow(/unavailable/iu);
+    await expect(original.forkTaskMessage(controls.authorityKey, "fork-complete", "Handoff", undefined, selected)).resolves.toEqual({ kind: "unknown" });
+    const wrong = clone(OperationSchema, receipt!);
+    if (wrong.mutation?.payload.case === "forkSession") wrong.mutation.payload.value.historyTarget!.backendId = "other-computer";
+    vi.mocked(f.network.getOperation).mockResolvedValueOnce(wrong);
+    await expect(original.dismissUnconfirmed("history-original")).rejects.toThrow(/durable result/iu);
+    expect(saved.pending()).toMatchObject([{ operationId: "history-original", historyForkTarget: selected }]);
+    expect(original.state.owner?.sessions.find(session => session.sessionId === child.sessionId)).toBeUndefined();
+    original.dispose(); f.state.events = [];
+    vi.mocked(f.network.getOperation).mockResolvedValue(receipt!);
+    const recovered = client(f.network, saved.storage, undefined, undefined, () => "unused", undefined, drafts);
+    await recovered.start();
+    expect(saved.pending()).toEqual([]);
+    expect(f.network.submit).toHaveBeenCalledOnce();
+    expect(f.network.getOperation).toHaveBeenCalledWith(credential, "history-original", expect.any(AbortSignal));
+    expect(recovered.state.owner?.sessions.find(session => session.sessionId === child.sessionId)).toMatchObject({ backendId: "paired", targetId: runtimeSession.targetId });
+    expect(await drafts.composer.readDurable({ profileId: credential.profileId, sessionId: child.sessionId })).toEqual(plainTextMobileComposerDraft("Compact display"));
+  });
 
   it("forks stable active input at its exact parent and adopts the child without a separate directory read", async () => {
     const f = fixture(); f.state.source = create(SessionSchema, { ...runtimeSession, state: SessionState.RUNNING });

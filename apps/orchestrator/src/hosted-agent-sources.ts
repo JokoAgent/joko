@@ -131,6 +131,16 @@ export class HostedAgentSources {
   }
   source(backendId: string): HostedAgentDeviceSource | undefined { return this.#entries.get(backendId)?.record.source; }
   sourceKind(backendId: string): "device" | "share" | undefined { const entry = this.#entries.get(backendId); return entry ? entry.record.received ? "share" : "device" : undefined; }
+  captureHistoryForkTarget(backendId: string, providerId: string, modelId: string, controllerDeviceId: string): () => void {
+    const entry = this.#entries.get(backendId);
+    if (!entry || entry.record.received || entry.record.source.controllerDeviceId !== controllerDeviceId) throw new Error("Choose a model on the original controller's paired execution device.");
+    const authority = this.#options.peers.captureBinding(controllerDeviceId, entry.record.source.targetDeviceId, ["native_agents"]);
+    const check = () => {
+      authority.assertCurrent(["native_agents"]);
+      if (this.#entries.get(backendId) !== entry || !this.modelAvailable(backendId, providerId, modelId)) throw new Error("The paired history fork model is no longer authorized.");
+    };
+    check(); return check;
+  }
   isReadyPairedPiBackend(backendId: string): boolean {
     const entry = this.#entries.get(backendId);
     return entry !== undefined && entry.available && entry.record.remoteControlEnabled

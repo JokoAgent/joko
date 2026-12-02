@@ -22,7 +22,7 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
   readonly locale: MobileSupportedLocale;
   readonly disabled: boolean;
   readonly onSelect: (selection: MobileNewTaskSourceSelection) => Promise<void>;
-  readonly onFavorite: (selection: MobileNewTaskSourceSelection) => Promise<void>;
+  readonly onFavorite?: (selection: MobileNewTaskSourceSelection) => Promise<void>;
   readonly providerUsageTransport?: MobileProviderUsageTransport;
 }) {
   const [open, setOpen] = useState(false), [query, setQuery] = useState("");
@@ -33,7 +33,8 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
   useEffect(() => { setChoice(undefined); setQuery(""); setError(""); setBusy(false); }, [value?.backendId]);
   const label = (model: MobileModelRoute) => model.source
     ? [model.source.displayName, model.source.nodeName, model.source.nativeAdapterKind,
-      model.source.groupMemberCount ? `×${model.source.groupMemberCount}` : undefined].filter(Boolean).join(" · ") : model.providerName;
+      model.source.groupMemberCount ? `×${model.source.groupMemberCount}` : undefined].filter(Boolean).join(" · ")
+    : [model.backendName, model.providerName].filter(Boolean).join(" · ");
   const quotaFor = (model: MobileModelRoute) => mobileModelAccountQuota(accountUsage.snapshots[mobileUsageProviderKey(model)], model,
     accountUsage.now, locale, accountUsage.failed);
   const choose = (model: MobileModelRoute, saved?: MobileNewTaskSourceSelection): void => {
@@ -104,7 +105,7 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
           colors={colors} locale={locale} disabled={busy || disabled} onChange={fastMode => setChoice({ ...choice, fastMode })} />}
         <View style={styles.options}><Pressable disabled={busy || disabled} accessibilityRole="button" onPress={() => { void run(onSelect, true); }} style={[styles.option, { borderColor: colors.accent }]}>
           <Text style={{ color: colors.accent }}>{mobileMessage(locale, "controls.applyModel")}</Text></Pressable>
-          {route.source?.kind !== ModelSourceKind.SHARE && <Pressable disabled={busy || disabled} accessibilityRole="button" onPress={() => { void run(onFavorite, false); }} style={[styles.option, { borderColor: colors.border }]}>
+          {onFavorite && route.source?.kind !== ModelSourceKind.SHARE && <Pressable disabled={busy || disabled} accessibilityRole="button" onPress={() => { void run(onFavorite, false); }} style={[styles.option, { borderColor: colors.border }]}>
             <Text style={{ color: colors.ink }}>{mobileMessage(locale, "controls.addFavorite")}</Text></Pressable>}</View>
       </>}
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}

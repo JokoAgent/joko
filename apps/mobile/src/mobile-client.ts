@@ -374,6 +374,7 @@ import {
   resolveMobileRuntimeControls,
   resolveMobileSessionModelAuthority,
   type MobileModelControlSelection,
+  type MobileModelRoute,
   type MobileModelFavoriteMutation,
   type MobileRuntimeControls
 } from "./mobile-runtime-controls";
@@ -518,6 +519,9 @@ export type MobileTaskCloneResult = { readonly kind: "cloned"; readonly sessionI
 
 export interface MobileMessageForkControls extends Omit<MobileTaskCloneControls, "canClone"> {
   readonly canFork: boolean;
+  readonly canNativeFork: boolean;
+  readonly historyModels: readonly MobileModelRoute[];
+  readonly historySource?: MobileMessageForkSource;
   readonly source: MobileMessageForkSource;
 }
 export type MobileMessageForkResult = { readonly kind: "forked"; readonly sessionId: string; readonly draftRestored: boolean }
@@ -10732,11 +10736,16 @@ export class MobileClient {
     if (!this.#newTaskAuthorityKey(targetId)) return [];
     const owner = this.#state.owner;
     const target = owner?.targets.find(row => row.targetId === targetId), workspace = owner?.workspaces.find(row => row.workspaceId === target?.workspaceId);
+    return this.#selectableModelRoutes(workspace?.location?.kind.case === "sshHost");
+  }
+
+  #selectableModelRoutes(ssh: boolean) {
+    const owner = this.#state.owner;
     const models = owner?.backends.flatMap(backend => {
-      if (workspace?.location?.kind.case === "sshHost" && backend.capabilities?.capabilities.some(row => row.name === "model.remote_execution" && row.support === CapabilitySupport.SUPPORTED)) return [];
+      if (ssh && backend.capabilities?.capabilities.some(row => row.name === "model.remote_execution" && row.support === CapabilitySupport.SUPPORTED)) return [];
       const execution = resolveMobileNewTaskExecutionAuthority(owner, backend.backendId);
       return execution?.canSelectModel ? execution.models.map(route => ({ ...route,
-        key: JSON.stringify([route.backendId, route.providerId, route.modelId]), canSetEffort: execution.canSetEffort,
+        key: JSON.stringify([route.backendId, route.providerId, route.modelId]), backendName: backend.displayName, canSetEffort: execution.canSetEffort,
         canSetFastMode: execution.canSetFastMode })) : [];
     }) ?? [];
     return orderMobileProviderRoutes(models, owner?.settings);
@@ -14895,11 +14904,11 @@ export class MobileClient {
     const derivesWorkspace = supported("workspace.derive");
     const sshCloneBlocked = capability === capabilityNames.sessionClone && derivesWorkspace
       && runtime.session.location?.kind.case === "sshHost" && target.sshWorktreeDerivationAllowed === false;
-    const canDerive = supported(capability)
-      && !sshCloneBlocked && (capability === capabilityNames.sessionSideChat || !runtime.session.worktree || derivesWorkspace)
-      && !this.#state.detail?.reviewRuns.some((review) => review.reviewerSessionId === runtime.session.sessionId)
+    const available = !this.#state.detail?.reviewRuns.some((review) => review.reviewerSessionId === runtime.session.sessionId)
       && !this.#state.pending.some((pending) => pending.sessionId === runtime.session.sessionId
         && (pending.kind.startsWith("session-") || pending.kind === "workspace-rewind"));
+    const canDerive = available && supported(capability)
+      && !sshCloneBlocked && (capability === capabilityNames.sessionSideChat || !runtime.session.worktree || derivesWorkspace);
     const controls = {
       authorityKey: runtime.authorityKey,
       surfaceOwnerKey: JSON.stringify([runtime.surfaceOwnerKey, this.#state.owner!.generation.toString(10),
@@ -14908,7 +14917,7 @@ export class MobileClient {
         runtime.session.localWorkspace?.workspaceId ?? "", runtime.session.localWorkspace?.path ?? ""]),
       sourceSessionId: runtime.session.sessionId, sourceName: runtime.session.displayName
     };
-    return { controls, canDerive, runtime };
+    return { controls, canDerive, available, runtime };
   }
 
   taskSideChatControls() {
@@ -15034,19 +15043,27 @@ export class MobileClient {
     const active = [SessionState.CREATING, SessionState.RUNNING, SessionState.WAITING, SessionState.RECOVERING]
       .includes(context.runtime.session.state) || this.#state.detail?.runs.some((run) => run.sessionId === context.runtime.session.sessionId
         && [RunState.ACCEPTED, RunState.QUEUED, RunState.DISPATCHING, RunState.DISPATCH_UNKNOWN, RunState.RUNNING, RunState.WAITING, RunState.RETRYING].includes(run.state)) === true;
-    const source = resolveMobileMessageForkSource(events, context.controls.sourceSessionId, eventId,
-      this.#state.owner!.generation, active);
+    const owner = this.#state.owner!, session = context.runtime.session;
+    const native = resolveMobileMessageForkSource(events, session.sessionId, eventId, owner.generation, active);
+    const historySource = !this.#joinedTask && session.historyForkSourceAllowed === true
+      && owner.sessions.find(row => row.sessionId === session.sessionId)?.historyForkSourceAllowed === true
+      ? resolveMobileMessageForkSource(events, session.sessionId, eventId, owner.generation, active, true) : undefined;
+    const source = native ?? historySource;
     if (!source || !timelineRows(events).some((row) => row.id === source.messageId && row.eventId === source.eventId && row.completed)) return undefined;
-    return { ...context.controls, source, canFork: context.canDerive,
-      authorityKey: JSON.stringify([context.controls.authorityKey, source.sourceKey]),
-      surfaceOwnerKey: JSON.stringify([context.controls.surfaceOwnerKey, source.sourceKey]) };
+    const historyModels = historySource ? this.#selectableModelRoutes(false).filter(route => !route.source?.grouped
+      && (route.source?.kind === ModelSourceKind.LOCAL || route.source?.kind === ModelSourceKind.DEVICE)) : [];
+    const canNativeFork = context.canDerive && !!native;
+    const destinations = [...new Set(historyModels.map(route => JSON.stringify([route.backendId, route.source?.kind, route.source?.nodeId])))].sort();
+    return { ...context.controls, source, historySource, historyModels, canNativeFork, canFork: canNativeFork || context.available && historyModels.length > 0,
+      authorityKey: JSON.stringify([context.controls.authorityKey, source.sourceKey, historySource?.sourceKey]),
+      surfaceOwnerKey: JSON.stringify([context.controls.surfaceOwnerKey, source.sourceKey, historySource?.sourceKey, destinations]) };
   }
 
-  async forkTaskMessage(authorityKey: string, eventId: string, name: string, signal?: AbortSignal): Promise<MobileMessageForkResult> {
+  async forkTaskMessage(authorityKey: string, eventId: string, name: string, signal?: AbortSignal, historyTarget?: MobileNewTaskSourceSelection): Promise<MobileMessageForkResult> {
     signal?.throwIfAborted();
     const controls = this.taskMessageForkControls(eventId);
     const session = this.taskRuntimeControls()?.session;
-    if (!controls?.canFork || !session || controls.authorityKey !== authorityKey) {
+    if (!controls?.canFork || !session || controls.authorityKey !== authorityKey || !historyTarget && !controls.canNativeFork) {
       throw new Error("The message fork owner or native boundary changed. Reopen the current message confirmation.");
     }
     const displayName = name.trim();
@@ -15055,7 +15072,11 @@ export class MobileClient {
     const credential = this.#ready(), epoch = this.#epoch, operationId = this.newId();
     const identity = { profileId: credential.profileId, sessionId: session.sessionId };
     const precondition = this.#sessionRuntimePrecondition(session);
-    const { source } = controls;
+    const source = historyTarget ? controls.historySource : controls.source;
+    const targetKey = historyTarget && this.#historyForkModelKey(controls, historyTarget);
+    if (!source || historyTarget && !targetKey) throw new Error("The selected history destination is unavailable.");
+    const selected = historyTarget && { backendId: historyTarget.backendId, providerId: historyTarget.providerId, modelId: historyTarget.modelId,
+      ...(historyTarget.effortId ? { effortId: historyTarget.effortId } : {}), fastMode: historyTarget.fastMode };
     const action = this.#claimMutation();
     const current = (): boolean => this.#current(epoch) && this.#foreground && !signal?.aborted
       && this.#credential === credential
@@ -15068,16 +15089,22 @@ export class MobileClient {
       const result = await this.#submitTerminal(create(OperationMutationSchema, {
         preconditions: [precondition],
         payload: { case: "forkSession", value: create(ForkSessionMutationSchema, {
-          sourceSessionId: session.sessionId, nativeEntryId: source.nativeEntryId,
+          sourceSessionId: session.sessionId, ...(selected ? { historyTarget: { backendId: selected.backendId,
+            model: { model: { providerId: selected.providerId, modelId: selected.modelId }, effortId: selected.effortId ?? "", ...encodeModelSpeed(selected.fastMode) } } } : { nativeEntryId: source.nativeEntryId }),
           sourceMessageId: source.messageId, sourceEventId: source.eventId, newDisplayName: displayName
         }) }
       }), { kind: "session-fork", sessionId: session.sessionId, eventId: source.eventId, sourceMessageId: source.messageId,
-        nativeEntryId: source.nativeEntryId, backendId: session.backendId, targetId: session.targetId,
+        ...(selected ? { historyForkTarget: selected } : { nativeEntryId: source.nativeEntryId }), backendId: session.backendId, targetId: session.targetId,
         sourceGeneration: precondition.expectedGeneration.toString() }, operationId, true, false,
       { signal: signal ?? new AbortController().signal, isCurrent: current, retireUndispatched: true,
+        beforeDispatch: () => {
+          if (!selected) return true;
+          const latest = this.taskMessageForkControls(eventId);
+          return !!latest && latest.historySource?.sourceKey === source.sourceKey && this.#historyForkModelKey(latest, selected) === targetKey;
+        },
         beforeTerminalReceipt: async (operation) => {
           if (operation.state !== OperationState.SUCCEEDED) return;
-          const child = this.#derivedTaskResult(operation, session, SessionDerivationKind.FORK, source);
+          const child = this.#derivedTaskResult(operation, session, SessionDerivationKind.FORK, source, selected);
           draftRestored = await this.#restoreForkDraft(source.draft, credential.profileId, child.sessionId, current);
           if (current()) this.#adoptDerivedTask(child);
         } });
@@ -15085,9 +15112,17 @@ export class MobileClient {
       if (!current()) return { kind: "retired" };
       if (!result.definitive) return { kind: "unknown" };
       if (!result.accepted) return { kind: "rejected" };
-      const child = this.#derivedTaskResult(result.operation, session, SessionDerivationKind.FORK, source);
+      const child = this.#derivedTaskResult(result.operation, session, SessionDerivationKind.FORK, source, selected);
       return { kind: "forked", sessionId: child.sessionId, draftRestored };
     } finally { this.#releaseMutation(action); }
+  }
+
+  #historyForkModelKey(controls: MobileMessageForkControls, target: MobileNewTaskSourceSelection): string | undefined {
+    const route = controls.historyModels.find(row => row.backendId === target.backendId && row.providerId === target.providerId && row.modelId === target.modelId);
+    if (!route || (target.effortId && !route.canSetEffort) || (target.fastMode && !route.canSetFastMode)) return undefined;
+    const model = resolveMobileExplicitNewTaskModelAuthority(this.#state.owner, target.backendId, target);
+    const backend = this.#state.owner?.backends.find(row => row.backendId === target.backendId);
+    return model && backend ? JSON.stringify([model.authorityKey, backendAuthorityKey(backend), route.source?.kind, route.source?.nodeId]) : undefined;
   }
 
   async #restoreForkDraft(draft: MobileComposerDraft | undefined, profileId: string, sessionId: string,
@@ -15115,7 +15150,7 @@ export class MobileClient {
       throw new Error("The original fork task identity could not be confirmed.");
     }
     const message = { eventId: pending.eventId, messageId: mutation.value.sourceMessageId };
-    const child = this.#derivedTaskResult(operation, session, SessionDerivationKind.FORK, message);
+    const child = this.#derivedTaskResult(operation, session, SessionDerivationKind.FORK, message, pending.historyForkTarget);
     let draft: MobileComposerDraft | undefined;
     if (pending.sourceGeneration !== undefined) {
       draft = await this.composerDrafts?.readOperationInput({ profileId: credential.profileId, sessionId: session.sessionId },
@@ -15138,12 +15173,15 @@ export class MobileClient {
   }
 
   #derivedTaskResult(operation: Operation | undefined, source: Session, kind: SessionDerivationKind,
-    message?: Pick<MobileMessageForkSource, "eventId" | "messageId">): Session {
+    message?: Pick<MobileMessageForkSource, "eventId" | "messageId">, historyTarget?: MobileNewTaskSourceSelection): Session {
     const child = operation?.result?.payload.case === "session" ? operation.result.payload.value : undefined;
+    const backendId = historyTarget?.backendId ?? source.backendId;
     if (operation?.state !== OperationState.SUCCEEDED || !child?.sessionId || child.sessionId === source.sessionId
       || child.sessionId.length > 512 || /[\u0000-\u001f\u007f]/u.test(child.sessionId)
-      || child.backendId !== source.backendId || child.nativeBinding?.backendId !== source.backendId
-      || !child.nativeBinding.opaqueReference || child.nativeBinding.opaqueReference === source.nativeBinding?.opaqueReference
+      || child.backendId !== backendId || child.nativeBinding?.backendId !== backendId
+      || historyTarget && (child.model?.model?.providerId !== historyTarget.providerId || child.model.model.modelId !== historyTarget.modelId
+        || historyTarget.effortId !== undefined && child.model.effortId !== historyTarget.effortId || decodeModelSpeed(child.model) !== historyTarget.fastMode)
+      || !child.nativeBinding.opaqueReference || backendId === source.backendId && child.nativeBinding.opaqueReference === source.nativeBinding?.opaqueReference
       || child.nativeBinding.runtimeGeneration < 1n || child.derivationOrigin?.kind !== kind
       || child.derivationOrigin.sourceSessionId !== source.sessionId
       || (message && (child.targetId !== source.targetId || child.derivationOrigin.sideChat
@@ -18688,10 +18726,14 @@ export class MobileClient {
       const mutation = operation.mutation;
       if (mutation?.payload.case !== "forkSession") return false;
       const source = mutation.payload.value;
-      if (source.sourceSessionId !== pending.sessionId || source.sourceEventId !== pending.eventId
-        || !source.sourceMessageId || !source.nativeEntryId) return false;
+      if (source.sourceSessionId !== pending.sessionId || source.sourceEventId !== pending.eventId || !source.sourceMessageId) return false;
+      const selected = pending.historyForkTarget, history = source.historyTarget;
+      if (selected ? !history || source.nativeEntryId !== "" || history.backendId !== selected.backendId
+        || history.model?.model?.providerId !== selected.providerId || history.model.model.modelId !== selected.modelId
+        || history.model.effortId !== (selected.effortId ?? "") || decodeModelSpeed(history.model) !== selected.fastMode
+        : history !== undefined || !source.nativeEntryId) return false;
       return pending.sourceGeneration === undefined || source.sourceMessageId === pending.sourceMessageId
-        && source.nativeEntryId === pending.nativeEntryId && mutation.preconditions.some(condition =>
+        && (selected !== undefined || source.nativeEntryId === pending.nativeEntryId) && mutation.preconditions.some(condition =>
           condition.entity?.kind === EntityKind.SESSION && condition.entity.id === pending.sessionId
           && condition.expectedGeneration.toString() === pending.sourceGeneration);
     }

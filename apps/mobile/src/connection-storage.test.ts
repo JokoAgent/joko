@@ -343,13 +343,17 @@ describe("current-v1 mobile connection storage", () => {
       sessionId: "session-one", eventId: "event-one", state: "unknown" as const };
     const retained = { ...legacy, operationId: "retained-fork", sourceMessageId: "message-one", nativeEntryId: "native-parent",
       backendId: "backend-one", targetId: "target-one", sourceGeneration: "9" };
-    await storage.savePending([legacy, retained]);
-    await expect(storage.loadPending()).resolves.toEqual([legacy, retained]);
+    const history = { ...retained, operationId: "history-fork", nativeEntryId: undefined,
+      historyForkTarget: { backendId: "approved-computer", providerId: "provider", modelId: "chosen-model", fastMode: false } };
+    await storage.savePending([legacy, retained, history]);
+    await expect(storage.loadPending()).resolves.toEqual([legacy, retained, history]);
     memory.plainValues.set("joko.mobile.pending.v1", JSON.stringify([
-      legacy, retained, { ...retained, operationId: "no-boundary", nativeEntryId: undefined },
+      legacy, retained, history, { ...retained, operationId: "no-boundary", nativeEntryId: undefined },
+      { ...history, operationId: "private-reference", nativeEntryId: "old-native" },
+      { ...history, operationId: "no-model", historyForkTarget: { ...history.historyForkTarget, modelId: "" } },
       { ...retained, operationId: "other-kind", kind: "rename" }, { ...retained, operationId: "joined-fork", taskJoinId: "join" }
     ]));
-    await expect(storage.loadPending()).resolves.toEqual([legacy, retained]);
+    await expect(storage.loadPending()).resolves.toEqual([legacy, retained, history]);
   });
 
   it("round-trips message and Queue receipts only with their exact durable entity identity", async () => {

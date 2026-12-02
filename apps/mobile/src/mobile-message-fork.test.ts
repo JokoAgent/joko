@@ -44,6 +44,8 @@ describe("native message fork projection and input restoration", () => {
     const missing = clone(EventSchema, completed);
     if (missing.payload?.kind.case === "messageCompleted") missing.payload.kind.value.nativeIdentity = undefined;
     expect(resolveMobileMessageForkSource([missing], "session", missing.eventId, 1n, false)).toBeUndefined();
+    expect(resolveMobileMessageForkSource([missing], "session", missing.eventId, 1n, false, true))
+      .toMatchObject({ eventId: missing.eventId, messageId: "user", nativeEntryId: "", draft: { text: "Display text must not replace accepted input" } });
     const conflicting = clone(EventSchema, completed);
     if (conflicting.payload?.kind.case === "messageCompleted") conflicting.payload.kind.value.nativeIdentity!.parentEntryId = "wrong-parent";
     expect(resolveMobileMessageForkSource([started, conflicting], "session", conflicting.eventId, 1n, false)).toBeUndefined();
