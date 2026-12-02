@@ -7,6 +7,8 @@ import { isWorktreeServiceError, WorktreeServiceError } from "./errors.js";
 import { restoreMissingWorktreeBranch, runGit } from "./git.js";
 import { assertTrackedCheckoutBytes, cleanCapturedUntrackedFiles, copyWorktreeIncludeFiles, readWorktreeIncludeMatcher } from "./include-files.js";
 import { cancelWorktreeSourceUses, withWorktreeSourceLock } from "./source-use.js";
+import { hasGitOperation, isManagedDetachedOperation, isOperationCheckoutArchived, moveOperationCheckout,
+  needsOperationCheckout, prepareOperationArchive } from "./operation-checkout.js";
 import { deferRecycle, newRecyclePolicy, recycleFailureReason } from "./recycle-policy.js";
 import { captureWorktreeRemovalEvidence, removeCoveredWorktreeFiles } from "./removal-evidence.js";
 import {
@@ -475,7 +477,8 @@ export class EphemeralWorktreeService {
           );
         }
         await this.#validateManagedPath(entry, true);
-        if (await attachedWorktreeBranch(entry.path, control) !== entry.branch) {
+        const branch = await attachedWorktreeBranch(entry.path, control);
+        if (branch !== entry.branch && !(branch === undefined && await isManagedDetachedOperation(entry, control))) {
           throw new WorktreeServiceError(
             "SESSION_CONFLICT",
             "The Session worktree branch changed before removal preview."
@@ -487,6 +490,12 @@ export class EphemeralWorktreeService {
         });
       }
       if (entry.status === "preserved" && entry.archiveSnapshot !== undefined) {
+        if (entry.archiveSnapshot.kind === "operation") {
+          if (!await isOperationCheckoutArchived(entry, entry.archiveSnapshot, control)) {
+            throw new WorktreeServiceError("SESSION_CONFLICT", "The interrupted Git checkout is still being archived.");
+          }
+          return Object.freeze({ state: "preserved" as const, dirty: true });
+        }
         if (await pathExists(entry.path)) {
           throw new WorktreeServiceError(
             "SESSION_CONFLICT",
@@ -779,6 +788,9 @@ export class EphemeralWorktreeService {
       await store.set(preservedEntry(current, this.#now()), control);
       return Object.freeze({ status: "preserved", reason: "in_use", pathRemoved: false, branchPreserved: true });
     }
+    if (current.archiveSnapshot?.kind === "operation") {
+      return this.#releaseOperationCheckout(current, retainForRestore, control, assertCanRecycle);
+    }
     let snapshotSha = retainForRestore
       ? await this.#prepareSnapshotForRestore(current, control)
       : await this.#snapshotForDeletion(current, control);
@@ -817,6 +829,16 @@ export class EphemeralWorktreeService {
     if (await pathExists(join(current.path, ".worktree-keep"))) {
       await store.set(preservedEntry(current, this.#now()), control);
       return Object.freeze({ status: "preserved", reason: "keep", pathRemoved: false, branchPreserved: true });
+    }
+    if ((current.archiveSnapshot === undefined || current.archiveSnapshot.kind === "clean" && current.checkoutRemoval === undefined)
+      && await needsOperationCheckout(current.path, control)) {
+      const archiveSnapshot = await prepareOperationArchive(current, control);
+      if (current.archiveSnapshot && current.archiveSnapshot.branchHeadSha !== archiveSnapshot.branchHeadSha) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The previously clean checkout's branch changed.");
+      }
+      current = { ...current, archiveSnapshot, status: "preserved", updatedAt: this.#now() };
+      await store.set(current, control);
+      return this.#releaseOperationCheckout(current, retainForRestore, control, assertCanRecycle);
     }
     const attached = await attachedWorktreeBranch(current.path, control);
     if (attached !== current.branch) {
@@ -955,6 +977,26 @@ export class EphemeralWorktreeService {
     return { snapshotSha };
   }
 
+  async #releaseOperationCheckout(entry: ManagedWorktreeEntry, retainForRestore: boolean,
+    control: WorktreeOperationControl, assertCanRecycle: () => Promise<void>): Promise<WorktreeRelease> {
+    const snapshot = entry.archiveSnapshot;
+    if (snapshot?.kind !== "operation") throw new WorktreeServiceError("STATE_CORRUPT", "The Git operation lost its checkout record.");
+    await this.#validateManagedPath(entry, false);
+    if (await moveOperationCheckout(entry, snapshot, true, control, assertCanRecycle) === "kept") {
+      await this.#requireStore().set({ ...entry, status: "active", archiveSnapshot: undefined, updatedAt: this.#now() }, control);
+      return { status: "preserved", reason: "keep", pathRemoved: false, branchPreserved: true };
+    }
+    if (retainForRestore) return { status: "preserved", reason: "restorable", pathRemoved: true, branchPreserved: true };
+    // A Git stash cannot represent an active merge or rebase. Transfer this registered
+    // worktree to the repository owner, where git worktree list exposes the recovery path.
+    await assertCanRecycle();
+    if (!await isOperationCheckoutArchived(entry, snapshot, control)) {
+      throw new WorktreeServiceError("SESSION_CONFLICT", "The Git recovery checkout changed before deletion.");
+    }
+    await this.#requireStore().delete(entry.id, control);
+    return { status: "destroyed", pathRemoved: true, branchPreserved: true };
+  }
+
   async #restoreEntry(
     entry: ManagedWorktreeEntry,
     control: WorktreeOperationControl
@@ -977,6 +1019,13 @@ export class EphemeralWorktreeService {
       "REPOSITORY_UNSAFE",
       "The repository root is unavailable during worktree recovery."
     );
+    if (current.archiveSnapshot?.kind === "operation") {
+      await this.#validateManagedPath(current, false);
+      await moveOperationCheckout(current, current.archiveSnapshot, false, control, async () => control.check());
+      const active: ManagedWorktreeEntry = { ...current, status: "active", archiveSnapshot: undefined, recycle: undefined, updatedAt: this.#now() };
+      await store.set(active, control);
+      return active;
+    }
     const branchWasMissing = !(await branchExists(current.repositoryRoot, current.branch, control));
     if (branchWasMissing) await this.#restoreArchivedBranch(current, control);
     if (current.archiveSnapshot !== undefined) await this.#assertRecordedBranchTip(current, control);
@@ -1063,7 +1112,8 @@ export class EphemeralWorktreeService {
     try {
       await this.#validateManagedPath(current, true);
       const attached = await attachedWorktreeBranch(current.path, control);
-      if (attached !== current.branch) {
+      if (attached !== current.branch && !(attached === undefined && current.archiveSnapshot === undefined
+        && await isManagedDetachedOperation(current, control))) {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The restored Session worktree branch does not match its owner record.");
       }
       if (current.checkoutRemoval !== undefined) {
@@ -1202,6 +1252,10 @@ export class EphemeralWorktreeService {
     control: WorktreeOperationControl,
     requireDerivableContent = false
   ): Promise<string | undefined> {
+    if (await hasGitOperation(entry.path, control)) {
+      if (requireDerivableContent) throw new WorktreeServiceError("SESSION_CONFLICT", "The source checkout has a pending Git operation.");
+      return undefined;
+    }
     if (await hasUnsafeTrackedIndexFlags(entry.path, control)) {
       if (requireDerivableContent) {
         throw new WorktreeServiceError(
@@ -1427,6 +1481,7 @@ export class EphemeralWorktreeService {
       }
       return undefined;
     }
+    if (recorded.kind === "operation") throw new WorktreeServiceError("SESSION_CONFLICT", "The interrupted operation owns a native Git checkout.");
     await this.#assertRecordedBranchTip(entry, control);
     if (recorded.kind === "clean") {
       if (ownerSha !== undefined || entry.pendingOwnerRefTransition !== undefined
@@ -1666,7 +1721,7 @@ export class EphemeralWorktreeService {
       throw new WorktreeServiceError("STATE_CORRUPT", "The checkout cleanup lost its exact durable owner authority.");
     }
     await this.#validateManagedPath(current, true);
-    if (await attachedWorktreeBranch(current.path, control) !== current.branch) {
+    if (await hasGitOperation(current.path, control) || await attachedWorktreeBranch(current.path, control) !== current.branch) {
       throw new WorktreeServiceError("SESSION_CONFLICT", "The checkout cleanup branch changed.");
     }
     await this.#assertRecordedBranchTip(current, control);
@@ -1692,6 +1747,7 @@ export class EphemeralWorktreeService {
     if (reset && await needsReset()) {
       await this.#assertRecordedBranchTip(current, control);
       if (await attachedWorktreeBranch(current.path, control) !== current.branch ||
+        await hasGitOperation(current.path, control) ||
         (await runGit(["ls-files", "--others", "-z"], current.path, control)).stdout !== "") {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The checkout changed before its tracked files could be reset.");
       }
@@ -1889,6 +1945,9 @@ export class EphemeralWorktreeService {
             await this.#assertRecordedBranchTip(destroying, control);
             if (await attachedWorktreeBranch(destroying.path, control) !== destroying.branch) {
               throw new WorktreeServiceError("SESSION_CONFLICT", "The worktree branch changed before removal.");
+            }
+            if (await hasGitOperation(destroying.path, control)) {
+              throw new WorktreeServiceError("SESSION_CONFLICT", "A Git operation started before worktree removal.");
             }
           }
           await runGit(

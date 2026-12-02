@@ -196,6 +196,14 @@ async function ownedSource(project: string): Promise<OwnedSource | undefined> {
       if (!entry || !isEntryLayoutSafe(storage, entry)) throw busy();
       return { root, storage, entryId: entry.id, status: entry.status };
     }
+    const operationId = basename(root).match(/^operation-([0-9a-f]{24})$/u)?.[1];
+    if (operationId && REPOSITORY.test(basename(parent))) {
+      const state = validateWorktreeState(await boundedJson(join(dirname(parent), "state.json"), 10 * 1024 * 1024));
+      // An archived checkout can move back to its Session slot. After deletion the
+      // recovery checkout belongs to the repository and can be selected normally.
+      if (state.entries.some(entry => entry.id === operationId)) throw busy();
+      return undefined;
+    }
     if (parent === root) return undefined;
     root = parent;
   }
