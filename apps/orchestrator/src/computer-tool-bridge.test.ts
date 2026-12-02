@@ -339,6 +339,37 @@ describe("ComputerToolBridgeProvider", () => {
       ]);
   });
 
+  it("discards a late driver handshake when the owning Session closes", async () => {
+    const provider = new FakeComputerProvider([
+      { name: "read_window", annotations: { readOnlyHint: true }, inputSchema: TOOL_SCHEMA }
+    ]);
+    const bridge = createBridge(provider);
+    await bridge.prepare();
+    let started!: () => void;
+    let release!: () => void;
+    const connecting = new Promise<void>(resolve => { started = resolve; });
+    const handshake = new Promise<void>(resolve => { release = resolve; });
+    const open = provider.openSession.bind(provider);
+    provider.openSession = async sessionId => {
+      const fence = await open(sessionId);
+      if (fence.generation === 1) { started(); await handshake; }
+      return fence;
+    };
+    const observe = () => bridge.callTool("call_tool", { name: "read_window", args: {} }, undefined, bridgeContext("session-active"));
+    const pending = observe();
+    await connecting;
+    const closing = bridge.closeSession("session-active");
+    release();
+    await closing;
+    expect(textPayload(await pending)).toMatchObject({ errorCode: "REQUEST_CANCELLED" });
+    expect(provider.callRequests).toHaveLength(0);
+    expect(provider.closeSessionRequests).toContainEqual(expect.objectContaining({ sessionId: "session-active", generation: 1 }));
+
+    await observe();
+    expect(provider.callRequests.map(call => call.fence.generation)).toEqual([2]);
+    await bridge.close();
+  });
+
   it("returns strict text-only envelopes for unknown names, invalid args, driver failures, and cancellation", async () => {
     const click = computerPublicTool("click");
     if (click === undefined) throw new Error("Missing click fixture.");

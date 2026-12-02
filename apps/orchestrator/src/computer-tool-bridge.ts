@@ -66,7 +66,7 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
   readonly #store: OperationalStore;
   readonly #artifacts: Pick<McpResultArtifactStore, "ingestBytes">;
   readonly #enabledForNewSessions: () => boolean;
-  readonly #sessionFences = new Map<string, ComputerSessionFence>();
+  readonly #sessions = new Map<string, { readonly lifetime: AbortController; fence?: ComputerSessionFence }>();
   #catalog: readonly ComputerToolDescriptor[] = [];
   #catalogByName: ReadonlyMap<string, ComputerToolDescriptor> = new Map();
   #bridgeTools: readonly McpToolDescriptor[] = [];
@@ -268,14 +268,16 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
   }
 
   close(): Promise<void> {
-    this.#sessionFences.clear();
+    for (const session of this.#sessions.values()) session.lifetime.abort();
+    this.#sessions.clear();
     return this.#provider.closeAll();
   }
 
   async closeSession(sessionId: string): Promise<void> {
-    const fence = this.#sessionFences.get(sessionId);
-    if (fence === undefined) return;
-    this.#sessionFences.delete(sessionId);
+    const session = this.#sessions.get(sessionId);
+    if (session === undefined) return;
+    session.lifetime.abort();
+    this.#sessions.delete(sessionId);
     try {
       await this.#provider.closeProductSession(sessionId);
     } catch (error) {
@@ -290,19 +292,27 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
     signal: AbortSignal | undefined,
     context: ComputerToolCallContext
   ): Promise<ComputerToolCallResult> {
-    let fence = this.#sessionFences.get(sessionId);
-    if (fence === undefined) {
-      fence = await this.#provider.openSession(sessionId, signal);
-      this.#sessionFences.set(sessionId, fence);
+    let session = this.#sessions.get(sessionId);
+    if (session === undefined) {
+      session = { lifetime: new AbortController() };
+      this.#sessions.set(sessionId, session);
     }
+    const operationSignal = signal === undefined ? session.lifetime.signal : AbortSignal.any([session.lifetime.signal, signal]);
+    const call = async (fence: ComputerSessionFence) => {
+      operationSignal.throwIfAborted();
+      const result = await this.#provider.callTool(fence, name, arguments_, operationSignal, context);
+      operationSignal.throwIfAborted();
+      return result;
+    };
+    const fence = session.fence ??= await this.#provider.openSession(sessionId, operationSignal);
     try {
-      return await this.#provider.callTool(fence, name, arguments_, signal, context);
+      return await call(fence);
     } catch (error) {
+      operationSignal.throwIfAborted();
       if (!(error instanceof ComputerToolProviderError) || error.code !== "stale_session") throw error;
-      this.#sessionFences.delete(sessionId);
-      const replacement = await this.#provider.openSession(sessionId, signal);
-      this.#sessionFences.set(sessionId, replacement);
-      return this.#provider.callTool(replacement, name, arguments_, signal, context);
+      if (session.fence === fence) delete session.fence;
+      const replacement = session.fence ??= await this.#provider.openSession(sessionId, operationSignal);
+      return call(replacement);
     }
   }
 }
