@@ -100,10 +100,12 @@ describe("task tags", () => {
     const releaseRow = document.querySelectorAll<HTMLElement>(".task-tag-editor__row")[1]!;
     await act(async () => buttonByLabel(releaseRow, t("taskTags.editLabel", { name: "Release" })).click());
     const remove = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === t("taskTags.deleteTitle"))!;
+    expect(remove.closest(".modal")?.classList.contains("modal--danger")).toBe(false);
     await act(async () => remove.click());
     await vi.waitFor(() => expect(controller.previewTaskTagDeletion).toHaveBeenCalledWith(release.id));
     expect(document.body.textContent).toContain("3");
     const confirm = [...document.querySelectorAll<HTMLButtonElement>(".button--danger")].find(button => button.textContent === t("common.delete"))!;
+    expect(confirm.closest(".modal")?.classList.contains("modal--danger")).toBe(true);
     await act(async () => confirm.click());
     expect(controller.deleteTaskTag).toHaveBeenCalledWith("session-a", expect.objectContaining({
       tagId: release.id,

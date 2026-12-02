@@ -10,12 +10,13 @@
   align-items: center;
   gap: 4px;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: var(--radius);
   padding: 5px 8px;
   background: var(--surface-raised);
   color: var(--text);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-float);
 }
+.desktop-page-search-bar:focus-within { outline: 1px solid var(--accent-edge); outline-offset: -1px; }
 
 .desktop-page-search-bar input {
   min-width: 0;
@@ -37,7 +38,7 @@
   overflow: hidden;
   padding-inline: 4px;
   color: var(--text-faint);
-  font: 11px/1 var(--font-mono);
+  font: var(--text-11)/1 var(--font-mono);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -52,6 +53,7 @@
 
 @media (max-width: 420px) {
   .desktop-page-search-bar { top: 48px; right: 10px; width: calc(100vw - 20px); }
+.desktop-page-search-bar:focus-within { outline: 1px solid var(--accent-edge); outline-offset: -1px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

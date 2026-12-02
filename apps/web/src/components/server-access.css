@@ -7,13 +7,13 @@
 .server-access__header p, .server-access__note, .server-access small { color: var(--text-soft); font-size: var(--text-13); }
 .server-access__group, .server-access__form, .server-access__advanced > div { display: grid; gap: 16px; min-width: 0; }
 .server-access__entry, .server-access__resource { display: grid; gap: 12px; min-width: 0; }
-.server-access__entry { padding: var(--settings-card-padding); border: 1px solid var(--line); border-radius: var(--radius); }
+.server-access__entry { padding: var(--settings-card-padding); border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .server-access__entry > div:first-child { display: grid; gap: 4px; }
 .server-access__actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .server-access .button { min-height: 44px; white-space: normal; }
-.server-access__form > label, .server-access__advanced label { display: grid; gap: 7px; min-width: 0; }
-.server-access input:not([type=checkbox]), .server-access textarea { width: 100%; min-width: 0; box-sizing: border-box; min-height: 44px; padding: 10px 12px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line); border-radius: 10px; }
-.server-access input:focus-visible, .server-access textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.server-access__form > label, .server-access__advanced label { display: grid; gap: 8px; min-width: 0; }
+.server-access input:not([type=checkbox]), .server-access textarea { width: 100%; min-width: 0; box-sizing: border-box; min-height: 44px; padding: 10px 12px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.server-access input:focus-visible, .server-access textarea:focus-visible { outline: 2px solid var(--accent-edge); outline-offset: 2px; }
 .server-access textarea { resize: vertical; font-family: inherit; }
 .server-access label.server-access__toggle, .server-access__secret-clear { display: flex; align-items: center; gap: 12px; min-height: 44px; }
 .server-access__secret-clear { font-size: var(--text-13); color: var(--text-soft); }

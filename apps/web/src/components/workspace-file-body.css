@@ -27,11 +27,10 @@
   flex: 0 0 auto;
   margin: 12px 30px 0;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 8px 12px;
   background: color-mix(in srgb, var(--surface-raised) 96%, transparent);
   color: var(--text-soft);
-  box-shadow: var(--shadow-sm);
   font-size: var(--text-11);
 }
 
@@ -71,7 +70,7 @@
   height: 100%;
   min-height: 0;
   margin-top: 0;
-  border-radius: 0;
+  border-radius: var(--radius-none);
 }
 
 .workspace-file-body .workspace-file-editor-pane__status {
@@ -123,7 +122,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 8px;
   color: var(--text-faint);
   font-size: var(--text-12);
 }
@@ -149,7 +148,7 @@
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
+  border-radius: var(--radius-sm);
   background: var(--surface-hover);
   color: var(--text-faint);
 }
@@ -222,7 +221,7 @@
 }
 
 .workspace-file-body__image-open:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-edge);
   outline-offset: 3px;
 }
 
@@ -233,7 +232,7 @@
   max-width: 100%;
   max-height: 100%;
   display: block;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: #ececea;
   object-fit: contain;
 }
@@ -259,16 +258,14 @@
   align-items: center;
   justify-content: center;
   border: 1px solid rgb(255 255 255 / .16);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   padding: 0;
-  background: rgb(28 28 28 / .72);
+  background: var(--surface-raised);
   color: rgb(255 255 255 / .9);
-  box-shadow: var(--shadow-sm);
-  backdrop-filter: blur(12px);
 }
 
-.workspace-file-body__model-open:hover { background: rgb(28 28 28 / .88); color: #fff; }
-.workspace-file-body__model-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (any-hover: hover) { .workspace-file-body__model-open:hover { background: rgb(28 28 28 / .88); color: #fff; } }
+.workspace-file-body__model-open:focus-visible { outline: 2px solid var(--accent-edge); outline-offset: 2px; }
 .workspace-file-body__model-open svg { width: 15px; height: 15px; }
 
 .workspace-file-body__meta {
@@ -328,9 +325,8 @@
 .workspace-file-body__pdf-sheet {
   flex: 0 0 auto;
   overflow: hidden;
-  border-radius: 2px;
+  border-radius: var(--radius-none);
   background: #fff;
-  box-shadow: var(--shadow-sm);
 }
 
 .workspace-file-body__pdf-sheet > canvas {
@@ -381,7 +377,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
+  border-radius: var(--radius-sm);
   background: var(--surface-hover);
   color: var(--text-faint);
 }

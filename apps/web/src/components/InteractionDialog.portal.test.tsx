@@ -93,6 +93,20 @@ const twoStepQuestion: InteractionView = {
 };
 
 describe("InteractionDialog portal ownership", () => {
+  it.each([
+    { request: permission, risk: "medium", danger: false },
+    { request: permission, risk: "high", danger: true },
+    { request: permission, risk: "critical", danger: true },
+    { request: plan, risk: "high", danger: false }
+  ] as const)("marks the $request.kind dialog at $risk risk", async ({ request, risk, danger }) => {
+    const view = await mountPortal({ ...request, risk }, {
+      resolveInteraction: vi.fn(async () => undefined), dismissInteraction: vi.fn(async () => undefined)
+    }, false);
+    const content = view.document.querySelector(".interaction-dialog")!;
+    expect(content.getAttribute("data-permission-risk")).toBe(request.kind === "permission" ? risk : null);
+    expect(content.closest(".modal")?.classList.contains("modal--danger")).toBe(danger);
+  });
+
   it("uses a numbered choice while the visible radio has keyboard focus", async () => {
     const resolveInteraction = vi.fn(async () => undefined);
     const numbered = { ...question, id: "focused-numbered-question" };

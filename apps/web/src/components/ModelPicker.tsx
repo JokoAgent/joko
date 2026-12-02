@@ -309,8 +309,7 @@ export function ModelPicker({
         bottom: 8,
         transformOrigin: "center bottom",
         "--morph-popover-scale-x": Math.max(0.04, Math.min(1, rect.width / width)),
-        "--morph-popover-scale-y": Math.max(0.04, Math.min(1, rect.height / height)),
-        "--morph-popover-start-radius": `${rect.height / 2}px`
+        "--morph-popover-scale-y": Math.max(0.04, Math.min(1, rect.height / height))
       } as CSSProperties);
       return;
     }
@@ -324,8 +323,7 @@ export function ModelPicker({
       maxHeight,
       transformOrigin: `left ${opensAbove ? "bottom" : "top"}`,
       "--morph-popover-scale-x": Math.max(0.04, Math.min(1, rect.width / width)),
-      "--morph-popover-scale-y": Math.max(0.04, Math.min(1, rect.height / Math.max(maxHeight, 1))),
-      "--morph-popover-start-radius": `${rect.height / 2}px`
+      "--morph-popover-scale-y": Math.max(0.04, Math.min(1, rect.height / Math.max(maxHeight, 1)))
     } as CSSProperties;
     setPanelStyle(opensAbove
       ? { ...morphStyle, bottom: Math.max(12, window.innerHeight - rect.top + 8) }

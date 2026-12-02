@@ -174,7 +174,7 @@ export function ExtensionSourceDialog({ controller, locale, open, t, runAction, 
         <div className="modal__actions"><Button disabled={busy} onClick={closeDialog}>{t("common.close")}</Button></div>
       </div>
     </Modal>
-    <Modal open={open && removeCandidate !== undefined} title={t("extensions.sources.removeTitle")} description={removeCandidate === undefined ? undefined : t("extensions.sources.removeBody", { name: removeCandidate.displayName ?? removeCandidate.name })} size="small" dialogRole="alertdialog" dismissOnBackdrop={!busy} onClose={() => { if (!busy) setRemoveCandidate(undefined); }}>
+    <Modal danger open={open && removeCandidate !== undefined} title={t("extensions.sources.removeTitle")} description={removeCandidate === undefined ? undefined : t("extensions.sources.removeBody", { name: removeCandidate.displayName ?? removeCandidate.name })} size="small" dialogRole="alertdialog" dismissOnBackdrop={!busy} onClose={() => { if (!busy) setRemoveCandidate(undefined); }}>
       <div className="modal__actions"><Button disabled={busy} onClick={() => setRemoveCandidate(undefined)}>{t("common.cancel")}</Button><Button tone="danger" disabled={busy || removeCandidate === undefined} onClick={() => {
         const source = removeCandidate;
         if (source === undefined) return;

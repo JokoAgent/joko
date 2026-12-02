@@ -70,15 +70,15 @@ function overlayHtml(text: string, label: string, dark: boolean, peer: string): 
   return `<!doctype html><html${dark ? ' class="dark"' : ''}><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <style>
-:root{color-scheme:light;--surface:#fafafa;--border:#d8d8d8;--text-primary:#0d0d0d;--accent:#ff9800;--chip:#e4e4e4}
+:root{color-scheme:light;--radius:4px;--radius-sm:2px;--surface:#fafafa;--border:#d8d8d8;--text-primary:#0d0d0d;--accent:#ff9800;--chip:#e4e4e4}
 :root.dark{color-scheme:dark;--surface:#151515;--border:#333333;--text-primary:#f2f2f2;--chip:#2c2c2c}
 html,body{margin:0;height:100%;overflow:hidden;background:transparent}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;user-select:none;cursor:default;-webkit-app-region:drag}
-main{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;height:${HEIGHT}px;padding:0 4px 0 16px;border:1px solid var(--border);border-radius:9999px;background:var(--surface);color:var(--text-primary);font-size:14px;font-weight:500;white-space:nowrap}
-i{flex:none;width:8px;height:8px;border-radius:50%;background:var(--accent);animation:breathe 1.5s ease-in-out infinite}
+main{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;height:${HEIGHT}px;padding:0 4px 0 16px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);color:var(--text-primary);font-size:14px;font-weight:500;white-space:nowrap}
+i{flex:none;width:8px;height:8px;border-radius:1px;background:var(--accent);animation:breathe 1.5s ease-in-out infinite}
 span{max-width:320px;overflow:hidden;text-overflow:ellipsis}
-a{flex:none;-webkit-app-region:no-drag;display:inline-flex;align-items:center;height:28px;padding:0 12px;border-radius:9999px;background:var(--chip);color:var(--text-primary);font-size:13px;text-decoration:none;-webkit-user-drag:none}
-a:hover{opacity:.8}
+a{flex:none;-webkit-app-region:no-drag;display:inline-flex;align-items:center;height:28px;padding:0 12px;border-radius:var(--radius-sm);background:var(--chip);color:var(--text-primary);font-size:13px;text-decoration:none;-webkit-user-drag:none}
+@media(any-hover:hover){a:hover{opacity:.8}}
 @keyframes breathe{0%,100%{opacity:.3}50%{opacity:1}}
 @media(prefers-reduced-motion:reduce){i{animation:none}}
 </style></head><body><main><i></i><span>${escapeHtml(text)}</span><a href="${escapeHtml(DISCONNECT_URL + encodeURIComponent(peer))}" draggable="false">${escapeHtml(label)}</a></main></body></html>`;
@@ -102,11 +102,11 @@ function confirmHtml(
   return `<!doctype html><html${dark ? ' class="dark"' : ''}><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <style>
-:root{color-scheme:light;--surface:#fafafa;--border:#d8d8d8;--text-primary:#0d0d0d;--text-secondary:#5f5f5f;--focus:#ff9800;--danger:#b33a32;--danger-ink:#ffffff}
+:root{color-scheme:light;--radius:4px;--radius-sm:2px;--surface:#fafafa;--border:#d8d8d8;--text-primary:#0d0d0d;--text-secondary:#5f5f5f;--focus:#ff9800;--danger:#b33a32;--danger-ink:#ffffff}
 :root.dark{color-scheme:dark;--surface:#151515;--border:#333333;--text-primary:#f2f2f2;--text-secondary:#b8b8b8;--danger:#f0847d;--danger-ink:#1a0c0b}
 html,body{margin:0;overflow:hidden;background:transparent}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;user-select:none;cursor:default;-webkit-app-region:drag}
-main{box-sizing:border-box;width:${CONFIRM_WIDTH}px;padding:16px;border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--text-primary)}
+main{box-sizing:border-box;width:${CONFIRM_WIDTH}px;padding:16px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);color:var(--text-primary)}
 h1{margin:0;font-size:16px;font-weight:500;line-height:1.5}
 p{margin:8px 0 0;font-size:13px;line-height:1.5;color:var(--text-secondary)}
 label{display:flex;align-items:flex-start;gap:8px;margin-top:16px;-webkit-app-region:no-drag}
@@ -114,9 +114,9 @@ input{flex:none;width:16px;height:16px;margin:2px 0 0;accent-color:var(--text-pr
 b{display:block;font-size:13px;font-weight:500;line-height:1.5}
 small{display:block;font-size:12px;line-height:1.5;color:var(--text-secondary)}
 nav{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px;margin-top:24px}
-a,button{-webkit-app-region:no-drag;-webkit-user-drag:none;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:96px;min-height:36px;margin:0;padding:6px 16px;border:0;border-radius:9999px;font:inherit;font-size:14px;font-weight:500;text-decoration:none;cursor:default;outline:none}
-a:focus-visible,button:focus-visible,input:focus-visible{box-shadow:0 0 0 2px var(--focus)}
-a:hover,button:hover{opacity:.85}
+a,button{-webkit-app-region:no-drag;-webkit-user-drag:none;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:96px;min-height:36px;margin:0;padding:6px 16px;border:0;border-radius:var(--radius-sm);font:inherit;font-size:14px;font-weight:500;text-decoration:none;cursor:default;outline:none}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+@media(any-hover:hover){a:hover,button:hover{opacity:.85}}
 .cancel{border:1px solid var(--border);color:var(--text-primary)}
 .primary{background:var(--text-primary);color:var(--surface)}
 form:has(input:checked) .primary{background:var(--danger);color:var(--danger-ink)}

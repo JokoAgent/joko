@@ -12,30 +12,32 @@
   align-items: center;
   gap: 10px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   padding: 6px 12px;
   background: var(--surface-raised);
   color: var(--text);
-  box-shadow: 0 8px 24px color-mix(in srgb, #000 24%, transparent);
+  box-shadow: var(--shadow-float);
   font-size: var(--text-12);
   line-height: 1.25;
   white-space: nowrap;
 }
 
-.selection-quote-button:hover {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-  background: var(--surface-hover);
+@media (any-hover: hover) {
+  .selection-quote-button:hover {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: var(--surface-hover);
+  }
 }
 
 .selection-quote-button:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline: 2px solid var(--accent-edge);
   outline-offset: 2px;
 }
 
 .selection-quote-button > svg {
   width: 14px;
   height: 14px;
-  color: var(--accent);
+  color: var(--text-soft);
 }
 
 .selection-quote-chip {
@@ -46,7 +48,7 @@
   align-items: center;
   gap: 6px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   padding: 2px 8px;
   background: var(--surface-sunken);
   color: var(--text);
@@ -60,8 +62,9 @@
 }
 
 .selection-quote-chip.is-selected {
-  border-color: color-mix(in srgb, var(--accent) 70%, var(--line));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+  outline: 2px solid var(--accent-edge);
+  outline-offset: 1px;
+  background: var(--surface-hover);
 }
 
 .selection-quote-chip > svg {
@@ -106,9 +109,9 @@
   width: 2px;
   height: 1.35em;
   margin-inline: -1px;
-  border-radius: 999px;
+  border-radius: var(--radius-none);
   background: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow: none;
   vertical-align: text-bottom;
   pointer-events: none;
 }
@@ -189,7 +192,7 @@
   gap: 6px;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   padding: 1px 8px;
   background: var(--surface-raised);
   color: var(--text);
@@ -198,9 +201,9 @@
   vertical-align: middle;
 }
 
-.composer-pasted-text-chip:hover { background: var(--surface-hover); }
-.composer-pasted-text-chip.ProseMirror-selectednode { box-shadow: 0 0 0 2px var(--accent-soft); }
-.composer-pasted-text-chip__icon { flex: 0 0 auto; color: var(--text-soft); font-size: 14px; line-height: 1; }
+@media (any-hover: hover) { .composer-pasted-text-chip:hover { background: var(--surface-hover); } }
+.composer-pasted-text-chip.ProseMirror-selectednode { outline: 2px solid var(--accent-edge); outline-offset: 1px; }
+.composer-pasted-text-chip__icon { flex: 0 0 auto; color: var(--text-soft); font-size: var(--text-14); line-height: 1; }
 .composer-pasted-text-chip__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .composer-route-reference-chip {
@@ -210,7 +213,7 @@
   gap: 5px;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   padding: 1px 8px;
   background: color-mix(in srgb, var(--accent) 8%, var(--surface-raised));
   color: var(--text);
@@ -219,13 +222,13 @@
   vertical-align: middle;
 }
 .composer-route-reference-chip:active { cursor: grabbing; }
-.composer-route-reference-chip.ProseMirror-selectednode { box-shadow: 0 0 0 2px var(--accent-soft); }
+.composer-route-reference-chip.ProseMirror-selectednode { outline: 2px solid var(--accent-edge); outline-offset: 1px; }
 .composer-route-reference-chip__icon { flex: 0 0 auto; color: var(--accent); font-weight: 700; }
 .composer-route-reference-chip__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .composer-pasted-text-dialog { width: min(80vw, 960px); height: min(80vh, 760px); }
 .composer-pasted-text-dialog .modal__body { min-height: 0; display: flex; flex: 1; flex-direction: column; }
-.composer-pasted-text-dialog__editor { min-height: 0; flex: 1; resize: none; border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--surface); color: var(--text); font: 12px/1.55 var(--font-mono); white-space: pre; }
+.composer-pasted-text-dialog__editor { min-height: 0; flex: 1; resize: none; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 12px; background: var(--surface); color: var(--text); font: var(--text-12)/1.55 var(--font-mono); white-space: pre; }
 .composer-pasted-text-dialog__footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-soft); font-size: var(--text-12); }
 .composer-pasted-text-dialog__footer .modal__actions { margin-top: 14px; }
 

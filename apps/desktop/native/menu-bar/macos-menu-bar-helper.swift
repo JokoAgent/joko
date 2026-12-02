@@ -209,10 +209,7 @@ enum Palette {
     })
   }
 
-  // Every neutral is Joko's warm black (Light) or warm white (Dark) at an opacity, never a
-  // fixed gray: the panel is translucent, so a fixed gray's contrast drifts with whatever
-  // shows through, while an opacity darkens or lightens what is behind it and keeps the
-  // relationship steady. Only state, brand and harness colors stay solid.
+  // Neutral ink is composited over the panel and tile surfaces.
   private static let warmBlack: UInt32 = 0x202020
   private static let warmWhite: UInt32 = 0xF2F2F2
   private static func neutral(_ light: CGFloat, _ dark: CGFloat) -> Color {
@@ -229,26 +226,15 @@ enum Palette {
   static let ink5 = neutral(0.05, 0.05)
   static let line = neutral(0.08, 0.07)
   static let tile = dynamic(NSColor(white: 1, alpha: 0.45), hex(warmWhite, 0.05))
-  static let edge = dynamic(NSColor(white: 1, alpha: 0.8), hex(warmWhite, 0.09))
-  /// Solid fill for the primary pill: it is the one control that must read at full contrast.
+  /// Solid foreground and fill for the main window action.
   static let cta = dynamic(hex(0x202020), hex(warmWhite))
-  // The liquid is the ink color at partial opacity, not a flat gray: the glass well shows
-  // through, so it reads as water instead of paint, and it stays softer than text so seven
-  // full tubes do not read as hard black or white bars.
-  /// One flat tone, no gradient: warm black (Light) or warm white (Dark) at an opacity.
+  /// Flat neutral fill for measured quota levels.
   static let liquid = neutral(0.46, 0.72)
   /// Neutral ring arcs (Grok, a balance) share the liquid's color.
   static let fill = neutral(0.42, 0.80)
   /// Text on an `ink` pill.
   static let onInk = dynamic(hex(0xFFFFFF), hex(0x0E0E0D))
-  /// Warm tint and glows laid over the popover material.
-  static let panelTint = dynamic(hex(0xF8F7F3, 0.5), hex(0x1A1918, 0.54))
-  static let panelGlow = dynamic(hex(0xEA6B17, 0.09), hex(0xEA6B17, 0.12))
-  static let panelGlow2 = dynamic(NSColor(white: 1, alpha: 0.55), hex(0xF5F5F5, 0.04))
-  /// Glass well behind the liquid.
-  static let wellTop = dynamic(NSColor(white: 1, alpha: 0.7), hex(warmWhite, 0.07))
-  static let wellBottom = dynamic(NSColor(white: 1, alpha: 0.5), hex(warmWhite, 0.025))
-  static let wellShade = dynamic(NSColor(white: 0, alpha: 0.08), NSColor(white: 0, alpha: 0.5))
+  static let panelSurface = dynamic(hex(0xFAFAFA), hex(0x151515))
   /// Red of the Joko logo's ">" mark (the logo red, not a state color).
   static let brand = Color(nsColor: hex(0xFF9800))
   static let warn = Color(nsColor: hex(0xEA6B17))
@@ -298,8 +284,8 @@ enum Motion {
   static let fill = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.5)
   /// Tube liquid rises slower than the rings, like a liquid settling.
   static let liquid = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.9)
-  static let page = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.5)
-  static let quick = Animation.easeOut(duration: 0.2)
+  static let page = Animation.easeOut(duration: 0.16)
+  static let quick = Animation.easeOut(duration: 0.14)
 }
 
 // MARK: - Formatting
@@ -543,7 +529,7 @@ final class MenubarStore: ObservableObject {
     guard let from = order.firstIndex(of: id), let to = order.firstIndex(of: target), from != to else { return }
     order.remove(at: from)
     order.insert(id, at: to)
-    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { draftOrder = order }
+    withAnimation(.easeOut(duration: 0.14)) { draftOrder = order }
   }
 
   func moveBy(_ id: String, offset: Int) {
@@ -552,7 +538,7 @@ final class MenubarStore: ObservableObject {
     let to = from + offset
     guard to >= 0, to < order.count else { return }
     order.swapAt(from, to)
-    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { draftOrder = order }
+    withAnimation(.easeOut(duration: 0.14)) { draftOrder = order }
     commitOrder()
   }
 
@@ -587,34 +573,6 @@ final class MenubarStore: ObservableObject {
 final class MenubarPanel: NSPanel {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { false }
-}
-
-/// Rounded, frosted backing for the panel. Uses the system popover material so the panel
-/// reads like other menu bar extras in both appearances.
-final class PanelBackgroundView: NSVisualEffectView {
-  static let radius: CGFloat = 20
-
-  override init(frame frameRect: NSRect) {
-    super.init(frame: frameRect)
-    material = .popover
-    blendingMode = .behindWindow
-    state = .active
-    maskImage = PanelBackgroundView.mask(radius: PanelBackgroundView.radius)
-  }
-
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-  static func mask(radius: CGFloat) -> NSImage {
-    let edge = radius * 2 + 1
-    let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
-      NSColor.black.setFill()
-      NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-      return true
-    }
-    image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-    image.resizingMode = .stretch
-    return image
-  }
 }
 
 @MainActor
@@ -839,15 +797,12 @@ final class StatusController: NSObject, NSWindowDelegate {
     panel.animationBehavior = .none
     panel.delegate = self
 
-    let background = PanelBackgroundView(frame: panel.contentLayoutRect)
-    background.autoresizingMask = [.width, .height]
     let hosting = NSHostingView(rootView: PanelRoot(store: store, controller: self))
     hosting.translatesAutoresizingMaskIntoConstraints = true
     hosting.autoresizingMask = [.width, .height]
-    hosting.frame = background.bounds
+    hosting.frame = panel.contentLayoutRect
     hosting.sizingOptions = []
-    background.addSubview(hosting)
-    panel.contentView = background
+    panel.contentView = hosting
     self.hosting = hosting
     self.panel = panel
     return panel
@@ -1015,6 +970,7 @@ final class StatusController: NSObject, NSWindowDelegate {
 // MARK: - Root
 
 struct PanelRoot: View {
+  static let radius: CGFloat = 4
   @ObservedObject var store: MenubarStore
   let controller: StatusController
 
@@ -1029,13 +985,13 @@ struct PanelRoot: View {
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-    .background { PanelBackdrop() }
+    .background(Palette.panelSurface)
     .overlay(
-      RoundedRectangle(cornerRadius: PanelBackgroundView.radius, style: .circular)
-        .strokeBorder(Palette.edge, lineWidth: 0.5)
+      RoundedRectangle(cornerRadius: PanelRoot.radius, style: .circular)
+        .strokeBorder(Palette.line, lineWidth: 1)
         .allowsHitTesting(false)
     )
-    .clipShape(RoundedRectangle(cornerRadius: PanelBackgroundView.radius, style: .circular))
+    .clipShape(RoundedRectangle(cornerRadius: PanelRoot.radius, style: .circular))
     .foregroundStyle(Palette.ink)
     .environment(\.locale, Locale(identifier: store.locale))
   }
@@ -1077,18 +1033,6 @@ struct PanelRoot: View {
   }
 }
 
-/// Warm tint over the popover material with a faint Heart Orange glow in the top-left corner.
-struct PanelBackdrop: View {
-  var body: some View {
-    ZStack {
-      Palette.panelTint
-      RadialGradient(colors: [Palette.panelGlow, .clear], center: .topLeading, startRadius: 0, endRadius: 240)
-      RadialGradient(colors: [Palette.panelGlow2, .clear], center: UnitPoint(x: 1, y: 0.18), startRadius: 0, endRadius: 220)
-    }
-    .allowsHitTesting(false)
-  }
-}
-
 // MARK: - Shared pieces
 
 struct IconButton: View {
@@ -1106,8 +1050,8 @@ struct IconButton: View {
         .rotationEffect(.degrees(rotation))
         .frame(width: 28, height: 28)
         .foregroundStyle(hovering ? Palette.ink : Palette.ink2)
-        .background(Circle().fill(hovering ? Palette.ink5 : .clear))
-        .contentShape(Circle())
+        .background(RoundedRectangle(cornerRadius: 2).fill(hovering ? Palette.ink5 : .clear))
+        .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .onHover { hovering in withAnimation(Motion.quick) { self.hovering = hovering } }
@@ -1116,7 +1060,7 @@ struct IconButton: View {
   }
 }
 
-struct InkPillButton: View {
+struct PanelActionButton: View {
   let title: String
   var shortcut: String? = nil
   var height: CGFloat = 30
@@ -1130,9 +1074,9 @@ struct InkPillButton: View {
   @State private var hovering = false
 
   var body: some View {
-    // The style draws the pill itself; the label only names the button for VoiceOver.
+    // The style draws the control; the label names the button for VoiceOver.
     Button(action: action) { Text(title) }
-      .buttonStyle(InkPillStyle(title: title, shortcut: shortcut, height: height, fullWidth: fullWidth,
+      .buttonStyle(PanelActionStyle(title: title, shortcut: shortcut, height: height, fullWidth: fullWidth,
                                 brandMark: brandMark, hovering: hovering, replayToken: replayToken))
       .disabled(disabled)
       .opacity(disabled ? 0.4 : 1)
@@ -1140,7 +1084,7 @@ struct InkPillButton: View {
   }
 }
 
-private struct InkPillStyle: ButtonStyle {
+private struct PanelActionStyle: ButtonStyle {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let title: String
   let shortcut: String?
@@ -1156,13 +1100,13 @@ private struct InkPillStyle: ButtonStyle {
         BrandPromptMark(replayToken: replayToken)
           .offset(x: reduceMotion ? 0 : configuration.isPressed ? 4 : hovering ? 2 : 0)
           .scaleEffect(x: !reduceMotion && configuration.isPressed ? 0.8 : 1, anchor: .trailing)
-          .animation(configuration.isPressed ? .easeOut(duration: 0.12) : .spring(response: 0.35, dampingFraction: 0.6), value: configuration.isPressed)
-          .animation(.spring(response: 0.35, dampingFraction: 0.6), value: hovering)
+          .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+          .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
           .padding(.trailing, -2)
       }
       Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
       if let shortcut {
-        Text(shortcut).font(.system(size: 12, weight: .medium)).opacity(0.55)
+        Text(shortcut).font(.system(size: 12, weight: .medium, design: .monospaced)).opacity(0.55)
       }
     }
     .padding(.leading, brandMark ? 12 : 14)
@@ -1170,10 +1114,10 @@ private struct InkPillStyle: ButtonStyle {
     .frame(height: height)
     .frame(maxWidth: fullWidth ? .infinity : nil)
     .foregroundStyle(Palette.onInk)
-    .background(Capsule().fill(Palette.cta))
-    .contentShape(Capsule())
-    .scaleEffect(configuration.isPressed ? 0.97 : 1)
-    .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    .background(RoundedRectangle(cornerRadius: 2).fill(Palette.cta))
+    .contentShape(Rectangle())
+    .offset(y: !reduceMotion && configuration.isPressed ? 1 : 0)
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
   }
 }
 
@@ -1184,22 +1128,23 @@ struct BrandPromptMark: View {
   }
 }
 
-struct PressScaleStyle: ButtonStyle {
+struct PanelPressStyle: ButtonStyle {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .scaleEffect(configuration.isPressed ? 0.97 : 1)
-      .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+      .offset(y: !reduceMotion && configuration.isPressed ? 1 : 0)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
   }
 }
 
 struct Tile<Content: View>: View {
-  var radius: CGFloat = 14
   @ViewBuilder let content: Content
 
   var body: some View {
     content
-      .background(RoundedRectangle(cornerRadius: radius, style: .circular).fill(Palette.tile))
-      .overlay(RoundedRectangle(cornerRadius: radius, style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
+      .background(RoundedRectangle(cornerRadius: 4).fill(Palette.tile))
+      .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Palette.line, lineWidth: 0.5))
   }
 }
 
@@ -1286,7 +1231,7 @@ struct TubeView: View {
   @State private var nudgeDirection: CGFloat = 1
 
   private static let inset: CGFloat = 3
-  private static let outerRadius: CGFloat = 13
+  private static let outerRadius: CGFloat = 4
   /// Peak height of the ripple; small enough that the level still reads exactly.
   private static let rippleAmplitude: CGFloat = 1.5
 
@@ -1320,8 +1265,7 @@ struct TubeView: View {
           .strokeBorder(Palette.ink4, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
       } else {
         RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
-          .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
-            .shadow(.inner(color: Palette.wellShade, radius: 1.5, y: 1)))
+          .fill(Palette.tile)
         if reserve {
           HatchPattern()
             .stroke(Palette.ink4, lineWidth: 2)
@@ -1343,17 +1287,6 @@ struct TubeView: View {
           // The recommended tube: a 1pt secondary-gray outline, quiet enough not to read as a
           // selection; the headline names the source it marks.
           .strokeBorder(emphasized ? Palette.ink2 : Palette.ink4, lineWidth: emphasized ? 1 : 0.5)
-      }
-    }
-    .background(alignment: .bottom) {
-      if warn != nil && fill != nil {
-        Ellipse()
-          .fill(RadialGradient(colors: [(warn ?? Palette.warn).opacity(0.5), .clear], center: .center, startRadius: 0, endRadius: 18))
-          .frame(width: 34, height: 14)
-          .blur(radius: 4)
-          .offset(y: 7)
-          .opacity(0.45)
-          .allowsHitTesting(false)
       }
     }
     .frame(maxWidth: 40)
@@ -1712,7 +1645,7 @@ struct MainPage: View {
           controller.emitAndClose(["type": "open-session", "sessionId": activity.sessionId])
         } label: {
           HStack(alignment: .top, spacing: 8) {
-            Circle().fill(activity.phase == "error" ? Palette.error : activity.attention ? Palette.warn : Palette.fill)
+            RoundedRectangle(cornerRadius: 1).fill(activity.phase == "error" ? Palette.error : activity.attention ? Palette.warn : Palette.fill)
               .frame(width: 6, height: 6).padding(.top, 5).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
               Text(activity.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
@@ -1740,7 +1673,7 @@ struct MainPage: View {
 
   private var foot: some View {
     HStack(spacing: 6) {
-      InkPillButton(title: store.s("openApp"), shortcut: "⌘O", brandMark: true, replayToken: store.fillToken) { controller.openApp() }
+      PanelActionButton(title: store.s("openApp"), shortcut: "⌘O", brandMark: true, replayToken: store.fillToken) { controller.openApp() }
       Spacer(minLength: 0)
       IconButton(systemName: "gearshape", label: store.s("settings"), help: store.s("settings") + " ⌘,") {
         store.go(.manage)
@@ -1781,7 +1714,7 @@ struct GatePage: View {
         .padding(EdgeInsets(top: 6, leading: 20, bottom: 0, trailing: 20))
 
       HStack(spacing: 6) {
-        InkPillButton(title: store.s("openApp"), shortcut: "⌘O", brandMark: true, replayToken: store.fillToken) { controller.openApp() }
+        PanelActionButton(title: store.s("openApp"), shortcut: "⌘O", brandMark: true, replayToken: store.fillToken) { controller.openApp() }
         Spacer(minLength: 0)
         IconButton(systemName: "gearshape", label: store.s("settings"), help: store.s("settings") + " ⌘,") {
           store.go(.manage)
@@ -1814,7 +1747,7 @@ struct Wordmark: View {
 /// System numbers retain the panel's compact numeric layout.
 enum NumFont {
   static func font(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
-    .system(size: (size * 0.8).rounded(), weight: weight).monospacedDigit()
+    .system(size: max(10, (size * 0.8).rounded()), weight: weight, design: .monospaced).monospacedDigit()
   }
   /// A pure number ("53", "$31.17", "12.5k", "98%") takes the number font. Anything that mixes
   /// in words or Chinese ("15天12时后重置", "周四 14:13", "5d 11h") stays entirely in the system
@@ -1870,7 +1803,7 @@ struct Headline: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
           if alert {
             // Centered on the x-height of the first line, so it sits right on wrapped text too.
-            Circle()
+            RoundedRectangle(cornerRadius: 1)
               .fill(Palette.warn)
               .frame(width: 7, height: 7)
               .alignmentGuide(.firstTextBaseline) { $0[.bottom] + (short ? 1.5 : 2) }
@@ -1949,7 +1882,7 @@ struct UnmeasuredRow: View {
       HStack(spacing: 10) {
         LogoView(svg: cell.logoSvg, size: 12)
           .frame(width: 24, height: 24)
-          .background(RoundedRectangle(cornerRadius: 7, style: .circular).fill(Palette.ink5))
+          .background(RoundedRectangle(cornerRadius: 2).fill(Palette.ink5))
         Text(cell.name)
           .font(.system(size: 12.5, weight: .semibold))
           .tracking(-0.1)
@@ -1964,8 +1897,8 @@ struct UnmeasuredRow: View {
           .foregroundStyle(Palette.ink4)
       }
       .padding(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
-      .background(RoundedRectangle(cornerRadius: 10, style: .circular).fill(hovering ? Palette.ink5 : .clear))
-      .contentShape(RoundedRectangle(cornerRadius: 10, style: .circular))
+      .background(RoundedRectangle(cornerRadius: 2).fill(hovering ? Palette.ink5 : .clear))
+      .contentShape(RoundedRectangle(cornerRadius: 2))
     }
     .buttonStyle(.plain)
     .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
@@ -2263,8 +2196,8 @@ struct TaskRow: View {
       }
       .padding(EdgeInsets(top: 6, leading: 10, bottom: 8, trailing: 10))
       .background(alignment: .bottomLeading) { shareBar }
-      .background(RoundedRectangle(cornerRadius: 12, style: .circular).fill(hovering ? Palette.ink5 : .clear))
-      .contentShape(RoundedRectangle(cornerRadius: 12, style: .circular))
+      .background(RoundedRectangle(cornerRadius: 2).fill(hovering ? Palette.ink5 : .clear))
+      .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
@@ -2277,7 +2210,7 @@ struct TaskRow: View {
       // Starts under the title: 10pt inset + 28pt icon + 10pt gap.
       let width = geometry.size.width - 48 - 10
       ZStack(alignment: .leading) {
-        Capsule().fill(Palette.ink5)
+        Rectangle().fill(Palette.ink5)
         ShareFill(running: task.running && !reduceMotion).frame(width: max(4, width * share))
       }
       .frame(width: max(0, width), height: 2)
@@ -2320,7 +2253,7 @@ struct ShareFill: View {
     if running {
       TimelineView(.animation(minimumInterval: 1 / 30)) { context in
         let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8
-        Capsule()
+        Rectangle()
           .fill(LinearGradient(
             stops: [
               .init(color: Palette.ink3, location: 0),
@@ -2332,7 +2265,7 @@ struct ShareFill: View {
           ))
       }
     } else {
-      Capsule().fill(Palette.ink3)
+      Rectangle().fill(Palette.ink3)
     }
   }
 }
@@ -2345,11 +2278,11 @@ struct TaskIcon: View {
 
   var body: some View {
     ZStack {
-      RoundedRectangle(cornerRadius: 9, style: .circular).fill(Palette.tile)
-      RoundedRectangle(cornerRadius: 9, style: .circular).strokeBorder(Palette.line, lineWidth: 0.5)
+      RoundedRectangle(cornerRadius: 2).fill(Palette.tile)
+      RoundedRectangle(cornerRadius: 2).strokeBorder(Palette.line, lineWidth: 0.5)
       LogoView(svg: svg, size: 13)
       if running && !reduceMotion {
-        RoundedRectangle(cornerRadius: 11, style: .circular)
+        RoundedRectangle(cornerRadius: 2)
           .strokeBorder(Palette.ink3, lineWidth: 1)
           .padding(-3)
           .scaleEffect(pulse ? 1.12 : 0.92)
@@ -2370,7 +2303,7 @@ struct BreathingDot: View {
   @State private var dim = false
 
   var body: some View {
-    Circle()
+    RoundedRectangle(cornerRadius: 1)
       .fill(color)
       .frame(width: size, height: size)
       .opacity(dim ? 0.2 : 1)
@@ -2442,9 +2375,9 @@ struct MonthCard: View {
         .fixedSize()
       }
       .padding(EdgeInsets(top: 9, leading: 12, bottom: 9, trailing: 12))
-      .background(RoundedRectangle(cornerRadius: 14, style: .circular).fill(Palette.tile))
-      .overlay(RoundedRectangle(cornerRadius: 14, style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
-      .contentShape(RoundedRectangle(cornerRadius: 14, style: .circular))
+      .background(RoundedRectangle(cornerRadius: 4).fill(Palette.tile))
+      .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Palette.line, lineWidth: 0.5))
+      .contentShape(RoundedRectangle(cornerRadius: 4))
       .offset(y: hovering ? -1 : 0)
     }
     .buttonStyle(.plain)
@@ -2709,7 +2642,7 @@ struct DetailPage: View {
           HStack(spacing: 12) {
             ForEach(detail.legend, id: \.self) { item in
               HStack(spacing: 5) {
-                Circle().fill(Palette.named(item.color)).frame(width: 7, height: 7)
+                RoundedRectangle(cornerRadius: 1).fill(Palette.named(item.color)).frame(width: 7, height: 7)
                 Text(item.label).lineLimit(1)
               }
             }
@@ -2742,7 +2675,7 @@ struct DetailPage: View {
       // The panel may be taller than this page (it keeps the main page's height); the
       // action then follows the content instead of sinking to the bottom.
       .frame(maxHeight: contentHeight > 0 ? contentHeight : nil)
-    InkPillButton(title: detail.actionLabel, height: 32, fullWidth: true, disabled: detail.action.kind == "none") {
+    PanelActionButton(title: detail.actionLabel, height: 32, fullWidth: true, disabled: detail.action.kind == "none") {
       var intent: [String: Any] = ["type": "detail-action", "sourceId": detail.id]
       if detail.action.kind == "new-task", let actionId = detail.action.providerId { intent["actionId"] = actionId }
       controller.emitAndClose(intent)
@@ -2794,8 +2727,8 @@ struct FactCard: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(EdgeInsets(top: 9, leading: 11, bottom: 9, trailing: 11))
-    .background(RoundedRectangle(cornerRadius: 12, style: .circular).fill(Palette.tile))
-    .overlay(RoundedRectangle(cornerRadius: 12, style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
+    .background(RoundedRectangle(cornerRadius: 4).fill(Palette.tile))
+    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Palette.line, lineWidth: 0.5))
   }
 }
 
@@ -2971,7 +2904,7 @@ struct UsagePage: View {
           if position > 0 { Spacer(minLength: 10) }
           VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 5) {
-              Circle().fill(Palette.harness(harness.key)).frame(width: 6, height: 6)
+              RoundedRectangle(cornerRadius: 1).fill(Palette.harness(harness.key)).frame(width: 6, height: 6)
               Text(store.s("harness." + harness.key)).lineLimit(1)
               Text("\(Int((byHarness[harness.index] / max(total, 0.0001) * 100).rounded()))%")
                 .foregroundStyle(Palette.ink3)
@@ -3015,7 +2948,7 @@ struct UsagePage: View {
       }
       ForEach(Array(rows.enumerated()), id: \.offset) { _, model in
         HStack(spacing: 8) {
-          Circle().fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
+          RoundedRectangle(cornerRadius: 1).fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
           Text(model.name).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
           Text(view.moneySymbol.isEmpty ? Fmt.tokens(model.tokens) : Fmt.money(model.money)).fontWeight(.semibold)
         }
@@ -3067,11 +3000,11 @@ struct UsageTaskRow: View {
           BreathingDot(animate: !reduceMotion, color: Palette.harness(task.harness), size: 6)
             .overlay {
               if reduceMotion {
-                Circle().strokeBorder(Palette.harness(task.harness).opacity(0.5), lineWidth: 1.5).frame(width: 11, height: 11)
+                RoundedRectangle(cornerRadius: 1).strokeBorder(Palette.harness(task.harness).opacity(0.5), lineWidth: 1.5).frame(width: 11, height: 11)
               }
             }
         } else {
-          Circle().fill(Palette.harness(task.harness)).frame(width: 6, height: 6)
+          RoundedRectangle(cornerRadius: 1).fill(Palette.harness(task.harness)).frame(width: 6, height: 6)
         }
         Text(task.title).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
         Text(Fmt.money(task.value)).fontWeight(.semibold)
@@ -3080,7 +3013,7 @@ struct UsageTaskRow: View {
       .monospacedDigit()
       .padding(.horizontal, 8)
       .frame(height: 26)
-      .background(RoundedRectangle(cornerRadius: 8, style: .circular).fill(hovering ? Palette.ink5 : .clear))
+      .background(RoundedRectangle(cornerRadius: 2).fill(hovering ? Palette.ink5 : .clear))
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -3110,7 +3043,7 @@ struct HarnessBar: View {
       HStack(spacing: 2) {
         ForEach(Array(present.enumerated()), id: \.offset) { index, item in
           let width = raw[index] <= minimum ? minimum : raw[index] - deficit * (raw[index] / max(flexible, 0.0001))
-          Capsule().fill(Palette.harness(item.0)).frame(width: max(minimum, width))
+          Rectangle().fill(Palette.harness(item.0)).frame(width: max(minimum, width))
         }
       }
     }
@@ -3141,9 +3074,9 @@ struct ManagePage: View {
             .lineLimit(1)
             .padding(.horizontal, 12)
             .frame(height: 26)
-            .background(Capsule().fill(Palette.cta))
+            .background(RoundedRectangle(cornerRadius: 2).fill(Palette.cta))
         }
-        .buttonStyle(PressScaleStyle())
+        .buttonStyle(PanelPressStyle())
         .keyboardShortcut(.defaultAction)
       }
       .padding(EdgeInsets(top: 12, leading: 10, bottom: 8, trailing: 14))
@@ -3348,16 +3281,16 @@ struct ChoiceChip: View {
         .padding(.horizontal, 8)
         .foregroundStyle(selected ? Palette.onInk : Palette.ink2)
         .background(
-          Capsule()
+          Rectangle()
             .fill(selected ? Palette.ink : (hovering ? Palette.ink5 : Palette.tile))
         )
         .overlay(
-          Capsule()
+          Rectangle()
             .strokeBorder(selected ? Color.clear : Palette.line, lineWidth: 0.5)
         )
-        .contentShape(Capsule())
+        .contentShape(Rectangle())
     }
-    .buttonStyle(PressScaleStyle())
+    .buttonStyle(PanelPressStyle())
     .onHover { hovering in withAnimation(Motion.quick) { self.hovering = hovering } }
     .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
   }
@@ -3402,7 +3335,7 @@ struct ManageRow: View {
         .frame(width: 14, height: 24)
         .accessibilityHidden(true)
       ZStack {
-        RoundedRectangle(cornerRadius: 8, style: .circular).fill(Palette.ink5)
+        RoundedRectangle(cornerRadius: 2).fill(Palette.ink5)
         LogoView(svg: row.logoSvg, size: 13)
       }
       .frame(width: 26, height: 26)
@@ -3427,7 +3360,7 @@ struct ManageRow: View {
         .accessibilityLabel(store.s("showSource", ["name": row.title]))
     }
     .padding(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 8))
-    .background(RoundedRectangle(cornerRadius: 11, style: .circular).fill(hovering ? Palette.ink5 : .clear))
+    .background(RoundedRectangle(cornerRadius: 2).fill(hovering ? Palette.ink5 : .clear))
     .overlay(alignment: .top) {
       // Starts under the title: 6pt inset + 14pt handle + 9pt + 26pt logo + 9pt.
       if showDivider {
@@ -3478,7 +3411,7 @@ struct StatusPreview: View {
         }
         .padding(.horizontal, 7)
         .frame(height: 22)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(dark ? Color.white.opacity(0.18) : Color.black.opacity(0.11)))
+        .background(RoundedRectangle(cornerRadius: 2).fill(dark ? Color.white.opacity(0.18) : Color.black.opacity(0.11)))
         .layoutPriority(1)
         TimelineView(.periodic(from: .now, by: 30)) { context in
           Text(Fmt.clockTime(context.date, locale: store.locale))
@@ -3497,8 +3430,8 @@ struct StatusPreview: View {
     }
     .frame(height: 68)
     .frame(maxWidth: .infinity)
-    .clipShape(RoundedRectangle(cornerRadius: 14, style: .circular))
-    .overlay(RoundedRectangle(cornerRadius: 14, style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
+    .clipShape(RoundedRectangle(cornerRadius: 4))
+    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Palette.line, lineWidth: 0.5))
     .animation(Motion.quick, value: text)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(text.isEmpty ? "Joko" : "Joko \(text)")
@@ -3578,8 +3511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
   }
 
-  /// Renders the panel into a PNG without screen recording access. The frosted material
-  /// cannot be sampled this way, so the backdrop is a flat stand-in for it.
+  /// Renders the panel into a PNG without screen recording access.
   private static func writeSnapshot(of window: NSWindow, to path: String) {
     guard let view = window.contentView else { return }
     let scale = window.backingScaleFactor
@@ -3590,12 +3522,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
     else { return }
     rep.size = size
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    let dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-    (dark ? NSColor(white: 0.17, alpha: 1) : NSColor(white: 0.93, alpha: 1)).setFill()
-    NSBezierPath(roundedRect: view.bounds, xRadius: PanelBackgroundView.radius, yRadius: PanelBackgroundView.radius).fill()
-    NSGraphicsContext.restoreGraphicsState()
     view.cacheDisplay(in: view.bounds, to: rep)
     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
   }

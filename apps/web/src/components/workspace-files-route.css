@@ -88,7 +88,6 @@
   inset: 0 0 0 auto;
   cursor: col-resize;
   touch-action: none;
-  outline: 0;
 }
 
 .workspace-files-route__separator > span {
@@ -99,9 +98,10 @@
   transition: background 150ms ease;
 }
 
-.workspace-files-route__separator:hover > span,
-.workspace-files-route__separator:focus-visible > span,
-.workspace-files-route.is-resizing .workspace-files-route__separator > span {
+@media (any-hover: hover) { .workspace-files-route__separator:hover > span {
+  background: var(--accent-edge);
+} }
+.workspace-files-route__separator:focus-visible > span, .workspace-files-route.is-resizing .workspace-files-route__separator > span {
   background: var(--accent-edge);
 }
 
@@ -177,7 +177,7 @@
   width: min(calc(100% - 20px), 914px);
   margin: 0 auto 12px;
   border: 1px dashed var(--line-strong);
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   padding: 12px 16px;
   background: var(--surface);
   color: var(--text-faint);
@@ -206,7 +206,6 @@
     inset: 0;
     border: 0;
     background: rgb(0 0 0 / .28);
-    backdrop-filter: blur(1px);
     -webkit-app-region: no-drag;
   }
 
@@ -215,7 +214,7 @@
     position: absolute;
     z-index: 70;
     inset: 0 0 0 auto;
-    box-shadow: var(--shadow-lg);
+    box-shadow: var(--shadow-float);
   }
 }
 

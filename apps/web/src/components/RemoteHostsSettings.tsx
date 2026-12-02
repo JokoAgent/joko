@@ -511,6 +511,7 @@ function RemoteBackendRuntimeSetup({ api, scope, target, host, ready, t }: {
       {runtime?.canUninstall === true && <Button tone="danger" disabled={!eligible || busy} onClick={(event) => setUninstallFocus(event.currentTarget)}><Trash2 aria-hidden="true" />{t("settings.remoteHosts.runtime.uninstall")}</Button>}
     </div>
     {uninstallFocus !== undefined && <Modal
+      danger
       open
       ownerDocument={uninstallFocus.ownerDocument}
       title={t("settings.remoteHosts.runtime.uninstallTitle", { name: runtime?.displayName ?? t("settings.remoteHosts.runtime.title") })}

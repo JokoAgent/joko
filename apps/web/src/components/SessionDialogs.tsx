@@ -143,7 +143,7 @@ export function ArchiveSessionDialog({ sessions, preflight, t, onClose, onArchiv
 export function DeleteSessionDialog({ session, preflight, t, onClose, onDelete }: { readonly session?: SessionView; readonly preflight?: WorktreeRemovalPreflightSummary; readonly t: Translator; readonly onClose: () => void; readonly onDelete: (deleteNative: boolean) => void }): JSX.Element {
   const [deleteNative, setDeleteNative] = useState(false);
   useEffect(() => { if (session !== undefined) setDeleteNative(false); }, [session?.id]);
-  return <Modal open={session !== undefined} title={t("session.delete")} description={session?.name} closeLabel={t("common.close")} size="small" onClose={onClose}><div className="delete-dialog"><div className="delete-dialog__warning"><Trash2 aria-hidden="true" /><div><p>{t("session.deleteWarning")}</p><WorktreeRemovalWarnings disposition="delete" preflight={preflight} t={t} /></div></div><label className="check-row"><CheckboxControl checked={deleteNative} onChange={(event) => setDeleteNative(event.target.checked)} /><span><strong>{t("session.deleteNative")}</strong><small>{t("session.deleteNativeBody")}</small></span></label><div className="modal__actions"><Button onClick={onClose}>{t("common.cancel")}</Button><Button tone="danger" onClick={() => onDelete(deleteNative)}><Trash2 aria-hidden="true" />{t("common.delete")}</Button></div></div></Modal>;
+  return <Modal danger open={session !== undefined} title={t("session.delete")} description={session?.name} closeLabel={t("common.close")} size="small" onClose={onClose}><div className="delete-dialog"><div className="delete-dialog__warning"><Trash2 aria-hidden="true" /><div><p>{t("session.deleteWarning")}</p><WorktreeRemovalWarnings disposition="delete" preflight={preflight} t={t} /></div></div><label className="check-row"><CheckboxControl checked={deleteNative} onChange={(event) => setDeleteNative(event.target.checked)} /><span><strong>{t("session.deleteNative")}</strong><small>{t("session.deleteNativeBody")}</small></span></label><div className="modal__actions"><Button onClick={onClose}>{t("common.cancel")}</Button><Button tone="danger" onClick={() => onDelete(deleteNative)}><Trash2 aria-hidden="true" />{t("common.delete")}</Button></div></div></Modal>;
 }
 
 export function BulkDeleteSessionDialog({ sessions, preflight, t, onClose, onDelete }: {
@@ -156,7 +156,7 @@ export function BulkDeleteSessionDialog({ sessions, preflight, t, onClose, onDel
   const [deleteNative, setDeleteNative] = useState(false);
   const sessionKey = sessions.map((session) => session.id).join("\u0000");
   useEffect(() => { if (sessions.length > 0) setDeleteNative(false); }, [sessionKey]);
-  return <Modal open={sessions.length > 0} title={t("session.delete")} closeLabel={t("common.close")} size="small" onClose={onClose}>
+  return <Modal danger open={sessions.length > 0} title={t("session.delete")} closeLabel={t("common.close")} size="small" onClose={onClose}>
     <div className="delete-dialog">
       <div className="delete-dialog__warning"><Trash2 aria-hidden="true" /><div><p>{t("session.deleteWarning")}</p><WorktreeRemovalWarnings disposition="delete" preflight={preflight} t={t} /></div></div>
       <ul className="delete-dialog__sessions">{sessions.map((session) => <li key={session.id}>{session.name}</li>)}</ul>

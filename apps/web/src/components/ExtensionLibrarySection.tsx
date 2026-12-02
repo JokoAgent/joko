@@ -311,6 +311,7 @@ function ExtensionLibraryContent({ controller, extension, locale, disabled, t, r
     </Modal>
 
     <Modal
+      danger={confirmIntent?.kind === "trash" || confirmIntent?.kind === "purge"}
       open={confirmIntent !== undefined}
       title={confirmTitle(confirmIntent, t)}
       description={confirmDescription(confirmIntent, extension, overview, t)}

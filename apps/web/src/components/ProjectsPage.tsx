@@ -273,7 +273,7 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
         setExtraWorkspace(undefined);
         runAction(`extra-directory:${extraWorkspace.id}`, () => controller.addExtraDirectory(extraWorkspace.id, path, access));
       }} />}
-    <Modal open={removeExtra !== undefined} title={t("projects.removeDirectory")} description={removeExtra?.serverPath} size="small" onClose={() => setRemoveExtra(undefined)}><p>{t("projects.removeDirectoryBody")}</p><div className="modal__actions"><Button onClick={() => setRemoveExtra(undefined)}>{t("common.cancel")}</Button><Button tone="danger" onClick={() => { const directory = removeExtra; setRemoveExtra(undefined); if (directory !== undefined) runAction(`extra-remove:${directory.id}`, () => controller.removeExtraDirectory(directory.id)); }}>{t("common.remove")}</Button></div></Modal>
+    <Modal danger open={removeExtra !== undefined} title={t("projects.removeDirectory")} description={removeExtra?.serverPath} size="small" onClose={() => setRemoveExtra(undefined)}><p>{t("projects.removeDirectoryBody")}</p><div className="modal__actions"><Button onClick={() => setRemoveExtra(undefined)}>{t("common.cancel")}</Button><Button tone="danger" onClick={() => { const directory = removeExtra; setRemoveExtra(undefined); if (directory !== undefined) runAction(`extra-remove:${directory.id}`, () => controller.removeExtraDirectory(directory.id)); }}>{t("common.remove")}</Button></div></Modal>
   </main>;
 }
 
@@ -339,7 +339,7 @@ function DeleteProjectDialog({ target, workspace, sessions, prepareSessionRemova
     if (refreshed === undefined || !sameRemovalSummary(displayed, refreshed)) return;
     onDelete(deleteWorkspace, true);
   };
-  return <Modal open={target !== undefined} title={t("projects.deleteTitle", { name: target?.name ?? "" })} description={t("projects.deleteBody")} size="small" onClose={close}><div className="delete-dialog">
+  return <Modal danger open={target !== undefined} title={t("projects.deleteTitle", { name: target?.name ?? "" })} description={t("projects.deleteBody")} size="small" onClose={close}><div className="delete-dialog">
     <label className="check-row"><CheckboxControl checked={deleteSessions} onChange={(event) => {
       const checked = event.target.checked;
       setDeleteSessions(checked);

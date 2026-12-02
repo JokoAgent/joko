@@ -268,7 +268,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     </Modal>
   </article>;
 }
-const posterShell = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;min-width:0;background:transparent;color:var(--text);font:14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}*{box-sizing:border-box}img{max-width:100%;height:auto}button{font:inherit;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}[data-joko-action],[data-joko-link]{cursor:pointer}div[data-joko-audio]{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 0}</style><body></body>`;
+const posterShell = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;min-width:0;background:transparent;color:var(--text);font:var(--text-14,14px)/1.5 var(--app-font-ui,system-ui,sans-serif);overflow-wrap:anywhere}*{box-sizing:border-box}img{max-width:100%;height:auto}button{font:inherit;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-bottom:2px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--surface);color:var(--text)}:focus-visible{outline:2px solid var(--accent-edge);outline-offset:1px}[data-joko-action],[data-joko-link]{cursor:pointer}div[data-joko-audio]{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 0}</style><body></body>`;
 
 function Poster({ html, form, height, title, disabled, onClick, api, card, t, onMedia }: { html: string; form: boolean; height: number; title: string; disabled: boolean; onClick(element: HTMLElement): void;
   api?: ExtensionCardApi; card: Card; t: Translator; onMedia(uri: string, gallery: string[], imageIndex: number): void }) {
@@ -291,11 +291,14 @@ function Poster({ html, form, height, title, disabled, onClick, api, card, t, on
   }, [document, content, disabled, audioSlots]);
   useLayoutEffect(() => {
     const element = frame.current;
-    if (!element || !document) return;
+    const hostRoot = element?.ownerDocument.documentElement;
+    const ownerWindow = element?.ownerDocument.defaultView;
+    if (!element || !document || !hostRoot || !ownerWindow) return;
     const paint = () => {
-      const host = getComputedStyle(window.document.documentElement);
-      for (const name of ["--text", "--text-soft", "--text-faint", "--surface", "--surface-raised", "--surface-hover", "--line", "--accent", "--accent-ink", "--accent-hover", "--red", "--green"]) document.documentElement.style.setProperty(name, host.getPropertyValue(name));
-      document.documentElement.style.colorScheme = window.document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+      const host = ownerWindow.getComputedStyle(hostRoot);
+      for (const name of ["--text", "--text-soft", "--text-faint", "--surface", "--surface-raised", "--surface-hover", "--line", "--line-strong", "--accent", "--accent-edge", "--radius-sm", "--text-12", "--text-14", "--font-mono", "--accent-ink", "--accent-hover", "--red", "--green"]) document.documentElement.style.setProperty(name, host.getPropertyValue(name));
+      document.documentElement.style.setProperty("--app-font-ui", host.fontFamily);
+      document.documentElement.style.colorScheme = host.colorScheme;
     };
     const fit = () => { element.style.height = "0px"; element.style.height = `${Math.min(900, Math.max(form ? 44 : 120, document.documentElement.scrollHeight, document.body.scrollHeight))}px`; };
     const click = (event: Event) => {
@@ -316,9 +319,12 @@ function Poster({ html, form, height, title, disabled, onClick, api, card, t, on
     document.addEventListener("keydown", keydown);
     document.addEventListener("submit", submit); document.addEventListener("load", fit, true);
     const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(fit); resize?.observe(document.body);
-    const theme = new MutationObserver(paint); theme.observe(window.document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+    const theme = new MutationObserver(paint); theme.observe(hostRoot, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+    const systemTheme = ownerWindow.matchMedia("(prefers-color-scheme: dark)");
+    systemTheme.addEventListener?.("change", paint);
     paint(); fit();
     return () => {
+      systemTheme.removeEventListener?.("change", paint);
       resize?.disconnect(); theme.disconnect(); document.removeEventListener("click", click); document.removeEventListener("keydown", keydown);
       document.removeEventListener("submit", submit); document.removeEventListener("load", fit, true);
     };

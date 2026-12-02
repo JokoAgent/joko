@@ -39,7 +39,7 @@
   gap: 10px;
   padding: 0 12px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   color: var(--text);
   background: transparent;
   font-size: var(--text-14);
@@ -47,10 +47,10 @@
   text-align: left;
 }
 
-.workspace-files-sidebar__back-slot > button:hover {
+@media (any-hover: hover) { .workspace-files-sidebar__back-slot > button:hover {
   color: var(--text);
   background: var(--sidebar-item-hover);
-}
+} }
 
 .workspace-files-sidebar__back-slot svg {
   width: 18px;
@@ -71,7 +71,7 @@
   display: flex;
   min-width: 0;
   align-items: baseline;
-  gap: 5px;
+  gap: 4px;
   overflow: hidden;
   font-size: var(--text-14);
   font-weight: 600;
@@ -107,7 +107,7 @@
   gap: 6px;
   margin-left: -6px;
   padding: 4px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   list-style: none;
 }
@@ -116,7 +116,9 @@
   display: none;
 }
 
-.workspace-files-project-switcher > summary:hover,
+@media (any-hover: hover) { .workspace-files-project-switcher > summary:hover {
+  background: var(--sidebar-item-hover);
+} }
 .workspace-files-project-switcher[open] > summary {
   background: var(--sidebar-item-hover);
 }
@@ -143,9 +145,9 @@
   margin-top: 4px;
   padding: 2px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius);
   background: var(--surface-raised);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-float);
 }
 
 .workspace-files-project-switcher__menu > button {
@@ -155,12 +157,14 @@
   align-items: center;
   gap: 8px;
   padding: 0 10px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-13);
   text-align: left;
 }
 
-.workspace-files-project-switcher__menu > button:hover,
+@media (any-hover: hover) { .workspace-files-project-switcher__menu > button:hover {
+  background: var(--menu-hover);
+} }
 .workspace-files-project-switcher__menu > button:focus-visible {
   background: var(--menu-hover);
 }
@@ -199,11 +203,14 @@
   align-items: center;
   justify-content: center;
   padding: 0;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   color: var(--text-soft);
 }
 
-.workspace-files-sidebar__actions > button:hover,
+@media (any-hover: hover) { .workspace-files-sidebar__actions > button:hover {
+  color: var(--text);
+  background: var(--sidebar-item-hover);
+} }
 .workspace-files-sidebar__actions > button[aria-pressed="true"] {
   color: var(--text);
   background: var(--sidebar-item-hover);
@@ -223,7 +230,7 @@
   margin: 4px 12px 0;
   padding: 5px 7px 5px 10px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-soft);
   background: var(--surface-raised);
   font-size: var(--text-12);
@@ -242,12 +249,12 @@
   justify-content: center;
   flex: 0 0 auto;
   padding: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
-.workspace-files-sidebar__notice > button:hover {
+@media (any-hover: hover) { .workspace-files-sidebar__notice > button:hover {
   background: var(--menu-hover);
-}
+} }
 
 .workspace-files-sidebar__notice svg {
   width: 12px;
@@ -302,8 +309,7 @@
   min-width: 0;
   padding: 0 28px;
   border: 1px solid var(--line);
-  border-radius: 6px;
-  outline: 0;
+  border-radius: var(--radius-sm);
   color: var(--text);
   background: var(--surface-raised);
   font-size: var(--text-12);
@@ -315,7 +321,7 @@
 
 .workspace-file-filter > input:focus-visible {
   border-color: var(--accent-edge);
-  outline: 2px solid color-mix(in srgb, var(--accent-edge) 25%, transparent);
+  outline: 2px solid var(--accent-edge);
   outline-offset: 0;
 }
 
@@ -328,14 +334,14 @@
   align-items: center;
   justify-content: center;
   padding: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-faint);
 }
 
-.workspace-file-filter > button:hover {
+@media (any-hover: hover) { .workspace-file-filter > button:hover {
   color: var(--text);
   background: var(--menu-hover);
-}
+} }
 
 .workspace-file-filter > button svg {
   width: 12px;
@@ -369,7 +375,7 @@
   align-items: center;
   gap: 6px;
   padding: 0 8px 0 calc(8px + var(--workspace-tree-depth, 0) * 16px);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-soft);
   font-size: var(--text-13);
   line-height: 28px;
@@ -384,7 +390,7 @@
   align-items: center;
   gap: 6px;
   padding: 0 8px 0 calc(8px + var(--workspace-tree-depth, 0) * 16px);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text);
   background: var(--accent-soft);
 }
@@ -395,8 +401,7 @@
   flex: 1;
   padding: 0 4px;
   border: 1px solid var(--text-faint);
-  border-radius: 3px;
-  outline: 0;
+  border-radius: var(--radius-sm);
   color: var(--text);
   background: transparent;
   font: inherit;
@@ -406,13 +411,14 @@
 
 .workspace-files-tree__inline-row > input:focus-visible {
   border-color: var(--accent-edge);
-  box-shadow: 0 0 0 1px var(--accent-edge);
+  outline: 1px solid var(--accent-edge);
+  outline-offset: -1px;
 }
 
-.workspace-files-tree__row:hover {
+@media (any-hover: hover) { .workspace-files-tree__row:hover {
   color: var(--text);
   background: var(--sidebar-item-hover);
-}
+} }
 
 .workspace-files-tree__row.is-selected {
   color: var(--text);
@@ -462,10 +468,10 @@
 .workspace-files-tree__badge {
   flex: 0 0 auto;
   padding: 0 4px;
-  border-radius: 4px;
+  border-radius: var(--radius-none);
   color: var(--purple);
   background: var(--purple-soft);
-  font-size: 9px;
+  font-size: var(--text-10);
   font-weight: 700;
   line-height: 15px;
 }
@@ -474,7 +480,7 @@
   width: 6px;
   height: 6px;
   flex: 0 0 auto;
-  border-radius: 999px;
+  border-radius: var(--radius-none);
   background: var(--text-faint);
 }
 
@@ -512,7 +518,7 @@
   min-height: 44px;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 8px;
   padding: 10px 12px;
   color: var(--text-faint);
   font-size: var(--text-12);
@@ -533,16 +539,15 @@
 .workspace-files-load-error > button,
 .workspace-files-search-panel__summary > button {
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--accent-strong);
   font-size: var(--text-11);
   font-weight: 600;
 }
 
-.workspace-files-load-error > button:hover,
-.workspace-files-search-panel__summary > button:hover {
+@media (any-hover: hover) { .workspace-files-load-error > button:hover, .workspace-files-search-panel__summary > button:hover {
   background: var(--accent-soft);
-}
+} }
 
 .workspace-files-loading svg {
   width: 16px;
@@ -560,14 +565,17 @@
   width: 100%;
   min-height: 34px;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   padding: 3px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-soft);
   text-align: left;
 }
 
-.workspace-file-filter-results > button:hover,
+@media (any-hover: hover) { .workspace-file-filter-results > button:hover {
+  color: var(--text);
+  background: var(--sidebar-item-hover);
+} }
 .workspace-file-filter-results > button.is-selected {
   color: var(--text);
   background: var(--sidebar-item-hover);
@@ -627,13 +635,14 @@
   margin: 4px 12px 8px;
   padding: 0 4px 0 10px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--surface-raised);
 }
 
 .workspace-files-search-panel__input:focus-within {
   border-color: var(--accent-edge);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-edge) 25%, transparent);
+  outline: 1px solid var(--accent-edge);
+  outline-offset: -1px;
 }
 
 .workspace-files-search-panel__input > input {
@@ -661,16 +670,16 @@
   justify-content: center;
   flex: 0 0 auto;
   padding: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-soft);
   font-size: var(--text-11);
   font-weight: 600;
 }
 
-.workspace-files-search-panel__input > button:hover {
+@media (any-hover: hover) { .workspace-files-search-panel__input > button:hover {
   color: var(--text);
   background: var(--menu-hover);
-}
+} }
 
 .workspace-files-search-panel__input > button.is-active {
   color: var(--accent-strong);
@@ -732,16 +741,16 @@
   align-items: center;
   gap: 6px;
   padding: 0 4px 0 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-soft);
   font-size: var(--text-12);
   text-align: left;
 }
 
-.workspace-files-search-group__header:hover {
+@media (any-hover: hover) { .workspace-files-search-group__header:hover {
   color: var(--text);
   background: var(--sidebar-item-hover);
-}
+} }
 
 .workspace-files-search-group__header > svg:first-child {
   width: 12px;
@@ -775,7 +784,7 @@
 .workspace-files-search-group__header > span {
   flex: 0 0 auto;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-none);
   color: var(--text-soft);
   background: var(--surface-sunken);
   font-size: var(--text-10);
@@ -787,7 +796,7 @@
   height: 22px;
   min-width: 0;
   padding: 0 4px 0 30px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-soft);
   font-family: var(--font-mono);
   font-size: var(--text-12);
@@ -795,10 +804,10 @@
   text-align: left;
 }
 
-.workspace-files-search-match:hover {
+@media (any-hover: hover) { .workspace-files-search-match:hover {
   color: var(--text);
   background: var(--sidebar-item-hover);
-}
+} }
 
 .workspace-files-search-match > span {
   display: block;
@@ -809,7 +818,7 @@
 
 .workspace-files-search-match mark {
   padding: 0 2px;
-  border-radius: 2px;
+  border-radius: var(--radius-none);
   color: inherit;
   background: color-mix(in srgb, var(--accent-edge) 24%, transparent);
   font-weight: 600;
@@ -821,17 +830,17 @@
   margin: 6px auto;
   padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-soft);
   background: var(--surface-raised);
   font-size: var(--text-11);
 }
 
-.workspace-files-search-results__more:hover:not(:disabled) {
+@media (any-hover: hover) { .workspace-files-search-results__more:hover:not(:disabled) {
   color: var(--text);
   border-color: var(--line-strong);
   background: var(--surface-hover);
-}
+} }
 
 .workspace-files-search-results__more:disabled {
   cursor: default;
@@ -847,10 +856,10 @@
   flex-direction: column;
   padding: 2px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius);
   color: var(--text);
   background: var(--surface-raised);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-float);
 }
 
 .workspace-files-context-menu > button {
@@ -860,12 +869,14 @@
   align-items: center;
   gap: 8px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-13);
   text-align: left;
 }
 
-.workspace-files-context-menu > button:hover,
+@media (any-hover: hover) { .workspace-files-context-menu > button:hover {
+  background: var(--menu-hover);
+} }
 .workspace-files-context-menu > button:focus-visible {
   background: var(--menu-hover);
 }
@@ -902,7 +913,13 @@
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface-raised);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-float);
+}
+
+.workspace-files-dialog--danger {
+  background-image: repeating-linear-gradient(-45deg, var(--red) 0 6px, var(--red-soft) 6px 12px);
+  background-size: 100% 4px;
+  background-repeat: no-repeat;
 }
 
 .workspace-files-dialog h2 {
@@ -929,15 +946,15 @@
   height: 34px;
   padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: 7px;
-  outline: 0;
+  border-radius: var(--radius-sm);
   color: var(--text);
   background: var(--surface);
 }
 
 .workspace-files-dialog input:focus-visible {
   border-color: var(--accent-edge);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-edge) 25%, transparent);
+  outline: 1px solid var(--accent-edge);
+  outline-offset: -1px;
 }
 
 .workspace-files-dialog p {
@@ -963,16 +980,16 @@
   height: 32px;
   padding: 0 12px;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: var(--surface);
   font-size: var(--text-12);
   font-weight: 600;
 }
 
-.workspace-files-dialog__actions > button:hover:not(:disabled) {
+@media (any-hover: hover) { .workspace-files-dialog__actions > button:hover:not(:disabled) {
   border-color: var(--line-strong);
   background: var(--surface-hover);
-}
+} }
 
 .workspace-files-dialog__actions > button[type="submit"] {
   color: var(--accent-ink);
@@ -980,10 +997,10 @@
   background: var(--accent);
 }
 
-.workspace-files-dialog__actions > button[type="submit"]:hover:not(:disabled) {
+@media (any-hover: hover) { .workspace-files-dialog__actions > button[type="submit"]:hover:not(:disabled) {
   border-color: var(--accent-hover);
   background: var(--accent-hover);
-}
+} }
 
 .workspace-files-dialog__actions > button.is-danger {
   color: var(--red-ink);

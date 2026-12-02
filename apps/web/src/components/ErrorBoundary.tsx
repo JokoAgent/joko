@@ -45,9 +45,9 @@ export class AppErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundar
           <p>{translate(locale, "errorBoundary.body")}</p>
         </div>
         <div className="error-boundary__actions">
-          <button type="button" className="error-boundary__action error-boundary__action--primary" onClick={() => window.location.reload()}><RefreshCcw aria-hidden="true" />{translate(locale, "errorBoundary.reload")}</button>
-          {this.props.onBackToTasks !== undefined && <button type="button" className="error-boundary__action" onClick={() => navigate(this.props.onBackToTasks)}><ListTodo aria-hidden="true" />{translate(locale, "errorBoundary.tasks")}</button>}
-          {this.props.onOpenSettings !== undefined && <button type="button" className="error-boundary__action" onClick={() => navigate(this.props.onOpenSettings)}><Settings aria-hidden="true" />{translate(locale, "errorBoundary.settings")}</button>}
+          <button type="button" className="button button--primary" onClick={() => window.location.reload()}><RefreshCcw aria-hidden="true" />{translate(locale, "errorBoundary.reload")}</button>
+          {this.props.onBackToTasks !== undefined && <button type="button" className="button" onClick={() => navigate(this.props.onBackToTasks)}><ListTodo aria-hidden="true" />{translate(locale, "errorBoundary.tasks")}</button>}
+          {this.props.onOpenSettings !== undefined && <button type="button" className="button" onClick={() => navigate(this.props.onOpenSettings)}><Settings aria-hidden="true" />{translate(locale, "errorBoundary.settings")}</button>}
         </div>
       </section>
     );

@@ -6,6 +6,8 @@
   --accent: #ff9800;
   --veil: rgb(13 13 13 / 48%);
   font-family: Inter, system-ui, sans-serif;
+  --radius-sm: 2px;
+  --radius: 4px;
 }
 :root[data-dark] {
   color-scheme: dark;
@@ -29,13 +31,13 @@ nav, #status {
   transform: translateX(-50%);
   max-width: calc(100% - 16px);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--surface);
 }
 nav { display: flex; width: max-content; align-items: center; gap: 6px; padding: 6px; top: 12px; }
 nav > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 #controls span { padding: 0 6px; font-size: 13px; }
-#status { bottom: 18px; padding: 8px 12px; font-size: 13px; }
+#status { bottom: 18px; padding: 8px 12px; font-size: 13px; font-variant-numeric: tabular-nums; }
 [data-mode="pin"] nav { left: auto; right: 4px; top: 4px; transform: none; padding: 3px; }
 [data-mode="pin"] #stage { -webkit-app-region: drag; }
 [data-mode="live"] #stage { display: none; }
@@ -43,7 +45,7 @@ nav > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 [data-mode="live"] nav { top: 6px; }
 [data-mode="recording"] #stage { padding: 72px 24px 28px; background: var(--veil); }
 #playback, #animation { max-width: 100%; max-height: 100%; object-fit: contain; }
-#audio, #capture-task-actions { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 13px; }
+#audio, #capture-task-actions { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 6px 8px; font-size: 13px; }
 #audio[open] label, #capture-task-actions[open] label { display: inline-flex; align-items: center; }
 #audio summary, #capture-task-actions summary { cursor: pointer; }
 #capture-task-actions[open] summary { margin-bottom: 6px; }
@@ -51,7 +53,7 @@ button, select, #annotation-text {
   color: inherit;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font: inherit;
   font-size: 13px;
   padding: 6px 9px;

@@ -24,9 +24,9 @@ export class ExtensionCardAudioHost {
       slot.setAttribute("data-host-audio", "true");
       slot.replaceChildren();
       const button = document.createElement("button"), clock = document.createElement("span"), seek = document.createElement("input");
-      button.type = "button"; button.style.cssText = "flex:0 0 auto;width:36px;height:36px;border:0;border-radius:50%;background:var(--text);color:var(--surface);cursor:pointer";
+      button.type = "button"; button.style.cssText = "flex:0 0 auto;width:36px;height:36px;padding:0;border:0;border-radius:var(--radius-sm);background:var(--text);color:var(--surface);cursor:pointer";
       seek.type = "range"; seek.min = "0"; seek.max = "0"; seek.value = "0"; seek.step = "0.1"; seek.setAttribute("aria-label", t("extensionCards.audioProgress"));
-      seek.style.cssText = "flex:1;min-width:0;accent-color:var(--accent)"; clock.style.cssText = "flex:0 0 auto;color:var(--text-soft);font-size:12px;font-variant-numeric:tabular-nums";
+      seek.style.cssText = "flex:1;min-width:0;accent-color:var(--accent)"; clock.style.cssText = "flex:0 0 auto;color:var(--text-soft);font:var(--text-12)/1.2 var(--font-mono);font-variant-numeric:tabular-nums";
       slot.append(button, seek, clock);
       const render = () => {
         const duration = Number.isFinite(audio.duration) ? audio.duration : Number(slot.getAttribute("data-joko-audio-duration")) || 0;

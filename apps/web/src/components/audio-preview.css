@@ -3,7 +3,7 @@
 .audio-preview--effect > .audio-preview__heading { flex: 1 1 84px; }
 .audio-preview--effect > .audio-preview__feedback { flex-basis: 100%; }
 .audio-preview__heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.audio-preview__art { display: grid; flex: 0 0 48px; place-items: center; width: 48px; height: 48px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text-soft); }
+.audio-preview__art { display: grid; flex: 0 0 48px; place-items: center; width: 48px; height: 48px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-soft); }
 .audio-preview__art > svg { width: 24px; height: 24px; }
 .audio-preview__art { overflow: hidden; }
 .audio-preview__art > img { display: block; width: 100%; height: 100%; object-fit: cover; }

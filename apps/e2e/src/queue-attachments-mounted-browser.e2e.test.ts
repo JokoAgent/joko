@@ -64,6 +64,76 @@ mountedIt("adds, replaces, and clears queued attachments in place before dispatc
     await page.locator("form.pair-form button[type=submit]").click();
 
     const row = page.locator(`[data-queue-item-id="${first.queueItemId}"]`);
+    const stack = page.locator(".composer-stack--with-queue").filter({ has: row });
+    const joint = await stack.evaluate(element => {
+      const strip = element.querySelector(":scope > .queue-strip")!;
+      const composer = element.querySelector(":scope > .composer")!;
+      const upper = getComputedStyle(strip), lower = getComputedStyle(composer);
+      return { upper: upper.borderRadius, lower: lower.borderRadius, edges: [upper.borderBottomWidth, lower.borderTopWidth],
+        gap: composer.getBoundingClientRect().top - strip.getBoundingClientRect().bottom, shadow: lower.boxShadow };
+    });
+    expect(joint).toMatchObject({ upper: "4px 4px 0px 0px", lower: "0px 0px 4px 4px", edges: ["0px", "1px"], shadow: "none" });
+    expect(Math.abs(joint.gap)).toBeLessThan(0.5);
+    const inspectorHeader = page.locator(".inspector-dock-group[data-edge] .inspector-dock-group__header").first();
+    const openedInspector = !(await inspectorHeader.isVisible());
+    if (openedInspector) {
+      const openDetails = page.getByRole("button", { name: "Open details", exact: true }).first();
+      await Promise.any([
+        inspectorHeader.waitFor({ state: "visible", timeout: 15_000 }),
+        openDetails.waitFor({ state: "visible", timeout: 15_000 }).then(() => openDetails.click())
+      ]);
+      await inspectorHeader.waitFor({ state: "visible" });
+    }
+    try {
+      const inspectorJoint = await inspectorHeader.evaluate(header => {
+        const activeTab = header.querySelector<HTMLElement>(".inspector-tab.is-active")!;
+        const actionButton = header.querySelector<HTMLElement>(":scope > .icon-button, :scope > .inspector-menu .icon-button")!;
+        const headerStyle = getComputedStyle(header), tabStyle = getComputedStyle(activeTab);
+        const standardBottomDelta = Math.abs(header.getBoundingClientRect().bottom - activeTab.getBoundingClientRect().bottom);
+        const previousPlatform = document.documentElement.dataset.desktopPlatform;
+        document.documentElement.dataset.desktopPlatform = "darwin";
+        header.closest(".inspector-dock-group")?.setAttribute("data-test-prev-edge", header.closest(".inspector-dock-group")?.getAttribute("data-edge") ?? "");
+        header.closest(".inspector-dock-group")?.setAttribute("data-edge", "top");
+        try {
+          const darwinHeaderRect = header.getBoundingClientRect();
+          const darwinTabRect = activeTab.getBoundingClientRect();
+          const darwinActionRect = actionButton.getBoundingClientRect();
+          return {
+            standardBottomDelta,
+            darwinHeight: Math.round(darwinHeaderRect.height),
+            darwinBottomDelta: Math.abs(darwinHeaderRect.bottom - darwinTabRect.bottom),
+            darwinActionCenterDelta: Math.abs((darwinActionRect.top + darwinActionRect.bottom) / 2 - (darwinHeaderRect.top + darwinHeaderRect.bottom) / 2),
+            headerBorderBottom: headerStyle.borderBottomWidth,
+            headerShadow: headerStyle.boxShadow,
+            tabRadius: tabStyle.borderRadius,
+            tabTopBorder: tabStyle.borderTopWidth,
+            tabBottomBorder: tabStyle.borderBottomWidth
+          };
+        } finally {
+          const group = header.closest(".inspector-dock-group");
+          const prevEdge = group?.getAttribute("data-test-prev-edge");
+          if (group && prevEdge) { group.setAttribute("data-edge", prevEdge); group.removeAttribute("data-test-prev-edge"); }
+          if (previousPlatform === undefined) delete document.documentElement.dataset.desktopPlatform;
+          else document.documentElement.dataset.desktopPlatform = previousPlatform;
+        }
+      });
+      expect(inspectorJoint).toMatchObject({
+        darwinHeight: 46,
+        headerBorderBottom: "0px",
+        tabRadius: "2px 2px 0px 0px",
+        tabTopBorder: "2px",
+        tabBottomBorder: "0px"
+      });
+      expect(inspectorJoint.headerShadow).toContain("inset");
+      expect(inspectorJoint.standardBottomDelta).toBeLessThan(0.5);
+      expect(inspectorJoint.darwinBottomDelta).toBeLessThan(0.5);
+      expect(inspectorJoint.darwinActionCenterDelta).toBeLessThanOrEqual(1);
+    } finally {
+      if (openedInspector) {
+        const closeDetails = page.locator(".inspector-dock-group[data-edge]").getByRole("button", { name: "Close details", exact: true }).first();
+        if (await closeDetails.isVisible()) await closeDetails.click();
+      }
+    }
     const editor = row.locator("form.queue-strip__editor");
     const editButton = row.getByRole("button", { name: "Edit queued input", exact: true });
     const findPublic = async () => (await clients.queue.listQueueItems({ sessionId })).queueItems.find(item => item.queueItemId === first.queueItemId);

@@ -1866,7 +1866,7 @@ function WorkspaceFilesDeleteDialog({ operation, labels, onClose, onExecute }: {
     }
   };
   return <div className="workspace-files-dialog-layer" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
-    <div ref={dialogRef} className="workspace-files-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-files-dialog-title" tabIndex={-1}>
+    <div ref={dialogRef} className="workspace-files-dialog workspace-files-dialog--danger" role="dialog" aria-modal="true" aria-labelledby="workspace-files-dialog-title" tabIndex={-1}>
       <h2 id="workspace-files-dialog-title">{labels.delete}</h2>
       <form onSubmit={(event) => { void submit(event); }}>
         <p>{labels.deleteConfirmation(workspacePathBasename(operation.entry.path))}</p>

@@ -40,16 +40,17 @@
   justify-content: center;
   flex: 0 0 auto;
   min-width: 24px;
-  height: 18px;
+  height: 20px;
   margin-left: 6px;
-  padding: 0 5px;
+  padding: 0 6px;
   border: 1px solid currentColor;
-  border-radius: 9px;
+  border-radius: var(--radius-none);
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--text-11);
   line-height: 1;
+  font-family: var(--font-mono);
 }
 
 .prompt-recommendation-editor__key--action {
@@ -58,6 +59,6 @@
 }
 
 .prompt-recommendation-editor__key--action:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-edge);
   outline-offset: 2px;
 }

@@ -526,7 +526,7 @@ function LocalSkillTools({ controller, backends, targets, resources, locale, t, 
       <div className="modal__actions"><Button disabled={busy} onClick={() => setRenameOpen(false)}>{t("common.cancel")}</Button><Button tone="primary" disabled={busy || renameValue.trim() === "" || renameValue === session?.skill.name} onClick={prepareRename}>{t("skills.review")}</Button></div>
     </Modal>
 
-    <Modal open={deleteOpen} title={t("skills.deleteTitle", { name: session?.skill.name ?? "" })} description={t("skills.deleteBody", { name: session?.skill.name ?? "" })} size="small" onClose={() => { if (!busy) setDeleteOpen(false); }} dismissOnBackdrop={!busy}>
+    <Modal danger open={deleteOpen} title={t("skills.deleteTitle", { name: session?.skill.name ?? "" })} description={t("skills.deleteBody", { name: session?.skill.name ?? "" })} size="small" onClose={() => { if (!busy) setDeleteOpen(false); }} dismissOnBackdrop={!busy}>
       {session !== undefined && <dl className="skill-delete-summary">
         <div><dt>{t("skills.nameLabel")}</dt><dd>{session.skill.name}</dd></div>
         <div><dt>{t("skills.scope")}</dt><dd>{session.skill.scope === "global" ? t("skills.scopeGlobal") : t("skills.scopeProject")}</dd></div>

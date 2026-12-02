@@ -580,7 +580,7 @@ const workspaceEditorBaseTheme = {
     overflow: "auto",
     overflowX: "hidden"
   },
-  "&.cm-focused": { outline: "none" },
+  "&.cm-focused": { outline: "1px solid var(--accent-edge)", outlineOffset: "-1px" },
   "&.cm-focused .cm-cursor": { borderLeftColor: "var(--accent)" },
   "&.cm-focused .cm-selectionBackground, ::selection": { backgroundColor: "color-mix(in srgb, var(--accent) 28%, transparent)" },
   ".cm-foldPlaceholder": {
@@ -592,7 +592,7 @@ const workspaceEditorBaseTheme = {
   ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "var(--amber-soft)" },
   ".cm-doc-search-match": {
     backgroundColor: "var(--amber-soft)",
-    borderRadius: "2px"
+    borderRadius: "var(--radius-none)"
   },
   ".cm-doc-search-active": {
     backgroundColor: "color-mix(in srgb, var(--accent) 32%, transparent)",
@@ -604,7 +604,7 @@ const workspaceEditorBaseTheme = {
 const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> = {
   code: EditorView.theme({
     ...workspaceEditorBaseTheme,
-    "&": { ...workspaceEditorBaseTheme["&"], fontSize: "14px" },
+    "&": { ...workspaceEditorBaseTheme["&"], fontSize: "var(--app-code-font-size)" },
     ".cm-scroller": { ...workspaceEditorBaseTheme[".cm-scroller"], lineHeight: "1.5" },
     ".cm-content": {
       padding: "28px 30px 28px 14px",
@@ -635,7 +635,7 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
   }),
   plain: EditorView.theme({
     ...workspaceEditorBaseTheme,
-    "&": { ...workspaceEditorBaseTheme["&"], fontSize: "15px" },
+    "&": { ...workspaceEditorBaseTheme["&"], fontSize: "var(--text-15)" },
     ".cm-scroller": { ...workspaceEditorBaseTheme[".cm-scroller"], lineHeight: "1.6" },
     ".cm-content": {
       padding: "28px 40px",
@@ -653,7 +653,7 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
   }),
   markdown: EditorView.theme({
     ...workspaceEditorBaseTheme,
-    "&": { ...workspaceEditorBaseTheme["&"], fontSize: "16px" },
+    "&": { ...workspaceEditorBaseTheme["&"], fontSize: "var(--text-16)" },
     ".cm-scroller": { ...workspaceEditorBaseTheme[".cm-scroller"], lineHeight: "1.68" },
     ".cm-content": {
       width: "100%",
@@ -710,15 +710,15 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
     ".cm-md-fence-first": {
       paddingTop: "10px",
       borderTop: "0.65em solid transparent",
-      borderTopLeftRadius: "12px calc(12px + 0.65em)",
-      borderTopRightRadius: "12px calc(12px + 0.65em)",
+      borderTopLeftRadius: "var(--radius) calc(var(--radius) + 0.65em)",
+      borderTopRightRadius: "var(--radius) calc(var(--radius) + 0.65em)",
       backgroundClip: "padding-box"
     },
     ".cm-md-fence-last": {
       paddingBottom: "10px",
       borderBottom: "0.65em solid transparent",
-      borderBottomLeftRadius: "12px calc(12px + 0.65em)",
-      borderBottomRightRadius: "12px calc(12px + 0.65em)",
+      borderBottomLeftRadius: "var(--radius) calc(var(--radius) + 0.65em)",
+      borderBottomRightRadius: "var(--radius) calc(var(--radius) + 0.65em)",
       backgroundClip: "padding-box"
     },
     ".cm-md-image-widget": {
@@ -734,7 +734,7 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
       boxSizing: "border-box",
       minWidth: "0",
       maxWidth: "100%",
-      borderRadius: "10px"
+      borderRadius: "var(--radius-sm)"
     },
     ".cm-md-image-widget img": {
       boxSizing: "border-box",
@@ -743,26 +743,33 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
       maxWidth: "100%",
       height: "auto",
       maxHeight: "680px",
-      borderRadius: "10px",
+      borderRadius: "var(--radius-sm)",
       backgroundColor: "var(--surface-hover)",
       objectFit: "contain"
     },
     ".cm-md-image-clickable": { cursor: "zoom-in" },
-    ".cm-md-image-clickable:hover": { opacity: "0.9" },
+    "@media (any-hover: hover)": {
+      ".cm-md-image-clickable:hover": { opacity: "0.9" },
+      ".cm-md-mermaid-card:hover .cm-md-mermaid-toolbar": { opacity: "1" },
+      ".cm-md-mermaid-toolbar-btn:hover": { backgroundColor: "var(--surface-hover)", color: "var(--text)" },
+      ".cm-md-table-menu-item:hover:not(:disabled)": { backgroundColor: "var(--surface-hover)" },
+      ".cm-md-table-resize-handle:hover": { backgroundColor: "var(--line)" }
+    },
+    "@media (any-hover: none)": { ".cm-md-mermaid-card .cm-md-mermaid-toolbar": { opacity: "1" } },
     ".cm-md-image-clickable:focus-visible": {
-      outline: "2px solid var(--accent)",
-      outlineOffset: "2px"
+      outline: "2px solid var(--accent-edge)",
+      outlineOffset: "1px"
     },
     ".cm-md-image-error": {
       boxSizing: "border-box",
       minWidth: "220px",
       maxWidth: "100%",
       border: "1px solid var(--line)",
-      borderRadius: "10px",
+      borderRadius: "var(--radius-sm)",
       padding: "14px 16px",
       color: "var(--text-soft)",
       backgroundColor: "var(--surface-hover)",
-      fontSize: "12px"
+      fontSize: "var(--text-12)"
     },
     ".cm-md-image-loading": { opacity: "0.72" },
     ".cm-md-image-error-label": { fontWeight: "600" },
@@ -787,7 +794,7 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
       placeItems: "center",
       overflow: "hidden",
       border: "1px solid var(--line)",
-      borderRadius: "12px",
+      borderRadius: "var(--radius)",
       backgroundColor: "var(--surface-raised)",
       color: "var(--text)"
     },
@@ -802,8 +809,8 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
     },
     ".cm-md-mermaid-clickable": { cursor: "zoom-in" },
     ".cm-md-mermaid-clickable:focus-visible": {
-      outline: "2px solid var(--accent)",
-      outlineOffset: "2px"
+      outline: "2px solid var(--accent-edge)",
+      outlineOffset: "1px"
     },
     ".cm-md-mermaid-fallback": {
       boxSizing: "border-box",
@@ -815,7 +822,7 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
       color: "var(--text-soft)",
       backgroundColor: "var(--surface-hover)",
       fontFamily: "var(--app-font-code, var(--app-font-code-default))",
-      fontSize: "13px",
+      fontSize: "var(--text-13)",
       lineHeight: "1.6",
       whiteSpace: "pre-wrap"
     },
@@ -826,7 +833,7 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
       borderBottom: "1px solid color-mix(in srgb, var(--red) 30%, var(--line))",
       color: "var(--red)",
       backgroundColor: "color-mix(in srgb, var(--red) 8%, var(--surface-raised))",
-      fontSize: "13px",
+      fontSize: "var(--text-13)",
       lineHeight: "1.45"
     },
     ".cm-md-mermaid-toolbar": {
@@ -838,13 +845,13 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
       gap: "4px",
       padding: "4px",
       border: "1px solid var(--line)",
-      borderRadius: "9px",
-      backgroundColor: "color-mix(in srgb, var(--surface-raised) 92%, transparent)",
-      boxShadow: "var(--shadow-menu)",
+      borderRadius: "var(--radius)",
+      backgroundColor: "var(--surface-raised)",
+      boxShadow: "var(--shadow-float)",
       opacity: "0",
       transition: "opacity 120ms ease"
     },
-    ".cm-md-mermaid-card:hover .cm-md-mermaid-toolbar, .cm-md-mermaid-card:focus-within .cm-md-mermaid-toolbar, .cm-md-mermaid-error .cm-md-mermaid-toolbar": {
+    ".cm-md-mermaid-card:focus-within .cm-md-mermaid-toolbar, .cm-md-mermaid-error .cm-md-mermaid-toolbar": {
       opacity: "1"
     },
     ".cm-md-mermaid-toolbar-btn": {
@@ -855,15 +862,16 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
       padding: "0",
       placeItems: "center",
       border: "0",
-      borderRadius: "7px",
+      borderRadius: "var(--radius-sm)",
       backgroundColor: "transparent",
       color: "var(--text-soft)",
       cursor: "pointer"
     },
-    ".cm-md-mermaid-toolbar-btn:hover, .cm-md-mermaid-toolbar-btn:focus-visible": {
+    ".cm-md-mermaid-toolbar-btn:focus-visible": {
       backgroundColor: "var(--surface-hover)",
       color: "var(--text)",
-      outline: "none"
+      outline: "2px solid var(--accent-edge)",
+      outlineOffset: "-2px"
     },
     ".cm-md-mermaid-toolbar-btn:disabled": { cursor: "wait", opacity: "0.55" },
     ".cm-md-table-widget": { position: "relative", overflow: "visible", padding: "0.65em 0" },
@@ -889,7 +897,6 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
       cursor: "col-resize",
       userSelect: "none"
     },
-    ".cm-md-table-resize-handle:hover": { backgroundColor: "var(--line)" },
     ".cm-md-table-widget td:focus, .cm-md-table-widget th:focus": { boxShadow: "inset 0 0 0 1px var(--accent-edge)" },
     ".cm-md-table-menu": {
       position: "absolute",
@@ -898,9 +905,9 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
       width: "168px",
       padding: "6px",
       border: "1px solid var(--line)",
-      borderRadius: "12px",
+      borderRadius: "var(--radius)",
       backgroundColor: "var(--surface-raised)",
-      boxShadow: "var(--shadow-menu)"
+      boxShadow: "var(--shadow-float)"
     },
     ".cm-md-table-widget[data-menu-open='true'] .cm-md-table-menu": { display: "block" },
     ".cm-md-table-menu-separator": { height: "1px", margin: "5px 4px", backgroundColor: "var(--line)" },
@@ -909,18 +916,17 @@ const workspaceEditorThemes: Readonly<Record<WorkspaceEditorChrome, Extension>> 
       width: "100%",
       padding: "7px 10px",
       border: "0",
-      borderRadius: "8px",
+      borderRadius: "var(--radius-sm)",
       backgroundColor: "transparent",
       color: "var(--text)",
       cursor: "pointer",
       font: "inherit",
-      fontSize: "13px",
+      fontSize: "var(--text-13)",
       lineHeight: "1.35",
       textAlign: "left"
     },
-    ".cm-md-table-menu-item:hover, .cm-md-table-menu-item:focus-visible": { backgroundColor: "var(--surface-hover)", outline: "none" },
+    ".cm-md-table-menu-item:focus-visible": { backgroundColor: "var(--surface-hover)", outline: "2px solid var(--accent-edge)", outlineOffset: "-2px" },
     ".cm-md-table-menu-item:disabled": { color: "var(--text-disabled, var(--text-faint))", cursor: "default", opacity: "0.55" },
-    ".cm-md-table-menu-item:disabled:hover": { backgroundColor: "transparent" },
     ".cm-gutters": { display: "none" },
     ".cm-activeLine, .cm-activeLineGutter": { background: "transparent" }
   })

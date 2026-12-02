@@ -748,6 +748,7 @@ export function ContactsSettings({ controller, locale, t }: {
       onConfirm={() => void deleteSelected()}
     />
     <Modal
+      danger
       open={mergeConfirmation !== undefined}
       title={t("contacts.mergeTitle")}
       description={t("contacts.mergeBody", { target: mergeConfirmation?.target.displayName ?? "", merged: mergeConfirmation?.merged.displayName ?? "" })}
@@ -1279,7 +1280,7 @@ function ConfirmDialog({ open, title, body, confirm, busy, danger = false, t, on
   readonly open: boolean; readonly title: string; readonly body: string; readonly confirm: string; readonly busy: boolean; readonly danger?: boolean;
   readonly t: Translator; readonly onClose: () => void; readonly onConfirm: () => void;
 }): JSX.Element {
-  return <Modal open={open} title={title} description={body} onClose={onClose} dialogRole="alertdialog">
+  return <Modal danger={danger} open={open} title={title} description={body} onClose={onClose} dialogRole="alertdialog">
     <div className="modal__actions"><Button onClick={onClose}>{t("common.cancel")}</Button><Button tone={danger ? "danger" : "primary"} disabled={busy} onClick={onConfirm}>{busy ? t("common.working") : confirm}</Button></div>
   </Modal>;
 }

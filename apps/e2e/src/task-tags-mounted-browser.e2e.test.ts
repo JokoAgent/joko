@@ -65,6 +65,16 @@ mountedIt("edits and drags tags through the production task page and retains the
       await field.focus(); expect(await field.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       expect(await page.locator(".task-tag-editor__swatch").count()).toBe(12);
+      const modal = page.locator(".task-tag-modal");
+      const corners = await modal.evaluate(element => {
+        const css = getComputedStyle(element);
+        return [css.borderTopLeftRadius, css.borderTopRightRadius, css.borderBottomRightRadius, css.borderBottomLeftRadius];
+      });
+      expect(corners).toEqual(width === 390 ? ["4px", "4px", "0px", "0px"] : ["4px", "4px", "4px", "4px"]);
+      expect(await modal.evaluate(element => getComputedStyle(element).boxShadow)).toContain("4px 4px 0px 0px");
+      const swatch = modal.locator(".task-tag-editor__swatch").first();
+      expect(await swatch.evaluate(element => getComputedStyle(element).borderRadius)).toBe("2px");
+      expect(await swatch.locator(".task-tag-dot").evaluate(element => getComputedStyle(element).borderTopLeftRadius)).toBe("9999px");
       if (evidence) await page.screenshot({ path: resolve(evidence, "tag-form-" + theme + "-" + width + ".png"), fullPage: true });
     }
   }

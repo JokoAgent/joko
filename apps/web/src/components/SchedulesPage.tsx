@@ -438,6 +438,7 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
       }} />
       <ScheduleDeleteDialog schedule={deleteSchedule} disposition={deleteScheduleDisposition} generatedCount={deleteSchedulePreview?.generatedSessionIds.length} inflightCount={deleteSchedulePreview?.inflightCount} worktreeRemoval={deleteSchedulePreview?.worktreeRemoval} previewError={deleteSchedulePreviewError} operationError={deleteScheduleOperationError} pending={deleteSchedulePending} t={t} onDispositionChange={setDeleteScheduleDisposition} onRetryPreview={() => { if (deleteSchedule !== undefined) loadScheduleDeletionPreview(deleteSchedule); }} onClose={closeScheduleDeletion} onConfirm={() => void confirmScheduleDeletion()} />
       <Modal
+        danger
         open={removeProjectSchedule !== undefined}
         title={t("scheduler.projectRemoveTitle")}
         description={t("scheduler.projectRemoveBody", {
@@ -775,7 +776,7 @@ function ScheduleDetail({ controller, schedule, sessions, session, target, runti
         {historyLoading && <p className="schedule-history__loading">{t("common.loading")}</p>}
         {nextPageToken !== undefined && <Button tone="ghost" disabled={historyLoading} onClick={() => loadHistory(nextPageToken)}>{historyLoading ? t("common.loading") : t("scheduler.loadMore")}</Button>}
       </section>
-      <Modal open={deleteHistoryRun !== undefined} title={t("scheduler.deleteRunTitle")} description={t("scheduler.deleteRunBody")} size="small" dialogRole="alertdialog" dismissOnBackdrop={pendingHistoryRunId === undefined} onClose={() => { if (pendingHistoryRunId === undefined) setDeleteHistoryRun(undefined); }}>
+      <Modal danger open={deleteHistoryRun !== undefined} title={t("scheduler.deleteRunTitle")} description={t("scheduler.deleteRunBody")} size="small" dialogRole="alertdialog" dismissOnBackdrop={pendingHistoryRunId === undefined} onClose={() => { if (pendingHistoryRunId === undefined) setDeleteHistoryRun(undefined); }}>
         <div className="modal__actions"><Button disabled={pendingHistoryRunId !== undefined} onClick={() => setDeleteHistoryRun(undefined)}>{t("common.cancel")}</Button><Button tone="danger" disabled={pendingHistoryRunId !== undefined} onClick={confirmDeleteHistoryRun}><Trash2 aria-hidden="true" />{t("scheduler.deleteRun")}</Button></div>
       </Modal>
     </article>

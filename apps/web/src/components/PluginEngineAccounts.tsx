@@ -295,13 +295,13 @@ function AccountControls({ api, backendId, providerId, locale, t, openLink }: Vi
           : <p>{t("engineAccounts.waitBrowser")}</p>}
         <Button type="submit" disabled={busy}>{t("providerLogin.start")}</Button></form>}
     </Modal>
-    <Modal open={removeProvider} title={t("engineAccounts.removeProvider")} description={t("engineAccounts.removeProviderBody")}
+    <Modal danger open={removeProvider} title={t("engineAccounts.removeProvider")} description={t("engineAccounts.removeProviderBody")}
       onClose={() => setRemoveProvider(false)} size="small" dialogRole="alertdialog">
       <Button onClick={() => setRemoveProvider(false)}>{t("common.cancel")}</Button><Button disabled={busy} onClick={() => {
         setRemoveProvider(false); void send({ case: "removeProviderId", value: providerId });
       }}>{t("common.remove")}</Button>
     </Modal>
-    <Modal open={!!remove} title={t("engineAccounts.remove", { name: remove ? name(remove, pool?.accounts.findIndex(row => row.id === remove.id) ?? 0) : "" })}
+    <Modal danger open={!!remove} title={t("engineAccounts.remove", { name: remove ? name(remove, pool?.accounts.findIndex(row => row.id === remove.id) ?? 0) : "" })}
       description={t("engineAccounts.removeBody")} onClose={() => setRemove(undefined)} size="small" dialogRole="alertdialog">
       <Button onClick={() => setRemove(undefined)}>{t("common.cancel")}</Button><Button disabled={busy} onClick={() => {
         if (remove) void send({ case: "removeAccountId", value: remove.id }); setRemove(undefined);
