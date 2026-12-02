@@ -1606,7 +1606,7 @@ function ClearCredentialDialog({ open, connection, busy, t, onClose, onConfirm }
     : connection.channel === "wecom" ? "messaging.wecomClearCredential"
     : connection.channel === "imessage" ? "messaging.imessageClearCredential"
       : appSecret ? "messaging.appSecretClearCredential" : "messaging.clearCredential";
-  return <Modal open={open} title={t(title)} description={t(connection.channel === "wechat" ? "messaging.wechatClearBody" : connection.channel === "slack" ? "messaging.slackClearBody" : connection.channel === "imessage" ? "messaging.imessageClearBody" : "messaging.clearBody")} closeLabel={t("common.close")} onClose={onClose} dialogRole="alertdialog">
+  return <Modal danger open={open} title={t(title)} description={t(connection.channel === "wechat" ? "messaging.wechatClearBody" : connection.channel === "slack" ? "messaging.slackClearBody" : connection.channel === "imessage" ? "messaging.imessageClearBody" : "messaging.clearBody")} closeLabel={t("common.close")} onClose={onClose} dialogRole="alertdialog">
     <div className="modal__actions"><Button onClick={onClose}>{t("common.cancel")}</Button><Button tone="danger" disabled={busy} onClick={onConfirm}>{busy ? <Spinner /> : null}{t(action)}</Button></div>
   </Modal>;
 }

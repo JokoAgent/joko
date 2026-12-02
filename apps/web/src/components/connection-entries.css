@@ -4,7 +4,7 @@
 .connection-entry-panel__content p { margin: 0; line-height: 1.6; }
 .connection-entry-panel__content > .button { justify-self: start; min-height: 44px; }
 .connection-entry-panel__list { display: grid; gap: 12px; }
-.connection-entry-choice { display: grid; gap: 12px; padding: var(--settings-card-padding); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
+.connection-entry-choice { display: grid; gap: 12px; padding: var(--settings-card-padding); border: 1px solid var(--line); border-radius: var(--radius-sm); min-width: 0; }
 .connection-entry-choice__heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .connection-entry-choice__heading > div { flex: 1; min-width: 120px; overflow-wrap: anywhere; }
 .connection-entry-choice__heading svg, .connection-entry-panel__trust svg { width: 18px; height: 18px; flex-shrink: 0; }

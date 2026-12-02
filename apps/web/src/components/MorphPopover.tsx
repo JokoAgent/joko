@@ -5,11 +5,9 @@ import { createPortal } from "react-dom";
 import { cx } from "./ui.js";
 
 const FOCUSABLE = "[data-morph-autofocus]:not([disabled]), input:not([disabled]), textarea:not([disabled]), button:not([disabled]), [role='option'], [role='menuitem'], [tabindex]:not([tabindex='-1'])";
-const MORPH_DURATION_MS = 220;
-const MORPH_EASING = "cubic-bezier(.3, .9, .25, 1)";
+const MORPH_DURATION_MS = 160;
 const SIDE_GAP = 6;
 const VIEWPORT_PADDING = 8;
-const PANEL_RADIUS = 12;
 
 interface MorphAppearance {
   readonly backgroundColor: string;
@@ -135,8 +133,8 @@ export function MorphPopover({
     panel.style.bottom = side === "top" ? `${ownerWindow.innerHeight - rect.bottom}px` : "auto";
     panel.style.width = `${rect.width}px`;
     panel.style.height = `${rect.height}px`;
-    panel.style.borderRadius = `${rect.height / 2}px`;
-    panel.style.boxShadow = "0 0 0 rgb(0 0 0 / 0)";
+    panel.style.borderRadius = "var(--radius-sm)";
+    panel.style.boxShadow = "none";
     const triggerElement = root?.querySelector<HTMLElement>("button, summary, [role='button'], [tabindex]") ?? root;
     if (triggerElement !== undefined) {
       const triggerStyle = ownerWindow.getComputedStyle(triggerElement);
@@ -160,8 +158,8 @@ export function MorphPopover({
     panel.style.height = `${size.height}px`;
     if (side === "top") panel.style.bottom = `${ownerWindow.innerHeight - rect.top + SIDE_GAP}px`;
     else panel.style.top = `${rect.bottom + SIDE_GAP}px`;
-    panel.style.borderRadius = `${PANEL_RADIUS}px`;
-    panel.style.boxShadow = "var(--shadow-lg)";
+    panel.style.borderRadius = "";
+    panel.style.boxShadow = "";
     panel.style.backgroundColor = panelAppearanceRef.current.backgroundColor;
     panel.style.borderColor = panelAppearanceRef.current.borderColor;
     panel.style.opacity = "1";
@@ -388,7 +386,7 @@ function isNodeOwnedBy(value: EventTarget | null, ownerDocument: Document): valu
 
 function morphTransition(): string {
   return ["width", "height", "left", "right", "top", "bottom", "border-radius", "background-color", "border-color", "box-shadow", "opacity"]
-    .map((property) => `${property} ${MORPH_DURATION_MS}ms ${property === "background-color" || property === "border-color" || property === "box-shadow" || property === "opacity" ? "ease" : MORPH_EASING}`)
+    .map((property) => `${property} ${MORPH_DURATION_MS}ms ease-out`)
     .join(", ");
 }
 

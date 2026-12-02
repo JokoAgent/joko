@@ -28,7 +28,7 @@
   width: 100%;
   resize: none;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 12px 14px;
   background: var(--surface-raised);
   color: var(--text);
@@ -84,10 +84,10 @@
   align-items: center;
   justify-content: center;
   border: 1px solid var(--code-border, var(--line-strong));
-  border-radius: 12px;
+  border-radius: var(--radius);
   padding: 24px;
   background: var(--code-background, var(--surface-raised));
-  box-shadow: var(--shadow-menu);
+  box-shadow: var(--shadow-float);
   pointer-events: none;
   transform-origin: center;
 }
@@ -100,7 +100,7 @@
   align-items: center;
   gap: 4px;
   border: 1px solid rgb(255 255 255 / .18);
-  border-radius: 999px;
+  border-radius: var(--radius);
   padding: 4px 8px;
   background: rgb(28 28 28 / .76);
   color: rgb(255 255 255 / .88);
@@ -114,13 +114,15 @@
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   padding: 0;
   background: transparent;
   color: inherit;
 }
-.workspace-mermaid-lightbox__toolbar button:hover { background: rgb(255 255 255 / .14); color: #fff; }
-.workspace-mermaid-lightbox__toolbar button:focus-visible { box-shadow: inset 0 0 0 2px #fff; }
+@media (any-hover: hover) { .workspace-mermaid-lightbox__toolbar button:hover { background: rgb(255 255 255 / .14); color: #fff; } }
+.workspace-mermaid-lightbox__toolbar button:focus-visible {
+  outline: 2px solid var(--accent-edge);
+  outline-offset: -2px; }
 .workspace-mermaid-lightbox__toolbar button svg { width: 16px; height: 16px; }
 .workspace-mermaid-lightbox__toolbar > span { min-width: 48px; font-size: var(--text-12); font-variant-numeric: tabular-nums; text-align: center; }
 .workspace-mermaid-lightbox__toolbar > i { width: 1px; height: 20px; margin-inline: 4px; background: rgb(255 255 255 / .18); }

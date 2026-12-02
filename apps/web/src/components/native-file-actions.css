@@ -24,10 +24,10 @@
   display: grid;
   gap: 2px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius);
   padding: 4px;
   background: var(--surface-raised);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-float);
 }
 
 .native-file-actions .message-action-menu__panel button {
@@ -38,7 +38,7 @@
   justify-content: flex-start;
   gap: 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 0 8px;
   background: transparent;
   color: var(--text);
@@ -57,7 +57,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 0 8px;
   color: var(--text);
   cursor: default;
@@ -68,7 +68,9 @@
 
 .native-file-actions__open-with > summary::-webkit-details-marker { display: none; }
 
-.native-file-actions__open-with > summary:hover,
+@media (any-hover: hover) { .native-file-actions__open-with > summary:hover {
+  background: var(--surface-hover);
+} }
 .native-file-actions__open-with > summary:focus-visible {
   background: var(--surface-hover);
 }
@@ -93,10 +95,10 @@
   gap: 2px;
   overflow-y: auto;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius);
   padding: 4px;
   background: var(--surface-raised);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-float);
 }
 
 .native-file-actions__open-with-panel > button img {
@@ -112,7 +114,9 @@
   white-space: nowrap;
 }
 
-.native-file-actions .message-action-menu__panel button:hover:not(:disabled),
+@media (any-hover: hover) { .native-file-actions .message-action-menu__panel button:hover:not(:disabled) {
+  background: var(--surface-hover);
+} }
 .native-file-actions .message-action-menu__panel button:focus-visible {
   background: var(--surface-hover);
 }
@@ -146,9 +150,8 @@
   z-index: 10001;
   top: 22px;
   left: 50%;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   padding: 7px 12px;
   background: var(--surface-raised);
-  box-shadow: var(--shadow-sm);
   transform: translateX(-50%);
 }

@@ -235,6 +235,7 @@ export function PersonalizationMemorySettings({ controller, snapshot, runAction,
       {settings.globalTidy && controller.memoryTidy && <GlobalMemoryTidySettings key={controller.memoryTidy.owner}
         api={controller.memoryTidy} initial={settings.globalTidy} t={t} />}
       <Modal
+        danger
         open={resetTarget !== undefined}
         title={resetTitle}
         description={resetDescription}

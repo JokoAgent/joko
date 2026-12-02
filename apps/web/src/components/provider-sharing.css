@@ -8,7 +8,7 @@
 .provider-sharing-settings h4, .provider-sharing-settings p { margin: 0; overflow-wrap: anywhere; }
 .provider-sharing-person, .provider-sharing-invitation { display: grid; gap: var(--settings-row-gap); border-top: 1px solid var(--line); padding-top: var(--settings-card-padding); min-width: 0; }
 .provider-sharing-person-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--settings-row-gap); }
-.provider-sharing-code { display: block; font-family: var(--font-mono); font-size: 28px; font-weight: 600; letter-spacing: .25em; font-variant-numeric: tabular-nums; }
+.provider-sharing-code { display: block; font-family: var(--font-mono); font-size: var(--text-28); font-weight: 600; letter-spacing: .25em; font-variant-numeric: tabular-nums; }
 .provider-sharing-settings .provider-sharing-compare { display: flex; align-items: center; gap: var(--settings-row-gap); }
 @media (max-width: 640px) { .provider-sharing-settings .settings-actions > button { max-width: 100%; white-space: normal; } }
 .remote-model-access { padding: 12px 0; }

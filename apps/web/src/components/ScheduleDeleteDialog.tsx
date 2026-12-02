@@ -31,6 +31,7 @@ export function ScheduleDeleteDialog({ schedule, disposition, generatedCount, in
 }): JSX.Element {
   const previewReady = generatedCount !== undefined && previewError === undefined;
   return <Modal
+    danger
     open={schedule !== undefined}
     title={t("scheduler.deleteTitle", { name: schedule?.name ?? t("scheduler.title") })}
     description={t("scheduler.deleteGeneratedBody")}

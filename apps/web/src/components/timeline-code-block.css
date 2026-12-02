@@ -24,7 +24,7 @@
   margin: 0;
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius);
   padding: 34px 12px 12px;
   background: var(--surface-sunken);
   white-space: pre-wrap;
@@ -41,15 +41,15 @@
   height: 28px;
   display: flex;
   align-items: center;
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
-  padding: 0 40px 0 11px;
+  border-bottom: 1px solid var(--line);
+  padding: 0 40px 0 12px;
   pointer-events: none;
 }
 .timeline-code-block__toolbar span {
   overflow: hidden;
   color: var(--text-faint);
-  font-family: var(--app-font-ui, var(--app-font-ui-default));
-  font-size: var(--text-9);
+  font-family: var(--font-mono);
+  font-size: var(--text-10);
   font-weight: 600;
   letter-spacing: .07em;
   text-overflow: ellipsis;
@@ -66,7 +66,7 @@
   display: grid;
   place-items: center;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 0;
   background: transparent;
   color: var(--text-faint);
@@ -75,7 +75,7 @@
 }
 .timeline-code-block:hover .timeline-code-block__copy,
 .timeline-code-block:focus-within .timeline-code-block__copy { opacity: 1; }
-.timeline-code-block__copy:hover { border-color: var(--line); background: var(--surface-hover); color: var(--text); }
+@media (any-hover: hover) { .timeline-code-block__copy:hover { border-color: var(--line); background: var(--surface-hover); color: var(--text); } }
 .timeline-code-block__copy:focus-visible { outline: 2px solid var(--accent-edge); outline-offset: 1px; opacity: 1; }
 .timeline-code-block__copy svg { width: 13px; height: 13px; }
 

@@ -2968,7 +2968,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       <Modal open={!guest && sharingOpen} title={t("taskSharing.manage")} onClose={() => setSharingOpen(false)}>
         <TaskSharingSettings key={`${controller.state.activeProfile?.id}:${session.id}:${controller.state.connectionGeneration}`} controller={controller} t={t} sessionId={session.id} />
       </Modal>
-      <Modal open={canSetPermission && permissionToConfirm !== undefined} title={t("permission.full")} description={t("permission.fullHelp")} size="small" onClose={() => setPermissionToConfirm(undefined)}>
+      <Modal danger open={canSetPermission && permissionToConfirm !== undefined} title={t("permission.full")} description={t("permission.fullHelp")} size="small" onClose={() => setPermissionToConfirm(undefined)}>
         <div className="risk-confirmation">
           <div className="risk-confirmation__icon"><Shield aria-hidden="true" /></div>
           <p>{t("permission.fullHelp")}</p>

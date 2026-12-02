@@ -25,6 +25,7 @@ export function MessageDeleteDialog({
   const close = (): void => { if (!busy) onClose(); };
   return (
     <Modal
+      danger
       open={item !== undefined}
       title={t("timeline.deleteMessageConfirmTitle")}
       description={t("timeline.deleteMessageConfirmDescription")}

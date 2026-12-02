@@ -1,5 +1,5 @@
 .provider-group-settings { min-width: 0; margin-block: var(--settings-section-gap); }
-.provider-group-settings :is(select, input:not([type="checkbox"])) { min-width: 0; max-width: 100%; min-height: var(--settings-control-height); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; background: var(--surface); color: var(--text); font-size: var(--text-12); }
+.provider-group-settings :is(select, input:not([type="checkbox"])) { min-width: 0; max-width: 100%; min-height: var(--settings-control-height); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 6px 9px; background: var(--surface); color: var(--text); font-size: var(--text-12); }
 .provider-group-settings .setting-row > select { width: min(var(--settings-control-width), 100%); min-height: var(--settings-control-height); }
 .provider-group-settings__toggle { flex-direction: row; align-items: center; }
 .provider-group-settings__member { padding-block: var(--settings-card-padding); border-block-start: 1px solid var(--line); }
@@ -12,7 +12,7 @@
 .provider-group-settings__fields p { flex-basis: 100%; margin: 0; font-size: var(--text-12); }
 .provider-group-settings__reorder { display: flex; gap: var(--settings-row-gap); }
 .provider-group-settings__quota { margin-block-start: var(--settings-row-gap); }
-.provider-group-settings__quota [role="region"] { margin-block-start: var(--settings-row-gap); padding: var(--settings-card-padding); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.provider-group-settings__quota [role="region"] { margin-block-start: var(--settings-row-gap); padding: var(--settings-card-padding); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
 .provider-group-settings__quota dl { display: grid; gap: var(--settings-row-gap); margin: 0; }
 .provider-group-settings__quota dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--settings-row-gap); }
 .provider-group-settings__quota dd { margin: 0; }

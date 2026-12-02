@@ -224,7 +224,7 @@ export function ExtensionPackageRemovalDialog({ controller, extension, t, runAct
       if (current === generation.current) setBusy(false);
     });
   };
-  return <Modal open={extension !== undefined} title={t("extensions.package.uninstallTitle", { name: extension?.name ?? t("extensions.title") })} description={t("extensions.package.uninstallBody")} size="small" onClose={close}>
+  return <Modal danger open={extension !== undefined} title={t("extensions.package.uninstallTitle", { name: extension?.name ?? t("extensions.title") })} description={t("extensions.package.uninstallBody")} size="small" onClose={close}>
     {error !== undefined && <p className="extension-detail__error" role="alert"><AlertTriangle aria-hidden="true" />{error}</p>}
     {result === "success" && <p className="extension-package-result is-success" role="status"><CheckCircle2 aria-hidden="true" />{t("extensions.package.uninstallSuccess")}</p>}
     {result === "failed" && <p className="extension-package-result is-failed" role="status"><AlertTriangle aria-hidden="true" />{t("extensions.package.failed")}</p>}

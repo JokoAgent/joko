@@ -579,9 +579,15 @@ export function CollaborationGoalPanel({
               {selectedQueue.map((entry) => {
                 const mutable = goalActive && canMutateQueueEntry(entry);
                 const editing = editingDispatchId === entry.dispatch.id;
-                return <article key={entry.dispatch.id} className={cx("collaboration-queue-item", entry.dispatch.status === "dispatchUnknown" && "is-unknown")}>
+                return <article key={entry.dispatch.id} className="collaboration-queue-item">
                   <CheckboxControl aria-label={t("collaboration.queueSelect")} checked={selectedDispatchIds.has(entry.dispatch.id)} disabled={!mutable || collaborationReadOnly} onChange={(event) => { const checked = event.currentTarget.checked; setSelectedDispatchIds((current) => toggled(current, entry.dispatch.id, checked)); }} />
-                  <div>{editing ? <textarea maxLength={32_000} rows={3} value={editedMessage} onChange={(event) => setEditedMessage(event.currentTarget.value)} /> : <p>{entry.dispatch.message}</p>}<small>{queueEntryStateLabel(entry, t)} · {formatTime(entry.dispatch.updatedAt, locale)}</small></div>
+                  <div className="collaboration-queue-item__content">
+                    <header>
+                      <time>{formatTime(entry.dispatch.updatedAt, locale)}</time>
+                      <Pill tone={entry.dispatch.status === "dispatchUnknown" || entry.queueItem?.state === "dispatchUnknown" ? "warning" : "neutral"}>{queueEntryStateLabel(entry, t)}</Pill>
+                    </header>
+                    {editing ? <textarea maxLength={32_000} rows={3} value={editedMessage} onChange={(event) => setEditedMessage(event.currentTarget.value)} /> : <p>{entry.dispatch.message}</p>}
+                  </div>
                   <div>{editing ? <><IconButton label={t("common.save")} disabled={editedMessage.trim() === "" || pendingAction !== undefined} onClick={() => {
                     if (entry.queueItem === undefined) return;
                     void runMutation(`edit-dispatch:${entry.dispatch.id}`, (signal) => latestControllerRef.current.editCollaborationDispatch(entry.dispatch, entry.queueItem!, editedMessage.trim(), signal)).then((succeeded) => { if (succeeded) setEditingDispatchId(undefined); });

@@ -44,10 +44,10 @@
 .messaging-settings__eyebrow {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   margin-bottom: 7px;
   color: var(--accent-strong);
-  font-size: 12px;
+  font-size: var(--text-12);
   font-weight: 700;
   letter-spacing: .08em;
   text-transform: uppercase;
@@ -81,7 +81,7 @@
   min-width: 0;
   padding: 12px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--text-faint);
 }
@@ -110,7 +110,7 @@
 
 .messaging-channel span {
   color: var(--text-soft);
-  font-size: 12px;
+  font-size: var(--text-12);
 }
 
 .messaging-route-overview,
@@ -118,13 +118,13 @@
 .messaging-empty {
   padding: var(--settings-card-padding);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius);
   background: var(--surface-raised);
 }
 
 .messaging-connections {
   display: grid;
-  gap: 14px;
+  gap: 12px;
 }
 
 .messaging-connection-card {
@@ -141,7 +141,7 @@
 .messaging-connection-card__warning {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
 }
 
 .messaging-connection-card__icon {
@@ -149,7 +149,7 @@
   width: 38px;
   height: 38px;
   place-items: center;
-  border-radius: 11px;
+  border-radius: var(--radius-sm);
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
@@ -164,7 +164,7 @@
 
 .messaging-switch-label {
   color: var(--text-soft);
-  font-size: 13px;
+  font-size: var(--text-13);
 }
 
 .messaging-status {
@@ -172,17 +172,17 @@
   align-items: center;
   gap: 6px;
   padding: 3px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-none);
   background: var(--surface);
   color: var(--text-soft);
-  font-size: 12px;
+  font-size: var(--text-12);
   font-weight: 600;
 }
 
 .messaging-status > span {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
+  border-radius: var(--radius-pip);
   background: currentColor;
 }
 
@@ -202,25 +202,25 @@
   display: grid;
   gap: 3px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--text-13);
 }
 
 .messaging-connection-card__facts strong {
   color: var(--text-soft);
-  font-size: 11px;
+  font-size: var(--text-11);
   font-weight: 600;
   text-transform: uppercase;
 }
 
 .messaging-connection-card__warning {
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--red) 9%, transparent);
   color: var(--red);
-  font-size: 13px;
+  font-size: var(--text-13);
 }
 
 .messaging-connection-card__warning svg,
@@ -233,7 +233,7 @@
 
 .messaging-test-result {
   color: var(--green) !important;
-  font-size: 13px;
+  font-size: var(--text-13);
 }
 
 .messaging-test-result.is-error { color: var(--red) !important; }
@@ -251,16 +251,16 @@
   gap: 6px;
   margin: 10px 0 0;
   color: var(--text-soft);
-  font-size: 13px;
+  font-size: var(--text-13);
 }
 
 .messaging-route-summary.is-compact { margin-top: 4px; }
 
 .messaging-route-summary__inherit {
   padding: 2px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-none);
   background: var(--surface);
-  font-size: 11px;
+  font-size: var(--text-11);
 }
 
 .messaging-empty {
@@ -290,9 +290,9 @@
 .messaging-form > label:not(.messaging-choice-row),
 .messaging-imessage-chat > label {
   display: grid;
-  gap: 7px;
+  gap: 8px;
   color: var(--text-soft);
-  font-size: 13px;
+  font-size: var(--text-13);
   font-weight: 600;
 }
 
@@ -303,7 +303,7 @@
   margin: 0;
   padding: 12px;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
 }
 
 .messaging-imessage-chat > button {
@@ -316,7 +316,7 @@
   box-sizing: border-box;
   padding: 9px 11px;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
   background: var(--surface-raised);
   color: var(--text);
   font: inherit;
@@ -330,10 +330,10 @@
 .messaging-form__wide { grid-column: 1 / -1; }
 .messaging-form__hint,
 .messaging-form__secure,
-.messaging-form__warning { margin: -7px 0 0; color: var(--text-soft); font-size: 12px; }
+.messaging-form__warning { margin: -7px 0 0; color: var(--text-soft); font-size: var(--text-12); }
 .messaging-form__secure { color: var(--green); }
 .messaging-form__warning { color: var(--red); }
-.messaging-choice-row { cursor: pointer; color: var(--text); font-size: 13px; }
+.messaging-choice-row { cursor: pointer; color: var(--text); font-size: var(--text-13); }
 
 .messaging-wechat-authorization {
   display: grid;
@@ -355,7 +355,7 @@
   gap: 10px;
   min-width: 0;
   color: var(--text-soft);
-  font-size: 13px;
+  font-size: var(--text-13);
 }
 
 .messaging-wechat-authorization__qr img {
@@ -365,7 +365,7 @@
   aspect-ratio: 1;
   object-fit: contain;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-none);
   background: white;
 }
 
@@ -387,10 +387,10 @@
   .messaging-connection-card > footer .button { flex: 1 1 140px; }
 }
 .partner-messaging-panel { display: grid; gap: 12px; min-width: 0; }
-.partner-messaging-panel > p { margin: 0; color: var(--text-secondary); font-size: 13px; }
+.partner-messaging-panel > p { margin: 0; color: var(--text-soft); font-size: var(--text-13); }
 .partner-messaging-panel__connection { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; min-width: 0; }
 .partner-messaging-panel__connection > .field { flex: 1 1 200px; }
 .partner-messaging-panel__connection > div { flex: 1 1 100%; min-width: 0; }
 .partner-messaging-panel__lane { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; }
 .partner-messaging-panel__lane > strong { overflow-wrap: anywhere; flex: 1 1 160px; }
-.partner-messaging-panel__lane > span { color: var(--text-secondary); font-size: 12px; }
+.partner-messaging-panel__lane > span { color: var(--text-soft); font-size: var(--text-12); }

@@ -29,10 +29,9 @@
   grid-template-rows: auto minmax(0, 1fr);
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius);
   background: var(--surface);
-  box-shadow: 0 24px 80px rgb(0 0 0 / .5);
-  outline: 0;
+  box-shadow: var(--shadow-float);
 }
 .text-attachment-lightbox__header {
   min-width: 0;
@@ -69,12 +68,12 @@
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   padding: 0;
   background: transparent;
   color: var(--text-soft);
 }
-.text-attachment-lightbox__actions button:hover { background: var(--surface-sunken); color: var(--text); }
+@media (any-hover: hover) { .text-attachment-lightbox__actions button:hover { background: var(--surface-sunken); color: var(--text); } }
 .text-attachment-lightbox__actions svg { width: 16px; height: 16px; }
 .text-attachment-lightbox__body { min-width: 0; min-height: 0; overflow: auto; background: var(--surface-sunken); }
 .text-attachment-lightbox__body > pre {
@@ -86,7 +85,7 @@
   background: transparent;
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: var(--code-size, 12px);
+  font-size: var(--code-size, var(--text-12));
   line-height: 1.55;
   tab-size: 2;
   white-space: pre;
@@ -107,10 +106,10 @@
 .text-attachment-lightbox__markdown > :last-child { margin-bottom: 0; }
 .text-attachment-lightbox__markdown a { color: var(--blue); }
 .text-attachment-lightbox__markdown blockquote { margin-inline: 0; border-left: 3px solid var(--line); padding-left: 16px; color: var(--text-soft); }
-.text-attachment-lightbox__markdown pre { margin: 16px 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; }
-.text-attachment-lightbox__markdown code { font-family: var(--font-mono); font-size: var(--code-size, 12px); }
+.text-attachment-lightbox__markdown pre { margin: 16px 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; }
+.text-attachment-lightbox__markdown code { font-family: var(--font-mono); font-size: var(--code-size, var(--text-12)); }
 .text-attachment-lightbox__markdown code.timeline-code-block { margin: 0; }
-.text-attachment-lightbox__markdown :not(pre) > code { border-radius: 4px; padding: 2px 4px; background: var(--surface); }
+.text-attachment-lightbox__markdown :not(pre) > code { border-radius: var(--radius-none); padding: 2px 4px; background: var(--surface); }
 .text-attachment-lightbox__markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
 .text-attachment-lightbox__markdown :is(th, td) { border: 1px solid var(--line); padding: 7px 12px; text-align: left; }
 .text-attachment-lightbox__markdown th { background: var(--surface); }
@@ -137,17 +136,17 @@
   align-items: center;
   gap: 6px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   padding: 7px 11px;
   background: var(--surface);
   color: var(--text);
-  box-shadow: 0 8px 24px rgb(0 0 0 / .2);
+  box-shadow: var(--shadow-float);
   font-size: var(--text-11);
 }
 .text-attachment-lightbox__feedback svg { width: 14px; height: 14px; color: var(--green); }
 @media (max-width: 700px) {
   .text-attachment-lightbox { padding: 10px; }
-  .text-attachment-lightbox__card { width: 100%; height: calc(100dvh - 20px); border-radius: 10px; }
+  .text-attachment-lightbox__card { width: 100%; height: calc(100dvh - 20px); border-radius: var(--radius); }
 }
 @media (prefers-reduced-motion: reduce) {
   .text-attachment-lightbox *, .text-attachment-lightbox *::before, .text-attachment-lightbox *::after { scroll-behavior: auto !important; }

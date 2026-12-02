@@ -45,18 +45,20 @@ export function McpAppCard({ card, locale, t }: { readonly card: Card; readonly 
 }
 
 function contextFor(locale: string, element: HTMLElement) {
-  const root = element.ownerDocument.documentElement, style = getComputedStyle(root);
+  const root = element.ownerDocument.documentElement;
+  const ownerWindow = element.ownerDocument.defaultView ?? window;
+  const style = ownerWindow.getComputedStyle(root);
   const variable = (name: string) => style.getPropertyValue(name).trim();
-  return { theme: root.dataset.theme === "dark" || root.classList.contains("dark") ? "dark" : "light", locale,
+  return { theme: style.colorScheme === "dark" || root.dataset.theme === "dark" || root.classList.contains("dark") ? "dark" : "light", locale,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, platform: window.jokoDesktop ? "desktop" : "web", userAgent: "Joko",
-    deviceCapabilities: { touch: navigator.maxTouchPoints > 0, hover: matchMedia("(hover: hover)").matches },
+    deviceCapabilities: { touch: navigator.maxTouchPoints > 0, hover: ownerWindow.matchMedia("(hover: hover)").matches },
     containerDimensions: { width: Math.round(element.clientWidth), maxHeight: 1200 },
     styles: { variables: { "--color-background-primary": variable("--surface"), "--color-background-secondary": variable("--surface-raised"),
       "--color-background-tertiary": variable("--surface-hover"), "--color-text-primary": variable("--text"),
       "--color-text-secondary": variable("--text-soft"), "--color-text-tertiary": variable("--text-faint"),
       "--color-border-primary": variable("--line"), "--color-border-secondary": variable("--line"),
       "--color-text-danger": variable("--red"), "--color-text-warning": variable("--amber"),
-      "--font-sans": style.fontFamily, "--font-mono": variable("--font-mono"), "--border-radius-md": "8px" } } };
+      "--font-sans": style.fontFamily, "--font-mono": variable("--font-mono"), "--border-radius-md": variable("--radius") || "4px" } } };
 }
 
 function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; readonly locale: string; readonly t: Translator; readonly actions: Actions }) {
@@ -173,11 +175,15 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
     };
     const themeObserver = new MutationObserver(update);
     themeObserver.observe(element.ownerDocument.documentElement, { attributes: true, attributeFilter: ["data-theme", "style", "class"] });
+    const systemTheme = element.ownerDocument.defaultView?.matchMedia("(prefers-color-scheme: dark)");
+    const updateSystemTheme = () => { if (element.ownerDocument.documentElement.dataset.theme === "system") update(); };
+    systemTheme?.addEventListener?.("change", updateSystemTheme);
     const sizeObserver = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
     sizeObserver?.observe(element);
     return () => {
       disposed = true; abort.abort(); if (timeout !== undefined) window.clearTimeout(timeout);
       window.removeEventListener("message", onMessage); themeObserver.disconnect(); sizeObserver?.disconnect();
+      systemTheme?.removeEventListener?.("change", updateSystemTheme);
       if (updateFrame !== undefined) cancelAnimationFrame(updateFrame);
       void close();
     };

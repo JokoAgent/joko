@@ -248,7 +248,7 @@ export function TaskTagDialog({ session, catalog, catalogRevision, controller, t
         {error !== undefined && <p className="task-tag-editor__error" role="alert">{error}</p>}
       </div>
     </Modal>
-    <Modal open={deletePreview !== undefined} title={t("taskTags.deleteTitle")}
+    <Modal danger open={deletePreview !== undefined} title={t("taskTags.deleteTitle")}
       description={deletePreview === undefined ? undefined : t("taskTags.deleteAffected", { count: deletePreview.affectedSessionCount })}
       closeLabel={t("common.close")} size="small" dialogRole="alertdialog" dismissOnBackdrop={!busy}
       onClose={() => { if (!busy) setDeletePreview(undefined); }}>

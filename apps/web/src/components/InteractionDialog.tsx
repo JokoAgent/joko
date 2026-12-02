@@ -288,8 +288,9 @@ export function InteractionDialog({ controller, interaction, remaining, inline =
     return <><span ref={ownerSentinelRef} hidden /><MinimizedInteraction className={inline ? "interaction-takeover-minimized" : "interaction-minimized"} title={interaction.title || interactionTitle(interaction.kind, t)} icon={icon} reviewLabel={reviewLabel} disabled={settling} cancelDisabled={settling || ((interaction.kind === "question" || interaction.kind === "permission") && !ownsInteraction)} onRestore={() => interaction.kind === "question" && ownsInteraction ? updateQuestionDraft((draft) => ({ ...draft, minimized: false })) : setMinimized(false)} onCancel={cancelMinimized} /></>;
   }
 
+  const permissionRisk = interaction.kind === "permission" ? interaction.risk : undefined;
   const content = (
-      <div ref={dialogContentRef} className="interaction-dialog" tabIndex={-1} aria-busy={settling} onKeyDown={handleSurfaceKeyDown}>
+      <div ref={dialogContentRef} className="interaction-dialog" data-permission-risk={permissionRisk} tabIndex={-1} aria-busy={settling} onKeyDown={handleSurfaceKeyDown}>
         <div className={cx("interaction-dialog__hero", interaction.risk !== undefined && `interaction-dialog__hero--${interaction.risk}`)}>
           <span aria-hidden="true">{icon}</span>
           <div><strong>{interactionTitle(interaction.kind, t)}</strong>{interaction.risk !== undefined && <Pill tone={interaction.risk === "high" || interaction.risk === "critical" ? "danger" : interaction.risk === "medium" ? "warning" : "neutral"}>{t("interaction.risk", { risk: interaction.risk })}</Pill>}</div>
@@ -319,7 +320,7 @@ export function InteractionDialog({ controller, interaction, remaining, inline =
     );
   }
   return (
-    <><span ref={ownerSentinelRef} hidden /><Modal open showClose closeLabel={t("interaction.minimize")} title={interaction.title || interactionTitle(interaction.kind, t)} description={interaction.kind === "question" ? undefined : interaction.message} size={interaction.kind === "editor" || interaction.kind === "plan" || interaction.fields.length > 1 ? "large" : "medium"} onClose={() => { if (interaction.kind === "question" && ownsInteraction) updateQuestionDraft((draft) => ({ ...draft, minimized: true })); else setMinimized(true); }}>
+    <><span ref={ownerSentinelRef} hidden /><Modal open showClose danger={permissionRisk === "high" || permissionRisk === "critical"} closeLabel={t("interaction.minimize")} title={interaction.title || interactionTitle(interaction.kind, t)} description={interaction.kind === "question" ? undefined : interaction.message} size={interaction.kind === "editor" || interaction.kind === "plan" || interaction.fields.length > 1 ? "large" : "medium"} onClose={() => { if (interaction.kind === "question" && ownsInteraction) updateQuestionDraft((draft) => ({ ...draft, minimized: true })); else setMinimized(true); }}>
       {content}
     </Modal></>
   );

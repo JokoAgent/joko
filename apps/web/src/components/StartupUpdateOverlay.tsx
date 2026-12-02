@@ -363,7 +363,7 @@ export function StartupUpdateOverlay({ t }: { readonly t: Translator }): JSX.Ele
         aria-busy={!failed || retrying}
       >
         <h1 id="startup-update-title">{title}</h1>
-        {!failed && <span className="startup-update-overlay__spinner" aria-hidden="true" />}
+        {!failed && progress === undefined && <span className="startup-update-overlay__spinner" aria-hidden="true" />}
         {progress !== undefined && (
           <>
             <div

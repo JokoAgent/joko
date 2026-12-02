@@ -878,7 +878,7 @@ export function ErrorBanner({ message, onRetry, onClose, retryLabel = currentMes
   );
 }
 
-export function Modal({ open, title, description, children, onClose, closeLabel, headerLeading, headerTrailing, size = "medium", className, showClose = false, dismissOnBackdrop = true, dialogRole = "dialog", initialFocus, restoreFocus = true, restoreFocusFallback, ownerDocument: portalDocument }: PropsWithChildren<{
+export function Modal({ open, title, description, children, onClose, closeLabel, headerLeading, headerTrailing, size = "medium", danger = false, className, showClose = false, dismissOnBackdrop = true, dialogRole = "dialog", initialFocus, restoreFocus = true, restoreFocusFallback, ownerDocument: portalDocument }: PropsWithChildren<{
   readonly open: boolean;
   readonly title: string;
   readonly description?: string;
@@ -887,6 +887,7 @@ export function Modal({ open, title, description, children, onClose, closeLabel,
   readonly headerLeading?: ReactNode;
   readonly headerTrailing?: ReactNode;
   readonly size?: "small" | "medium" | "large";
+  readonly danger?: boolean;
   readonly className?: string;
   readonly showClose?: boolean;
   readonly dismissOnBackdrop?: boolean;
@@ -1009,7 +1010,7 @@ export function Modal({ open, title, description, children, onClose, closeLabel,
     <div className="modal-layer" role="presentation" onMouseDown={(event) => { if (dismissOnBackdrop && event.target === event.currentTarget) onClose(); }}>
       <div
         ref={setDialog}
-        className={cx("modal", `modal--${size}`, className)}
+        className={cx("modal", `modal--${size}`, danger && "modal--danger", className)}
         role={dialogRole}
         aria-modal="true"
         aria-labelledby={titleId}

@@ -1029,7 +1029,7 @@ jobs:
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
         timeout-minutes: 3
         shell: bash
-        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SchedulesPage.empty-state.test.tsx src/components/Timeline.viewport.test.tsx src/components/Timeline.test.ts src/components/timeline-follow-intent.test.ts src/dev/VisualHarness.artifact-storage.test.tsx src/dev/VisualHarness.interaction.test.tsx src/components/InteractionDialog.portal.test.tsx src/components/ExtensionLibrarySection.test.tsx src/components/ToolsPage.browser-new-session.test.tsx src/components/NewSessionPage.prewarm.test.tsx src/components/WorkspaceFileBody.draft.test.tsx src/components/WorkspaceFilesRoute.leave-gate.test.tsx src/components/Inspector.workspace-discovery.test.tsx src/gateway.browser-ledger.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-owners.log"
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SchedulesPage.empty-state.test.tsx src/components/Timeline.viewport.test.tsx src/components/Timeline.test.ts src/components/timeline-follow-intent.test.ts src/dev/VisualHarness.artifact-storage.test.tsx src/dev/VisualHarness.interaction.test.tsx src/components/InteractionDialog.portal.test.tsx src/components/TaskTags.test.tsx src/components/ExtensionLibrarySection.test.tsx src/components/ToolsPage.browser-new-session.test.tsx src/components/NewSessionPage.prewarm.test.tsx src/components/WorkspaceFileBody.draft.test.tsx src/components/WorkspaceFilesRoute.leave-gate.test.tsx src/components/Inspector.workspace-discovery.test.tsx src/gateway.browser-ledger.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-owners.log"
 
       - name: Upload mounted workbench component results
         if: ${{ !cancelled() && (steps.browser_owners.outcome == 'success' || steps.browser_owners.outcome == 'failure') }}
@@ -1039,6 +1039,18 @@ jobs:
           path: ${{ runner.temp }}/joko-ci-logs/browser-owners.log
           if-no-files-found: error
           retention-days: 3
+
+      - name: Prepare the test-only pseudo locale for layout checks
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.browser.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/web exec vite build --mode test --outDir "$RUNNER_TEMP/joko-web-test-locale" --sourcemap false
+          echo "JOKO_TEST_LOCALE_WEB_DIR=$RUNNER_TEMP/joko-web-test-locale" >> "$GITHUB_ENV"
+
+      - name: Check pairing layouts, theme changes and the docked input queue in Chromium
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.browser.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/connection-layout-mounted-browser.e2e.test.ts src/queue-attachments-mounted-browser.e2e.test.ts
 
       - name: Check Terminal screen recovery and live Web controls
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
@@ -1343,9 +1355,9 @@ jobs:
           NODE
           )"
           export JOKO_PACKAGED_DESKTOP_EXECUTABLE="$packaged_executable"
-          packaged_files=(src/real-pi-compaction-packaged-desktop.e2e.test.ts)
+          packaged_files=(src/real-pi-compaction-packaged-desktop.e2e.test.ts src/settings-packaged-desktop.e2e.test.ts)
           if [[ "$RUNNER_OS" == 'Windows' ]]; then
-            packaged_files+=(src/settings-packaged-desktop.e2e.test.ts src/message-search-packaged-desktop.e2e.test.ts src/document-tools-packaged-desktop.e2e.test.ts)
+            packaged_files+=(src/message-search-packaged-desktop.e2e.test.ts src/document-tools-packaged-desktop.e2e.test.ts)
           fi
           if [[ "$RUNNER_OS" == 'Linux' ]]; then
             export XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY='' JOKO_DESKTOP_SMOKE_NO_SANDBOX=1

@@ -95,7 +95,7 @@ export function PartnerDeletionPanel({ controller, ownerKey, foreground, partner
           {!record && <Button disabled={busy || !ready} onClick={() => recover(id, "retire")}>{t("partners.retireDeletion")}</Button>}</div>
       </div>)}
     </section>}
-    <Modal open={partner !== undefined} title={t("partners.deleteTitle", { name: partner?.displayName ?? "" })}
+    <Modal danger open={partner !== undefined} title={t("partners.deleteTitle", { name: partner?.displayName ?? "" })}
       description={t("partners.deleteBody")} size="small" onClose={busy ? () => undefined : onClose}>
       <div className="partner-delete-dialog"><p>{t("partners.deleteWarning")}</p>
         {error && <p role="alert">{error}</p>}<label className="field"><span>{t("partners.typeName", { name: partner?.displayName ?? "" })}</span>

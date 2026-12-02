@@ -168,7 +168,7 @@ function ToolsPageContent({ controller, snapshot, runtimeSessionId, selectedExte
         {tab === "mcp" && <McpTools controller={controller} backends={mcpBackends} servers={snapshot.settings.mcpServers} t={t} runAction={runAction} />}
         {tab === "activity" && <ActivityTools activity={activity} locale={locale} t={t} />}
       </div>
-      <Modal open={removeResource !== undefined} title={t("tools.removeTitle", { name: removeResource?.name ?? t("tools.resources") })} description={t("tools.removeBody")} size="small" onClose={() => setRemoveResource(undefined)}>
+      <Modal danger open={removeResource !== undefined} title={t("tools.removeTitle", { name: removeResource?.name ?? t("tools.resources") })} description={t("tools.removeBody")} size="small" onClose={() => setRemoveResource(undefined)}>
         <div className="modal__actions"><Button onClick={() => setRemoveResource(undefined)}>{t("common.cancel")}</Button><Button tone="danger" onClick={() => { const resource = removeResource; setRemoveResource(undefined); if (resource !== undefined) runAction(`remove-resource:${resource.id}`, () => controller.removeResource(resource.id)); }}><Trash2 aria-hidden="true" />{t("common.remove")}</Button></div>
       </Modal>
     </main>
@@ -1647,7 +1647,7 @@ function ExtensionUsageSection({ usage, name, locale, busy, t, onRefresh, onClea
         <Button tone="ghost" className="danger-text" disabled={busy} onClick={() => setConfirm(true)}><Trash2 aria-hidden="true" />{t("extensions.usage.clear")}</Button>
       </div>
     </div>
-    <Modal open={confirm} title={t("extensions.usage.confirmTitle", { name })} onClose={() => setConfirm(false)}>
+    <Modal danger open={confirm} title={t("extensions.usage.confirmTitle", { name })} onClose={() => setConfirm(false)}>
       <p>{t("extensions.usage.confirmBody")}</p>
       <div className="modal__actions">
         <Button onClick={() => setConfirm(false)}>{t("common.cancel")}</Button>

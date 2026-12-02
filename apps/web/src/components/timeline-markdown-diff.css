@@ -4,7 +4,7 @@
   overflow-wrap: normal;
 }
 .markdown .timeline-code-block > .timeline-code-block__diff:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-edge);
   outline-offset: 2px;
 }
 .markdown .timeline-code-block__diff > code {
@@ -21,7 +21,7 @@
 }
 .timeline-markdown-diff__number,
 .timeline-markdown-diff__sign { user-select: none; }
-.timeline-markdown-diff__number { padding-inline: 4px; color: var(--text-faint); text-align: right; }
+.timeline-markdown-diff__number { padding-inline: 4px; color: var(--text-faint); text-align: right; background: var(--surface-sunken); font-variant-numeric: tabular-nums; }
 .timeline-markdown-diff__sign { text-align: center; }
 .timeline-markdown-diff__text { padding-right: 12px; white-space: pre; }
 .timeline-markdown-diff__row--added { background: var(--green-soft); color: var(--green); }

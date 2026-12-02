@@ -3284,6 +3284,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     {conversionDialog && <ProjectConfigurationDialog candidates={conversionDialog.candidates} ownerDocument={conversionDialog.ownerDocument}
       onDecision={conversionDialog.decide} t={t} />}
     <Modal
+      danger
       open={activeFullAccessConfirmation !== undefined}
       ownerDocument={activeFullAccessConfirmation?.ownerDocument}
       title={t("permission.full")}

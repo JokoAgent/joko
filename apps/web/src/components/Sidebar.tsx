@@ -4300,6 +4300,7 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
       </button>
     </div>, document.body)}
     <Modal
+      danger
       open={removeConfirmation}
       title={t("projects.removeTitle", { name: target.name })}
       description={t("projects.removeBody")}

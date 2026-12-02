@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -19,8 +19,8 @@ import { RealPiSystemFixture, REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID } from "./re
 import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess, type OwnedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
 
-const packagedIt = process.platform === "win32" && process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE?.trim()
-  ? it : it.skip;
+const packagedIt = process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE?.trim() ? it : it.skip;
+const windowsPackagedIt = process.platform === "win32" ? packagedIt : it.skip;
 const instructions = "Keep the packaged window evidence in the task.";
 const revisedInstructions = "Use the latest instruction from the other window.";
 const streaming = "Toggle streaming fade-in motion";
@@ -59,7 +59,7 @@ afterEach(async ({ task }) => {
   }
 }, 90_000);
 
-packagedIt("opens an invitation from another node in the packaged guest task and sends its first attributed input", { timeout: 150_000 }, async () => {
+windowsPackagedIt("opens an invitation from another node in the packaged guest task and sends its first attributed input", { timeout: 150_000 }, async () => {
   fixture = await OrchestratorE2eFixture.start({ taskSharing: true, serverId: "packaged-guest-home" });
   const foreign = await RealPiSystemFixture.start({ taskSharing: true });
   try {
@@ -98,7 +98,126 @@ packagedIt("opens an invitation from another node in the packaged guest task and
   } finally { await foreign.close({ removeRoot: true }); }
 });
 
-packagedIt("restores the saved dark backing and maximization when the Windows application starts cold", { timeout: 180_000 }, async () => {
+packagedIt("keeps the native window controls clickable and restores project registration marks after turning off a wallpaper", {
+  timeout: 150_000
+}, async () => {
+  fixture = await OrchestratorE2eFixture.start();
+  const { application, profilePath } = await launchSettingsDesktop();
+  const main = await application.firstWindow({ timeout: 60_000 });
+  main.setDefaultTimeout(30_000);
+  const captureDirectory = process.env.RUNNER_TEMP && join(process.env.RUNNER_TEMP, "joko-web-evidence", "packaged-desktop", "appearance");
+  await pairSettingsDesktop(main, fixture);
+  const card = main.locator(".projects-page .project-card").first();
+  const openProjects = async () => {
+    await main.evaluate(() => { location.hash = "/projects"; });
+    await card.waitFor({ state: "visible", timeout: 30_000 });
+  };
+  const readMarks = () => card.evaluate(element => {
+    const marks = getComputedStyle(element, "::after");
+    return { content: marks.content, pointerEvents: marks.pointerEvents,
+      strokes: marks.backgroundImage.match(/linear-gradient\(/gu)?.length ?? 0,
+      sizes: marks.backgroundSize.split(",").map(size => size.trim()) };
+  });
+  await openProjects();
+  const paperMarks = await readMarks();
+  expect(paperMarks).toEqual({ content: '""', pointerEvents: "none", strokes: 8,
+    sizes: Array.from({ length: 4 }, () => ["9px 1px", "1px 9px"]).flat() });
+  await card.getByRole("button").first().click({ trial: true });
+
+  const nativeWindow = await application.browserWindow(main);
+  const frame = await nativeWindow.evaluate(window => ({
+    id: window.id,
+    buttonPosition: process.platform === "darwin" ? window.getWindowButtonPosition() : null
+  }));
+  await nativeWindow.dispose();
+  expect(await main.locator(".projects-page > .route-header").evaluate(header =>
+    getComputedStyle(header).getPropertyValue("-webkit-app-region"))).toBe("drag");
+  await main.keyboard.press("Tab");
+  const skipLink = main.locator(".skip-link");
+  await skipLink.focus();
+  expect(await skipLink.evaluate(link => {
+    const { x, y, width, height } = link.getBoundingClientRect();
+    return link.matches(":focus-visible") && getComputedStyle(link).outlineStyle === "solid"
+      && link.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  })).toBe(true);
+  const controls = main.locator(".desktop-window-controls > button:nth-last-child(-n + 3)");
+  if (process.platform === "darwin") {
+    expect(await controls.count()).toBe(0);
+    expect(frame.buttonPosition).toEqual({ x: 12, y: 16 });
+    const overlapping = await main.locator('button, a[href], summary, input, select, textarea, [role="button"], [role="separator"], [contenteditable="true"]').evaluateAll(elements =>
+      elements.filter(element => {
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 && rect.left < 78 && rect.top < 46
+          && getComputedStyle(element).visibility === "visible";
+      }).map(element => element.getAttribute("aria-label") ?? element.tagName));
+    expect(overlapping).toEqual([]);
+  } else {
+    expect(await controls.count()).toBe(3);
+    for (const control of await controls.all()) {
+      expect(await control.evaluate(button => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        const style = getComputedStyle(button);
+        return { width, height, radius: style.borderRadius, region: style.getPropertyValue("-webkit-app-region"),
+          receivesHit: button.contains(document.elementFromPoint(x + width / 2, y + height / 2)) };
+      })).toEqual({ width: 28, height: 28, radius: "0px", region: "no-drag", receivesHit: true });
+      await control.click({ trial: true });
+    }
+  }
+
+  if (captureDirectory) {
+    await mkdir(captureDirectory, { recursive: true });
+    await main.screenshot({ path: join(captureDirectory, "projects-keyboard-focus.png"), animations: "disabled" });
+  }
+  const selectedFile = join(profilePath, "project-icon.png");
+  const png = await card.locator(".project-card__icon").screenshot({ path: selectedFile });
+  await main.evaluate(() => { location.hash = "/settings/appearance"; });
+  const wallpaper = main.locator(".wallpaper-settings");
+  const none = wallpaper.getByRole("radio", { name: /^(?:None|无)/u });
+  const custom = wallpaper.getByRole("radio", { name: /^(?:Custom image|自选图片)$/u });
+  const choose = wallpaper.getByRole("button", { name: /^(?:Choose image|选择图片)$/u });
+  await choose.waitFor({ state: "visible" });
+  expect(await none.getAttribute("aria-checked")).toBe("true");
+  const picker = await application.evaluateHandle(({ BrowserWindow, dialog }, { windowId, selectedFile }) => {
+    const owner = BrowserWindow.fromId(windowId);
+    if (!owner) throw new Error("The wallpaper settings window closed before import.");
+    const original = dialog.showOpenDialog;
+    const restore = () => { dialog.showOpenDialog = original; };
+    dialog.showOpenDialog = async (actualOwner: unknown) => {
+      restore();
+      if (actualOwner !== owner || owner.isDestroyed()) throw new Error("The wallpaper picker opened for another window.");
+      return { canceled: false, filePaths: [selectedFile] };
+    };
+    return restore;
+  }, { windowId: frame.id, selectedFile });
+  try {
+    await choose.click();
+    await main.locator('.app[data-wallpaper-active="true"]').waitFor({ state: "visible", timeout: 30_000 });
+    expect(await custom.getAttribute("aria-checked")).toBe("true");
+    const dimensions = await custom.locator(".wallpaper-settings__preview").evaluate(async preview => {
+      const url = /^url\("(joko-wallpaper:\/\/image\/[a-f0-9]{64}\.webp)"\)$/u.exec(getComputedStyle(preview).backgroundImage)?.[1];
+      if (!url) throw new Error("The wallpaper preview has no imported image URL.");
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      return [image.naturalWidth, image.naturalHeight];
+    });
+    expect(dimensions).toEqual([png.readUInt32BE(16), png.readUInt32BE(20)]);
+  } finally {
+    await picker.evaluate(restore => restore());
+    await picker.dispose();
+  }
+  await openProjects();
+  expect((await readMarks()).content).toBe("none");
+  if (captureDirectory) await main.screenshot({ path: join(captureDirectory, "projects-wallpaper.png"), animations: "disabled" });
+  await main.evaluate(() => { location.hash = "/settings/appearance"; });
+  await none.click();
+  await main.locator('.app:not([data-wallpaper-active="true"]) .wallpaper-settings[aria-busy="false"]').waitFor({ state: "visible" });
+  expect(await none.getAttribute("aria-checked")).toBe("true");
+  await openProjects();
+  expect(await readMarks()).toEqual(paperMarks);
+});
+
+windowsPackagedIt("restores the saved dark backing and maximization when the Windows application starts cold", { timeout: 180_000 }, async () => {
   const first = await launchSettingsDesktop();
   const main = await first.application.firstWindow({ timeout: 60_000 });
   const chooseTheme = async (theme: "light" | "dark") => {
@@ -252,7 +371,7 @@ if (-not [JokoDisplayTestWindow]::ShowWindowAsync($nativeWindow, 9)) { throw 'Th
   }
 }
 
-packagedIt("converges conversation settings across real application windows and consumes fresh creation preferences", {
+windowsPackagedIt("converges conversation settings across real application windows and consumes fresh creation preferences", {
   timeout: 240_000
 }, async () => {
   const profile = { ...PI_LIKE_PROFILE, capabilities: [
@@ -575,7 +694,7 @@ packagedIt("converges conversation settings across real application windows and 
   await closeDesktop();
 });
 
-packagedIt("uses the original native CONNECT host after a real file draft blocks complete exit", { timeout: 150_000 }, async () => {
+windowsPackagedIt("uses the original native CONNECT host after a real file draft blocks complete exit", { timeout: 150_000 }, async () => {
   const profile = { ...PI_LIKE_PROFILE, capabilities: [
     ...PI_LIKE_PROFILE.capabilities,
     { key: capabilityNames.workspaceFiles, supported: true as const },
@@ -723,6 +842,7 @@ async function launchSettingsDesktop(existingProfile?: string): Promise<{ readon
   const startupEnvironment = startupEvidence.environment(profilePath);
   desktop = await _electron.launch({
     executablePath,
+    args: process.platform === "linux" && process.env.JOKO_DESKTOP_SMOKE_NO_SANDBOX === "1" ? ["--no-sandbox"] : [],
     env: {
       ...process.env,
       JOKO_DESKTOP_MANAGED_ORCHESTRATOR: "0",
@@ -736,9 +856,16 @@ async function launchSettingsDesktop(existingProfile?: string): Promise<{ readon
   console.info("Packaged settings: Desktop launch returned.");
   const launcherPid = desktop.process().pid;
   if (launcherPid === undefined) throw new Error("Settings Desktop returned no spawned process ID.");
-  desktopIdentity = await readLaunchedWindowsDesktopProcess(launcherPid, executablePath);
-  if (desktopIdentity === undefined || resolve(desktopIdentity.executablePath).toLowerCase() !== executablePath.toLowerCase()) {
-    throw new Error("Settings Desktop launched an unexpected executable.");
+  if (process.platform === "win32") {
+    desktopIdentity = await readLaunchedWindowsDesktopProcess(launcherPid, executablePath);
+    if (desktopIdentity === undefined || resolve(desktopIdentity.executablePath).toLowerCase() !== executablePath.toLowerCase()) {
+      throw new Error("Settings Desktop launched an unexpected executable.");
+    }
+  } else {
+    const owner = await desktop.evaluate(({ app }) => ({ pid: process.pid, executablePath: app.getPath("exe") }));
+    if (owner.pid !== launcherPid || await realpath(owner.executablePath) !== await realpath(executablePath)) {
+      throw new Error("Settings Desktop launched an unexpected executable.");
+    }
   }
   console.info("Packaged settings: owned process confirmed.");
   return { application: desktop, profilePath, startupReceipt: `${startupEnvironment.JOKO_DESKTOP_SMOKE_RESULT}.startup.json` };
@@ -817,6 +944,20 @@ async function personalized(page: Page, prompt: string, fade: boolean, rail: boo
 }
 
 async function closeDesktop(afterFailure = false): Promise<void> {
+  if (process.platform !== "win32" && desktop !== undefined) {
+    const child = desktop.process();
+    if (child.exitCode === null && child.signalCode === null) {
+      await Promise.all([
+        desktop.waitForEvent("close", { timeout: 30_000 }),
+        desktop.evaluate(({ app }, launchedPid) => {
+          if (process.pid !== launchedPid) throw new Error("Settings Desktop cleanup refused a different process.");
+          setTimeout(() => app.exit(0), 50);
+        }, child.pid)
+      ]);
+    }
+    desktop = undefined;
+    return;
+  }
   if (desktopIdentity === undefined) return;
   const original = desktopIdentity;
   const current = await readProcess(original.pid);

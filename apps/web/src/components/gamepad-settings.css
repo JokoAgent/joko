@@ -17,6 +17,6 @@
 .gamepad-settings__sticks { margin-top: 24px; }
 .gamepad-settings__sticks > section { min-width: 0; }
 .gamepad-settings__sticks > section > .select-control { width: 100%; margin-bottom: 8px; }
-.gamepad-settings__stick-preview { width: 88px; height: 88px; margin: 12px auto; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; background: var(--surface-hover); }
-.gamepad-settings__stick-preview span { display: block; width: 18px; height: 18px; background: var(--accent); border-radius: 50%; }
+.gamepad-settings__stick-preview { width: 88px; height: 88px; margin: 12px auto; border-radius: var(--radius-sm); border: 1px solid var(--line); display: grid; place-items: center; background: var(--surface-hover); }
+.gamepad-settings__stick-preview span { display: block; width: 18px; height: 18px; background: var(--accent); border-radius: var(--radius-sm); }
 @media (max-width: 700px) { .gamepad-settings__bindings, .gamepad-settings__sticks { grid-template-columns: minmax(0, 1fr); } }

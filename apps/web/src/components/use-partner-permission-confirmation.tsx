@@ -49,7 +49,7 @@ export function usePartnerPermissionConfirmation(scope: string, available: boole
     setPending(candidate);
   };
   const active = pending?.scope === scope && available ? pending : undefined;
-  const dialog: JSX.Element = <Modal open={active !== undefined} ownerDocument={active?.ownerDocument}
+  const dialog: JSX.Element = <Modal danger open={active !== undefined} ownerDocument={active?.ownerDocument}
     title={t("permission.full")} description={t("permission.fullHelp")} dialogRole="alertdialog" size="small"
     onClose={() => { if (active !== undefined) { retire(active); active.cancel?.(); } }}>
     <div className="risk-confirmation"><div className="risk-confirmation__icon"><ShieldAlert aria-hidden="true" /></div>
