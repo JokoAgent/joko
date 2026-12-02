@@ -42,7 +42,7 @@ export function managedModelMode(model: PiManagedModel): string | undefined {
 
 export function isManagedChatModel(model: PiManagedModel): boolean {
   const mode = managedModelMode(model);
-  return mode === undefined || mode === "chat";
+  return mode === undefined || mode === "chat" || mode === "responses";
 }
 
 export function isManagedSpeechModel(model: PiManagedModel): boolean {

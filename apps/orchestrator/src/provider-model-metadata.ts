@@ -46,6 +46,7 @@ export function publicDiscoveryDefaults(model: PiManagedModel, endpoint: string 
 /** Keep facts separate from the values explicitly declared by the owner. */
 export function refreshDiscoveredModel(model: PiManagedModel, update: PiModelDiscoveryMetadata): PiManagedModel {
   const discoveredMetadata = { ...model.discoveredMetadata, ...update };
+  if (update.efforts !== undefined && update.reasoningOffEffort === undefined) delete discoveredMetadata.reasoningOffEffort;
   if (update.supportsImages === false && update.inputModalities === undefined && discoveredMetadata.inputModalities !== undefined) {
     discoveredMetadata.inputModalities = discoveredMetadata.inputModalities.filter(value => value !== "image");
   }
@@ -82,7 +83,7 @@ export function materializeDiscoveredModel(model: PiManagedModel, metadata = mod
     && !["contextWindowSource", "maxOutputTokensSource", "declaredInputModalities"].includes(field)));
   const levels = metadata.efforts;
   const thinkingLevelMap = levels === undefined ? undefined : Object.fromEntries(
-    thinkingLevels.map(level => [level, levels.includes(level) ? level : null]));
+    thinkingLevels.map(level => [level, levels.includes(level) ? (level === "off" ? metadata.reasoningOffEffort ?? level : level) : null]));
   const reportedInput = metadata.supportsImages === false ? metadata.inputModalities?.filter(value => value !== "image")
     : metadata.supportsImages === true ? [...new Set([...(metadata.inputModalities ?? ["text"]), "image"])] : metadata.inputModalities;
   const input = reportedInput?.filter((value): value is "text" | "image" => value === "text" || value === "image");
@@ -96,7 +97,7 @@ export function materializeDiscoveredModel(model: PiManagedModel, metadata = mod
     ...(metadata.mode === undefined ? {} : { mode: metadata.mode }),
     ...(metadata.contextWindowMax === undefined ? {} : { contextWindowMax: metadata.contextWindowMax }),
     ...(metadata.description === undefined ? {} : { description: metadata.description }),
-    ...(metadata.nativeApi === undefined ? {} : { referenceApi: metadata.nativeApi }),
+    ...(metadata.nativeApi == null ? {} : { referenceApi: metadata.nativeApi }),
     ...(reportedInput === undefined && metadata.supportsImages === undefined ? {} : { input: input?.length ? input : ["text" as const],
       declaredInputModalities: reportedInput ?? ["text"] }),
     ...(metadata.outputModalities === undefined ? {} : { declaredOutputModalities: metadata.outputModalities }),

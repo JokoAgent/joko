@@ -6,6 +6,7 @@ import { isSameOriginModelEndpoint, providerRouteReferencePricing } from "@joko/
 import { piError } from "./errors.js";
 import { openAiDefaultWorkingContext } from "./model-catalog-additions.js";
 import { isManagedChatModel, isManagedSpeechModel } from "./model-purpose.js";
+import { copilotClientHeaders, copilotModelsUrl } from "./copilot-account.js";
 
 export type PiSupportedApi =
   | "anthropic-messages"
@@ -21,10 +22,11 @@ export interface PiModelDiscoveryMetadata {
   readonly contextWindowMax?: number;
   readonly maxOutputTokens?: number;
   readonly description?: string;
-  readonly nativeApi?: PiSupportedApi;
+  readonly nativeApi?: PiSupportedApi | null;
   readonly inputModalities?: readonly string[];
   readonly outputModalities?: readonly string[];
   readonly efforts?: readonly string[];
+  readonly reasoningOffEffort?: "none";
   readonly defaultEffort?: string | null;
   readonly supportsImages?: boolean;
   readonly supportsTools?: boolean;
@@ -326,7 +328,7 @@ export async function provisionManagedCatalog(
       authHeader: provider.authHeader,
       headers: Object.keys(headers).length === 0 ? undefined : headers,
       compat: provider.compat,
-      models: chatModels.map(managedPiModelConfiguration),
+      models: chatModels.map(model => managedPiModelConfiguration(provider, model)),
       modelOverrides: materializeModelOverrides(provider.modelOverrides, secretEnvironmentNames)
     });
 
@@ -684,7 +686,7 @@ export function piProviderModel(provider: PiManagedProvider, model: PiManagedMod
 }
 
 /** Keep Joko-only capability metadata out of Pi's models.json schema. */
-function managedPiModelConfiguration(model: PiManagedModel): Record<string, unknown> {
+function managedPiModelConfiguration(provider: PiManagedProvider, model: PiManagedModel): Record<string, unknown> {
   const {
     mode: _mode,
     supportsFastMode: _supportsFastMode,
@@ -704,9 +706,28 @@ function managedPiModelConfiguration(model: PiManagedModel): Record<string, unkn
     maxOutputTokensSource: _maxOutputTokensSource,
     ...piModel
   } = model;
+  const api = model.api ?? provider.api ?? "openai-completions";
+  const endpoint = (model.baseUrl ?? provider.baseUrl)?.replace(/\/+$/u, "");
+  if (provider.requestPath === undefined && endpoint !== undefined) {
+    if (model.id === "step-5" && api === "anthropic-messages"
+      && /^https:\/\/api\.stepfun\.com(?:\/step_plan)?(?:\/v1)?$/u.test(endpoint)) {
+      // The published Anthropic client appends /v1/messages to the model base.
+      piModel.baseUrl = endpoint.replace(/\/v1$/u, "");
+      piModel.compat = { forceAdaptiveThinking: true, ...provider.compat, ...model.compat };
+      if (piModel.compat.forceAdaptiveThinking === true && model.thinkingLevelMap) {
+        const levels = model.thinkingLevelMap;
+        piModel.thinkingLevelMap = { ...levels,
+          ...(levels.minimal === "minimal" ? { minimal: "low" } : {}),
+          ...(levels.xhigh === "xhigh" ? { xhigh: "max" } : {}) };
+      }
+    } else if (api === "openai-completions" && /^https:\/\/generativelanguage\.googleapis\.com\/v1(?:beta)?\/openai$/u.test(endpoint)) {
+      piModel.compat = { supportsStore: false, ...provider.compat, ...model.compat };
+    }
+  }
   const contextWindow = model.contextWindow ?? 128_000;
   return compactObject({
     ...piModel,
+    ...(provider.requestPath === undefined && copilotModelsUrl(endpoint) ? { headers: copilotClientHeaders(provider.headers) } : {}),
     contextWindow,
     maxTokens: piModelOutputTokenLimit(model.maxTokens, contextWindow)
   });
@@ -721,7 +742,7 @@ function validateModelDiscoveryMetadata(model: PiManagedModel): void {
   if (metadata === undefined) return;
   if (!hasPlainObjectPrototype(metadata) || model.metadataOverrides === undefined) invalid();
   const keys = ["mode", "name", "contextWindow", "contextWindowMax", "maxOutputTokens", "description", "nativeApi", "inputModalities",
-    "outputModalities", "efforts", "defaultEffort", "supportsImages", "supportsTools", "supportsFastMode"];
+    "outputModalities", "efforts", "reasoningOffEffort", "defaultEffort", "supportsImages", "supportsTools", "supportsFastMode"];
   if (Object.keys(metadata).some(key => !keys.includes(key))) invalid();
   if (metadata.mode !== undefined && (typeof metadata.mode !== "string" || !/^[a-z][a-z0-9_]{0,63}$/u.test(metadata.mode))) invalid();
   for (const value of [metadata.contextWindow, metadata.contextWindowMax, metadata.maxOutputTokens]) if (value !== undefined && !isPositiveSafeInteger(value)) invalid();
@@ -730,7 +751,8 @@ function validateModelDiscoveryMetadata(model: PiManagedModel): void {
     if (value !== undefined && (!Array.isArray(value) || value.length > 16 || new Set(value).size !== value.length
       || value.some(item => typeof item !== "string" || !/^[a-z][a-z0-9_]{0,63}$/u.test(item)))) invalid();
   }
-  if (metadata.nativeApi !== undefined && !["anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai"].includes(metadata.nativeApi)) invalid();
+  if (metadata.nativeApi != null && !["anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai"].includes(metadata.nativeApi)) invalid();
+  if (metadata.reasoningOffEffort !== undefined && metadata.reasoningOffEffort !== "none") invalid();
   for (const value of [metadata.supportsImages, metadata.supportsTools, metadata.supportsFastMode]) if (value !== undefined && typeof value !== "boolean") invalid();
   if (metadata.defaultEffort !== undefined && metadata.defaultEffort !== null
     && !["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(metadata.defaultEffort)) invalid();

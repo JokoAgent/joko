@@ -5,6 +5,8 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { subscriptionFingerprint, subscriptionPrincipal } from "@joko/core";
 
 import {
+  copilotClientHeaders,
+  copilotModelsUrl,
   provisionManagedCatalog,
   isManagedChatModel,
   isManagedSpeechModel,
@@ -1866,6 +1868,7 @@ export class ProviderCatalogManager {
         return undefined;
       }
     }
+    if (entry.requestPath === undefined && copilotModelsUrl(baseUrl)) Object.assign(headers, copilotClientHeaders(headers));
     let authorization: string | undefined;
     if (secret !== undefined) {
       if (!video && api === "anthropic-messages" && entry.provider.authHeader !== true) {
@@ -2608,8 +2611,6 @@ export class ProviderCatalogManager {
     }
     return this.#mutate(async () => {
       const generation = this.#generation;
-      let usesOpenCodeGoResponses = false;
-      let usesPublicDefaults = false;
       const entries = [...this.#entries.values()].flatMap((entry): ManagedProviderEntry[] => {
         if (
           entry.backendId !== this.#nativeBackendId || !entry.enabled
@@ -2622,9 +2623,7 @@ export class ProviderCatalogManager {
           && input.modelEnabled?.(entry.provider.id, model.id) !== false).flatMap((model): PiManagedModel[] => {
             const projected = this.#publicModelDefaults(entry, model, "pi");
             if (!isManagedChatModel(projected)) return [];
-            usesPublicDefaults ||= projected !== model;
             if (model !== responsesModel) return [projected];
-            usesOpenCodeGoResponses = true;
             return [{ ...projected, api: "openai-responses" }];
           });
         return models.length === 0 ? [] : [{ ...entry, provider: { ...entry.provider, requestPath: entry.requestPath, models } }];
@@ -2641,12 +2640,13 @@ export class ProviderCatalogManager {
       }
       try {
         await mkdir(input.snapshotsRoot, { recursive: true, mode: 0o700 });
-        // A generation materialized by an earlier build remains immutable.
-        const snapshotName = `generation-${generation}${usesOpenCodeGoResponses ? "-opencode-go-responses" : ""}${usesPublicDefaults ? "-public-defaults" : ""}`;
-        const finalPath = join(input.snapshotsRoot, snapshotName);
-        const temporary = join(input.snapshotsRoot, `.${snapshotName}-${randomUUID()}.tmp`);
+        const temporary = join(input.snapshotsRoot, `.generation-${generation}-${randomUUID()}.tmp`);
+        let finalPath: string;
         try {
           await provisionManagedCatalog(temporary, entries.map((entry) => entry.provider), input.settings ?? {});
+          // One catalog generation can serve different model grants and native settings.
+          const digest = await piSnapshotDigest(temporary);
+          finalPath = join(input.snapshotsRoot, `generation-${generation}-${digest}`);
           await writeFile(join(temporary, "joko-generation.json"), JSON.stringify({
             format: 1,
             generation,
@@ -2657,10 +2657,10 @@ export class ProviderCatalogManager {
             await rename(temporary, finalPath);
           } catch (error) {
             if (!(await pathExists(finalPath))) throw error;
-            await assertProviderSnapshot(finalPath, generation);
             await rm(temporary, { recursive: true, force: true });
           }
           await assertProviderSnapshot(finalPath, generation);
+          if (await piSnapshotDigest(finalPath) !== digest) throw new Error("Stored Pi snapshot contents have changed.");
         } catch (error) {
           await rm(temporary, { recursive: true, force: true }).catch(() => undefined);
           throw error;
@@ -3462,6 +3462,11 @@ function samePath(left: string, right: string): boolean {
 
 async function pathExists(path: string): Promise<boolean> {
   try { await lstat(path); return true; } catch (error) { if (isMissing(error)) return false; throw error; }
+}
+
+async function piSnapshotDigest(path: string): Promise<string> {
+  const [models, settings] = await Promise.all([readFile(join(path, "models.json")), readFile(join(path, "settings.json"))]);
+  return createHash("sha256").update(models).update("\0").update(settings).digest("hex");
 }
 
 async function assertProviderSnapshot(path: string, generation: number): Promise<void> {

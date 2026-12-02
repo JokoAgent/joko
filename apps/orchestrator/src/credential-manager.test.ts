@@ -1102,6 +1102,16 @@ describe("ProviderCatalogManager", () => {
     expect(modelsFile).toContain("$BYOM_API_KEY");
     expect(modelsFile).not.toContain("byom-secret-value");
     expect(snapshot.environment).toEqual({ BYOM_API_KEY: "byom-secret-value" });
+    const snapshotsRoot = join(root, "provider-snapshots");
+    const restricted = await providers.createPiGenerationSnapshot({ snapshotsRoot, modelEnabled: () => false });
+    expect(restricted.catalogGeneration).toBe(snapshot.catalogGeneration);
+    expect(JSON.parse(await readFile(join(restricted.agentHome, "models.json"), "utf8")).providers).toEqual({});
+    expect(restricted.environment).toEqual({});
+    const settings = { retry: { enabled: false } };
+    const changed = await providers.createPiGenerationSnapshot({ snapshotsRoot, settings });
+    expect(JSON.parse(await readFile(join(changed.agentHome, "settings.json"), "utf8")).retry.enabled).toBe(false);
+    expect((await providers.createPiGenerationSnapshot({ snapshotsRoot, settings })).agentHome).toBe(changed.agentHome);
+    expect(await readFile(join(snapshot.agentHome, "models.json"), "utf8")).toBe(modelsFile);
     expect(providers.get("pi", "byom").authenticationState).toBe("authenticated");
     expect(stringify(store.listSettings())).not.toContain("byom-secret-value");
     const reloaded = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { modelTokenPricesAt } from "@joko/core";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import {
   piModelOutputTokenLimit,
@@ -12,6 +13,63 @@ import {
 import { mkdtemp } from "./test-paths.js";
 
 describe("managed Pi catalog", () => {
+  it("provisions Responses chat and applies adaptive effort only on official StepFun Messages routes", async () => {
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-route-effort-"));
+    const step = { id: "step-5", reasoning: true, thinkingLevelMap: { minimal: "minimal", low: "low", high: "high", xhigh: "xhigh" },
+      compat: { supportsLongCacheRetention: false } };
+    const configured = { id: "step", api: "anthropic-messages" as const, baseUrl: "https://api.stepfun.com", keyless: true,
+      models: [step, { ...step, id: "other" }, { id: "responses", mode: "responses" }] };
+    const result = await provisionManagedCatalog(home, [configured,
+      { ...configured, id: "plan", models: [{ ...step, baseUrl: "https://api.stepfun.com/step_plan/v1/", thinkingLevelMap: { minimal: null, xhigh: null } }] },
+      { ...configured, id: "custom-path", requestPath: "/custom" },
+      { ...configured, id: "relay", baseUrl: "https://relay.example/v1" },
+      { ...configured, id: "other-endpoint", baseUrl: "https://api.stepfun.com/custom" },
+      { ...configured, id: "other-api", api: "openai-completions" }]);
+    const { providers } = JSON.parse(await readFile(join(home, "models.json"), "utf8"));
+    expect(result.models.some(model => model.providerId === "step" && model.modelId === "responses")).toBe(true);
+    expect(providers.step.models[0]).toMatchObject({ compat: { forceAdaptiveThinking: true, supportsLongCacheRetention: false },
+      thinkingLevelMap: { minimal: "low", low: "low", high: "high", xhigh: "max" } });
+    expect(providers.plan.models[0]).toMatchObject({ compat: { forceAdaptiveThinking: true }, thinkingLevelMap: { minimal: null, xhigh: null } });
+    expect(providers.step.models[1].compat).not.toHaveProperty("forceAdaptiveThinking");
+    for (const id of ["custom-path", "relay", "other-endpoint", "other-api"]) {
+      expect(providers[id].models[0]).toMatchObject(step);
+      expect(providers[id].models[0].compat).not.toHaveProperty("forceAdaptiveThinking");
+    }
+    const runtime = await ModelRuntime.create({ modelsPath: join(home, "models.json"), modelsStorePath: join(home, "library"),
+      allowModelNetwork: false, refreshOnCreate: false,
+      credentials: { read: async () => undefined, list: async () => [], modify: async () => undefined, delete: async () => {} } });
+    const requests: { url: string; thinking: unknown; output_config: unknown }[] = [];
+    for (const [provider, level] of [["step", "xhigh"], ["plan", "high"]] as const) {
+      await runtime.completeSimple(runtime.getModel(provider, step.id)!, { messages: [{ role: "user", content: "test", timestamp: 1 }] },
+        { env: result.keylessEnvironment, reasoning: level, fetch: async (input, init) => {
+          const request = new Request(input, init), body = await request.json() as { thinking: unknown; output_config: unknown };
+          const url = new URL(request.url);
+          requests.push({ url: url.origin + url.pathname, thinking: body.thinking, output_config: body.output_config });
+          return Response.json({ error: { message: "Captured request" } }, { status: 400 });
+        } });
+    }
+    expect(requests).toEqual([
+      { url: "https://api.stepfun.com/v1/messages", thinking: expect.objectContaining({ type: "adaptive" }), output_config: { effort: "max" } },
+      { url: "https://api.stepfun.com/step_plan/v1/messages", thinking: expect.objectContaining({ type: "adaptive" }), output_config: { effort: "high" } }
+    ]);
+  });
+
+  it("materializes Google Chat storage and Copilot client headers only for the selected official endpoint", async () => {
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-client-compat-"));
+    const google = { id: "google-chat", api: "openai-completions" as const, keyless: true, baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+      models: [{ id: "live" }, { id: "custom", baseUrl: "https://generativelanguage.googleapis.com/custom" },
+        { id: "owner", compat: { supportsStore: true } }] };
+    await provisionManagedCatalog(home, [google, { ...google, id: "custom-route", requestPath: "/custom" },
+      { ...google, id: "copilot", baseUrl: "https://api.enterprise.githubcopilot.com", headers: { "User-Agent": { env: "CUSTOM_AGENT" } },
+        models: [{ id: "live" }, { id: "custom", baseUrl: "https://api.enterprise.githubcopilot.com/custom" }] }]);
+    const { providers } = JSON.parse(await readFile(join(home, "models.json"), "utf8"));
+    expect(providers["google-chat"].models.map((model: { compat?: { supportsStore?: boolean } }) => model.compat?.supportsStore)).toEqual([false, undefined, true]);
+    expect(providers["custom-route"].models[0]).not.toHaveProperty("compat");
+    expect(providers.copilot.models[0].headers).toMatchObject({ "copilot-integration-id": "vscode-chat" });
+    expect(providers.copilot.models[0].headers).not.toHaveProperty("user-agent");
+    expect(providers.copilot.models[1]).not.toHaveProperty("headers");
+  });
+
   it("keeps configured speech models outside the native chat catalog and strips the declared purpose", async () => {
     const home = await mkdtemp(join(tmpdir(), "joko-pi-model-purpose-"));
     const result = await provisionManagedCatalog(home, [{ id: "mixed", models: [

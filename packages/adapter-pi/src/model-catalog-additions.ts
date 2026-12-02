@@ -180,6 +180,15 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
       });
     }
     if (["github-copilot", "google", "google-vertex", "opencode", "vercel-ai-gateway"].includes(provider.id)) {
+      if (provider.id === "github-copilot") return native.map(model => {
+        if (exactBaseUrl(model.baseUrl) !== routes["github-copilot"].baseUrl) return model;
+        if (model.api === "openai-completions" && ["gemini-3.8-flash", "gemini-4-argon", "kimi-k3"].includes(model.id)) {
+          const kimi = model.id === "kimi-k3";
+          return exactModel(model, { thinkingLevelMap: { off: null, minimal: null, low: "low", medium: kimi ? null : "medium",
+            high: "high", xhigh: null, max: kimi ? "max" : null } });
+        }
+        return model.id === "gemini-3.8-flash" ? exactModel(model, { thinkingLevelMap: { ...model.thinkingLevelMap, minimal: null } }) : model;
+      });
       return native.map(model => ["gemini-3.8-flash", "google/gemini-3.8-flash"].includes(model.id)
         && exactBaseUrl(model.baseUrl) === routes[provider.id as keyof typeof routes].baseUrl
         ? exactModel(model, { thinkingLevelMap: { ...model.thinkingLevelMap, minimal: null } }) : model);

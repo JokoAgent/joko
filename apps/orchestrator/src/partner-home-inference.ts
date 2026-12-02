@@ -30,7 +30,15 @@ export class PartnerHomeInference {
     const providers: Record<string, unknown> = {};
     for (const [providerId, provider] of Object.entries(original.providers ?? {})) {
       const models = (provider.models ?? []).filter(model => typeof model.id === "string" && this.available(context.target.backendId, providerId, model.id))
-        .map(model => Object.fromEntries(MODEL_KEYS.filter(key => model[key] !== undefined).map(key => [key, model[key]])));
+        .map(model => {
+          const safe = Object.fromEntries(MODEL_KEYS.filter(key => model[key] !== undefined).map(key => [key, model[key]]));
+          if (model.compat && typeof model.compat === "object") {
+            const flags = Object.entries(model.compat).filter(([key, value]) => typeof value === "boolean"
+              && ["forceAdaptiveThinking", "supportsStore"].includes(key));
+            if (flags.length) safe.compat = Object.fromEntries(flags);
+          }
+          return safe;
+        });
       if (!models.length) continue;
       const first = this.options.providers.get(context.target.backendId, providerId).provider;
       providers[providerId] = { api: first.api, apiKey: "$JOKO_PI_MCP_TOKEN", authHeader: true,
@@ -75,7 +83,8 @@ export class PartnerHomeInference {
     assertCurrent();
     const base = new URL(route.baseUrl.endsWith("/") ? route.baseUrl : `${route.baseUrl}/`);
     const suffix = input.path.endsWith("/compact") ? "/compact" : input.path.endsWith("/count_tokens") ? "/count_tokens" : "";
-    const endpoint = route.requestPath === undefined ? new URL(input.path.replace(/^\//u, ""), base)
+    const path = route.api === "anthropic-messages" && base.pathname.endsWith("/v1/") ? input.path.replace(/^\/v1\//u, "/") : input.path;
+    const endpoint = route.requestPath === undefined ? new URL(path.slice(1), base)
       : new URL(`${route.requestPath.replace(/\/$/u, "")}${suffix}`, base.origin);
     if (endpoint.origin !== base.origin) throw new Error("Invalid model endpoint.");
     const headers = new Headers({ "content-type": "application/json", accept: "text/event-stream, application/json" });

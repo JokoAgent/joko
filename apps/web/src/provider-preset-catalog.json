@@ -225,9 +225,9 @@
     ["claude-sonnet-5.5","Claude Sonnet 5.5",1000000,128000,true,true,["off","minimal","low","medium","high","xhigh","max"]]
   ]},
   {"source":"github-copilot","endpoint":"https://api.individual.githubcopilot.com","api":"openai-completions","models":[
-    ["gemini-3.8-flash","Gemini 3.8 Flash",1000000,64000,true,true,["off","minimal","low","medium","high"]],
-    ["gemini-4-argon","Gemini 4 Argon",1048576,65536,true,true,["off","minimal","low","medium","high"]],
-    ["kimi-k3","Kimi K3",1048576,131072,true,true,["off","minimal","low","medium","high"]]
+    ["gemini-3.8-flash","Gemini 3.8 Flash",1000000,64000,true,true,["low","medium","high"]],
+    ["gemini-4-argon","Gemini 4 Argon",1048576,65536,true,true,["low","medium","high"]],
+    ["kimi-k3","Kimi K3",1048576,131072,true,true,["low","high","max"]]
   ]},
   {"source":"github-copilot","endpoint":"https://api.individual.githubcopilot.com","api":"openai-responses","models":[
     ["gpt-5.3-codex","GPT-5.3 Codex",1000000,128000,true,true,["minimal","low","medium","high","xhigh"],{"minimal":"low"}],
