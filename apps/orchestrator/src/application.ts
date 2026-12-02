@@ -1428,6 +1428,8 @@ export async function createOrchestratorApplication(
     new SchedulerToolBridgeProvider({
       store,
       coordinator: () => schedulerForBridgeTools,
+      dedicatedSessions: () => sessionHostForHelperTools && sessionWorktrees ? { host: sessionHostForHelperTools, worktrees: sessionWorktrees,
+        groupSession: id => partnerStore.getSessionLink(id)?.role === "group" } : undefined,
       hookScripts: scheduleHookScripts,
       runNotifications: scheduleRunNotifications
     })
