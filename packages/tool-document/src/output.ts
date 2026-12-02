@@ -105,7 +105,7 @@ export async function publishDocumentOutput(input: {
     approved?.assertCurrent();
   };
   assertCurrent();
-  const result = await invokeWriter(request, input.signal, approved === undefined ? undefined : assertCurrent);
+  const result = await invokeWriter(request, input.signal, assertCurrent);
   if (!result.ok) throw new DocumentOutputError(result.code, result.message);
   assertCurrent();
   const realPath = await fs.realpath(path).catch(() => {
@@ -127,7 +127,7 @@ export async function publishDocumentOutput(input: {
     bytes: readback.byteLength, sha256, existingTarget: result.existingTarget };
 }
 
-async function invokeWriter(request: WriterRequest, signal: AbortSignal | undefined, authorizeCommit?: () => void): Promise<WriterResult> {
+async function invokeWriter(request: WriterRequest, signal: AbortSignal | undefined, authorizeCommit: () => void): Promise<WriterResult> {
   const ownFile = fileURLToPath(import.meta.url);
   const sourceMode = ownFile.endsWith(".ts");
   const writerFile = resolve(dirname(ownFile), sourceMode ? "output-child.ts" : "output-child.js");
@@ -175,9 +175,7 @@ async function invokeWriter(request: WriterRequest, signal: AbortSignal | undefi
       if (!message || typeof message !== "object") return;
       if ("checkApproval" in message && message.checkApproval === true) {
         let approved = false;
-        if (authorizeCommit !== undefined) {
-          try { authorizeCommit(); approved = true; } catch { /* The writer retires its staging file. */ }
-        }
+        try { authorizeCommit(); approved = true; } catch { /* The writer retires its staging file. */ }
         if (!finished && child.connected) child.send({ approved }, error => {
           if (error) finish(undefined, new DocumentOutputError("OUTPUT_FAILED", "Document writer approval could not be delivered."));
         });

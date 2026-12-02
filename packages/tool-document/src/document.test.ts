@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -108,4 +109,21 @@ it("publishes only to the exact approved directory and verifies its identity bef
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
+});
+
+it("preserves the workspace document when its owner is retired after staging", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-document-retired-"));
+  try {
+    const path = join(root, "report.docx");
+    const previous = Buffer.from("original document");
+    await writeFile(path, previous);
+    await expect(publishDocumentOutput({
+      root, outPath: "report.docx", bytes: Buffer.from("new document"), overwrite: true,
+      assertCurrent: () => {
+        if (readdirSync(root).some(name => name.endsWith(".tmp"))) throw new Error("The document run ended.");
+      }
+    })).rejects.toMatchObject({ code: "PATH_NOT_ALLOWED" });
+    expect(await readFile(path)).toEqual(previous);
+    expect(readdirSync(root)).toEqual(["report.docx"]);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

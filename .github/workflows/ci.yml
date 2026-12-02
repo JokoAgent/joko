@@ -494,6 +494,9 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/computer-tool-bridge.test.ts
           pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/provider.test.ts
           pnpm --filter @joko/tool-android exec vitest run --reporter=verbose src/runtime.test.ts src/resolver.test.ts
+      - name: Verify document publication after a workspace or external grant changes
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts -t 'publishes only to the exact approved directory|preserves the workspace document'
       - name: Check native output limits, empty replies and owner continuations
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
