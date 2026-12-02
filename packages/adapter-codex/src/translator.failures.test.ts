@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { JsonObject, JsonValue } from "./protocol.js";
 import { CodexEventTranslator, createTranslatorState } from "./translator.js";
+import { codexRejectedTurnKind } from "./rejected-turn-retry.js";
 
 const privateData = { message: "Authorization: Bearer sk-private-value C:\\private\\project /home/private/project 429 too many requests",
   additionalDetails: "private upstream response body", response: { token: "private-token", path: "/private/account" } };
@@ -26,6 +27,21 @@ const failures: readonly [string, JsonValue, string][] = [
 ];
 
 describe("native failure signals at the public event boundary", () => {
+  it("recognizes the legacy native capacity rejection without replaying ambiguous diagnostics", () => {
+    const capacity = "Selected model is at capacity. Please try a different model.";
+    const legacy: JsonObject[] = [{ message: capacity }, { codexErrorInfo: "other", message: "rate limit exceeded: The engine is currently overloaded" }];
+    for (const error of legacy) {
+      expect(codexRejectedTurnKind(error)).toBe("capacity");
+      expect(new CodexEventTranslator().translate("error", { error }, createTranslatorState()))
+        .toMatchObject([{ type: "error", error: { code: "UPSTREAM_OVERLOADED" } }]);
+    }
+    const ambiguous: JsonObject[] = [{ message: `Tool printed: ${capacity}` }, { message: capacity, codexErrorInfo: "badRequest" },
+      { message: capacity, codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 529 } } }];
+    for (const error of ambiguous) {
+      expect(codexRejectedTurnKind(error)).toBeUndefined();
+    }
+  });
+
   it("ends only received items from the failed sample while the original native turn continues", () => {
     const translator = new CodexEventTranslator(), state = createTranslatorState("thread");
     state.activeTurnId = "turn";

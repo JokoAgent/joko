@@ -189,6 +189,7 @@ export class FakeCodexAppServer {
   #nextThread = 1;
   #nextTurn = 1;
   readonly #loadedThreadIds = new Set<string>();
+  readonly #meteredTurnIds = new Set<string>();
 
   createTransport(): ScriptedRpcTransport {
     this.#loadedThreadIds.clear();
@@ -219,11 +220,13 @@ export class FakeCodexAppServer {
     await transport.emitNotification("item/started", { threadId, turnId, item, startedAtMs: Date.now() });
     await transport.emitNotification("item/agentMessage/delta", { threadId, turnId, itemId: item.id, delta: text });
     await transport.emitNotification("item/completed", { threadId, turnId, item, completedAtMs: Date.now() });
+    this.#meteredTurnIds.add(turnId);
+    const meteredTurns = thread.turns.filter(entry => this.#meteredTurnIds.has(String(entry["id"]))).length;
     await transport.emitNotification("thread/tokenUsage/updated", {
       threadId,
       turnId,
       tokenUsage: {
-        total: tokenUsage(7, 3),
+        total: tokenUsage(7 * meteredTurns, 3 * meteredTurns),
         last: tokenUsage(7, 3),
         modelContextWindow: 128_000
       }

@@ -15,6 +15,28 @@ function latestRun(effects: CodexNativeTaskEffects) {
 }
 
 describe("CodexNativeTaskProjection", () => {
+  it("counts independent child requests and missed frames once, without the fork parent's history or cached input twice", () => {
+    let tasks = projection();
+    const spawn = delegatedSpawn("spawn", "child", "running");
+    tasks.observeRootNotification("item/completed", { item: spawn });
+    const counters = (inputTokens: number, outputTokens: number, cachedInputTokens: number, cacheWriteInputTokens: number) =>
+      ({ inputTokens, outputTokens, cachedInputTokens, cacheWriteInputTokens, totalTokens: inputTokens + outputTokens });
+    const last = counters(10, 5, 3, 2), first = counters(100, 50, 30, 20), later = counters(130, 65, 36, 24);
+    const observe = (total: typeof first) => tasks.observeDescendantNotification("child", "thread/tokenUsage/updated", { tokenUsage: { total, last } });
+    expect(latestRun(observe(first))?.usage).toMatchObject({ inputTokens: 5, outputTokens: 5, cacheReadTokens: 3, cacheWriteTokens: 2, totalTokens: 15 });
+    const run = latestRun(observe(later))!;
+    expect(run.usage).toMatchObject({ inputTokens: 25, outputTokens: 20, cacheReadTokens: 9, cacheWriteTokens: 6, totalTokens: 60 });
+    expect(observe(later).emissions).toEqual([]);
+    expect(observe(first).emissions).toEqual([]);
+    const child = run.children![0]!;
+    tasks = new CodexNativeTaskProjection({ sessionId: "session-one", rootThreadId: "root-thread",
+      readStoredUsage: () => new Map([[run.id, new Map([[child.id, child.usage!]])]]) });
+    tasks.seed(taskHistory(spawn));
+    expect(observe(later).emissions).toEqual([]);
+    expect(latestRun(observe(counters(140, 70, 39, 26)))?.usage)
+      .toMatchObject({ inputTokens: 30, outputTokens: 25, cacheReadTokens: 12, cacheWriteTokens: 8, totalTokens: 75 });
+  });
+
   it("discovers history without replacing newer child completion with an old spawn snapshot", () => {
     const tasks = projection();
     const spawn = delegatedSpawn("retained-spawn", "child-one", "running");

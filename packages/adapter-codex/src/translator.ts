@@ -35,6 +35,7 @@ import {
   type ScalarCommandApprovalDecision
 } from "./protocol.js";
 import { CODEX_FILE_CHANGE_FALLBACK, projectCodexFileApproval, projectCodexFileChanges } from "./file-change.js";
+import { codexTokenCounts, codexTokenKeys, finiteToken } from "./token-usage.js";
 
 export interface ResolvedBlob {
   readonly data: Uint8Array;
@@ -526,6 +527,9 @@ export class CodexEventTranslator {
       case "thread/tokenUsage/updated": {
         const record = objectValue(params, "token usage");
         const usage = usageFromNotification(record, state.observedFastMode);
+        const previous = state.usage?.threadId === record["threadId"] ? state.usage?.snapshot : undefined;
+        if (previous !== undefined ? codexTokenKeys.every(key => usage[key] <= previous[key])
+          : codexTokenKeys.every(key => usage.lastRequestTokens[key] === 0)) return [];
         state.usage = {
           snapshot: usage,
           threadId: typeof record["threadId"] === "string" ? record["threadId"] : undefined,
@@ -596,14 +600,14 @@ export class CodexEventTranslator {
         if (record["threadId"] === state.threadId && state.samplingItems.get(item.id) === record["turnId"]) state.samplingItems.delete(item.id);
         const text = typeof item["text"] === "string" ? safeText(item["text"], 1024 * 1024) : "";
         const observed = state.usage;
-        const usage = observed?.threadId !== undefined && observed.turnId !== undefined
+        const snapshot = observed?.threadId !== undefined && observed.turnId !== undefined
           && observed.threadId === record["threadId"] && observed.turnId === record["turnId"] ? observed.snapshot : undefined;
         return [{
           type: "message_complete",
           role: "assistant",
           blocks: [{ kind: "text", text }],
           nativeHistory: { identity: { entryId: item.id } },
-          ...(usage === undefined ? {} : { usage })
+          ...(snapshot === undefined ? {} : { usage: messageUsage(snapshot) })
         }];
       }
       case "commandExecution": {
@@ -888,21 +892,17 @@ function toolResult(item: NativeThreadItem, state: TranslatorState, output: stri
   };
 }
 
-function usageFromNotification(record: JsonObject, observedFastMode: boolean | "ultrafast" | undefined): UsageSnapshot {
+function messageUsage({ lastRequestTokens: _receipt, ...usage }: UsageSnapshot): UsageSnapshot {
+  return usage;
+}
+
+function usageFromNotification(record: JsonObject, observedFastMode: boolean | "ultrafast" | undefined): UsageSnapshot & Required<Pick<UsageSnapshot, "lastRequestTokens">> {
   const tokenUsage = objectValue(record["tokenUsage"], "thread token usage");
   const last = objectValue(tokenUsage["last"], "last token usage");
   const total = objectValue(tokenUsage["total"], "total token usage");
-  const totalInputTokens = finiteToken(total["inputTokens"]);
-  const outputTokens = finiteToken(total["outputTokens"]);
-  const cacheReadTokens = finiteToken(total["cachedInputTokens"]);
-  const cacheWriteTokens = finiteToken(total["cacheWriteInputTokens"]);
-  const inputTokens = Math.max(0, totalInputTokens - cacheReadTokens - cacheWriteTokens);
   return {
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheWriteTokens,
-    totalTokens: finiteToken(total["totalTokens"]) || totalInputTokens + outputTokens,
+    ...codexTokenCounts(total),
+    lastRequestTokens: codexTokenCounts(last),
     contextTokens: finiteToken(last["totalTokens"]),
     ...(finiteToken(tokenUsage["modelContextWindow"]) === 0 ? {} : { contextWindow: finiteToken(tokenUsage["modelContextWindow"]) }),
     pricingContext: {
@@ -911,10 +911,6 @@ function usageFromNotification(record: JsonObject, observedFastMode: boolean | "
     },
     cost: 0
   };
-}
-
-function finiteToken(value: JsonValue | undefined): number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
 type InteractionQuestionField = Extract<InteractionPayload, { readonly kind: "question" }>["fields"][number];

@@ -70,6 +70,7 @@ describe("Codex interaction translation", () => {
     const translator = new CodexEventTranslator();
     const state = createTranslatorState();
     const last = { inputTokens: 272_000, outputTokens: 1_000, cachedInputTokens: 100_000, cacheWriteInputTokens: 2_000, totalTokens: 273_000 };
+    const lastRequestTokens = { inputTokens: 170_000, outputTokens: 1_000, cacheReadTokens: 100_000, cacheWriteTokens: 2_000, totalTokens: 273_000 };
     const first = translator.translate("thread/tokenUsage/updated", {
       threadId: "thread-one", turnId: "turn-one",
       tokenUsage: { total: last, last, modelContextWindow: 872_000 }
@@ -77,7 +78,7 @@ describe("Codex interaction translation", () => {
     expect(first).toEqual([{ type: "usage", usage: {
       inputTokens: 170_000, outputTokens: 1_000, cacheReadTokens: 100_000, cacheWriteTokens: 2_000,
       totalTokens: 273_000, contextTokens: 273_000, contextWindow: 872_000,
-      pricingContext: { inputTokens: 272_000 }, cost: 0
+      pricingContext: { inputTokens: 272_000 }, cost: 0, lastRequestTokens
     } }]);
     state.observedFastMode = true;
     const second = translator.translate("thread/tokenUsage/updated", {
@@ -90,17 +91,21 @@ describe("Codex interaction translation", () => {
     expect(second).toEqual([{ type: "usage", usage: {
       inputTokens: 340_000, outputTokens: 2_000, cacheReadTokens: 200_000, cacheWriteTokens: 4_000,
       totalTokens: 546_000, contextTokens: 273_000, contextWindow: 872_000,
-      pricingContext: { inputTokens: 272_000, fastMode: true }, cost: 0
+      pricingContext: { inputTokens: 272_000, fastMode: true }, cost: 0, lastRequestTokens
     } }]);
     expect(state.usage).toEqual({ threadId: "thread-one", turnId: "turn-two",
       snapshot: second[0]?.type === "usage" ? second[0].usage : undefined });
+    expect(translator.translate("thread/tokenUsage/updated", { threadId: "thread-one", turnId: "stale",
+      tokenUsage: { total: last, last } }, state)).toEqual([]);
+    expect(state.usage?.turnId).toBe("turn-two");
 
     const completion = (threadId: string, turnId: string) => translator.translate("item/completed", {
       threadId, turnId, item: { id: "commentary", type: "agentMessage", text: "Checking the status.", phase: "commentary" }
     }, state)[0];
     expect(completion("thread-one", "turn-three")).not.toHaveProperty("usage");
     expect(completion("other-thread", "turn-two")).not.toHaveProperty("usage");
-    expect(completion("thread-one", "turn-two")).toHaveProperty("usage", state.usage?.snapshot);
+    expect(completion("thread-one", "turn-two")).toMatchObject({ usage: { totalTokens: 546_000 } });
+    expect(completion("thread-one", "turn-two")).not.toHaveProperty("usage.lastRequestTokens");
   });
 
   it("preserves every completed native assistant item as a distinct message boundary", () => {

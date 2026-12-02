@@ -28,6 +28,7 @@ const mountedIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOK
 
 it.each([
   { scenario: "retries an initial capacity rejection", errorInfo: "serverOverloaded", code: "CODEX_CAPACITY_BACKOFF", maxAttempts: 4, result: "retry" },
+  { scenario: "retries a confirmed legacy untagged capacity rejection", errorInfo: null, code: "CODEX_CAPACITY_BACKOFF", maxAttempts: 4, result: "retry" },
   { scenario: "retries an exhausted generic HTTP 429", errorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
     code: "CODEX_RATE_LIMIT_BACKOFF", maxAttempts: 2, result: "retry" },
   { scenario: "stops the original Run during capacity backoff", errorInfo: "serverOverloaded", code: "CODEX_CAPACITY_BACKOFF", maxAttempts: 4, result: "stop" },
@@ -54,12 +55,13 @@ it.each([
     const attemptId = active.run!.activeAttemptId;
     const thread = native.threads.get(threadId)!;
     const first = thread.turns.at(-1)!;
-    const nativeError = { codexErrorInfo: errorInfo, message: "Controlled native rejection." };
+    const nativeError: JsonObject = errorInfo === null ? { message: "Selected model is at capacity. Please try a different model." }
+      : { codexErrorInfo: errorInfo, message: "Controlled native rejection." };
     const transport = native.transport!;
     if (result === "fail" && errorInfo === "serverOverloaded") {
       await transport.emitNotification("item/agentMessage/delta", { threadId, turnId: first["id"]!, itemId: "original-assistant", delta: "Partial output." });
     }
-    await transport.emitNotification("error", { threadId, turnId: first["id"]!, willRetry: false, error: nativeError });
+    await transport.emitNotification("error", { threadId, turnId: first["id"]!, ...(errorInfo === null ? {} : { willRetry: false }), error: nativeError });
     first["status"] = "failed";
     first["error"] = nativeError;
     thread.status = { type: "idle" };
@@ -801,12 +803,14 @@ it("keeps observed usage on the original Codex answer when a completed tool is t
     expect(Array.isArray(originalItems)).toBe(true);
     turn["items"] = [...(Array.isArray(originalItems) ? originalItems : []), assistant, command];
     const sample = { totalTokens: 11, inputTokens: 8, outputTokens: 3, cachedInputTokens: 1, reasoningOutputTokens: 0 };
+    const inherited = { ...sample, totalTokens: 101, inputTokens: 98 };
     await transport.emitNotification("thread/tokenUsage/updated", {
-      threadId, turnId, tokenUsage: { total: sample, last: sample, modelContextWindow: 128_000 }
+      threadId, turnId, tokenUsage: { total: inherited, last: sample, modelContextWindow: 128_000 }
     });
     const originalUsage = (await waitFor(() => clients.run.getRun({ runId }),
       ({ run }) => run?.usage?.usage?.totalTokens === 11n && run.usage.messageId === assistant.id,
       "the exact usage on the original live answer")).run!.usage!;
+    expect(store.summarizeUsageLedger({ ownerId: "orchestrator" })).toMatchObject({ inputTokens: 7, cacheReadTokens: 1, outputTokens: 3, totalTokens: 11 });
     const stop = await submit(clients.operation, connectionId, abortRunMutation(runId));
     expect(stop.state, stop.error?.message).toBe(OperationState.SUCCEEDED);
     expect(transport.requests.filter(request => request.method === "turn/interrupt").map(request => request.params))

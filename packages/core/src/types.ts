@@ -703,6 +703,8 @@ export interface NativeUsageRequest {
 }
 
 export interface UsageSnapshot {
+  /** Latest closed request in a monotonic native thread. Internal Adapter/Host accounting evidence. */
+  readonly lastRequestTokens?: Pick<NativeUsageRequest, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "totalTokens">;
   /** Native accounting-stream provenance for the Adapter/Host port, never a service Run total. */
   readonly nativeAccounting?: {
     readonly sourceId: string;

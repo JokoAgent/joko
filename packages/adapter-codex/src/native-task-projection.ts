@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   type EventPayload,
+  type NativeSubagentUsageByRun,
   type PublicError,
   type SubagentActivityEntry,
   type SubagentChildRun,
@@ -11,6 +12,7 @@ import {
 } from "@joko/core";
 import { isJsonObject, type JsonObject, type JsonValue, type NativeThread } from "./protocol.js";
 import { safeText } from "./translator.js";
+import { codexTokenCounts, codexTokenKeys } from "./token-usage.js";
 
 const MAXIMUM_RUNS = 2_048;
 const MAXIMUM_CHILDREN = 4_096;
@@ -79,6 +81,7 @@ interface RunRecord {
   endedAt?: number;
   error?: PublicError;
   terminalLatch?: "failed" | "stopped";
+  closedThreadRequest?: SubagentUsage["closedThreadRequest"];
   assignmentEmitted: boolean;
 }
 
@@ -99,6 +102,8 @@ export class CodexNativeTaskProjection {
   #providerId: string;
   #fallbackModelId: string | undefined;
   #fallbackThinkingLevel: string | undefined;
+  readonly #readStoredUsage?: () => NativeSubagentUsageByRun;
+  #storedUsage?: NativeSubagentUsageByRun;
   readonly #now: () => number;
   readonly #runs = new Map<string, RunRecord>();
   readonly #children = new Map<string, ChildLocation>();
@@ -110,6 +115,7 @@ export class CodexNativeTaskProjection {
     readonly providerId?: string;
     readonly modelId?: string;
     readonly thinkingLevel?: string;
+    readonly readStoredUsage?: () => NativeSubagentUsageByRun;
     readonly now?: () => number;
   }) {
     this.#sessionId = options.sessionId;
@@ -117,6 +123,7 @@ export class CodexNativeTaskProjection {
     this.#providerId = options.providerId ?? "openai";
     this.#fallbackModelId = options.modelId;
     this.#fallbackThinkingLevel = options.thinkingLevel;
+    this.#readStoredUsage = options.readStoredUsage;
     this.#now = options.now ?? Date.now;
   }
 
@@ -227,6 +234,7 @@ export class CodexNativeTaskProjection {
     readonly rootRunIds: ReadonlySet<string>;
   } {
     const history = new CodexNativeTaskProjection({
+      readStoredUsage: () => this.#storedUsage ??= this.#readStoredUsage?.() ?? new Map(),
       sessionId: this.#sessionId, rootThreadId: this.#rootThreadId, providerId: this.#providerId,
       modelId: this.#fallbackModelId, thinkingLevel: this.#fallbackThinkingLevel, now: this.#now
     });
@@ -361,20 +369,25 @@ export class CodexNativeTaskProjection {
     if (location === undefined) return emptyEffects();
     const tokenUsage = isJsonObject(params["tokenUsage"]) ? params["tokenUsage"] : undefined;
     const last = isJsonObject(tokenUsage?.["last"]) ? tokenUsage["last"] : undefined;
-    if (last === undefined) return emptyEffects();
-    const inputTokens = token(last["inputTokens"]);
-    const outputTokens = token(last["outputTokens"]);
-    const cacheReadTokens = token(last["cachedInputTokens"]);
-    const cacheWriteTokens = token(last["cacheWriteInputTokens"]);
-    const totalTokens = token(last["totalTokens"]);
-    location.child.usage = {
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      cacheWriteTokens,
-      totalTokens: totalTokens || inputTokens + outputTokens,
-      toolUses: location.child.toolUses
-    };
+    const total = isJsonObject(tokenUsage?.["total"]) ? tokenUsage["total"] : undefined;
+    if (last === undefined || total === undefined) return emptyEffects();
+    const current = codexTokenCounts(total), tail = codexTokenCounts(last);
+    const child = location.child, previous = child.usage?.threadUsageCursor;
+    if (previous !== undefined ? codexTokenKeys.every(key => current[key] <= previous[key])
+      : codexTokenKeys.every(key => tail[key] === 0)) return emptyEffects();
+    const cursor = { ...current }, usage = { ...tail, toolUses: child.toolUses };
+    // Older saved rows only contain the last request. An identical first
+    // receipt anchors the new cursor without charging that request again.
+    const replaysLegacyReceipt = previous === undefined && codexTokenKeys.every(key =>
+      (key === "inputTokens" ? tail.inputTokens + tail.cacheReadTokens + tail.cacheWriteTokens : tail[key]) === child.usage?.[key]);
+    for (const key of codexTokenKeys) {
+      cursor[key] = Math.max(previous?.[key] ?? 0, current[key]);
+      // A fork can start with the entire parent's history in its first total.
+      const increment = previous === undefined ? Math.min(tail[key], current[key]) : cursor[key] - previous[key];
+      usage[key] = (child.usage?.[key] ?? 0) + (replaysLegacyReceipt ? 0 : increment);
+    }
+    child.usage = { ...usage, threadUsageCursor: cursor };
+    location.run.closedThreadRequest = { ...tail, ...(child.modelId === undefined ? {} : { modelId: child.modelId }) };
     location.child.updatedAt = occurredAt;
     this.#refreshRun(location.run, occurredAt);
     return { emissions: this.#snapshot(location.run, []), lineages: [] };
@@ -664,6 +677,8 @@ export class CodexNativeTaskProjection {
     }
     if (this.#children.size >= MAXIMUM_CHILDREN) throw new Error("The Codex delegated-child count exceeded its safe limit.");
     const id = opaqueId("codex-child", rawThreadId);
+    this.#storedUsage ??= this.#readStoredUsage?.();
+    const restoredUsage = this.#storedUsage?.get(run.id)?.get(id);
     const child: ChildRecord = {
       rawThreadId,
       id,
@@ -678,7 +693,8 @@ export class CodexNativeTaskProjection {
       resultTruncated: false,
       startedAt: occurredAt,
       updatedAt: occurredAt,
-      toolUses: 0
+      toolUses: restoredUsage?.toolUses ?? 0,
+      ...(restoredUsage === undefined ? {} : { usage: restoredUsage })
     };
     run.children.set(rawThreadId, child);
     if (!run.identityAliases.includes(id)) run.identityAliases.push(id);
@@ -866,7 +882,7 @@ export class CodexNativeTaskProjection {
           ? {}
           : { thinkingLevel: run.thinkingLevel ?? this.#fallbackThinkingLevel })
       },
-      ...(usage === undefined ? {} : { usage }),
+      ...(usage === undefined ? {} : { usage: { ...usage, ...(run.closedThreadRequest === undefined ? {} : { closedThreadRequest: run.closedThreadRequest }) } }),
       capabilities: {
         viewActivity: true,
         viewReturnedResult: true,
@@ -1012,10 +1028,6 @@ function appendBounded(pending: PendingMessage, fragment: string): void {
 function boundedWithMarker(pending: PendingMessage): string {
   if (!pending.truncated) return pending.value;
   return `${pending.value.slice(0, Math.max(0, MAXIMUM_TEXT_CHARACTERS - 12))}\n[Truncated]`;
-}
-
-function token(value: unknown): number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
 function mergeToolUses(usage: SubagentUsage | undefined, toolUses: number): SubagentUsage {

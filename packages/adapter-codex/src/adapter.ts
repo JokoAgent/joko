@@ -5174,6 +5174,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     const nativeTasks = new CodexNativeTaskProjection({
       sessionId: input.context.sessionId,
       rootThreadId: input.thread.id,
+      readStoredUsage: input.context.readNativeSubagentUsage,
       providerId: input.providerId,
       modelId: input.modelId,
       thinkingLevel: input.effort,
@@ -5927,7 +5928,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     if (method === "turn/started" && retry.startingNativeTurn && retry.turnId === undefined) retry.turnId = turnId;
     if (method === "error" && runtime.state.terminalTurnIds.has(turnId) && codexRejectedTurnKind(params["error"])) return "hold-error";
     if (retry.turnId !== turnId) return undefined;
-    if (method === "error" && params["willRetry"] === false) {
+    if (method === "error" && (params["willRetry"] === false || params["willRetry"] === undefined)) {
       const kind = codexRejectedTurnKind(params["error"]);
       if (kind && retry.confirmed && !retry.unsafe && (retry.kind === undefined || retry.kind === kind)) {
         retry.failure = kind;

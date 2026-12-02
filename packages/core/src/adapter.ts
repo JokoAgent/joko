@@ -22,7 +22,7 @@ import type {
   TargetDescriptor,
   UsageSnapshot
 } from "./types.js";
-import type { SubagentControlInput } from "./subagents.js";
+import type { NativeSubagentUsageByRun, SubagentControlInput } from "./subagents.js";
 import type { PolicySnapshot } from "./policy.js";
 import type { PartnerLearningTurnSource } from "./partner-learning.js";
 
@@ -87,6 +87,8 @@ export interface AdapterContext {
   readonly assertRunControlCurrent?: () => void;
   /** Authorizes adopting a managed child result within this original user Run. */
   readonly canContinueManagedSubagentResult?: () => boolean;
+  /** Previously persisted child usage, scoped to this native task's owning session. */
+  readonly readNativeSubagentUsage?: () => NativeSubagentUsageByRun;
   /** Reads a disconnected, already admitted native turn through its original durable receipt. */
   readonly observeAcceptedNativeTurn?: (nativeTurnId: string) => Promise<AcceptedNativeTurnOutcome | "retired" | undefined>;
   /** Private authority for one user-owned dispatch. A Backend may recover a
