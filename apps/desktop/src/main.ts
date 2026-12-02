@@ -437,6 +437,7 @@ import {
 import { installSelectionContextMenu, setSelectionContextMenuLocale } from "./selection-context-menu.js";
 import { NativeFileClipboard, type NativeFileActionScope } from "./native-file-clipboard.js";
 import { NativeFileOpener } from "./native-file-opener.js";
+import { PartnerNetworkHtmlWindows } from "./partner-network-html-preview.js";
 import { readNativeDraftFileThumbnail } from "./native-draft-file-thumbnail.js";
 import { NATIVE_DRAFT_THUMBNAIL_PNG_BYTES, NATIVE_DRAFT_THUMBNAIL_SIDE } from "@joko/contracts";
 import {
@@ -1076,6 +1077,7 @@ const MAXIMUM_ATTACHMENT_FILES = 32;
 const MAXIMUM_NATIVE_FILE_BYTES = 256 * 1024 * 1024;
 let nativeFileClipboard: NativeFileClipboard | undefined;
 let nativeFileOpener: NativeFileOpener | undefined;
+const roomHtmlWindows = new PartnerNetworkHtmlWindows();
 let nativeArtifactSourceRevealer: NativeArtifactSourceRevealer | undefined;
 let nativeWorkspaceFileSource: NativeWorkspaceFileSource | undefined;
 let nativeWorkspaceDirectoryDownload: NativeWorkspaceDirectoryDownload | undefined;
@@ -10241,6 +10243,15 @@ function registerIpc(): void {
     const scope = nativeFileActionScopes.get(event.sender);
     if (scope !== undefined) nativeFileClipboard?.cancel(parameters[0], scope.id);
   });
+  ipcMain.handle(DESKTOP_CHANNELS.roomHtmlOpen, (event, request: unknown) => {
+    assertFocusedTrustedIpcSender(event); return roomHtmlWindows.open(request, nativeFileActionScope(event));
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.roomHtmlRenew, (event, id: unknown) => {
+    assertTrustedIpcSender(event); return roomHtmlWindows.renew(id, nativeFileActionScope(event));
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.roomHtmlClose, (event, id: unknown) => {
+    assertTrustedIpcSender(event); roomHtmlWindows.close(id, nativeFileActionScope(event));
+  });
   ipcMain.handle(DESKTOP_CHANNELS.openFile, (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
     if (parameters.length !== 1) throw new TypeError("Native file open requires one request object.");
@@ -11984,6 +11995,7 @@ function nativeFileActionScope(event: IpcMainInvokeEvent): NativeFileActionScope
     active = false;
     nativeFileClipboard?.retireScope(scope.id);
     nativeFileOpener?.retireScope(scope.id);
+    roomHtmlWindows.retire(scope.id);
     nativeArtifactSourceRevealer?.retireScope(scope.id);
     nativeWorkspaceFileSource?.retireScope(scope.id);
     nativeWorkspaceDirectoryDownload?.retireScope(scope.id);

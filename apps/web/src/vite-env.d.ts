@@ -755,6 +755,7 @@ interface JokoDesktopApi {
   copyFile(request: { readonly requestId: string; readonly file: JokoDesktopFile }): Promise<JokoDesktopCopyFileResult>;
   cancelFileCopy(requestId: string): Promise<void>;
   openFile(request: { readonly requestId: string; readonly file: JokoDesktopFile }): Promise<JokoDesktopOpenFileResult>;
+  readonly partnerNetworkHtml?: import("@joko/contracts").PartnerNetworkHtmlPreview;
   thumbnailDraftFile?(file: { readonly name: string; readonly bytes: Uint8Array }): Promise<string | undefined>;
   cancelFileOpen(requestId: string): Promise<void>;
   listOpenWithApps(request: { readonly listOccurrence: string; readonly name: string }): Promise<JokoDesktopListOpenWithAppsResult>;

@@ -355,6 +355,20 @@ describe("Built-in conversation authority and execution", () => {
     await expect(f.foreign.send(create(contract.SendPartnerNetworkRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId, operationId: "revoked-send", text: "No" }), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
   });
 
+  it("reauthorizes empty HTML preview reads on the original guest connection, room and posted attachment", async () => {
+    const f = await fixture(), bytes = new TextEncoder().encode("<p>Report</p>"), file = await upload(f, bytes, "text/html", "report.htm");
+    const read = create(contract.MediaPartnerNetworkRequestSchema,
+      { roomId: f.room.id, joinId: f.joined.joinId, mediaId: file.id, action: "read", offset: file.sizeBytes });
+    await expect(f.foreign.media(read, authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await f.foreignSend("Read this report", [file]);
+    const response = await f.foreign.media(read, authority());
+    expect(response).toMatchObject({ attachment: file, complete: true, offset: file.sizeBytes, downloadUrl: "" });
+    expect(response.data.byteLength).toBe(0);
+    await expect(f.foreign.media(create(contract.MediaPartnerNetworkRequestSchema, { ...read, roomId: "another-room" }), authority())).rejects.toThrow();
+    await f.manage("remove-member", f.joined.selfId);
+    await expect(f.foreign.media(read, authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+  });
+
   it("requires TLS except loopback or explicitly enabled private LAN", () => {
     expect(partnerNetworkOrigin("http://127.0.0.1:4000")).toBe("http://127.0.0.1:4000"); expect(partnerNetworkOrigin("https://example.test")).toBe("https://example.test");
     expect(() => partnerNetworkOrigin("http://example.test", true)).toThrow(); expect(() => partnerNetworkOrigin("http://192.168.1.2")).toThrow(); expect(partnerNetworkOrigin("http://192.168.1.2", true)).toBe("http://192.168.1.2");
