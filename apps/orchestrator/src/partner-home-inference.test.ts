@@ -32,7 +32,8 @@ describe("Partner home private inference transport", () => {
       nativeAuthLease: { endpoint: "http://127.0.0.1:4318/internal/pi-native-auth", providerIds: ["native-login"] } }));
     await writeFile(join(agentHome, "models.json"), JSON.stringify({ providers: { "managed-provider": {
       baseUrl: "https://source.example/v1", api: "openai-responses", apiKey: "$SOURCE_API_KEY", headers: { authorization: "$SOURCE_AUTH" },
-      models: [{ id: "model", name: "Configured model", contextWindow: 100000, maxTokens: 10000, malicious: "source-api-key" }] } } }));
+      models: [{ id: "model", name: "Configured model", contextWindow: 100000, maxTokens: 10000, malicious: "source-api-key",
+        compat: { forceAdaptiveThinking: true, supportsStore: false, extra: "source-api-key" } }] } } }));
     await writeFile(join(agentHome, "settings.json"), JSON.stringify({ defaultProvider: "native-login", sourceSetting: true }));
     await writeFile(join(agentHome, "auth.json"), JSON.stringify({ "native-login": { refresh: "source-native-refresh" } }));
     const context = { sessionId: "partner-session", generation: 2, modelSelection: { providerId: "managed-provider", modelId: "model" },
@@ -49,6 +50,7 @@ describe("Partner home private inference transport", () => {
     }
     const models = JSON.parse(files[0]!); expect(models.providers["managed-provider"]).toMatchObject({ apiKey: "$JOKO_PI_MCP_TOKEN", authHeader: true,
       baseUrl: "http://127.0.0.1:1/internal/partner-home-inference/partner-session/managed-provider" });
+    expect(models.providers["managed-provider"].models[0].compat).toEqual({ forceAdaptiveThinking: true, supportsStore: false });
     expect(JSON.parse(files[1]!)).toEqual({}); expect(JSON.parse(files[2]!)).toEqual({});
     expect(JSON.parse(await readFile(descriptor, "utf8")).nativeAuthLease).toBeUndefined();
   });
@@ -66,6 +68,14 @@ describe("Partner home private inference transport", () => {
     await expect(f.inference.request({ authorization: "Bearer runtime-capability", generation: 2, sessionId: "partner-session", providerId: "managed-provider",
       path: "/responses", body: { model: "model" }, headers: {}, signal: new AbortController().signal })).rejects.toThrow("No current Partner turn");
     expect(f.fetch).toHaveBeenCalledOnce();
+  });
+  it("forwards the Messages version exactly once on a versioned Partner home route", async () => {
+    const f = fixture();
+    f.providers.resolveInferenceRoute.mockReturnValue({ ...f.providers.resolveInferenceRoute(), api: "anthropic-messages" });
+    await f.inference.request({ authorization: "Bearer runtime-capability", generation: 2, sessionId: "partner-session",
+      providerId: "managed-provider", path: "/v1/messages/count_tokens", body: { model: "model" }, headers: {}, signal: new AbortController().signal });
+    const [url] = f.fetch.mock.calls[0]! as unknown as [URL, RequestInit];
+    expect(url.href).toBe("https://provider.example/v1/messages/count_tokens");
   });
   it("rejects an unconfigured model and a changed native capability before making any external request", async () => {
     const f = fixture(); const input = { authorization: "Bearer runtime-capability", generation: 2, sessionId: "partner-session", providerId: "managed-provider",

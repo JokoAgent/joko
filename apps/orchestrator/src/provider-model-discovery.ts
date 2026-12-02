@@ -1,4 +1,4 @@
-import type { PiManagedModel } from "@joko/adapter-pi";
+import { copilotClientHeaders, copilotModelsUrl, type PiManagedModel } from "@joko/adapter-pi";
 import { resolveProviderCatalogEndpoint } from "@joko/contracts";
 import { GLM_API_BASE, GLM_REALTIME_MODEL } from "./voice-conversation/realtime-protocol.js";
 
@@ -16,10 +16,11 @@ export interface DiscoveredProviderModelMetadata {
   readonly contextWindowMax?: number;
   readonly maxOutputTokens?: number;
   readonly description?: string;
-  readonly nativeApi?: "anthropic-messages" | "openai-responses" | "openai-completions" | "google-generative-ai";
+  readonly nativeApi?: "anthropic-messages" | "openai-responses" | "openai-completions" | "google-generative-ai" | null;
   readonly inputModalities?: readonly string[];
   readonly outputModalities?: readonly string[];
   readonly efforts?: readonly string[];
+  readonly reasoningOffEffort?: "none";
   readonly defaultEffort?: string | null;
   readonly supportsImages?: boolean;
   readonly supportsTools?: boolean;
@@ -68,6 +69,8 @@ function commandCodePage(value: unknown, api: string | undefined) {
 const CATALOG_PAGE_PARAMETERS = new Set(["after_id", "before_id", "cursor", "page", "page_token", "pageToken"]);
 
 export function deriveProviderModelsUrl(baseUrl: string, api?: string): string {
+  const copilot = copilotModelsUrl(baseUrl);
+  if (copilot) return copilot.href;
   const url = new URL(baseUrl);
   url.hash = "";
   let pathname = url.pathname;
@@ -86,6 +89,9 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
   const seen = new Set<string>();
   const openRouter = officialModelsEndpoint(sourceUrl, "https://openrouter.ai/api/v1/models");
   const glmCatalog = officialModelsEndpoint(sourceUrl, GLM_API_BASE + "/models");
+  const vercel = officialModelsEndpoint(sourceUrl, "https://ai-gateway.vercel.sh/v1/models");
+  const openCode = openCodeDirectory(sourceUrl);
+  const copilot = copilotModelsUrl(sourceUrl) !== undefined;
   for (const item of list) {
     const record = isRecord(item) ? item : undefined;
     const google = typeof record?.["name"] === "string" && record["name"].startsWith("models/")
@@ -94,7 +100,6 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
     if (!validIdentity(id) || seen.has(id)) continue;
     seen.add(id);
     const info = isRecord(record?.["model_info"]) ? record["model_info"] : {};
-    const vercel = officialModelsEndpoint(sourceUrl, "https://ai-gateway.vercel.sh/v1/models");
     const architecture = isRecord(record?.["architecture"]) ? record["architecture"] : {};
     const elevenLabsMode = record?.["model_id"] === id && typeof record?.["can_do_text_to_speech"] === "boolean"
       ? record["can_do_text_to_speech"] ? "audio_speech" : "other" : undefined;
@@ -103,7 +108,7 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
     const glm = glmCatalog && id === GLM_REALTIME_MODEL;
     const mode = record?.["mode"] ?? info["mode"] ?? (glm ? "realtime" : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? "audio_speech" : undefined);
     // Importing a media/embedding model as a chat route would make it appear usable in the task picker.
-    if (!includeNonChat && typeof mode === "string" && mode !== "chat"
+    if (!includeNonChat && typeof mode === "string" && mode !== "chat" && mode !== "responses"
       || vercel && record?.["type"] !== undefined && record["type"] !== "language") continue;
     const name = typeof google?.["displayName"] === "string" && validLabel(google["displayName"]) ? google["displayName"]
       : typeof record?.["display_name"] === "string" && validLabel(record["display_name"])
@@ -111,35 +116,28 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
       : google === undefined && typeof record?.["name"] === "string" && validLabel(record["name"])
         ? record["name"]
         : undefined;
-    const rawWindow = record === undefined
-      ? undefined
-      : [
-        record["context_length"],
-        record["contextWindow"],
-        record["context_window"],
-        record["max_context_length"],
-        record["max_input_tokens"],
-        google?.["inputTokenLimit"],
-        info["max_input_tokens"]
-      ].find(validPositiveInteger);
+    const limits = isRecord(record?.["limit"]) ? record["limit"] : {};
+    const workingWindow = [record?.["context_length"], record?.["context_window"], record?.["max_context_length"],
+      record?.["max_input_tokens"], google?.["inputTokenLimit"], info["max_input_tokens"], record?.["contextWindow"]]
+      .map(value => contextTokens(value, true)).find(value => value !== undefined) ?? contextTokens(limits["context"]);
     const speechModalities = openRouterSpeech ? stringList(architecture["output_modalities"]) : undefined;
     const metadata = {
       ...(glm && mode === "realtime" && record?.["modalities"] === undefined && !architecture["input_modalities"] && !architecture["output_modalities"]
         && record?.["input_modalities"] === undefined && record?.["output_modalities"] === undefined
         ? { inputModalities: ["audio", "text"], outputModalities: ["audio", "text"] } : {}),
-      ...discoveredMetadata(record ?? {}, info, architecture, google, vercel, typeof rawWindow === "number" ? Math.floor(rawWindow) : undefined),
+      ...discoveredMetadata(record ?? {}, info, architecture, google, vercel, openCode, copilot, workingWindow),
       ...(typeof mode === "string" && /^[a-z][a-z0-9_]{0,63}$/u.test(mode) ? { mode } : {}),
       // OpenRouter's speech modality is its TTS catalog contract. Generic audio
       // output, custom endpoint paths and model names do not establish purpose.
       ...(speechModalities === undefined ? {} : { outputModalities: speechModalities.map(value => value === "speech" ? "audio" : value) }),
       ...(name === undefined ? {} : { name })
     };
-    const cost = openRouter && !openRouterSpeech && (mode === undefined || mode === "chat") && metadata.outputModalities?.includes("text")
+    const cost = openRouter && !openRouterSpeech && (mode === undefined || mode === "chat" || mode === "responses") && metadata.outputModalities?.includes("text")
       ? parseOpenRouterTokenQuote(record?.["pricing"]) : undefined;
     result.push({
       id,
       name: name ?? id,
-      ...(typeof rawWindow === "number" ? { contextWindow: Math.floor(rawWindow) } : {}),
+      ...(workingWindow === undefined ? {} : { contextWindow: workingWindow }),
       ...(cost === undefined ? {} : { cost }),
       ...(Object.keys(metadata).length ? { metadata } : {})
     });
@@ -184,34 +182,45 @@ function openRouterPerMillion(value: unknown): number | undefined {
 }
 
 function discoveredMetadata(record: Readonly<Record<string, unknown>>, info: Readonly<Record<string, unknown>>,
-  architecture: Readonly<Record<string, unknown>>, google: Readonly<Record<string, unknown>> | undefined, vercel: boolean, workingWindow: number | undefined): DiscoveredProviderModelMetadata {
+  architecture: Readonly<Record<string, unknown>>, google: Readonly<Record<string, unknown>> | undefined, vercel: boolean,
+  openCode: "zen" | "go" | undefined, copilot: boolean, workingWindow: number | undefined): DiscoveredProviderModelMetadata {
   const result: Record<string, unknown> = {};
   const capabilities = isRecord(record["capabilities"]) ? record["capabilities"] : {};
   const reasoning = isRecord(record["reasoning"]) ? record["reasoning"] : {};
   const modalities = isRecord(record["modalities"]) ? record["modalities"] : {};
-  const input = stringList(modalities["input"] ?? architecture["input_modalities"] ?? record["input_modalities"]);
-  const output = stringList(modalities["output"] ?? architecture["output_modalities"] ?? record["output_modalities"]);
+  const declaredImages = record["supports_image_input"] ?? info["supports_vision"] ?? capabilities["vision"];
+  const inputTypes = catalogModalities(modalities["input"] ?? architecture["input_modalities"] ?? record["input_modalities"], openCode !== undefined);
+  const input = openCode && declaredImages === false ? inputTypes?.filter(type => type !== "image") : inputTypes;
+  const output = catalogModalities(modalities["output"] ?? architecture["output_modalities"] ?? record["output_modalities"], openCode !== undefined);
   if (input) result["inputModalities"] = input;
   if (output) result["outputModalities"] = output;
-  const maximum = record["max_context_window"] ?? record["contextWindowMax"];
-  if (validPositiveInteger(maximum) && (workingWindow === undefined || maximum >= workingWindow)) result["contextWindowMax"] = Math.floor(maximum);
+  const maximum = contextTokens(record["max_context_window"] ?? record["contextWindowMax"]);
+  if (maximum !== undefined && (workingWindow === undefined || maximum >= workingWindow)) result["contextWindowMax"] = maximum;
   const top = isRecord(record["top_provider"]) ? record["top_provider"] : {};
   const limit = record["max_output_tokens"] ?? info["max_output_tokens"] ?? google?.["outputTokenLimit"]
     ?? record["maxOutputTokens"] ?? (vercel ? record["max_tokens"] : undefined) ?? top["max_completion_tokens"];
+  const nested = isRecord(record["limit"]) ? record["limit"]["output"] : undefined;
   if (validPositiveInteger(limit)) result["maxOutputTokens"] = Math.floor(limit);
+  else if (typeof nested === "number" && Number.isSafeInteger(nested) && nested > 0) result["maxOutputTokens"] = nested;
   if (typeof record["description"] === "string" && validLabel(record["description"])) result["description"] = record["description"];
-  const api = record["nativeApi"] ?? record["native_api"];
-  if (typeof api === "string" && ["anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai"].includes(api)) result["nativeApi"] = api;
+  const api = record["nativeApi"] !== undefined ? record["nativeApi"] : record["native_api"] !== undefined ? record["native_api"]
+    : copilot ? copilotEndpointApi(record["supported_endpoints"]) : undefined;
+  if (api === null || typeof api === "string" && ["anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai"].includes(api)) result["nativeApi"] = api;
   const declaredLevels = (value: unknown, key: string) => Array.isArray(value) ? value.map(row => isRecord(row) ? row[key] : row).filter(level => level !== "none") : undefined;
   const parameters = Array.isArray(record["supported_parameters"]) ? record["supported_parameters"] : undefined;
   const options = Array.isArray(record["reasoning_options"]) ? record["reasoning_options"] : [];
-  const rawLevels = reasoning["supportedEfforts"] ?? declaredLevels(reasoning["supported_efforts"], "effort") ?? record["supported_efforts"]
+  const go = openCode === "go" && isRecord(capabilities["reasoning"]) ? capabilities["reasoning"] : undefined;
+  const declaredGoLevels = go?.["effort"];
+  const goLevels = go?.["supported"] === false ? [] : go?.["supported"] === true && Array.isArray(declaredGoLevels)
+    && declaredGoLevels.every(level => level === "none" || EFFORTS.includes(level))
+    ? declaredGoLevels.map(level => level === "none" ? "off" : level) : undefined;
+  const rawLevels = goLevels ?? reasoning["supportedEfforts"] ?? declaredLevels(reasoning["supported_efforts"], "effort") ?? record["supported_efforts"]
     ?? declaredLevels(record["supported_reasoning_levels"], "effort")
     ?? (record["supportsReasoningEffort"] === false ? [] : declaredLevels(record["reasoningEfforts"], "value"))
     ?? (vercel ? options.find(row => isRecord(row) && row["type"] === "effort")?.["values"] : undefined)
-    ?? (record["reasoning"] === false || info["supports_reasoning"] === false
-      || parameters && !parameters.some(value => ["reasoning", "reasoning_effort", "reasoning_budget", "thinking"].includes(String(value))) ? [] : undefined);
-  if (Array.isArray(rawLevels) && rawLevels.every(level => typeof level === "string" && EFFORTS.includes(level))) result["efforts"] = [...new Set(rawLevels)];
+    ?? (record["reasoning"] === false || info["supports_reasoning"] === false ? [] : undefined);
+  if (goLevels?.includes("off")) result["reasoningOffEffort"] = "none";
+  if (Array.isArray(rawLevels) && rawLevels.every(level => typeof level === "string" && (goLevels !== undefined && level === "off" || EFFORTS.includes(level)))) result["efforts"] = [...new Set(rawLevels)];
   const defaultEffort = [reasoning["defaultEffort"], reasoning["default_effort"], record["default_effort"], record["default_reasoning_level"], record["reasoningEffort"]]
     .find(value => value !== undefined);
   if (defaultEffort === null || defaultEffort === "none") result["defaultEffort"] = null;
@@ -219,14 +228,49 @@ function discoveredMetadata(record: Readonly<Record<string, unknown>>, info: Rea
   const tiers = record["service_tiers"], additional = record["additional_speed_tiers"];
   const validTiers = Array.isArray(tiers) && tiers.every(row => isRecord(row) && typeof row["id"] === "string");
   const fast = record["supports_fast_mode"] ?? record["supportsServiceTier"]
-    ?? (validTiers ? tiers.some(row => ["fast", "priority"].includes(String(row["id"]))) : Array.isArray(additional) ? additional.includes("fast") : undefined);
-  const images = record["supports_image_input"] ?? info["supports_vision"] ?? capabilities["vision"] ?? (input ? input.includes("image") : undefined);
+    ?? (validTiers ? [...tiers.map(row => row["id"]), ...(Array.isArray(additional) ? additional : [])].some(tier => tier === "fast" || tier === "priority")
+      : Array.isArray(additional) ? additional.includes("fast") : undefined);
+  const images = declaredImages ?? (input ? input.includes("image") : undefined);
   const tools = parameters ? parameters.includes("tools") : info["supports_function_calling"] ?? capabilities["trained_for_tool_use"];
   for (const [key, value] of [["supportsImages", images], ["supportsTools", tools], ["supportsFastMode", fast]] as const) if (typeof value === "boolean") result[key] = value;
   return result as DiscoveredProviderModelMetadata;
 }
 
 const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+function copilotEndpointApi(endpoints: unknown): DiscoveredProviderModelMetadata["nativeApi"] {
+  if (!Array.isArray(endpoints)) return undefined;
+  if (endpoints.includes("/responses")) return "openai-responses";
+  if (endpoints.length === 1 && endpoints[0] === "/chat/completions") return "openai-completions";
+  if (endpoints.length === 1 && endpoints[0] === "/v1/messages") return "anthropic-messages";
+  return null;
+}
+
+function contextTokens(value: unknown, truncate = false): number | undefined {
+  const tokens = typeof value === "string" && /^\d+$/u.test(value.trim()) ? Number(value) : value;
+  if (typeof tokens !== "number") return undefined;
+  const count = truncate ? Math.floor(tokens) : tokens;
+  return Number.isSafeInteger(count) && count > 0 ? count : undefined;
+}
+
+function openCodeDirectory(value: string | undefined): "zen" | "go" | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.origin !== "https://opencode.ai" || url.username || url.password) return undefined;
+    const path = /^\/(?:zen|inference)(\/go)?\/v1\/models\/?$/u.exec(url.pathname);
+    return path ? path[1] ? "go" : "zen" : undefined;
+  } catch { return undefined; }
+}
+
+function catalogModalities(value: unknown, mimeTypes: boolean): readonly string[] | undefined {
+  if (!mimeTypes || !Array.isArray(value) || value.length > 16 || !value.every(item => typeof item === "string")) return stringList(value);
+  const types = value.flatMap(item => {
+    const mime = /^([a-z0-9.+-]+)\/[a-z0-9.+-]+$/u.exec(item);
+    return mime ? (["image", "audio", "video"].includes(mime[1]!) ? [mime[1]!] : []) : [item];
+  });
+  return stringList([...new Set(types)]);
+}
+
 function stringList(value: unknown): readonly string[] | undefined {
   return Array.isArray(value) && value.length <= 16 && value.every(item => typeof item === "string" && /^[a-z][a-z0-9_]{0,63}$/u.test(item))
     && new Set(value).size === value.length ? [...value] : undefined;
@@ -250,10 +294,12 @@ export async function fetchProviderModelCatalog(
 ): Promise<{ readonly models: readonly DiscoveredProviderModel[]; readonly listedIds: ReadonlySet<string>; readonly complete: boolean; readonly protocolFiltered?: true }> {
   const baseUrl = safeDiscoveryBaseUrl(spec.baseUrl);
   if (baseUrl === undefined) throw new ProviderModelDiscoveryError("unsafe_endpoint");
-  const endpoint = resolveProviderCatalogEndpoint(baseUrl, spec.modelsEndpoint ?? deriveProviderModelsUrl(baseUrl.toString(), spec.api));
-  if (endpoint === undefined) throw new ProviderModelDiscoveryError("unavailable");
+  const configured = resolveProviderCatalogEndpoint(baseUrl, spec.modelsEndpoint ?? deriveProviderModelsUrl(baseUrl.toString(), spec.api));
+  if (configured === undefined) throw new ProviderModelDiscoveryError("unavailable");
+  const endpoint = copilotModelsUrl(configured) ?? configured;
   const sourceUrl = endpoint.toString();
   const commandCode = sourceUrl === COMMAND_CODE_DIRECTORY;
+  const openHubs = officialModelsEndpoint(sourceUrl, "https://openhubs.zhidemai.com/v1/models");
   const headers = discoveryHeaders(spec, endpoint);
   const authenticated = hasAuthentication(headers, spec.api);
   if (!authenticated && baseUrl.protocol !== "http:") {
@@ -276,6 +322,13 @@ export async function fetchProviderModelCatalog(
     try {
       page = await fetchModelPage(current.toString(), headers, signal, fetchImpl);
       if (commandCode) page = { ...page, value: commandCodePage(page.value, spec.api) };
+      if (openHubs) {
+        const body = page.value;
+        if (!isRecord(body) || body["error"] != null || body["error_code"] !== undefined && body["error_code"] !== 0
+          || !Array.isArray(body["data"]) || !body["data"].every(row => isRecord(row) && validIdentity(row["id"]))) {
+          throw new ProviderModelDiscoveryError("invalid_response");
+        }
+      }
     } catch (error) {
       if (count === 1 || spec.signal?.aborted) throw error;
       break;
@@ -340,7 +393,8 @@ export async function fetchProviderModelCatalog(
       complete = false;
     }
   }
-  return { models: [...models.values()], listedIds, complete: !commandCode && complete, ...(commandCode ? { protocolFiltered: true as const } : {}) };
+  const filteredAccount = endpoint.search !== "" && (openHubs || copilotModelsUrl(endpoint) !== undefined);
+  return { models: [...models.values()], listedIds, complete: !commandCode && !filteredAccount && complete, ...(commandCode ? { protocolFiltered: true as const } : {}) };
 }
 
 function nextCatalogPage(value: unknown, linkHeader: string, endpoint: URL, current: URL): URL | undefined {
@@ -477,7 +531,9 @@ function discoveryHeaders(spec: ProviderModelDiscoverySpec, endpoint: URL): Reco
   }
   const elevenLabs = officialModelsEndpoint(endpoint.href, "https://api.elevenlabs.io/v1/models");
   const longCat = officialModelsEndpoint(endpoint.href, "https://api.longcat.chat/openai/v1/models");
-  if (elevenLabs || longCat || endpoint.href === COMMAND_CODE_DIRECTORY || officialModelsEndpoint(endpoint.href, "https://openrouter.ai/api/v1/models")) {
+  const copilot = copilotModelsUrl(endpoint) !== undefined;
+  if (copilot) Object.assign(result, copilotClientHeaders(result));
+  if (elevenLabs || longCat || copilot || endpoint.href === COMMAND_CODE_DIRECTORY || officialModelsEndpoint(endpoint.href, "https://openrouter.ai/api/v1/models")) {
     const bearer = spec.apiKey ?? (longCat && !result["authorization"] ? result["x-api-key"] : undefined);
     delete result["anthropic-version"]; delete result["anthropic-beta"]; delete result["x-api-key"];
     if (elevenLabs) {

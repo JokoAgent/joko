@@ -248,6 +248,12 @@ jobs:
           rg --version
       - *regression_linkspan
       - *regression_build
+      - name: Verify account discovery, native request compatibility and scoped configuration snapshots
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/adapter-pi exec vitest run src/config.test.ts src/model-catalog-additions.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run src/provider-model-discovery.test.ts src/credential-manager.test.ts src/partner-home-inference.test.ts
       - name: Verify paired subscription choices and the first model group request
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

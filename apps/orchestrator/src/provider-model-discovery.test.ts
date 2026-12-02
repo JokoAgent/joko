@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MULTILINGUAL_FIXTURES } from "./i18n/multilingual-fixtures.js";
+import { refreshDiscoveredModel } from "./provider-model-metadata.js";
 
 import {
   ProviderModelDiscoveryError,
@@ -10,6 +11,83 @@ import {
 } from "./provider-model-discovery.js";
 
 describe("Provider model discovery", () => {
+  it("discovers official Copilot account protocols and uses its published public client identity", async () => {
+    const baseUrl = "https://api.business.githubcopilot.com/v1";
+    const rows = [
+      { id: "both", supported_endpoints: ["/chat/completions", "/responses"] },
+      { id: "chat", supported_endpoints: ["/chat/completions"] }, { id: "messages", supported_endpoints: ["/v1/messages"] },
+      { id: "mixed", supported_endpoints: ["/v1/messages", "/chat/completions"] },
+      { id: "explicit", native_api: "openai-completions", supported_endpoints: ["/responses"] }
+    ];
+    const request = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      expect(String(url)).toBe("https://api.business.githubcopilot.com/models?view=enabled");
+      const headers = new Headers(init?.headers);
+      expect(Object.fromEntries(headers)).toMatchObject({ authorization: "Bearer chosen", "user-agent": "owner-client",
+        "editor-version": expect.stringMatching(/^vscode\//u), "copilot-integration-id": "vscode-chat" });
+      expect(headers.has("anthropic-beta") || headers.has("x-api-key")).toBe(false);
+      return Response.json({ data: rows });
+    });
+    const models = await fetchProviderModels({ baseUrl, modelsEndpoint: "/v1/models/?view=enabled", apiKey: "chosen",
+      api: "anthropic-messages", headers: { "User-Agent": "owner-client", "anthropic-beta": "inference-only" } }, request);
+    expect(models.map(model => model.metadata?.nativeApi)).toEqual(["openai-responses", "openai-completions", "anthropic-messages", null, "openai-completions"]);
+    for (const account of ["api", "api.individual", "api.enterprise"]) expect(deriveProviderModelsUrl(`https://${account}.githubcopilot.com/v1`))
+      .toBe(`https://${account}.githubcopilot.com/models`);
+    const custom = "https://api.business.githubcopilot.com:8443";
+    expect(deriveProviderModelsUrl(custom)).toBe(custom + "/v1/models");
+    expect(parseProviderModels(rows, custom + "/v1/models")[0]?.metadata?.nativeApi).toBeUndefined();
+    await expect(fetchProviderModels({ baseUrl, modelsEndpoint: "https://api.enterprise.githubcopilot.com/models", apiKey: "chosen" }, request))
+      .rejects.toMatchObject({ code: "unavailable" });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("reads Responses models, nested limits and partial capability lists from the account directory", async () => {
+    const data = [
+      { id: "agent", mode: "responses", context_window: " 128000 ", max_context_window: "256000",
+        limit: { context: 32_000, output: 8192 }, supported_parameters: ["tools"],
+        service_tiers: [{ id: "default" }], additional_speed_tiers: ["fast"] },
+      { id: "nested", context_length: "128k", limit: { context: "64000", output: 2048 }, reasoning: false },
+      { id: "malformed", context_length: "1e9", limit: { context: -1, output: "1k" } }
+    ];
+    const models = await fetchProviderModels({ baseUrl: "https://gateway.example/v1", apiKey: "chosen" },
+      async () => Response.json({ data }));
+    expect(models).toEqual([
+      { id: "agent", name: "agent", contextWindow: 128000, metadata: { mode: "responses", contextWindowMax: 256000,
+        maxOutputTokens: 8192, supportsTools: true, supportsFastMode: true } },
+      { id: "nested", name: "nested", contextWindow: 64000, metadata: { maxOutputTokens: 2048, efforts: [] } },
+      { id: "malformed", name: "malformed" }
+    ]);
+  });
+
+  it("does not offer withdrawals from an OpenHubs business error or malformed inventory", async () => {
+    const spec = { baseUrl: "https://openhubs.zhidemai.com/v1", apiKey: "chosen" };
+    for (const body of [{ data: [], error_code: 9 }, { data: [], error: "temporarily unavailable" }, { data: ["incomplete"] }]) {
+      await expect(fetchProviderModelCatalog(spec, async () => Response.json(body))).rejects.toMatchObject({ code: "invalid_response" });
+    }
+    expect(await fetchProviderModelCatalog(spec, async () => Response.json({ data: [], error_code: 0 })))
+      .toMatchObject({ complete: true, models: [] });
+    expect(await fetchProviderModelCatalog({ ...spec, modelsEndpoint: "/v1/models?category=chat" }, async () => Response.json({ data: [] })))
+      .toMatchObject({ complete: false });
+  });
+
+  it("reads declared Go efforts and media MIME types only from the official OpenCode directories", () => {
+    const row = { id: "go-model", modalities: { input: ["text", "application/pdf", "image/png", "image/jpeg"], output: ["text"] },
+      capabilities: { reasoning: { supported: true, effort: ["none", "low", "high"] } }, supported_parameters: ["tools"] };
+    const read = (url: string, value = row) => parseProviderModels({ data: [value] }, url)[0]?.metadata;
+    for (const path of ["zen/go", "inference/go"]) {
+      const url = `https://opencode.ai/${path}/v1/models`;
+      expect(read(url)).toMatchObject({ efforts: ["off", "low", "high"], inputModalities: ["text", "image"], supportsImages: true });
+      const managed = refreshDiscoveredModel({ id: row.id }, read(url)!);
+      expect(managed.thinkingLevelMap).toMatchObject({ off: "none", low: "low", medium: null, high: "high" });
+      expect(refreshDiscoveredModel(managed, { efforts: ["off", "high"] }).thinkingLevelMap?.off).toBe("off");
+      expect(read(url, { ...row, capabilities: { reasoning: { supported: false, effort: [] } } })).toMatchObject({ efforts: [] });
+    }
+    expect(read("https://opencode.ai/zen/v1/models")).toMatchObject({ inputModalities: ["text", "image"] });
+    expect(read("https://opencode.ai/zen/v1/models")).not.toHaveProperty("efforts");
+    const relay = read("https://relay.example/inference/go/v1/models");
+    expect(relay).not.toHaveProperty("inputModalities");
+    expect(relay).not.toHaveProperty("efforts");
+  });
+
   it.each([["anthropic-messages", "messages"], ["openai-responses", "responses"], ["openai-completions", "chat"]])(
     "filters every Command Code model page by the selected %s interface without deriving withdrawals", async (api, expected) => {
       const baseUrl = "https://api.commandcode.ai/provider/v1";

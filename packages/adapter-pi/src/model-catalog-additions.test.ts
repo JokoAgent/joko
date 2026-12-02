@@ -124,6 +124,17 @@ describe("Pi model catalog additions", () => {
     expect(additions.extendProvider(absentRoute)).toBe(absentRoute);
   });
 
+  it("keeps the Copilot account membership and projects the native Gemini and Kimi efforts", async () => {
+    const runtime = await nativeRuntime(), native = runtime.getProvider("github-copilot")!;
+    const models = createPiModelCatalogAdditions().extendProvider(native).getModels();
+    expect(models.map(model => model.id)).toEqual(native.getModels().map(model => model.id));
+    for (const id of ["gemini-3.8-flash", "gemini-4-argon", "kimi-k3"]) {
+      const model = models.find(row => row.id === id);
+      expect(model?.thinkingLevelMap).toEqual({ off: null, minimal: null, low: "low", medium: id === "kimi-k3" ? null : "medium",
+        high: "high", xhigh: null, max: id === "kimi-k3" ? "max" : null });
+    }
+  });
+
   it("leaves installed OpenCode provider membership and source model records intact", async () => {
     const runtime = await nativeRuntime(), additions = createPiModelCatalogAdditions();
     const providerIds = runtime.getProviders().map(provider => provider.id);
