@@ -242,7 +242,7 @@ describe("Sidebar progressive conversation search", () => {
     expect([...rendered.container.querySelectorAll("#conversation-search-results [role='option'] .conversation-search-result__title")]
       .map((node) => node.textContent)).toEqual(order);
     await pressSearchKey(rendered.container, "Enter");
-    expect(remote.onOpenCachedSession).toHaveBeenCalledExactlyOnceWith(cache.profileId, sort === "activityDesc" ? "newer" : "older");
+    expect(remote.onOpenCachedSession).toHaveBeenCalledExactlyOnceWith(cache.profileId, sort === "activityDesc" ? "newer" : "older", true);
   });
 
   it("keeps the keyboard selection on the same remote option when local results arrive and disarms a removed option", async () => {
@@ -268,7 +268,7 @@ describe("Sidebar progressive conversation search", () => {
     expect(rendered.container.querySelector("#conversation-search-results [role='option']")?.textContent).toContain(local.name);
     expect(activeLabel()).toContain(selected.name);
     await pressSearchKey(rendered.container, "Enter");
-    expect(remote.onOpenCachedSession).toHaveBeenCalledExactlyOnceWith(cache.profileId, selected.id);
+    expect(remote.onOpenCachedSession).toHaveBeenCalledExactlyOnceWith(cache.profileId, selected.id, true);
 
     await rendered.rerender({ machineControl: { ...remote, caches: [{ ...cache, sessions: [first] }] } });
     expect(input.hasAttribute("aria-activedescendant")).toBe(false);
@@ -277,7 +277,7 @@ describe("Sidebar progressive conversation search", () => {
     expect(onNavigate).not.toHaveBeenCalled();
     await pressSearchKey(rendered.container, "ArrowDown");
     await pressSearchKey(rendered.container, "Enter");
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: local.id });
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: local.id, openAtLatest: true });
   });
 
   it("sends one stable typed filter snapshot to both stages and restarts when a filter changes", async () => {
@@ -295,8 +295,9 @@ describe("Sidebar progressive conversation search", () => {
     await changeSelect(container, "archived");
     await changeSelect(container, "backend");
     await changeSelect(container, "7d");
-    const targetCheckboxes = container.querySelectorAll<HTMLInputElement>(".conversation-search-filter__projects input[type=checkbox]");
-    await act(async () => targetCheckboxes[1]?.click());
+    const project = [...container.querySelectorAll<HTMLLabelElement>(".conversation-search-filter__projects label")]
+      .find(label => label.querySelector("span")?.textContent === "Project A")!.querySelector("input")!;
+    await act(async () => project.click());
     await enterQuery(container, "needle");
 
     await act(async () => vi.advanceTimersByTimeAsync(900));
@@ -333,6 +334,35 @@ describe("Sidebar progressive conversation search", () => {
     expect(result?.textContent).toContain("machine.searchLive");
     await act(async () => result?.click());
     expect(openRemoteMessage).toHaveBeenCalledWith("remote-east", remoteMatch);
+  });
+
+  it("searches individually pinned tasks and members of pinned navigation projects on their own machines", async () => {
+    vi.useFakeTimers();
+    const machine = remoteMachineControl();
+    const local = vi.fn<SidebarProps["onSearchMessages"]>(async () => []);
+    const remote = vi.fn<NonNullable<SidebarProps["onSearchRemoteMessages"]>>(async () => [
+      remoteSearchPage("east", [hit("pinned project needle", "pinned"), { ...hit("unrelated needle", "other"), sessionId: "other" }])
+    ]);
+    const rendered = await renderSidebar(local, { machineControl: machine, onSearchRemoteMessages: remote });
+    const { targets: [target], sessions: [session] } = rendered.snapshot;
+    const snapshot: AppSnapshot = { ...rendered.snapshot, targets: [{ ...target!, pinned: true }],
+      workspaces: [{ id: "workspace-a", targetId: "target-a", name: "Project A", kind: "userProject", serverPath: "/A", trusted: true, dirty: false, entries: [] }],
+      sessions: [{ ...session!, targetId: "other-target" }, { ...session!, projectId: undefined, id: "individual", pinned: true },
+        { ...session!, id: "other", projectId: undefined }] };
+    const source = { profile: machine.profiles[1]!, epoch: remoteSearchEpochs.east, snapshot };
+    await rendered.rerender({ snapshot, machineControl: { ...machine, liveProjectSources: [source] } });
+    const pinned = [...rendered.container.querySelectorAll<HTMLLabelElement>(".conversation-search-filter__projects label")]
+      .find(label => label.textContent === "nav.pinned")!.querySelector("input")!;
+    await act(async () => pinned.click());
+    await enterQuery(rendered.container, "needle");
+    await act(async () => vi.advanceTimersByTimeAsync(900));
+    expect(local.mock.calls.map(call => call[2].sessionIds)).toEqual([["individual", "session-a"], ["individual", "session-a"]]);
+    expect(remote.mock.calls.map(call => call[4])).toEqual(["pinned", "pinned"]);
+    expect(rendered.container.textContent).toContain("pinned project needle");
+    expect(rendered.container.textContent).not.toContain("unrelated needle");
+    await rendered.rerender({ machineControl: { ...machine, liveProjectSources: [{ ...source, snapshot: { ...snapshot, targets: [] } }] } });
+    expect(remote.mock.calls[0]![3].aborted).toBe(true);
+    expect(rendered.container.textContent).not.toContain("pinned project needle");
   });
 
   it("searches the chosen remote navigation project while keeping the current node and rejects stale membership", async () => {

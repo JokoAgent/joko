@@ -164,10 +164,12 @@ import {
 } from "./client-layout-reset.js";
 import type { ClientLayoutResetResult } from "./layout-reset-orchestration.js";
 import {
+  collectNavigationMessageMatches,
   machineCacheCanReplace,
   machineCacheFromSnapshot,
   normalizeMachineSelection,
   navigationProjectSessionIds,
+  pinnedNavigationSessionIds,
   remoteMachineProfileKey,
   selectedReachableRemoteProfileIds,
   selectedMachineProfileIds,
@@ -187,7 +189,7 @@ const TOOLS_TABS: readonly ToolsTab[] = ["browser", "extensions", "skills", "res
 
 export type AppRoute =
   | { readonly kind: "sharedTask"; readonly joinId: string; readonly profileId: string }
-  | { readonly kind: "session"; readonly profileId?: string; readonly serverId?: string; readonly sessionId?: string; readonly partnerId?: string; readonly messageId?: string; readonly messageEventId?: string; readonly backgroundExtensionId?: string }
+  | { readonly kind: "session"; readonly profileId?: string; readonly serverId?: string; readonly sessionId?: string; readonly partnerId?: string; readonly messageId?: string; readonly messageEventId?: string; readonly openAtLatest?: true; readonly backgroundExtensionId?: string }
   | { readonly kind: "files"; readonly sessionId: string; readonly file?: string; readonly search?: string; readonly line?: number }
   | { readonly kind: "newSession"; readonly targetId?: string; readonly dialogueBackendId?: string; readonly recommendationNonce?: string; readonly initialModel?: NewSessionModelRequest; readonly contactsDraft?: ContactsDraftOwner }
   | { readonly kind: "projects"; readonly projectId?: string }
@@ -199,6 +201,7 @@ export type AppRoute =
   | { readonly kind: "settings" };
 
 interface MachineSessionMessageTarget {
+  readonly openAtLatest?: true;
   readonly serverId?: string;
   readonly expectedGeneration?: bigint;
   readonly isCurrent?: () => boolean;
@@ -214,6 +217,7 @@ interface MachineSessionRouteOwner {
 }
 
 interface NavigationHashHandoff {
+  readonly openAtLatest?: true;
   readonly targetHash: string;
   readonly rollbackHash: string;
   readonly requestId: number;
@@ -920,7 +924,7 @@ export function useAppController(): AppController {
           handoff.finish?.();
           return;
         }
-        commitRoute(next);
+        commitRoute(next.kind === "session" && handoff.openAtLatest ? { ...next, openAtLatest: true } : next);
         handoff.finish?.();
         return;
       }
@@ -2194,6 +2198,7 @@ export function useAppController(): AppController {
       } else {
         navigationHashHandoffRef.current = {
           targetHash: hash,
+          ...(effectiveRoute.kind === "session" && effectiveRoute.openAtLatest ? { openAtLatest: true } : {}),
           rollbackHash: window.location.hash,
           requestId,
           signal,
@@ -2657,6 +2662,7 @@ export function useAppController(): AppController {
         sessionId,
         ...(messageTarget?.serverId === undefined ? {} : { serverId: messageTarget.serverId }),
         ...(messageTarget?.partnerId === undefined ? {} : { partnerId: messageTarget.partnerId }),
+        ...(messageTarget?.openAtLatest ? { openAtLatest: true } : {}),
         ...(messageTarget?.messageId === undefined ? {} : { messageId: messageTarget.messageId }),
         ...(messageTarget?.messageEventId === undefined ? {} : { messageEventId: messageTarget.messageEventId })
       };
@@ -2695,9 +2701,10 @@ export function useAppController(): AppController {
       if (profile === undefined || binding?.gateway === undefined || binding.liveEpoch === undefined) return undefined;
       const routedOptions = remoteSessionMessageSearchOptionsForProfile(profileId, searchOptions);
       if (routedOptions === undefined || binding.profileKey !== remoteMachineProfileKey(profile)) return undefined;
-      const projectIds = projects?.filter(project => project.profileKey === binding.profileKey).map(project => project.projectId);
+      const projectIds = projects === "pinned" ? [] : projects?.filter(project => project.profileKey === binding.profileKey).map(project => project.projectId);
       const projectMembers = (ids: readonly string[]): ReadonlySet<string> => {
-        if (ids.length === 0 || binding.snapshot === undefined) return new Set();
+        if (binding.snapshot === undefined) return new Set();
+        if (projects === "pinned") return pinnedNavigationSessionIds(binding.snapshot);
         const members = navigationProjectSessionIds(binding.snapshot);
         return new Set(ids.flatMap(id => members.get(id) ?? []));
       };
@@ -2723,7 +2730,7 @@ export function useAppController(): AppController {
       if (!isCurrent()) return undefined;
       const source = { profileId, serverId: profile.serverId, epoch, isCurrent };
       try {
-        const { matches } = await remoteGateway.searchAllSessionMessages(normalizedQuery, scopedOptions);
+        const matches = await collectNavigationMessageMatches(remoteGateway, normalizedQuery, scopedOptions);
         if (projectIds === undefined || sessionIds === undefined) return { ...source, status: "succeeded", matches };
         const currentMembers = projectMembers(projectIds);
         const inScope = new Set(sessionIds);
@@ -5575,7 +5582,7 @@ export interface RemoteSessionMessageSearchProject {
 }
 
 export interface RemoteSessionMessageSearchOptions extends SessionMessageSearchCollectionOptions {
-  readonly projects?: readonly RemoteSessionMessageSearchProject[];
+  readonly projects?: readonly RemoteSessionMessageSearchProject[] | "pinned";
 }
 
 const REMOTE_SEARCH_ID_SEPARATOR = "\u0000";

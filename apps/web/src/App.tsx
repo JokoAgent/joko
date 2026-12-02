@@ -9,6 +9,7 @@ import { useAppDefaultModelBridge } from "./app-default-model-bridge.js";
 import { useWallpaperSettings } from "./wallpaper-settings.js";
 import type { AppController, ControllerState } from "./controller.js";
 import { translate } from "./i18n.js";
+import { collectNavigationMessageMatches } from "./machine-federation.js";
 import type { ComposerDraft, ComposerFileSelectionQuoteDraft, InteractionView, SessionMessageSearchMatchView, SessionView, TargetView, TimelineHistoryCursorView, TimelineItemView } from "./model.js";
 import { fileAttachmentInsertionFor, type FileAttachmentInsertion } from "./file-attachment-insertion.js";
 import { fileSelectionQuoteInsertionFor, type FileSelectionQuoteInsertion } from "./file-selection-quote-insertion.js";
@@ -1495,6 +1496,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       failedMessageDeepLinkRef.current = undefined;
       messageDeepLinkHistorySearchRef.current = undefined;
       setRetryableMessageDeepLinkKey(undefined);
+      setTimelineFocusRequest(undefined);
       return;
     }
     const linkOccurrenceKey = messageLinkKey;
@@ -2202,6 +2204,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       timelineHistoryLoading={activeHistory?.loading ?? state.connectionState === "connected"}
       timelineHistoryError={activeHistory?.error}
       onLoadEarlierTimeline={loadEarlierTimeline}
+      latestNavigation={state.route.kind === "session" && state.route.openAtLatest && state.route.sessionId === activeSession.id
+        && state.route.profileId === state.activeProfile?.id ? state.navigationRevision : undefined}
       timelineFocusRequest={timelineFocusRequest !== undefined
         && timelineFocusRequest.profileId === state.activeProfile?.id
         && timelineFocusRequest.sessionId === activeSession.id
@@ -2710,9 +2714,10 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
             if (profile.id !== state.activeProfile?.id) runAction(`switch-machine:${profile.id}`, () => controller.switchMachine(profile.id));
           },
           onRepair: () => controller.navigate({ kind: "settings" }),
-          onOpenCachedSession: (profileId, sessionId) => runAction(
+          onOpenCachedSession: (profileId, sessionId, openAtLatest) => runAction(
             `open-machine-session:${profileId}:${sessionId}`,
-            () => controller.openMachineSession(profileId, sessionId)
+            () => openAtLatest ? controller.openMachineSession(profileId, sessionId, { openAtLatest })
+              : controller.openMachineSession(profileId, sessionId)
           ),
           onOpenMessageMatch: (profileId, match) => {
             messageJumpGenerationRef.current += 1;
@@ -2780,7 +2785,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         onOpenSessionWindow={openTaskWindow}
         movingSessionProjectIds={movingSessionProjectIds}
         onMoveSessionProject={moveTaskToProject}
-        onSearchMessages={async (query, semanticMode, filters, signal) => (await controller.searchAllSessionMessages(query, { scope: { kind: "owner" }, filters, pageSize: 100, semanticMode, signal })).matches}
+        onSearchMessages={(query, semanticMode, filters, signal) => collectNavigationMessageMatches(controller, query, { scope: { kind: "owner" }, filters, pageSize: 100, semanticMode, signal })}
         onSearchRemoteMessages={(query, semanticMode, filters, signal, projects) => controller.searchRemoteSessionMessages(query, {
           scope: { kind: "owner" }, filters, pageSize: 100, semanticMode, signal, ...(projects === undefined ? {} : { projects })
         })}

@@ -65,7 +65,7 @@ describe("conversation search projection", () => {
     expect(projectConversationSearchResults([dialogue], targets, [], "needle", { kind: "owner" }, "relevance")[0]?.target).toBeUndefined();
   });
 
-  it("opens the best message from a parent result row and the task only for title-only results", () => {
+  it("opens the task from its header and the exact message from its snippet", () => {
     const withHit = projectConversationSearchResults(
       sessions,
       targets,
@@ -75,6 +75,10 @@ describe("conversation search projection", () => {
       "relevance"
     ).find((result) => result.session.id === "two")!;
     expect(resolveConversationSearchActivation({ key: "session:two", kind: "session", result: withHit })).toEqual({
+      kind: "session",
+      session: withHit.session
+    });
+    expect(resolveConversationSearchActivation({ key: "hit", kind: "message", result: withHit, hit: withHit.hits[0] })).toEqual({
       kind: "message",
       hit: withHit.hits[0]
     });
@@ -355,6 +359,8 @@ describe("conversation search keyboard and scope semantics", () => {
       { start: 23, end: 28 }
     ]);
     expect(conversationSearchHighlightRanges("release", "release lease")).toEqual([{ start: 0, end: 7 }]);
+    expect(conversationSearchHighlightRanges("😀İBC", "bc")).toEqual([{ start: 3, end: 5 }]);
+    expect(conversationSearchHighlightRanges("😀İ", "İ")).toEqual([{ start: 2, end: 3 }]);
   });
 });
 

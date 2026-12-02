@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { routeFromHash, sessionRouteHash } from "./controller.js";
 import {
+  collectNavigationMessageMatches,
   machineCacheCanReplace,
   machineCacheFromSnapshot,
   normalizeMachineCache,
@@ -21,6 +22,20 @@ const profiles: readonly ConnectionProfile[] = [
 ];
 
 describe("machine federation selection", () => {
+  it("restarts all pinned-project batches when the node revision changes between them", async () => {
+    const members = Array.from({ length: 1_001 }, (_, index) => String(index));
+    const batches: (readonly string[] | undefined)[] = [];
+    const matches = await collectNavigationMessageMatches({ async searchAllSessionMessages(_query, options) {
+      const ids = options.filters?.sessionIds;
+      batches.push(ids);
+      const revision = batches.length === 1 ? 1n : 2n;
+      return { revision, totalSize: 1, poolCapped: false, vectorUsed: false,
+        matches: [{ sessionId: ids![0]!, eventId: String(revision), timelineItemId: "item", role: "user", kind: "textMessage", snippet: "needle", createdAt: 1, score: 1 }] };
+    } }, "needle", { filters: { sessionIds: members } });
+    expect(batches.map(batch => batch!.length)).toEqual([1_000, 1, 1_000, 1]);
+    expect(matches.map(match => [match.sessionId, match.eventId])).toEqual([["0", "2"], ["1000", "2"]]);
+  });
+
   it("normalizes invalid input to the default all-machines scope and bounds explicit identities", () => {
     expect(normalizeMachineSelection(undefined)).toBe("all");
     expect(normalizeMachineSelection([])).toBe("all");

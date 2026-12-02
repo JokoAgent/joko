@@ -62,7 +62,7 @@ import {
 } from "lucide-react";
 import type { AppRoute, RemoteSessionMessageSearchProject } from "../controller.js";
 import type { AppSnapshot, ConnectionProfile, ExtensionCatalogEntryView, FederatedSessionMessageSearchMatchView, FederatedSessionMessageSearchOutcome, FederatedSessionMessageSearchPage, MachineCacheView, MachinePresenceView, MachineSessionCacheView, ScheduleView, SessionMessageSearchFiltersView, SessionMessageSearchMatchView, SessionTitleSuggestionView, SessionView, TargetView } from "../model.js";
-import { navigationProjectSessionIds, remoteMachineProfileKey, selectedRemoteMachineCaches, type MachineSelection } from "../machine-federation.js";
+import { navigationProjectSessionIds, pinnedNavigationSessionIds, remoteMachineProfileKey, selectedRemoteMachineCaches, type MachineSelection } from "../machine-federation.js";
 import type { NativeTaskStatusLiveSource } from "../native-task-status-sources.js";
 import type { NavigationMode } from "../navigation-layout.js";
 import {
@@ -353,7 +353,7 @@ export interface SidebarProps {
     semanticMode: "keyword" | "hybrid",
     filters: SessionMessageSearchFiltersView,
     signal: AbortSignal,
-    projects?: readonly RemoteSessionMessageSearchProject[]
+    projects?: readonly RemoteSessionMessageSearchProject[] | "pinned"
   ) => Promise<readonly FederatedSessionMessageSearchOutcome[]>;
   readonly onMessageSearchSortChange: (sort: ConversationSearchSort) => void;
   readonly onSidebarDisplayPreferencesChange: (patch: Partial<SidebarDisplayPreferences>) => void;
@@ -383,7 +383,7 @@ export interface SidebarProps {
     readonly onRefresh: () => void;
     readonly onSwitch: (profile: ConnectionProfile) => void;
     readonly onRepair?: (profile: ConnectionProfile) => void;
-    readonly onOpenCachedSession: (profileId: string, sessionId: string) => void;
+    readonly onOpenCachedSession: (profileId: string, sessionId: string, openAtLatest?: true) => void;
     readonly onOpenMessageMatch: (profileId: string, match: SessionMessageSearchMatchView) => void;
   };
 }
@@ -426,7 +426,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   const [messageSearchStatus, setMessageSearchStatus] = useState<ConversationSearchStatusFilter>("all");
   const [messageSearchBackendId, setMessageSearchBackendId] = useState<string | "all">("all");
   const [messageSearchLastActivity, setMessageSearchLastActivity] = useState<ConversationSearchLastActivityFilter>("all");
-  const [messageSearchProjects, setMessageSearchProjects] = useState<readonly RemoteSessionMessageSearchProject[] | "all">("all");
+  const [messageSearchProjects, setMessageSearchProjects] = useState<readonly RemoteSessionMessageSearchProject[] | "all" | "pinned">("all");
   const [messageSearchOwnerId, setMessageSearchOwnerId] = useState(props.sidebarOwnerId);
   const [lockedSearchTargetId, setLockedSearchTargetId] = useState<string>();
   const [activeSearchOptionKey, setActiveSearchOptionKey] = useState<string>();
@@ -504,14 +504,16 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     && (lockedSearchTargetId === undefined || (lockedSearchTarget !== undefined && currentMachineIncluded));
   const normalizedQuery = searchContextAvailable ? query.trim().toLocaleLowerCase() : "";
   const navigationSessions = useMemo(() => snapshot.sessions.filter(session => !session.hidden && !session.derivationOrigin?.sideChat), [snapshot.sessions]);
-  const localSearchProjectIds = useMemo(() => messageSearchProjects === "all" ? "all" as const : messageSearchProjects
+  const localSearchProjectIds = useMemo(() => typeof messageSearchProjects === "string" ? "all" as const : messageSearchProjects
     .filter((project) => project.profileKey === localSearchProfileKey).map((project) => project.projectId), [localSearchProfileKey, messageSearchProjects]);
   // Navigation membership can change independently of the execution target.
   // A stable membership key avoids restarting searches for unrelated task updates.
-  const messageSearchSessionScopeKey = localSearchProjectIds === "all" ? undefined : JSON.stringify(navigationSessions
+  const pinnedSearchIds = useMemo(() => messageSearchProjects === "pinned" ? pinnedNavigationSessionIds(snapshot) : undefined, [messageSearchProjects, snapshot]);
+  const localSearchSessions = useMemo(() => pinnedSearchIds ? navigationSessions.filter(session => pinnedSearchIds.has(session.id)) : navigationSessions, [pinnedSearchIds, navigationSessions]);
+  const messageSearchSessionScopeKey = pinnedSearchIds ? JSON.stringify([...pinnedSearchIds].sort()) : localSearchProjectIds === "all" ? undefined : JSON.stringify(navigationSessions
     .filter((session) => session.projectId !== undefined && localSearchProjectIds.includes(session.projectId))
     .map((session) => session.id).sort());
-  const searchCurrentProject = localSearchProjectIds === "all" || localSearchProjectIds.length > 0;
+  const searchCurrentProject = pinnedSearchIds ? pinnedSearchIds.size > 0 : localSearchProjectIds === "all" || localSearchProjectIds.length > 0;
   const sessions = useMemo(() => currentMachineIncluded
     ? sessionsForSidebarStatus(snapshot.sessions, sidebarLayout.status)
     : [], [currentMachineIncluded, sidebarLayout.status, snapshot.sessions]);
@@ -529,18 +531,21 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     ? []
     : props.machineControl.profiles.filter((profile) => profile.id !== props.machineControl!.activeProfile.id
       && (props.machineControl!.selection === "all" || props.machineControl!.selection.includes(profile.id))), [props.machineControl]);
-  const remoteSearchProjects = useMemo(() => sidebarRemoteSearchProjects(
+  const remoteSearchScopes = useMemo(() => sidebarRemoteSearchScopes(
     selectedRemoteProfiles, remoteMachineCaches, props.machineControl?.presenceByProfile ?? {}, props.machineControl?.liveProjectSources ?? []
   ), [props.machineControl?.liveProjectSources, props.machineControl?.presenceByProfile, remoteMachineCaches, selectedRemoteProfiles]);
-  const selectedRemoteSearchProjects = useMemo(() => messageSearchProjects === "all" ? undefined : remoteSearchProjects
+  const remoteSearchProjects = useMemo(() => remoteSearchScopes.flatMap(scope => scope.projects), [remoteSearchScopes]);
+  const selectedRemoteSearchProjects = useMemo(() => typeof messageSearchProjects === "string" ? undefined : remoteSearchProjects
     .filter(choice => messageSearchProjects.some(project => sameSearchProject(project, choice.project))), [messageSearchProjects, remoteSearchProjects]);
-  const remoteProjectScopeKey = selectedRemoteSearchProjects === undefined ? undefined : JSON.stringify(selectedRemoteSearchProjects
+  const remotePinsOnly = messageSearchProjects === "pinned";
+  const remoteProjectScopeKey = remotePinsOnly ? JSON.stringify(remoteSearchScopes.filter(scope => scope.epoch !== undefined && scope.pinned.size > 0)
+    .map(scope => [scope.profileId, scope.epoch, [...scope.pinned].sort()])) : selectedRemoteSearchProjects === undefined ? undefined : JSON.stringify(selectedRemoteSearchProjects
     .filter(choice => choice.epoch !== undefined && choice.sessionIds.length > 0)
     .sort((left, right) => left.project.profileKey.localeCompare(right.project.profileKey) || left.project.projectId.localeCompare(right.project.projectId))
     .map(choice => ({ project: choice.project, epoch: choice.epoch, members: [...choice.sessionIds].sort() })));
-  const remoteProjectMembers = useMemo(() => selectedRemoteSearchProjects === undefined ? undefined : new Map(selectedRemoteProfiles.map(profile => [
+  const remoteProjectMembers = useMemo(() => remotePinsOnly ? new Map(remoteSearchScopes.map(scope => [scope.profileId, scope.pinned])) : selectedRemoteSearchProjects === undefined ? undefined : new Map(selectedRemoteProfiles.map(profile => [
     profile.id, new Set(selectedRemoteSearchProjects.filter(choice => choice.profileId === profile.id).flatMap(choice => choice.sessionIds))
-  ] as const)), [selectedRemoteProfiles, selectedRemoteSearchProjects]);
+  ] as const)), [remotePinsOnly, remoteSearchScopes, selectedRemoteProfiles, selectedRemoteSearchProjects]);
   const remoteLastActivityCutoff = sidebarLastActivityCutoff(sidebarLayout.lastActivity, Date.now());
   const remoteMachineTaskEntries = useMemo(() => sidebarLayout.projectFilter !== "all" ? [] : remoteMachineCaches.flatMap((cache) => cache.sessions
     .filter((session) => !sidebarTaskPinned(session) && remoteSessionMatchesSidebarStatus(session, sidebarLayout.status)
@@ -652,10 +657,10 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             : "nav.searchLastActivityAll"),
     projects: messageSearchProjects === "all"
       ? t("nav.searchProjectsAll")
-      : t("nav.searchProjectsSelected", { count: messageSearchProjects.length })
+      : messageSearchProjects === "pinned" ? t("nav.pinned") : t("nav.searchProjectsSelected", { count: messageSearchProjects.length })
   });
   const localSearchCandidates = useMemo(() => normalizedQuery === "" ? [] : projectConversationSearchResults(
-    currentMachineIncluded ? navigationSessions : [],
+    currentMachineIncluded ? localSearchSessions : [],
     visibleTargets,
     messageMatches,
     query.trim(),
@@ -669,7 +674,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       lastActivity: messageSearchLastActivity,
       projectIds: localSearchProjectIds
     }
-  ), [currentMachineIncluded, localSearchProjectIds, messageMatches, messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, normalizedQuery, props.messageSearchSort, query, navigationSessions, visibleTargets]);
+  ), [currentMachineIncluded, localSearchProjectIds, messageMatches, messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, normalizedQuery, props.messageSearchSort, query, localSearchSessions, visibleTargets]);
   const currentRemoteMessagePages = remoteMessagePages.every((page) => page.isCurrent())
     ? remoteMessagePages
     : remoteMessagePages.filter((page) => page.isCurrent());
@@ -1020,7 +1025,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     setRemoteMessagePages([]);
     setRemoteMessageSearchLoading(true);
     const abort = new AbortController();
-    const selectedProjects = remoteProjectScopeKey === undefined ? undefined : (JSON.parse(remoteProjectScopeKey) as
+    const selectedProjects = remotePinsOnly ? "pinned" : remoteProjectScopeKey === undefined ? undefined : (JSON.parse(remoteProjectScopeKey) as
       Array<{ project: RemoteSessionMessageSearchProject }>).map(choice => choice.project);
     const searchFilters: SessionMessageSearchFiltersView = {
       ...(messageSearchBackendId === "all" ? {} : { backendIds: [messageSearchBackendId] }),
@@ -1073,7 +1078,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       abort.abort(new DOMException("Superseded search", "AbortError"));
       if (remoteMessageSearchGenerationRef.current === generation) remoteMessageSearchGenerationRef.current += 1;
     };
-  }, [messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, normalizedQuery, query, remoteMessageSearchScopeKey, remoteProjectScopeKey, t]);
+  }, [messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, normalizedQuery, query, remoteMessageSearchScopeKey, remotePinsOnly, remoteProjectScopeKey, t]);
 
   useEffect(() => {
     setExpandedSearchSessions(new Set());
@@ -1130,7 +1135,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     if (messageSearchBackendId !== "all" && !snapshot.backends.some((backend) => backend.id === messageSearchBackendId)) {
       setMessageSearchBackendId("all");
     }
-    if (messageSearchProjects !== "all") {
+    if (typeof messageSearchProjects !== "string") {
       const available = new Set(visibleTargets.map((target) => target.id));
       const next = messageSearchProjects.filter(project => project.profileKey !== localSearchProfileKey || available.has(project.projectId));
       if (next.length !== messageSearchProjects.length) setMessageSearchProjects(next.length === 0 ? "all" : next);
@@ -1199,13 +1204,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       return;
     }
     if (option.kind === "remoteSession") {
-      const firstHit = option.hits[0];
-      if (firstHit !== undefined) {
-        props.machineControl?.onOpenMessageMatch(option.profileId, firstHit);
-        props.onClose();
-        return;
-      }
-      props.machineControl?.onOpenCachedSession(option.profileId, option.session.id);
+      props.machineControl?.onOpenCachedSession(option.profileId, option.session.id, true);
       props.onClose();
       return;
     }
@@ -1219,7 +1218,8 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       props.onClose();
       return;
     }
-    callbacks.onSelect(activation.session);
+    props.onNavigate({ kind: "session", sessionId: activation.session.id, openAtLatest: true });
+    props.onClose();
   };
 
   const clearSearch = (): void => {
@@ -1285,7 +1285,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   const toggleMessageSearchProject = (project: RemoteSessionMessageSearchProject): void => {
     if (lockedSearchTargetId !== undefined) return;
     setMessageSearchProjects((current) => {
-      if (current === "all") return [project];
+      if (typeof current === "string") return [project];
       const next = current.filter(candidate => !sameSearchProject(candidate, project));
       if (next.length === current.length) return [...current, project];
       return next.length === 0 ? "all" : next;
@@ -1759,6 +1759,10 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                     <CheckboxControl checked={messageSearchProjects === "all"} onChange={() => setMessageSearchProjects("all")} />
                     <span>{t("nav.searchProjectsAll")}</span>
                   </label>
+                  <label>
+                    <CheckboxControl checked={remotePinsOnly} onChange={() => setMessageSearchProjects(remotePinsOnly ? "all" : "pinned")} />
+                    <span>{t("nav.pinned")}</span>
+                  </label>
                   {visibleTargets.map((target) => <label key={target.id}>
                     <CheckboxControl
                       checked={localSearchProjectIds !== "all" && localSearchProjectIds.includes(target.id)}
@@ -1769,7 +1773,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                   </label>)}
                   {remoteSearchProjects.map(({ project, name, machineName, sessionIds }) => <label key={JSON.stringify([project.profileKey, project.projectId])}>
                     <CheckboxControl
-                      checked={messageSearchProjects !== "all" && messageSearchProjects.some(candidate => sameSearchProject(candidate, project))}
+                      checked={typeof messageSearchProjects !== "string" && messageSearchProjects.some(candidate => sameSearchProject(candidate, project))}
                       onChange={() => toggleMessageSearchProject(project)}
                     />
                     <span title={`${name} · ${machineName}`}>{name} · {machineName}</span>
@@ -2398,13 +2402,20 @@ function sameSearchProject(left: RemoteSessionMessageSearchProject, right: Remot
   return left.profileKey === right.profileKey && left.projectId === right.projectId;
 }
 
-function sidebarRemoteSearchProjects(
+interface SidebarRemoteSearchScope {
+  readonly profileId: string;
+  readonly projects: readonly SidebarRemoteSearchProject[];
+  readonly pinned: ReadonlySet<string>;
+  readonly epoch?: number;
+}
+
+function sidebarRemoteSearchScopes(
   profiles: readonly ConnectionProfile[],
   caches: readonly MachineCacheView[],
   presence: Readonly<Record<string, MachinePresenceView>>,
   sources: readonly RemoteSearchLiveSource[]
-): readonly SidebarRemoteSearchProject[] {
-  return profiles.flatMap((profile): SidebarRemoteSearchProject[] => {
+): readonly SidebarRemoteSearchScope[] {
+  return profiles.flatMap((profile): SidebarRemoteSearchScope[] => {
     const status = presence[profile.id];
     if (status === "accessDenied" || status === "identityMismatch") return [];
     const profileKey = remoteMachineProfileKey(profile);
@@ -2412,10 +2423,11 @@ function sidebarRemoteSearchProjects(
     const live = status === "online" ? sources.find(source => remoteMachineProfileKey(source.profile) === profileKey) : undefined;
     if (live !== undefined) {
       const members = navigationProjectSessionIds(live.snapshot);
-      return live.snapshot.targets.filter(target => members.has(target.id)).map(target => ({
+      const projects = live.snapshot.targets.filter(target => members.has(target.id)).map(target => ({
         ...base, project: { profileKey, projectId: target.id }, name: target.name,
         sessionIds: members.get(target.id) ?? [], epoch: live.epoch
       }));
+      return [{ profileId: profile.id, projects, pinned: pinnedNavigationSessionIds(live.snapshot), epoch: live.epoch }];
     }
     const cache = caches.find(candidate => candidate.profileId === profile.id && candidate.serverId === profile.serverId && candidate.origin === profile.origin);
     const projects = new Map<string, { readonly name: string; readonly sessionIds: string[] }>();
@@ -2425,7 +2437,9 @@ function sidebarRemoteSearchProjects(
       if (existing) existing.sessionIds.push(session.id);
       else projects.set(session.project.id, { name: session.project.name, sessionIds: [session.id] });
     }
-    return [...projects].map(([projectId, { name, sessionIds }]) => ({ ...base, project: { profileKey, projectId }, name, sessionIds }));
+    return [{ profileId: profile.id,
+      projects: [...projects].map(([projectId, { name, sessionIds }]) => ({ ...base, project: { profileKey, projectId }, name, sessionIds })),
+      pinned: new Set(cache?.sessions.filter(session => session.pinned || session.project?.pinned).map(session => session.id)) }];
   });
 }
 

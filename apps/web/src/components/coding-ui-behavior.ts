@@ -19,16 +19,34 @@ export interface FuzzyTextMatch {
 }
 
 /** A deterministic subsequence matcher with strong exact/prefix/word-boundary bonuses. */
+/** Translate offsets in case-folded search text back to the original UTF-16 slices. */
+export function foldSearchText(value: string) {
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let text = "", offset = 0;
+  for (const character of value) {
+    const folded = character.toLowerCase();
+    text += folded;
+    for (let unit = 0; unit < folded.length; unit++) {
+      starts.push(offset);
+      ends.push(offset + character.length);
+    }
+    offset += character.length;
+  }
+  return { text, range: (start: number, end: number) => ({ start: starts[start]!, end: ends[end - 1]! }) };
+}
+
 export function fuzzyTextMatch(value: string, rawQuery: string): FuzzyTextMatch | null {
-  const query = rawQuery.trim().toLocaleLowerCase();
+  const query = foldSearchText(rawQuery.trim()).text;
   if (query === "") return { score: 0, ranges: [] };
-  const candidate = value.toLocaleLowerCase();
+  const folded = foldSearchText(value);
+  const candidate = folded.text;
   const exactIndex = candidate.indexOf(query);
   if (exactIndex >= 0) {
     const boundary = exactIndex === 0 || /[\s/_\-.]/.test(candidate[exactIndex - 1] ?? "");
     return {
       score: 10_000 + (exactIndex === 0 ? 2_000 : boundary ? 1_000 : 0) - exactIndex - Math.max(0, value.length - query.length),
-      ranges: [{ start: exactIndex, end: exactIndex + query.length }]
+      ranges: [folded.range(exactIndex, exactIndex + query.length)]
     };
   }
 
@@ -37,8 +55,8 @@ export function fuzzyTextMatch(value: string, rawQuery: string): FuzzyTextMatch 
   for (const character of query) {
     const index = candidate.indexOf(character, cursor);
     if (index < 0) return null;
-    indexes.push(index);
-    cursor = index + 1;
+    for (let unit = 0; unit < character.length; unit++) indexes.push(index + unit);
+    cursor = index + character.length;
   }
   let score = 1_000 - indexes[0]! * 4 - Math.max(0, value.length - query.length);
   for (let index = 0; index < indexes.length; index += 1) {
@@ -47,7 +65,7 @@ export function fuzzyTextMatch(value: string, rawQuery: string): FuzzyTextMatch 
     if (at === 0 || /[\s/_\-.]/.test(candidate[at - 1] ?? "")) score += 90;
     if (previous !== undefined) score += at === previous + 1 ? 120 : -Math.min(80, (at - previous - 1) * 8);
   }
-  return { score, ranges: contiguousRanges(indexes) };
+  return { score, ranges: contiguousRanges(indexes).map(range => folded.range(range.start, range.end)) };
 }
 
 export interface SidebarFuzzyMatch {

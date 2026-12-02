@@ -5,7 +5,7 @@ import type {
   TargetView
 } from "../model.js";
 import type { MessageSearchSortPreference } from "../local-state.js";
-import { fuzzySidebarMatch, type SidebarFuzzyMatch } from "./coding-ui-behavior.js";
+import { foldSearchText, fuzzySidebarMatch, type SidebarFuzzyMatch } from "./coding-ui-behavior.js";
 
 export type ConversationSearchSort = MessageSearchSortPreference;
 export const CONVERSATION_SEARCH_RESULT_LIMIT = 24;
@@ -61,10 +61,9 @@ export type ConversationSearchActivation =
   | { readonly kind: "message"; readonly hit: SessionMessageSearchMatchView }
   | { readonly kind: "session"; readonly session: SessionView };
 
-/** A parent result row opens its best content hit when one exists. */
 export function resolveConversationSearchActivation(option: ConversationSearchOption): ConversationSearchActivation {
   if (option.kind === "expand") return { kind: "expand", sessionId: option.result.session.id };
-  const hit = option.kind === "message" ? option.hit : option.result.hits[0];
+  const hit = option.kind === "message" ? option.hit : undefined;
   return hit === undefined
     ? { kind: "session", session: option.result.session }
     : { kind: "message", hit };
@@ -182,15 +181,15 @@ export function conversationSearchHighlightRanges(text: string, query: string): 
     .filter((token) => token.length > 0)
     .sort((left, right) => right.length - left.length);
   if (tokens.length === 0) return [];
-  const candidate = text.toLocaleLowerCase();
+  const candidate = foldSearchText(text);
   const ranges: { start: number; end: number }[] = [];
   for (const token of tokens) {
-    const needle = token.toLocaleLowerCase();
-    let start = candidate.indexOf(needle);
+    const needle = foldSearchText(token).text;
+    let start = candidate.text.indexOf(needle);
     while (start >= 0) {
-      const next = { start, end: start + token.length };
+      const next = candidate.range(start, start + needle.length);
       if (!ranges.some((range) => range.start < next.end && next.start < range.end)) ranges.push(next);
-      start = candidate.indexOf(needle, start + needle.length);
+      start = candidate.text.indexOf(needle, start + needle.length);
     }
   }
   return ranges.sort((left, right) => left.start - right.start);
