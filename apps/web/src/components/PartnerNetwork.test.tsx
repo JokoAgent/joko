@@ -43,6 +43,27 @@ function button(text: string, parent: ParentNode = document.body) { const value 
 async function fill(input: HTMLTextAreaElement | HTMLInputElement, value: string) { await act(async () => { const type = input.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement; Object.getOwnPropertyDescriptor(type.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true })); await settle(); }); }
 
 describe("Shared conversation UI receipts", () => {
+  it("opens an HTML attachment on this desktop and closes its exact window when membership changes", async () => {
+    const f = setup(), file = create(wire.PartnerNetworkAttachmentSchema, { id: "media:html", name: "result.HTM", sizeBytes: 4n, mediaType: "text/html" });
+    const bytes = new TextEncoder().encode("test"), viewer = { open: vi.fn(async (_input: Parameters<wire.PartnerNetworkHtmlPreview["open"]>[0]) => true), renew: vi.fn(async () => true), close: vi.fn(async () => {}) };
+    const mediaPartnerNetwork = vi.fn(async (request: Partial<wire.MediaPartnerNetworkRequest>) => create(wire.MediaPartnerNetworkResponseSchema,
+      { attachment: file, offset: 4n, complete: true, data: request.offset === 0n ? bytes : new Uint8Array() }));
+    Object.assign(f.api, { mediaPartnerNetwork });
+    vi.stubGlobal("jokoDesktop", { partnerNetworkHtml: viewer });
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "html-message", authorId: room.selfId, sequence: 1n, attachments: [file] }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button("partnerNetwork.previewHtml", view.element).click(); await settle(); });
+    expect(viewer.open).toHaveBeenCalledOnce();
+    const [{ bytes: openedBytes, name, requestId }] = viewer.open.mock.calls[0]!;
+    expect(name).toBe(file.name); expect([...openedBytes]).toEqual([...bytes]); expect(requestId).toBeTruthy();
+    expect(viewer.renew).toHaveBeenCalledWith(requestId);
+    expect(mediaPartnerNetwork.mock.calls.map(([request]) => request)).toEqual([0n, 4n].map(offset => ({ action: "read", roomId: room.id, joinId: "", mediaId: file.id, offset })));
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+      room: { ...room, members: room.members.map(member => member.id === room.selfId ? { ...member, state: "left" } : member) }, messages: f.rows } }));
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    expect(viewer.close).toHaveBeenCalledExactlyOnceWith(requestId);
+    expect(view.element.textContent).not.toContain("partnerNetwork.previewHtml");
+  });
   it("lets a slow earlier history page reach the conversation across periodic refreshes", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {

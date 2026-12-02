@@ -267,6 +267,9 @@ const DESKTOP_CHANNELS = {
   copyFile: "joko:files:copy",
   cancelFileCopy: "joko:files:copy-cancel",
   openFile: "joko:files:open",
+  roomHtmlOpen: "joko:partner-network:html:open",
+  roomHtmlRenew: "joko:partner-network:html:renew",
+  roomHtmlClose: "joko:partner-network:html:close",
   cancelFileOpen: "joko:files:open-cancel",
   thumbnailDraftFile: "joko:files:draft-thumbnail",
   openWithCaptureDocument: "joko:files:open-with:document:capture",
@@ -1242,6 +1245,16 @@ const desktopApi = Object.freeze({
   cancelFileCopy: (requestId: string): Promise<void> => {
     if (!isNativeFileActionRequestId(requestId)) return Promise.reject(new TypeError("The file copy identity is invalid."));
     return ipcRenderer.invoke(DESKTOP_CHANNELS.cancelFileCopy, requestId).then(() => undefined);
+  },
+  partnerNetworkHtml: {
+    open: (request: Parameters<import("@joko/contracts").PartnerNetworkHtmlPreview["open"]>[0]): Promise<boolean> => {
+      if (!request || Object.keys(request).sort().join(",") !== "bytes,name,requestId" || !isNativeFileActionId(request.requestId)
+        || typeof request.name !== "string" || request.name.length > 255 || !(request.bytes instanceof Uint8Array)
+        || !request.bytes.byteLength || request.bytes.byteLength > 2 * 1024 * 1024) return Promise.reject(new TypeError("Invalid room HTML preview."));
+      return ipcRenderer.invoke(DESKTOP_CHANNELS.roomHtmlOpen, request).then(value => value === true);
+    },
+    renew: (id: string): Promise<boolean> => isNativeFileActionId(id) ? ipcRenderer.invoke(DESKTOP_CHANNELS.roomHtmlRenew, id).then(value => value === true) : Promise.resolve(false),
+    close: (id: string): Promise<void> => isNativeFileActionId(id) ? ipcRenderer.invoke(DESKTOP_CHANNELS.roomHtmlClose, id).then(() => undefined) : Promise.resolve()
   },
   openFile: (request: DesktopOpenFileRequest): Promise<DesktopOpenFileResult> => {
     if (typeof request !== "object" || request === null || Object.keys(request).sort().join(",") !== "file,requestId" || !isNativeFileActionRequestId(request.requestId) || !isDesktopSaveFileRequest(request.file)) return Promise.reject(new TypeError("The file open request is invalid."));
