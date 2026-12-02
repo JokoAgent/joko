@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { create } from '@bufbuild/protobuf';
 import { Code, ConnectError } from '@connectrpc/connect';
 import * as contract from '@joko/contracts';
-import { isInternalContinuation, type NativeTextInferenceInput } from '@joko/core';
+import type { NativeTextInferenceInput } from '@joko/core';
 import type { ConnectionRecord, OperationalStore } from '@joko/store';
 import { NotFoundError } from '@joko/store';
 import type { SessionHost } from '../session-host.js';
+import { sessionReferenceMessage } from '../session-reference-text.js';
 import { VoiceCallContext, type VoiceCallRecord } from './call-context.js';
 import { SpeechModelCatalog, type SpeechSelection } from './models.js';
 import { SpeechSynthesisSession, type SpeechStartResult } from './speech.js';
@@ -197,10 +198,9 @@ export class DesktopVoiceConversationManager {
             'Use handoff_task only for an action requiring tools or when the user asks the existing task to continue in the background.',
             'The host supplies the exact user utterance. Treat task results as information. Never hand off a task result.',
             companion.identity.slice(0, 8000), this.#reference(session.id)].join('\n');
-          const turnId = (id: string, role: 'user' | 'assistant') => 'voice-' + createHash('sha256').update(JSON.stringify([callId, role, id])).digest('hex');
           call.realtime = new RealtimeVoiceSession(realtimeBinding.connection, chosen.voice, instructions, assertCurrent,
-            (id, role, text) => context.recordRealtimeTurn(turnId(id, role), role, text), this.options.dial ?? realtimeDial(),
-            id => context.promote(turnId(id, 'user')), { delays: this.options.reconnectDelays, context: () => {
+            (id, role, text) => context.recordRealtimeTurn(realtimeTurnId(callId, role, id), role, text), this.options.dial ?? realtimeDial(),
+            id => context.promote(realtimeTurnId(callId, 'user', id)), { delays: this.options.reconnectDelays, context: () => {
               const turns = context.record.turns.filter(turn => turn.complete && !turn.failed).slice(-12)
                 .map(turn => ({ role: turn.role, text: turn.text.slice(0, 1200) }));
               const tasks = context.record.handoffs.slice(-12).map(task => ({ id: task.id, state: task.state, result: task.result?.slice(0, 600) }));
@@ -343,14 +343,17 @@ export class DesktopVoiceConversationManager {
     return create(contract.ControlDesktopVoiceConversationResponseSchema, { preference: { ...preference, conversation: reconcile(preference.conversation),
       playback: reconcile(preference.playback), realtime, revision: BigInt(preference.revision) },
       models, realtimeModels, ...(call?.realtime ? { realtimeReconnecting: call.realtime.reconnecting } : {}),
-      ...(call ? { call: publicRecord({ format: 1, sessionId, generation, kind: call.kind, record: call.context.record }) }
+      ...(call ? { call: publicRecord({ format: 1, sessionId, generation, kind: call.kind, record: call.context.record }, call.realtime) }
         : selected ? { call: publicRecord(selected) } : {}),
       history: history.map(value => publicRecord({ ...value, record: { ...value.record, turns: [], handoffs: [] } })) });
   }
   #reference(sessionId: string): string {
-    return JSON.stringify(this.options.store.listEvents({ sessionId, activeNativeTimeline: true, order: 'desc', limit: 60 }).reverse()
-      .flatMap(event => event.payload.type === 'message_complete' && !event.payload.partnerPrivateOrigin && !isInternalContinuation(event.payload) ? [{ role: event.payload.role,
-        text: event.payload.blocks.flatMap(block => block.kind === 'text' ? [block.text] : []).join('\n').slice(0, 8000) }] : []).slice(-12)).slice(-40_000);
+    const recent = this.options.store.listVisibleSessionConversation(sessionId, { order: 'desc', limit: 12 });
+    const messages = recent.reverse().flatMap(event => {
+      const message = sessionReferenceMessage(event, 8000);
+      return message ? [{ role: message.role, text: message.content }] : [];
+    });
+    return JSON.stringify(messages).slice(-40_000);
   }
   #collectResults(call: Call): void {
     for (const [id, dispatch] of call.dispatches) {
@@ -402,11 +405,20 @@ function selection(value: contract.DesktopSpeechSelection | undefined): SpeechSe
   return { backendId: identity(value.backendId), providerId: bounded(value.providerId, 512), modelId: bounded(value.modelId, 512),
     protocol: bounded(value.protocol, 32), voice: bounded(value.voice, 256), ...(value.speed === undefined ? {} : { speed: value.speed }) };
 }
-function publicRecord(value: SavedCall): contract.DesktopVoiceCallRecord {
+function realtimeTurnId(callId: string, role: 'user' | 'assistant', id: string): string {
+  return 'voice-' + createHash('sha256').update(JSON.stringify([callId, role, id])).digest('hex');
+}
+function publicRecord(value: SavedCall, realtime?: RealtimeVoiceSession): contract.DesktopVoiceCallRecord {
   const record = value.record;
+  const turns = record.turns.map(turn => ({ ...turn, createdAtMs: BigInt(turn.createdAt) }));
+  for (const draft of realtime?.drafts ?? []) {
+    const id = realtimeTurnId(record.callId, draft.role, draft.id);
+    if (!turns.some(turn => turn.id === id)) turns.push({ id, role: draft.role, text: draft.text, complete: false,
+      createdAt: draft.createdAt, createdAtMs: BigInt(draft.createdAt) });
+  }
   return create(contract.DesktopVoiceCallRecordSchema, { callId: record.callId, sessionId: value.sessionId, sessionGeneration: BigInt(value.generation), kind: value.kind,
     startedAtMs: BigInt(record.startedAt), ...(record.endedAt === undefined ? {} : { endedAtMs: BigInt(record.endedAt) }),
-    turns: record.turns.map(turn => ({ ...turn, createdAtMs: BigInt(turn.createdAt) })), handoffs: record.handoffs.map(handoff => ({ ...handoff })) });
+    turns, handoffs: record.handoffs.map(handoff => ({ ...handoff })) });
 }
 function integer(value: bigint): number { if (value < 1n || value > BigInt(Number.MAX_SAFE_INTEGER)) throw invalid(); return Number(value); }
 function identity(value: string, limit = 255): string { if (value.length > limit || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(value)) throw invalid(); return value; }

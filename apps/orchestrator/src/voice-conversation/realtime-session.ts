@@ -40,6 +40,7 @@ interface OutputItem {
   samples: number; delivered: number; done: boolean; reconciled: boolean;
 }
 type Transcript = (id: string, role: "user" | "assistant", text: string) => void;
+interface RealtimeDraft { id: string; role: "user" | "assistant"; text: string; createdAt: number }
 function recoverableProviderError(error?: { type?: string; code?: string }): boolean {
   return !["authentication_error", "permission_error", "invalid_request_error", "not_found_error"].includes(error?.type ?? "")
     && !["invalid_api_key", "insufficient_quota", "billing_hard_limit_reached", "model_not_found", "account_deactivated", "unauthorized", "forbidden"].includes(error?.code ?? "");
@@ -79,6 +80,8 @@ export class RealtimeVoiceSession {
   readonly #deletedItems = new Set<string>();
   readonly #cancelEvents = new Map<string, string>();
   #lastSample?: number;
+  readonly #drafts = new Map<RealtimeDraft["role"], RealtimeDraft>();
+  #captionInput?: string;
   #resamplePosition = 0;
   readonly #inputs = new Map<string, { started: boolean; committed: boolean; state: "pending" | "ready" | "failed" }>();
   readonly #responses = new Set<string>();
@@ -194,6 +197,15 @@ export class RealtimeVoiceSession {
   }
 
   get reconnecting(): boolean { return this.#reconnecting && !this.#standby && !this.#ready; }
+  get drafts(): Iterable<RealtimeDraft> { return this.#drafts.values(); }
+  #caption(id: string, role: RealtimeDraft["role"], value: string, append: boolean): void {
+    if (!id || id.length > 256) return;
+    const previous = this.#drafts.get(role);
+    const same = previous?.id === id ? previous : undefined;
+    const text = append && same ? same.text + value : value;
+    if (!text || text.length > 32_000) { this.#drafts.delete(role); return; }
+    this.#drafts.set(role, { id, role, text, createdAt: same?.createdAt ?? Date.now() });
+  }
   #canPark(): boolean {
     return (this.#captureState === CaptureState.DICTATION || this.#captureState === CaptureState.MUTED) && !this.#pendingResults.size;
   }
@@ -202,6 +214,7 @@ export class RealtimeVoiceSession {
     this.#standby = false; this.#reconnect(true);
   }
   #recover(): void {
+    this.#drafts.clear(); this.#captionInput = undefined;
     this.#handoffs?.clear();
     for (const input of this.#inputs.values()) if (input.state === "pending") input.state = "failed";
     this.#wireResponse = this.#requestedInput = this.#queuedInput = this.#speaking = this.#response = undefined;
@@ -259,7 +272,7 @@ export class RealtimeVoiceSession {
     if (cancelled && !error.event_id && this.#cancelEvents.size === 1) this.#cancelEvents.clear();
     return cancelled;
   }
-  #event(event: RealtimeHandoffEvent & { type?: string; item_id?: string; content_index?: number; response?: { id?: string; status?: string }; delta?: string; transcript?: string }): void {
+  #event(event: RealtimeHandoffEvent & { type?: string; item_id?: string; content_index?: number; response?: { id?: string; status?: string }; delta?: string; transcript?: string; text?: string; stash?: string }): void {
     const { type, item_id: id, response_id: responseId } = event;
     if (this.#preview) {
       if (this.#previewResponse === undefined || this.#previewDone) return;
@@ -290,6 +303,7 @@ export class RealtimeVoiceSession {
       const origin = requested ? this.#requestedInput : this.#queuedInput;
       if (!requested) this.#queuedInput = undefined;
       this.#responses.add(response);
+      this.#drafts.delete("assistant");
       this.#wireResponse = this.#response = response;
       this.#requestedInput = undefined;
       this.#continuation = false;
@@ -304,6 +318,7 @@ export class RealtimeVoiceSession {
         if (item.reconciled) this.#deleteCompletedItem(item);
       }
       if (event.response.id === this.#response) {
+        this.#drafts.delete("assistant");
         if (event.response.status === "failed") throw new Error("realtime_failed");
         this.#response = undefined;
       }
@@ -315,6 +330,7 @@ export class RealtimeVoiceSession {
         input.started = true;
       }
       this.#handoffs?.clear();
+      this.#drafts.delete("user"); this.#captionInput = id;
       this.#speaking = id;
       if (this.#requestedInput !== undefined) this.#discardRequested = true;
       this.#interruptThrough = this.#responseGeneration;
@@ -327,11 +343,17 @@ export class RealtimeVoiceSession {
       const input = this.#input(id);
       if (input.committed) return;
       input.committed = true;
+      if (!this.#captionInput || !input.started && !this.#speaking) { this.#captionInput = id; this.#drafts.delete("user"); }
       if (this.#requestedInput !== undefined) this.#discardRequested = true;
       this.#handoffs?.clear();
       this.#queuedInput = this.#queuedInput === undefined ? id : null;
       this.#requestReply();
+    } else if (id && id === this.#captionInput && this.#inputs.get(id)?.state === "pending"
+      && (type === "conversation.item.input_audio_transcription.delta" || type === "conversation.item.input_audio_transcription.text")) {
+      if (type.endsWith(".delta") && typeof event.delta === "string") this.#caption(id, "user", event.delta, true);
+      if (type.endsWith(".text") && typeof event.text === "string") this.#caption(id, "user", event.text + (typeof event.stash === "string" ? event.stash : ""), false);
     } else if ((type === "conversation.item.input_audio_transcription.completed" || type === "conversation.item.input_audio_transcription.failed") && id) {
+      if (id === this.#captionInput) { this.#drafts.delete("user"); this.#captionInput = undefined; }
       const input = this.#inputs.get(id);
       if (!input || input.state !== "pending") return;
       const text = event.transcript;
@@ -363,8 +385,13 @@ export class RealtimeVoiceSession {
           item.samples += bytes.length / 2;
           this.#chunks.push({ item, pcm: bytes }); this.#bytes += bytes.length; this.#wake?.();
         }
-      } else if ((type === "response.audio_transcript.done" || type === "response.output_audio_transcript.done") && id && event.transcript) {
-        this.transcript(id, "assistant", event.transcript);
+      } else if ((type === "response.audio_transcript.delta" || type === "response.output_audio_transcript.delta") && id && typeof event.delta === "string") {
+        this.#caption(id, "assistant", event.delta, true);
+      } else if ((type === "response.audio_transcript.done" || type === "response.output_audio_transcript.done") && id) {
+        const draft = this.#drafts.get("assistant");
+        const final = event.transcript ?? (draft?.id === id ? draft.text : undefined);
+        if (draft?.id === id) this.#drafts.delete("assistant");
+        if (typeof final === "string" && final.trim()) this.transcript(id, "assistant", final);
       }
     }
   }
@@ -504,6 +531,7 @@ export class RealtimeVoiceSession {
     this.#deletedItems.add(item.itemId);
   }
   #dropAudio(through: number): void {
+    if (through >= this.#responseGeneration) this.#drafts.delete("assistant");
     this.#silencedThrough = Math.max(this.#silencedThrough, through);
     this.#chunks = this.#chunks.filter(chunk => chunk.item.generation > through);
     this.#bytes = this.#chunks.reduce((total, chunk) => total + chunk.pcm.length, 0);
@@ -512,6 +540,7 @@ export class RealtimeVoiceSession {
   check(): void { this.assertCurrent(); if ((!this.#ready && !this.reconnecting && !this.#standby) || this.#lifetime.signal.aborted) throw new Error("realtime_unavailable"); }
   close(): void {
     if (this.#lifetime.signal.aborted) return;
+    this.#drafts.clear(); this.#captionInput = undefined;
     this.#lifetime.abort(); this.#wire?.abort(); this.#reconnecting = this.#standby = false; this.#pendingResults.clear();
     this.#wake?.(); this.#chunks = []; this.#bytes = 0; this.#lastRead = undefined;
     this.#handoffs?.clear(); this.#outputs.clear(); this.#deletedItems.clear(); this.#inputs.clear(); this.#responses.clear();

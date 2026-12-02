@@ -1,10 +1,10 @@
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { ControlDesktopVoiceConversationResponseSchema as Reply, DesktopVoiceConversationAction as Action,
+import { ControlDesktopVoiceConversationResponseSchema as Reply, DesktopVoiceCallRecordSchema, DesktopVoiceConversationAction as Action,
   type ControlDesktopVoiceConversationRequest as Request } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { MobilePartnerVoice, type MobilePartnerVoiceTransport, type PartnerAudio } from "./mobile-partner-voice";
-import { MobilePartnerCarPlay } from "./mobile-partner-carplay";
+import { carPlayCaptions, MobilePartnerCarPlay } from "./mobile-partner-carplay";
 import type { CarPlayBinding } from "./mobile-carplay-native";
 import { mobileVoiceExitIntent } from "./mobile-partner-voice-exit";
 
@@ -33,6 +33,18 @@ function fixture() {
   return { voice, audio, call, port, control, requests, send: (bytes: Uint8Array) => send(bytes), read: (fields: Fields) => deliver(fields) };
 }
 describe("mobile Partner duplex call", () => {
+  it("shows a live user draft, partial companion speech, failed turns and independent task handoffs on the car scene", () => {
+    const extra = Array.from({ length: 30 }, (_, index) => ({ id: String(index), role: "user", text: String(index), complete: true }));
+    const captions = carPlayCaptions(create(DesktopVoiceCallRecordSchema, { turns: [...extra,
+      { id: "heard", role: "user", text: "", complete: true }, { id: "failed", role: "user", text: "Repeat", failed: true, complete: true },
+      { id: "draft", role: "user", text: "Still speaking" }, { id: "reply", role: "assistant", text: "Partial response" }],
+      handoffs: [{ id: "bound", inputId: "heard", text: "Check progress", state: "accepted" },
+        { id: "task", inputId: "absent", text: "Follow up", state: "completed" }] }));
+    expect(captions.liveDraft).toBe("Still speaking"); expect(captions.items).toHaveLength(24);
+    expect(captions.items.slice(0, 4)).toMatchObject([{ id: "task", kind: "task", handoffState: "completed" },
+      { id: "reply", kind: "assistant" }, { id: "failed", failed: "1" }, { id: "heard", text: "Check progress", handoffState: "accepted" }]);
+    expect(carPlayCaptions()).toEqual({ liveDraft: "", items: [] });
+  });
   it("waits for the original phone to resume after a microphone prompt and never admits a denied or retired call", async () => {
     for (const outcome of ["granted", "denied", "switched"] as const) {
       const f = fixture();

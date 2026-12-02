@@ -2,7 +2,7 @@ const { withAndroidManifest, withInfoPlist } = require("expo/config-plugins");
 
 const photoLibraryUsage = "Allow Joko to show photos you explicitly choose for a task attachment.";
 const photoLibrarySaveUsage = "Allow Joko to save an image only when you choose Save image.";
-const microphoneUsage = "Allow Joko to use your microphone only while you are recording voice input for a task.";
+const microphoneUsage = "Use your microphone when you start dictation or a Partner voice call.";
 
 // Keep this plugin before the Expo media plugins in app.json. Expo composes normal
 // mods inside-out, so the first registered boundary is the final manifest/plist pass.

@@ -640,9 +640,8 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
       completion()
       return
     }
-    let inLiveCall = Self.liveCallStates.contains(state)
-    if id == selected && inLiveCall {
-      // Tapped the already-active buddy during a call: return cleanly without interrupting.
+    if Self.liveCallStates.contains(state) {
+      // The selected buddy and captions belong to the current call until it ends.
       completion()
       isPoppingToRoot = true
       interface.popToRootTemplate(animated: true) { [weak self] _, _ in
@@ -654,11 +653,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     }
 
     isPoppingToRoot = true
-    if inLiveCall {
-      cancelPendingCaptionsRefresh()
-      transcriptLiveDraft = ""
-      transcriptItems = []
-    }
     selected = id
     pendingRootRender = true
     command?("select:" + id)
