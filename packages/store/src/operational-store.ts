@@ -7162,6 +7162,39 @@ export class OperationalStore {
     return rows.map((row) => this.getMessagingInboundRequest(stringValue(row["id"])));
   }
 
+  listUnfinishedMessagingProgress(input: {
+    readonly connectionId: string;
+    readonly channelGeneration: number;
+    readonly finalPhase: "close" | "final" | "remove";
+  }): string[] {
+    this.assertOpen();
+    return (this.database.prepare(`
+      SELECT request.id FROM messaging_inbound_requests AS request
+      JOIN messaging_conversations AS conversation ON conversation.id = request.conversation_id
+      JOIN messaging_deliveries AS opened ON opened.connection_id = request.connection_id
+        AND opened.channel_generation = request.channel_generation AND opened.conversation_id = conversation.id
+        AND opened.dedupe_key = 'request:' || request.id || ':progress:start' AND opened.part_index = 0
+      WHERE request.connection_id = ? AND request.channel_generation = ?
+        AND request.status IN ('completed', 'failed', 'cancelled')
+        AND conversation.connection_id = request.connection_id AND conversation.channel_generation = request.channel_generation
+        AND conversation.status = 'active' AND opened.status = 'sent' AND opened.provider_message_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM messaging_deliveries AS closing
+          WHERE closing.connection_id = opened.connection_id AND closing.channel_generation = opened.channel_generation
+            AND closing.dedupe_key = 'request:' || request.id || ':progress:' || ? AND closing.part_index = 0
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM messaging_deliveries AS answer
+          WHERE answer.connection_id = opened.connection_id AND answer.channel_generation = opened.channel_generation
+            AND answer.dedupe_key = 'run:' || request.run_id || ':answer' AND answer.part_index = 0
+            AND answer.conversation_id = opened.conversation_id AND answer.kind = 'text' AND answer.status = 'sent'
+            AND answer.provider_message_id = opened.provider_message_id
+            AND json_extract(answer.payload_json, '$.streamFinalRequestId') = request.id
+        )
+      ORDER BY request.received_at DESC, request.id DESC
+    `).all(input.connectionId, input.channelGeneration, input.finalPhase) as Row[]).map(row => stringValue(row["id"]));
+  }
+
   bindMessagingInboundAdmission(
     input: BindMessagingInboundAdmissionInput
   ): MessagingInboundRequestRecord {
@@ -7469,18 +7502,7 @@ export class OperationalStore {
         }
         return existing;
       }
-      const maximumPending = messagingBoundedInteger(
-        input.maximumPending ?? MESSAGING_DEFAULT_OUTBOX_CAPACITY,
-        1,
-        10_000,
-        "delivery outbox capacity"
-      );
-      const pending = numberValue(this.database.prepare(`
-        SELECT COUNT(*) AS count FROM messaging_deliveries
-        WHERE connection_id = ? AND channel_generation = ?
-          AND status IN ('pending', 'dispatching', 'failed')
-      `).get(connection.id, connection.generation)?.["count"]);
-      if (pending >= maximumPending) {
+      if (this.availableMessagingDeliverySlots(connection.id, connection.generation, input.maximumPending) === 0) {
         throw new StoreError("Messaging delivery outbox is at capacity.");
       }
       const id = messagingIdentity(input.id ?? this.idFactory(), "delivery ID");
@@ -7582,6 +7604,16 @@ export class OperationalStore {
       ${clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`}
       ORDER BY created_at DESC, id DESC LIMIT ?
     `).all(...params, limit) as Row[]).map(messagingDeliveryFromRow);
+  }
+
+  availableMessagingDeliverySlots(connectionId: string, channelGeneration: number, capacity = MESSAGING_DEFAULT_OUTBOX_CAPACITY): number {
+    this.assertOpen();
+    const maximumPending = messagingBoundedInteger(capacity, 1, 10_000, "delivery outbox capacity");
+    const pending = numberValue(this.database.prepare(`
+      SELECT COUNT(*) AS count FROM messaging_deliveries
+      WHERE connection_id = ? AND channel_generation = ? AND status IN ('pending', 'dispatching', 'failed')
+    `).get(connectionId, channelGeneration)?.["count"]);
+    return Math.max(0, maximumPending - pending);
   }
 
   listDismissedTelegramPermissionCards(input: {

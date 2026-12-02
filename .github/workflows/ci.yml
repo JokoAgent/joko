@@ -507,6 +507,9 @@ jobs:
       - name: Verify document publication after a workspace or external grant changes
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts -t 'publishes only to the exact approved directory|preserves the workspace document'
+      - name: Recover terminal messaging progress from original delivery receipts
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/messaging-manager.test.ts
       - name: Check native output limits, empty replies and owner continuations
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

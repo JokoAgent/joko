@@ -679,25 +679,19 @@ export class MessagingManager {
     for (const connection of this.#store.listMessagingConnections()) {
       if (connection.enabled) this.#startWorker(connection.id);
       if (connection.enabled && connection.channel === "wechat") {
-        for (const request of this.#store.listMessagingInboundRequests({
-          connectionId: connection.id, statuses: ["queued"], limit: 500
+        for (const request of listAllMessagingInboundRequests(this.#store, {
+          connectionId: connection.id, statuses: ["queued"]
         })) this.#startWeChatPresence(request);
       }
       if (connection.enabled && connection.channel === "slack") {
-        for (const request of this.#store.listMessagingInboundRequests({
-          connectionId: connection.id, statuses: ["queued"], limit: 500
+        for (const request of listAllMessagingInboundRequests(this.#store, {
+          connectionId: connection.id, statuses: ["queued"]
         })) {
           if (request.conversationId !== undefined) {
             this.#enqueueSlackProgressStart(connection, this.#store.getMessagingConversation(request.conversationId), request);
           }
           this.#startSlackPresence(request);
         }
-        for (const request of this.#store.listMessagingInboundRequests({
-          connectionId: connection.id, statuses: ["completed", "failed", "cancelled"], limit: 500
-        })) this.#finishSlackProgress(request);
-      }
-      if (connection.enabled && (connection.channel === "telegram" || connection.channel === "discord")) {
-        for (const request of this.#store.listMessagingInboundRequests({ connectionId: connection.id, statuses: ["completed", "failed", "cancelled"], limit: 500 })) this.#finishReplyStream(request.id);
       }
     }
   }
@@ -1873,9 +1867,26 @@ export class MessagingManager {
   async #pollConnected(transport: MessagingTransportPort, signal: AbortSignal): Promise<void> {
     const initial = this.#requireWorkerConnection(transport.connectionId, transport.generation);
     this.#reconcileInteractionCards(initial);
+    const finalPhase = initial.channel === "slack" ? "final"
+      : initial.channel === "feishu" || initial.channel === "lark" ? "close"
+      : initial.channel === "telegram" || initial.channel === "discord" ? "remove" : undefined;
+    const unfinishedProgress = finalPhase === undefined ? [] : this.#store.listUnfinishedMessagingProgress({
+      connectionId: initial.id, channelGeneration: initial.generation, finalPhase
+    });
     while (!signal.aborted && !this.#closed) {
       const connection = this.#requireWorkerConnection(transport.connectionId, transport.generation);
       await this.#drainDeliveries(transport, signal);
+      if (unfinishedProgress.length > 0) {
+        const capacity = this.#store.availableMessagingDeliverySlots(connection.id, connection.generation);
+        if (capacity > 0) {
+          for (const requestId of unfinishedProgress.splice(-capacity)) {
+            if (finalPhase === "close") this.#finishFeishuProgress(requestId);
+            else if (finalPhase === "final") this.#finishSlackProgress(this.#store.getMessagingInboundRequest(requestId));
+            else this.#finishReplyStream(requestId);
+          }
+          continue;
+        }
+      }
       let nextCursor: string;
       let normalized: MessagingNormalizationResult;
       let acknowledge: (() => Promise<void>) | undefined;
