@@ -85,7 +85,7 @@ it("shows an optimistic reaction, orders opposite taps and retries a lost reply 
     return create(contract.ReactPartnerNetworkResponseSchema, { message });
   });
   Object.assign(f.api, { reactPartnerNetwork: react });
-  const view = await mount(f); await click("Shared room"); await click("React"); await click("🚀");
+  const view = await mount(f); await click("Shared room"); await click("React"); await click("More reactions"); await click("🚀");
   expect(document.body.textContent).toContain("🚀 1");
   await click("🚀 1"); expect(react).toHaveBeenCalledTimes(1); expect(document.body.textContent).not.toContain("🚀 1");
   await act(async () => { release(); await pause(); });

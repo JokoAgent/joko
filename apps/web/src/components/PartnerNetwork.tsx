@@ -8,6 +8,7 @@ import { Plus, Users, Settings, Send, Square, ArrowLeft } from "lucide-react";
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import { withLocalReceiptLock } from "../local-state.js";
+import { GroupPinButton, orderedGroups, setGroupPinned, useGroupPins } from "./PartnerGroupPins.js";
 import { partnerConversationDragProps } from "../partner-window-navigation.js";
 import type { PartnerNetworkApi } from "../partner-network-api.js";
 import { showPartnerNetworkHtml } from "../partner-network-html-preview.js";
@@ -30,6 +31,7 @@ import "./partner-groups.css";
 
 type Copy = ReturnType<typeof wire.partnerNetworkMessages>;
 export function partnerNetworkRoute(room: wire.PartnerNetworkRoom): string { return `network:${room.joinId || "host"}:${room.id}`; }
+function networkPinId(room: wire.PartnerNetworkRoom): string { return JSON.stringify([room.hostServerId, room.id, room.joinId]); }
 function routeKey(value: string): { roomId: string; joinId: string } {
   const parsed = /^network:(host|[A-Za-z0-9-]+):([A-Za-z0-9-]+)$/u.exec(value);
   if (!parsed) throw new Error("The conversation route is invalid."); return { roomId: parsed[2]!, joinId: parsed[1] === "host" ? "" : parsed[1]! };
@@ -51,15 +53,17 @@ function useDirectory(api: PartnerNetworkApi | undefined) {
 }
 export function PartnerNetworkNavigation({ controller, onClose }: { controller: AppController; onClose(): void }): JSX.Element | null {
   const api = controller.partnerNetwork, { rooms } = useDirectory(api), m = wire.partnerNetworkMessages(controller.state.effectiveLocale);
+  const pins = useGroupPins(controller.state.activeProfile);
   if (!api || !rooms?.some(room => !room.removedFromList && room.state === "active")) return null;
   const profile = controller.state.connectionState === "connected" ? controller.state.activeProfile : undefined;
   const dragHint = translate(controller.state.effectiveLocale, "session.openNewWindow");
-  return <section className="partner-groups-navigation" aria-label={m.title}>{rooms.filter(room => !room.removedFromList && room.state === "active").map(room =>
-    <button type="button" className="partner-group-directory-row" key={`${room.hostServerId}:${room.id}`}
+  return <section className="partner-groups-navigation" aria-label={m.title}>{orderedGroups(rooms.filter(room => !room.removedFromList && room.state === "active"), pins, networkPinId).map(room =>
+    <div className="partner-group-pin-row" key={networkPinId(room)}><button type="button" className="partner-group-directory-row"
       {...partnerConversationDragProps(profile, "group", partnerNetworkRoute(room), room.name, dragHint)}
       onClick={() => { controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); onClose(); }}>
       <Users aria-hidden="true" /><span><strong>{room.name}</strong><small>{room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>
-      {room.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>)}</section>;
+      {room.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
+      <GroupPinButton profile={profile} id={networkPinId(room)} name={room.name} pinned={pins.has(networkPinId(room))} locale={controller.state.effectiveLocale} /></div>)}</section>;
 }
 export function PartnerNetworkSection({ controller, partners }: { controller: AppController; partners: readonly PartnerProfileView[] }): JSX.Element | null {
   const api = controller.partnerNetwork, m = wire.partnerNetworkMessages(controller.state.effectiveLocale), directory = useDirectory(api);
@@ -169,12 +173,21 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined";
   const allowedRef = useRef(allowed); allowedRef.current = allowed;
   const [, refreshReactions] = useState(0);
-  const reactions = useMemo(() => new wire.PartnerNetworkReactions(room?.selfId ?? "", () => crypto.randomUUID(), () => refreshReactions(n => n + 1)),
-    [draftScope, room?.selfId]);
+  const recentScope = JSON.stringify([profile?.serverId, profile?.id, profile?.deviceId]);
+  const recents = useMemo(() => new wire.PartnerReactionRecents(journal.storage, recentScope, () => refreshReactions(n => n + 1),
+    (key, update) => withLocalReceiptLock(window, key, update)), [journal.storage, recentScope]);
+  const reactions = useMemo(() => new wire.PartnerNetworkReactions(room?.selfId ?? "", () => crypto.randomUUID(), () => refreshReactions(n => n + 1), recents),
+    [draftScope, room?.selfId, recents]);
   const [reactionPicker, setReactionPicker] = useState("");
+  const [fullPicker, setFullPicker] = useState("");
+  useEffect(() => {
+    if (!reactionPicker) return;
+    const load = () => { void recents.load(); }; load(); window.addEventListener("storage", load);
+    return () => window.removeEventListener("storage", load);
+  }, [reactionPicker, recents]);
   useEffect(() => reactions.reconcile(messages), [messages, reactions]);
   const failures = usePartnerNetworkFailures(api, target, messages, () => { setMessages([]); setSnapshot(undefined); setError(m.denied); });
-  const mentionMembers = room?.members.filter(actor => actor.id !== room.selfId).map(actor => ({ actorId: actor.id, name: wire.partnerNetworkActorName(actor, room), displayName: actor.name, nickname: actor.nickname })) ?? [];
+  const mentionMembers = room?.members.filter(actor => actor.state === "joined" && actor.id !== room.selfId).map(actor => ({ actorId: actor.id, name: wire.partnerNetworkActorName(actor, room), displayName: actor.name, nickname: actor.nickname })) ?? [];
   const editor = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState<number>();
   const mentionQuery = caret === undefined ? null : wire.findNetworkMentionQuery(draft, caret, mentionMembers);
@@ -292,7 +305,11 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const manage = async (action: string, actorId = "", value = "") => {
     if (!room || busy) return; setBusy(true); setError(undefined);
     try { const result = await api.managePartnerNetwork({ ...target, operationId: action === "share-thread" ? `thread-share:${value}` : crypto.randomUUID(), expectedRevision: action === "share-thread" ? 0n : room.revision, action, actorId, value, ...(action === "stop" ? { threadRootId: thread } : {}) }, { signal: lifetime.current.signal });
-      if (!lifetime.current.signal.aborted && result.room) { setSnapshot(previous => create(wire.PartnerNetworkSnapshotSchema, { ...(previous ?? create(wire.PartnerNetworkSnapshotSchema)), room: result.room })); if (action === "leave" || action === "remove-list") controller.navigate({ kind: "partners" }); else await read(); } }
+      if (!lifetime.current.signal.aborted && result.room) {
+        if (["archive", "dissolve", "leave", "remove-list"].includes(action)) void setGroupPinned(profile, networkPinId(room), false).catch(() => undefined);
+        setSnapshot(previous => create(wire.PartnerNetworkSnapshotSchema, { ...(previous ?? create(wire.PartnerNetworkSnapshotSchema)), room: result.room }));
+        if (action === "leave" || action === "remove-list") controller.navigate({ kind: "partners" }); else await read();
+      } }
     catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const submit = (item: Pending) => {
@@ -435,10 +452,11 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
           {!!thread && message.threadRootId && <Button tone="ghost" disabled={!allowed} onClick={() => { void manage("share-thread", "", message.id); }}>{m.shareToMain}</Button>}
           <details open={reactionPicker === message.id} onToggle={event => {
             const open = event.currentTarget.open;
+            if (open) setFullPicker("");
             setReactionPicker(previous => open ? message.id : previous === message.id ? "" : previous);
-          }}><summary>{m.reaction}</summary>{reactionPicker === message.id && wire.partnerNetworkReactionChoices.map(emoji => <Button key={emoji} tone="ghost" disabled={!allowed}
+          }}><summary>{m.reaction}</summary>{reactionPicker === message.id && <>{(fullPicker === message.id ? wire.partnerNetworkReactionChoices : recents.choices).map(emoji => <Button key={emoji} tone="ghost" disabled={!allowed}
             aria-pressed={reactions.view(message).some(row => row.emoji === emoji && row.actorIds.includes(room!.selfId))}
-            onClick={() => { void react(message, emoji); }}>{emoji}</Button>)}</details>
+            onClick={() => { void react(message, emoji); }}>{emoji}</Button>)}{fullPicker !== message.id && <Button tone="ghost" onClick={() => setFullPicker(message.id)}>{m.moreReactions}</Button>}</>}</details>
           {reactions.view(message).map(reaction => <span className="partner-network-reaction" key={reaction.emoji} aria-label={`${reaction.emoji} ${reaction.actorIds.length <= 3 ? reaction.actorIds.map(id => room?.members.find(member => member.id === id)?.name || "?").join(", ") : reaction.actorIds.length}`}>{reaction.emoji} {reaction.actorIds.length <= 3 ? reaction.actorIds.map(id => <span className="partner-network-initial" key={id} aria-hidden="true">{(room?.members.find(member => member.id === id)?.name || "?").slice(0, 1)}</span>) : reaction.actorIds.length}</span>)}</div>
       </div></article>)}
       {pending.filter(item => item.request.threadRootId === thread && item.request.operationId !== editing?.request.operationId && (!item.messageId || !messages.some(message => message.id === item.messageId))).map(item => <article className="partner-group-message is-user" key={item.request.operationId}><div className="partner-group-message-body"><p>{item.request.text}</p><small>{item.status === "failed" ? m.failed : m.sending}</small>{item.status === "failed" && <div><Button onClick={() => submit(item)}>{m.retry}</Button><Button disabled={!!draft || !!attachments.length} onClick={() => {
@@ -519,7 +537,7 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
   const [memberQuery, setMemberQuery] = useState("");
   const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch, room.members.filter(actor => actor.state === "joined"),
     actor => wire.partnerNetworkActorName(actor, room)), [room]);
-  const visibleMembers = searchMembers(memberQuery);
+  const visibleMembers = wire.orderPartnerNetworkMembers(searchMembers(memberQuery), room.selfId);
   const inviteAttempt = useRef<wire.InvitePartnerNetworkRequest | undefined>(undefined), revokeAttempt = useRef<wire.ManagePartnerNetworkRequest | undefined>(undefined);
   const [nicknames, setNicknames] = useState<Record<string, string>>({});
   const lifetime = useRef(new AbortController()); useEffect(() => () => lifetime.current.abort(), []);
