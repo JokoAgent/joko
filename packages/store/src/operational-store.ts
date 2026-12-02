@@ -15377,6 +15377,18 @@ export class OperationalStore {
     return lease;
   }
 
+  dismissStartupInteractions(traceId = `startup-recovery:${this.idFactory()}`, at = this.now()): string[] {
+    this.assertOpen();
+    const rows = this.database.prepare("SELECT id FROM interactions WHERE status = 'open' ORDER BY created_at, id").all() as Row[];
+    if (rows.length === 0) return [];
+    return this.write(() => rows.map(row => {
+      const interaction = this.getInteraction(stringValue(row["id"]));
+      this.dismissInteraction(interaction.id, interaction.generation,
+        "The Orchestrator restarted while this interaction was awaiting a response.", traceId, undefined, at);
+      return interaction.id;
+    }));
+  }
+
   recoverStartup(traceId = `startup-recovery:${this.idFactory()}`): StartupRecoveryResult {
     this.assertOpen();
     const pending = this.database.prepare(`
@@ -15440,7 +15452,6 @@ export class OperationalStore {
       const confirmedRunIds = new Set<string>();
       const effectOperationIds: string[] = [];
       const recoveredReviewRuns: ReviewRunRecord[] = [];
-      const dismissedInteractionIds: string[] = [];
       const error = dispatchUnknownError();
       const at = this.now();
       this.database.prepare(`
@@ -15549,28 +15560,12 @@ export class OperationalStore {
         `).run(at, asSqlInteger(this.requireActiveRevision()), reviewRunId);
         recoveredReviewRuns.push(recoveredRun);
       }
-      const interactionRows = this.database.prepare(`
-        SELECT id FROM interactions WHERE status = 'open' ORDER BY created_at, id
-      `).all() as Row[];
-      for (const row of interactionRows) {
-        const interactionId = stringValue(row["id"]);
-        const interaction = this.getInteraction(interactionId);
-        this.dismissInteraction(
-          interactionId,
-          interaction.generation,
-          "The Orchestrator restarted while this interaction was awaiting a response.",
-          traceId,
-          undefined,
-          at
-        );
-        dismissedInteractionIds.push(interactionId);
-      }
       return {
         recoveredQueueItemIds: queueIds,
         affectedRunIds: [...confirmedRunIds, ...runIds],
         recoveredEffectOperationIds: effectOperationIds,
         recoveredReviewRuns,
-        dismissedInteractionIds,
+        dismissedInteractionIds: this.dismissStartupInteractions(traceId, at),
         revision: this.requireActiveRevision(),
         events: [...this.currentFrame().events]
       };

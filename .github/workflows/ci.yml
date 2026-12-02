@@ -481,6 +481,12 @@ jobs:
       - *regression_ripgrep
       - *regression_linkspan
       - *regression_build
+      - name: Verify abandoned interactions at startup and the first Backend probe
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/application.test.ts -t 'dismisses old interactions before probing'
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'open interaction.*restart|startup recovery when an open interaction'
       - name: Verify Computer and ADB ownership during cancellation
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

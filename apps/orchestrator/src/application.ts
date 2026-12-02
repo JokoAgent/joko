@@ -791,7 +791,11 @@ export async function createOrchestratorApplication(
   let partnerHomeRuntime: PartnerHomeRuntimeAdapter | undefined;
   suppressPrivateSessionNotifications = sessionId => ['group', 'channel'].includes(partnerStore.getSessionLink(sessionId)?.role ?? '');
   let partnerGroupStore: PartnerGroupStore;
-  try { partnerGroupStore = new PartnerGroupStore(join(config.dataDirectory, "partner-groups.db")); }
+  try {
+    // No Backend factory may observe waiters owned by the previous process.
+    store.dismissStartupInteractions();
+    partnerGroupStore = new PartnerGroupStore(join(config.dataDirectory, "partner-groups.db"));
+  }
   catch (error) { contacts.close(); contactStore.close(); partnerStore.close(); store.close(); throw error; }
   let partnerGroupRuntime: PartnerGroupSessionRuntime | undefined;
   let partnerNetwork: PartnerNetworkRuntime | undefined;
