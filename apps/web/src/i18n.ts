@@ -6896,6 +6896,13 @@ const en = {
   ,"timeline.forkConfirmTitle": "Fork from here?"
   ,"timeline.forkConfirmDescription": "A new task will be created at this message. The current task stays unchanged."
   ,"timeline.forkConfirmAction": "Create fork"
+  ,"timeline.forkMethod": "Fork method"
+  ,"timeline.forkNative": "Continue from the native session"
+  ,"timeline.forkHistory": "Start from conversation history"
+  ,"timeline.forkBackend": "Backend and execution computer"
+  ,"timeline.forkChooseBackend": "Choose a Backend"
+  ,"timeline.forkNoBackend": "No Backend currently has an available Provider and model."
+  ,"timeline.forkOriginalTarget": "Original destination: {backend} · {model}"
   ,"timeline.forkCheckAction": "Check original fork"
   ,"timeline.forkCheckDescription": "Look up the result of the fork you already confirmed for this message."
   ,"timeline.forkCheckOriginal": "The fork result is pending. Choose Fork on the same message to check the original."
@@ -11535,6 +11542,13 @@ const zhBase: Record<MessageKey, string> = {
   "timeline.forkConfirmTitle": "从此处分支？",
   "timeline.forkConfirmDescription": "将在此消息处创建一个新任务，当前任务保持不变。",
   "timeline.forkConfirmAction": "创建分支",
+  "timeline.forkMethod": "派生方式",
+  "timeline.forkNative": "从原生会话继续",
+  "timeline.forkHistory": "从对话历史开始",
+  "timeline.forkBackend": "Backend 与执行机",
+  "timeline.forkChooseBackend": "选择 Backend",
+  "timeline.forkNoBackend": "当前没有提供可用 Provider 和模型的 Backend。",
+  "timeline.forkOriginalTarget": "原操作目标为 {backend} · {model}",
   "timeline.forkCheckAction": "核查原分支",
   "timeline.forkCheckDescription": "查询你已为此消息确认的分支结果。",
   "timeline.forkCheckOriginal": "分支结果待确认。再次选择同一消息的分支操作可核查原结果。",

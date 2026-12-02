@@ -45,6 +45,78 @@ async function allowWorkerModel(operator: PairedClient) {
   await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "modelAccess", value: { ...model, access: { modelIds: [REAL_PI_MODEL_ID] } } } });
 }
 
+it("forks visible history through a paired model and back onto the project computer after disconnect", { timeout: 150_000 }, async () => {
+  const project = await RealPiSystemFixture.start({ enableInternalServer: true });
+  let remote: Awaited<ReturnType<typeof startPairedWorkerService>> | undefined;
+  let peer: PairedClient | undefined, disconnected = false;
+  const errors: unknown[] = [];
+  try {
+    remote = await startPairedWorkerService("model");
+    const modelNode = remote, owner = await project.pair("Project owner", contract.DeviceKind.DESKTOP);
+    peer = await project.pair("Remote model computer", contract.DeviceKind.SERVICE);
+    await mutate(owner, { case: "setWorkspaceTrust", value: { workspaceId: targetId, trusted: true } });
+    await allowPeer(owner, peer); await allowWorkerModel(modelNode.owner);
+    await modelNode.connect(project.baseUrl, project.application.serverId, peer);
+    const selected = await waitFor(async () => {
+      const { backends } = await owner.clients.backend.listBackends({});
+      for (const backend of backends.filter(row => row.backendId.startsWith("hosted-"))) {
+        const catalog = await owner.clients.backend.listModels({ backendId: backend.backendId, providerId: REAL_PI_PROVIDER_ID });
+        if (catalog.models.some(entry => entry.key?.modelId === REAL_PI_MODEL_ID)) return backend;
+      }
+      return undefined;
+    }, Boolean, "the paired model on the project computer", 35_000);
+    const store = project.application.store, ops = owner.clients.operation;
+    const source = sessionIdFrom(await submit(ops, owner.connectionId, createSessionMutation({ backendId: "pi", targetId,
+      displayName: "History source", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID })));
+    const send = async (sessionId: string, value: string) => {
+      const result = await submit(ops, owner.connectionId, sendInputMutation(sessionId, BigInt(store.getSession(sessionId).descriptor.binding.generation), value));
+      const runId = queueRunIdFrom(result);
+      await waitFor(async () => store.getRun(runId).descriptor.state, state => state === "completed", "the native model to complete the selected turn", 35_000);
+      return store.findVisibleSessionMessageOrigin({ sessionId, role: "assistant", completedAssistantOnly: true })!;
+    };
+    const fork = async (sessionId: string, anchor: { messageId: string; eventId: string }, backendId: string) => {
+      const operationId = randomUUID(), session = store.getSession(sessionId).descriptor;
+      const mutation = create(contract.OperationMutationSchema, {
+        preconditions: [{ entity: { kind: contract.EntityKind.SESSION, id: sessionId }, expectedGeneration: BigInt(session.binding.generation) }],
+        payload: { case: "forkSession", value: { sourceSessionId: sessionId, sourceMessageId: anchor.messageId, sourceEventId: anchor.eventId,
+          newDisplayName: "History fork", historyTarget: { backendId, model: { model: { providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID } } } } }
+      });
+      const result = await submit(ops, owner.connectionId, mutation, operationId);
+      expect(result.state, result.error?.message).toBe(contract.OperationState.SUCCEEDED);
+      const childId = sessionIdFrom(result);
+      expect(store.getSession(childId).descriptor).toMatchObject({ backendId, targetId, modelId: REAL_PI_MODEL_ID,
+        derivationOrigin: { kind: "fork", sourceSessionId: sessionId, sourceEventId: anchor.eventId, sourceMessageId: anchor.messageId } });
+      expect((await ops.getOperation({ operationId })).operation?.result).toEqual(result.result);
+      expect(sessionIdFrom(await submit(ops, owner.connectionId, mutation, operationId))).toBe(childId);
+      return childId;
+    };
+    const question = "Which project holds the visible history?";
+    const original = await send(source, question);
+    const child = await fork(source, original, selected!.backendId);
+    expect(await modelNode.count()).toBe(0);
+    const remoteAnswer = await send(child, "Continue this history on the remote model");
+    const requestCount = await modelNode.count();
+    expect(requestCount).toBeGreaterThan(0);
+    await project.application.sessionHost.closeIfActive(child);
+    expect(await modelNode.hostedSlots()).toBe(0);
+    await modelNode.disconnect(); disconnected = true;
+    const restored = await fork(child, remoteAnswer, "pi");
+    await send(restored, "Resume this history on the project computer");
+    const input = JSON.stringify(project.providerRequests.at(-1)?.body);
+    expect(input).toContain(question);
+    expect(input).toContain("Continue this history on the remote model");
+    expect(input).toContain("No paired Worker assignment.");
+    expect(await modelNode.count()).toBe(requestCount);
+  } catch (error) { errors.push(error); }
+  if (remote && peer && disconnected) {
+    try { await remote.connect(project.baseUrl, project.application.serverId, peer); } catch (error) { errors.push(error); }
+  }
+  for (const close of [() => project.close(), () => remote?.close()]) {
+    try { await close(); } catch (error) { errors.push(error); }
+  }
+  if (errors.length) throw new AggregateError(errors, "History fork across execution devices failed");
+});
+
 it("keeps the original Lead, Worker project and native model in three independent services across a lost command receipt", { timeout: 240_000 }, async () => {
   const lead = await RealPiSystemFixture.start({ enableInternalServer: true });
   let project: Awaited<ReturnType<typeof startPairedWorkerService>> | undefined, physical: Awaited<ReturnType<typeof startPairedWorkerService>> | undefined;

@@ -3729,6 +3729,7 @@ export class OperationalStore {
       readonly localRuntimeBackendSelection?: boolean;
       readonly scheduledModelGroupId?: string;
       readonly derivationOperationId?: string;
+      readonly historyForkOperationId?: string;
       readonly piTreeForkEntryId?: string;
       readonly nativeCatalogAdoptionOperationId?: string;
       readonly automationOccurrenceRouting?: { readonly backendId: string; readonly targetId: string };
@@ -3777,6 +3778,17 @@ export class OperationalStore {
             runId: sessionAutomationIdentity(descriptor.automationOrigin.runId, "Session automation Run ID")
           };
       const derivationOrigin = normalizeSessionDerivationOrigin(descriptor.derivationOrigin);
+      if (options.historyForkOperationId !== undefined) {
+        const operation = this.getOperation(options.historyForkOperationId), body = operation.body;
+        const fork = isRecord(body) && isRecord(body["historyFork"]) ? body["historyFork"] : undefined;
+        const source = fork && isRecord(fork["source"]) ? fork["source"] : undefined;
+        if (this.deferredEffectCompletions.at(-1) !== operation.id || operation.kind !== "fork_history_session"
+          || fork?.["backendId"] !== descriptor.backendId || !source || derivationOrigin?.kind !== "fork" || derivationOrigin.sideChat
+          || derivationOrigin.sourceSessionId !== source["sessionId"] || derivationOrigin.sourceMessageId !== source["messageId"]
+          || derivationOrigin.sourceEventId !== source["eventId"] || this.getSession(derivationOrigin.sourceSessionId).descriptor.binding.generation !== source["generation"]) {
+          throw new StoreError("A history fork requires its prepared source, selected Backend and original operation.");
+        }
+      }
       if (options.piTreeForkEntryId !== undefined && (options.derivationOperationId === undefined
         || derivationOrigin?.kind !== "fork" || derivationOrigin.sideChat || derivationOrigin.sourceEventId === undefined)) {
         throw new StoreError("A Pi tree fork requires its original derivation and user message anchor.");
@@ -3803,7 +3815,7 @@ export class OperationalStore {
         }
         const source = this.getSession(derivationOrigin.sourceSessionId);
         if (
-          source.descriptor.backendId !== descriptor.backendId ||
+          source.descriptor.backendId !== descriptor.backendId && options.historyForkOperationId === undefined ||
           source.descriptor.targetId !== descriptor.targetId
         ) {
           throw new StoreError("Session derivation source does not match its backend and target.");

@@ -422,6 +422,8 @@ message Session {
   SessionModelCatalog model_catalog = 36;
   // Execution-owner display metadata from the original authenticated opening.
   SessionPairedWorkerOrigin paired_worker_origin = 37;
+  // The project host can prepare a visible history fork without calling the source Backend.
+  optional bool history_fork_source_allowed = 38;
 }
 
 message PairedWorkerSourceLabels {

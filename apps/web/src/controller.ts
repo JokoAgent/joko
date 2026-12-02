@@ -12,6 +12,7 @@ import { DeviceKind, equalSetupProviderReview, SetupMcpCredentialOfferSchema, Se
   SetupProviderCredentialOfferSchema, SetupProviderCredentialTransferState,
   SetupSshEnrollmentState, SetupSshHostSchema, taskLinkSourceProfileId } from '@joko/contracts';
 import { translate } from "./i18n.js";
+import { currentHistoryForkTarget } from "./message-history-fork.js";
 import { createConnectTransport } from '@joko/connection-transport';
 import { DeviceAuthorizationReceiver, parseDeviceInvitation, bindDeviceInvitationTransport, type DeviceAuthorizationPort, type DeviceAuthorizationOwner } from '@joko/connection-transport/device-authorization';
 import { createIrohClientIdentity, createTailcatClientIdentity, endpointIdentityTimeoutMs, isEndpointTrustError, rememberEndpointTrust, replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransportKind, trustedEndpointTransport } from "@joko/connection-transport";
@@ -4087,6 +4088,10 @@ export function useAppController(): AppController {
       return await withDraftSurface(record.sourceSessionId, async (sourceSurface) => {
         assertDispatch();
         const local = requireLocal(draftStore);
+        if (!checkOnly && record.historyTarget && (!currentHistoryForkTarget(snapshotRef.current, record.historyTarget)
+          || snapshotRef.current.sessions.find(candidate => candidate.id === record.sourceSessionId)?.historyForkSourceAllowed !== true)) {
+          throw new GatewayError("The selected history fork Backend or model is unavailable.");
+        }
         const pending = checkOnly
           ? await local.readPendingMessageFork(draftServerId, draftProfileId, record.sourceSessionId, record.eventId, sourceSurface)
           : await local.stageMessageFork(draftServerId, draftProfileId, record, sourceSurface);

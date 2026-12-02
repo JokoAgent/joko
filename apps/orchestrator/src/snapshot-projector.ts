@@ -106,6 +106,7 @@ export interface SnapshotProviderCatalogEntry {
 }
 
 export interface SnapshotProjectorOptions {
+  readonly resolveHistoryForkSourceAllowed?: (session: StoredSession) => boolean;
   readonly resolveSideChatSourceAllowed?: (sessionId: string) => boolean;
   readonly resolveInboxSnoozeAllowed?: (session: StoredSession) => boolean;
   readonly resolveSessionModelOptions?: (session: StoredSession) => SessionMappingContext["modelOptions"];
@@ -139,6 +140,7 @@ export interface SnapshotProjectorOptions {
 }
 
 export interface SessionProjectionContextOptions {
+  readonly historyForkSourceAllowed?: boolean;
   readonly sideChatSourceAllowed?: boolean;
   readonly inboxSnoozeAllowed?: boolean;
   readonly activeRun?: StoredRun;
@@ -191,6 +193,7 @@ export function sessionProjectionContext(
   const localWorkspace = readWorkerWorkspaceBinding(store, session.descriptor.id);
   return {
     ...(options.sideChatSourceAllowed === undefined ? {} : { sideChatSourceAllowed: options.sideChatSourceAllowed }),
+    historyForkSourceAllowed: options.historyForkSourceAllowed,
     pairedWorkerOrigin: sessionPairedWorkerOrigin(store, session.descriptor.id),
     inboxSnoozeAllowed: options.inboxSnoozeAllowed,
     ...(session.descriptor.deletedAt !== undefined ? {} : { provisionalDraftId: readProvisionalSession(store, session.descriptor.id)?.draftId }),
@@ -671,6 +674,7 @@ export class SnapshotProjector {
       const activeRun = activeRuns.get(session.descriptor.id);
       return [session.descriptor.id, sessionProjectionContext(this.store, session, {
         sideChatSourceAllowed: this.options.resolveSideChatSourceAllowed?.(session.descriptor.id),
+        historyForkSourceAllowed: this.options.resolveHistoryForkSourceAllowed?.(session),
         inboxSnoozeAllowed: this.options.resolveInboxSnoozeAllowed?.(session),
         modelOptions: this.options.resolveSessionModelOptions?.(session),
         ...(activeRun === undefined ? {} : { activeRun }),

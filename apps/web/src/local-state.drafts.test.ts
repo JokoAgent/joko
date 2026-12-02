@@ -102,6 +102,22 @@ describe("durable composer draft surfaces", () => {
     expect((await restarted.readDraft("node", "profile", child.sessionId))?.text).toBe("Already editing in the child");
   });
 
+  it("keeps the original history destination on restart and rejects a different child operation or mixed native boundary", async () => {
+    const database = draftDatabase(), before = local(database.value);
+    const original: PendingMessageFork = { operationId: "history-operation", sourceSessionId: "source", sourceGeneration: "2",
+      targetId: "project", backendId: "source-backend", eventId: "source-event", messageId: "source-message", nativeEntryId: "",
+      displayName: "History branch", historyTarget: { backendId: "approved-computer", providerId: "provider", modelId: "m", fastMode: false },
+      draft: { text: "Original user prompt" } };
+    await before.stageMessageFork("node", "profile", original, "application");
+    const restarted = local(database.value);
+    const changed = { ...original, historyTarget: { ...original.historyTarget!, backendId: "different-computer" } };
+    expect(await restarted.stageMessageFork("node", "profile", changed, "application")).toEqual(original);
+    expect(await restarted.finishMessageFork("node", "profile", changed, "application", () => true)).toBe(false);
+    await expect(restarted.stageMessageFork("node", "profile", { ...original, nativeEntryId: "native" }, "application")).rejects.toThrow();
+    expect(await restarted.finishMessageFork("node", "profile", original, "application", () => true, { sessionId: "child", surface: "application" })).toBe(true);
+    expect((await restarted.readDraft("node", "profile", "child"))?.text).toBe("Original user prompt");
+  });
+
   it.each(["operation", "generation", "backend", "target", "quote"] as const)("rejects a changed Side Chat %s before dispatching or querying the original operation", async change => {
     const state = local(draftDatabase().value);
     const receipt: PendingSideChatDraft = { operationId: "side-chat-original", sourceSessionId: "source", sourceGeneration: "4", backendId: "native", targetId: "project",

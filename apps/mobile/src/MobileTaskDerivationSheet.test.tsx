@@ -115,4 +115,26 @@ describe("native task derivation confirmation", () => {
     expect(open).toHaveBeenCalledExactlyOnceWith("forked-task");
     expect(submit).toHaveBeenCalledOnce();
   });
+
+  it("requires an explicit computer and model before creating a history branch", async () => {
+    const submit = vi.fn(async () => ({ kind: "forked" as const, sessionId: "new", draftRestored: true }));
+    await act(async () => root.render(createElement(MobileTaskDerivationSheet, { visible: true, kind: "fork",
+      controls: { ...controls, canDerive: true, canNativeFork: true, historyModels: [{
+        key: "paired/model", backendId: "paired", backendName: "Workstation", providerId: "provider", providerName: "Provider",
+        modelId: "chat", displayName: "Chat", family: "chat", efforts: [], supportsFastMode: false,
+        contextWindowTokens: 10n, maximumOutputTokens: 5n
+      }, { key: "local/model", backendId: "local", backendName: "Project computer", providerId: "other", providerName: "Other",
+        modelId: "answer", displayName: "Answer", family: "chat", efforts: [], supportsFastMode: false,
+        contextWindowTokens: 10n, maximumOutputTokens: 5n }] }, busy: false, colors, locale: "en", onClose: close, onOpen: open, onError: error, onSubmit: submit })));
+    await click("Choose a computer and model for this history");
+    expect(button("Create branch").disabled).toBe(true);
+    await click("Workstation");
+    await click("Model");
+    await click("Chat, Workstation · Provider");
+    const apply = Array.from(host.querySelectorAll("button")).find(node => node.textContent === "Apply model settings")!;
+    await act(async () => apply.click());
+    await click("Create branch");
+    expect(submit).toHaveBeenCalledExactlyOnceWith(controls.authorityKey, "Plan (branch)", expect.any(AbortSignal),
+      { backendId: "paired", providerId: "provider", modelId: "chat", fastMode: false });
+  });
 });

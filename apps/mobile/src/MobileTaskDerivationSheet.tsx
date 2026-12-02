@@ -5,14 +5,18 @@ import type { MobileMessageForkResult, MobileTaskCloneControls, MobileTaskCloneR
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { MobileNewTaskModelSelector } from "./MobileNewTaskModelSelector";
+import type { MobileModelRoute } from "./mobile-runtime-controls";
+import type { MobileNewTaskSourceSelection } from "./mobile-new-task-model-memory";
 
 export function MobileTaskDerivationSheet({ visible, kind, controls, busy, colors, locale, onClose, onSubmit, onOpen, onError }: {
   readonly visible: boolean; readonly kind: "clone" | "fork";
-  readonly controls?: Omit<MobileTaskCloneControls, "canClone"> & { readonly canDerive: boolean; readonly restoreInput?: boolean };
+  readonly controls?: Omit<MobileTaskCloneControls, "canClone"> & { readonly canDerive: boolean; readonly restoreInput?: boolean;
+    readonly canNativeFork?: boolean; readonly historyModels?: readonly MobileModelRoute[] };
   readonly busy: boolean;
   readonly colors: MobileInteractionSheetColors; readonly locale: MobileSupportedLocale;
   readonly onClose: () => void;
-  readonly onSubmit: (authorityKey: string, name: string, signal: AbortSignal) => Promise<MobileTaskCloneResult | MobileMessageForkResult>;
+  readonly onSubmit: (authorityKey: string, name: string, signal: AbortSignal, historyTarget?: MobileNewTaskSourceSelection) => Promise<MobileTaskCloneResult | MobileMessageForkResult>;
   readonly onOpen: (sessionId: string) => void; readonly onError: (message: string) => void;
 }) {
   const [owner, setOwner] = useState<string>();
@@ -20,6 +24,9 @@ export function MobileTaskDerivationSheet({ visible, kind, controls, busy, color
   const [settling, setSettling] = useState(false);
   const [notice, setNotice] = useState<"unknown" | "failed" | "draftFailed">();
   const [created, setCreated] = useState<string>();
+  const [history, setHistory] = useState(false);
+  const [computer, setComputer] = useState<string>();
+  const [selection, setSelection] = useState<MobileNewTaskSourceSelection>();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   const request = useRef<AbortController | undefined>(undefined);
   const mounted = useRef(true);
@@ -33,6 +40,9 @@ export function MobileTaskDerivationSheet({ visible, kind, controls, busy, color
   useEffect(() => {
     if (visible && controls) {
       setOwner(controls.surfaceOwnerKey);
+      setHistory(kind === "fork" && controls.canNativeFork === false);
+      setComputer(undefined);
+      setSelection(undefined);
       setName(mobileMessage(locale, `${kind}.defaultName`, { name: controls.sourceName.slice(0, 105) }));
       setNotice(undefined); setCreated(undefined); setSettling(false);
     } else { request.current?.abort(); setOwner(undefined); }
@@ -50,11 +60,12 @@ export function MobileTaskDerivationSheet({ visible, kind, controls, busy, color
   }, []);
 
   const confirm = async (): Promise<void> => {
-    if (!active || !controls?.canDerive || busy || request.current || !name.trim() || created || notice === "unknown") return;
+    if (!active || !controls?.canDerive || busy || request.current || !name.trim() || created || notice === "unknown"
+      || (history && !validSelection)) return;
     const controller = new AbortController();
     request.current = controller; setSettling(true); setNotice(undefined);
     try {
-      const result = await onSubmit(controls.authorityKey, name, controller.signal);
+      const result = await (history ? onSubmit(controls.authorityKey, name, controller.signal, selection) : onSubmit(controls.authorityKey, name, controller.signal));
       if (controller.signal.aborted || !mounted.current || !activeRef.current || request.current !== controller) return;
       if (result.kind === "cloned" || result.kind === "forked") {
         setCreated(result.sessionId);
@@ -73,12 +84,40 @@ export function MobileTaskDerivationSheet({ visible, kind, controls, busy, color
     style={[styles.button, { backgroundColor: colors.accent }, disabled && styles.disabled]}>
     <Text style={[styles.buttonText, { color: colors.ink }]}>{label}</Text>
   </Pressable>;
+  const computers = new Map<string, { name: string; models: MobileModelRoute[] }>();
+  for (const route of controls?.historyModels ?? []) {
+    const id = route.source?.nodeId || route.backendId;
+    const destination = computers.get(id) ?? { name: route.source?.nodeName || route.backendName || route.source?.displayName || route.backendId, models: [] };
+    destination.models.push(route);
+    computers.set(id, destination);
+  }
+  const activeComputer = computer ?? (computers.size === 1 ? computers.keys().next().value : undefined);
+  const routes = activeComputer === undefined ? undefined : computers.get(activeComputer)?.models;
+  const validSelection = !!selection && routes?.some(route => route.backendId === selection.backendId
+    && route.providerId === selection.providerId && route.modelId === selection.modelId);
+  const locked = busy || settling || !!created || notice === "unknown";
   return <Modal visible={active} animationType="slide" onRequestClose={close}>
     <SafeAreaView style={[styles.fill, { backgroundColor: colors.background }]}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
         <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{mobileMessage(locale, `${kind}.title`)}</Text>
         <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, `${kind}.body`, { name: controls?.sourceName ?? "" })}</Text>
-        {kind === "fork" && controls?.restoreInput && <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "fork.restoreInput")}</Text>}
+        {kind === "fork" && !!controls?.historyModels?.length && <View style={{ gap: 8 }}>
+          {([false, true] as const).map(useHistory => (useHistory || controls.canNativeFork !== false) && <Pressable key={String(useHistory)}
+            accessibilityRole="radio" accessibilityLabel={mobileMessage(locale, useHistory ? "fork.history" : "fork.native")}
+            accessibilityState={{ checked: history === useHistory, disabled: locked }} disabled={locked}
+            style={[styles.input, { borderColor: history === useHistory ? colors.accent : colors.border }]} onPress={() => setHistory(useHistory)}>
+            <Text style={{ color: colors.ink }}>{mobileMessage(locale, useHistory ? "fork.history" : "fork.native")}</Text>
+          </Pressable>)}
+          {history && computers.size > 1 && [...computers].map(([id, destination]) => <Pressable key={id}
+            accessibilityRole="radio" accessibilityLabel={destination.name} accessibilityState={{ checked: activeComputer === id, disabled: locked }}
+            disabled={locked} style={[styles.input, { borderColor: activeComputer === id ? colors.accent : colors.border }]}
+            onPress={() => { if (computer !== id) { setComputer(id); setSelection(undefined); } }}>
+            <Text style={{ color: colors.ink }}>{destination.name}</Text>
+          </Pressable>)}
+          {history && routes && <MobileNewTaskModelSelector key={activeComputer} models={routes} value={selection} favorites={undefined}
+            colors={colors} locale={locale} disabled={locked} onSelect={async value => { setSelection(value); }} />}
+        </View>}
+        {kind === "fork" && controls?.restoreInput && <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, history ? "fork.historyDraft" : "fork.restoreInput")}</Text>}
         <TextInput accessibilityLabel={mobileMessage(locale, `${kind}.name`)} value={name} maxLength={120}
           editable={!busy && !settling && !created} onChangeText={setName}
           style={[styles.input, { color: colors.ink, borderColor: colors.border, backgroundColor: colors.surface }]} />
@@ -86,7 +125,7 @@ export function MobileTaskDerivationSheet({ visible, kind, controls, busy, color
           notice === "draftFailed" ? "fork.draftFailed" : `${kind}.${notice}`)}</Text>}
         {created ? button(mobileMessage(locale, `${kind}.open`), () => { if (activeRef.current) onOpen(created); })
           : button(mobileMessage(locale, settling ? `${kind}.working` : `${kind}.confirm`), () => void confirm(),
-            busy || settling || Boolean(request.current) || notice === "unknown" || !controls?.canDerive || !name.trim())}
+            busy || settling || Boolean(request.current) || notice === "unknown" || !controls?.canDerive || !name.trim() || (history && !validSelection))}
         {button(mobileMessage(locale, "common.close"), close)}
       </ScrollView>
     </SafeAreaView>

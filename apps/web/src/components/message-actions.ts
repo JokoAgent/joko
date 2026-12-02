@@ -69,6 +69,13 @@ export function resolveMessageDeleteTarget(item: TimelineItemView): MessageDelet
   return { messageId: item.id, eventId: item.sourceEventId };
 }
 
+/** A history handoff addresses a visible product event, including messages without native lineage. */
+export function resolveHistoryForkMessage(item: TimelineItemView): MessageForkTarget | undefined {
+  if (!resolveMessageDeleteTarget(item) || item.messageId !== undefined && !boundedIdentity(item.messageId)
+    || item.partnerPrivateOrigin !== undefined || item.kind === "user" && item.inputDelivery === "steer") return undefined;
+  return { entryId: "", ...(item.kind === "user" && item.text?.trim() ? { composerText: item.text } : {}) };
+}
+
 /** Resolve only forks whose native boundary is exact. */
 export function resolveMessageForkTarget(item: TimelineItemView): MessageForkTarget | undefined {
   if (isInternalContinuationTimelineItem(item) || item.kind === "user" && item.partnerPrivateOrigin !== undefined) return undefined;

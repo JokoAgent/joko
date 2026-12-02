@@ -47,6 +47,8 @@ export interface PendingOperation {
   readonly eventId?: string;
   readonly sourceMessageId?: string;
   readonly nativeEntryId?: string;
+  readonly historyForkTarget?: { readonly backendId: string; readonly providerId: string; readonly modelId: string;
+    readonly effortId?: string; readonly fastMode: boolean | "ultrafast" };
   readonly backendId?: string;
   readonly sourceGeneration?: string;
   readonly workspaceId?: string;
@@ -593,12 +595,21 @@ function isPending(value: unknown): value is PendingOperation {
   if (record.kind === "session-fork") {
     if (!validReceiptIdentity(record.eventId, 1_024) || record.taskJoinId !== undefined
       || record.workspaceId !== undefined || record.changeSetId !== undefined) return false;
-    const hasRetainedSource = [record.sourceMessageId, record.nativeEntryId, record.backendId, record.targetId, record.sourceGeneration]
+    const history = record.historyForkTarget;
+    if (history !== undefined && (!history || typeof history !== "object" || Array.isArray(history))) return false;
+    if (history !== undefined) {
+      const selected = history as Record<string, unknown>;
+      if (Object.keys(selected).some(key => !["backendId", "providerId", "modelId", "effortId", "fastMode"].includes(key))
+        || !validReceiptIdentity(selected.backendId) || !validReceiptIdentity(selected.providerId) || !validReceiptIdentity(selected.modelId)
+        || selected.effortId !== undefined && !validReceiptIdentity(selected.effortId)
+        || typeof selected.fastMode !== "boolean" && selected.fastMode !== "ultrafast" || record.nativeEntryId !== undefined) return false;
+    }
+    const hasRetainedSource = [record.sourceMessageId, record.nativeEntryId, history, record.backendId, record.targetId, record.sourceGeneration]
       .some(value => value !== undefined);
     if (hasRetainedSource && (!validReceiptIdentity(record.sessionId, 1_024) || !validReceiptIdentity(record.sourceMessageId, 1_024)
-      || !validReceiptIdentity(record.nativeEntryId, 1_024) || !validReceiptIdentity(record.backendId)
+      || (history === undefined && !validReceiptIdentity(record.nativeEntryId, 1_024)) || !validReceiptIdentity(record.backendId)
       || !validReceiptIdentity(record.targetId) || record.sourceGeneration === undefined)) return false;
-  } else if (record.sourceMessageId !== undefined || record.nativeEntryId !== undefined) return false;
+  } else if (record.sourceMessageId !== undefined || record.nativeEntryId !== undefined || record.historyForkTarget !== undefined) return false;
   if (record.kind === "session-side-chat" && (!validReceiptIdentity(record.backendId) || !validReceiptIdentity(record.targetId)
     || record.sourceGeneration === undefined || record.taskJoinId !== undefined)) return false;
   if (String(record.kind).startsWith("objective-") && (!validReceiptIdentity(record.sessionId) || record.sourceGeneration === undefined)) return false;

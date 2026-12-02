@@ -13119,6 +13119,77 @@ describe("SessionHost", () => {
     expect(fixture.store.getSession(childId).descriptor.worktree).toBeUndefined();
   });
 
+  it("forks an offline execution backend's visible history on the original project and delivers it once to the chosen model", async () => {
+    const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+      ? { ...capability, options: ["ask"] } : capability) };
+    const first = new FakeBackendAdapter({ ...profile, id: "history-source" }), second = new FakeBackendAdapter({ ...profile, id: "history-destination" });
+    const f = await createMultiAdapterFixture([first, second]);
+    await f.host.registerTarget({ id: "history-project", backendId: first.id, displayName: "Project computer", workspaceRoot: f.directory, managed: false, trusted: true });
+    const connection = f.store.createConnection({ id: "history-owner", name: "Owner", authKeyDigest: "original" });
+    const sourceId = (await f.host.createSession({ operationId: "history-source-create", connection, targetId: "history-project", title: "Original",
+      providerId: "test", modelId: "text", permissionMode: "ask", planMode: false, fastMode: false })).value.sessionId;
+    const text = (id: string, role: "user" | "assistant", content: string) => appendSessionEvent(f.store, sourceId, id, 100, {
+      type: "message_complete", role, blocks: [{ kind: "text", text: content }]
+    });
+    text("history-user", "user", "Visible question");
+    appendSessionEvent(f.store, sourceId, "history-private", 100, { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "private-message" }],
+      partnerPrivateOrigin: { threadId: "private", messageId: "private", recipientPartnerId: "p1", senderPartnerId: "p2", senderDisplayName: "Private" } });
+    appendSessionEvent(f.store, sourceId, "history-reply", 100, { type: "message_complete", role: "assistant", blocks: [
+      { kind: "text", text: "Visible first reply" }, { kind: "thinking", text: "private-reasoning", redacted: false },
+      { kind: "tool_call", callId: "past-call", name: "private-tool", input: "private-input" }
+    ] });
+    text("history-last", "assistant", "Same turn conclusion");
+    text("history-next", "user", "Later question");
+    const activate = vi.spyOn(first, "resumeSession").mockRejectedValue(new Error("Source execution device offline"));
+    const nativeFork = vi.spyOn(first, "fork").mockRejectedValue(new Error("Source execution device offline"));
+    const nativeCreate = second.createSession.bind(second);
+    const create = vi.spyOn(second, "createSession"), send = vi.spyOn(second, "send");
+    const sourceSession = f.store.getSession(sourceId).descriptor;
+    f.store.upsertBackend({ ...f.store.getBackend(first.id).descriptor, health: "unavailable" });
+    const request = { connection, operationId: "history-fork", title: "History child",
+      source: { sessionId: sourceId, generation: sourceSession.binding.generation, messageId: "history-reply", eventId: "history-reply" },
+      backendId: second.id, providerId: "test", modelId: "text", fastMode: false };
+    const child = (await f.host.forkVisibleHistory(request)).value.sessionId;
+    expect(await f.host.forkVisibleHistory(request)).toMatchObject({ replayed: true, value: { sessionId: child } });
+    expect(create).toHaveBeenCalledOnce(); expect(activate).not.toHaveBeenCalled(); expect(nativeFork).not.toHaveBeenCalled(); expect(send).not.toHaveBeenCalled();
+    expect(f.store.getSession(child).descriptor).toMatchObject({ targetId: sourceSession.targetId, backendId: second.id, permissionMode: "ask",
+      derivationOrigin: { kind: "fork", sourceSessionId: sourceId, sourceMessageId: "history-reply", sourceEventId: "history-reply" } });
+    const copied = f.store.listEvents({ sessionId: child, messageCompleteOnly: true, activeNativeTimeline: true }).map(event => event.payload);
+    expect(copied).toEqual(["Visible question", "Visible first reply", "Same turn conclusion"].map((content, index) => ({
+      type: "message_complete", role: index === 0 ? "user" : "assistant", blocks: [{ kind: "text", text: content }]
+    })));
+    const retained = new SessionRuntimeHandoffStore(f.store);
+    expect(retained.read(child)?.injection?.text).toContain("Same turn conclusion");
+    const userChild = (await f.host.forkVisibleHistory({ ...request, operationId: "history-fork-at-first-user",
+      source: { ...request.source, eventId: "history-user", messageId: "history-user" } })).value.sessionId;
+    expect(f.store.listEvents({ sessionId: userChild, messageCompleteOnly: true })).toHaveLength(0);
+    expect(retained.read(userChild)?.injection).toBeUndefined();
+    const next = (value: string) => f.host.enqueueInput({ operationId: value.replaceAll(" ", "-"), connection, sessionId: child,
+      prompt: { text: value, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    const firstRun = next("new input");
+    await eventually(() => f.store.getRun(firstRun.runId).descriptor.state === "completed", 5_000);
+    expect(send.mock.calls[0]?.[0].text).toContain("Same turn conclusion");
+    expect(send.mock.calls[0]?.[0].text).not.toMatch(/private-|Later question/u);
+    expect(retained.read(child)?.injection).toBeUndefined();
+    const follow = next("another input");
+    await eventually(() => f.store.getRun(follow.runId).descriptor.state === "completed", 5_000);
+    expect(send.mock.calls[1]?.[0].text).toBe("another input");
+    await expect(f.host.forkVisibleHistory({ ...request, operationId: "history-bad-source", source: { ...request.source, messageId: "other" } })).rejects.toThrow("no longer visible");
+    await expect(f.host.forkVisibleHistory({ ...request, operationId: "history-bad-model", modelId: "absent" })).rejects.toThrow("available model");
+
+    text("history-latest", "assistant", "Current answer");
+    create.mockImplementationOnce(async (...args) => {
+      const result = await nativeCreate(...args);
+      text("history-overlap", "assistant", "Arrived while opening the target");
+      return result;
+    });
+    const changed = { ...request, operationId: "history-changed-prefix", source: { ...request.source, eventId: "history-latest", messageId: "history-latest" } };
+    const count = f.store.listSessions({ includeArchived: true }).length;
+    await expect(f.host.forkVisibleHistory(changed)).rejects.toThrow();
+    expect(f.store.getOperation(changed.operationId).error).toMatchObject({ message: expect.stringContaining("prefix changed") });
+    expect(f.store.listSessions({ includeArchived: true })).toHaveLength(count);
+  });
+
   it("passes the exact formal Pi source row without changing legacy derivations", async () => {
     class PiMessageForkAdapter extends FakeBackendAdapter {
       override async describe() { return { ...await super.describe(), adapterKind: "pi" }; }

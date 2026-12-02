@@ -1038,6 +1038,7 @@ import { compareExtensionStateOrder } from "./extension-ui-presentation.js";
 import { projectSessionRuntimeRecovery } from "./runtime-recovery.js";
 import { projectModelSourceView } from "./model-source-catalog.js";
 import { createSessionRuntimeGateway, type SessionRuntimeModelSelection } from "./session-runtime-gateway.js";
+import { currentHistoryForkTarget, historyForkSelectionMatches } from "./message-history-fork.js";
 
 export type GatewayConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "offline";
 
@@ -4528,7 +4529,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       const origin = child?.derivationOrigin;
       if (scope.signal.aborted || this.#transport !== scope.transport || operation.state !== OperationState.SUCCEEDED
         || operation.operationId !== operationId || operation.connectionId !== connectionId || mutation?.case !== "forkSession"
-        || mutation.value.sourceSessionId !== sessionId || mutation.value.nativeEntryId !== entryId
+        || mutation.value.sourceSessionId !== sessionId || mutation.value.nativeEntryId !== entryId || mutation.value.historyTarget !== undefined
         || mutation.value.sourceMessageId !== sourceMessage?.messageId || mutation.value.sourceEventId !== sourceMessage?.eventId
         || (operation.version?.revision?.value ?? 0n) < 1n || !child?.sessionId || child.sessionId === sessionId
         || child.backendId !== source?.backendId || child.targetId !== source?.targetId || !child.nativeBinding?.opaqueReference
@@ -4549,11 +4550,18 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (source?.generation !== expectedGeneration || source.backendId !== record.backendId || source.targetId !== record.targetId) {
       throw new GatewayError("The original task generation is no longer current.");
     }
+    const target = record.historyTarget;
+    if (target && (record.nativeEntryId !== "" || source.historyForkSourceAllowed !== true
+      || !this.#snapshot || !currentHistoryForkTarget(this.#snapshot, target))) {
+      throw new GatewayError("The selected history fork Backend or model is unavailable.");
+    }
     let receipt: Operation | undefined;
     try {
       receipt = await this.submit({ case: "forkSession", value: {
         sourceSessionId: record.sourceSessionId, nativeEntryId: record.nativeEntryId, newDisplayName: record.displayName,
-        sourceMessageId: record.messageId, sourceEventId: record.eventId
+        sourceMessageId: record.messageId, sourceEventId: record.eventId,
+        ...(target ? { historyTarget: { backendId: target.backendId, model: { model: { providerId: target.providerId, modelId: target.modelId },
+          effortId: target.effort ?? "", fastMode: target.fastMode === true, ultrafastMode: target.fastMode === "ultrafast" } } } : {})
       } }, true, [{ entity: { kind: EntityKind.SESSION, id: record.sourceSessionId }, expectedGeneration }], scope.signal,
       (_id, observed) => { if (observed === undefined) assertCurrent(); else receipt = observed; }, record.operationId, true);
     } catch (error) {
@@ -4578,10 +4586,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
 
   private messageForkReceipt(record: import("./model.js").PendingMessageFork, connectionId: string | undefined, operation: Operation): import("./model.js").SideChatOperationView {
     const mutation = operation.mutation, payload = mutation?.payload;
+    const target = record.historyTarget;
     const source = mutation?.preconditions[0];
     if (connectionId === undefined || operation.connectionId !== connectionId || operation.operationId !== record.operationId
       || payload?.case !== "forkSession" || payload.value.sourceSessionId !== record.sourceSessionId
       || payload.value.nativeEntryId !== record.nativeEntryId || payload.value.newDisplayName !== record.displayName
+      || (target ? payload.value.historyTarget?.backendId !== target.backendId || !historyForkSelectionMatches(target, payload.value.historyTarget?.model)
+        : payload.value.historyTarget !== undefined)
       || payload.value.sourceMessageId !== record.messageId || payload.value.sourceEventId !== record.eventId
       || mutation?.preconditions.length !== 1 || source?.entity?.kind !== EntityKind.SESSION || source.entity.id !== record.sourceSessionId
       || source.expectedGeneration !== BigInt(record.sourceGeneration) || (operation.version?.revision?.value ?? 0n) < 1n) {
@@ -4594,7 +4605,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     };
     const result = operation.result?.payload, child = result?.case === "session" ? result.value : undefined;
     const origin = child?.derivationOrigin;
-    if (!child?.sessionId || child.sessionId === record.sourceSessionId || child.backendId !== record.backendId || child.targetId !== record.targetId
+    if (!child?.sessionId || child.sessionId === record.sourceSessionId || child.backendId !== (target?.backendId ?? record.backendId) || child.targetId !== record.targetId
+      || target && (child.nativeBinding?.backendId !== target.backendId || !historyForkSelectionMatches(target, child.model))
       || !child.nativeBinding?.opaqueReference || child.nativeBinding.runtimeGeneration < 1n
       || origin?.kind !== SessionDerivationKind.FORK || origin.sideChat || origin.sourceSessionId !== record.sourceSessionId
       || origin.sourceMessageId !== record.messageId || origin.sourceEventId !== record.eventId) {
@@ -16429,6 +16441,7 @@ function mapSession(
     generation: session.nativeBinding?.runtimeGeneration ?? 0n,
     ...(session.provisionalDraftId ? { provisionalDraftId: session.provisionalDraftId } : {}),
     ...(session.sideChatSourceAllowed === undefined ? {} : { sideChatSourceAllowed: session.sideChatSourceAllowed }),
+    ...(session.historyForkSourceAllowed === undefined ? {} : { historyForkSourceAllowed: session.historyForkSourceAllowed }),
     ...(descriptor !== undefined
       ? { model: mapModel(descriptor, selectedProvider) }
       : selected === undefined ? {} : { model: unavailableSessionModel(session.backendId, selected.providerId, selected.modelId, selectedProvider) }),

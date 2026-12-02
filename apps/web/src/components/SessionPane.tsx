@@ -63,7 +63,7 @@ import { ErrorTailLocalProjectionStore, explicitErrorAttentionCursor, findFailed
 import { hidesFromTimelineHistory, resolveActiveRetry, resolveRetryEscapeIntent, resolveRetryStopAction, type RetryEscapeInput, type RetryEscapeTarget } from "./retry-status-behavior.js";
 import { projectRuntimeRecoveryTimeline } from "../runtime-recovery.js";
 import { timelineHistoryOwnerKey } from "../timeline-history-cache.js";
-import { createMessageComposerMention, messageForkBlocked, resolveMessageDeleteTarget, resolveMessageForkTarget, wholeMessageComposerReference } from "./message-actions.js";
+import { createMessageComposerMention, messageForkBlocked, resolveHistoryForkMessage, resolveMessageDeleteTarget, resolveMessageForkTarget, wholeMessageComposerReference } from "./message-actions.js";
 import { mergeTimelineWindows } from "./timeline-behavior.js";
 import { restoreMessageAttachmentDrafts, sameMessageAttachments } from "./message-attachment-roundtrip.js";
 import { canEditVisibleUserMessage, changeSetForMessageRound, lastVisibleUserMessage, sameNativeNavigationTarget, messageDialogueRewindTarget, messageRoundRunId, sessionCapabilitySupportsTarget } from "./message-rewind-behavior.js";
@@ -80,7 +80,8 @@ import { modelSourceAccess } from "../model-source-access.js";
 import { randomUuid } from "../web-crypto.js";
 import { normalizePendingSideChatDraft } from "../local-state.js";
 import { recoverSideChatDraft } from "../side-chat-draft-recovery.js";
-import type { PendingMessageFork, PendingSideChatDraft } from "../model.js";
+import type { MessageHistoryForkTarget, PendingMessageFork, PendingSideChatDraft } from "../model.js";
+import { currentHistoryForkTarget, messageHistoryForkRoutes } from "../message-history-fork.js";
 import { requireStartedSkillLearningRun } from "../skill-learning-command.js";
 import { portableSessionExportSupported } from "../portable-session-ui.js";
 import type { SessionProjectNavigationPlacement } from "../session-project-navigation.js";
@@ -172,7 +173,8 @@ interface ActiveMessageFork {
   readonly itemId: string;
   readonly messageId: string;
   readonly eventId: string;
-  readonly nativeEntryId: string;
+  readonly nativeEntryId?: string;
+  readonly historyAvailable: boolean;
   readonly isCurrent: () => boolean;
   readonly readingReceipt: boolean;
   readonly original?: PendingMessageFork;
@@ -640,6 +642,11 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   };
   const canForkMessage = !reviewReadOnly && !sideChatRuntimeReadOnly && canDeriveWorkspace
     && backend?.capabilities.get("session.fork")?.supported === true;
+  const canForkHistory = session.historyForkSourceAllowed === true && !guest && !reviewReadOnly && !session.archived && session.derivationOrigin?.sideChat !== true
+    && controller.state.taskSource?.kind !== "joined" && (partnerConversation === undefined || partnerConversation.kind === "task")
+    && session.remoteWorkspace === undefined && target?.remoteWorkspace === undefined && workspace?.remoteWorkspace === undefined;
+  const canForkTimelineItem = (item: TimelineItemView): boolean => canForkMessage && resolveMessageForkTarget(item) !== undefined
+    || canForkHistory && resolveHistoryForkMessage(item) !== undefined;
   const canOpenSideChat = session.sideChatSourceAllowed === true && !guest && !reviewReadOnly && !session.archived && session.derivationOrigin?.sideChat !== true
     && (partnerConversation === undefined || partnerConversation.kind === "task")
     && backend?.capabilities.get("session.side_chat")?.supported === true;
@@ -818,8 +825,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     () => recoveryPresentationTimeline.filter((item) => !hidesFromTimelineHistory(item) && !(errorTailProjection?.hideFromTimeline === true && item.id === errorTailProjection.item.id)),
     [errorTailProjection, recoveryPresentationTimeline]
   );
-  const messageActionsViewRef = useRef({ canFork: canForkMessage, timeline: visibleTimeline });
-  messageActionsViewRef.current = { canFork: canForkMessage, timeline: visibleTimeline };
+  const messageActionsViewRef = useRef({ canFork: canForkMessage, canForkHistory, timeline: visibleTimeline });
+  messageActionsViewRef.current = { canFork: canForkMessage, canForkHistory, timeline: visibleTimeline };
   const derivationOrigin = session.derivationOrigin;
   const personalReportsEnabled = !guest && !reviewReadOnly && session.remoteWorkspace === undefined && controller.state.activeProfile?.managedLocal === true
     && window.jokoDesktop?.capabilities.includes("development.personal") === true;
@@ -1800,8 +1807,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   };
 
   const forkFromMessage = (item: TimelineItemView): void => {
-    const target = resolveMessageForkTarget(item);
-    if (!canForkMessage || target === undefined || forkingMessageId !== undefined) return;
+    const target = canForkMessage ? resolveMessageForkTarget(item) : undefined;
+    if (!canForkTimelineItem(item) || forkingMessageId !== undefined) return;
     if (messageForkBlocked(visibleTimeline, item, running)) {
       reportMessageForkFailure(item.id, t("timeline.forkBusy"));
       return;
@@ -1815,22 +1822,21 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       itemId: item.id,
       messageId: item.messageId ?? item.id,
       eventId: item.sourceEventId,
-      nativeEntryId: target.entryId,
-      readingReceipt: onSplitMessageForkOpened === undefined,
+      nativeEntryId: target?.entryId,
+      historyAvailable: resolveHistoryForkMessage(item) !== undefined,
+      readingReceipt: true,
       isCurrent: onSplitMessageForkOpened === undefined ? captureTaskActionSource() : capturePaneMessageAction(true)
     };
     setMessageFork(confirmation);
-    if (onSplitMessageForkOpened === undefined) {
-      void controllerRef.current.readPendingMessageFork(confirmation.sessionId, confirmation.eventId).then((saved) => {
-        if (confirmation.isCurrent()) setMessageFork(current => current === confirmation
-          ? { ...confirmation, readingReceipt: false, original: saved } : current);
-      }).catch(() => {
-        if (confirmation.isCurrent()) setMessageFork(current => current === confirmation ? { ...confirmation, readingReceipt: false } : current);
-      });
-    }
+    void controllerRef.current.readPendingMessageFork(confirmation.sessionId, confirmation.eventId).then((saved) => {
+      if (confirmation.isCurrent()) setMessageFork(current => current === confirmation
+        ? { ...confirmation, readingReceipt: false, original: saved } : current);
+    }).catch(() => {
+      if (confirmation.isCurrent()) setMessageFork(current => current === confirmation ? { ...confirmation, readingReceipt: false } : current);
+    });
   };
 
-  const confirmMessageFork = (): void => {
+  const confirmMessageFork = (historyTarget?: MessageHistoryForkTarget): void => {
     const pending = messageFork;
     if (pending === undefined || pending.readingReceipt || pending.sessionId !== session.id || messageForkActionRef.current !== undefined) return;
     setMessageFork(undefined);
@@ -1838,88 +1844,86 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     const currentSource = () => {
       const snapshot = controllerRef.current.state.snapshot;
       const sourceSession = snapshot.sessions.find((candidate) => candidate.id === pending.sessionId);
-      if (!messageActionsViewRef.current.canFork || sourceSession === undefined) return undefined;
+      if (sourceSession === undefined) return undefined;
       const sourceBackend = snapshot.backends.find((candidate) => candidate.id === sourceSession.backendId);
-      if (sourceBackend?.capabilities.get("session.fork")?.supported !== true
-        || (sourceSession.worktree !== undefined && sourceBackend.capabilities.get("workspace.derive")?.supported !== true)) return undefined;
+      if (historyTarget ? !messageActionsViewRef.current.canForkHistory || sourceSession.historyForkSourceAllowed !== true || !currentHistoryForkTarget(snapshot, historyTarget)
+        : !messageActionsViewRef.current.canFork || sourceBackend?.capabilities.get("session.fork")?.supported !== true
+          || (sourceSession.worktree !== undefined && sourceBackend.capabilities.get("workspace.derive")?.supported !== true)) return undefined;
       const timeline = snapshot.timelineBySession.get(pending.sessionId) ?? [];
       const running = sourceSession.state === "running" || sourceSession.state === "waiting" || sourceSession.state === "retrying";
       return { session: sourceSession, timeline, running };
     };
     const selectedMessage = (item: TimelineItemView | undefined) => {
       if (item === undefined || item.sourceEventId !== pending.eventId || (item.messageId ?? item.id) !== pending.messageId) return undefined;
-      const target = resolveMessageForkTarget(item);
-      return target !== undefined && target.entryId === pending.nativeEntryId ? { item, target } : undefined;
+      const target = historyTarget ? resolveHistoryForkMessage(item) : resolveMessageForkTarget(item);
+      return target !== undefined && (historyTarget || target.entryId === pending.nativeEntryId) ? { item, target } : undefined;
     };
     const findMessage = (items: readonly TimelineItemView[]) => items.find((item) => item.id === pending.itemId);
-    const source = currentSource();
-    const liveItem = source === undefined ? undefined : findMessage(source.timeline);
-    const selected = selectedMessage(liveItem ?? findMessage(messageActionsViewRef.current.timeline));
-    if (source === undefined || selected === undefined) {
-      reportMessageForkFailure(pending.itemId, t("timeline.forkUnavailable"));
-      return;
-    }
-    if (liveItem !== undefined && messageForkBlocked(source.timeline, liveItem, source.running)) {
-      reportMessageForkFailure(pending.itemId, t("timeline.forkBusy"));
-      return;
-    }
     const actionOwner = beginDerivedTaskAction(pending.isCurrent);
-    const { forkSession, forkMessage, readDraftSnapshot, saveDraftIfRevision, navigate, loadSessionTimelineAround } = controllerRef.current;
+    const { forkMessage, navigate, loadSessionTimelineAround } = controllerRef.current;
+    const prepareFork = async (): Promise<PendingMessageFork | undefined> => {
+      const source = currentSource();
+      if (source === undefined) throw new Error(t("timeline.forkUnavailable"));
+      const liveItem = findMessage(source.timeline);
+      const selected = selectedMessage(liveItem ?? findMessage(messageActionsViewRef.current.timeline));
+      if (selected === undefined) throw new Error(t("timeline.forkUnavailable"));
+      if (liveItem !== undefined && messageForkBlocked(source.timeline, liveItem, source.running)) throw new Error(t("timeline.forkBusy"));
+      let { item, target } = selected;
+      let sourceSessionName = source.session.name;
+      if (liveItem === undefined) {
+        // A cold row belongs to the persisted active history, even when this
+        // connection never observed it on the event stream.
+        const history = await loadSessionTimelineAround(pending.sessionId, pending.eventId).catch((cause: unknown) => {
+          if (!actionOwner.isCurrent()) return undefined;
+          throw new Error(t("timeline.forkUnavailable"), { cause });
+        });
+        if (!actionOwner.isCurrent() || history === undefined) return;
+        const latest = currentSource();
+        const persisted = selectedMessage(findMessage(history));
+        if (latest === undefined || persisted === undefined) throw new Error(t("timeline.forkUnavailable"));
+        const latestLiveItem = findMessage(latest.timeline);
+        if (latestLiveItem !== undefined && selectedMessage(latestLiveItem) === undefined) throw new Error(t("timeline.forkUnavailable"));
+        const timeline = mergeTimelineWindows(latest.timeline, history);
+        if (messageForkBlocked(timeline, persisted.item, latest.running)) throw new Error(t("timeline.forkBusy"));
+        ({ item, target } = persisted);
+        sourceSessionName = latest.session.name;
+      }
+      let draft: ComposerDraft | undefined;
+      if (target.composerText !== undefined) {
+        const editorDocument = composerDocumentFromMessage(target.composerText, item.quotesEncoded === true, {
+          sessionId: pending.sessionId,
+          messageId: item.id,
+          role: "user",
+          sourceEventId: pending.eventId
+        }, "edit", item.pastedTextRanges);
+        draft = {
+          text: composerDocumentPlainText(editorDocument),
+          editorDocument,
+          attachments: [],
+          mentions: [],
+          deliveryMode: "prompt" as const
+        };
+      }
+      const displayName = t("session.branchSuffix", { name: sourceSessionName }).trim();
+      return {
+        operationId: randomUuid(), sourceSessionId: pending.sessionId, sourceGeneration: source.session.generation.toString(),
+        backendId: source.session.backendId, targetId: source.session.targetId, messageId: pending.messageId, eventId: pending.eventId,
+        nativeEntryId: target.entryId, displayName,
+        ...(historyTarget ? { historyTarget: { backendId: historyTarget.backendId, providerId: historyTarget.providerId,
+          modelId: historyTarget.modelId, effort: historyTarget.effort, fastMode: historyTarget.fastMode } } : {}),
+        ...(draft === undefined ? {} : { draft: { text: draft.text, editorDocument: draft.editorDocument } })
+      };
+    };
     const forkOccurrence = {};
     messageForkActionRef.current = forkOccurrence;
     setForkingMessageId(pending.itemId);
     runAction(`fork-message:${pending.itemId}`, async () => {
       try {
-        let { item, target } = selected;
-        let sourceSessionName = source.session.name;
-        if (liveItem === undefined) {
-          // A cold row belongs to the persisted active history, even when this
-          // connection never observed it on the event stream.
-          const history = await loadSessionTimelineAround(pending.sessionId, pending.eventId).catch((cause: unknown) => {
-            if (!actionOwner.isCurrent()) return undefined;
-            throw new Error(t("timeline.forkUnavailable"), { cause });
-          });
-          if (!actionOwner.isCurrent() || history === undefined) return;
-          const latest = currentSource();
-          const persisted = selectedMessage(findMessage(history));
-          if (latest === undefined || persisted === undefined) throw new Error(t("timeline.forkUnavailable"));
-          const latestLiveItem = findMessage(latest.timeline);
-          if (latestLiveItem !== undefined && selectedMessage(latestLiveItem) === undefined) throw new Error(t("timeline.forkUnavailable"));
-          const timeline = mergeTimelineWindows(latest.timeline, history);
-          if (messageForkBlocked(timeline, persisted.item, latest.running)) throw new Error(t("timeline.forkBusy"));
-          ({ item, target } = persisted);
-          sourceSessionName = latest.session.name;
-        }
-        let draft: ComposerDraft | undefined;
-        if (target.composerText !== undefined) {
-          const editorDocument = composerDocumentFromMessage(target.composerText, item.quotesEncoded === true, {
-            sessionId: pending.sessionId,
-            messageId: item.id,
-            role: "user",
-            sourceEventId: pending.eventId
-          }, "edit", item.pastedTextRanges);
-          draft = {
-            text: composerDocumentPlainText(editorDocument),
-            editorDocument,
-            attachments: [],
-            mentions: [],
-            deliveryMode: "prompt" as const
-          };
-        }
-        const displayName = t("session.branchSuffix", { name: sourceSessionName }).trim();
-        const forkedSessionId = onSplitMessageForkOpened === undefined
-          ? await forkMessage(pending.original ?? { operationId: randomUuid(), sourceSessionId: pending.sessionId, sourceGeneration: source.session.generation.toString(),
-              backendId: source.session.backendId, targetId: source.session.targetId, messageId: pending.messageId, eventId: pending.eventId,
-              nativeEntryId: target.entryId, displayName, ...(draft === undefined ? {} : { draft: { text: draft.text, editorDocument: draft.editorDocument } }) },
-            actionOwner.isCurrent, pending.original !== undefined)
-          : await forkSession(pending.sessionId, target.entryId, displayName,
-            { messageId: pending.messageId, eventId: pending.eventId, expectedGeneration: source.session.generation });
-        if (!actionOwner.isCurrent()) return;
-        if (onSplitMessageForkOpened !== undefined && draft !== undefined) {
-          const original = await readDraftSnapshot(forkedSessionId);
-          if (!actionOwner.isCurrent()) return;
-          if (original.draft === undefined) await saveDraftIfRevision(forkedSessionId, draft, original.revision);
-        }
+        // The original receipt and draft remain valid even if the native source is offline or its history moved.
+        const record = pending.original ?? await prepareFork();
+        if (!record || !actionOwner.isCurrent()) return;
+        if (record.messageId !== pending.messageId) throw new Error(t("timeline.forkCheckOriginal"));
+        const forkedSessionId = await forkMessage(record, actionOwner.isCurrent, pending.original !== undefined);
         if (!actionOwner.isCurrent()) return;
         if (onSplitMessageForkOpened === undefined) navigate({ kind: "session", sessionId: forkedSessionId });
         else onSplitMessageForkOpened({ sessionId: forkedSessionId, sourceMessageId: pending.messageId,
@@ -2409,8 +2413,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         "toggle-pin": onPin ?? (() => runAction(`pin:${session.id}`, () => controller.pinSession(session.id, !session.pinned))),
         ...(onArchive === undefined ? {} : { "archive-task": onArchive }),
         "fork-task": () => {
-          if (!canForkMessage) return;
-          const source = [...visibleTimeline].reverse().find((item) => resolveMessageForkTarget(item) !== undefined);
+          const source = [...visibleTimeline].reverse().find(canForkTimelineItem);
           if (source !== undefined) forkFromMessage(source);
         }
       }),
@@ -2787,7 +2790,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         onAddMessageToComposer={canAddMessageReference ? addMessageToComposer : undefined}
         onAddSelectionToComposer={canAddMessageReference ? addSelectionToComposer : undefined}
         onAskSideChat={canOpenSideChat ? openSideChat : undefined}
-        onForkMessage={canForkMessage ? forkFromMessage : undefined}
+        onForkMessage={canForkMessage || canForkHistory ? forkFromMessage : undefined}
+        canForkMessage={canForkTimelineItem}
         forkingMessageId={forkingMessageId}
         shareSelection={currentShareSelection === undefined ? undefined : { selectedIds: currentShareSelection.selectedIds }}
         onStartShareSelection={startShareSelection}
@@ -2974,6 +2978,11 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         open={currentMessageFork !== undefined}
         checkOriginal={currentMessageFork?.original !== undefined}
         pending={currentMessageFork?.readingReceipt}
+        nativeAvailable={canForkMessage && currentMessageFork?.nativeEntryId !== undefined}
+        historyAvailable={canForkHistory && currentMessageFork?.historyAvailable === true}
+        routes={currentMessageFork ? messageHistoryForkRoutes(controller.state.snapshot) : undefined}
+        ownerId={modelPreferenceOwnerId(controller.state.activeProfile?.serverId)}
+        originalTarget={currentMessageFork?.original?.historyTarget}
         t={t}
         onClose={() => setMessageFork(undefined)}
         onConfirm={confirmMessageFork}

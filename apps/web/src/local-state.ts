@@ -564,7 +564,11 @@ function readMessageFork(value: unknown, sessionId: string, eventId: string): Pe
   const record = value as PendingMessageFork | null;
   if (!record || typeof record !== "object" || Array.isArray(record) || record.sourceSessionId !== sessionId || record.eventId !== eventId
     || ![record.operationId, record.backendId, record.targetId, record.messageId, record.displayName].every(id => validConnectionIdentity(id, 512))
-    || !validConnectionIdentity(record.nativeEntryId, 4_096)
+    || (record.historyTarget === undefined ? !validConnectionIdentity(record.nativeEntryId, 4_096)
+      : record.nativeEntryId !== "" || !record.historyTarget
+        || ![record.historyTarget.backendId, record.historyTarget.providerId, record.historyTarget.modelId].every(id => validConnectionIdentity(id, 512))
+        || record.historyTarget.effort !== undefined && !validConnectionIdentity(record.historyTarget.effort, 256)
+        || !(typeof record.historyTarget.fastMode === "boolean" || record.historyTarget.fastMode === "ultrafast"))
     || typeof record.sourceGeneration !== "string" || !/^[1-9][0-9]{0,15}$/u.test(record.sourceGeneration)
     || BigInt(record.sourceGeneration) > BigInt(Number.MAX_SAFE_INTEGER)
     || record.draft !== undefined && (typeof record.draft?.text !== "string"
