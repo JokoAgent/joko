@@ -6,6 +6,8 @@ import "google/protobuf/timestamp.proto";
 import "joko/v1/workspace.proto";
 import "joko/v1/common.proto";
 import "joko/v1/extension_oauth.proto";
+import "joko/v1/app_default_model.proto";
+import "joko/v1/provider_group.proto";
 
 // Static history only. Package authority and transient runtime state are private.
 message ExtensionCard {
@@ -47,6 +49,10 @@ message ExtensionCardServiceDispatchRequest {
   repeated ExtensionCardFormValue form_values = 5;
   bool change = 6;
   string upload_id = 7;
+  // Only for the current card's declared model picker. Its clear action omits this field.
+  AppDefaultModelRoute model_selection = 8;
+  // Optional owner-local task model group accompanying the selected concrete fallback.
+  TaskModelGroupSelection model_group = 9;
 }
 message ExtensionCardServiceDispatchResponse {
   bool accepted = 1;

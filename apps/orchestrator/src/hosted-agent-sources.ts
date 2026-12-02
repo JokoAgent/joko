@@ -141,6 +141,17 @@ export class HostedAgentSources {
     };
     check(); return check;
   }
+  captureCardModelTarget(backendId: string, providerId: string, modelId: string, controllerDeviceId: string): () => void {
+    const entry = this.#entries.get(backendId), received = entry?.record.received;
+    if (!received) return this.captureHistoryForkTarget(backendId, providerId, modelId, controllerDeviceId);
+    const sharing = this.#options.sharing;
+    if (!sharing || received.providerId !== providerId) throw new Error("The shared card model is unavailable.");
+    const check = () => {
+      sharing.assertReceived(received);
+      if (this.#entries.get(backendId) !== entry || !this.modelAvailable(backendId, providerId, modelId)) throw new Error("The shared card model is no longer available.");
+    };
+    check(); return check;
+  }
   isReadyPairedPiBackend(backendId: string): boolean {
     const entry = this.#entries.get(backendId);
     return entry !== undefined && entry.available && entry.record.remoteControlEnabled

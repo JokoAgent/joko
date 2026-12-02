@@ -5,6 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { ExtensionCardSchema, ExtensionCardServiceGetResponseSchema, ExtensionCardServicePreviewMailResponseSchema, extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MobileExtensionCardApi } from "./mobile-extension-card-api";
+import { mobileMessage } from "./mobile-messages";
 
 const native = vi.hoisted(() => ({ listeners: new Set<(state: string) => void>(), documents: new Map<string, Record<string, any>>(), state: "active" }));
 vi.mock("react-native", () => {
@@ -36,6 +37,41 @@ function apiFixture(value = card()) {
     dispatch: vi.fn(async () => ({ accepted: true })), readMedia: vi.fn(async () => ({ dataUrl: "" })) };
   return api;
 }
+it("lets the task owner select or clear the declared card model without disclosing form fields", async () => {
+  const value = card("private field", '<button data-joko-action="choose" data-joko-model-select="" data-joko-model-clear-action="inherit" data-joko-model-clear-label="Use project setting">Model</button>');
+  const grouped = { backendId: "pi", providerId: "group-member", modelId: "group-runtime", effortId: "medium", supportsImages: false };
+  const preview = vi.fn(async () => grouped);
+  const api = { ...apiFixture(value), modelGroups: () => ({ ownerKey: "original-project", preview,
+    list: async () => ({ revision: "7", groups: [{ id: "review", name: "Review group" }] }) }),
+    modelRoutes: () => [{ key: "chosen", backendId: "pi", providerId: "my-account", providerName: "My account",
+    modelId: "runtime", displayName: "Selected runtime", family: "general", contextWindowTokens: 0n, maximumOutputTokens: 0n,
+    efforts: [{ id: "high", label: "High", default: true, order: 0 }], canSetEffort: true, supportsFastMode: false }] };
+  await render(api, "owner", value);
+  const click = async (label: string) => {
+    const target = Array.from(element.querySelectorAll("button")).find(button => button.getAttribute("aria-label") === label || button.textContent === label);
+    expect(target, label).toBeDefined();
+    await act(async () => target!.click());
+  };
+  const open = async () => { const current = poster(); await message(current.props, current.id, { type: "action", action: "choose" }); };
+  await open();
+  await click("Model");
+  await click("Selected runtime, My account");
+  await click(mobileMessage("en", "controls.applyModel"));
+  expect(api.dispatch).toHaveBeenLastCalledWith({ sessionId: "task", cardId: "one", actionId: "choose", modelSelection: {
+    backendId: "pi", providerId: "my-account", modelId: "runtime", effort: "high", fastMode: false, ultrafastMode: false
+  } }, expect.anything());
+  await open();
+  await click("Use project setting");
+  expect(api.dispatch).toHaveBeenLastCalledWith({ sessionId: "task", cardId: "one", actionId: "inherit" }, expect.anything());
+  await open();
+  await click(mobileMessage("en", "models.group") + " · " + mobileMessage("en", "models.exact"));
+  await click("Review group");
+  expect(preview).toHaveBeenCalledWith({ groupId: "review", revision: "7" }, false, expect.any(AbortSignal));
+  expect(api.dispatch).toHaveBeenLastCalledWith({ sessionId: "task", cardId: "one", actionId: "choose",
+    modelSelection: { backendId: "pi", providerId: "group-member", modelId: "group-runtime", effort: "medium", fastMode: false, ultrafastMode: false },
+    modelGroup: { groupId: "review", expectedRevision: 7n, hasImages: false }
+  }, expect.anything());
+});
 it("shows the computer callback requirement and never opens a loopback authorization from a phone", async () => {
   const value = card(), api = apiFixture(value);
   api.get.mockResolvedValue(create(ExtensionCardServiceGetResponseSchema, { card: value, interactive: true, hostAuthorization: true }));

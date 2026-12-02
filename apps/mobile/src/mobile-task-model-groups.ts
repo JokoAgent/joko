@@ -12,6 +12,7 @@ export interface MobileTaskModelGroupMedia {
   readonly backendId: string;
   readonly providerId: string;
   readonly modelId: string;
+  readonly effortId?: string;
   readonly supportsImages: boolean;
 }
 

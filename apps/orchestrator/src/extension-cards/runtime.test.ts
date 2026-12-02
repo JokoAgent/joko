@@ -79,7 +79,7 @@ browserIt("runs inspected tools in Chromium, preserves mail edits through sendin
       await writeFile(join(destination, "ui/logic/runtime.js"), installedResource === resident ? "void joko.taskView({sessionId: 'other-task'});" : String.raw`
         let writes = 0, sends = 0, taskViewActions;
         const mailReads = [], settingsNotices = [], localeNotices = [], mailSource = ${JSON.stringify(getResource(resourceId).packageIdentity)};
-        const taskOutcomes = {}, textOutcomes = {};
+        const taskOutcomes = {}, textOutcomes = {}, modelActions = [];
         let saved = { status: 'read_back', draftId: 'draft-one', fingerprint: 'revision-1', locator: { id: 'draft-one' },
           headers: { from: 'owner@example.test', to: 'reader@example.test', cc: '', bcc: '', subject: 'Review' },
           editor: { editable: true, format: 'html', body: 'Hello', quote: '', bodyHtml: '<p style="color:red">Hello</p>', quoteHtml: '' }, attachments: [] };
@@ -96,7 +96,7 @@ browserIt("runs inspected tools in Chromium, preserves mail edits through sendin
           }
         });
         joko.tools.register('card', async message => {
-          const published = await joko.card.update({ callId: message.callId, html: '<p>Approved source</p><button data-joko-action="refresh">Refresh</button>' });
+          const published = await joko.card.update({ callId: message.callId, html: '<p>Approved source</p><button data-joko-action="refresh">Refresh</button><button data-joko-action="pick" data-joko-model-select="" data-joko-model-clear-action="inherit" data-joko-model-clear-label="Follow task">Choose model</button>' });
           return { ok: published.ok, result: { published: published.ok, nodeVisible: typeof process !== 'undefined', agentVisible: !!joko.agent } };
         });
         joko.tools.register('network', async message => {
@@ -139,6 +139,7 @@ browserIt("runs inspected tools in Chromium, preserves mail edits through sendin
           return { ok: true, result: { accountId: 'one', messageId: 'one', from: 'Sender', to: 'Owner', cc: '', bcc: '', date: 'Today', subject: message.arguments.markRead ? 'Opened' : 'Unread', bodyHtml: '<p>Hello</p>', bodyText: mailSource, attachments: [] } };
         });
         joko.onHostMessage(async message => {
+          if (message.actionId === 'pick' || message.actionId === 'inherit') modelActions.push({ actionId: message.actionId, ...(message.modelSelection ? { route: message.modelSelection } : {}) });
           if (message.type === 'device-sync-request') await joko.deviceSync.reply(message.requestId, { received: message.data });
           if (message.actionId === 'refresh') {
             await joko.card.update({ callId: message.callId, html: '<p>Refreshed</p>' });
@@ -151,7 +152,7 @@ browserIt("runs inspected tools in Chromium, preserves mail edits through sendin
         joko.tools.register('mail', async message => ({ ok: await compose.present(message, account, structuredClone(saved)), result: { shown: true } }));
         joko.tools.register('edit_form', async message => ({ ok: true, result: await joko.form({ callId: message.callId, title: 'Choose a label',
           fields: [{ key: 'name', type: 'text', label: 'Name', maxLength: 3 }] }) }));
-        joko.tools.register('inspect', async message => ({ ok: true, result: { writes, sends, saved, taskOutcomes, textOutcomes, mailReads, settingsNotices,
+        joko.tools.register('inspect', async message => ({ ok: true, result: { writes, sends, saved, taskOutcomes, textOutcomes, mailReads, settingsNotices, modelActions,
           localeNotices, context: (await (await fetch('/app-context')).json()).context,
           ...(message.arguments.taskViews ? { taskViewActions, peek: await joko.taskView({ peek: true }), malformed: await joko.taskView([]),
             unsolicitedFocus: await joko.taskView({ sessionId: 'other-task', focus: true }) } : {}),
@@ -181,8 +182,10 @@ browserIt("runs inspected tools in Chromium, preserves mail edits through sendin
     expect(owner.sourceSessionId).toBe("task"); return { taskId: "managed-task", revision: "configuration", hidden: true, usage: 1n };
   }) };
   const manager = new ExtensionCardsManager({ store, vault, assertProject: (extensionId, sessionId) => projects.assertEnabledForSession(extensionId, sessionId), authority: extensionId => runtime?.authority(extensionId), redact: value => value,
+    captureModelSelection: (route, connectionId, group) => () => { expect(connectionId).not.toBe(""); expect(route.modelId).toBe("review");
+      if (group) expect(group).toMatchObject({ groupId: "reviews", expectedRevision: 7n }); },
     previewMail: (request, signal, assertCurrent) => runtime!.previewMail(request, signal, assertCurrent),
-    dispatch: (scope, event, assertCurrent, connectionId) => runtime!.dispatch(scope, event, assertCurrent, connectionId) });
+    dispatch: (scope, event, assertCurrent, connectionId, beforeDelivery) => runtime!.dispatch(scope, event, assertCurrent, connectionId, beforeDelivery) });
   const taskViews = new ExtensionTaskViewDispatcher({
     authority: extensionId => {
       const descriptor = extension(extensionId), installationKey = extensionTaskViewInstallation(descriptor);
@@ -338,6 +341,15 @@ browserIt("runs inspected tools in Chromium, preserves mail edits through sendin
     const first = await provider.callTool("card", {}, undefined, context).catch(error => { throw new Error(`${String(error)}; ${startupErrors.join("; ")}`); });
     expect(first).toMatchObject({ isError: false, structuredContent: { published: true, nodeVisible: false, agentVisible: true } });
     const cardId = first.structuredContent?.joko_card_id as string; expect(manager.get("task", cardId).card.html).toContain("Approved source");
+    const selectedModel = { backendId: "pi", providerId: "work", modelId: "review", effort: "high", ultrafastMode: true };
+    expect((await mail.dispatch({ sessionId: "task", cardId, actionId: "refresh", modelSelection: selectedModel }, owner)).accepted).toBe(false);
+    expect((await mail.dispatch({ sessionId: "task", cardId, actionId: "pick", modelSelection: selectedModel }, owner)).accepted).toBe(true);
+    expect((await mail.dispatch({ sessionId: "task", cardId, actionId: "pick", modelSelection: selectedModel, modelGroup: { groupId: "reviews", expectedRevision: 7n } }, owner)).accepted).toBe(true);
+    expect((await mail.dispatch({ sessionId: "task", cardId, actionId: "inherit" }, owner)).accepted).toBe(true);
+    expect((await provider.callTool("inspect", {}, undefined, context)).structuredContent?.modelActions).toEqual([
+      { actionId: "pick", route: { backendId: "pi", providerId: "work", modelId: "review", effort: "high", fastMode: "ultrafast" } },
+      { actionId: "pick", route: { backendId: "pi", providerId: "work", modelId: "review", effort: "high", fastMode: "ultrafast", modelGroup: "reviews" } }, { actionId: "inherit" }
+    ]);
     const sourceViewer = connections.authenticate(owner.headers.authorization), otherViewer = connections.authenticate(otherOwner.headers.authorization);
     const originalOpens = vi.fn((_event: ExtensionTaskViewOpen) => true), otherOpens = vi.fn((_event: ExtensionTaskViewOpen) => true);
     const stopSource = taskViews.register({ connectionId: sourceViewer.id, focusedSessionId: "task", assertCurrent: () => { connections.fence(sourceViewer); }, send: originalOpens });

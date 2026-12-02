@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { OperationalStore } from "@joko/store";
-import { readMailCard, type MailCardData } from "@joko/contracts";
+import { create } from "@bufbuild/protobuf";
+import { readMailCard, TaskModelGroupSchema, TaskModelGroupSelectionSchema, TaskModelGroupStrategy, type AppDefaultModelRouteValue, type MailCardData } from "@joko/contracts";
+import { TaskModelGroups } from "../task-model-groups.js";
+import { ProviderGroupDirectory } from "../provider-group-directory.js";
+import { ProviderGroupQuotaReader } from "../provider-group-quota.js";
 import { CredentialVault, type EncryptedCredential } from "../credential-vault.js";
 import { ExtensionCardsManager, type ExtensionCardAuthority, type ExtensionCardAction } from "./manager.js";
 import type { ExtensionCardScope } from "./service.js";
@@ -66,6 +70,48 @@ it("keeps history inert after a package generation changes and after host restar
   expect(restarted.get("task", id)).toMatchObject({ working: false, interactive: false });
   await expect(restarted.dispatch({ sessionId: "task", cardId: id, actionId: "save", prompt: "", formValues: {}, change: false }, () => {})).rejects.toThrow();
   expect(f.dispatch).not.toHaveBeenCalled();
+});
+it("fences model selection and reset against the original approval, current button and available route", async () => {
+  const f = await fixture(), id = f.register();
+  const html = '<button data-joko-action="pick" data-joko-model-select="" data-joko-model-clear-action="inherit" data-joko-model-clear-label="Follow task">Choose</button><button data-joko-action="ordinary">Open</button>';
+  await f.publish(id, html);
+  const selection = { backendId: "pi", providerId: "work", modelId: "review", effort: "high", fastMode: "ultrafast" } as const;
+  const delivered: ExtensionCardAction[] = [];
+  let allowed = true, replace = false, account = "original-owner";
+  const directory = new ProviderGroupDirectory({ sources: () => [], running: () => 0, ownerGeneration: () => account,
+    quotas: new ProviderGroupQuotaReader({ readLocal: async () => undefined, readRemote: async () => undefined }) });
+  const taskModels = new TaskModelGroups({ store: f.store, ownerId: "node", directory, now: Date.now, modelEnabled: () => true, ownerGeneration: () => account });
+  const config = taskModels.save(0n, [create(TaskModelGroupSchema, { groupId: "reviews", name: "Reviews", strategy: TaskModelGroupStrategy.ORDERED })]);
+  const group = create(TaskModelGroupSelectionSchema, { groupId: "reviews", expectedRevision: config.revision });
+  const manager = new ExtensionCardsManager({ ...f.options, captureModelSelection: (route: AppDefaultModelRouteValue, owner, requestedGroup) => {
+    expect(owner).toBe("original"); expect(route).toEqual(selection);
+    const currentGroup = requestedGroup && taskModels.captureSelection(requestedGroup.groupId, requestedGroup.expectedRevision);
+    return () => { if (!allowed) throw new Error("Model access revoked"); currentGroup?.(); };
+  }, dispatch: async (_scope, event, current, _owner, before) => {
+    if (replace) expect(await f.publish(id, '<button data-joko-action="pick">Ordinary action now</button>')).toEqual({ accepted: true });
+    before?.(); current(); delivered.push(event);
+  } });
+  cleanups.push(() => manager.dispose());
+  const input = { sessionId: "task", cardId: id, actionId: "pick", prompt: "", formValues: {}, change: false };
+  const submit = (values: Partial<Parameters<typeof manager.dispatch>[0]>) => manager.dispatch({ ...input, ...values }, () => {}, "original");
+  expect(await submit({ modelSelection: selection })).toBe(true);
+  expect(await submit({ actionId: "inherit" })).toBe(true);
+  expect(delivered.map(event => [event.actionId, event.modelSelection])).toEqual([["pick", selection], ["inherit", undefined]]);
+  expect(await submit({ modelSelection: selection, modelGroup: group })).toBe(true);
+  expect(delivered[2]?.modelSelection).toEqual({ ...selection, modelGroup: "reviews" });
+  expect(await submit({ actionId: "inherit", modelGroup: group })).toBe(false);
+  expect(await submit({ modelSelection: selection, modelGroup: { ...group, hasImages: true } })).toBe(false);
+  const captured = taskModels.captureSelection(group.groupId, group.expectedRevision); account = "replacement";
+  expect(captured).toThrow("changed");
+  taskModels.save(config.revision, []);
+  await expect(submit({ modelSelection: selection, modelGroup: group })).rejects.toThrow("changed");
+  for (const actionId of ["ordinary", "inherit", "made-up"]) expect(await submit({ actionId, modelSelection: selection })).toBe(false);
+  for (const payload of [{ prompt: "free text" }, { change: true }, { formValues: { name: "extra" } }, { uploadId: "upload" }]) expect(await submit({ ...payload, modelSelection: selection })).toBe(false);
+  allowed = false; await expect(submit({ modelSelection: selection })).rejects.toThrow("revoked");
+  allowed = true; replace = true;
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2000);
+  try { await expect(submit({ actionId: "inherit" })).rejects.toThrow("changed"); } finally { now.mockRestore(); }
+  expect(delivered).toHaveLength(3);
 });
 it("restores mail from the existing card and supersedes only the same source/task/entity", async () => {
   const f = await fixture(), one = f.register(), first = mail();

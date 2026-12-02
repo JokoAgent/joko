@@ -636,13 +636,14 @@ export class ExtensionCardRuntime {
       return undefined;
     }
   }
-  async dispatch(scope: ExtensionCardScope, event: ExtensionCardAction, assertCurrent: () => void, connectionId = ""): Promise<void> {
+  async dispatch(scope: ExtensionCardScope, event: ExtensionCardAction, assertCurrent: () => void, connectionId = "", beforeDelivery?: () => void): Promise<void> {
     const instance = this.#instances.get(scope.extensionId);
     if (!instance || instance.authority.key !== scope.authorityKey) throw new Error("Extension source changed.");
     const callerCurrent = assertCurrent;
     assertCurrent = () => { callerCurrent(); this.options.projects?.assertEnabledForSession(scope.extensionId, scope.sessionId); };
     this.#assert(instance); assertCurrent();
     const page = await this.#ensure(instance); this.#assert(instance); assertCurrent();
+    beforeDelivery?.();
     for (const id of instance.callGuards.keys()) if (!this.options.cards.cards.callInfoOf(id)) instance.callGuards.delete(id);
     instance.callGuards.set(event.spawnCallId, { signal: instance.abort.signal, assertCurrent: () => { assertCurrent(); this.options.cards.assertAuthority(scope); } });
     const taskViewGesture = !event.change && !!connectionId && instance.authority.taskViewInstallation !== undefined;

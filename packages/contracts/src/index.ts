@@ -74,6 +74,7 @@ export * from "./gen/joko/v1/extension_oauth_pb.js";
 export * from "./gen/joko/v1/extension_task_pb.js";
 export * from "./mcp-app-surface.js";
 export * from "./extension-card-form.js";
+export * from "./extension-card-model.js";
 export * from "./extension-form.js";
 export * from "./extension-card-authorization.js";
 export * from "./mail-text-edit.js";

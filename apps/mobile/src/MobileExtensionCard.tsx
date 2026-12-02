@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import { ActivityIndicator, Alert, AppState, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
-import { mailPreviewImages, extensionCardFormValuesToEntries,
+import { mailPreviewImages, encodeModelSpeed, supportsModelSpeed, readExtensionCardModelPickers, extensionCardFormValuesToEntries,
   mergeExtensionCardFormValues, omitExtensionCardFormPreview, readExtensionCardForm, readExtensionCardFormChange, readMailCard,
   trackExtensionCardFormDelivery, releaseExtensionCardFormDelivery, type ExtensionCard } from "@joko/contracts";
 import { resolveExtensionCardMedia, extensionCardPosterMedia, extensionCardInlineImages } from "@joko/contracts";
@@ -13,6 +13,10 @@ import { mobileExtensionCardMessages } from "./mobile-extension-card-messages";
 import { MobileExtensionCardFields } from "./MobileExtensionCardForm";
 import { useMobileMailLink } from "./MobileExtensionMailReader";
 import { MobileMediaPlayer } from "./MobileMediaPlayer";
+import { MobileNewTaskModelSelector } from "./MobileNewTaskModelSelector";
+import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
+import type { MobileTaskModelGroupChoice } from "./mobile-task-model-groups";
+import type { MobileNewTaskSourceSelection } from "./mobile-new-task-model-memory";
 import { mobileMessage } from "./mobile-messages";
 import { extensionCardAudioUris } from "@joko/contracts";
 
@@ -41,12 +45,17 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
   const [attachmentFailed, setAttachmentFailed] = useState(false);
   const [media, setMedia] = useState<Record<string, string>>({}), mediaCache = useRef<Record<string, string>>({});
   const html = snapshot?.html ?? card.html, fields = useMemo(() => readExtensionCardForm(html) ?? [], [html]), incoming = Object.fromEntries(fields.map(field => [field.name, field.value]));
+  const pickers = useMemo(() => readExtensionCardModelPickers(html), [html]);
+  const [pickedAction, setPickedAction] = useState<{ action: string; html: string }>();
   const [model, setModel] = useState({ base: incoming, values: incoming });
   if (JSON.stringify(model.base) !== JSON.stringify(incoming)) setModel({ base: incoming, values: mergeExtensionCardFormValues(model.values, model.base, incoming) });
   const values = useRef(model.values); values.current = model.values;
   const scope = api?.formScope(card.sessionId), mail = useMemo(() => readMailCard(html), [html]), canAct = enabled && foreground && !restricted && Boolean(api && snapshot?.interactive && !snapshot.hostAuthorization), attachmentDeliveryKey = `${card.cardId}:attachment`;
   const inlineImages = useMemo(() => extensionCardInlineImages([...(mail?.images ?? []), ...mailPreviewImages(model.values)], media), [mail, model.values.attachmentItems, media]);
   const readOnly = !canAct || Boolean(mail && (mail.supersededBy || !["draft", "syncing", "error"].includes(mail.state)));
+  const picker = !readOnly && pickedAction?.html === html ? pickers.get(pickedAction.action) : undefined;
+  const livePicker = useRef(picker); livePicker.current = picker;
+  useEffect(() => { if (!picker) setPickedAction(undefined); }, [picker]);
   useEffect(() => { const listener = AppState.addEventListener("change", state => setForeground(state === "active")); return () => listener.remove(); }, []);
   useEffect(() => {
     const abort = new AbortController(); lifetime.current = abort;
@@ -82,14 +91,37 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
     });
     tail.current = delivery; trackExtensionCardFormDelivery(scope, card.cardId, delivery);
   };
-  const act = async (actionId: string, text = "") => {
+  const act = async (actionId: string, text = "", modelAction?: { selection?: MobileNewTaskSourceSelection; group?: MobileTaskModelGroupChoice }) => {
     if (!api || !canAct || busy || AppState.currentState !== "active") return;
     setBusy(true);
     try {
       if (!await tail.current) throw new Error("Card edits are pending.");
       lifetime.current.signal.throwIfAborted();
-      const response = await api.dispatch({ sessionId: card.sessionId, cardId: card.cardId, actionId, prompt: text, ...(fields.length ? { formValues: extensionCardFormValuesToEntries(values.current) } : {}) }, { signal: lifetime.current.signal });
+      let selection = modelAction?.selection;
+      const group = modelAction?.group;
+      if (group) {
+        const catalog = api.modelGroups?.();
+        const route = await catalog?.preview(group, false, lifetime.current.signal);
+        lifetime.current.signal.throwIfAborted();
+        if (!route || api.modelGroups?.()?.ownerKey !== catalog?.ownerKey) throw new Error("Card model group changed.");
+        selection = { backendId: route.backendId, providerId: route.providerId, modelId: route.modelId,
+          effortId: route.effortId, fastMode: false };
+      }
+      if (modelAction) {
+        if (!picker || livePicker.current !== picker || AppState.currentState !== "active"
+          || actionId !== (selection ? picker.actionId : picker.clearAction?.id)) throw new Error("Card action changed.");
+        if (selection && !group && !api.modelRoutes?.().some(route => route.backendId === selection.backendId && route.providerId === selection.providerId
+          && route.modelId === selection.modelId && (!selection.effortId || route.efforts.some(effort => effort.id === selection.effortId))
+          && supportsModelSpeed(route, selection.fastMode))) throw new Error("Card model changed.");
+      }
+      const response = await api.dispatch({ sessionId: card.sessionId, cardId: card.cardId, actionId,
+        ...(selection && { modelSelection: { backendId: selection.backendId, providerId: selection.providerId, modelId: selection.modelId,
+          effort: selection.effortId ?? "", ...encodeModelSpeed(selection.fastMode) } }),
+        ...(group && { modelGroup: { groupId: group.groupId, expectedRevision: BigInt(group.revision), hasImages: false } }),
+        ...(!modelAction && { prompt: text, ...(fields.length ? { formValues: extensionCardFormValuesToEntries(values.current) } : {}) })
+      }, { signal: lifetime.current.signal });
       if (!response.accepted) throw new Error("Card action unavailable.");
+      if (modelAction && !lifetime.current.signal.aborted) setPickedAction(undefined);
       if (!lifetime.current.signal.aborted) { setFailed(false); retry(value => value + 1); }
     } catch { if (!lifetime.current.signal.aborted) setFailed(true); }
     finally { if (!lifetime.current.signal.aborted) setBusy(false); }
@@ -122,7 +154,8 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
   const content = <>
     {fields.length > 0 && <MobileExtensionCardFields fields={fields} values={model.values} colors={colors} copy={copy} disabled={readOnly || busy} onChange={save} foreground={foreground} images={inlineImages} onAttachment={api?.pickAttachment ? attach : undefined} />}
     {foreground && <Poster html={extensionCardPosterMedia(fields.length ? omitExtensionCardFormPreview(html) : snapshot?.working && snapshot.animatedHtml ? snapshot.animatedHtml : html, media)} colors={colors} height={card.height} disabled={!canAct || busy} audioLabel={mobileMessage(locale, "preview.mediaPlay")}
-      onAction={(action, placeholder) => { if (!canAct) return; if (placeholder !== undefined) setPrompt({ action, placeholder, value: "" }); else void act(action); }} onLink={url => { if (canAct) openLink(url); }}
+      onAction={(action, placeholder) => { if (!canAct) return; if (pickers.has(action)) setPickedAction({ action, html });
+        else if (placeholder !== undefined) setPrompt({ action, placeholder, value: "" }); else void act(action); }} onLink={url => { if (canAct) openLink(url); }}
       onMedia={uri => { if (!api || !canAct) return; if (/\.(mp3|wav|m4a)$/u.test(uri)) host.playAudio?.(`${card.cardId}:${uri}`); else void api.previewMedia?.(card.cardId, uri).catch(() => setFailed(true)); }} />}
     {canAct && api?.prepareAudio && extensionCardAudioUris(html).map(uri => host.audioOwner === `${card.cardId}:${uri}` ? <CardAudio key={uri} api={api} cardId={card.cardId} uri={uri} colors={colors} locale={locale} /> : null)}
   </>;
@@ -138,6 +171,18 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
       {attachmentFailed && <Pressable accessibilityRole="button" disabled={busy} style={styles.control} onPress={() => { if (scope) releaseExtensionCardFormDelivery(scope, attachmentDeliveryKey); setRetryAttachment(undefined); setAttachmentFailed(false); }}><Text style={{ color: colors.muted }}>{copy.cancel}</Text></Pressable>}
     </View>}
     {!expanded && content}
+    {picker && <Modal visible presentationStyle="pageSheet" onRequestClose={() => setPickedAction(undefined)}>
+      <SafeAreaView style={[styles.fill, { backgroundColor: colors.surface }]}><ScrollView keyboardShouldPersistTaps="handled">
+        <MobileTaskModelGroupPicker transport={api?.modelGroups?.()} colors={colors} locale={locale} disabled={busy}
+          onSelect={group => { if (group) void act(picker.actionId, "", { group }); }} />
+        <MobileNewTaskModelSelector models={api?.modelRoutes?.() ?? []} favorites={undefined} disabled={busy} colors={colors} locale={locale}
+          value={picker.current ? { ...picker.current, effortId: picker.current.effort } : undefined}
+          onSelect={selection => act(picker.actionId, "", { selection })} />
+        {picker.clearAction && <Pressable accessibilityRole="button" disabled={busy} style={styles.control}
+          onPress={() => void act(picker.clearAction!.id, "", {})}><Text style={{ color: colors.accent }}>{picker.clearAction.label}</Text></Pressable>}
+        <Pressable accessibilityRole="button" style={styles.control} onPress={() => setPickedAction(undefined)}><Text style={{ color: colors.muted }}>{copy.cancel}</Text></Pressable>
+      </ScrollView></SafeAreaView>
+    </Modal>}
     <Modal visible={expanded} presentationStyle="pageSheet" onRequestClose={() => setExpanded(false)}>
       <SafeAreaView style={[styles.fill, { backgroundColor: colors.surface }]}><View style={styles.header}><Text style={[styles.title, { color: colors.ink }]}>{copy.preview}</Text>
         <Pressable accessibilityRole="button" style={styles.control} onPress={() => setExpanded(false)}><Text style={{ color: colors.accent }}>{copy.close}</Text></Pressable></View>

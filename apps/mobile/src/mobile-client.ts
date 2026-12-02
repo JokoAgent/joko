@@ -2538,6 +2538,17 @@ export class MobileClient {
     if (!source) return;
     const current = () => { if (this.#credential !== credential || this.#taskAuthorityKey() !== authority || this.#state.status !== "connected" || this.#state.selectedId !== sessionId || this.#selectedSession()?.archived) throw new Error("Extension card owner changed."); };
     return { formScope: source.formScope,
+      modelRoutes: () => {
+        try { current(); } catch { return []; }
+        const target = this.#state.owner?.targets.find(row => row.targetId === this.#selectedSession()?.targetId);
+        const workspace = this.#state.owner?.workspaces.find(row => row.workspaceId === target?.workspaceId);
+        return target ? this.#selectableModelRoutes(workspace?.location?.kind.case === "sshHost") : [];
+      },
+      modelGroups: () => {
+        try { current(); } catch { return undefined; }
+        const targetId = this.#selectedSession()?.targetId;
+        return targetId ? this.taskModelGroupTransport(targetId) : undefined;
+      },
       beginAttachment: async (request, options) => { current(); options?.signal?.throwIfAborted(); const value = await source.beginAttachment({ ...request, sessionId }, options); current(); return value; },
       readMedia: async (request, options) => { current(); options?.signal?.throwIfAborted(); const value = await source.readMedia({ ...request, sessionId }, options); current(); return value; },
       previewMedia: async (cardId, uri) => { current(); await this.#previewExtensionCardMedia(sessionId, cardId, uri, current); },

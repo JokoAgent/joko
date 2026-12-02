@@ -1,24 +1,44 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { mergeExtensionCardFormValues, omitExtensionCardFormPreview, readExtensionCardForm, readExtensionCardFormChange, extensionCardFormValuesToEntries,
   readMailCard, trackExtensionCardFormDelivery, releaseExtensionCardFormDelivery, type ExtensionCard as Card } from "@joko/contracts";
-import { ExtensionAuthorizationPhase, EXTENSION_OAUTH_CARD_ACTION } from "@joko/contracts";
+import { ExtensionAuthorizationPhase, EXTENSION_OAUTH_CARD_ACTION, encodeModelSpeed, readExtensionCardModelPickers,
+  type AppDefaultModelRouteValue, type ExtensionCardModelPicker, type TaskModelGroupConfig } from "@joko/contracts";
 import { resolveExtensionCardMedia, extensionCardPosterMedia, extensionCardInlineImages, mailPreviewImages } from "@joko/contracts";
 import type { AppController } from "../controller.js";
-import type { ExtensionCardApi } from "../model.js";
+import type { AppSnapshot, ExtensionCardApi, ModelView } from "../model.js";
+import { modelPreferenceOwnerId } from "../model-picker-preferences.js";
+import { isRoutableConversationModel } from "../model-capabilities.js";
+import type { TaskModelGroupsApi } from "../provider-group-settings.js";
+import { dialogueBackends, resolveNewSessionExecutionOptions } from "./new-session-options.js";
+import { ModelPicker } from "./ModelPicker.js";
 import type { Translator } from "./types.js";
-import { Button, Modal, Spinner } from "./ui.js";
+import { Button, Modal, SelectControl, Spinner } from "./ui.js";
 import { ExtensionCardForm } from "./ExtensionCardForm.js";
 import "./extension-card.css";
 import { ExtensionMailLinkContext } from "./ExtensionMailReader.js";
 import { ExtensionCardAudioHost } from "./extension-card-audio.js";
+import { updateExtensionCardDocument } from "./extension-card-document.js";
 import { ExtensionCardMediaPreview } from "./ExtensionCardMediaPreview.js";
 import { extensionCardGalleryImages, type ExtensionCardGalleryImage } from "./extension-card-gallery.js";
 
-interface Actions { readonly ownerKey: string; readonly readOnly: boolean; readonly bind?: () => ExtensionCardApi | undefined; readonly openLink?: (url: string) => Promise<void>; readonly gallery?: () => readonly ExtensionCardGalleryImage[] }
+interface Actions { readonly ownerKey: string; readonly readOnly: boolean; readonly bind?: () => ExtensionCardApi | undefined; readonly openLink?: (url: string) => Promise<void>; readonly gallery?: () => readonly ExtensionCardGalleryImage[];
+  readonly modelOwnerId?: string; readonly models?: (groupFallback?: boolean) => readonly ModelView[]; readonly taskModels?: () => TaskModelGroupsApi | undefined }
 const Context = createContext<Actions>({ ownerKey: "", readOnly: true });
 function ownerFor(controller: AppController): string {
   return JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.activeProfile?.origin,
     controller.state.connectionGeneration, controller.state.connectionState, controller.state.navigationRevision, controller.state.route]);
+}
+function cardModels(snapshot: AppSnapshot, groupFallback = false): ModelView[] {
+  return dialogueBackends(snapshot.backends, snapshot.settings.backendSettings).flatMap(backend => {
+    const options = resolveNewSessionExecutionOptions(backend, snapshot.models, "");
+    if (!options.modelSwitchSupported) return [];
+    const providers = new Set(snapshot.providers.filter(provider => provider.backendId === backend.id && provider.routingEnabled !== false
+      && (provider.authenticationState === "authenticated" || provider.authenticationState === "notRequired")).map(provider => provider.id));
+    const models = groupFallback ? snapshot.models.filter(model => model.backendId === backend.id && isRoutableConversationModel(model)) : options.availableModels;
+    return models.filter(model => providers.has(model.providerId)).map(model => ({ ...model,
+      efforts: options.effortSupported ? model.efforts : [], supportsFast: options.fastModeSupported && model.supportsFast,
+      supportsUltrafast: options.fastModeSupported && model.supportsUltrafast === true }));
+  });
 }
 export function ExtensionCardTimelineProvider({ controller, readOnly = false, cards, children }: {
   readonly controller: AppController; readonly readOnly?: boolean; readonly cards?: readonly Card[]; readonly children: ReactNode;
@@ -31,6 +51,10 @@ export function ExtensionCardTimelineProvider({ controller, readOnly = false, ca
   const ownerKey = ownerFor(controller), restricted = readOnly || controller.state.sessionAccess?.role === "guest";
   const actions = useMemo<Actions>(() => ({ ownerKey, readOnly: restricted,
     gallery: () => galleryCurrent.current,
+    modelOwnerId: modelPreferenceOwnerId(current.current.state.activeProfile?.serverId),
+    models: groupFallback => !restricted && ownerFor(current.current) === ownerKey && current.current.state.connectionState === "connected" ? cardModels(current.current.state.snapshot, groupFallback) : [],
+    taskModels: () => !restricted && ownerFor(current.current) === ownerKey && current.current.state.connectionState === "connected"
+      && current.current.state.snapshot.settings.taskModelGroupsAvailable ? current.current.providerGroups?.taskModels : undefined,
     bind: () => restricted || ownerFor(current.current) !== ownerKey || current.current.state.connectionState !== "connected" ? undefined : current.current.extensionCardApi(),
     openLink: async url => { if (ownerFor(current.current) !== ownerKey) throw new Error("Extension connection changed."); if (!await previewCurrent.current?.(url)) await current.current.openHttpLink(url); }
   }), [ownerKey, restricted]);
@@ -38,7 +62,7 @@ export function ExtensionCardTimelineProvider({ controller, readOnly = false, ca
 }
 export function ExtensionCard({ card, t, readOnly = false }: { readonly card: Card; readonly t: Translator; readonly readOnly?: boolean }) {
   const actions = useContext(Context), api = useMemo(() => readOnly ? undefined : actions.bind?.(), [actions, readOnly]);
-  return <CardBody key={`${actions.ownerKey}:${card.cardId}:${actions.readOnly || readOnly}:${Boolean(api)}`}
+  return <CardBody key={JSON.stringify([actions.ownerKey, card.sessionId, card.extensionId, card.cardId, actions.readOnly || readOnly, Boolean(api)])}
     card={card} actions={readOnly ? { ...actions, readOnly: true } : actions} api={api} t={t} />;
 }
 function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api: ExtensionCardApi | undefined; t: Translator }) {
@@ -47,11 +71,14 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
   const [snapshot, setSnapshot] = useState<{ html: string; animatedHtml: string; working: boolean; interactive: boolean; hostAuthorization: boolean; authorizationPhase: ExtensionAuthorizationPhase; authorizationClientConfigured: boolean }>();
   const [visible, setVisible] = useState(false), [attempt, retry] = useState(0), [failed, setFailed] = useState(false), [busy, setBusy] = useState(false), [expanded, setExpanded] = useState(false);
   const [link, setLink] = useState<string>(), [prompt, setPrompt] = useState<{ action: string; placeholder: string; value: string }>();
+  const [picker, setPicker] = useState<ExtensionCardModelPicker>();
+  const [groups, setGroups] = useState<{ picker: ExtensionCardModelPicker; api: TaskModelGroupsApi; config: TaskModelGroupConfig }>();
   const [retryAttachment, setRetryAttachment] = useState<{ file: File; inline: boolean }>();
   const [attachmentFailed, setAttachmentFailed] = useState(false);
   const [preview, setPreview] = useState<{ uri: string; gallery: { cardId: string; uri: string }[]; index: number }>();
   const [media, setMedia] = useState<Record<string, string>>({}), mediaCache = useRef<Record<string, string>>({});
   const html = snapshot?.html ?? card.html, fields = useMemo(() => readExtensionCardForm(html) ?? [], [html]);
+  const pickers = useMemo(() => readExtensionCardModelPickers(html), [html]);
   const incoming = Object.fromEntries(fields.map(field => [field.name, field.value]));
   const [model, setModel] = useState({ base: incoming, values: incoming });
   if (JSON.stringify(model.base) !== JSON.stringify(incoming)) setModel({ base: incoming, values: mergeExtensionCardFormValues(model.values, model.base, incoming) });
@@ -102,7 +129,18 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     });
     tail.current = delivery; trackExtensionCardFormDelivery(scope, deliveryKey, delivery);
   };
-  const act = async (actionId: string, promptText = ""): Promise<void> => {
+  const activePicker = picker && canAct && JSON.stringify(pickers.get(picker.actionId)) === JSON.stringify(picker) ? picker : undefined;
+  const groupApi = activePicker ? actions.taskModels?.() : undefined;
+  const pickerRef = useRef(activePicker); pickerRef.current = activePicker;
+  const pickerGroups = activePicker && groupApi && groups?.picker === activePicker && groups.api === groupApi ? groups.config : undefined;
+  useEffect(() => { if (picker && !activePicker) setPicker(undefined); }, [picker, activePicker]);
+  useEffect(() => {
+    if (!activePicker || !groupApi) return;
+    const abort = new AbortController();
+    void groupApi.list(abort.signal).then(result => { if (!abort.signal.aborted && result.config) setGroups({ picker: activePicker, api: groupApi, config: result.config }); }).catch(() => {});
+    return () => abort.abort();
+  }, [activePicker, groupApi]);
+  const act = async (actionId: string, promptText = "", choice?: { picker: ExtensionCardModelPicker; model?: AppDefaultModelRouteValue; group?: { groupId: string; expectedRevision: bigint } }): Promise<void> => {
     if (!api || !canAct || busy) return;
     setBusy(true);
     const operation = new AbortController();
@@ -110,12 +148,35 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     try {
       if (!await tail.current) throw new Error("Card edits are pending.");
       lifetime.current.signal.throwIfAborted();
+      if (choice) {
+        const declaration = readExtensionCardModelPickers(current.current.html).get(choice.picker.actionId);
+        if (!declaration || JSON.stringify(declaration) !== JSON.stringify(choice.picker)) throw new Error("Card model action changed.");
+        if (choice.model) {
+          const route = choice.model;
+          const model = actions.models?.(choice.group !== undefined).find(candidate => candidate.backendId === route.backendId && candidate.providerId === route.providerId && candidate.modelId === route.modelId);
+          if (actionId !== declaration.actionId || !model || route.effort && !model.efforts.includes(route.effort)
+            || route.fastMode === true && !model.supportsFast || route.fastMode === "ultrafast" && !model.supportsUltrafast) throw new Error("Card model route changed.");
+        } else if (actionId !== declaration.clearAction?.id) throw new Error("Card model clear action changed.");
+      }
       const response = await api.dispatch({ sessionId: card.sessionId, cardId: card.cardId, actionId, prompt: promptText,
-        ...(fields.length ? { formValues: extensionCardFormValuesToEntries(values.current) } : {}) }, { signal: AbortSignal.any([lifetime.current.signal, operation.signal]) });
+        ...(choice?.model ? { modelSelection: { backendId: choice.model.backendId, providerId: choice.model.providerId, modelId: choice.model.modelId, effort: choice.model.effort,
+          ...encodeModelSpeed(choice.model.fastMode) }, ...(choice.group ? { modelGroup: choice.group } : {}) } : {}),
+        ...(!choice && fields.length ? { formValues: extensionCardFormValuesToEntries(values.current) } : {}) }, { signal: AbortSignal.any([lifetime.current.signal, operation.signal]) });
       if (!response.accepted) throw new Error("Card action unavailable.");
       if (!lifetime.current.signal.aborted) { setFailed(false); retry(value => value + 1); }
     } catch { if (!lifetime.current.signal.aborted) setFailed(true); }
     finally { authorizationOperation.current = undefined; if (!lifetime.current.signal.aborted) setBusy(false); }
+  };
+  const commitGroup = async (groupId: string, currentModel?: AppDefaultModelRouteValue) => {
+    if (!activePicker || !groupApi || !pickerGroups?.groups.some(group => group.groupId === groupId)) return;
+    const group = { groupId, expectedRevision: pickerGroups.revision };
+    const preview = currentModel ? undefined : await groupApi.preview({ ...group, hasImages: false }, lifetime.current.signal);
+    if (pickerRef.current !== activePicker || actions.taskModels?.() !== groupApi || lifetime.current.signal.aborted) return;
+    const source = preview?.selected?.source;
+    const model = currentModel ?? (source && preview?.selected?.available ? { backendId: source.backendId, providerId: source.providerId,
+      modelId: source.modelId, effort: preview.effortId, fastMode: false } : undefined);
+    if (!model) throw new Error("The card model group has no available model.");
+    setPicker(undefined); await act(activePicker.actionId, "", { picker: activePicker, model, group });
   };
   const attach = (file: File, inline: boolean): void => {
     if (!api || !scope || !mail || readOnly || busy) return;
@@ -138,6 +199,11 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     if (!canAct || busy) return;
     const actionId = element.getAttribute("data-joko-action"), url = element.getAttribute("data-joko-link");
     if (actionId) {
+      if (element.hasAttribute("data-joko-model-select")) {
+        const declared = pickers.get(actionId);
+        if (declared) setPicker(declared);
+        return;
+      }
       const placeholder = element.getAttribute("data-joko-prompt");
       if (placeholder !== null) setPrompt({ action: actionId, placeholder, value: "" }); else void act(actionId);
     } else if (url) setLink(url);
@@ -166,6 +232,23 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     {attachmentFailed && retryAttachment && <Button disabled={busy} onClick={() => { if (scope) releaseExtensionCardFormDelivery(scope, attachmentDeliveryKey); setRetryAttachment(undefined); setAttachmentFailed(false); }}>{t("common.cancel")}</Button>}
     {!expanded && content}
     {preview && api && <ExtensionCardMediaPreview key={preview.uri} api={api} sessionId={card.sessionId} cardId={card.cardId} initial={preview.uri} sources={preview.gallery} initialIndex={preview.index} ownerKey={actions.ownerKey} t={t} onClose={() => setPreview(undefined)} />}
+    {activePicker && <Modal open title={t("controls.model")} size="small" showClose closeLabel={t("common.close")} onClose={() => setPicker(undefined)}>
+      {activePicker.clearAction && <Button onClick={() => { setPicker(undefined); void act(activePicker.clearAction!.id, "", { picker: activePicker }); }}>{activePicker.clearAction.label}</Button>}
+      {activePicker.current && pickerGroups && pickerGroups.groups.length > 0 && <label className="field">{t("extensionCards.attachModelGroup")}
+        <SelectControl value="" onChange={event => { if (event.currentTarget.value) void commitGroup(event.currentTarget.value, activePicker.current).catch(() => { if (!lifetime.current.signal.aborted) setFailed(true); }); }}>
+          <option value="" disabled>{t("modelGroups.title")}</option>
+          {pickerGroups.groups.map(group => <option key={group.groupId} value={group.groupId}>{group.name}</option>)}
+        </SelectControl>
+      </label>}
+      <ModelPicker models={actions.models?.() ?? []} ownerId={actions.modelOwnerId} value={activePicker.current} t={t} allowDefault={false}
+        taskGroups={pickerGroups ? { choices: pickerGroups.groups.map(group => ({ id: group.groupId, name: group.name })),
+          selectedId: activePicker.current?.modelGroup, select: id => commitGroup(id) } : undefined}
+        ariaLabel={t("controls.model")} onSelect={selection => {
+          if (!selection) return;
+          setPicker(undefined); void act(activePicker.actionId, "", { picker: activePicker,
+            model: { backendId: selection.backendId, providerId: selection.providerId, modelId: selection.modelId, effort: selection.effort ?? "", fastMode: selection.fastMode } });
+        }} />
+    </Modal>}
     <Modal open={expanded} size="large" title={t("extensionCards.mailPreview")} showClose closeLabel={t("common.close")} onClose={() => setExpanded(false)} className="extension-card__expanded">{content}</Modal>
     <Modal open={Boolean(link)} title={t("extensionCards.openLink")} description={link} size="small" showClose onClose={() => setLink(undefined)}>
       <div className="modal__actions"><Button onClick={() => setLink(undefined)}>{t("common.cancel")}</Button><Button tone="primary" onClick={() => {
@@ -184,51 +267,64 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     </Modal>
   </article>;
 }
+const posterShell = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;min-width:0;background:transparent;color:var(--text);font:14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}*{box-sizing:border-box}img{max-width:100%;height:auto}button{font:inherit;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}[data-joko-action],[data-joko-link]{cursor:pointer}div[data-joko-audio]{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 0}</style><body></body>`;
+
 function Poster({ html, form, height, title, disabled, onClick, api, card, t, onMedia }: { html: string; form: boolean; height: number; title: string; disabled: boolean; onClick(element: HTMLElement): void;
   api?: ExtensionCardApi; card: Card; t: Translator; onMedia(uri: string, gallery: string[], imageIndex: number): void }) {
-  const frame = useRef<HTMLIFrameElement>(null), cleanup = useRef<() => void>(() => {}), current = useRef({ disabled, onClick, onMedia }); current.current = { disabled, onClick, onMedia };
+  const frame = useRef<HTMLIFrameElement>(null), current = useRef({ disabled, onClick, onMedia }); current.current = { disabled, onClick, onMedia };
+  const [document, setDocument] = useState<Document>();
+  const [audioSlots, setAudioSlots] = useState<readonly HTMLElement[]>([]);
   const audio = useMemo(() => api?.loadMedia ? new ExtensionCardAudioHost((uri, signal) => api.loadMedia(card.sessionId, card.cardId, uri, signal), () => !current.current.disabled) : undefined, [api, card.sessionId, card.cardId]);
   useEffect(() => () => audio?.dispose(), [audio]);
   useEffect(() => { if (disabled) audio?.pause(); }, [disabled, audio]);
-  useEffect(() => () => cleanup.current(), []);
   const content = useMemo(() => form ? omitExtensionCardFormPreview(html) : html, [html, form]);
-  const doc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;min-width:0;background:transparent;color:var(--text);font:14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}*{box-sizing:border-box}img{max-width:100%;height:auto}button{font:inherit;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}[data-joko-action],[data-joko-link]{cursor:pointer}</style>${content}`;
-  useEffect(() => {
-    const document = frame.current?.contentDocument;
+  useLayoutEffect(() => {
+    if (!document) return;
+    updateExtensionCardDocument(document, content);
+    const slots = [...document.querySelectorAll<HTMLElement>("div[data-joko-audio]")];
+    setAudioSlots(previous => previous.length === slots.length && previous.every((slot, index) => slot === slots[index]) ? previous : slots);
+  }, [document, content]);
+  useLayoutEffect(() => audio?.bind(audioSlots, t), [audio, audioSlots, t]);
+  useLayoutEffect(() => {
     document?.querySelectorAll<HTMLButtonElement>("button").forEach(button => { if (disabled) button.setAttribute("data-host-disabled", "true"); else button.removeAttribute("data-host-disabled"); });
-  }, [disabled]);
-  return <iframe ref={frame} className="extension-card__poster" title={title} sandbox="allow-same-origin" srcDoc={doc} style={{ height: Math.min(900, Math.max(120, height)) }}
-    onLoad={() => {
-      const element = frame.current, document = element?.contentDocument;
-      if (!element || !document) return;
-      cleanup.current();
-      const paint = () => {
-        const host = getComputedStyle(window.document.documentElement);
-        for (const name of ["--text", "--text-soft", "--text-faint", "--surface", "--surface-raised", "--surface-hover", "--line", "--accent", "--accent-ink", "--accent-hover", "--red", "--green"]) document.documentElement.style.setProperty(name, host.getPropertyValue(name));
-        document.documentElement.style.colorScheme = window.document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-      };
-      const fit = () => { element.style.height = "0px"; element.style.height = `${Math.min(900, Math.max(form ? 44 : 120, document.documentElement.scrollHeight, document.body.scrollHeight))}px`; };
-      const click = (event: Event) => {
-        event.preventDefault();
-        const target = event.target as Element | null, control = target?.closest<HTMLElement>("[data-joko-action], [data-joko-link]");
-        if (!event.isTrusted || current.current.disabled) return;
-        if (control) { if (!control.hasAttribute("disabled") && control.getAttribute("aria-disabled") !== "true") current.current.onClick(control); return; }
-        const image = target?.closest<HTMLImageElement>("img[data-joko-image]");
-        const uri = image?.getAttribute("data-joko-model") || image?.getAttribute("data-joko-image");
-        if (uri && api) {
-          const images = [...document.querySelectorAll<HTMLImageElement>("img[data-joko-image]")].filter(node => !node.closest("[data-joko-action],[data-joko-link]") && !node.hasAttribute("data-joko-model"));
-          element.blur(); current.current.onMedia(uri, uri.endsWith(".glb") ? [uri] : images.map(node => node.getAttribute("data-joko-image")!), images.indexOf(image!));
-        }
-      };
-      for (const control of document.querySelectorAll<HTMLElement>("[data-joko-action], [data-joko-link], img[data-joko-image]")) {
-        if (control.tagName !== "BUTTON") { control.tabIndex = 0; control.setAttribute("role", "button"); }
+  }, [document, content, disabled, audioSlots]);
+  useLayoutEffect(() => {
+    const element = frame.current;
+    if (!element || !document) return;
+    const paint = () => {
+      const host = getComputedStyle(window.document.documentElement);
+      for (const name of ["--text", "--text-soft", "--text-faint", "--surface", "--surface-raised", "--surface-hover", "--line", "--accent", "--accent-ink", "--accent-hover", "--red", "--green"]) document.documentElement.style.setProperty(name, host.getPropertyValue(name));
+      document.documentElement.style.colorScheme = window.document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+    };
+    const fit = () => { element.style.height = "0px"; element.style.height = `${Math.min(900, Math.max(form ? 44 : 120, document.documentElement.scrollHeight, document.body.scrollHeight))}px`; };
+    const click = (event: Event) => {
+      event.preventDefault();
+      const target = event.target as Element | null, control = target?.closest<HTMLElement>("[data-joko-action], [data-joko-link]");
+      if (!event.isTrusted || current.current.disabled) return;
+      if (control) { if (!control.hasAttribute("disabled") && control.getAttribute("aria-disabled") !== "true") current.current.onClick(control); return; }
+      const image = target?.closest<HTMLImageElement>("img[data-joko-image]");
+      const uri = image?.getAttribute("data-joko-model") || image?.getAttribute("data-joko-image");
+      if (uri && api) {
+        const images = [...document.querySelectorAll<HTMLImageElement>("img[data-joko-image]")].filter(node => !node.closest("[data-joko-action],[data-joko-link]") && !node.hasAttribute("data-joko-model"));
+        element.blur(); current.current.onMedia(uri, uri.endsWith(".glb") ? [uri] : images.map(node => node.getAttribute("data-joko-image")!), images.indexOf(image!));
       }
-      document.addEventListener("click", click);
-      document.addEventListener("keydown", event => { if ((event.key === "Enter" || event.key === " ") && (event.target as Element | null)?.tagName !== "BUTTON") click(event); });
-      document.addEventListener("submit", event => event.preventDefault()); document.addEventListener("load", fit, true);
-      const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(fit); resize?.observe(document.body);
-      const theme = new MutationObserver(paint); theme.observe(window.document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
-      const unbindAudio = audio?.bind(document, t);
-      paint(); fit(); cleanup.current = () => { unbindAudio?.(); resize?.disconnect(); theme.disconnect(); };
+    };
+    const keydown = (event: KeyboardEvent) => { if ((event.key === "Enter" || event.key === " ") && (event.target as Element | null)?.tagName !== "BUTTON") click(event); };
+    const submit = (event: Event) => event.preventDefault();
+    document.addEventListener("click", click);
+    document.addEventListener("keydown", keydown);
+    document.addEventListener("submit", submit); document.addEventListener("load", fit, true);
+    const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(fit); resize?.observe(document.body);
+    const theme = new MutationObserver(paint); theme.observe(window.document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+    paint(); fit();
+    return () => {
+      resize?.disconnect(); theme.disconnect(); document.removeEventListener("click", click); document.removeEventListener("keydown", keydown);
+      document.removeEventListener("submit", submit); document.removeEventListener("load", fit, true);
+    };
+  }, [document, form, api]);
+  return <iframe ref={frame} className="extension-card__poster" title={title} sandbox="allow-same-origin" srcDoc={posterShell} style={{ height: Math.min(900, Math.max(120, height)) }}
+    onLoad={({ currentTarget }) => {
+      const loaded = currentTarget.contentDocument;
+      if (loaded?.head.querySelector('meta[http-equiv="Content-Security-Policy"]')) setDocument(loaded);
     }} />;
 }

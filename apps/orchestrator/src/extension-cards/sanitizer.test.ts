@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 
 import { sanitizeExtensionCardHtml } from './sanitizer.js';
 import { EXTENSION_CARD_HTML_MAX_BYTES } from './protocol.js';
-import { readExtensionCardForm } from '@joko/contracts';
+import { readExtensionCardForm, readExtensionCardModelPickers } from '@joko/contracts';
 
 const HASH = 'a'.repeat(64);
 const GOOD_IMG = `joko-media://blobs/${HASH}.png`;
@@ -21,6 +21,16 @@ function ok(html: string): string {
 }
 
 describe('sanitizeExtensionCardHtml', () => {
+  it('retains a bounded model selection and its reset only on the declaring button', () => {
+    const current = { backendId: 'native', providerId: 'work', modelId: 'review', effort: 'high', fastMode: 'ultrafast' };
+    const attrs = `data-joko-model-select='${JSON.stringify(current)}' data-joko-model-clear-action="pr:inherit" data-joko-model-clear-label="Follow task"`;
+    const html = ok(`<button data-joko-action="pr:model" ${attrs}>Choose</button><button data-joko-action="disabled" disabled ${attrs}>Disabled</button><div data-joko-action="plain" ${attrs}>Text</div>`);
+    const expected = { actionId: 'pr:model', current, clearAction: { id: 'pr:inherit', label: 'Follow task' } };
+    expect([...readExtensionCardModelPickers(html).values()]).toEqual([expected]);
+    expect([...readExtensionCardModelPickers(ok(html)).values()]).toEqual([expected]);
+    const malformed = ok('<button data-joko-action="pick" data-joko-model-select=\'{"credential":"private"}\' data-joko-model-clear-action="any" data-joko-model-clear-label="">Choose</button>');
+    expect(malformed).not.toContain('private'); expect([...readExtensionCardModelPickers(malformed).values()]).toEqual([{ actionId: 'pick' }]);
+  });
   it('permits inert form declarations without enabling native forms, scripts or navigation', () => {
     const fields = [{ name: 'body', label: 'Message', value: '<script>"&', multiline: true }];
     const encoded = JSON.stringify(fields).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');

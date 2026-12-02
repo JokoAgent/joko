@@ -8,9 +8,10 @@ interface Player { readonly audio: HTMLAudioElement; readonly abort: AbortContro
 export class ExtensionCardAudioHost {
   readonly #players = new Map<string, Player>();
   constructor(private readonly load: (uri: string, signal: AbortSignal) => Promise<Source>, private readonly allowed: () => boolean) {}
-  bind(document: Document, t: Translator): () => void {
+  bind(slots: readonly HTMLElement[], t: Translator): () => void {
     const cleanups: Array<() => void> = [], present = new Set<string>();
-    for (const slot of document.querySelectorAll<HTMLElement>("div[data-joko-audio]")) {
+    for (const slot of slots) {
+      const document = slot.ownerDocument;
       const uri = slot.getAttribute("data-joko-audio") ?? "";
       if (!/^joko-media:\/\/blobs\/[a-f0-9]{64}\.(mp3|wav|m4a)$/u.test(uri)) continue;
       present.add(uri);
@@ -20,7 +21,8 @@ export class ExtensionCardAudioHost {
         player = { audio, abort: new AbortController(), unregister: registerExclusiveMediaPlayback(audio) }; this.#players.set(uri, player);
       }
       const current = player, audio = current.audio;
-      slot.replaceChildren(); slot.style.cssText += ";display:flex;align-items:center;gap:12px;min-width:0;padding:8px 0";
+      slot.setAttribute("data-host-audio", "true");
+      slot.replaceChildren();
       const button = document.createElement("button"), clock = document.createElement("span"), seek = document.createElement("input");
       button.type = "button"; button.style.cssText = "flex:0 0 auto;width:36px;height:36px;border:0;border-radius:50%;background:var(--text);color:var(--surface);cursor:pointer";
       seek.type = "range"; seek.min = "0"; seek.max = "0"; seek.value = "0"; seek.step = "0.1"; seek.setAttribute("aria-label", t("extensionCards.audioProgress"));
@@ -52,7 +54,9 @@ export class ExtensionCardAudioHost {
       const stop = (event: Event) => event.stopPropagation();
       button.addEventListener("click", play); seek.addEventListener("input", scrub); seek.addEventListener("click", stop);
       for (const name of ["loadedmetadata", "timeupdate", "play", "pause", "ended"]) audio.addEventListener(name, render);
-      render(); cleanups.push(() => { button.removeEventListener("click", play); seek.removeEventListener("input", scrub); seek.removeEventListener("click", stop); for (const name of ["loadedmetadata", "timeupdate", "play", "pause", "ended"]) audio.removeEventListener(name, render); });
+      const duration = new MutationObserver(render);
+      duration.observe(slot, { attributes: true, attributeFilter: ["data-joko-audio-duration"] });
+      render(); cleanups.push(() => { duration.disconnect(); slot.removeAttribute("data-host-audio"); button.removeEventListener("click", play); seek.removeEventListener("input", scrub); seek.removeEventListener("click", stop); for (const name of ["loadedmetadata", "timeupdate", "play", "pause", "ended"]) audio.removeEventListener(name, render); });
     }
     for (const [uri, player] of this.#players) if (!present.has(uri)) { this.#release(player); this.#players.delete(uri); }
     return () => cleanups.forEach(cleanup => cleanup());
