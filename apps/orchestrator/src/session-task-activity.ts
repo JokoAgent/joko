@@ -40,14 +40,10 @@ export function sessionTaskActivity(store: OperationalStore, session: StoredSess
   if (run.state === "completed" || run.state === "failed") {
     // Never cross the latest input or Run, and never substitute thinking/tool
     // text or an older navigation summary for a reply from this turn.
-    for (const event of store.listEvents({ sessionId: session.descriptor.id, order: "desc", limit: 500 })) {
-      if (event.runId !== run.id) continue;
-      if (event.payload.type !== "message_complete") continue;
-      if (event.payload.role === "user") break;
-      if (event.payload.role !== "assistant") continue;
-      completedReplySummary = event.payload.blocks.filter(block => block.kind === "text").map(block => block.text).join(" ")
+    const latest = store.listEvents({ sessionId: session.descriptor.id, runId: run.id, messageCompleteOnly: true, order: "desc", limit: 1 })[0];
+    if (latest?.payload.type === "message_complete" && latest.payload.role === "assistant") {
+      completedReplySummary = latest.payload.blocks.filter(block => block.kind === "text").map(block => block.text).join(" ")
         .replace(/\s+/gu, " ").trim().slice(0, 600);
-      break;
     }
   }
   return { runId: run.id, completedReplySummary,

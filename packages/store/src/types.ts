@@ -1491,6 +1491,7 @@ export interface EventQuery {
   /** Exclusive upper cursor used by descending history pagination. */
   readonly beforeCursor?: bigint;
   readonly sessionId?: SessionId;
+  readonly runId?: RunId;
   /** Bounded multi-Session history scope; mutually exclusive with sessionId. */
   readonly sessionIds?: readonly SessionId[];
   readonly targetId?: TargetId;

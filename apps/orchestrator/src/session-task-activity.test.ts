@@ -34,3 +34,19 @@ it("persists notification ownership before publication, rotates its Run fence an
   expect(f.read()).toMatchObject({ completionNotification: "teammate", silent: true });
   f.run("next", 3); expect(f.read()).toMatchObject({ runId: "next", completionNotification: "none", silent: false });
 });
+
+it("keeps the current reply after a page of unrelated activity and clears it on a later user message", () => {
+  const f = fixture();
+  f.run("old", 1); f.run("current", 2);
+  f.message("current", "assistant", "Current answer");
+  f.store.transaction(() => {
+    for (let index = 0; index < 500; index++) f.store.appendEvent({
+      id: `activity-${index}`, emittedAt: index + 10, backendId: "backend", targetId: "target", sessionId: "session",
+      generation: 1, runId: "current", traceId: "test", payload: { type: "session_changed" }
+    });
+  });
+  f.message("old", "assistant", "Late answer from another run");
+  expect(f.read()?.completedReplySummary).toBe("Current answer");
+  f.message("current", "user", "Follow-up");
+  expect(f.read()?.completedReplySummary).toBe("");
+});
