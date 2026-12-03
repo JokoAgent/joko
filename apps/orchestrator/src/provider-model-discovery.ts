@@ -298,7 +298,7 @@ export async function fetchProviderModelCatalog(
   if (configured === undefined) throw new ProviderModelDiscoveryError("unavailable");
   const endpoint = copilotModelsUrl(configured) ?? configured;
   const sourceUrl = endpoint.toString();
-  const commandCode = sourceUrl === COMMAND_CODE_DIRECTORY;
+  const commandCode = officialModelsEndpoint(sourceUrl, COMMAND_CODE_DIRECTORY);
   const openHubs = officialModelsEndpoint(sourceUrl, "https://openhubs.zhidemai.com/v1/models");
   const headers = discoveryHeaders(spec, endpoint);
   const authenticated = hasAuthentication(headers, spec.api);
@@ -533,7 +533,7 @@ function discoveryHeaders(spec: ProviderModelDiscoverySpec, endpoint: URL): Reco
   const longCat = officialModelsEndpoint(endpoint.href, "https://api.longcat.chat/openai/v1/models");
   const copilot = copilotModelsUrl(endpoint) !== undefined;
   if (copilot) Object.assign(result, copilotClientHeaders(result));
-  if (elevenLabs || longCat || copilot || endpoint.href === COMMAND_CODE_DIRECTORY || officialModelsEndpoint(endpoint.href, "https://openrouter.ai/api/v1/models")) {
+  if (elevenLabs || longCat || copilot || officialModelsEndpoint(endpoint.href, COMMAND_CODE_DIRECTORY) || officialModelsEndpoint(endpoint.href, "https://openrouter.ai/api/v1/models")) {
     const bearer = spec.apiKey ?? (longCat && !result["authorization"] ? result["x-api-key"] : undefined);
     delete result["anthropic-version"]; delete result["anthropic-beta"]; delete result["x-api-key"];
     if (elevenLabs) {
