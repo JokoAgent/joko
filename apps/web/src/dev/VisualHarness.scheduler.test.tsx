@@ -56,7 +56,7 @@ describe("Scheduler visual harness", () => {
     expect(container.querySelector('[role="listbox"][aria-label="Schedule task list"]')).toBeNull();
     expect(taskList.querySelectorAll('[aria-current="true"]')).toHaveLength(1);
     expect(container.querySelector(".schedule-detail__header")?.textContent).toContain("Daily product health");
-    expect(container.querySelector(".schedule-history-session-group")?.textContent).toContain("Runs in persistent task");
+    expect(container.querySelector(".schedule-history-session-group__toggle span")?.textContent).toBe("Persistent task session- (2)");
     expect(container.querySelectorAll(".schedule-history-card")).toHaveLength(4);
     expect(container.querySelectorAll(".schedule-history-card.is-unread")).toHaveLength(2);
     expect(container.textContent).toContain("Cost $0.428");

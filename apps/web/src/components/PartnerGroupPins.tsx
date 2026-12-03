@@ -1,5 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Pin, PinOff } from "lucide-react";
+import { translate } from "../i18n.js";
 import { withLocalReceiptLock } from "../local-state.js";
 import type { ConnectionProfile } from "../model.js";
 import { IconButton } from "./ui.js";
@@ -39,9 +40,10 @@ export function orderedGroups<T>(groups: readonly T[], pins: ReadonlyMap<string,
 }
 export function GroupPinButton({ profile, id, name, pinned, locale }: { profile?: Owner; id: string; name: string; pinned: boolean; locale: string }) {
   const [failed, setFailed] = useState(false);
-  const action = locale === "zh-CN" ? (pinned ? "取消置顶" : "置顶") : (pinned ? "Unpin" : "Pin");
-  return <><IconButton label={action + " " + name} aria-pressed={pinned} disabled={!profile} onClick={() => {
+  const language = locale === "zh-CN" || locale === "en-XA" ? locale : "en";
+  const action = translate(language, pinned ? "partnerGroup.unpin" : "partnerGroup.pin", { name });
+  return <><IconButton label={action} aria-pressed={pinned} disabled={!profile} onClick={() => {
     setFailed(false); void setGroupPinned(profile, id, !pinned).catch(() => setFailed(true));
   }}>{pinned ? <PinOff /> : <Pin />}</IconButton>
-    {failed && <small role="alert">{locale === "zh-CN" ? "未能保存置顶设置" : "Could not save this pin"}</small>}</>;
+    {failed && <small role="alert">{translate(language, "partnerGroup.pinFailed")}</small>}</>;
 }
