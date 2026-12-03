@@ -5,8 +5,9 @@ import { FeishuStreamClient } from "./stream.js";
 const NOW = Date.UTC(2026, 8, 22, 12, 0, 0);
 
 describe("FeishuStreamClient", () => {
-  it("receives Lark messages and card actions through the official dispatcher without persisting the secret", async () => {
+  it("drains accepted Lark messages and card actions before reporting a terminal connection error", async () => {
     let handlers: Readonly<Record<string, (value: unknown) => unknown>> = {};
+    let failConnection!: (error: Error) => void;
     const close = vi.fn();
     const client = new FeishuStreamClient({
       appId: "cli_app",
@@ -18,10 +19,10 @@ describe("FeishuStreamClient", () => {
         handlers = value;
         return value;
       },
-      createClient: (callbacks) => ({
-        start: async () => { callbacks.onReady(); },
-        close
-      })
+      createClient: (callbacks) => {
+        failConnection = callbacks.onError;
+        return { start: async () => { callbacks.onReady(); }, close };
+      }
     });
 
     await client.connect();
@@ -59,6 +60,7 @@ describe("FeishuStreamClient", () => {
       }
     });
 
+    failConnection(new Error("Disconnected after accepting callbacks."));
     const result = await client.poll({ cursor: null, timeoutSeconds: 0 });
     expect(result.updates).toEqual([
       expect.objectContaining({
@@ -81,6 +83,10 @@ describe("FeishuStreamClient", () => {
     expect(toast).toEqual({ toast: { type: "success", content: "Response received" } });
     expect(result.nextCursor).toBe("card:om_card:ou_owner:choice:allow");
     expect(JSON.stringify(result)).not.toContain("private-app-secret");
+    await expect(client.poll({ cursor: result.nextCursor, timeoutSeconds: 0 })).rejects.toMatchObject({
+      code: "network",
+      options: { retryable: true, effect: "none" }
+    });
     await client.close();
     expect(close).toHaveBeenCalledWith({ force: true });
   });
