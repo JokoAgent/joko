@@ -22,13 +22,15 @@ function readExistingTextSync(target: string): string | null {
   } catch { return null; }
 }
 
-export function execServerCommand(argv: unknown): string | null {
+export function execServerCommand(argv: unknown, pathStyle?: "posix" | "win32"): string | null {
   if (!Array.isArray(argv) || argv.length === 0 || !argv.every((part) => typeof part === 'string')) return null;
   const parts = argv as string[];
-  if (parts.length >= 3 && /^-l?c$/.test(parts[parts.length - 2]!) && /(^|\/)(ba|z|da|k)?sh$/.test(parts[0]!)) {
-    return parts[parts.length - 1]!;
+  if (pathStyle !== "win32" && parts.length === 3 && /^-l?c$/u.test(parts[1]!) && /(^|\/)(ba|z|da|k)?sh$/u.test(parts[0]!)) {
+    return parts[2]!;
   }
-  return parts.join(' ');
+  // The policy scanner reads shell words, while the exec server receives argv.
+  // Quote any word that the scanner could split or interpret as shell syntax.
+  return parts.map(part => /^[A-Za-z0-9_./:+,@%=-]+$/u.test(part) ? part : "'" + part.replaceAll("'", "'\"'\"'") + "'").join(" ");
 }
 
 function fromFileUrl(value: unknown, base: string, pathStyle?: "posix" | "win32"): string | null {
@@ -59,7 +61,7 @@ const METADATA_METHODS = new Set(['fs/getMetadata', 'fs/exists', 'fs/stat', 'fs/
 export function execServerActions(method: string, params: unknown, cwd: string, pathStyle?: "posix" | "win32"): HostedAgentCodexAction[] {
   const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
   if (method === 'process/start') {
-    const command = execServerCommand(record.argv);
+    const command = execServerCommand(record.argv, pathStyle);
     const processCwd = fromFileUrl(record.cwd, cwd, pathStyle) ?? cwd;
     return command ? [{ kind: 'exec', command, cwd: processCwd }] : [{ kind: 'exec', command: '<unknown>', cwd: processCwd }];
   }
