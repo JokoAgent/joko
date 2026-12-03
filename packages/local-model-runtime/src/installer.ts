@@ -424,7 +424,7 @@ export async function installManagedRuntime(input: {
     emit({ phase: "extracting", version: asset.version, done: false });
     const stagedBinary = await (input.extractArchive ?? extractOfficialArchive)({ archivePath: archive, destination: stage, platform: input.platform, signal: input.signal });
     checkCancelled();
-    const binaryRelativeToStage = relative(stage, stagedBinary);
+    const binaryRelativeToStage = relative(await realpath(stage), await realpath(stagedBinary));
     assertArchiveEntrySafe(binaryRelativeToStage);
     emit({ phase: "promoting", version: asset.version, done: false });
     const binary = join(versionDirectory, binaryRelativeToStage);
