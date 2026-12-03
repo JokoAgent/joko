@@ -126,11 +126,11 @@ export async function readSheet(input: unknown, root: string, signal?: AbortSign
   } else {
     const parsed = parseDelimitedWindow(decodeUnicodeText(bytes), {
       delimiter: delimiterForExtension(extension), startRow: request.startRow, maxRows: request.maxRows,
-      includeTotalColumns: true
+      startColumn: request.startColumn, maxColumns: request.maxColumns, includeTotalColumns: true
     });
     const totalColumns = parsed.totalColumns ?? 0;
     const endColumn = Math.min(totalColumns, request.startColumn + request.maxColumns - 1);
-    window = { rows: parsed.rows.map(row => row.slice(request.startColumn - 1, endColumn)),
+    window = { rows: parsed.rows,
       totalRows: parsed.totalRows, totalColumns, startColumn: request.startColumn,
       endColumn: Math.max(request.startColumn - 1, endColumn) };
   }

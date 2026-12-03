@@ -9,6 +9,8 @@ export interface ParseDelimitedWindowOptions extends ParseDelimitedOptions {
   startRow: number;
   /** 最多保留多少行；解析器仍会计数到文件尾，以便返回准确总行数。 */
   maxRows: number;
+  startColumn?: number;
+  maxColumns?: number;
   /** Also return the widest logical row seen while scanning the whole input. */
   includeTotalColumns?: boolean;
 }
@@ -40,9 +42,14 @@ export function parseDelimitedWindow(
   const firstRow = Math.max(1, Math.trunc(opts.startRow));
   const maxRows = Math.max(0, Math.trunc(opts.maxRows));
   const lastRow = Math.min(Number.MAX_SAFE_INTEGER, firstRow + maxRows - 1);
+  const firstColumn = Math.max(1, Math.trunc(opts.startColumn ?? 1));
+  const lastColumn = Math.min(Number.MAX_SAFE_INTEGER, firstColumn + Math.max(0, Math.trunc(opts.maxColumns ?? Number.MAX_SAFE_INTEGER)) - 1);
   let totalRows = 0;
   let totalColumns = 0;
   let row: string[] = [];
+  let column = 1;
+  let keepRow = firstRow === 1 && lastRow >= 1;
+  let keepField = keepRow && firstColumn === 1 && lastColumn >= 1;
   let field = '';
   let inQuotes = false;
   let recordStarted = false;
@@ -50,16 +57,21 @@ export function parseDelimitedWindow(
   let atFieldStart = true;
 
   const endField = (): void => {
-    row.push(field);
+    if (keepField) row.push(field);
     field = '';
     atFieldStart = true;
+    column += 1;
+    keepField = keepRow && column >= firstColumn && column <= lastColumn;
   };
   const endRow = (): void => {
     endField();
-    totalColumns = Math.max(totalColumns, row.length);
+    totalColumns = Math.max(totalColumns, column - 1);
     totalRows += 1;
-    if (totalRows >= firstRow && totalRows <= lastRow) rows.push(row);
+    if (keepRow) rows.push(row);
     row = [];
+    column = 1;
+    keepRow = totalRows + 1 >= firstRow && totalRows + 1 <= lastRow;
+    keepField = keepRow && firstColumn === 1 && lastColumn >= 1;
     recordStarted = false;
   };
 
@@ -69,13 +81,13 @@ export function parseDelimitedWindow(
     if (inQuotes) {
       if (ch === '"') {
         if (src[i + 1] === '"') {
-          field += '"';
+          if (keepField) field += '"';
           i += 1;
         } else {
           inQuotes = false;
         }
       } else {
-        field += ch;
+        if (keepField) field += ch;
       }
       continue;
     }
@@ -101,14 +113,14 @@ export function parseDelimitedWindow(
       endRow();
       continue;
     }
-    field += ch;
+    if (keepField) field += ch;
     atFieldStart = false;
     recordStarted = true;
   }
 
   // 未闭合的引号:按「读到文件尾即字段结束」收尾,不报错 —— 半截文件也应该
   // 尽量给出可用内容,让模型自己判断要不要重取。
-  if (inQuotes || field.length > 0 || row.length > 0 || recordStarted) {
+  if (recordStarted) {
     endRow();
   }
 
