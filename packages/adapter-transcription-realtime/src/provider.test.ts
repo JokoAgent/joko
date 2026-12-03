@@ -20,7 +20,7 @@ afterEach(async () => {
 });
 
 describe("RealtimeTranscriptionProvider", () => {
-  it("runs the OpenAI-compatible handshake, streams PCM, and publishes partial and stable text", async () => {
+  it.each(["hello world", ""])("publishes the final transcript %j after streaming a partial", async (transcript) => {
     const server = await testServer();
     const inbound: Array<Record<string, unknown>> = [];
     let authorization = "";
@@ -41,7 +41,7 @@ describe("RealtimeTranscriptionProvider", () => {
           socket.send(JSON.stringify({
             type: "conversation.item.input_audio_transcription.completed",
             item_id: "item-1",
-            transcript: "hello world"
+            transcript
           }));
         }
       });
@@ -68,7 +68,7 @@ describe("RealtimeTranscriptionProvider", () => {
     expect(inbound.map((message) => message["type"])).toContain("input_audio_buffer.append");
     expect(inbound.map((message) => message["type"])).toContain("input_audio_buffer.commit");
     expect(events).toContainEqual({ type: "partial", text: "hello" });
-    expect(events).toContainEqual({ type: "stable", text: "hello world" });
+    expect(events).toContainEqual({ type: "stable", text: transcript });
   });
 
   it("uses the Qwen-compatible model query, full-hypothesis text, and server-VAD finish", async () => {
