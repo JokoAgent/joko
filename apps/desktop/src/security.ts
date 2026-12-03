@@ -125,6 +125,7 @@ export function isAllowedDesktopAppEntrySearch(search: string): boolean {
   if (search === "") return true;
   const query = new URLSearchParams(search);
   if ([...query.keys()].join(",") === "remoteDesktopViewer") return query.get("remoteDesktopViewer") === "1";
+  if ([...query.keys()].join(",") === "globalVoiceOverlay") return search === "?globalVoiceOverlay=1";
   if ([...query.keys()].join(",") === "runtimeProcessMonitor") {
     return query.get("runtimeProcessMonitor") === "1";
   }
@@ -333,6 +334,18 @@ export function remoteDesktopViewerEntryUrl(value: string): string {
 
 export function isAllowedRemoteDesktopViewerNavigation(value: string, policy: DesktopNavigationPolicy): boolean {
   return isAllowedMainFrameNavigation(value, policy) && value === remoteDesktopViewerEntryUrl(policy.developmentUrl ?? DESKTOP_APP_ENTRY_URL);
+}
+
+export function globalVoiceOverlayEntryUrl(base: string): string {
+  const url = new URL(base);
+  url.search = "?globalVoiceOverlay=1";
+  url.hash = "";
+  return url.href;
+}
+
+export function isAllowedGlobalVoiceOverlayNavigation(value: string, policy: DesktopNavigationPolicy): boolean {
+  return isAllowedMainFrameNavigation(value, policy)
+    && value === globalVoiceOverlayEntryUrl(policy.developmentUrl ?? DESKTOP_APP_ENTRY_URL);
 }
 
 export function isTrustedIpcSenderIdentity<TWindow, TContents, TFrame>(

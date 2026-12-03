@@ -520,6 +520,8 @@ import {
   DESKTOP_APP_ENTRY_URL,
   DESKTOP_APP_ORIGIN,
   DESKTOP_APP_SCHEME,
+  globalVoiceOverlayEntryUrl,
+  isAllowedGlobalVoiceOverlayNavigation,
   isAllowedExtensionWindowNavigation,
   extensionWindowEntryUrl,
   isAllowedMainFrameNavigation,
@@ -5014,12 +5016,8 @@ async function presentDesktopWindowLoadFailure(
 }
 
 async function loadGlobalVoiceOverlayUi(window: BrowserWindow): Promise<void> {
-  const value = new URL(navigationPolicy.developmentUrl ?? DESKTOP_APP_ENTRY_URL);
-  value.search = "";
-  value.searchParams.set("globalVoiceOverlay", "1");
-  value.hash = "";
   if (navigationPolicy.developmentUrl === undefined) await verifyPackagedWebBundle(packagedEntryPath);
-  await window.loadURL(value.href);
+  await window.loadURL(globalVoiceOverlayEntryUrl(navigationPolicy.developmentUrl ?? DESKTOP_APP_ENTRY_URL));
 }
 
 async function registerGlobalVoiceShortcut(value: unknown): Promise<DesktopGlobalVoiceShortcutResult> {
@@ -5398,10 +5396,10 @@ function showGlobalVoiceOverlay(): void {
   if (process.platform === "darwin") window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event, url) => {
-    if (!isGlobalVoiceOverlayNavigation(url)) event.preventDefault();
+    if (!isAllowedGlobalVoiceOverlayNavigation(url, navigationPolicy)) event.preventDefault();
   });
   window.webContents.on("will-redirect", (event, url) => {
-    if (!isGlobalVoiceOverlayNavigation(url)) event.preventDefault();
+    if (!isAllowedGlobalVoiceOverlayNavigation(url, navigationPolicy)) event.preventDefault();
   });
   window.webContents.on("will-attach-webview", (event) => event.preventDefault());
   window.webContents.on("select-bluetooth-device", (event, _devices, callback) => {
@@ -5452,18 +5450,6 @@ function exitPackagedSmokeProcess(exitCode: number): never {
   }).reallyExit;
   if (reallyExit !== undefined) reallyExit.call(process, exitCode);
   process.exit(exitCode);
-}
-
-function isGlobalVoiceOverlayNavigation(value: string): boolean {
-  if (!isAllowedMainFrameNavigation(value, navigationPolicy)) return false;
-  try {
-    const url = new URL(value);
-    return [...url.searchParams.keys()].join(",") === "globalVoiceOverlay"
-      && url.searchParams.get("globalVoiceOverlay") === "1"
-      && url.hash === "";
-  } catch {
-    return false;
-  }
 }
 
 function setGlobalVoiceStatus(status: DesktopGlobalVoiceStatus): void {
@@ -12099,7 +12085,7 @@ function assertGlobalVoiceOverlaySender(event: IpcMainInvokeEvent): BrowserWindo
     || window.isDestroyed()
     || event.sender !== window.webContents
     || event.senderFrame !== event.sender.mainFrame
-    || !isGlobalVoiceOverlayNavigation(event.senderFrame?.url ?? "")) {
+    || !isAllowedGlobalVoiceOverlayNavigation(event.senderFrame?.url ?? "", navigationPolicy)) {
     throw new Error("Global voice overlay IPC did not originate from the trusted overlay frame.");
   }
   return window;
