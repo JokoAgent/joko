@@ -52,6 +52,10 @@ export interface ProviderGroupDirectoryRequest {
 export class ProviderGroupDirectory {
   constructor(readonly options: ProviderGroupDirectoryOptions) {}
   sources(): readonly ProviderGroupDirectorySource[] { return this.options.sources(); }
+  sourceForMember(member: ProviderGroupMember): ProviderGroupDirectorySource | undefined {
+    return this.sources().find(source => source.key === member.key && source.backendId === member.backendId
+      && source.providerId === member.providerId && source.nodeId === member.nodeId);
+  }
   modelEnabled(source: ProviderGroupKey, modelId: string): boolean {
     return this.options.modelEnabled?.(source.backendId, source.providerId, modelId) !== false;
   }
@@ -67,7 +71,7 @@ export class ProviderGroupDirectory {
   }
   async read(member: ProviderGroupMember, request: ProviderGroupDirectoryRequest, signal: AbortSignal): Promise<ProviderGroupMemberStatus> {
     signal.throwIfAborted(); const generation = this.options.ownerGeneration();
-    const source = this.sources().find(source => source.key === member.key && source.backendId === member.backendId && source.providerId === member.providerId && source.nodeId === member.nodeId);
+    const source = this.sourceForMember(member);
     const unavailable = (reason: ProviderGroupMemberStatus["reason"], reachable = source?.available ?? false): ProviderGroupMemberStatus => ({
       member, available: false, reachable, quota: { limited: false }, running: 0, ...(reason ? { reason } : {}), assertCurrent: () => { throw new Error("Provider group member is unavailable."); } });
     if (!source || !source.available) return unavailable("offline", false);

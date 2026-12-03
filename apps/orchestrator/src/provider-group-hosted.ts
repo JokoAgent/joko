@@ -195,10 +195,14 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       if (command.kind === "set_model") {
         this.options.assertSelection(principal, { backendId: entry.input.backendId, providerId: command.providerId, modelId: command.modelId });
         if (command.providerId !== entry.input.providerId) throw new HostedAgentHostError("ACCESS_DENIED");
-        const model = this.options.runtime.directory.sources().find(source => source.backendId === entry.binding!.member.backendId && source.providerId === entry.binding!.member.providerId)?.models
-          .find(model => model.modelId === command.modelId || (model.logicalId ?? model.modelId) === command.modelId);
-        if (!model) throw new HostedAgentHostError("UNAVAILABLE");
-        forwarded = { kind: "set_model", providerId: entry.binding!.member.providerId, modelId: model.modelId };
+        const member = entry.binding!.member, directory = this.options.runtime.directory;
+        const source = directory.sourceForMember(member);
+        const model = source?.models.find(model => model.modelId === command.modelId || (model.logicalId ?? model.modelId) === command.modelId);
+        if (!source?.available || source.kind !== "local" && !source.remotelyEnabled || !model
+          || !directory.modelEnabled(source, model.modelId)) throw new HostedAgentHostError("UNAVAILABLE");
+        source.assertCurrent();
+        entry.capture!.assertCurrent();
+        forwarded = { kind: "set_model", providerId: member.providerId, modelId: model.modelId };
       }
       try {
         const result = await entry.capture!.client.call(runId, callId, forwarded, entry.lifetime.signal); this.#assertEntry(entry);
@@ -405,7 +409,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       const binding = entry.binding!; const member = binding.member;
       const assertCurrent = () => { this.#assertEntry(entry); entry.principal.providerGrant?.assertCurrent(); };
       try {
-        const source = runtime.directory.sources().find(source => source.backendId === member.backendId && source.providerId === member.providerId && source.nodeId === member.nodeId);
+        const source = runtime.directory.sourceForMember(member);
         if (!source) throw new ProviderGroupUnavailableError(); source.assertCurrent(); assignment?.assertCurrent();
         const models = source.models.filter(model => entry.principal.trust === "owner" || entry.principal.providerGrant!.modelIds.includes(model.modelId) || entry.principal.providerGrant!.modelIds.includes(model.logicalId ?? model.modelId));
         if (!models.some(model => model.modelId === binding.modelId)) throw new HostedAgentHostError("ACCESS_DENIED");
