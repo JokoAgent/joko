@@ -164,7 +164,10 @@ export class NativeFileOpener {
       const bytes = await readPrivateFile(this.#manifest);
       this.#entries = bytes === undefined ? [] : parseManifest(bytes);
       await this.#cleanExpired();
-    })();
+    })().catch((error: unknown) => {
+      this.#initialization = undefined;
+      throw error;
+    });
     return this.#initialization;
   }
 

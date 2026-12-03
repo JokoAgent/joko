@@ -8589,13 +8589,16 @@ function reportDesktopCompleteExitFailure(
     : "JOKO_DESKTOP_QUIT_HANDOFF_FAILED\n");
   showMainWindow();
   if (mainWindow === undefined || mainWindow.isDestroyed()) return;
+  const chinese = applicationMenuLocale === "zh-CN";
   void dialog.showMessageBox(mainWindow, {
     type: "error",
-    title: "Joko could not quit",
-    message: orchestratorShutdownFailed
+    title: chinese ? "Joko 未能退出" : "Joko could not quit",
+    message: chinese ? (orchestratorShutdownFailed ? "Joko 未能安全完成退出准备。" : "有窗口尚未关闭。") : orchestratorShutdownFailed
       ? "Joko could not safely finish preparing to quit."
       : "A window did not finish closing.",
-    detail: orchestratorShutdownFailed
+    detail: chinese ? (orchestratorShutdownFailed
+      ? "正在使用的输入或本地服务未能安全停止。请解决问题后重试完整退出。"
+      : "Joko 已保留打开的窗口并重启本地服务。请保存或舍弃未完成的修改后重试完整退出。") : orchestratorShutdownFailed
       ? "Joko was kept open because an active input or local service could not be stopped safely. Resolve the reported issue, then retry complete exit."
       : "Joko was kept open and the local Joko service was restarted. Save or discard pending work, then retry complete exit."
   });
