@@ -51,6 +51,21 @@ it("searches the original task workspace through Pi's published grep tool", asyn
   expect(result).not.toMatchObject({ text: expect.stringContaining("virtual workspace") });
 });
 
+it("authorizes actual protected grep matches before returning them to a shared Provider", async () => {
+  const f = await fixture();
+  f.setPolicy({ confirmCredentials: true });
+  await writeFile(join(f.task, "example.ts"), "const needle = 1;\n");
+  await writeFile(join(f.task, ".env"), "needle=fixture\n");
+  const search = (glob?: string) => f.call("pi.grep", { params: { pattern: "needle", literal: true, ...(glob ? { glob } : {}) } });
+  await expect(search("*.ts")).resolves.toMatchObject({ text: "example.ts:1: const needle = 1;" });
+  expect(f.questions).toHaveLength(0);
+  f.setAnswer(async () => ({ kind: "confirmed", confirmed: false }));
+  await expect(search()).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+  expect(f.questions.at(-1)).toMatchObject({ title: "Allow credential access" });
+  f.setAnswer(async () => ({ kind: "confirmed", confirmed: true }));
+  await expect(search()).resolves.toMatchObject({ text: expect.stringContaining(".env:1: needle=fixture") });
+});
+
 it("executes native file operations on the task computer and round-trips projected text without changing binary bytes", async () => {
   const f = await fixture(), path = join(f.agent, "source.json"), real = join(f.task, "source.json");
   const original = JSON.stringify({ path: join(f.task, "data.txt"), text: "untouched" }, null, 2) + "\n";

@@ -1,7 +1,7 @@
 import { posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { execServerActions, mapExecServerFileData, mapExecServerParams, mapExecServerResult } from "./hosted-agent-codex-mapping.js";
+import { execServerActions, execServerCommand, mapExecServerFileData, mapExecServerParams, mapExecServerResult } from "./hosted-agent-codex-mapping.js";
 import { ExecutorWorkspace } from "./hosted-agent-workspace.js";
 
 const machines = [
@@ -16,6 +16,12 @@ const pathsFor = (style: "posix" | "win32") => style === "win32" ? win32 : posix
 const uri = (value: string, style: "posix" | "win32") => pathToFileURL(value, { windows: style === "win32" }).href;
 
 describe("native exec-server effects and Source path mapping", () => {
+  it("keeps literal argv boundaries in the policy review representation", () => {
+    expect(execServerCommand(["rg", "", "a file.ts", "literal;value"], "posix")).toBe("rg '' 'a file.ts' 'literal;value'");
+    expect(execServerCommand(["C:\\Program Files\\rg.exe", "name", "one file.ts"], "win32")).toBe("'C:\\Program Files\\rg.exe' name 'one file.ts'");
+    expect(execServerCommand(["/bin/bash", "-lc", "pwd && git status"], "posix")).toBe("pwd && git status");
+  });
+
   it.each(machines)("restores a $name executable argument with spaces without adding shell syntax", source => {
     const paths = pathsFor(source.style), executable = paths.join(source.source, "runtime α space", "node.exe");
     const workspace = new ExecutorWorkspace({ workingDir: source.source,

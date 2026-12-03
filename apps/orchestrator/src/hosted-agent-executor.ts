@@ -5,7 +5,7 @@ import { access, mkdir, open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
-import { createGrepTool, createLocalBashOperations, type GrepToolInput } from "@earendil-works/pi-coding-agent";
+import { createGrepTool, createLocalBashOperations, truncateHead, truncateLine, type GrepToolInput } from "@earendil-works/pi-coding-agent";
 import { classifyToolCall, decideToolCall, evaluateOrderedPolicyRules, policyObservationForToolCall, redactSecrets, type AdapterContext, type ApprovedDirectory,
   type PermissionMode, type PolicySnapshot, type ToolCall, type NativeToolAuthorizationDecision } from "@joko/core";
 import type { CommandConcurrencyGate } from "@joko/runtime-governance";
@@ -313,7 +313,11 @@ export class HostedAgentExecutor {
           if (params.glob !== undefined) text(params.glob, 4096);
           for (const key of ["ignoreCase", "literal"]) if (params[key] !== undefined && typeof params[key] !== "boolean") throw new HostedAgentExecutorError("INVALID_REQUEST");
           for (const key of ["context", "limit"]) if (params[key] !== undefined && (!Number.isSafeInteger(params[key]) || Number(params[key]) < 0 || Number(params[key]) > 100_000)) throw new HostedAgentExecutorError("INVALID_REQUEST");
-          const assert = await this.#authorize(request, { name: "grep", args: { ...params, path } }, activeSignal);
+          const call = { name: "grep", args: { ...params, path } };
+          const assert = await this.#authorize(request, call, activeSignal);
+          if (this.#options.readPolicy().confirmCredentials && !this.#options.credentialConsent?.hasForSession()) {
+            return await this.#grepWithCredentialFence(request, call, path, activeSignal, assert);
+          }
           if (this.#options.remote) { const args = ["--line-number", "--hidden", "--glob", "!.git", ...(params.ignoreCase ? ["-i"] : []), ...(params.literal ? ["-F"] : []),
             ...(typeof params.glob === "string" ? ["--glob", params.glob] : []), ...(typeof params.context === "number" ? ["-C", String(params.context)] : []), "--", String(params.pattern), path];
             const result = await this.#options.remote.process("rg", args, this.#options.context.target.workspaceRoot, activeSignal, 30); assert();
@@ -386,7 +390,77 @@ export class HostedAgentExecutor {
     try { this.#options.assertCurrent(); this.#options.remote?.assertCurrent(); } catch { throw new HostedAgentExecutorError("STALE_AUTHORITY"); }
   }
   #canonical(path: string, signal: AbortSignal): Promise<string> { return this.#options.remote ? this.#options.remote.canonical(path, signal) : Promise.resolve(realPathOrAncestor(path)); }
-  async #authorize(request: ExecutorRequest, call: ToolCall, signal: AbortSignal, requestedPath?: string): Promise<() => void> {
+  async #grepWithCredentialFence(request: ExecutorRequest, call: ToolCall, path: string, signal: AbortSignal, assert: () => void): Promise<Record<string, unknown>> {
+    const remote = this.#options.remote, paths = remote?.paths ?? { resolve, relative, dirname };
+    const directory = remote ? (await remote.info(path, signal)).kind === "directory" : (await stat(path)).isDirectory();
+    const cwd = directory ? path : paths.dirname(path);
+    const params = call.args;
+    const limit = Math.max(1, Number(params.limit ?? 100));
+    const context = Number(params.context ?? 0);
+    const args = ["--no-config", "--json", "--hidden", "--max-count", String(limit + 1)];
+    if (remote) args.push("--glob", "!.git");
+    if (params.ignoreCase) args.push("--ignore-case");
+    if (params.literal) args.push("--fixed-strings");
+    if (typeof params.glob === "string" && params.glob) args.push("--glob", params.glob.replace(/^(!?)(?:\.\/)+/u, "$1"));
+    if (context > 0) args.push("--context", String(context));
+    args.push("--", String(params.pattern), directory ? "." : path);
+    assert();
+    let stdout: string;
+    if (remote) {
+      const result = await remote.process("rg", args, cwd, signal, 30);
+      if (result.timedOut || (result.exitCode !== 0 && result.exitCode !== 1)) throw new HostedAgentExecutorError("EXECUTOR_FAILED");
+      stdout = result.output.toString("utf8");
+    } else {
+      try { ({ stdout } = await runFile(this.#options.ripgrepExecutable ?? "rg", args, { cwd, signal,
+        windowsHide: true, timeout: 30_000, maxBuffer: RAW_FILE_LIMIT, encoding: "utf8", env: terminalEnvironment() })); }
+      catch (error) { if ((error as { code?: unknown }).code === 1) stdout = ""; else throw error; }
+    }
+    assert();
+    const matches: string[] = [], checked = new Set<string>();
+    let count = 0, lastPath: string | undefined, lastLine = 0, limited = false, linesTruncated = false, credential = false;
+    for (const row of stdout.split("\n")) {
+      if (!row.trim()) continue;
+      const event = record(JSON.parse(row)), matched = event.type === "match";
+      if (!matched && event.type !== "context") continue;
+      const data = record(event.data), file = grepWireText(data.path), line = data.line_number;
+      if (!file || typeof line !== "number" || !Number.isSafeInteger(line) || line < 1) throw new HostedAgentExecutorError("EXECUTOR_FAILED");
+      if (count >= limit) {
+        limited ||= matched;
+        if (file !== lastPath || line > lastLine + context) {
+          if (limited) break;
+          continue;
+        }
+      } else if (matched) {
+        count++;
+        lastPath = file;
+        lastLine = line;
+      }
+      const absolute = paths.resolve(cwd, file);
+      if (!checked.has(absolute)) {
+        checked.add(absolute);
+        const canonical = await this.#canonical(absolute, signal);
+        assert();
+        credential ||= isShareCredentialPath(absolute) || isShareCredentialPath(canonical);
+      }
+      const label = paths.relative(cwd, absolute).replaceAll("\\", "/");
+      const { text: content, wasTruncated } = truncateLine(grepWireText(data.lines).replace(/\r?\n?$/u, ""));
+      linesTruncated ||= wasTruncated;
+      const separator = matched && !limited ? ":" : "-";
+      matches.push(`${label}${separator}${line}${separator} ${content}`);
+    }
+    if (credential) {
+      const approve = await this.#authorize({ ...request, operation: "tool.begin" }, call, signal, undefined, true);
+      approve();
+    }
+    assert();
+    if (count === 0) return { text: "No matches found" };
+    const truncation = truncateHead(matches.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER });
+    const details = { ...(limited ? { matchLimitReached: limit } : {}), ...(truncation.truncated ? { truncation } : {}),
+      ...(linesTruncated ? { linesTruncated: true } : {}) };
+    return { text: this.#workspace.mapTextForAgent(truncation.content), details };
+  }
+
+  async #authorize(request: ExecutorRequest, call: ToolCall, signal: AbortSignal, requestedPath?: string, protectedMatch = false): Promise<() => void> {
     this.#assertCurrent(signal);
     if (request.operation !== "tool.begin") return this.#toolOperation(request, call, signal);
     const policy = this.#options.readPolicy(), native = this.#options.context.nativeToolAuthorization, revision = native?.capture();
@@ -422,7 +496,7 @@ export class HostedAgentExecutor {
       resolveFilePath: (operand: string, cwd: string) => this.#options.remote ? this.#workspace.resolve(operand, cwd) : realPathOrAncestor(this.#workspace.resolve(operand, cwd)) };
     let credential = policy.confirmCredentials && !this.#options.credentialConsent?.hasForSession() && (call.name === "bash"
       ? isShareCredentialCommand(String(call.args.command), this.#workspace.allRoots(), commandOptions)
-      : isShareCredentialPath(String(call.args.path ?? "")) || isShareCredentialPath(requestedPath ?? ""));
+      : protectedMatch || isShareCredentialPath(String(call.args.path ?? "")) || isShareCredentialPath(requestedPath ?? ""));
     if (credential && call.name === "bash" && !this.#options.remote) {
       const reads = shareCredentialGitReads(String(call.args.command), this.#workspace.allRoots(), commandOptions);
       if (reads && await this.#gitCredentials.provesSafe(String(call.args.command), reads, signal)) credential = false;
@@ -435,7 +509,7 @@ export class HostedAgentExecutor {
       ? await this.#options.reviewTool?.(call, signal, assert, policy) : undefined;
     assert();
     if (automatic?.verdict === "block") throw new HostedAgentExecutorError("ACCESS_DENIED");
-    const key = createHash("sha256").update(JSON.stringify([request.callId, call.name === "edit" ? "write" : call.name, call.args])).digest("hex");
+    const key = createHash("sha256").update(JSON.stringify([request.callId, call.name === "edit" ? "write" : call.name, call.args, credential])).digest("hex");
     const approval = this.#approvals.get(key);
     const approved = approval && approval.revision === policy.revision && approval.authorization === revision && approval.expiresAt > Date.now();
     if (!approved && (credential || orderedAsk || delegated?.verdict === "ask" || automatic?.verdict === "ask"
@@ -545,4 +619,11 @@ function imageMime(bytes: Buffer): string | null {
 }
 function searchIdentity(input: Readonly<Record<string, unknown>>): string {
   return JSON.stringify(Object.entries(input).filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b, "en")));
+}
+
+function grepWireText(value: unknown): string {
+  const field = record(value);
+  if (typeof field.text === "string") return field.text;
+  if (typeof field.bytes !== "string") throw new HostedAgentExecutorError("EXECUTOR_FAILED");
+  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(field.bytes, "base64"));
 }

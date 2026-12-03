@@ -277,7 +277,7 @@ function globMatches(tokens: readonly PathspecToken[], value: string): boolean {
  */
 function pathspecCouldSelect(spec: string): (file: string) => boolean {
   if (!/[*?[]/.test(spec)) return (file) => spec === '' || file === spec || file.startsWith(`${spec}/`);
-  if (pathspecIsTooComplex(spec)) return () => false;
+  if (pathspecIsTooComplex(spec)) return () => true;
   const tokens = compilePathspec(spec);
   return (file) => {
     for (let end = file.length; end > 0; end = file.lastIndexOf('/', end - 1)) {

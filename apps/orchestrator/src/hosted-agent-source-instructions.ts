@@ -24,7 +24,8 @@ export async function snapshotSourceInstructions(context: AdapterContext, input:
   let count = out.length, total = out.reduce((sum, file) => sum + Buffer.byteLength(file.content), 0);
   const config = input.nativeKind === "codex" ? absoluteConfig(env["CODEX_HOME"], path.join(home, ".codex"))
     : absoluteConfig(env["CLAUDE_CONFIG_DIR"], path.join(home, ".claude"));
-  const roots = [root, config]; let ancestor = root;
+  const importRoots = [root, config];
+  const roots = [...importRoots]; let ancestor = root;
   for (let up = 1; up <= 24; up++) {
     const parent = path.dirname(ancestor); if (parent === ancestor || path.dirname(parent) === parent) break;
     roots.push(parent); ancestor = parent;
@@ -36,12 +37,12 @@ export async function snapshotSourceInstructions(context: AdapterContext, input:
     return input.nativeKind === "claude-agent-sdk-stdio" && within(file, config) && /\.(?:md|markdown|txt)$/iu.test(file)
       ? isShareCredentialPath(path.join(path.parse(file).root, relative)) : isShareCredentialPath(file);
   };
-  const read = async (local: string, permissionsOnly = false): Promise<string | undefined> => {
+  const read = async (local: string, permissionsOnly = false, allowedRoots = roots): Promise<string | undefined> => {
     guard(); if (count >= MAX_FILES || !permissionsOnly && credentialPath(local)) return;
     try {
       const actual = await realpath(local); guard();
       if (permissionsOnly ? pathKey(local) !== pathKey(path.join(config, "settings.json")) || !within(actual, config)
-        : credentialPath(actual) || !roots.some(parent => within(actual, parent))) return;
+        : credentialPath(actual) || !allowedRoots.some(parent => within(actual, parent))) return;
       const file = await open(actual, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       try {
         const before = await file.stat({ bigint: true }); guard();
@@ -62,7 +63,8 @@ export async function snapshotSourceInstructions(context: AdapterContext, input:
   };
   const add = async (local: string, hops: number, nonBlank = false): Promise<string | undefined> => {
     const key = pathKey(local), prior = seen.get(key); if (prior) return prior;
-    const content = await read(local); if (content === undefined || nonBlank && !content.trim()) return;
+    const content = await read(local, false, hops === 0 ? roots : importRoots);
+    if (content === undefined || nonBlank && !content.trim()) return;
     const wire = `.claude/rules/source-context/${createHash("sha256").update(key).digest("hex")}.md`;
     seen.set(key, wire); out.push({ path: wire, content }); queue.push({ local, wire, hops, content }); return wire;
   };
@@ -129,7 +131,7 @@ export async function snapshotSourceInstructions(context: AdapterContext, input:
         for (const candidate of trimmed && trimmed !== token ? [token, trimmed] : [token]) {
           const expanded = candidate.startsWith("~/") || candidate.startsWith("~\\") ? path.join(home, candidate.slice(2)) : candidate;
           const local = path.resolve(localDirectory, expanded);
-          if (!roots.some(parent => within(local, parent))) break;
+          if (!importRoots.some(parent => within(local, parent))) break;
           const wire = await add(local, instruction.hops + 1);
           if (!wire) continue;
           const relative = path.posix.relative(path.posix.dirname(instruction.wire), wire);
