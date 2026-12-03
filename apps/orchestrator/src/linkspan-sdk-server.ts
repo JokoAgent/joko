@@ -101,7 +101,8 @@ export async function startLinkspanSdkIngress(application: OrchestratorApplicati
       ...(config.port === undefined ? {} : { port: config.port }), ...(config.derpMapUrl === undefined ? {} : { derpMapUrl: config.derpMapUrl }),
       ...(config.regionId === undefined ? {} : { regionId: config.regionId }) });
     const invitationPath = await saveInvitation({ kind: "tailcat", endpointId: listener.endpointId,
-      address: "address" in listener ? listener.address : "", port: "port" in listener ? listener.port : 0 });
+      address: "address" in listener ? listener.address : "", port: "port" in listener ? listener.port : 0,
+      ...(config.derpMapUrl === undefined ? {} : { derpMapUrl: config.derpMapUrl }) });
     startServing(); return { close, invitationPath, provider: config.provider, limits: TAILCAT_LIMITS };
   } catch (error) {
     await close();
