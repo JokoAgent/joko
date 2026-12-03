@@ -143,7 +143,7 @@ function TaskModelGroupEditor({ api, backends, t }: { readonly api: TaskModelGro
       {group.candidates.map((candidate, index) => {
         const key = sourceKey(candidate.source);
         const source = sources.find(source => sourceKey(source.source) === key);
-        const label = source ? labelSource(source) : candidate.source?.modelId;
+        const label = (source ? labelSource(source) : candidate.source?.modelId) || t("modelGroups.source");
         return <div className="provider-group-settings__member" key={key}>
           <label className="provider-group-settings__choice"><input type="checkbox" checked={!candidate.disabled} disabled={busy}
             onChange={event => change({ candidates: group.candidates.map((item, position) => position !== index ? item : { ...item, disabled: !event.target.checked }) })} />
@@ -155,8 +155,8 @@ function TaskModelGroupEditor({ api, backends, t }: { readonly api: TaskModelGro
                 const weight = Math.min(1000, Math.max(1, Math.round(Number(event.target.value)) || 1));
                 change({ candidates: group.candidates.map((item, position) => position === index ? { ...item, weight } : item) });
               }} /></label>}
-            <Button disabled={busy || index === 0} onClick={() => moveCandidate(index, index - 1)} aria-label={`${t("settings.providerGroups.moveUp")} ${label}`}>↑</Button>
-            <Button disabled={busy || index === group.candidates.length - 1} onClick={() => moveCandidate(index, index + 1)} aria-label={`${t("settings.providerGroups.moveDown")} ${label}`}>↓</Button>
+            <Button disabled={busy || index === 0} onClick={() => moveCandidate(index, index - 1)} aria-label={t("settings.providerGroups.moveUp", { name: label })}>↑</Button>
+            <Button disabled={busy || index === group.candidates.length - 1} onClick={() => moveCandidate(index, index + 1)} aria-label={t("settings.providerGroups.moveDown", { name: label })}>↓</Button>
             <Button disabled={busy} onClick={() => change({ candidates: group.candidates.filter(item => item !== candidate) })}>{t("common.remove")}</Button>
           </div>
         </div>;

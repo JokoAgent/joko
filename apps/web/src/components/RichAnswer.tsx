@@ -26,6 +26,7 @@ import {
   type ReactNode,
   type CSSProperties,
 } from 'react';
+import { translate } from '../i18n.js';
 import {
   richVisualStyle,
   richColor,
@@ -96,14 +97,14 @@ function RichSendAction({ node, text, receiptKey, ready, locale, onSend }: {
 }) {
   const status = useSyncExternalStore(submissions.subscribe, () => submissions.status(receiptKey, text));
   const disabled = !ready || !onSend || !text || status === 'sending' || status === 'sent';
-  const zh = locale.startsWith('zh');
+  const language = locale === 'en-XA' ? locale : locale.startsWith('zh') ? 'zh-CN' : 'en';
   return <div className="rich-answer-layout rich-answer-stack">
     {text && <p className="rich-answer-caption" style={{ whiteSpace: 'pre-wrap' }}>{text}</p>}
     <Button type="button" tone="ghost" disabled={disabled} onClick={() => {
       if (!disabled) void submissions.submit(receiptKey, text, value => onSend(value, receiptKey));
-    }}>{status === 'sending' ? zh ? '发送中…' : 'Sending…' : status === 'sent' ? zh ? '已发送' : 'Sent'
-      : richString(node, 'label', richString(node, 'text')) || (zh ? '发送' : 'Send')}</Button>
-    {status === 'failed' && <p className="rich-answer-caption" role="alert">{zh ? '未确认发送成功。可重试核对原操作，输入已保留。' : 'The send was not confirmed. Retry to check the original operation. Your input is preserved.'}</p>}
+    }}>{status === 'sending' ? translate(language, 'richAnswer.sending') : status === 'sent' ? translate(language, 'richAnswer.sent')
+      : richString(node, 'label', richString(node, 'text')) || translate(language, 'richAnswer.send')}</Button>
+    {status === 'failed' && <p className="rich-answer-caption" role="alert">{translate(language, 'richAnswer.sendUnconfirmed')}</p>}
   </div>;
 }
 interface RichAnswerProps {
@@ -115,9 +116,7 @@ interface RichAnswerProps {
 /** The host supplies the exact task; generated content can only request a text send. */
 export function RichAnswer(props: RichAnswerProps) { return <RichAnswerDocument key={props.stateKey} {...props} />; }
 function RichAnswerDocument({ source, complete, stateKey, locale, renderMarkdown, renderMedia, onSend }: RichAnswerProps) {
-  const t = (key: string) => key === 'richAnswer.calculationUnavailable'
-    ? locale.startsWith('zh') ? '此计算暂不可用。' : 'This calculation is unavailable.'
-    : locale.startsWith('zh') ? '内容尚未完整，已保留收到的部分。' : 'The answer is incomplete. Received content is preserved.';
+  const language = locale === 'en-XA' ? locale : locale.startsWith('zh') ? 'zh-CN' : 'en';
   const parser = useRef(new RichAnswerStream());
   const doc = useMemo(() => parser.current.update(source, complete), [source, complete]);
   const edited = useSyncExternalStore(memory.subscribe, () => memory.get(stateKey));
@@ -172,7 +171,7 @@ function RichAnswerDocument({ source, complete, stateKey, locale, renderMarkdown
     if (richCalculationUnavailable(node, values))
       return (
         <p className="rich-answer-caption" role="status">
-          {complete ? t('richAnswer.calculationUnavailable') : '…'}
+          {complete ? translate(language, 'richAnswer.calculationUnavailable') : '…'}
         </p>
       );
     const bind = richString(node, 'bind', id),
@@ -457,7 +456,7 @@ function RichAnswerDocument({ source, complete, stateKey, locale, renderMarkdown
       ))}
       {doc.issues > 0 && (
         <p className="rich-answer-caption" role="status">
-          {t('richAnswer.incomplete')}
+          {translate(language, 'richAnswer.incomplete')}
         </p>
       )}
     </div>
