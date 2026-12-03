@@ -113,7 +113,7 @@ const VIEWER_SCRIPT = String.raw`
   const bounded=(value,min,max)=>Math.max(min,Math.min(max,value));
   function cursorViewport(){const v=viewport(),hotX=remoteCursor?.hotX??9,hotY=remoteCursor?.hotY??9,w=remoteCursor?.width??18,h=remoteCursor?.height??18,minX=Math.min(v.width-1,8+hotX),minY=Math.min(v.top+v.height-1,v.top+8+hotY);return{minX,maxX:Math.max(minX,v.width-8-(w-hotX)),minY,maxY:Math.max(minY,v.top+v.height-8-(h-hotY))};}
   function moveTouchpad(dx,dy){const r=layout(),v=cursorViewport(),area=viewport();if(cursorNeedsEntry){cx=clamp((bounded(r.x+cx*r.w,v.minX,v.maxX)-r.x)/r.w);cy=clamp((bounded(r.y+cy*r.h,v.minY,v.maxY)-r.y)/r.h);cursorNeedsEntry=false;}cx=clamp(cx+dx/r.w);cy=clamp(cy+dy/r.h);const x=r.x+cx*r.w,y=r.y+cy*r.h;if(zoom>1||r.w>area.width||r.h>area.height){panX+=bounded(x,v.minX,v.maxX)-x;panY+=bounded(y,v.minY,v.maxY)-y;}queue({kind:'move',x:cx,y:cy});render();}
-  function queue(event){if(!control)return;if(event.kind==='key'||event.kind==='text'){localCursorAwake=false;render();}if(event.kind==='move'||event.kind==='button')noteLocalCursorActivity();const tail=pending[pending.length-1];if(event.kind==='move'&&tail?.kind==='move')pending[pending.length-1]=event;else if(event.kind==='scroll'&&tail?.kind==='scroll'){tail.dx=Math.max(-2000,Math.min(2000,tail.dx+event.dx));tail.dy=Math.max(-2000,Math.min(2000,tail.dy+event.dy));}else pending.push(event);if(pending.length>64){pending=[{kind:'release'}];control=false;post({type:'inputOverflow'});}}
+  function queue(event){if(!control)return;if(event.kind==='key'||event.kind==='text'){localCursorAwake=false;render();}if(event.kind==='move'||event.kind==='button')noteLocalCursorActivity();const tail=pending[pending.length-1];if(event.kind==='move'&&tail?.kind==='move')pending[pending.length-1]=event;else if(event.kind==='scroll'&&tail?.kind==='scroll'){tail.dx=Math.max(-2000,Math.min(2000,tail.dx+event.dx));tail.dy=Math.max(-2000,Math.min(2000,tail.dy+event.dy));}else pending.push(event);if(pending.length>64){pending=[{kind:'release'}];control=false;post({type:'inputOverflow'});}scheduleInputFlush();}
   function flush(releaseViaRelay=false){
     if(!pending.length){congestionAt=null;return;}
     if(sending||controlGeneration<1)return;
@@ -132,7 +132,24 @@ const VIEWER_SCRIPT = String.raw`
       sending=true;post({type:'input',controlGeneration,sequence,events});
     }
   }
-  setInterval(()=>{if(wheelY?.moved&&!sending){const offset=Math.max(-24,Math.min(24,wheelY.y-wheelY.start));if(Math.abs(offset)>4)scrollMouse(Math.sign(offset)*(Math.abs(offset)-4)*1.5);}flush();},33);
+  let inputTimer=null;
+  function clearInputTimer(){clearTimeout(inputTimer);inputTimer=null;}
+  function wheelOffset(){return control&&wheelY?.moved?Math.max(-24,Math.min(24,wheelY.y-wheelY.start)):0;}
+  function scheduleInputFlush(gesturePending=false){
+    if(inputTimer!==null||!epoch||controlGeneration<1||sending||(!pending.length&&Math.abs(wheelOffset())<=4&&!gesturePending))return;
+    const owner=epoch,grant=controlGeneration;
+    inputTimer=setTimeout(()=>{
+      if(epoch!==owner||controlGeneration!==grant){inputTimer=null;return;}
+      try{
+        const offset=wheelOffset();
+        if(Math.abs(offset)>4&&!sending)scrollMouse(Math.sign(offset)*(Math.abs(offset)-4)*1.5);
+        flush();
+      }finally{
+        inputTimer=null;
+        scheduleInputFlush();
+      }
+    },33);
+  }
   function click(button=0){queue({kind:'button',button,down:true,x:cx,y:cy});queue({kind:'button',button,down:false,x:cx,y:cy});flush();}
   function resetWheel(){wheelY=null;wheelGrip.style.transform='translateY(0px)';}
   function updateMouseButtons(){mouseButtons.style.display=showMouseButtons&&control&&!nativeMouseControls?'block':'none';for(const[name,button]of[['left',0],['right',2]])document.getElementById('mouse-'+name).setAttribute('aria-pressed',String(heldMouse.has(button)));}
@@ -147,7 +164,7 @@ const VIEWER_SCRIPT = String.raw`
   }
   function scrollMouse(dy){if(control&&showMouseButtons&&Number.isFinite(dy))queue({kind:'scroll',dx:0,dy:Math.max(-2000,Math.min(2000,dy))});}
   listenMouse(wheel,'pointerdown',event=>{event.preventDefault();if(!control||!showMouseButtons||wheelY)return;if(!event.nativeInput)wheel.setPointerCapture(event.pointerId);wheelY={id:event.pointerId,y:event.clientY,start:event.clientY,moved:false};});
-  listenMouse(wheel,'pointermove',event=>{if(!wheelY||wheelY.id!==event.pointerId)return;event.preventDefault();wheelGrip.style.transform='translateY('+Math.max(-24,Math.min(24,event.clientY-wheelY.start))+'px)';wheelY.y=event.clientY;if(Math.abs(event.clientY-wheelY.start)>4)wheelY.moved=true;});
+  listenMouse(wheel,'pointermove',event=>{if(!wheelY||wheelY.id!==event.pointerId)return;event.preventDefault();wheelGrip.style.transform='translateY('+Math.max(-24,Math.min(24,event.clientY-wheelY.start))+'px)';wheelY.y=event.clientY;if(Math.abs(event.clientY-wheelY.start)>4)wheelY.moved=true;scheduleInputFlush();});
   listenMouse(wheel,'pointerup',event=>{if(!wheelY||wheelY.id!==event.pointerId)return;event.preventDefault();if(!wheelY.moved&&control&&showMouseButtons){click(1);flush();}resetWheel();});
   const cancelWheel=event=>{if(wheelY?.id===event.pointerId)resetWheel();};
   listenMouse(wheel,'pointercancel',cancelWheel);listenMouse(wheel,'lostpointercapture',cancelWheel);
@@ -224,7 +241,11 @@ const VIEWER_SCRIPT = String.raw`
     event.preventDefault();
     const now={x:event.clientX,y:event.clientY};
     pointers.set(event.pointerId,now);
-    if(pointers.size>=2){if(gestureFrame===null)gestureFrame=requestAnimationFrame(movePair);return;}
+    if(pointers.size>=2){
+      if(gestureFrame===null)gestureFrame=requestAnimationFrame(movePair);
+      if(control&&mode!=='pan'&&multi?.kind!=='pinch')scheduleInputFlush(true);
+      return;
+    }
     if(!start||!last)return;
     const dx=now.x-last.x,dy=now.y-last.y;last=now;
     if(!start.moved&&Math.hypot(now.x-start.x,now.y-start.y)>6){start.moved=true;clearTimeout(hold);}
@@ -299,7 +320,7 @@ const VIEWER_SCRIPT = String.raw`
       }
       case'init':
         release();showMouseButtons=false;nativeMouseControls=false;updateMouseButtons();nativeAttempt=null;hideNativeVideo();cursorOverlay=message.cursorOverlay===true;resetCursor();pending=[];sending=false;congestionAt=null;
-        control=false;controlGeneration=0;integerScroll=message.integerScroll===true;
+        clearInputTimer();control=false;controlGeneration=0;integerScroll=message.integerScroll===true;
         seq=Number.isSafeInteger(message.sequenceBase)&&message.sequenceBase>=0?message.sequenceBase:0;
         sequenceLimit=Number.isSafeInteger(message.sequenceLimit)&&message.sequenceLimit>seq?message.sequenceLimit:Number.MAX_SAFE_INTEGER;
         epoch=message.epoch;dw=message.width;dh=message.height;zoom=1;panX=panY=0;cursorNeedsEntry=true;fitToInsets=false;topInset=bottomInset=0;video.muted=message.audio!==true;retries=0;render();
@@ -359,6 +380,7 @@ const VIEWER_SCRIPT = String.raw`
         const generation=message.enabled===true&&Number.isSafeInteger(message.controlGeneration)&&message.controlGeneration>0?message.controlGeneration:0;
         if(generation!==controlGeneration||generation===0){
           const releaseHost=control&&generation===0&&message.release===true;
+          clearInputTimer();
           pending=[];congestionAt=null;release(false);sending=false;
           if(releaseHost){
             // The newer release sequence fences the outstanding relay batch.
@@ -373,11 +395,11 @@ const VIEWER_SCRIPT = String.raw`
       case'click':if(message.button===0||message.button===1||message.button===2)click(message.button);break;
       case'releaseInput':pending=[];congestionAt=null;release();break;
       case'events':for(const event of message.events||[])queue(event);flush();break;
-      case'ack':if(message.epoch===epoch&&message.sequence===seq)sending=false;break;
+      case'ack':if(message.epoch===epoch&&message.sequence===seq){sending=false;scheduleInputFlush();}break;
       case'videoSettings':video.muted=message.audio!==true;retries=0;if(!nativeMedia)connect();break;
       case'presentation':void setPresentation(message.enabled===true);break;
       case'stop':
-        void setPresentation(false);showKeyboard(false);release();control=false;controlGeneration=0;showMouseButtons=false;nativeMouseControls=false;updateMouseButtons();nativeAttempt=null;hideNativeVideo();resetCursor();cursorOverlay=false;pending=[];sending=false;congestionAt=null;epoch=null;closeRtc(message.preserveFrame===true);render();break;
+        void setPresentation(false);showKeyboard(false);release();clearInputTimer();control=false;controlGeneration=0;showMouseButtons=false;nativeMouseControls=false;updateMouseButtons();nativeAttempt=null;hideNativeVideo();resetCursor();cursorOverlay=false;pending=[];sending=false;congestionAt=null;epoch=null;closeRtc(message.preserveFrame===true);render();break;
     }
   }
   window.__jokoRemoteDesktop={receive};window.addEventListener('message',event=>{try{receive(typeof event.data==='string'?JSON.parse(event.data):event.data);}catch{}});document.addEventListener('message',event=>{try{receive(typeof event.data==='string'?JSON.parse(event.data):event.data);}catch{}});render();post({type:'ready'});

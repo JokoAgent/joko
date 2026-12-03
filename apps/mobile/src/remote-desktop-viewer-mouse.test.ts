@@ -50,6 +50,18 @@ function viewer(nativeControls = false, desktop = { width: 800, height: 600 }, v
 }
 
 describe("actual floating mouse controls viewer", () => {
+  it("retires the scroll tick when the viewer becomes read-only", async () => {
+    const value = viewer(), wheel = value.button("wheel");
+    value.pointer(wheel, "pointerdown");
+    value.pointer(wheel, "pointermove", 7, 400, 320);
+    await vi.advanceTimersByTimeAsync(33);
+    expect(value.packets()).toHaveLength(1);
+    value.receive({ type: "control", enabled: false });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(value.packets()).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("holds one pointer per button and flushes its matching cancel behind the outstanding ACK", async () => {
     const value = viewer(), left = value.button("left");
     expect(value.rail.style.display).toBe("block");
