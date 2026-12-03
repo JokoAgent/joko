@@ -10,7 +10,10 @@ const cli = resolve(mobile, "node_modules/expo/bin/cli");
 async function main() {
   prepareMobileWorkspaceInputs();
   const arguments_ = process.argv.slice(2), environment = { ...process.env };
-  const selectedPlatform = arguments_[0] === "run:android" ? "android" : arguments_[0] === "run:ios" ? "ios" : arguments_[0] === "prebuild" ? arguments_[arguments_.indexOf("--platform") + 1] : undefined;
+  const platformFlag = arguments_.findIndex(argument => argument === "--platform" || argument.startsWith("--platform="));
+  const platform = platformFlag < 0 ? undefined : arguments_[platformFlag] === "--platform"
+    ? arguments_[platformFlag + 1] : arguments_[platformFlag].slice("--platform=".length);
+  const selectedPlatform = arguments_[0] === "run:android" ? "android" : arguments_[0] === "run:ios" ? "ios" : arguments_[0] === "prebuild" ? platform : undefined;
   if (selectedPlatform === "android" || selectedPlatform === "ios") {
     const native = await prepareMobileLinkspanNative({ platform: selectedPlatform, environment });
     if (native.enabled && selectedPlatform === "android") environment.ORG_GRADLE_PROJECT_reactNativeArchitectures = native.targets.join(",");
