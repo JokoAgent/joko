@@ -52,6 +52,10 @@ function witness(host: RemoteHostRecord): string {
     host.trust?.algorithm, host.trust?.fingerprint, host.authenticationMode, host.credentialReferenceId, host.nodeKey])).digest("hex");
 }
 
+function sameRequester(row: Enrollment, actor: SetupSshRequester): boolean {
+  return row.connectionId === actor.connectionId && row.requesterAuthKeyDigest === actor.authKeyDigest;
+}
+
 export class SetupSshEnrollmentOwner {
   readonly #active = new Set<string>();
   constructor(private readonly store: OperationalStore, private readonly hosts: RemoteHostRegistry, private readonly now = Date.now) {}
@@ -64,7 +68,7 @@ export class SetupSshEnrollmentOwner {
       const owner = store.authorizeConnection(actor.connectionId, actor.authKeyDigest);
       const existing = this.#find(input.id);
       if (existing) {
-        if (existing.connectionId !== actor.connectionId) throw new ConnectError("The enrollment belongs to another connection.", Code.PermissionDenied);
+        if (!sameRequester(existing, actor)) throw new ConnectError("The enrollment belongs to another connection.", Code.PermissionDenied);
         if (existing.targetId !== input.targetId || existing.hostId !== input.hostId || existing.sourceRevision !== input.expectedRevision.toString()
           || existing.identity !== publicKey.identity) throw new ConnectError("The original enrollment request changed.", Code.AlreadyExists);
         return existing;
@@ -96,7 +100,7 @@ export class SetupSshEnrollmentOwner {
   read(actor: SetupSshRequester, id: string) {
     this.store.authorizeConnection(actor.connectionId, actor.authKeyDigest);
     const row = this.#require(id);
-    if (!actor.localDesktop && row.connectionId !== actor.connectionId) throw new ConnectError("The enrollment belongs to another connection.", Code.PermissionDenied);
+    if (!actor.localDesktop && !sameRequester(row, actor)) throw new ConnectError("The enrollment belongs to another connection.", Code.PermissionDenied);
     return this.#project(row);
   }
 
@@ -105,7 +109,7 @@ export class SetupSshEnrollmentOwner {
     return this.store.listSettings("service", SCOPE).map(row => row.value as Enrollment)
       .filter(row => row.targetId === targetId && row.expiresAt > this.now()
         && (actor.localDesktop ? [State.PENDING, State.RUNNING, State.OUTCOME_UNKNOWN, State.FAILED].includes(row.state)
-          : row.connectionId === actor.connectionId))
+          : sameRequester(row, actor)))
       .map(row => this.#project(row));
   }
 
