@@ -70,6 +70,9 @@ it("checks redirects and drops credential headers and POST bodies when the redir
     return sent.length === 1 ? new Response(null, { status: 303, headers: { location: "https://api.example.test/result" } }) : new Response("{}"); }) as typeof fetch;
   await scopedFetch({ ...scope(), client: client(), fetch: fetchImpl }, "https://auth.example.test/token", { method: "POST", body: "private-body", headers: { authorization: "Bearer private-access", "content-type": "application/x-www-form-urlencoded" } });
   expect(sent).toEqual([{ url: "https://auth.example.test/token", method: "POST", body: "private-body", auth: "Bearer private-access" }, { url: "https://api.example.test/result", method: "GET", body: null, auth: null }]);
-  const denied = vi.fn(async () => new Response(null, { status: 307, headers: { location: "https://other.example.test/token" } }));
-  await expect(scopedFetch({ ...scope(), client: client(), fetch: denied }, "https://auth.example.test/token", { method: "POST", body: "private-body" })).rejects.toThrow(); expect(denied).toHaveBeenCalledOnce();
+  for (const host of ["other.example.test", "api.example.test"]) {
+    const denied = vi.fn(async () => new Response(null, { status: 307, headers: { location: `https://${host}/token` } }));
+    await expect(scopedFetch({ ...scope(), client: client(), fetch: denied }, "https://auth.example.test/token", { method: "POST", body: "private-body" })).rejects.toThrow();
+    expect(denied).toHaveBeenCalledOnce();
+  }
 });
