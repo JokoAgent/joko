@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { DocumentToolBridgeProvider } from "./document-tool-provider.js";
 
@@ -9,16 +9,23 @@ it("binds editable document creation to the current trusted local task and stric
   let generation = 3;
   let trusted = true;
   let remote = false;
+  let independentWorker = false;
   let root = "D:\\task";
+  const projectRoot = resolve("project");
   const published: Array<{ root: string; outPath: string; bytes: Uint8Array; overwrite: boolean }> = [];
   const provider = new DocumentToolBridgeProvider({
     store: {
+      findSession: () => undefined,
+      findSetting: () => independentWorker ? { value: {
+        format: 1, targetId: "target", workspaceId: "worker", path: root,
+        projectRoot, targetRoot: projectRoot
+      } } as never : undefined,
       getSession: () => ({ descriptor: {
         id: "session", targetId: "target", backendId: "backend", binding: { generation },
-        archived: false, worktree: { path: root, state: "active" }
+        archived: false, ...(independentWorker ? {} : { worktree: { path: root, state: "active" } })
       } }) as never,
       getTarget: () => ({ descriptor: {
-        id: "target", backendId: "backend", trusted, workspaceRoot: "D:\\base",
+        id: "target", backendId: "backend", trusted, workspaceRoot: projectRoot,
         ...(remote ? { remoteWorkspace: { kind: "ssh", hostTargetId: "host", hostId: "host", workspaceRoot: "/remote" } } : {})
       } }) as never
     },
@@ -81,6 +88,10 @@ it("binds editable document creation to the current trusted local task and stric
     await writeFile(join(directory, "values.csv"), "name,value\nEast,42\nWest,21\n");
     expect(await provider.callTool("read_sheet", { path: "values.csv", startRow: 2, maxRows: 1 }, undefined, context))
       .toMatchObject({ isError: false, structuredContent: { rows: [["East", "42"]], totalRows: 3, truncated: true, nextStartRow: 3 } });
+    independentWorker = true;
+    expect(await provider.callTool("read_sheet", { path: "values.csv", startRow: 3, maxRows: 1 }, undefined, context))
+      .toMatchObject({ isError: false, structuredContent: { rows: [["West", "21"]] } });
+    independentWorker = false;
     expect((await provider.callTool("read_sheet", { path: "values.csv", unknown: true }, undefined, context)).structuredContent)
       .toMatchObject({ errorCode: "INVALID_ARGUMENT" });
     await writeFile(join(directory, "empty.pdf"), Buffer.alloc(0));
@@ -107,6 +118,8 @@ it("advertises PDF rendering only with a renderer and binds publication to the c
   let published = 0;
   const provider = new DocumentToolBridgeProvider({
     store: {
+      findSession: () => undefined,
+      findSetting: () => undefined,
       getSession: () => ({ descriptor: { id: "session", targetId: "target", backendId: "backend",
         binding: { generation }, archived: false, worktree: { path: directory, state: "active" } } }) as never,
       getTarget: () => ({ descriptor: { id: "target", backendId: "backend", trusted: true, workspaceRoot: directory } }) as never

@@ -169,7 +169,8 @@ export function createSideChatWorkspaceReference(store: OperationalStore, source
 }
 
 
-export function workerWorkspaceTarget(store: OperationalStore, session: SessionDescriptor, target: TargetDescriptor): TargetDescriptor {
+export function workerWorkspaceTarget(store: Pick<OperationalStore, "findSetting" | "findSession" | "getTarget">,
+  session: SessionDescriptor, target: TargetDescriptor): TargetDescriptor {
   const binding = readWorkerWorkspaceBinding(store, session.id);
   if (!binding) return target;
   const project = store.getTarget(session.targetId).descriptor;

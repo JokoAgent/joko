@@ -3,6 +3,7 @@ import { DOCUMENT_TOOL_PROVIDER_ID } from "@joko/contracts";
 import type { DocumentOutputPresentation } from "@joko/core";
 import type { OperationalStore } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
+import { workerWorkspaceTarget } from "./collaboration-worker-workspace.js";
 import { DocumentDeliveryError, DocumentOutputDelivery, type DocumentFormat, type DocumentWriteReceipt } from "./document-output-delivery.js";
 import type { BridgeToolCallContext, BridgeToolProvider, McpCallResult, McpToolDescriptor } from "./mcp-router.js";
 
@@ -196,7 +197,7 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
     description: "Create and inspect documents for a trusted local task.",
     productDefaultEnabled: true
   });
-  readonly #store: Pick<OperationalStore, "getSession" | "getTarget">;
+  readonly #store: Pick<OperationalStore, "getSession" | "getTarget" | "findSetting" | "findSession">;
   readonly #publish: DocumentToolPublisher;
   readonly #delivery: DocumentOutputDelivery | undefined;
   readonly #pdfRenderer: PdfRenderer | undefined;
@@ -209,7 +210,7 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
     readonly artifacts: Pick<ArtifactStore, "ingestBytes">;
     readonly redactText: (value: string) => string;
   } | {
-    readonly store: Pick<OperationalStore, "getSession" | "getTarget">;
+    readonly store: Pick<OperationalStore, "getSession" | "getTarget" | "findSetting" | "findSession">;
     readonly artifacts?: undefined;
   })) {
     this.#store = options.store;
@@ -406,7 +407,7 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
       || (session.worktree !== undefined && session.worktree.state !== "active")) {
       throw new DocumentToolError("STALE_SCOPE", "Document task scope is stale or unavailable.");
     }
-    return session.worktree?.path ?? target.workspaceRoot;
+    return workerWorkspaceTarget(this.#store, session, { ...target, workspaceRoot: session.worktree?.path ?? target.workspaceRoot }).workspaceRoot;
   }
 }
 

@@ -16,7 +16,7 @@ import {
   type ComputerToolDescriptor,
   type ComputerToolProvider
 } from "@joko/tool-computer";
-import type { OperationalStore } from "@joko/store";
+import { WORKER_WORKSPACE_BINDING_KEY, type OperationalStore } from "@joko/store";
 import { describe, expect, it } from "vitest";
 
 import type { CredentialManager } from "./credential-manager.js";
@@ -252,6 +252,27 @@ describe("ComputerToolBridgeProvider", () => {
       args: { nested: [[[{ recording_path: "../../outside.mp4" }]]] }
     }, undefined, bridgeContext("session-paths")))["errorCode"]).toBe("PATH_NOT_ALLOWED");
     expect(provider.callRequests).toHaveLength(callCount + 1);
+  });
+
+  it("confines driver file arguments to the persisted Worker workspace", async () => {
+    const workerRoot = resolve(WORKSPACE_ROOT, "worker");
+    const provider = new FakeComputerProvider([{ name: "screen_capture", inputSchema: TOOL_SCHEMA }]);
+    const bridge = new ComputerToolBridgeProvider({
+      provider: provider as unknown as ComputerToolProvider,
+      store: new FakeStore(WORKSPACE_ROOT, workerRoot) as unknown as OperationalStore,
+      artifacts: { ingestBytes: async () => { throw new Error("Unexpected screenshot."); } },
+      enabledForNewSessions: () => true
+    });
+    await bridge.prepare();
+    const context = bridgeContext("session-1");
+    await bridge.callTool("call_tool", { name: "screen_capture", args: { output_path: "capture.png" } }, undefined, context);
+    expect(provider.callRequests.at(-1)?.arguments["output_path"]).toBe(resolve(workerRoot, "capture.png"));
+    const count = provider.callRequests.length;
+    expect(textPayload(await bridge.callTool("call_tool", {
+      name: "screen_capture", args: { output_path: resolve(WORKSPACE_ROOT, "capture.png") }
+    }, undefined, context))["errorCode"]).toBe("PATH_NOT_ALLOWED");
+    expect(provider.callRequests).toHaveLength(count);
+    await bridge.close();
   });
 
   it("rejects an existing workspace symlink that resolves a driver read outside the task root", async () => {
@@ -637,24 +658,27 @@ async function routerFixture(redactText = (value: string) => value): Promise<{ r
 }
 
 class FakeStore {
-  constructor(readonly workspaceRoot: string) {}
+  constructor(readonly workspaceRoot: string, readonly workerRoot?: string) {}
 
-  findSetting(): undefined {
-    return undefined;
+  findSetting(_scope: string, _owner: string, name: string) {
+    if (name !== WORKER_WORKSPACE_BINDING_KEY || this.workerRoot === undefined) return undefined;
+    return { value: { format: 1, targetId: "target-1", workspaceId: "worker", path: this.workerRoot,
+      projectRoot: this.workspaceRoot, targetRoot: this.workspaceRoot } };
   }
 
   getTarget(targetId: string): unknown {
     if (targetId !== "target-1") throw new Error("Unknown target.");
-    return { descriptor: { workspaceRoot: this.workspaceRoot } };
+    return { descriptor: { id: targetId, workspaceRoot: this.workspaceRoot, trusted: true } };
   }
 
   getSession(sessionId: string): unknown {
     const match = /^session-(\d+)$/u.exec(sessionId);
-    if (match?.[1] === undefined) throw new Error("Unknown session.");
+    if (!sessionId.startsWith("session-")) throw new Error("Unknown session.");
     return {
       descriptor: {
+        id: sessionId,
         targetId: "target-1",
-        binding: { generation: Number(match[1]) }
+        binding: { generation: Number(match?.[1] ?? 1) }
       }
     };
   }

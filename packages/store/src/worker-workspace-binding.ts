@@ -18,7 +18,7 @@ export interface WorkerWorkspaceBinding {
   readonly inheritedWorktreeLeaseId?: string;
 }
 
-export function readWorkerWorkspaceBinding(store: OperationalStore, sessionId: string): WorkerWorkspaceBinding | undefined {
+export function readWorkerWorkspaceBinding(store: Pick<OperationalStore, "findSetting" | "findSession">, sessionId: string): WorkerWorkspaceBinding | undefined {
   const row = store.findSetting<WorkerWorkspaceBinding>("service", sessionId, WORKER_WORKSPACE_BINDING_KEY)?.value;
   if (row === undefined) return undefined;
   if (row.format !== 1 || !row.targetId || !row.workspaceId || !isAbsolute(row.path) || !isAbsolute(row.projectRoot) || !isAbsolute(row.targetRoot)
