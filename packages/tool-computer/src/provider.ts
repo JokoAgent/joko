@@ -727,7 +727,8 @@ export class ComputerToolProvider {
       assertCurrent();
       return result;
     }
-    if (payload?.["degraded"] === true || payload?.["frame_valid"] === false || payload?.["screenshot_error"] !== undefined) {
+    if (payload !== undefined && (payload["degraded"] === true || payload["frame_valid"] === false ||
+        failedScreenshotObservation(payload, arguments_["include_screenshot"] !== false))) {
       entry.snapshots.invalidate(processId, windowId);
       return { ...result, isError: true };
     }
@@ -1698,11 +1699,15 @@ function failedActionObservation(payload: Record<string, unknown>, pid: number, 
   const window = isRecord(payload["window"]) ? payload["window"] : undefined;
   if ([payload["pid"], window?.["pid"]].some(value => typeof value === "number" && value !== pid)
     || [payload["window_id"], window?.["window_id"], window?.["id"]].some(value => typeof value === "number" && value !== windowId)) return true;
-  if (screenshot) return payload["screenshot_frame_valid"] === false
-    || (payload["screenshot_error"] !== undefined && payload["screenshot_error"] !== null);
+  if (screenshot) return failedScreenshotObservation(payload, true);
   const hasElements = Array.isArray(payload["elements"]) && payload["elements"].length > 0;
   const hasTree = typeof payload["tree_markdown"] === "string" && payload["tree_markdown"].trim() !== "";
   return payload["frame_valid"] === false || payload["degraded"] === true && !hasElements && !hasTree;
+}
+
+function failedScreenshotObservation(payload: Record<string, unknown>, requested: boolean): boolean {
+  const error = payload["screenshot_error"];
+  return (error !== undefined && error !== null) || (requested && payload["screenshot_frame_valid"] === false);
 }
 
 function invalidateWindowObservation(
