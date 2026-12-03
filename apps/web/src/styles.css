@@ -202,6 +202,16 @@
   --blue-soft: #e5eef6;
   --purple: #6a5591;
   --purple-soft: #eeeaf5;
+  --syntax-keyword: var(--red);
+  --syntax-name: var(--purple);
+  --syntax-function: var(--purple);
+  --syntax-constant: var(--blue);
+  --syntax-definition: var(--accent-strong);
+  --syntax-type: var(--accent-strong);
+  --syntax-operator: var(--blue);
+  --syntax-comment: var(--text-faint);
+  --syntax-atom: var(--blue);
+  --syntax-string: var(--green);
   --task-tag-red: #d84b45;
   --task-tag-orange: #dc7629;
   --task-tag-yellow: #c99b16;

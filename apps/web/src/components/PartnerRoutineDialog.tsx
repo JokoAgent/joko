@@ -143,7 +143,7 @@ function RoutineTriggerFields({ trigger, editor, m, onChange, onRemove }: { read
   const kind = trigger.kind;
   const source = kind.case === "event" ? editor.state.catalog?.sources.find(item => item.id === kind.value.sourceId) : undefined;
   const fields = useMemo(() => kind.case === "event" ? ["subject", ...source?.events.find(item => item.type === kind.value.eventType)?.fields ?? []] : [], [kind, source]);
-  return <div className="partner-editor" style={{ padding: "12px 0", borderBottom: "1px solid var(--border)" }}>
+  return <div className="partner-editor" style={{ padding: "12px 0", borderBottom: "1px solid var(--line)" }}>
     <strong>{kind.case && m[kind.case]}</strong>
     {kind.case === "cron" && <><label className="field"><span>{m.expression}</span><input value={kind.value.expression} maxLength={128} onChange={e => update({ case: "cron", value: { ...kind.value, expression: e.target.value } })} /></label><label className="field"><span>{m.timezone}</span><input value={kind.value.timezone} maxLength={128} onChange={e => update({ case: "cron", value: { ...kind.value, timezone: e.target.value } })} /></label></>}
     {kind.case === "interval" && <label className="field"><span>{m.minutes}</span><input type="number" min={1} value={Number(kind.value.intervalMs) / 60000} onChange={e => update({ case: "interval", value: { ...kind.value, intervalMs: routineMilliseconds(e.target.value, 60000) } })} /></label>}
