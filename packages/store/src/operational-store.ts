@@ -9492,12 +9492,12 @@ export class OperationalStore {
   runOperation<T>(input: OperationInput, callback: (store: this) => T): OperationExecution<T> {
     const bodyHash = operationBodyHash(input.body);
     const existing = this.findOperation<T>(input.id);
-    if (existing !== undefined) return replayOperation(existing, bodyHash);
+    if (existing !== undefined) return replayOperation(existing, input.kind, bodyHash);
 
     try {
       return this.transaction(() => {
         const raced = this.findOperation<T>(input.id);
-        if (raced !== undefined) return replayOperation(raced, bodyHash);
+        if (raced !== undefined) return replayOperation(raced, input.kind, bodyHash);
         const createdAt = input.createdAt ?? this.now();
         this.database.prepare(`
           INSERT INTO operations(
@@ -9564,7 +9564,7 @@ export class OperationalStore {
           if (existing.connectionId !== connectionId) {
             throw new AuthorizationError("The operation belongs to a different connection.");
           }
-          const replay = replayOperation(existing, bodyHash);
+          const replay = replayOperation(existing, input.kind, bodyHash);
           return { ...replay, claimed: false };
         }
         const createdAt = input.createdAt ?? this.now();
@@ -9641,7 +9641,7 @@ export class OperationalStore {
           if (existing.connectionId !== connectionId) {
             throw new AuthorizationError("The operation belongs to a different connection.");
           }
-          const replay = replayOperation(existing, bodyHash);
+          const replay = replayOperation(existing, input.kind, bodyHash);
           return {
             claimed: false,
             replayed: true,
@@ -9888,9 +9888,7 @@ export class OperationalStore {
     this.transaction(() => {
       const existing = this.findOperation(input.id);
       if (existing !== undefined) {
-        if (existing.bodyHash !== bodyHash) {
-          throw new OperationConflictError(input.id, existing.bodyHash, bodyHash);
-        }
+        assertOperationIdentity(existing, input.kind, bodyHash);
         return;
       }
       const timestamp = input.createdAt ?? this.now();
@@ -12249,14 +12247,7 @@ export class OperationalStore {
           if (existing.connectionId !== undefined) {
             throw new AuthorizationError("The operation belongs to a client connection.");
           }
-          if (existing.kind !== input.kind) {
-            throw new OperationConflictError(
-              input.id,
-              `${existing.kind}:${existing.bodyHash}`,
-              `${input.kind}:${bodyHash}`
-            );
-          }
-          const replay = replayOperation(existing, bodyHash);
+          const replay = replayOperation(existing, input.kind, bodyHash);
           return {
             claimed: false,
             replayed: true,
@@ -20067,7 +20058,7 @@ export class OperationalStore {
           if (existing.connectionId !== connectionId) {
             throw new AuthorizationError("The operation belongs to a different connection.");
           }
-          return replayOperation(existing, bodyHash);
+          return replayOperation(existing, input.kind, bodyHash);
         }
         const createdAt = input.createdAt ?? this.now();
         this.database.prepare(`
@@ -21069,12 +21060,13 @@ export class OperationalStore {
     }
   }
 
-  private readConsistent<T>(callback: () => T): T {
+  /** Read a consistent view without allocating a new write revision. */
+  readConsistent<T>(callback: (store: this) => T): T {
     this.assertOpen();
-    if (this.transactionFrames.length !== 0) return callback();
+    if (this.database.isTransaction) return callback(this);
     this.database.exec("BEGIN DEFERRED");
     try {
-      const result = callback();
+      const result = callback(this);
       if (isPromiseLike(result)) throw new AsyncTransactionError();
       this.database.exec("COMMIT");
       return result;
@@ -24264,10 +24256,18 @@ function diagnosticFromRow(row: Row): DiagnosticRecord {
   };
 }
 
-function replayOperation<T>(operation: OperationRecord<T>, bodyHash: string): OperationExecution<T> {
+function assertOperationIdentity(operation: OperationRecord, kind: string, bodyHash: string): void {
+  const expectedKind = nonBlank(kind, "Operation kind");
+  if (operation.kind !== expectedKind) {
+    throw new OperationConflictError(operation.id, `${operation.kind}:${operation.bodyHash}`, `${expectedKind}:${bodyHash}`);
+  }
   if (operation.bodyHash !== bodyHash) {
     throw new OperationConflictError(operation.id, operation.bodyHash, bodyHash);
   }
+}
+
+function replayOperation<T>(operation: OperationRecord<T>, kind: string, bodyHash: string): OperationExecution<T> {
+  assertOperationIdentity(operation, kind, bodyHash);
   if (operation.status === "failed") {
     throw new OperationPreviouslyFailedError(operation.id, operation.error);
   }
