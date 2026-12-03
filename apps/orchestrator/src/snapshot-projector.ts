@@ -314,8 +314,8 @@ export class SnapshotProjector {
 
   projectOwnerSnapshot(): Snapshot {
     const createdAt = this.now();
-    return this.store.transaction((store) => {
-      // The public store transaction is the consistency boundary for the base
+    return this.store.readConsistent((store) => {
+      // The read transaction is the consistency boundary for the base
       // snapshot plus entity lists not exposed by OperationalSnapshot.
       const base = this.catalogBase(store.getSnapshot(createdAt));
       const hiddenReferences = new Set([
@@ -499,7 +499,7 @@ export class SnapshotProjector {
       throw new ProtoMappingError("invalid_argument", "snapshot.session_id", "Session ID must not be empty.");
     }
     const createdAt = this.now();
-    return this.store.transaction((store) => {
+    return this.store.readConsistent((store) => {
       const base = store.getSessionSnapshot(normalized.sessionId);
       const toolLeases = store.listToolLeases({ sessionId: normalized.sessionId });
       const operationIds = new Set([
@@ -569,7 +569,7 @@ export class SnapshotProjector {
     select: (store: OperationalStore, base: OperationalSnapshot) => GraphFilter
   ): Snapshot {
     const createdAt = this.now();
-    return this.store.transaction((store) => {
+    return this.store.readConsistent((store) => {
       const base = this.catalogBase(store.getSnapshot(createdAt));
       const filter = select(store, base);
       const backends = base.backends.filter((backend) => filter.backendIds.has(backend.descriptor.id));

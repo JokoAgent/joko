@@ -2893,12 +2893,16 @@ describe("OperationalStore", () => {
     expect(invocations).toBe(1);
   });
 
-  it("rejects reuse of an operation ID with a different canonical body", () => {
+  it("rejects reuse of an operation ID with a different kind or canonical body", () => {
     const store = createStore();
     store.runOperation({ id: "operation-1", kind: "test", body: { value: 1 } }, () => "ok");
 
     expect(() => store.runOperation(
       { id: "operation-1", kind: "test", body: { value: 2 } },
+      () => "not-called"
+    )).toThrow(OperationConflictError);
+    expect(() => store.runOperation(
+      { id: "operation-1", kind: "other", body: { value: 1 } },
       () => "not-called"
     )).toThrow(OperationConflictError);
   });

@@ -19,7 +19,7 @@ export class TaskSharingReads {
   constructor(readonly dependencies: ConnectServiceDependencies, readonly generation: () => bigint) {}
   async snapshot(lease: TaskShareLease, signal: AbortSignal): Promise<contract.Snapshot> {
     lease.assertCurrent(); signal.throwIfAborted();
-    const snapshot = this.dependencies.store.transaction(store => {
+    const snapshot = this.dependencies.store.readConsistent(store => {
       lease.assertCurrent();
       const base = store.getSessionSnapshot(lease.scope.sessionId);
       const events = store.listEvents({ sessionId: lease.scope.sessionId, order: "desc", activeNativeTimeline: true, limit: 200 }).reverse();
