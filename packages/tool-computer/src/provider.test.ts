@@ -941,6 +941,7 @@ describe("public computer automation surface", () => {
     { name: "MCP error", result: { isError: true } },
     { name: "structured failure", result: { structuredContent: { ok: false } } },
     { name: "JSON failure", result: { content: [{ type: "text", text: '{"ok":false}' }] } },
+    { name: "invalid screenshot frame", result: { structuredContent: { ok: true, screenshot_frame_valid: false, screenshot_error: null } } },
     { name: "thrown observation failure", result: undefined }
   ])("invalidates only the failed window and its aliases after $name, until re-observed", async ({ result }) => {
     let failObservation = false;
@@ -953,7 +954,7 @@ describe("public computer automation surface", () => {
           return result;
         }
         observation += 1;
-        return { structuredContent: { ok: true, snapshot_id: `driver-${observation}` } };
+        return { structuredContent: { ok: true, snapshot_id: `driver-${observation}`, screenshot_frame_valid: true, screenshot_error: null } };
       }
     });
     const otherConnection = new FakeConnection({
