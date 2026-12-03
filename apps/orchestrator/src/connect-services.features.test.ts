@@ -224,6 +224,23 @@ describe("Connect typed feature boundaries", () => {
       expect(upstream).toHaveBeenCalledOnce();
       expect(credentials.list()).toEqual([]);
       expect(providers.list()).toEqual([]);
+
+      const upload = credentials.createUploadTicket({ kind: "api_key" });
+      credentials.upload(upload.credentialUploadTicketId, fakeKey);
+      const saved = await credentials.commitUpload({ credentialUploadTicketId: upload.credentialUploadTicketId, kind: "api_key", displayName: "Catalog key" });
+      const previewSaved = (requestedRoute: typeof route, origin = new URL(requestedRoute.endpoint).origin) =>
+        invoke<contract.PreviewProviderModelsResponse>(services.settings.previewProviderModels,
+          create(contract.PreviewProviderModelsRequestSchema, { route: requestedRoute, authentication: { case: "savedCredential",
+            value: { credentialReferenceId: saved.credentialReferenceId, credentialOrigin: origin } } }));
+      await expect(previewSaved(route)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await providers.upsertConfiguration({ providerId: "gateway", displayName: "Gateway", kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+        runtimes: [{ backendId: "codex", credentialOrigin: new URL(route.endpoint).origin, credentialBindings: { CATALOG_KEY: saved.credentialReferenceId },
+          provider: { id: "gateway", baseUrl: route.endpoint, api: "openai-responses", apiKeyEnv: "CATALOG_KEY", models: [{ id: "model-one" }] } }] });
+      await expect(previewSaved({ ...route, endpoint: "https://other.example.test/v1",
+        modelsEndpoint: "https://other.example.test/v1/models" })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect(upstream).toHaveBeenCalledOnce();
+      expect((await previewSaved(route)).models.map(model => model.modelId)).toEqual(["model-one"]);
+      expect(upstream).toHaveBeenCalledTimes(2);
     } finally { vi.unstubAllGlobals(); store.close(); }
   });
 

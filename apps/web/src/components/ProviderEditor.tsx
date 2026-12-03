@@ -182,7 +182,7 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
                 setImageBackend(event.target.checked ? activeId : undefined); setImageBackendEdited(true);
               }} />
             </label>}
-            {credentialMismatch && <div className="provider-editor__credential-authority"><p role="alert">{t("settings.runtimeEditor.originChanged")}</p><Button disabled={providerEndpointOrigin(runtime.endpoint) === undefined} onClick={() => updateRuntime((value) => ({ ...value, credentialOrigin: providerEndpointOrigin(value.endpoint)! }))}>{t("settings.runtimeEditor.authorizeOrigin")}</Button>
+            {credentialMismatch && <div className="provider-editor__credential-authority"><p role="alert">{t("settings.runtimeEditor.originChanged")}</p>
               <Button onClick={() => updateRuntime((value) => ({ ...value, credentialId: "", environmentName: "", credentialOrigin: "", headers: [] }))}>{t("settings.runtimeEditor.clearCredentials")}</Button></div>}
             {!credentialsValid(runtime) && <p role="alert">{t("settings.runtimeEditor.credentialConflict")}</p>}
             {supportsProviderField(backend, "headers") && <ProviderHeaderFields runtime={runtime} credentials={credentials} setRuntime={updateRuntime} t={t} />}

@@ -32,6 +32,40 @@ async function fixture(now = 1_800_000_000_000) {
 }
 
 describe("CredentialManager", () => {
+  it("pins API and header references across Provider deletion and catalog reopen", async () => {
+    const { credentials, store } = await fixture();
+    const catalog = () => {
+      const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });
+      providers.initialize();
+      return providers;
+    };
+    const upload = async (kind: "api_key" | "header_secret") => {
+      const ticket = credentials.createUploadTicket({ kind });
+      credentials.upload(ticket.credentialUploadTicketId, "provider-fixture-secret");
+      return (await credentials.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId, displayName: "Route key", kind })).credentialReferenceId;
+    };
+    const configuration = (origin: string, key: string, header: string) => ({
+      providerId: "custom", displayName: "Custom", kind: "custom_endpoint" as const, enabled: true, expectedVersion: 0n,
+      runtimes: [{ backendId: "pi", credentialOrigin: origin, credentialBindings: { ROUTE_KEY: key, ROUTE_HEADER: header },
+        provider: { id: "custom", baseUrl: origin + "/v1", api: "openai-completions" as const, apiKeyEnv: "ROUTE_KEY",
+          headers: { "X-Provider-Header": { env: "ROUTE_HEADER" } }, models: [{ id: "model" }] } }]
+    });
+    try {
+      const key = await upload("api_key"), header = await upload("header_secret");
+      const original = catalog();
+      await original.upsertConfiguration(configuration("https://original.example.test", key, header));
+      expect(await original.delete("custom")).toBe(true);
+      const reopened = catalog();
+      const other = "https://other.example.test";
+      const newKey = await upload("api_key"), newHeader = await upload("header_secret");
+      await expect(reopened.upsertConfiguration(configuration(other, key, newHeader))).rejects.toThrow("new authorization");
+      await expect(reopened.upsertConfiguration(configuration(other, newKey, header))).rejects.toThrow("new authorization");
+      await reopened.upsertConfiguration(configuration(other, newKey, newHeader));
+      expect(reopened.canPreviewWithSavedApiKey(newKey, other)).toBe(true);
+      expect(reopened.canPreviewWithSavedApiKey(key, other)).toBe(false);
+    } finally { store.close(); }
+  });
+
   it("opens only the exact official account's key and retires a late balance after credential replacement", async () => {
     const { credentials, store } = await fixture();
     const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" }); providers.initialize();
