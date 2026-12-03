@@ -14,21 +14,12 @@ const MONOREPO_MARKERS = Object.freeze([
   "rush.json"
 ]);
 
-const cache = new Map<string, boolean>();
-
-/** Synchronously samples the project shape when a new runtime tool snapshot is
- * frozen. Results are cached by normalized root so an existing Session cannot
- * gain or lose language tools as files change underneath it. */
+/** Synchronously sample the current project shape for a new runtime tool snapshot. */
 export function detectTypeScriptProject(workspaceRoot: string): boolean {
   if (typeof workspaceRoot !== "string" || workspaceRoot.trim() === "" || workspaceRoot.includes("\0")) {
     return false;
   }
-  const normalized = resolve(workspaceRoot);
-  const cached = cache.get(normalized);
-  if (cached !== undefined) return cached;
-  const detected = detect(normalized);
-  cache.set(normalized, detected);
-  return detected;
+  return detect(resolve(workspaceRoot));
 }
 
 function detect(workspaceRoot: string): boolean {

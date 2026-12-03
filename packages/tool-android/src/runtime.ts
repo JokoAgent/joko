@@ -269,8 +269,9 @@ export class AndroidAutomationRuntime {
     if (this.#platform === "unsupported") return this.#unsupportedStatus();
     let version: string;
     try {
-      const adapter = await this.#useAdapter(signal, allowPreparation);
-      version = await adapter.probe(signal);
+      version = this.#adapter === undefined
+        ? (await this.#resolveAdapter(signal, allowPreparation)).version
+        : await this.#adapter.probe(signal);
     } catch (error) {
       if (isAbortError(error)) throw error;
       return {
@@ -704,13 +705,17 @@ export class AndroidAutomationRuntime {
   async #useAdapter(signal?: AbortSignal, allowPreparation = true): Promise<AndroidAdbAdapter> {
     const existing = this.#adapter;
     if (existing !== undefined) return existing;
+    return (await this.#resolveAdapter(signal, allowPreparation)).adapter;
+  }
+
+  async #resolveAdapter(signal: AbortSignal | undefined, allowPreparation: boolean) {
     const resolver = this.#resolver;
     if (resolver === undefined) throw new AndroidRuntimeError("adb_not_found", "ADB adapter is unavailable.");
     const resolved = await resolver.resolve(signal, { allowPreparation });
     this.#adapter = resolved.adapter;
     this.#executablePath = resolved.executablePath;
     this.#pathSource = resolved.pathSource;
-    return resolved.adapter;
+    return resolved;
   }
 
   async #serverState(): Promise<"running" | "stopped" | "unknown"> {

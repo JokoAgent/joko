@@ -61,7 +61,9 @@ export async function discoverTerminalShells(source: Readonly<NodeJS.ProcessEnv>
     const preferred = source.SHELL?.trim();
     const executable = preferred ? await firstExecutable([preferred]) : undefined;
     if (preferred !== undefined && executable !== undefined) {
-      selected = shells.find((shell) => shell.executable === preferred);
+      const name = basename(preferred);
+      selected = shells.find((shell) => shell.executable === executable && shell.id === name)
+        ?? (name === basename(executable) ? shells.find((shell) => shell.executable === executable) : undefined);
       if (selected === undefined) {
         selected = { id: "login-shell", label: basename(preferred), executable: preferred, args: [], isDefault: false };
         shells.push(selected);
