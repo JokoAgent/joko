@@ -64,6 +64,7 @@ async function runHelper(request: Record<string, unknown>, timeoutMs: number, si
       settled = true;
       const line = output.trim();
       if (line === 'permission') return resolve({ error: 'permission' });
+      if (line === 'locked') return resolve({ error: 'locked' });
       if (code === 77) return resolve({ error: 'unavailable' });
       try {
         resolve(JSON.parse(line));

@@ -870,7 +870,9 @@ export async function resolveDesktopRemoteDesktopInputBinary(prepare = true): Pr
     } else {
       for (const file of [
         join(sourceRoot, "windows-input", "src", "desktop.rs"),
+        join(sourceRoot, "windows-input", "src", "privacy.rs"),
         join(sourceRoot, "windows-input", "src", "selection.rs"),
+        join(sourceRoot, "windows-input", "src", "worker_desktop.rs"),
         join(sourceRoot, "windows-input", "Cargo.toml"),
         join(sourceRoot, "windows-input", "Cargo.lock")
       ]) digest.update(await readFile(file));
