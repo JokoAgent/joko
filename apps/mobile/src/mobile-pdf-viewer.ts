@@ -449,9 +449,14 @@ export function buildMobilePdfViewerHtml({
       function touchResident(pageNumber) {
         resident = resident.filter(function (value) { return value !== pageNumber; }); resident.push(pageNumber);
         while (resident.length > MAX_RESIDENT) {
-          var retired = resident.shift(); var retiredSection = document.getElementById('page-' + String(retired));
-          if (!retiredSection || visible(retiredSection)) { if (retired !== undefined) resident.push(retired); break; }
-          removePageContent(retiredSection.querySelector('.page-content'));
+          var index = resident.findIndex(function (number) {
+            var section = document.getElementById('page-' + String(number));
+            return !section || !visible(section);
+          });
+          if (index < 0) break;
+          var retired = resident.splice(index, 1)[0];
+          var retiredSection = document.getElementById('page-' + String(retired));
+          if (retiredSection) removePageContent(retiredSection.querySelector('.page-content'));
           rendered.delete(retired);
         }
       }

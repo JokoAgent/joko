@@ -86,8 +86,10 @@ export class ChromiumDocumentPdfRenderer implements PdfRenderer {
       if (abort && input.signal) input.signal.removeEventListener("abort", abort);
       if (server) {
         const closing = server.close().catch(() => undefined);
-        const closure = new Promise<void>(resolve => setTimeout(resolve, 2_000));
-        await Promise.race([closing, closure]);
+        let closeTimer: ReturnType<typeof setTimeout> | undefined;
+        const closure = new Promise<void>(resolve => { closeTimer = setTimeout(resolve, 2_000); });
+        try { await Promise.race([closing, closure]); }
+        finally { clearTimeout(closeTimer); }
         if (server.process().exitCode === null) await server.kill().catch(() => undefined);
       } else {
         void work.finally(() => {
