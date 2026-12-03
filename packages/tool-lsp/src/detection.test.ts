@@ -65,11 +65,11 @@ describe("detectTypeScriptProject", () => {
     expect(detectTypeScriptProject(oversized)).toBe(false);
   });
 
-  it("freezes one root's detection result for later Session snapshots", async () => {
+  it("detects a project marker added before a later Session snapshot", async () => {
     const root = await temporaryRoot();
     expect(detectTypeScriptProject(root)).toBe(false);
     await writeFile(join(root, "tsconfig.json"), "{}", "utf8");
-    expect(detectTypeScriptProject(root)).toBe(false);
+    expect(detectTypeScriptProject(root)).toBe(true);
   });
 });
 
