@@ -77,10 +77,13 @@ describe("Orchestrator Web content security policy", () => {
       const page = await server.inject({ method: "GET", url: "/" });
       expect(page.statusCode).toBe(200);
       expect(page.headers["permissions-policy"]).toBe("camera=(), microphone=(self), geolocation=()");
-      const bootstrap = await server.inject({ method: "GET", url: "/isolated-surface.html" });
-      expect(bootstrap.headers["content-security-policy"]).toContain("sandbox allow-scripts");
-      expect(bootstrap.headers["x-frame-options"]).toBeUndefined();
-      expect((await server.inject({ method: "GET", url: "/isolated-surface.js" })).headers["cross-origin-resource-policy"]).toBe("cross-origin");
+      for (const search of ["", "?version=1"]) {
+        const bootstrap = await server.inject({ method: "GET", url: "/isolated-surface.html" + search });
+        expect(bootstrap.statusCode).toBe(200);
+        expect(bootstrap.headers["content-security-policy"]).toContain("sandbox allow-scripts");
+        expect(bootstrap.headers["x-frame-options"]).toBeUndefined();
+        expect((await server.inject({ method: "GET", url: "/isolated-surface.js" + search })).headers["cross-origin-resource-policy"]).toBe("cross-origin");
+      }
       expect((await server.inject({ method: "GET", url: "/app.js" })).headers["cross-origin-resource-policy"]).toBe("same-site");
       const extension = await server.inject({ method: "GET",
         url: `/v1/extensions/main-views/extension_surface_${"a".repeat(32)}/${"b".repeat(64)}/index.html` });
