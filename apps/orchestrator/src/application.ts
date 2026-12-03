@@ -66,7 +66,8 @@ import {
 import { createCommandConcurrencyGate } from "@joko/runtime-governance";
 import { OLLAMA_LOOPBACK_ORIGIN, OLLAMA_OPENAI_BASE_URL } from "@joko/local-model-runtime";
 import { createSocks5Dispatcher } from "@joko/outbound-network";
-import { ContactStore, NotFoundError, OperationalStore, PartnerStore, PartnerWorkbenchStore, VoiceDictionaryPeerStore } from "@joko/store";
+import { ContactStore, NotFoundError, OperationalStore, OperationalStoreCorruptionError, PartnerStore,
+  PartnerWorkbenchStore, StaleGenerationError, VoiceDictionaryPeerStore } from "@joko/store";
 import { GitSafetyCoordinator, NodeGitCommandRunner, ProjectGitBootstrap } from "@joko/git-safety";
 import { AndroidAutomationRuntimeFactory } from "@joko/tool-android";
 import { BrowserProvider, type BrowserActivity } from "@joko/tool-browser";
@@ -795,8 +796,11 @@ export async function createOrchestratorApplication(
     // No Backend factory may observe waiters owned by the previous process.
     store.dismissStartupInteractions();
     partnerGroupStore = new PartnerGroupStore(join(config.dataDirectory, "partner-groups.db"));
+  } catch (error) {
+    contacts.close(); contactStore.close(); partnerStore.close(); store.close();
+    if (error instanceof StaleGenerationError) throw new OperationalStoreCorruptionError("startup", { cause: error });
+    throw error;
   }
-  catch (error) { contacts.close(); contactStore.close(); partnerStore.close(); store.close(); throw error; }
   let partnerGroupRuntime: PartnerGroupSessionRuntime | undefined;
   let partnerNetwork: PartnerNetworkRuntime | undefined;
   let partnerNetworkLanes: PartnerGroupSessionRuntime | undefined;

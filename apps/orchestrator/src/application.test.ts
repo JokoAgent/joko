@@ -14,7 +14,7 @@ import { createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { OperationService, RemoteHostAuthenticationMode, RemoteHostService, RemoteHostStatus, SshKeyService } from "@joko/contracts";
 import { SshKeyManager, type ResolvedAgentAuthConnectorRequest } from "@joko/remote-ssh";
-import { OperationalStore, VoiceDictionaryPeerStore } from "@joko/store";
+import { OperationalStore, StaleGenerationError, VoiceDictionaryPeerStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -131,6 +131,24 @@ describe("Orchestrator application composition", () => {
     await expect(readCurated(restored.generation)).rejects.toThrow("MCP server is not present in this Pi runtime snapshot.");
     expect(memory.read(targetId, entry.id)).toEqual(entry);
   }, 60_000);
+
+  it("reports a stale startup interaction as operational data corruption before probing a Backend", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-application-stale-interaction-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+    const workspace = join(root, "workspace");
+    await mkdir(workspace);
+    const config = loadConfig({ JOKO_DATA_DIR: join(root, "data"), JOKO_WORKSPACE_ROOT: workspace,
+      JOKO_ALLOW_INSECURE_LOOPBACK: "1", JOKO_LAN_DISCOVERY: "0", JOKO_VOICE_DICTIONARY_LAN_DISCOVERY: "0" });
+    const stale = new StaleGenerationError(1, 2);
+    const dismiss = vi.spyOn(OperationalStore.prototype, "dismissStartupInteractions").mockImplementationOnce(() => { throw stale; });
+    const probe = vi.spyOn(PiBackendAdapter.prototype, "describe");
+    try {
+      await expect(createOrchestratorApplication(config)).rejects.toMatchObject({
+        name: "OperationalStoreCorruptionError", phase: "startup", cause: stale
+      });
+      expect(probe).not.toHaveBeenCalled();
+    } finally { dismiss.mockRestore(); probe.mockRestore(); }
+  });
 
   it("dismisses old interactions before probing and keeps a healthy Backend and the connection service available when Pi initialization fails", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-application-pi-unavailable-"));
