@@ -1810,6 +1810,7 @@ export class MessagingManager {
       if (current === undefined || !current.enabled || current.generation !== generation) return;
       let transport: MessagingTransportPort | undefined;
       let retry = false;
+      let delay = 0;
       try {
         transport = this.#transportFor(current);
         const probe = await transport.probe(signal);
@@ -1840,7 +1841,6 @@ export class MessagingManager {
           const connected = this.#requireWorkerConnection(connectionId, generation);
           await this.#enqueueLifecycleNotice(connected, transport, "connected");
         }
-        attempt = 0;
         await this.#pollConnected(transport, signal);
       } catch (error) {
         if (signal.aborted || this.#closed || isCancelled(error)) return;
@@ -1849,8 +1849,9 @@ export class MessagingManager {
         if (worker?.generation === generation && worker.stopOnInitialConflict
           && error instanceof MessagingTransportError && error.code === "conflict") return;
         if (!retry) return;
+        if (worker?.generation === generation && worker.pollConfirmed) attempt = 0;
         attempt += 1;
-        await abortableDelay(retryDelay(error, attempt, this.#retryDelayMs, current.channel), signal).catch(() => undefined);
+        delay = retryDelay(error, attempt, this.#retryDelayMs, current.channel);
       } finally {
         const worker = this.#workers.get(connectionId);
         if (worker?.generation === generation) {
@@ -1861,6 +1862,7 @@ export class MessagingManager {
           await transport.close?.({ preserveSession: signal.reason === messagingServiceShutdown || (retry && !signal.aborted) }).catch(() => undefined);
         } else await transport?.close?.().catch(() => undefined);
       }
+      if (retry) await abortableDelay(delay, signal).catch(() => undefined);
     }
   }
 

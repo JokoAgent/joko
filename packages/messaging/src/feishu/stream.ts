@@ -154,7 +154,7 @@ export class FeishuStreamClient {
     if (this.#updates.length === 0 && this.#terminalError === undefined) {
       await this.#wait(Math.min(Math.max(input.timeoutSeconds ?? 50, 0), 50) * 1_000, input.signal);
     }
-    if (this.#terminalError !== undefined) throw this.#terminalError;
+    if (this.#terminalError !== undefined && this.#updates.length === 0) throw this.#terminalError;
     const updates = this.#updates.splice(0, 100);
     const nextCursor = updates.at(-1)?.callbackId ?? this.#cursor ?? "connected";
     this.#cursor = nextCursor;
