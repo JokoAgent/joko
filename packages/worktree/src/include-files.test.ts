@@ -3,9 +3,10 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { copyWorktreeIncludeFiles, readWorktreeIncludeMatcher } from "./include-files.js";
+import * as git from "./git.js";
 import { WorktreeOperationControl } from "./operation.js";
 
 const exec = promisify(execFile);
@@ -28,11 +29,78 @@ describe("local worktree include boundaries", () => {
     const { source } = await fixture();
     await writeFile(join(source, ".worktreeinclude"), "/.env\ncache/\n!cache/private/**\nconfig/**\n!extra.json\nsecret**.json\n");
     await writeFile(join(source, ".jokoworktreeinclude"), "extra.json\noutput/**\n");
-    const matches = await readWorktreeIncludeMatcher(source);
+    const matches = (await readWorktreeIncludeMatcher(source))!;
     expect([".env", "cache/item.bin", "sub/cache/item.bin", "config/deep/config.json", "extra.json", "output", "output/item", "secrets.json"].filter(matches))
       .toHaveLength(8);
     for (const key of ["sub/.env", "cache", "cache/private/secret", "config", "sub/config/item", "secret/path.json", "../.env", ".git/config"]) expect(matches(key), key).toBe(false);
   });
+
+  it("skips the Git file inventory when the project has no effective include rules", async () => {
+    const { source, destination, control } = await fixture();
+    const commands = vi.spyOn(git, "runGit");
+    try {
+      await copyWorktreeIncludeFiles(source, destination, control);
+      await writeFile(join(source, ".worktreeinclude"), "  # only a comment\n\n");
+      await writeFile(join(source, ".jokoworktreeinclude"), "  \n");
+      await copyWorktreeIncludeFiles(source, destination, control);
+      expect(commands).not.toHaveBeenCalled();
+    } finally { commands.mockRestore(); }
+  });
+
+  it("copies ordinary and ignored matches while excluding the top-level dependency directory from the Git listing", async () => {
+    const { source, destination, control } = await fixture();
+    await writeFile(join(source, ".gitignore"), "node_modules/\nlocal.txt\nignored.log\n");
+    await writeFile(join(source, ".worktreeinclude"), "*.txt\n");
+    for (const dir of ["node_modules", "nested/node_modules"]) await mkdir(join(source, dir), { recursive: true });
+    const selected = ["local.txt", "notes.txt", "nested/node_modules/module.txt"];
+    for (const key of [...selected, "node_modules/module.txt", "ordinary.log", "ignored.log"]) await writeFile(join(source, key), key);
+    const listed: string[] = [];
+    const run = git.runGit;
+    const commands = vi.spyOn(git, "runGit").mockImplementation(async (...args) => {
+      const result = await run(...args);
+      listed.push(...result.stdout.split("\0"));
+      return result;
+    });
+    try {
+      await copyWorktreeIncludeFiles(source, destination, control);
+      for (const key of selected) expect(await readFile(join(destination, key), "utf8")).toBe(key);
+      await expect(readFile(join(destination, "node_modules/module.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(listed).not.toContain("node_modules/module.txt");
+      expect(listed).not.toContain("ordinary.log");
+      expect(listed).not.toContain("ignored.log");
+    } finally { commands.mockRestore(); }
+  });
+
+  it("copies a selected file across a large Git inventory and protects absent HEAD parents and children", async () => {
+    const { source, destination, control } = await fixture();
+    const name = "résumé-资料.txt";
+    await writeFile(join(source, ".worktreeinclude"), "*.txt\n");
+    await mkdir(join(source, "parent"));
+    for (const path of [name, "parent/child.txt", "shadow.txt"]) await writeFile(join(source, path), path);
+
+    const blob = (await git.runGit(["hash-object", "-w", "--stdin"], source, control, { input: "tracked" })).stdout.trim();
+    await git.runGit(["hash-object", "-w", "--stdin"], destination, control, { input: "tracked" });
+    const record = (path: string) => `100644 ${blob}\t${path}\0`;
+    const inventory = Array.from({ length: 6000 }, (_, index) => `inventory/${"界".repeat(60)}-${index}`);
+    await git.runGit(["update-index", "-z", "--index-info"], source, control, { input: inventory.map(record).join("") });
+    await git.runGit(["update-index", "-z", "--index-info"], destination, control, { input: record("parent") + record("shadow.txt/child") });
+    await exec("git", ["-c", "user.name=Joko Test", "-c", "user.email=test@invalid.example", "commit", "-m", "protected paths"], { cwd: destination, windowsHide: true });
+
+    const seen = new Set<string>();
+    const retained = await git.runGit(["ls-files", "-z"], source, control, { selectOutputPath: path => {
+      seen.add(path);
+      return path === inventory[0];
+    } });
+    expect(seen).toEqual(new Set(inventory));
+    expect(retained.stdout).toBe(`${inventory[0]}\0`);
+    await expect(git.runGit(["ls-files", "-z"], source, control, { selectOutputPath: () => true }))
+      .rejects.toMatchObject({ code: "OUTPUT_LIMIT_EXCEEDED" });
+    await copyWorktreeIncludeFiles(source, destination, control);
+    expect(await readFile(join(destination, name), "utf8")).toBe(name);
+    for (const path of ["parent/child.txt", "shadow.txt"]) {
+      await expect(readFile(join(destination, path))).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  }, 30_000);
 
   it("refuses destination symlink parents and leaves outside files untouched", async () => {
     const { source, destination, outside, control } = await fixture();
