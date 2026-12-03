@@ -135,12 +135,13 @@ export async function createPublicServer(application: OrchestratorApplication, o
     catch (error) { dispose(); throw error; }
   });
   server.addHook("onRequest", async (request, reply) => {
-    if (request.url === "/isolated-surface.html") {
+    const path = request.url.split("?", 1)[0];
+    if (path === "/isolated-surface.html") {
       reply.header("content-security-policy", "sandbox allow-scripts; object-src 'none'; form-action 'none'");
       reply.header("cache-control", "no-store"); reply.header("x-content-type-options", "nosniff");
       return;
     }
-    if (/^\/mcp-apps\/(?:proxy|resource|bridge)\/[a-f0-9]{64}$/u.test(request.url)) {
+    if (path !== undefined && /^\/mcp-apps\/(?:proxy|resource|bridge)\/[a-f0-9]{64}$/u.test(path)) {
       reply.header("cross-origin-resource-policy", "cross-origin");
       reply.header("x-content-type-options", "nosniff");
       reply.header("referrer-policy", "no-referrer");
@@ -164,7 +165,7 @@ export async function createPublicServer(application: OrchestratorApplication, o
     reply.header("permissions-policy", "camera=(), microphone=(self), geolocation=()");
     // The sandbox bootstrap has an opaque initiator even when its URL is on the
     // trusted UI origin. Its public, immutable boot script must be loadable there.
-    reply.header("cross-origin-resource-policy", request.url === "/isolated-surface.js" ? "cross-origin" : "same-site");
+    reply.header("cross-origin-resource-policy", path === "/isolated-surface.js" ? "cross-origin" : "same-site");
     reply.header(
       "content-security-policy",
       ORCHESTRATOR_WEB_CONTENT_SECURITY_POLICY
