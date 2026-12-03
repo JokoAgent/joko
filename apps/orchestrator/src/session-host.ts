@@ -14320,7 +14320,7 @@ export class SessionHost {
         this.#store.setSetting("service", sessionId, WORKER_WORKSPACE_BINDING_KEY, workerWorkspace);
         preparedWorkerSessionId = sessionId;
       }
-      if (nativeStart.kind === "new" && !("provisionalDraftId" in input && input.provisionalDraftId) && input.worktree === undefined && !target.descriptor.managed &&
+      if (nativeStart.kind === "new" && !("provisionalDraftId" in input && input.provisionalDraftId) && input.worktree === undefined && workerWorkspace === undefined && !target.descriptor.managed &&
           target.descriptor.remoteWorkspace === undefined && this.#prepareProjectGit !== undefined) {
         const assertCurrent = (): void => {
           this.#assertOpen();
