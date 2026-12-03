@@ -3129,7 +3129,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     runtime.defaultCollaborationMarkerPending = !enabled;
   }
 
-  async readAccount(refreshToken = false): Promise<CodexAccountSnapshot> {
+  async readAccount(refreshToken = false, signal?: AbortSignal): Promise<CodexAccountSnapshot> {
+    signal?.throwIfAborted();
     let observationEpoch = this.#nativeAuthenticationEpoch;
     let replacementEvidenceEpoch: number | undefined;
     try {
@@ -3138,7 +3139,9 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       replacementEvidenceEpoch = this.#nativeAuthenticationLogoutCompletedEpoch === observationEpoch
         ? observationEpoch
         : undefined;
-      const response = await this.#host.request("account/read", { refreshToken });
+      signal?.throwIfAborted();
+      const response = await this.#host.request("account/read", { refreshToken }, { signal });
+      signal?.throwIfAborted();
       const record = objectValue(response.value, "account read result");
       const account = record["account"];
       const requiresAuthentication = record["requiresOpenaiAuth"] === true;
@@ -3147,6 +3150,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       if (!codexAccountModelsAvailable(snapshot.authenticationState)) this.#models = [];
       return snapshot;
     } catch (error) {
+      signal?.throwIfAborted();
       if (observationEpoch === this.#nativeAuthenticationEpoch
         && replacementEvidenceEpoch === this.#nativeAuthenticationLogoutCompletedEpoch) {
         this.#account = undefined;
@@ -3188,17 +3192,18 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   async captureNativeSubscriptionAuthority(providerId: string, signal?: AbortSignal): Promise<NativeSubscriptionAuthority | undefined> {
     const source = await this.#localSubscriptionSource(providerId, signal);
     if (!source) return undefined;
+    const assertCurrent = () => { signal?.throwIfAborted(); source.assertCurrent(); };
     const account = await readCodexOwnedAuthentication(source.home, source.environmentApiKey);
-    source.assertCurrent();
-    return account.kind === "chatgpt" ? { accountKey: codexSubscriptionAccountKey(this.id, providerId, account.principal), assertCurrent: source.assertCurrent } : undefined;
+    assertCurrent();
+    return account.kind === "chatgpt" ? { accountKey: codexSubscriptionAccountKey(this.id, providerId, account.principal), assertCurrent } : undefined;
   }
 
   async captureSubscriptionFingerprint(providerId: string, audience: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
-    const source = await this.#localSubscriptionSource(providerId);
+    const source = await this.#localSubscriptionSource(providerId, signal);
     signal?.throwIfAborted();
     if (!source) return undefined;
-    const account = await this.readAccount(false); signal?.throwIfAborted(); source.assertCurrent();
+    const account = await this.readAccount(false, signal); source.assertCurrent();
     if (account.authMode !== "chatgpt" || !account.authenticated) return undefined;
     const proof = await captureCodexSubscriptionFingerprint(source.home, source.environmentApiKey, audience, () => {
       source.assertCurrent();
@@ -3213,9 +3218,9 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     signal?.throwIfAborted();
     const epoch = this.#nativeAuthenticationEpoch, loginEpoch = this.#accountUsageLoginEpoch;
     const generation = await this.#ensureLocalHostStarted(), host = this.#host;
+    signal?.throwIfAborted();
     const assertCurrent = () => {
       this.#assertOpen();
-      signal?.throwIfAborted();
       this.#assertNativeAuthenticationAdmission(epoch);
       if (host !== this.#host || !host.isActiveGeneration(generation) || loginEpoch !== this.#accountUsageLoginEpoch
         || this.#accountUsageLoginRequests > 0 || this.#account?.authenticationState === "pending") throw nativeAuthenticationObservationStale();
@@ -3307,7 +3312,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         });
         assertDispatch();
         const images = nativeTextInferenceImages(input);
-        if (images.length && !this.#models.some(candidate => candidate.providerId === input.providerId && candidate.modelId === model && candidate.supportsImages)) throw new Error("The selected model does not accept images.");
+        if (images.length && !this.#models.some(candidate => candidate.providerId === this.#providerId && candidate.modelId === model && candidate.supportsImages)) throw new Error("The selected model does not accept images.");
         const dispatched = await host.request("turn/start", { threadId, input: [{ type: "text", text: input.user }, ...images.map(image => ({ type: "image", url: `data:${image.mimeType};base64,${Buffer.from(image.data).toString("base64")}` }))] },
           { signal, mutation: true, beforeDispatch: assertDispatch });
         const startedTurn = objectValue(objectValue(dispatched.value, "temporary text turn")["turn"]!, "temporary text turn");

@@ -116,8 +116,7 @@ export class NativeQueryUsage {
     const fastMode = speed === "fast" ? true : speed === "standard" ? false : request.fastMode;
     if (request.epoch !== this.#epoch || typeof fastMode !== "boolean" || this.#closed.size >= 4096
       || speed !== undefined && speed !== null && speed !== "fast" && speed !== "standard"
-      || tier !== undefined && tier !== null && tier !== "standard"
-      || ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].some(key => counter(request.usage[key]) === undefined)) return;
+      || tier !== undefined && tier !== null && tier !== "standard") return;
     const cache = record(request.usage["cache_creation"]), oneHour = counter(cache?.["ephemeral_1h_input_tokens"]), fiveMinutes = counter(cache?.["ephemeral_5m_input_tokens"]);
     const cacheWrite1hTokens = tokens.cacheWriteTokens === 0 ? 0
       : oneHour !== undefined && fiveMinutes !== undefined && oneHour + fiveMinutes === tokens.cacheWriteTokens ? oneHour : undefined;

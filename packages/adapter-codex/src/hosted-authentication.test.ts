@@ -43,6 +43,7 @@ describe("original native account authority", () => {
     const original = await capture();
     const request = new AbortController(), retained = await f.adapter.captureSubscriptionFingerprint("openai", audience, request.signal);
     request.abort(); expect(() => retained!.assertCurrent()).not.toThrow();
+    await expect(f.adapter.captureSubscriptionFingerprint("openai", audience, request.signal)).rejects.toMatchObject({ name: "AbortError" });
     expect(original?.fingerprint).toBe(subscriptionFingerprint(audience, "openai-chatgpt", subscriptionPrincipal("owned-user", "owned-account")!));
     expect((await f.adapter.captureSubscriptionFingerprint("openai", "another-pair"))?.fingerprint).not.toBe(original?.fingerprint);
     expect(await f.adapter.captureSubscriptionFingerprint("unknown-provider", audience)).toBeUndefined();
