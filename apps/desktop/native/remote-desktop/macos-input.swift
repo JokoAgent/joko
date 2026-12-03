@@ -219,7 +219,18 @@ if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--lock-scree
   exit(2)
 }
 
-guard CommandLine.arguments.count == 1 || CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] else { exit(2) }
+let inputArguments = Array(CommandLine.arguments.dropFirst())
+let windowScope: HandoffConfine?
+if inputArguments.first == "--window" {
+  guard inputArguments.count == 3,
+    let window = UInt32(inputArguments[1]), window > 0,
+    let pid = Int32(inputArguments[2]), pid > 0 else { exit(2) }
+  windowScope = HandoffConfine(window: window, pid: pid)
+} else {
+  guard inputArguments.isEmpty || ["--privacy-input", "--handoff", "--handoff-qr", "--request-permission"]
+    .contains(where: { inputArguments == [$0] }) else { exit(2) }
+  windowScope = nil
+}
 guard unlockedSession() else { print("locked"); fflush(stdout); exit(2) }
 struct PrivacyInputGate {
   var phase = 0
@@ -777,10 +788,7 @@ func handoffDetectQr(_ data: Data) -> [[String: Any]] {
 }
 
 #if !DESKTOP_INPUT_TEST
-if CommandLine.arguments.contains("--check") {
-  print(AXIsProcessTrusted() ? "ready" : "permission"); exit(0)
-}
-if CommandLine.arguments == [CommandLine.arguments[0], "--handoff-qr"] {
+if inputArguments == ["--handoff-qr"] {
   // One photographed window (JPEG) on stdin: its byte length on a line, then the bytes. Main keeps
   // stdin open (closing it would fail the caller check), so the length marks the end. The reply says
   // only what QR codes it shows.
@@ -802,16 +810,16 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--handoff-qr"] {
     if count <= 0 { break }
     data.append(chunk, count: count)
   }
-  guard data.count == length, let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-    !(session["CGSSessionScreenIsLocked"] as? Bool ?? false) else { handoffRespond(["error": "unavailable"]) }
+  guard data.count == length, inputCaller.code() != nil else { handoffRespond(["error": "unavailable"]) }
+  guard unlockedSession() else { handoffRespond(["error": "locked"]) }
   handoffRespond(["codes": handoffDetectQr(data)])
 }
-if CommandLine.arguments == [CommandLine.arguments[0], "--request-permission"] {
+if inputArguments == ["--request-permission"] {
   let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
   print(AXIsProcessTrustedWithOptions(options) ? "ready" : "permission"); exit(0)
 }
 guard AXIsProcessTrusted() else { print("permission"); fflush(stdout); exit(2) }
-if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
+if inputArguments == ["--handoff"] {
   // A single bounded request; values stay on stdin and are never echoed.
   var bytes: [UInt8] = []
   while bytes.count <= 65536 {
@@ -820,11 +828,11 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
     if byte == 10 { break }
     bytes.append(byte)
   }
-  guard bytes.count <= 65536, let request = try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any],
-    let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { handoffRespond(["error": "unavailable"]) }
+  let request = bytes.count <= 65536 ? (try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any]) : nil
   bytes.withUnsafeMutableBufferPointer { buffer in for i in buffer.indices { buffer[i] = 0 } }
-  // A locked screen is never read or typed into; the owner unlocks the computer first.
-  if session["CGSSessionScreenIsLocked"] as? Bool ?? false { handoffRespond(["error": "locked"]) }
+  guard let request, inputCaller.code() != nil else { handoffRespond(["error": "unavailable"]) }
+  guard unlockedSession() else { handoffRespond(["error": "locked"]) }
+  guard AXIsProcessTrusted() else { handoffRespond(["error": "permission"]) }
   switch request["op"] as? String {
   case "windows": handoffRespond(handoffWindowList())
   case "snapshot": handoffRespond(handoffSnapshot(request))
@@ -837,7 +845,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
   default: handoffRespond(["error": "invalid"])
   }
 }
-if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
+if inputArguments == ["--privacy-input"] {
   var heartbeat = Date()
   var previousApp: NSRunningApplication?
   let events: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp,
@@ -1074,12 +1082,7 @@ func applyEvent(_ event: [String: Any]) {
   }
 }
 
-if CommandLine.arguments.contains("--window") {
-  guard CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--window",
-    let window = UInt32(CommandLine.arguments[2]), window > 0,
-    let pid = Int32(CommandLine.arguments[3]), pid > 0 else { exit(2) }
-  confine = HandoffConfine(window: window, pid: pid)
-}
+confine = windowScope
 print("ready"); fflush(stdout)
 let watchdog = DispatchSource.makeTimerSource(queue: .global())
 watchdog.schedule(deadline: .now() + 1, repeating: 1)
