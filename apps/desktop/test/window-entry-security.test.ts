@@ -14,6 +14,8 @@ import {
   isAllowedDesktopAppEntrySearch,
   isAllowedExtensionWindowNavigation,
   extensionWindowEntryUrl,
+  globalVoiceOverlayEntryUrl,
+  isAllowedGlobalVoiceOverlayNavigation,
   isAllowedMainFrameNavigation,
   isAllowedPackagedBundleResource,
   isAllowedPartnerWindowNavigation,
@@ -27,6 +29,23 @@ import {
 import { remoteDesktopViewerEntryUrl, isAllowedRemoteDesktopViewerNavigation } from "../src/security.js";
 
 describe("trusted auxiliary window entries", () => {
+  it("serves the packaged voice overlay and confines navigation to its own entry", () => {
+    const policy = createNavigationPolicy(resolve("dist/web/index.html"));
+    const entry = globalVoiceOverlayEntryUrl("joko://app/index.html?discard=1#/tasks/example");
+    expect(entry).toBe("joko://app/index.html?globalVoiceOverlay=1");
+    expect(isAllowedPackagedBundleResource(entry, policy)).toBe(true);
+    expect(isAllowedGlobalVoiceOverlayNavigation(entry, policy)).toBe(true);
+    expect(isAllowedPrimaryWindowNavigation(entry, policy)).toBe(false);
+    for (const mismatch of [entry + "&globalVoiceOverlay=1", entry + "#/tasks/example", entry.replace("index.html", "other.html")]) {
+      expect(isAllowedGlobalVoiceOverlayNavigation(mismatch, policy)).toBe(false);
+      expect(isAllowedPackagedBundleResource(mismatch, policy)).toBe(false);
+    }
+
+    const dev = createNavigationPolicy(resolve("dist/web/index.html"), "http://127.0.0.1:4319/app");
+    expect(isAllowedGlobalVoiceOverlayNavigation("http://127.0.0.1:4319/app?globalVoiceOverlay=1", dev)).toBe(true);
+    expect(isAllowedGlobalVoiceOverlayNavigation("http://127.0.0.1:4319/other?globalVoiceOverlay=1", dev)).toBe(false);
+  });
+
   it("loads the standalone remote viewer with a dedicated query and rejects primary or mixed entries", () => {
     const policy = createNavigationPolicy(resolve("dist/web/index.html"));
     const entry = remoteDesktopViewerEntryUrl("joko://app/index.html?old=1#/tasks/example");
