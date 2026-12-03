@@ -98,7 +98,7 @@ export async function resolveWorktreeSource(
     for (const remote of orderedRemotes) {
       try {
         const response = await runGit(
-          ["ls-remote", "--symref", remote, "HEAD"],
+          ["ls-remote", "--symref", "--", remote, "HEAD"],
           detection.repositoryRoot,
           control,
           {
@@ -112,6 +112,7 @@ export async function resolveWorktreeSource(
           [
             "fetch",
             "--quiet",
+            "--",
             remote,
             `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`
           ],

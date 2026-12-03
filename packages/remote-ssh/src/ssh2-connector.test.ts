@@ -104,7 +104,7 @@ describe("Ssh2ResolvedAgentAuthConnector", () => {
     expect([exitCode, exitSignal]).toEqual([0, null]);
     expect(await stdout).toBe("request\n");
     expect(server.commands[1]).toBe(
-      "cd -- '/workspace' && env 'SAFE_VALUE=a b' exec '/opt/runtime bin/node' 'rpc' 'one'\"'\"'arg'"
+      "cd -- '/workspace' && exec env 'SAFE_VALUE=a b' '/opt/runtime bin/node' 'rpc' 'one'\"'\"'arg'"
     );
 
     await connection.close();

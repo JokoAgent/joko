@@ -1137,7 +1137,7 @@ function processCommand(request: RemoteProcessStartRequest): string {
     }
   }
   const envPrefix = environment.length === 0 ? "" : `env ${environment.join(" ")} `;
-  return `cd -- ${quotePosix(cwd)} && ${envPrefix}exec ${quotePosix(executable)}${args.length === 0 ? "" : ` ${args.join(" ")}`}`;
+  return `cd -- ${quotePosix(cwd)} && exec ${envPrefix}${quotePosix(executable)}${args.length === 0 ? "" : ` ${args.join(" ")}`}`;
 }
 
 function statProjection(stats: Stats): RemoteFileStat {
