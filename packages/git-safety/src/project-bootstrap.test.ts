@@ -55,6 +55,19 @@ describe("ProjectGitBootstrap", () => {
     expect((await fixtureRunner.run(root, ["status", "--porcelain"])).stdout).toBe(status);
   });
 
+  it("uses a command-local identity when Git has no configured author or committer", async () => {
+    const root = await directory();
+    const withoutIdentity: GitCommandRunner = {
+      run: (workingDirectory, args, options) => runner.run(workingDirectory, ["-c", "user.useConfigOnly=true", ...args], {
+        ...options,
+        environment: { GIT_CONFIG_GLOBAL: join(root, "no-global-config"), GIT_CONFIG_NOSYSTEM: "1",
+          GIT_AUTHOR_NAME: "", GIT_AUTHOR_EMAIL: "", GIT_COMMITTER_NAME: "", GIT_COMMITTER_EMAIL: "", ...options?.environment }
+      })
+    };
+    expect(await new ProjectGitBootstrap(withoutIdentity).ensure(input(root))).toMatchObject({ status: "initialized" });
+    expect((await runner.run(root, ["show", "-s", "--format=%an <%ae>", "HEAD"])).stdout.trim()).toBe("Joko <bootstrap@joko.invalid>");
+  }, 30_000);
+
   it("leaves non-empty projects and linked metadata untouched", async () => {
     const root = await directory();
     await writeFile(join(root, "user.txt"), "keep");

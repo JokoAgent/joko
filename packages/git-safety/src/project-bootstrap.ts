@@ -90,11 +90,19 @@ export class ProjectGitBootstrap {
         try {
           const hooks = join(temporaryRoot, "hooks");
           await mkdir(hooks, { mode: 0o700 });
-          const environment = { GIT_INDEX_FILE: join(temporaryRoot, "index") };
+          const environment: Record<string, string> = { GIT_INDEX_FILE: join(temporaryRoot, "index") };
           const isolation = ["-c", `core.hooksPath=${hooks.replaceAll("\\", "/")}`,
             "-c", "core.fsmonitor=", "-c", "core.useBuiltinFSMonitor=false", "-c", "commit.gpgsign=false"];
           await assertDirectory();
           await this.runner.run(canonical, [...isolation, "read-tree", "--empty"], { environment });
+          for (const role of ["AUTHOR", "COMMITTER"] as const) {
+            try { await this.runner.run(canonical, ["var", `GIT_${role}_IDENT`]); }
+            catch (error) {
+              if (!(error instanceof GitCommandError) || error.timedOut || error.outputOverflow || error.exitCode !== 128) throw error;
+              environment[`GIT_${role}_NAME`] = "Joko";
+              environment[`GIT_${role}_EMAIL`] = "bootstrap@joko.invalid";
+            }
+          }
           await assertDirectory();
           await this.runner.run(canonical, [...isolation, "commit", "--no-gpg-sign", "--allow-empty", "-m", "Initialize project snapshot"], { environment });
           await assertDirectory();
