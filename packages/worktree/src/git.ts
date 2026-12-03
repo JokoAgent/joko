@@ -18,6 +18,8 @@ export interface GitResult {
 export interface GitRunOptions {
   readonly timeoutCapMs?: number;
   readonly expectedExitCodes?: readonly number[];
+  /** For NUL-delimited Git listings, retain only selected paths in the bounded result. */
+  readonly selectOutputPath?: (path: string) => boolean;
   /** Optional inactivity budget within the existing whole-operation deadline. */
   readonly idleTimeoutMs?: number;
   readonly environment?: Readonly<Record<string, string>>;
@@ -83,6 +85,9 @@ export async function runGit(
   }
 
   const transaction = options.refTransaction;
+  if (transaction !== undefined && options.selectOutputPath !== undefined) {
+    throw new WorktreeServiceError("INVALID_ARGUMENT", "A Git reference transaction cannot return a path listing.");
+  }
   if (transaction !== undefined && options.input !== undefined) {
     throw new WorktreeServiceError("INVALID_ARGUMENT", "A Git reference transaction already owns the input stream.");
   }
@@ -114,6 +119,7 @@ export async function runGit(
 
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
+    let partialPath: Buffer = Buffer.alloc(0);
     let outputBytes = 0;
     let settled = false;
     let terminationError: WorktreeServiceError | undefined;
@@ -147,17 +153,13 @@ export async function runGit(
       }, TERMINATION_SETTLE_MS);
       settleTimer.unref();
     };
+    const exceedOutputLimit = (): void => terminate(new WorktreeServiceError(
+      "OUTPUT_LIMIT_EXCEEDED", "Git output exceeded its safe limit.", { maximumBytes: MAXIMUM_GIT_OUTPUT_BYTES }
+    ));
     const collect = (target: Buffer[], chunk: Buffer): void => {
       resetIdleTimer();
       outputBytes += chunk.byteLength;
-      if (outputBytes > MAXIMUM_GIT_OUTPUT_BYTES) {
-        terminate(new WorktreeServiceError(
-          "OUTPUT_LIMIT_EXCEEDED",
-          "Git output exceeded its safe limit.",
-          { maximumBytes: MAXIMUM_GIT_OUTPUT_BYTES }
-        ));
-        return;
-      }
+      if (outputBytes > MAXIMUM_GIT_OUTPUT_BYTES) return exceedOutputLimit();
       target.push(chunk);
     };
     const abort = (): void => terminate(new WorktreeServiceError("ABORTED", "The worktree operation was aborted."));
@@ -173,7 +175,30 @@ export async function runGit(
     timeoutTimer.unref();
     resetIdleTimer();
 
+    const collectPaths = (chunk: Buffer, select: (path: string) => boolean): void => {
+      resetIdleTimer();
+      const bytes = partialPath.length ? Buffer.concat([partialPath, chunk]) : chunk;
+      const selected: Buffer[] = [];
+      let start = 0;
+      for (let end = bytes.indexOf(0); end !== -1; end = bytes.indexOf(0, start)) {
+        if (end - start + 1 > MAXIMUM_GIT_OUTPUT_BYTES) return exceedOutputLimit();
+        if (select(bytes.toString("utf8", start, end))) {
+          selected.push(bytes.subarray(start, end + 1));
+        }
+        start = end + 1;
+      }
+      if (bytes.length - start > MAXIMUM_GIT_OUTPUT_BYTES) return exceedOutputLimit();
+      // Copy selected records together without retaining discarded parts of this chunk.
+      if (selected.length) collect(stdout, Buffer.concat(selected));
+      partialPath = Buffer.from(bytes.subarray(start));
+    };
     stdoutStream.on("data", (chunk: Buffer) => {
+      if (settled || terminationError !== undefined) return;
+      if (options.selectOutputPath !== undefined) {
+        try { collectPaths(chunk, options.selectOutputPath); }
+        catch { terminate(new WorktreeServiceError("GIT_FAILED", "Git path selection failed.")); }
+        return;
+      }
       collect(stdout, chunk);
       if (transaction === undefined || stdinStream === null || transactionPrepared || terminationError !== undefined
         || !/^prepare: ok\r?$/mu.test(Buffer.concat(stdout).toString("utf8"))) return;
@@ -207,6 +232,10 @@ export async function runGit(
       }
       if (code === null || (code !== 0 && !options.expectedExitCodes?.includes(code))) {
         finish(() => reject(new GitCommandError("Git command failed.", stderrText, code)));
+        return;
+      }
+      if (partialPath.length > 0) {
+        finish(() => reject(new GitCommandError("Git returned an incomplete path listing.", stderrText, code)));
         return;
       }
       if (transaction !== undefined && !/^commit: ok\r?$/mu.test(stdoutText)) {

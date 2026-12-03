@@ -6,13 +6,13 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { WorktreeServiceError } from "./errors.js";
 import { runGit } from "./git.js";
-import type { WorktreeOperationControl } from "./operation.js";
+import { MAXIMUM_WORKTREE_OPERATION_TIMEOUT_MS, type WorktreeOperationControl } from "./operation.js";
 
 type Matcher = (path: string) => boolean;
 const RULE_FILES = [".jokoworktreeinclude", ".worktreeinclude"] as const;
 
 /** The two project-owned rule files independently select untracked local files. */
-export async function readWorktreeIncludeMatcher(root: string): Promise<Matcher> {
+export async function readWorktreeIncludeMatcher(root: string): Promise<Matcher | undefined> {
   const matchers: Matcher[] = [];
   for (const name of RULE_FILES) {
     let handle;
@@ -24,17 +24,19 @@ export async function readWorktreeIncludeMatcher(root: string): Promise<Matcher>
       }
       const lines = (await handle.readFile("utf8")).split(/\r?\n/u).map(line => line.trim())
         .filter(line => line !== "" && !line.startsWith("#"));
-      matchers.push(name === ".worktreeinclude" ? gitignoreMatcher(lines) : globMatcher(lines));
+      if (lines.length > 0) matchers.push(name === ".worktreeinclude" ? gitignoreMatcher(lines) : globMatcher(lines));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     } finally { await handle?.close(); }
   }
+  if (matchers.length === 0) return undefined;
   return path => safeRelativePath(path) && matchers.some(matches => matches(path));
 }
 
 function safeRelativePath(path: string): boolean {
+  const foldCase = process.platform === "win32" || process.platform === "darwin";
   return path !== "" && !isAbsolute(path) && !path.includes("\\") && !path.includes("\0")
-    && !path.split("/").some(part => part === ".." || part === ".git" || part === "");
+    && !path.split("/").some(part => part === ".." || (foldCase ? part.toLowerCase() : part) === ".git" || part === "");
 }
 
 function gitignoreGlob(pattern: string): RegExp {
@@ -98,6 +100,20 @@ function inside(root: string, path: string): boolean {
   return key === "" || !isAbsolute(key) && key !== ".." && !key.startsWith(`..${sep}`);
 }
 
+function* pathAndParents(path: string): Iterable<string> {
+  for (;;) {
+    yield path;
+    const slash = path.lastIndexOf("/");
+    if (slash < 0) return;
+    path = path.slice(0, slash);
+  }
+}
+
+function firstPathInSet(path: string, paths: ReadonlySet<string>): string | undefined {
+  for (const prefix of pathAndParents(path)) if (paths.has(prefix)) return prefix;
+  return undefined;
+}
+
 async function ordinaryParents(root: string, path: string, create: boolean): Promise<void> {
   let current = root;
   for (const segment of relative(root, dirname(path)).split(sep).filter(Boolean)) {
@@ -112,20 +128,41 @@ async function ordinaryParents(root: string, path: string, create: boolean): Pro
 
 /** Copy only new paths, never index entries, destination HEAD files or symlink parents. */
 export async function copyWorktreeIncludeFiles(source: string, destination: string, control: WorktreeOperationControl): Promise<void> {
+  control.check();
   const matches = await readWorktreeIncludeMatcher(source);
-  const tracked = [
-    ...(await runGit(["ls-files", "-z"], source, control)).stdout.split("\0"),
-    ...(await runGit(["ls-tree", "-r", "-z", "--name-only", "HEAD"], destination, control)).stdout.split("\0")
-  ].filter(Boolean);
-  const candidates = new Set([
-    ...(await runGit(["ls-files", "--others", "--exclude-standard", "-z"], source, control)).stdout.split("\0"),
-    ...(await runGit(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], source, control)).stdout.split("\0")
-  ]);
+  control.check();
+  if (!matches) return;
+  const candidates = new Set<string>();
+  const listingOptions = {
+    selectOutputPath: matches,
+    timeoutCapMs: MAXIMUM_WORKTREE_OPERATION_TIMEOUT_MS,
+    environment: { GIT_LITERAL_PATHSPECS: "0", GIT_ICASE_PATHSPECS: "0" }
+  };
+  // Lists share the operation deadline and have independent retained-output limits.
+  for (const flags of [[], ["--ignored"]]) {
+    const listing = await runGit(["ls-files", "--others", ...flags, "--exclude-standard", "-z", "--", ":(top,exclude)node_modules"],
+      source, control, listingOptions);
+    for (const key of listing.stdout.split("\0")) if (key) candidates.add(key);
+  }
+  if (!candidates.size) return;
+  const candidatesAndParents = new Set<string>();
+  for (const key of candidates) {
+    for (const path of pathAndParents(key)) candidatesAndParents.add(path);
+  }
+  const protectedPaths = new Set<string>();
+  // One existing index or HEAD entry suffices to protect a path, its parent or its descendants.
+  const selectConflict = (tracked: string): boolean => {
+    const conflict = candidatesAndParents.has(tracked) ? tracked : firstPathInSet(tracked, candidates);
+    if (conflict === undefined || protectedPaths.has(conflict)) return false;
+    protectedPaths.add(conflict);
+    return true;
+  };
+  await runGit(["ls-files", "-z"], source, control, { ...listingOptions, selectOutputPath: selectConflict });
+  await runGit(["ls-tree", "-r", "-z", "--name-only", "HEAD"], destination, control, { ...listingOptions, selectOutputPath: selectConflict });
   const sourceRoot = await realpath(source), destinationRoot = await realpath(destination);
   for (const key of candidates) {
     control.check();
-    if (!matches(key) || key.split("/")[0] === "node_modules" || tracked.some(path =>
-      path === key || key.startsWith(`${path}/`) || path.startsWith(`${key}/`))) continue;
+    if (firstPathInSet(key, protectedPaths) !== undefined) continue;
     const from = resolve(sourceRoot, key), to = resolve(destinationRoot, key);
     if (!inside(sourceRoot, from) || !inside(destinationRoot, to)) throw new WorktreeServiceError("PATH_UNSAFE", "A worktree include path escaped its root.");
     await ordinaryParents(sourceRoot, from, false);

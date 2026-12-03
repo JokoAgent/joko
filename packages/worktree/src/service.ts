@@ -1286,7 +1286,7 @@ export class EphemeralWorktreeService {
     const [baseIncludes, checkoutIncludes] = await Promise.all([
       readWorktreeIncludeMatcher(entry.repositoryRoot), readWorktreeIncludeMatcher(entry.path)
     ]);
-    if (ignored.some(path => !baseIncludes(path) && !checkoutIncludes(path))) {
+    if (ignored.some(path => !baseIncludes?.(path) && !checkoutIncludes?.(path))) {
       if (requireDerivableContent) throw new WorktreeServiceError("SESSION_CONFLICT",
         "The source checkout contains ignored files outside its worktree include rules.");
       return undefined;
