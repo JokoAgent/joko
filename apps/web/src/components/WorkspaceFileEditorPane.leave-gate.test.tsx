@@ -14,6 +14,32 @@ vi.mock("./WorkspaceTextEditor.js", async () => {
   }) };
 });
 
+it("keeps the incoming conflict and draft available after a failed overwrite", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const ref = createRef<WorkspaceFileEditorPaneHandle>();
+  const save = vi.fn(async () => ({ revision: "saved" })).mockRejectedValueOnce(new Error("Write failed"));
+  const host = document.body.appendChild(document.createElement("div")); root = createRoot(host);
+  const render = (revision: string, text: string) => root!.render(<WorkspaceFileEditorPane ref={ref}
+    file={{ path: "note.txt", revision, text }} labels={labels} onSave={save} />);
+  await act(async () => render("original", "Original"));
+  const editor = host.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "Draft");
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => render("external", "Changed on disk"));
+  const overwrite = () => [...host.querySelectorAll("button")].find(button => button.textContent?.trim() === "Overwrite")!;
+  await act(async () => overwrite().click());
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Write failed");
+  expect(ref.current?.getValue()).toBe("Draft");
+  expect(ref.current?.isDirty()).toBe(true);
+  await act(async () => overwrite().click());
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenNthCalledWith(2, expect.objectContaining({ expectedRevision: "external", text: "Draft" }));
+  expect(ref.current?.isDirty()).toBe(false);
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
 let root: Root | undefined;
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; document.body.replaceChildren(); vi.unstubAllGlobals(); });
 

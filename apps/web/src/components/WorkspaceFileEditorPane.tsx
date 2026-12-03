@@ -183,17 +183,25 @@ export const WorkspaceFileEditorPane = forwardRef<WorkspaceFileEditorPaneHandle,
     onTextChange?.(editorTextRef.current, workspaceFileEditorDirty(reconciled.baseline, editorTextRef.current));
   }, [file.path, file.revision, file.text, onExternalConflict, onTextChange]);
 
-  const save = useCallback(async (): Promise<boolean> => {
+  const save = useCallback(async (overwrite?: WorkspaceFileEditorBaseline): Promise<boolean> => {
     if (saveDisabled || savingRef.current) return false;
-    const currentBaseline = baselineRef.current;
+    const currentBaseline = overwrite ?? baselineRef.current;
     const currentText = editorTextRef.current;
     const draft = prepareWorkspaceFileSave(currentBaseline, currentText, pendingSave.current);
     if (draft === undefined) {
+      if (overwrite) {
+        baselineRef.current = overwrite;
+        pendingSave.current = undefined;
+        setBaseline(overwrite);
+        setIncomingConflict(undefined);
+        setConflictDismissed(false);
+        onTextChange?.(currentText, false);
+      }
       setSaveError(undefined);
       return true;
     }
     pendingSave.current = draft;
-    if (reconnectDraft) reconnectDraft.current = { baseline: currentBaseline, editorText: currentText, pendingSave: draft };
+    if (reconnectDraft) reconnectDraft.current = { baseline: baselineRef.current, editorText: currentText, pendingSave: draft };
     savingRef.current = true;
     setSaving(true);
     setSaveError(undefined);
@@ -251,12 +259,8 @@ export const WorkspaceFileEditorPane = forwardRef<WorkspaceFileEditorPaneHandle,
 
   const overwriteIncoming = useCallback(async (): Promise<void> => {
     if (saveDisabled || incomingConflict === undefined) return;
-    baselineRef.current = incomingConflict;
-    setBaseline(incomingConflict);
-    setIncomingConflict(undefined);
     setConflictDismissed(false);
-    setSaveError(undefined);
-    await save();
+    await save(incomingConflict);
   }, [incomingConflict, save, saveDisabled]);
 
   useImperativeHandle(forwardedRef, () => ({
@@ -406,7 +410,7 @@ export const WorkspaceFileEditorPane = forwardRef<WorkspaceFileEditorPaneHandle,
       {incomingConflict !== undefined && <div>
         <Button tone="ghost" onClick={() => { setConflictDismissed(true); setSaveError(undefined); }}>{labels.keepEditing}</Button>
         <Button tone="secondary" onClick={discardLocalChanges}><RotateCcw aria-hidden="true" />{labels.reloadDisk}</Button>
-        <Button tone="danger" disabled={saveDisabled} onClick={() => { void overwriteIncoming(); }}><Save aria-hidden="true" />{labels.overwriteDisk}</Button>
+        <Button tone="danger" disabled={saveDisabled || saving} onClick={() => { void overwriteIncoming(); }}><Save aria-hidden="true" />{labels.overwriteDisk}</Button>
       </div>}
     </div>}
     <WorkspaceTextEditor
