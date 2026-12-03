@@ -166,7 +166,7 @@ class SetupProviderCredentialTransferOwner {
       async install(provider, metadata, references, control) {
         const config = receivingConfiguration(provider, metadata, references);
         const entry = routes.validate(config);
-        await host.providers.upsertConfiguration(entry, { createOnly: true, commitCatalog: control.commitCatalog, stillActive() {
+        await host.providers.upsertConfiguration(entry, { createOnly: true, commitCatalog: control.commitCatalog, importedCredentialReferences: references, stillActive() {
           control.assertCurrent(); routes.validate(config); return true;
         } });
         await routes.refresh(config.providerId, new Set(config.runtimes.map(runtime => runtime.backendId)));

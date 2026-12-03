@@ -5187,8 +5187,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
         catch { throw new ConnectError("The Provider preview key does not match this connection and route.", Code.FailedPrecondition); }
       } else if (auth.case === "savedCredential" && credentials !== undefined) {
         reserveAllProviderCredentialSurfaces(dependencies);
-        saved = credentials.list({ kind: "api_key" }).find(item => item.credentialReferenceId === auth.value.credentialReferenceId);
-        if (!saved?.configured || auth.value.credentialOrigin !== endpoint.origin) throw new ConnectError("The saved API key is unavailable for this origin.", Code.FailedPrecondition);
+        saved = credentials.findUserCredential(auth.value.credentialReferenceId);
+        if (!saved?.configured || saved.kind !== "api_key" || auth.value.credentialOrigin !== endpoint.origin
+          || !dependencies.providers?.canPreviewWithSavedApiKey(saved.credentialReferenceId, endpoint.origin)) {
+          throw new ConnectError("The saved API key is unavailable for this origin.", Code.FailedPrecondition);
+        }
         apiKey = credentials.resolve(saved.credentialReferenceId);
       } else if (auth.case !== "keyless" || auth.value !== true || !backend.providerRuntimeSupport?.fields.includes("keyless") || endpoint.protocol !== "http:") {
         throw invalidArgument("An authorized API key or a keyless loopback endpoint is required.");
@@ -22841,6 +22844,7 @@ async function dispatchMutation(
           createOnly: payload.value.createOnly, commitCatalog,
           stillActive: () => {
             dependencies.connections.fence(connection);
+            reserveAllProviderCredentialSurfaces(dependencies);
             if (payload.value.createOnly) assertProviderRuntimeSupport(dependencies, entry);
             return true;
           }

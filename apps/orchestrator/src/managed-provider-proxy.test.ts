@@ -1014,6 +1014,9 @@ describe("Managed Provider native proxy", () => {
         { path: "/custom/responses", model: "model", authorization: "Bearer first-private-provider-credential" },
         { path: "/custom/responses", model: "model", authorization: "Bearer first-private-provider-credential" }
       ]);
+      await f.credentials.delete("credential-0");
+      expect((await request()).status).toBe(502);
+      expect(f.received).toHaveLength(2);
       lease.release();
       expect((await request()).status).toBe(409);
       await expect(binding.activate({ operationId: "operation-two", signal: new AbortController().signal, assertCurrent: () => undefined })).rejects.toThrow("unavailable");

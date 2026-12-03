@@ -105,8 +105,8 @@ describe("Provider runtime editor", () => {
     ]) }), expect.any(AbortSignal));
   });
 
-  it("does not authorize unrelated stored credentials through a single credential selector", async () => {
-    const initial = provider(); const { saveProvider } = await render({ ...initial, runtimes: initial.runtimes.map((runtime, index) => index ? runtime : {
+  it("requires a fresh key after the endpoint origin changes and clears old header references", async () => {
+    const initial = provider(); const { saveProvider, saveCredential } = await render({ ...initial, runtimes: initial.runtimes.map((runtime, index) => index ? runtime : {
       ...runtime, environmentName: "", headers: [{ headerName: "X-Route", credentialId: "old-header", environmentName: "HEADER_KEY" }]
     }) });
     await fill(control<HTMLInputElement>("Base URL", "input"), "https://changed.example/v1");
@@ -114,10 +114,16 @@ describe("Provider runtime editor", () => {
     expect(button("Save").disabled).toBe(true);
     await select(control<HTMLButtonElement>("Credential reference", '[role="combobox"]'), "replacement-header");
     expect(button("Save").disabled).toBe(true); expect(document.body.textContent).toContain("The endpoint origin changed");
-    await act(async () => button("Authorize credentials for this endpoint").click()); expect(button("Save").disabled).toBe(false);
+    await fill(document.querySelector<HTMLInputElement>('input[type="password"]')!, "fresh-origin-key");
+    expect(button("Save").disabled).toBe(true);
+    await act(async () => button("Clear credential references").click());
+    expect(button("Save").disabled).toBe(false);
     await act(async () => button("Save").click());
-    expect(saveProvider).toHaveBeenCalledWith(expect.objectContaining({ runtimes: expect.arrayContaining([expect.objectContaining({ backendId: "alpha", credentialId: "replacement-key",
-      credentialOrigin: "https://changed.example", headers: [expect.objectContaining({ credentialId: "replacement-header" })] })]) }), expect.any(AbortSignal));
+    const [changed, untouched] = saveProvider.mock.calls[0]?.[0].runtimes ?? [];
+    expect(changed).toMatchObject({ backendId: "alpha", credentialId: expect.stringMatching(/^credential-custom-/u),
+      credentialOrigin: "https://changed.example", headers: [] });
+    expect(untouched).toMatchObject({ backendId: "beta", credentialId: "target-key", credentialOrigin: "https://route.example" });
+    expect(saveCredential).toHaveBeenCalledWith(expect.objectContaining({ id: changed?.credentialId, secret: "fresh-origin-key" }), expect.any(AbortSignal));
   });
 
   it("retires an overwrite review when a runtime changes and preserves the unmodified draft", async () => {

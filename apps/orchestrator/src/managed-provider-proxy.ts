@@ -56,7 +56,7 @@ interface ActiveOperation {
   readonly assertCurrent: () => void;
   readonly release: () => void;
   readonly subtasks: Map<string, ActiveSubtaskRoute>;
-  readonly assertCredentialsCurrent?: () => void;
+  readonly assertCredentialsCurrent: () => void;
 }
 
 interface ActiveSubtaskRoute {
@@ -68,7 +68,7 @@ interface ActiveSubtaskRoute {
   readonly abort: AbortController;
   readonly assertCurrent: () => void;
   readonly release: () => void;
-  readonly assertCredentialsCurrent?: () => void;
+  readonly assertCredentialsCurrent: () => void;
 }
 
 interface BindingState {
@@ -273,8 +273,7 @@ export class ManagedProviderProxy {
             };
             const active: ActiveOperation = { operationId: operation.operationId, route, abort,
               assertCurrent: operation.assertCurrent, release, subtasks: new Map(),
-              ...(route.api === "openai-completions" || isClaudeResponsesRoute(runtime, route)
-                ? { assertCredentialsCurrent: this.#providers.captureInferenceCredentialAuthority(route) } : {}) };
+              assertCredentialsCurrent: this.#providers.captureInferenceCredentialAuthority(route) };
             state.active = active;
             operation.signal.addEventListener("abort", release, { once: true });
             if (operation.signal.aborted) release();
@@ -319,8 +318,7 @@ export class ManagedProviderProxy {
               abort,
               assertCurrent: subtask.assertCurrent,
               release,
-              ...(route.api === "openai-completions" || isClaudeResponsesRoute(runtime, route)
-                ? { assertCredentialsCurrent: this.#providers.captureInferenceCredentialAuthority(route) } : {})
+              assertCredentialsCurrent: this.#providers.captureInferenceCredentialAuthority(route)
             };
             active.subtasks.set(subtask.requestId, granted);
             subtask.signal.addEventListener("abort", release, { once: true });
@@ -510,7 +508,7 @@ export class ManagedProviderProxy {
       || operation.route.backendId !== state.owner.backendId || operation.route.providerId !== state.providerId
       || operation.route.modelId !== state.modelId) throw unavailable();
     operation.assertCurrent();
-    operation.assertCredentialsCurrent?.();
+    operation.assertCredentialsCurrent();
   }
 
   #assertSubtask(state: BindingState, operation: ActiveOperation, subtask: ActiveSubtaskRoute): void {
@@ -520,7 +518,7 @@ export class ManagedProviderProxy {
       || subtask.route.providerId !== state.providerId || subtask.route.modelId !== subtask.modelId
       || subtask.route.api !== state.protocol) throw unavailable();
     subtask.assertCurrent();
-    subtask.assertCredentialsCurrent?.();
+    subtask.assertCredentialsCurrent();
   }
 
   #assertSmartBinding(state: SmartBindingState, admission = true): void {
@@ -1072,10 +1070,6 @@ function requestSuffix(protocol: ProviderRuntimeProtocol, path: string): string 
 
 function codexManagedProtocol(protocol: ProviderRuntimeProtocol): boolean {
   return protocol === "openai-responses" || protocol === "openai-completions";
-}
-
-function isClaudeResponsesRoute(runtime: RuntimeOwner, route: ProviderInferenceRoute): boolean {
-  return runtime.clientProtocol === "anthropic-messages" && route.api === "openai-responses";
 }
 
 function managedOutputLimit(value: number | undefined): number | undefined {

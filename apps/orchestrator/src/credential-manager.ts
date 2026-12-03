@@ -747,6 +747,10 @@ export class CredentialManager {
     return record === undefined ? undefined : descriptor(record, this.#now());
   }
 
+  findUserCredential(credentialReferenceId: string): CredentialDescriptor | undefined {
+    return this.#managedReferences.has(credentialReferenceId) ? undefined : this.find(credentialReferenceId);
+  }
+
   list(filter: { readonly providerId?: string; readonly kind?: CredentialKind } = {}): readonly CredentialDescriptor[] {
     this.#assertInitialized();
     const now = this.#now();
@@ -957,6 +961,7 @@ interface StoredProviderCatalog {
   readonly format: 1;
   readonly generation: number;
   readonly configurations: readonly StoredProviderConfiguration[];
+  readonly credentialOrigins?: readonly (readonly [string, string])[];
   /** Null retires the selected source. An absent value keeps the standalone image credential. */
   readonly geminiImageConnection?: GeminiImageConnection | null;
 }
@@ -1220,6 +1225,7 @@ export class ProviderCatalogManager {
   readonly #providerEnabled: (backendId: string, providerId: string) => boolean;
   readonly #modelEnabled: (backendId: string, providerId: string, modelId: string) => boolean;
   readonly #entries = new Map<string, ManagedProviderEntry>();
+  #credentialOrigins = new Map<string, ReadonlySet<string>>();
   readonly #modelDiscoveries = new Map<string, { review?: HeldProviderModelReview }>();
   readonly #nativeEntries = new Map<string, NativeProviderAuthEntry>();
   readonly #authentication = new Map<string, { readonly state: ProviderAuthenticationState; readonly error?: string }>();
@@ -1328,12 +1334,20 @@ export class ProviderCatalogManager {
       }
       this.#generation = stored.value.generation;
       this.#geminiImageConnection = geminiImageConnectionFromStorage(stored.value.geminiImageConnection);
+      for (const [reference, origin] of stored.value.credentialOrigins ?? []) {
+        validateEndpoint(origin);
+        if (new URL(origin).origin !== origin) throw new Error("Stored Provider credential origin is invalid.");
+        rememberCredentialOrigin(this.#credentialOrigins, normalizeReference(reference), origin);
+      }
       for (const item of stored.value.configurations.flatMap(providerConfigurationFromStorage)) {
         const entry = providerFromStorage(item);
         validateProviderEntry(entry);
         const key = managedProviderKey(entry.backendId, entry.provider.id);
         if (this.#entries.has(key)) throw new Error("Provider catalog contains duplicate runtime identities.");
         this.#entries.set(key, entry);
+        for (const reference of Object.values(entry.credentialBindings)) {
+          rememberCredentialOrigin(this.#credentialOrigins, normalizeReference(reference), entry.credentialOrigin);
+        }
       }
     }
     const storedNative = this.#store.findSetting<StoredNativeProviderAuthCatalog>("service", this.#scopeId, "native_provider_auth_catalog");
@@ -1487,6 +1501,11 @@ export class ProviderCatalogManager {
     return this.#configurations(this.list());
   }
 
+  canPreviewWithSavedApiKey(reference: string, origin: string): boolean {
+    this.#assertInitialized();
+    return this.#credentialOrigins.get(reference)?.has(origin) === true;
+  }
+
   listPortableConfigurations(): readonly ProviderConfigurationDescriptor[] {
     this.#assertInitialized();
     return this.#configurations([...this.#entries.values()].filter(entry => entry.kind !== "managed"
@@ -1600,7 +1619,8 @@ export class ProviderCatalogManager {
     readonly expectedVersion: bigint;
     readonly runtimes: readonly ManagedProviderRuntimeInput[];
     readonly geminiImageBackendId?: string;
-  }, options: { readonly stillActive?: () => boolean; readonly createOnly?: boolean; readonly commitCatalog?: (persist: () => void) => void } = {}): Promise<void> {
+  }, options: { readonly stillActive?: () => boolean; readonly createOnly?: boolean; readonly commitCatalog?: (persist: () => void) => void;
+    readonly importedCredentialReferences?: readonly string[] } = {}): Promise<void> {
     this.#assertInitialized();
     validateProviderConfiguration(input, this.#now());
     await this.#mutate(async () => {
@@ -1611,6 +1631,21 @@ export class ProviderCatalogManager {
         throw new Error("The receiving Provider identity is already configured or reserved.");
       }
       if (revision !== input.expectedVersion) throw new Error("Provider configuration changed concurrently.");
+      this.#assertBindingOrigins(input.runtimes);
+      for (const runtime of input.runtimes) {
+        const previous = this.#entries.get(managedProviderKey(runtime.backendId, input.providerId));
+        for (const [name, rawReference] of Object.entries(runtime.credentialBindings)) {
+          const reference = normalizeReference(rawReference);
+          if (previous?.credentialOrigin === runtime.credentialOrigin && previous.credentialBindings[name] === rawReference
+            && (previous.provider.apiKeyEnv === name) === (runtime.provider.apiKeyEnv === name)) continue;
+          const credential = options.importedCredentialReferences?.includes(reference)
+            ? this.#credentials.find(reference) : this.#credentials.findUserCredential(reference);
+          if (!credential?.configured || credential.providerId !== undefined && credential.providerId !== input.providerId
+            || credential.kind !== "api_key" && (name === runtime.provider.apiKeyEnv || credential.kind !== "header_secret")) {
+            throw new Error("The Provider credential does not match the authorized slot.");
+          }
+        }
+      }
       const previousImageConnection = this.#geminiImageConnection;
       const requestedImageBackend = input.geminiImageBackendId;
       let imageConnection = previousImageConnection;
@@ -1946,6 +1981,7 @@ export class ProviderCatalogManager {
       if (input.expectedVersion !== undefined && (existing?.version ?? 0n) !== input.expectedVersion) {
         throw new Error("Provider catalog entry changed concurrently.");
       }
+      this.#assertBindingOrigins([input]);
       const next: ManagedProviderEntry = {
         ...input,
         credentialBindings: { ...input.credentialBindings },
@@ -2611,6 +2647,7 @@ export class ProviderCatalogManager {
     }
     return this.#mutate(async () => {
       const generation = this.#generation;
+      const environment: Record<string, string> = {};
       const entries = [...this.#entries.values()].flatMap((entry): ManagedProviderEntry[] => {
         if (
           entry.backendId !== this.#nativeBackendId || !entry.enabled
@@ -2626,18 +2663,21 @@ export class ProviderCatalogManager {
             if (model !== responsesModel) return [projected];
             return [{ ...projected, api: "openai-responses" }];
           });
-        return models.length === 0 ? [] : [{ ...entry, provider: { ...entry.provider, requestPath: entry.requestPath, models } }];
-      });
-      const environment: Record<string, string> = {};
-      for (const entry of entries) {
-        for (const [name, reference] of Object.entries(entry.credentialBindings)) {
-          const value = this.#credentials.resolve(reference);
+        if (models.length === 0) return [];
+        let routeEnvironment: [string, string][];
+        try {
+          routeEnvironment = Object.entries(entry.credentialBindings).map(([name, reference]) => [name, this.#credentials.resolve(reference)]);
+        } catch {
+          return [];
+        }
+        for (const [name, value] of routeEnvironment) {
           if (environment[name] !== undefined && !constantTimeTextEqual(environment[name] ?? "", value)) {
             throw new Error("Two provider credentials target the same environment name.");
           }
           environment[name] = value;
         }
-      }
+        return [{ ...entry, provider: { ...entry.provider, requestPath: entry.requestPath, models } }];
+      });
       try {
         await mkdir(input.snapshotsRoot, { recursive: true, mode: 0o700 });
         const temporary = join(input.snapshotsRoot, `.generation-${generation}-${randomUUID()}.tmp`);
@@ -2830,17 +2870,40 @@ export class ProviderCatalogManager {
     if (expected !== this.#generation) throw new ProviderAuthGenerationConflictError(expected, this.#generation);
   }
 
+  #assertBindingOrigins(runtimes: readonly ManagedProviderRuntimeInput[]): void {
+    const newOrigins = new Map<string, string>();
+    for (const runtime of runtimes) {
+      for (const rawReference of Object.values(runtime.credentialBindings)) {
+        const reference = normalizeReference(rawReference);
+        const origin = runtime.credentialOrigin;
+        const saved = this.#credentialOrigins.get(reference);
+        if (saved !== undefined ? !saved.has(origin) : newOrigins.has(reference) && newOrigins.get(reference) !== origin) {
+          throw new Error("Provider credentials require a new authorization for the configured origin.");
+        }
+        if (saved === undefined) newOrigins.set(reference, origin);
+      }
+    }
+  }
+
   async #bumpAndPersist(rollback?: () => void, persistWithCatalog?: () => void, commitCatalog?: (persist: () => void) => void): Promise<void> {
     const previousGeneration = this.#generation;
     const previousEntries = new Map(this.#entries);
     this.#generation += 1;
     try {
       this.#synchronizeConfigurationMetadata();
+      const credentialOrigins = new Map(this.#credentialOrigins);
+      for (const entry of this.#entries.values()) {
+        for (const reference of Object.values(entry.credentialBindings)) {
+          rememberCredentialOrigin(credentialOrigins, normalizeReference(reference), entry.credentialOrigin);
+        }
+      }
       const persist = () => {
         this.#store.setSetting("service", this.#scopeId, "provider_catalog", {
           format: 1,
           generation: this.#generation,
           configurations: providerConfigurationsForStorage([...this.#entries.values()]),
+          credentialOrigins: [...credentialOrigins].flatMap(([reference, origins]) =>
+            [...origins].map((origin) => [reference, origin] as const)),
           ...(this.#geminiImageConnection === undefined ? {} : { geminiImageConnection: this.#geminiImageConnection })
         } satisfies StoredProviderCatalog);
         persistWithCatalog?.();
@@ -2850,6 +2913,7 @@ export class ProviderCatalogManager {
         commitCatalog(() => { persist(); persisted = true; });
         if (!persisted) throw new Error("The Provider catalog transaction did not apply the change.");
       } else this.#store.transaction(persist);
+      this.#credentialOrigins = credentialOrigins;
     } catch (error) {
       this.#generation = previousGeneration;
       this.#entries.clear();
@@ -3386,11 +3450,19 @@ function nativeCredentialReference(providerId: string): string {
   return `cred_pi_oauth_${createHash("sha256").update(providerId).digest("hex").slice(0, 32)}`;
 }
 
+function rememberCredentialOrigin(bindings: Map<string, ReadonlySet<string>>, reference: string, origin: string): void {
+  const existing = bindings.get(reference);
+  if (!existing?.has(origin)) bindings.set(reference, new Set([...(existing ?? []), origin]));
+}
+
 function secretFragments(secret: string): readonly string[] {
   const fragments = new Set<string>();
   if (secret.length > 0) fragments.add(secret);
   try {
     const parsed: unknown = JSON.parse(secret);
+    if (isRecord(parsed) && parsed.type === "api_key" && typeof parsed.key === "string" && parsed.key !== "") {
+      fragments.add(parsed.key);
+    }
     const visit = (value: unknown, key?: string, parentKey?: string): void => {
       if (typeof value === "string") {
         if (value.length >= 8 && key !== undefined && (
