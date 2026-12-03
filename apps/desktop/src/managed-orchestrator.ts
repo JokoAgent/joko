@@ -1152,7 +1152,10 @@ function createProcessControl(child: ChildProcess, requestPipe: Writable, respon
       // A committed persistent service survives bootstrap pipe closure. Its
       // explicit stop must signal it instead of waiting for an unrelated EOF.
       await terminateManagedOrchestratorChild(child, !released && stopsOnPipeClose() ? 5_000 : 0);
-    })();
+    })().catch((error: unknown) => {
+      stopping = undefined;
+      throw error;
+    });
     return stopping;
   };
   return { release, stop };

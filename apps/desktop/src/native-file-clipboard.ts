@@ -129,7 +129,10 @@ export class NativeFileClipboard {
         ? { ...entry, state: "retained", retainUntil: this.#now() + FILE_COPY_RETENTION_MS } : entry);
       this.#uncertainHelper = this.#entries.some((entry) => entry.state === "dispatched");
       await this.#persist();
-    })();
+    })().catch((error: unknown) => {
+      this.#initialization = undefined;
+      throw error;
+    });
     return this.#initialization;
   }
 

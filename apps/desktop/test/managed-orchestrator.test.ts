@@ -185,6 +185,11 @@ describe("managed local Orchestrator", () => {
     await stopped;
     expect(fake.child.kill).toHaveBeenNthCalledWith(1, "SIGTERM");
     expect(fake.child.kill).toHaveBeenNthCalledWith(2, "SIGKILL");
+    const retry = runtime.stop();
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(fake.child.kill).toHaveBeenNthCalledWith(3, "SIGTERM");
+    fake.exit(0, null);
+    await expect(retry).resolves.toBeUndefined();
   });
 
   it("releases a successful daemon without killing it when the Desktop UI exits", async () => {
@@ -1064,6 +1069,7 @@ function fakeOrchestratorChild(options: {
   });
   return {
     child,
+    exit,
     spawned: { child, requestPipe, responsePipe }
   };
 }

@@ -35,7 +35,10 @@ export class DesktopPersonalDevelopmentVersions {
         executable: process.execPath, appPath: app.getAppPath(), development: !app.isPackaged, version: app.getVersion(), schemaPath: this.options.schemaPath });
       this.#current = startup?.launch?.target ?? startup?.test?.target ?? this.#original;
       await writeNativeRecord(join(this.options.profileDirectory, "personal-development-native", "original.json"), this.#original);
-    })();
+    })().catch((error: unknown) => {
+      this.#initialization = undefined;
+      throw error;
+    });
   }
   async snapshot(): Promise<PersonalNativeHostSnapshot> {
     await this.initialize();
