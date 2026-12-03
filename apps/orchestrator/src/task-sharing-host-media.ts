@@ -51,17 +51,23 @@ export class TaskSharingHostMedia {
     const offset = Number(input.offset);
     if (!Number.isSafeInteger(offset) || offset < 0 || input.data.byteLength > CHUNK_BYTES || offset > upload.offset
       || offset + input.data.byteLength > upload.size) throw new ConnectError("The attachment chunk is invalid.", Code.InvalidArgument);
-    if (offset < upload.offset) {
-      if (offset + input.data.byteLength > upload.offset || upload.writes.get(offset) !== createHash("sha256").update(input.data).digest("hex")) throw new ConnectError("The repeated attachment chunk differs from its original bytes.", Code.Aborted);
+    const end = offset + input.data.byteLength, repeated = offset < upload.offset;
+    const chunkHash = input.data.byteLength === 0 ? undefined : createHash("sha256").update(input.data).digest("hex");
+    if (repeated && (end > upload.offset || chunkHash === undefined || upload.writes.get(offset) !== chunkHash)) {
+      throw new ConnectError("The repeated attachment chunk differs from its original bytes.", Code.Aborted);
+    }
+    if (upload.blob || repeated && !input.finish) {
       return create(contract.TaskShareAttachmentResultSchema, { ticketId: upload.id, offset: BigInt(upload.offset), complete: upload.blob !== undefined, blob: upload.blob });
     }
-    if (upload.blob) return create(contract.TaskShareAttachmentResultSchema, { ticketId: upload.id, offset: BigInt(upload.offset), complete: true, blob: upload.blob });
-    const buffered = [...this.#uploads.values()].reduce((sum, row) => sum + row.chunks.reduce((bytes, chunk) => bytes + chunk.byteLength, 0), 0);
-    if (buffered + input.data.byteLength > BUFFER_BYTES) throw new ConnectError("Attachment upload capacity is busy. Retry this chunk later.", Code.ResourceExhausted);
-    upload.writes.set(offset, createHash("sha256").update(input.data).digest("hex"));
-    upload.chunks.push(Buffer.from(input.data)); upload.offset += input.data.byteLength;
+    if (input.finish && end !== upload.size) throw new ConnectError("The attachment is incomplete.", Code.FailedPrecondition);
+    if (!repeated && chunkHash !== undefined) {
+      const buffered = [...this.#uploads.values()].reduce((sum, row) => sum + (row.blob ? 0 : row.offset), 0);
+      if (buffered + input.data.byteLength > BUFFER_BYTES) throw new ConnectError("Attachment upload capacity is busy. Retry this chunk later.", Code.ResourceExhausted);
+      upload.writes.set(offset, chunkHash);
+      upload.chunks.push(Buffer.from(input.data));
+      upload.offset = end;
+    }
     if (input.finish) {
-      if (upload.offset !== upload.size) throw new ConnectError("The attachment is incomplete.", Code.FailedPrecondition);
       upload.busy = true;
       const bytes = Buffer.concat(upload.chunks);
       try {
