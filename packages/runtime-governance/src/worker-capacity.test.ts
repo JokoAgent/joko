@@ -49,6 +49,26 @@ describe("worker capacity controller", () => {
     await controller.close();
   });
 
+  it("releases the other idle worker and retries a failed retirement", async () => {
+    let now = 1_000, id = 0;
+    const release = vi.fn(async () => {});
+    const controller = createWorkerCapacityController({
+      readSettings: () => ({ workerSoftLimit: 2, workerHardLimit: 2, workerIdleReleaseMinutes: 1 }),
+      releaseIdleWorker: release, now: () => now, idFactory: () => `lease-${++id}`
+    });
+    try {
+      const first = await controller.acquire("owner", "one");
+      const second = await controller.acquire("owner", "two");
+      controller.markIdle(first.leaseId);
+      controller.markIdle(second.leaseId);
+      now += 60_001;
+      release.mockRejectedValueOnce(new Error("still running"));
+      await expect(controller.acquire("owner", "three")).resolves.toMatchObject({ workerId: "three" });
+      expect(controller.snapshot()).toMatchObject({ active: 1, idle: 1 });
+      await expect(controller.sweepIdle()).resolves.toEqual([first.leaseId]);
+    } finally { await controller.close(); }
+  });
+
   it("restores durable workers beyond a lowered limit and blocks only new admission", async () => {
     const ids = ["restored-1", "restored-2", "new"];
     const controller = createWorkerCapacityController({

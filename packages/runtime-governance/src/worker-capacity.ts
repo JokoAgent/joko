@@ -74,8 +74,8 @@ export function createWorkerCapacityController(options: WorkerCapacityController
     throw new Error("Worker idle sweep interval must be positive.");
   }
   let closed = false;
-  let sweepTail = Promise.resolve<readonly string[]>([]);
-  const timer = setInterval(() => { void sweep(); }, sweepIntervalMs);
+  let sweepTail = Promise.resolve();
+  const timer = setInterval(() => { void sweep().catch(() => undefined); }, sweepIntervalMs);
   timer.unref?.();
 
   const settings = (): CollaborationSettings => validateCollaborationSettings(options.readSettings());
@@ -89,27 +89,30 @@ export function createWorkerCapacityController(options: WorkerCapacityController
     return true;
   };
 
-  const sweep = (): Promise<readonly string[]> => {
+  const sweep = (): Promise<{ released: string[]; failures: unknown[] }> => {
     const task = sweepTail.then(async () => {
-      if (closed) return [];
-      const configured = settings();
-      if (configured.workerIdleReleaseMinutes <= 0) return [];
-      const threshold = now() - configured.workerIdleReleaseMinutes * 60_000;
       const released: string[] = [];
+      const failures: unknown[] = [];
+      if (closed) return { released, failures };
+      const configured = settings();
+      if (configured.workerIdleReleaseMinutes <= 0) return { released, failures };
+      const threshold = now() - configured.workerIdleReleaseMinutes * 60_000;
       for (const lease of leases.values()) {
         if (lease.state !== "idle" || lease.releasing || (lease.idleSince ?? Number.POSITIVE_INFINITY) > threshold) continue;
         lease.releasing = true;
         try {
           await options.releaseIdleWorker(publicLease(lease));
           if (release(lease.leaseId)) released.push(lease.leaseId);
+        } catch (error) {
+          failures.push(error);
         } finally {
           const current = leases.get(lease.leaseId);
           if (current !== undefined) current.releasing = false;
         }
       }
-      return released;
+      return { released, failures };
     });
-    sweepTail = task.catch(() => []);
+    sweepTail = task.then(() => undefined, () => undefined);
     return task;
   };
 
@@ -192,7 +195,11 @@ export function createWorkerCapacityController(options: WorkerCapacityController
       }
       return count;
     },
-    sweepIdle: sweep,
+    async sweepIdle() {
+      const { released, failures } = await sweep();
+      if (failures.length > 0) throw failures[0];
+      return released;
+    },
     snapshot() {
       const configured = settings();
       let active = 0;
