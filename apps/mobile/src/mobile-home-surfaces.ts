@@ -166,11 +166,15 @@ export function useMobileHomeSurfaces(client: MobileClient, state: MobileState, 
   useEffect(() => {
     if (Platform.OS !== "ios" || !native?.pendingWidgetRefresh || !native.completeWidgetRefresh || !native.addListener || !owner || foreground) return;
     const complete = native.completeWidgetRefresh.bind(native);
-    const abort = new AbortController();
+    let listening = true;
+    let receivedEvent = false;
+    let active: AbortController | undefined;
     const refresh = async (id: string): Promise<void> => {
-      if (abort.signal.aborted || requestedRefresh.current === id) return;
+      if (!listening || requestedRefresh.current === id) return;
+      active?.abort();
       requestedRefresh.current = id;
-      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(20_000)]);
+      active = new AbortController();
+      const signal = AbortSignal.any([active.signal, AbortSignal.timeout(20_000)]);
       let data: string | null = null;
       try {
         const { source, verify } = await client.homeSurfaceBackgroundUsage(signal);
@@ -187,12 +191,14 @@ export function useMobileHomeSurfaces(client: MobileClient, state: MobileState, 
       }
     };
     const subscription = native.addListener("onWidgetRefresh", event => {
+      if (!listening) return;
+      receivedEvent = true;
       if (event.expired) {
-        if (requestedRefresh.current === event.id) abort.abort();
+        if (requestedRefresh.current === event.id) active?.abort();
       } else void refresh(event.id);
     });
-    void native.pendingWidgetRefresh().then(id => { if (id) void refresh(id); }).catch(() => undefined);
-    return () => { abort.abort(); subscription.remove(); };
+    void native.pendingWidgetRefresh().then(id => { if (id && !receivedEvent) void refresh(id); }).catch(() => undefined);
+    return () => { listening = false; active?.abort(); subscription.remove(); };
   }, [native, client, owner, foreground, language]);
 }
 
