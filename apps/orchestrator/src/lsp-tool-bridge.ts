@@ -9,6 +9,7 @@ import {
 } from "@joko/tool-lsp";
 import type { OperationalStore } from "@joko/store";
 
+import { workerWorkspaceTarget } from "./collaboration-worker-workspace.js";
 import type {
   BridgeToolCallContext,
   BridgeToolProvider,
@@ -24,7 +25,7 @@ export function languageToolsEnabled(value: unknown): boolean {
 }
 
 export function resolveAuthenticatedLspTarget(
-  store: Pick<OperationalStore, "getSession" | "getTarget">,
+  store: Pick<OperationalStore, "getSession" | "getTarget" | "findSetting" | "findSession">,
   context: BridgeToolCallContext
 ): AuthenticatedLspTarget {
   const session = store.getSession(context.sessionId).descriptor;
@@ -35,8 +36,9 @@ export function resolveAuthenticatedLspTarget(
   if (session.worktree !== undefined && session.worktree.state !== "active") {
     throw new Error("The isolated language workspace is no longer active.");
   }
+  const workspace = workerWorkspaceTarget(store, session, { ...target, workspaceRoot: session.worktree?.path ?? target.workspaceRoot });
   return {
-    workspaceRoot: session.worktree?.path ?? target.workspaceRoot,
+    workspaceRoot: workspace.workspaceRoot,
     trusted: target.trusted,
     ...(target.remoteWorkspace === undefined ? {} : { remote: true })
   };

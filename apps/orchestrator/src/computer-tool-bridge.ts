@@ -19,6 +19,7 @@ import {
 } from "@joko/tool-computer";
 import type { OperationalStore } from "@joko/store";
 
+import { workerWorkspaceTarget } from "./collaboration-worker-workspace.js";
 import type {
   BridgeToolCallContext,
   BridgeToolCallResult,
@@ -160,10 +161,11 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
       }
     }
     if (signal?.aborted === true) return requestCancelledResult();
-    const workspaceRoot = this.#store.getTarget(context.targetId).descriptor.workspaceRoot;
+    let resolvedRoot: string | undefined;
     let safeArguments: Readonly<Record<string, unknown>>;
     try {
-      safeArguments = await constrainWorkspacePaths(normalizedArguments, workspaceRoot);
+      resolvedRoot = this.#workspaceRoot(context);
+      safeArguments = await constrainWorkspacePaths(normalizedArguments, resolvedRoot);
     } catch (error) {
       return textResult({
         ok: false,
@@ -173,25 +175,31 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
           ...(error instanceof ComputerWorkspacePathError ? { arg: error.argument } : {}),
           message: safeErrorMessage(error)
         }
-      }, true, workspaceRoot);
+      }, true, resolvedRoot);
     }
+    const workspaceRoot = resolvedRoot;
     let image: ComputerObservationImage | undefined;
+    const assertWorkspaceCurrent = () => {
+      signal?.throwIfAborted();
+      context.assertCurrent?.();
+      if (this.#workspaceRoot(context) !== workspaceRoot) throw new Error("The Computer tool's workspace changed.");
+    };
     try {
       const invoke = (assertInputCurrent?: () => void) => this.#callWithSession(context.sessionId, call.name, safeArguments, signal, {
         workspaceRoot,
-        ...(assertInputCurrent === undefined ? {} : { assertInputCurrent }),
+        assertInputCurrent: () => { assertWorkspaceCurrent(); assertInputCurrent?.(); },
         prepareObservationImage: async (png, assertCurrent) => {
           image = await this.#prepareObservationImage(png, assertCurrent);
         }
       });
-      context.assertCurrent?.();
+      assertWorkspaceCurrent();
       const result = definition.annotations?.["readOnlyHint"] === true ? await invoke()
         : await withAgentDesktopInput(async assertInputCurrent => {
-          signal?.throwIfAborted(); context.assertCurrent?.(); assertInputCurrent();
-          const value = await invoke(() => { signal?.throwIfAborted(); context.assertCurrent?.(); assertInputCurrent(); });
-          signal?.throwIfAborted(); context.assertCurrent?.(); assertInputCurrent(); return value;
-        }, { ...(signal ? { signal } : {}), ...(context.assertCurrent ? { assertCurrent: context.assertCurrent } : {}) });
-      signal?.throwIfAborted(); context.assertCurrent?.();
+          assertWorkspaceCurrent(); assertInputCurrent();
+          const value = await invoke(assertInputCurrent);
+          assertWorkspaceCurrent(); assertInputCurrent(); return value;
+        }, { ...(signal ? { signal } : {}), assertCurrent: assertWorkspaceCurrent });
+      assertWorkspaceCurrent();
       const observation = result.structuredContent?.["observation"];
       if (image !== undefined && isRecord(observation) && observation["ok"] === true) {
         const { original, content, width, height, preview } = image;
@@ -232,6 +240,16 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
     } finally {
       if (image !== undefined) this.#store.releaseArtifactStaging([image.original.id]);
     }
+  }
+
+  #workspaceRoot(context: BridgeToolCallContext): string {
+    const session = this.#store.getSession(context.sessionId).descriptor;
+    const target = this.#store.getTarget(context.targetId).descriptor;
+    if (session.targetId !== context.targetId || session.worktree !== undefined && session.worktree.state !== "active") {
+      throw new ComputerWorkspacePathError("workspace_root", "The Computer tool's workspace is unavailable.");
+    }
+    if (session.remoteWorkspace !== undefined || target.remoteWorkspace !== undefined) return target.workspaceRoot;
+    return workerWorkspaceTarget(this.#store, session, { ...target, workspaceRoot: session.worktree?.path ?? target.workspaceRoot }).workspaceRoot;
   }
 
   async #prepareObservationImage(png: Uint8Array, assertCurrent: () => void): Promise<ComputerObservationImage> {
@@ -300,6 +318,7 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
     const operationSignal = signal === undefined ? session.lifetime.signal : AbortSignal.any([session.lifetime.signal, signal]);
     const call = async (fence: ComputerSessionFence) => {
       operationSignal.throwIfAborted();
+      context.assertInputCurrent?.();
       const result = await this.#provider.callTool(fence, name, arguments_, operationSignal, context);
       operationSignal.throwIfAborted();
       return result;
