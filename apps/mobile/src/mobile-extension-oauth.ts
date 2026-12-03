@@ -42,7 +42,7 @@ export async function authorizeMobileExtensionAccount(authorization: ExtensionOA
     void start.then(() => { if (closed) void native.close(id).catch(() => undefined); }, () => undefined);
     await Promise.race([start, cancelled]); current();
     const received = native.wait(id); browserOpened = true;
-    const browser = WebBrowser.openBrowserAsync(authorization.authorizeUrl, { showTitle: true }).then(async result => {
+    const browser = Promise.resolve().then(() => WebBrowser.openBrowserAsync(authorization.authorizeUrl, { showTitle: true })).then(async result => {
       if (result.type !== "opened" && await native.status(id) !== "received") stop();
       return new Promise<never>(() => undefined);
     });

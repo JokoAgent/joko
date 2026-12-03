@@ -81,9 +81,12 @@ export async function scopedFetch(options: Options, input: string, init: Request
     await response.body?.cancel(); current(options);
     if (hop >= 3) throw new Error("OAuth redirect limit reached.");
     const next = extensionNetworkUrl(new URL(location, url).href, options.client.hosts);
-    if (next.origin !== url.origin) headers.delete("authorization");
-    url = next;
     if (response.status === 303 || [301, 302].includes(response.status) && method === "POST") { method = "GET"; body = undefined; headers.delete("content-type"); headers.delete("content-encoding"); }
+    if (next.origin !== url.origin) {
+      if (body != null) throw new Error("OAuth request bodies require the original origin.");
+      headers.delete("authorization");
+    }
+    url = next;
   }
 }
 export async function boundedText(response: Response, limit: number, scope: Scope): Promise<string> {
