@@ -18025,13 +18025,12 @@ export class SessionHost {
               runId,
               attemptId
             )) return;
-            const session = this.#store.listSessions({ includeArchived: true, includeDeleted: true })
-              .find((candidate) => candidate.descriptor.id === sessionId);
+            const session = this.#store.findSession(sessionId);
             if (session === undefined) return;
             const emittedAt = Date.now();
             const append = (store: OperationalStore): void => {
               const usageItem = durablePayload.type === "message_complete" && durablePayload.usage !== undefined && runId !== undefined
-                ? listAllQueueItems(store, { sessionId }).find(candidate => candidate.runId === runId) : undefined;
+                ? store.findQueueItemByRunId(sessionId, runId) : undefined;
               const publishedPayload: EventPayload = durablePayload.type === "message_complete" && durablePayload.role === "assistant" && durablePayload.usage !== undefined
                 ? { ...durablePayload, usageIsEstimate: this.#usageMoneyKind(target.backendId,
                   usageItem?.executionOverrides?.providerId ?? session.descriptor.providerId ?? "",
@@ -18065,8 +18064,7 @@ export class SessionHost {
             const appendAndArmRecovery = (store: OperationalStore): void => {
               append(store);
               if (durablePayload.type !== "error" || !durablePayload.terminal || runId === undefined) return;
-              const failedItem = listAllQueueItems(store, { sessionId })
-                .find((candidate) => candidate.runId === runId);
+              const failedItem = store.findQueueItemByRunId(sessionId, runId);
               recordProviderRateLimit(
                 store,
                 session.descriptor.backendId,
@@ -18107,8 +18105,7 @@ export class SessionHost {
               } else this.#store.transaction(appendAndArmRecovery);
             } else if (durablePayload.type === "usage") {
               this.#store.transaction((store) => {
-                const usageItem = runId === undefined ? undefined : listAllQueueItems(store, { sessionId })
-                  .find((candidate) => candidate.runId === runId);
+                const usageItem = runId === undefined ? undefined : store.findQueueItemByRunId(sessionId, runId);
                 this.recordUsageObservation(
                   store,
                   session,
