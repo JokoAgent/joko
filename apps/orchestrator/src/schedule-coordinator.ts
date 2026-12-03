@@ -352,7 +352,8 @@ export class ScheduleCoordinator {
     scheduleId: string,
     ownerId: string,
     linkedOccurrences: readonly { readonly runId: string; readonly sessionId?: string }[] =
-      listAllScheduleRuns(this.#store, scheduleId)
+      listAllScheduleRuns(this.#store, scheduleId),
+    invokingRunId?: string
   ): Promise<readonly string[]> {
     const currentOwner = this.#deletionFences.get(scheduleId);
     if (currentOwner !== undefined && currentOwner !== ownerId) {
@@ -363,8 +364,9 @@ export class ScheduleCoordinator {
     const receipt = this.#deletionCreationReceipts.get(scheduleId);
     this.#deletionFences.set(scheduleId, ownerId);
     try {
-      await this.abortSchedule(scheduleId, linkedOccurrences);
-      await this.waitForScheduleIdle(scheduleId);
+      await this.abortSchedule(scheduleId, linkedOccurrences, invokingRunId);
+      // The admitted run may be calling its own schedule_delete tool.
+      if (invokingRunId === undefined) await this.waitForScheduleIdle(scheduleId);
       return occurrenceRunIds;
     } finally {
       if (receipt?.operationId === ownerId && this.#deletionCreationReceipts.get(scheduleId) === receipt) {
