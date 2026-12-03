@@ -541,8 +541,16 @@ describe("DurableReviewEvidenceProvider", () => {
     try {
       const timedOut = extractPdfText(pdf, 100, { workerFactory: () => new HungWorker() });
       const rejected = expect(timedOut).rejects.toMatchObject({ code: "RETIREMENT_UNKNOWN" });
-      await vi.advanceTimersByTimeAsync(PDF_TEXT_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(PDF_TEXT_TIMEOUT_MS + 1_000);
       await rejected;
+      const retired = extractPdfText(pdf, 100, { workerFactory: () => {
+        const worker = new HungWorker();
+        worker.terminate = () => Promise.resolve(0);
+        return worker;
+      } });
+      const retiredTimeout = expect(retired).rejects.toMatchObject({ code: "TIMEOUT" });
+      await vi.advanceTimersByTimeAsync(PDF_TEXT_TIMEOUT_MS);
+      await retiredTimeout;
     } finally { vi.useRealTimers(); }
 
     const fixture = setup();

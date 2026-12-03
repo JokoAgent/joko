@@ -2,6 +2,8 @@ import { fork, type ForkOptions } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { PdfParserRequest } from "./inspectPdf-worker.js";
 
+export const PDF_PARSER_RETIRE_TIMEOUT_MS = 1_000;
+
 /** An isolated parser occurrence. A termination receipt always means OS exit. */
 export interface PdfParserProcess {
   once(event: "message", listener: (value: unknown) => void): unknown;
@@ -53,7 +55,7 @@ export function createPdfParserProcess(request: PdfParserRequest): PdfParserProc
         child.once("exit", confirmed);
         try { killAccepted = child.kill("SIGTERM"); } catch { /* OS exit is still required. */ }
         hardStop = setTimeout(() => { try { killAccepted = child.kill("SIGKILL") || killAccepted; } catch { /* No exit receipt means unknown. */ } }, 250);
-        deadline = setTimeout(() => { clear(); reject(new Error("PDF parser exit could not be confirmed.")); }, 1000);
+        deadline = setTimeout(() => { clear(); reject(new Error("PDF parser exit could not be confirmed.")); }, PDF_PARSER_RETIRE_TIMEOUT_MS);
       });
       return retirement;
     }

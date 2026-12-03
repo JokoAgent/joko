@@ -1,4 +1,4 @@
-import { createPdfParserProcess } from "./pdf-process.js";
+import { createPdfParserProcess, PDF_PARSER_RETIRE_TIMEOUT_MS } from "./pdf-process.js";
 
 import type { PdfTextWorkerResult } from "./inspectPdf-worker.js";
 
@@ -61,14 +61,16 @@ async function extractBoundedPdfText(data: Uint8Array, maxChars: number,
     ...(limits.ranged ? { firstPage: limits.firstPage } : {}), maxPages: limits.maximumPages, maxChars });
   worker.stdout?.resume(); worker.stderr?.resume();
   return await new Promise<PdfTextWorkerResult>((resolveResult, reject) => {
-    let settled = false, exitConfirmed = false;
+    let settled = false;
     let result: PdfTextWorkerResult | undefined;
     let failure: PdfTextExtractionError | undefined;
     let retirement: Promise<number> | undefined;
+    let retirementDeadline: ReturnType<typeof setTimeout> | undefined;
     const finish = (error?: PdfTextExtractionError): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(retirementDeadline);
       options.signal?.removeEventListener("abort", abort);
       if (error) reject(error);
       else resolveResult(result!);
@@ -77,9 +79,10 @@ async function extractBoundedPdfText(data: Uint8Array, maxChars: number,
       if (retirement !== undefined) return;
       try { retirement = worker.terminate(); }
       catch { finish(new PdfTextExtractionError("RETIREMENT_UNKNOWN")); return; }
+      if (settled) return;
+      retirementDeadline = setTimeout(() => finish(new PdfTextExtractionError("RETIREMENT_UNKNOWN")), PDF_PARSER_RETIRE_TIMEOUT_MS);
       void retirement.then(code => {
         if (!Number.isInteger(code) || code < 0) { finish(new PdfTextExtractionError("RETIREMENT_UNKNOWN")); return; }
-        exitConfirmed = true;
         finish(failure ?? (result === undefined ? new PdfTextExtractionError("FAILED") : undefined));
       }, () => finish(new PdfTextExtractionError("RETIREMENT_UNKNOWN")));
     };
@@ -87,7 +90,6 @@ async function extractBoundedPdfText(data: Uint8Array, maxChars: number,
     const timer = setTimeout(() => {
       failure = new PdfTextExtractionError("TIMEOUT");
       retire();
-      finish(exitConfirmed ? failure : new PdfTextExtractionError("RETIREMENT_UNKNOWN"));
     }, PDF_TEXT_TIMEOUT_MS);
     worker.once("message", value => {
       if (settled) return;
@@ -97,7 +99,6 @@ async function extractBoundedPdfText(data: Uint8Array, maxChars: number,
     });
     worker.once("error", () => { failure = new PdfTextExtractionError("FAILED"); retire(); });
     worker.once("exit", code => {
-      exitConfirmed = true;
       if (!Number.isInteger(code) || code < 0 || result === undefined) failure ??= new PdfTextExtractionError("FAILED");
       finish(failure);
     });
