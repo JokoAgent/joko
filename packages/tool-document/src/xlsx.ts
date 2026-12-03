@@ -74,10 +74,10 @@ export function assertXlsxAggregateBounds(sheets: readonly XlsxSheetInput[]): vo
     if (typeof value === 'string') totalTextBytes += Buffer.byteLength(value, 'utf8');
   };
   for (const sheet of sheets) {
-    totalCells += sheet.header?.length ?? 0;
+    const headerLength = sheet.header?.length ?? 0;
+    totalCells += (sheet.rows.length + (headerLength > 0 ? 1 : 0)) * worksheetColumnCount(sheet);
     for (const header of sheet.header ?? []) addText(header);
     for (const row of sheet.rows) {
-      totalCells += row.length;
       for (const cell of row) {
         if (isFormulaCell(cell)) {
           addText(cell.formula);
@@ -102,6 +102,10 @@ export function assertXlsxAggregateBounds(sheets: readonly XlsxSheetInput[]): vo
       );
     }
   }
+}
+
+function worksheetColumnCount(sheet: XlsxSheetInput): number {
+  return Math.max(sheet.header?.length ?? 0, ...sheet.rows.map((row) => row.length), 1);
 }
 
 type FormulaCell = z.infer<typeof FormulaCellSchema>;
@@ -315,11 +319,7 @@ export async function createXlsxBuffer(input: unknown, signal?: AbortSignal): Pr
 
     const ws = workbook.addWorksheet(unique);
     writtenSheets.push({ name: unique, rows: sheet.rows.length });
-    const columnCount = Math.max(
-      sheet.header?.length ?? 0,
-      ...sheet.rows.map((row) => row.length),
-      1,
-    );
+    const columnCount = worksheetColumnCount(sheet);
     if (sheet.header && sheet.header.length > 0) {
       const headerRow = ws.addRow(sheet.header);
       headerRow.font = {

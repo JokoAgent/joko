@@ -114,8 +114,9 @@ export async function publishDocumentOutput(input: {
   if (realPath !== path) {
     throw new DocumentOutputError("PATH_NOT_ALLOWED", "Published document path changed.");
   }
-  const readback = approved === undefined ? await fs.readFile(realPath) : await readPreparedDocumentInput({
-    root: writerRoot, path: realPath, expected: await fs.lstat(realPath, { bigint: true }), approved
+  const readback = await readPreparedDocumentInput({
+    root: writerRoot, path: realPath, expected: await fs.lstat(realPath, { bigint: true }),
+    ...(approved === undefined ? {} : { approved })
   }, MAXIMUM_OUTPUT_BYTES, input.signal);
   const sha256 = createHash("sha256").update(readback).digest("hex");
   if (readback.byteLength !== input.bytes.byteLength

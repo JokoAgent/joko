@@ -50,6 +50,9 @@ it("publishes a readable multi-sheet workbook with cached formulas and useful ta
       .rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
     await expect(createXlsxBuffer({ sheets: [{ name: "Too many cells", rows: Array.from({ length: 5_000 }, () => Array(21).fill(null)) }] }))
       .rejects.toMatchObject({ code: "FILE_TOO_LARGE" });
+    await expect(createXlsxBuffer({ sheets: [{ name: "Sparse outside the style budget",
+      rows: [Array(256).fill(null), ...Array.from({ length: 400 }, () => [1])] }] }))
+      .rejects.toMatchObject({ code: "FILE_TOO_LARGE" });
     const longCell = "x".repeat(32_767);
     await expect(createXlsxBuffer({ sheets: [{ name: "Too much text", rows: [Array(256).fill(longCell), [longCell]] }] }))
       .rejects.toMatchObject({ code: "FILE_TOO_LARGE" });
