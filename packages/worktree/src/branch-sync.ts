@@ -188,7 +188,7 @@ async function inspect(cwd: string, sourceRef: string, control: WorktreeOperatio
   }
   if (!remote || !remotes.includes(remote)) blocked ??= "no-remote";
   const remoteUrls = remote && remotes.includes(remote)
-    ? (await git(root, ["remote", "get-url", "--all", remote], control)).split(/\r?\n/u) : [];
+    ? (await git(root, ["remote", "get-url", "--all", "--", remote], control)).split(/\r?\n/u) : [];
   const remoteRef = remote && remotes.includes(remote) ? `refs/remotes/${remote}/${remoteBranch}` : undefined;
   if (remoteRef && await optional(root, ["symbolic-ref", "--quiet", remoteRef], control)) {
     throw new WorktreeServiceError("REPOSITORY_UNSAFE", "A branch tracking ref must be direct.");
