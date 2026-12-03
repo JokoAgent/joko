@@ -358,6 +358,7 @@ export class VoiceInputSettingsController implements VoiceInputProviderFactory {
           endpoint: settings.endpoint,
           model: settings.model,
           ...(apiKey === undefined ? {} : { apiKey }),
+          ...(signal === undefined ? {} : { signal }),
           ...(this.#fetch === undefined ? {} : { fetch: this.#fetch })
         })
       : settings.protocol === "elevenLabsScribeRealtime"

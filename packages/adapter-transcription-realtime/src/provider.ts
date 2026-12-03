@@ -454,8 +454,7 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
     this.#partials.delete(itemId);
     if (this.#pendingCommits > 0) this.#pendingCommits -= 1;
     this.#confirmOldAudio();
-    const aggregate = this.#aggregateTranscript();
-    if (aggregate !== "") this.#emit({ type: "stable", text: aggregate });
+    this.#emit({ type: "stable", text: this.#aggregateTranscript() });
     if (this.#protocol === "openaiRealtime" && this.#pendingCommits === 0) this.#resolveFlushWaiters();
   }
 
