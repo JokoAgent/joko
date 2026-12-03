@@ -255,7 +255,11 @@ it("streams finite attachment chunks with exact bytes and rejects other members,
   const ticket = await f.host.transfer(member.lease, begin, signal());
   const write = create(contract.TaskShareAttachmentTransferSchema, { action: { case: "write", value: { ticketId: ticket.ticketId, offset: 0n, data: bytes, finish: true } } });
   await expect(f.host.transfer(other.lease, write, signal())).rejects.toThrow(/this participant/);
+  const ingest = vi.spyOn(f.artifacts, "ingestBytes").mockRejectedValueOnce(new Error("Temporary ingest failure"));
+  await expect(f.host.transfer(member.lease, write, signal())).rejects.toThrow("Temporary ingest failure");
   const completed = await f.host.transfer(member.lease, write, signal());
+  expect(ingest).toHaveBeenCalledTimes(2);
+  ingest.mockRestore();
   expect(completed.complete).toBe(true); expect(completed.blob?.sha256Hex).toBe(createHash("sha256").update(bytes).digest("hex"));
   expect((await f.host.transfer(member.lease, write, signal())).blob).toEqual(completed.blob);
   const read = create(contract.TaskShareAttachmentTransferSchema, { action: { case: "read", value: { blobId: completed.blob!.blobId, offset: 0n, maximumBytes: 5 } } });
