@@ -37,7 +37,7 @@ export class PartnerTodoManager {
     const link = this.profiles.getSessionLink(sessionId), session = this.store.getSession(sessionId).descriptor;
     if (!link || link.role !== "canonical" && link.role !== "topic" || link.partnerId !== quote.partnerId || session.archived || session.deletedAt !== undefined
       || !Number.isSafeInteger(quote.revision) || quote.revision < 1) throw new Error("The Todo quote belongs to another conversation.");
-    const profile = this.owner(link.partnerId, true);
+    const profile = this.owner(link.partnerId);
     if (session.targetId !== profile.homeTargetId) throw new Error("The Todo quote owner changed.");
     const todo = this.state(link.partnerId).items.find(item => item.id === quote.todoId);
     const data = !todo || todo.revision !== quote.revision || todo.decision?.kind === "deleted" ? { available: false, todoId: quote.todoId }

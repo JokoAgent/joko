@@ -202,7 +202,7 @@ export class GlobalMemoryTidy {
     const { active: _active, ...current } = this.#read();
     if (result.outcome === "skipped") { this.#write(current); return; }
     if (result.outcome === "error") {
-      this.#write({ ...current, lastErrorAt: now, lastResult: { ...result, touchedPartners: current.lastResult?.touchedPartners ?? [] } });
+      this.#write({ ...current, lastErrorAt: now, lastResult: result });
       return;
     }
     const { lastErrorAt: _error, ...success } = current;
