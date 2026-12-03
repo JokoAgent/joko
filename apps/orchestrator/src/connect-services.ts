@@ -7391,12 +7391,14 @@ async function resumePendingScheduleDeletionCleanup(
   } satisfies ScheduleDeletionCleanupRecord;
   const cleanupComplete = manifest.disposition === "keep"
     || (cleanup.failures.length === 0 && cleanup.completedSessionIds.length === manifest.generatedSessionIds.length);
+  const toolDeletion = dependencies.store.findOperation(operationId)?.kind === "schedulerToolDelete";
   const commit = async (): Promise<ScheduleDeletionCleanupRecord> =>
     dependencies.store.finalizeScheduleDeletionCleanup({
       operationId: manifest!.operationId,
       completedSessionIds: cleanup.completedSessionIds,
       failures: cleanup.failures,
-      ...(cleanupComplete ? { recoveredOperationResponse: scheduleDeletionOperationOutcome(recovered) } : {}),
+      ...(cleanupComplete ? { recoveredOperationResponse: toolDeletion
+        ? { id: recovered.scheduleId, deleted: true } : scheduleDeletionOperationOutcome(recovered) } : {}),
       at: (dependencies.now ?? Date.now)()
     });
   const result = cleanupComplete && manifest.projectTargetId !== undefined && manifest.projectConfigId !== undefined

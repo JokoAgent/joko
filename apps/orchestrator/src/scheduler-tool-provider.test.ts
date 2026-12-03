@@ -287,6 +287,21 @@ describe("SchedulerToolBridgeProvider", () => {
     expect(list).toEqual([]);
   });
 
+  it("keeps a durable deletion pending when schedule cancellation fails", async () => {
+    const abortSchedule = vi.fn(async () => {});
+    abortSchedule.mockRejectedValueOnce(new Error("Cancellation not confirmed"));
+    const { store, provider } = fixture({ abortSchedule });
+    const created = resultData(await call(provider, "schedule_create", baseCron())) as Record<string, unknown>;
+    const id = String(created["id"]);
+    expect((await call(provider, "schedule_delete", { id })).isError).toBe(true);
+    const pending = store.findPendingScheduleDeletionCleanupForSchedule(id)!;
+    expect(pending).toMatchObject({ state: "pending", disposition: "keep" });
+    expect(store.getSchedule(id).enabled).toBe(false);
+    expect(resultData(await call(provider, "schedule_delete", { id }))).toEqual({ id, deleted: true });
+    expect(store.findSchedule(id)).toBeUndefined();
+    expect(store.getOperation(pending.operationId)).toMatchObject({ status: "completed", response: { id, deleted: true } });
+  });
+
   it("patches only supplied fields and revision-fences pause and resume", async () => {
     const { store, provider } = fixture();
     const created = resultData(await call(provider, "schedule_create", baseCron())) as Record<string, unknown>;

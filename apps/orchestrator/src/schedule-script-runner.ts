@@ -476,7 +476,7 @@ export async function executeScheduleScript(
       handleLine(tail);
     }
 
-    const callWaitError = await waitForActiveCalls(
+    const callWaitError = aborted || input.signal?.aborted || timedOut || protocolError !== undefined ? undefined : await waitForActiveCalls(
       activeCalls,
       postExitCallTimeoutMs,
       (reject) => {

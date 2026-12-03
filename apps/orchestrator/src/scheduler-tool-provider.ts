@@ -75,6 +75,10 @@ export interface SchedulerToolCoordinator {
     linkedOccurrences?: readonly { readonly runId: string; readonly sessionId?: string }[],
     invokingRunId?: string
   ): Promise<void>;
+  prepareScheduleDeletion?(input: Parameters<OperationalStore["prepareScheduleDeletionCleanup"]>[0]): void;
+  beginScheduleDeletion?(scheduleId: string, operationId: string,
+    linkedOccurrences: readonly { readonly runId: string; readonly sessionId?: string }[], invokingRunId?: string): Promise<readonly string[]>;
+  releaseScheduleDeletion?(scheduleId: string, operationId: string): void;
 }
 
 export interface SchedulerToolProviderOptions {
@@ -360,9 +364,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
           const schedule = this.#requireOwnedSchedule(requiredId(arguments_, "id"), context.targetId);
           const expectedRevision = optionalRevision(arguments_["expectedRevision"]) ?? schedule.revision;
           const invokingRunId = this.#invokingScheduleRun(schedule.id, caller, context.inputQueueItem);
-          const linkedOccurrences = listAllScheduleRuns(this.#store, schedule.id);
-          this.#store.deleteSchedule(schedule.id, expectedRevision);
-          await this.#coordinator()?.abortSchedule?.(schedule.id, linkedOccurrences, invokingRunId);
+          await this.#delete(schedule, expectedRevision, invokingRunId);
           return toolResult({ id: schedule.id, deleted: true });
         }
         case "schedule_pause": {
@@ -462,6 +464,33 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
   #findOwnedSchedule(id: string, targetId: string): ScheduleRecord | undefined {
     const schedule = this.#store.findSchedule(id);
     return schedule?.targetId === targetId && !isPartnerRoutineSchedule(schedule) ? schedule : undefined;
+  }
+
+  async #delete(schedule: ScheduleRecord, expectedRevision: bigint, invokingRunId?: string): Promise<void> {
+    const store = this.#store, coordinator = this.#coordinator();
+    if (schedule.revision !== expectedRevision) throw new RevisionConflictError("Schedule", schedule.id, expectedRevision, schedule.revision);
+    const pending = store.findPendingScheduleDeletionCleanupForSchedule(schedule.id);
+    const operationId = pending?.operationId ?? `scheduler-tool-delete:${randomUUID()}`;
+    const existing = pending && store.findOperation(operationId);
+    if (pending && (existing?.kind !== "schedulerToolDelete" || existing.connectionId !== undefined)) {
+      throw new SchedulerToolError("STALE_SCOPE", "Another Schedule deletion is already in progress.");
+    }
+    if (!pending) {
+      store.claimDeferredEffectOperation({ id: operationId, kind: "schedulerToolDelete",
+        body: { scheduleId: schedule.id, expectedRevision }, createdAt: this.#now() });
+      const input = { operationId, scheduleId: schedule.id, disposition: "keep" as const, at: this.#now() };
+      if (coordinator?.prepareScheduleDeletion) coordinator.prepareScheduleDeletion(input);
+      else store.prepareScheduleDeletionCleanup(input);
+    }
+    const linkedOccurrences = listAllScheduleRuns(store, schedule.id);
+    let occurrenceRunIds: readonly string[] | undefined;
+    if (coordinator?.beginScheduleDeletion) {
+      occurrenceRunIds = await coordinator.beginScheduleDeletion(schedule.id, operationId, linkedOccurrences, invokingRunId);
+    } else await coordinator?.abortSchedule?.(schedule.id, linkedOccurrences, invokingRunId);
+    store.refreshScheduleDeletionCleanup({ operationId, ...(occurrenceRunIds ? { occurrenceRunIds } : {}), at: this.#now() });
+    store.finalizeScheduleDeletionCleanup({ operationId, completedSessionIds: [], failures: [],
+      recoveredOperationResponse: { id: schedule.id, deleted: true }, at: this.#now() });
+    coordinator?.releaseScheduleDeletion?.(schedule.id, operationId);
   }
 
   #invokingScheduleRun(scheduleId: string, caller: SessionDescriptor, input: BridgeToolCallContext["inputQueueItem"]): string | undefined {

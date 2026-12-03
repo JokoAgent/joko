@@ -18104,12 +18104,10 @@ export class OperationalStore {
           throw new StoreError("A pending Schedule deletion cannot complete its client operation.");
         }
         const operation = this.getOperation(operationId);
-        if (
-          operation.kind !== "deleteSchedule"
-          || operation.connectionId === undefined
-          || operation.completionMode !== "external_effect"
-        ) {
-          throw new StoreError("Recovered Schedule deletion does not own a compatible client operation.");
+        const clientDeletion = operation.kind === "deleteSchedule" && operation.connectionId !== undefined;
+        const toolDeletion = operation.kind === "schedulerToolDelete" && operation.connectionId === undefined && manifest.disposition === "keep";
+        if (!(clientDeletion || toolDeletion) || operation.completionMode !== "external_effect") {
+          throw new StoreError("Recovered Schedule deletion does not own a compatible operation.");
         }
         if (operation.status === "started" || operation.status === "failed") {
           const completedOperation = this.database.prepare(`
