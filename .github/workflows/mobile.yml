@@ -109,13 +109,13 @@ jobs:
           JOKO_LINKSPAN_BUILD_BACKENDS: ${{ inputs.sdk_runtime == 'http-connect-native' && 'http-connect-native' || inputs.sdk_runtime == 'iroh-native' && 'iroh-native,webrtc' || 'iroh-relay,tailcat-relay,webrtc' }}
         run: pnpm --filter @joko/mobile build:ios --source-maps external --max-workers 2
 
-      - name: Verify native touch targets, warning states and embedded composer styling
+      - name: Verify native interactions, background widget refresh and embedded composer styling
         run: >-
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose
           src/MobileInteractionSheet.test.tsx src/MobileOfflineNotice.test.tsx src/MobileAccountResets.test.tsx
           src/MobileCollaborationMessageCard.test.tsx src/MobileDelegatedTaskCard.test.tsx
           src/MobileConversationSearchNative.ios.test.tsx src/MobileRemoteDesktopScreen.native.test.tsx
-          src/mobile-composer-rich-input-html.test.ts
+          src/mobile-composer-rich-input-html.test.ts src/mobile-widget-refresh.test.tsx
 
       - name: Audit actual Hermes module and selected resource delivery
         run: node apps/mobile/scripts/check-http-connect-export.mjs
