@@ -540,7 +540,7 @@ describe("public computer automation surface", () => {
     await provider.closeAll();
   });
 
-  it.each(["screenshot", "wrong window", "failed capture", "cancelled", "revoked"])("keeps window screenshot delivery scoped to the requested observation: %s", async mode => {
+  it.each(["screenshot", "wrong window", "failed capture", "invalid frame", "empty degraded view", "cancelled", "revoked"])("keeps window screenshot delivery scoped to the requested observation: %s", async mode => {
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==", "base64");
     let path: string | undefined;
     let finishRead!: () => void;
@@ -552,7 +552,8 @@ describe("public computer automation surface", () => {
       if (mode !== "failed capture") writeFileSync(path, png);
       if (mode === "cancelled" || mode === "revoked") await pendingRead;
       return { structuredContent: { pid: 1, window_id: mode === "wrong window" ? 3 : 2, snapshot_id: "native-after",
-        screenshot_frame_valid: mode !== "failed capture", screenshot_error: null, screenshot_file_path: "untrusted-driver-path.png" } };
+        frame_valid: mode !== "invalid frame", degraded: mode === "empty degraded view",
+        screenshot_frame_valid: mode !== "failed capture", screenshot_error: "", screenshot_file_path: "untrusted-driver-path.png" } };
     } });
     const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
     const fence = await provider.openSession("window-image");
@@ -884,6 +885,11 @@ describe("public computer automation surface", () => {
       session: "session-a-computer-fence-1-1"
     });
 
+    const callsBeforeForeignAction = connection.callRequests.length;
+    await expect(provider.callTool(fence, "click", { pid: 11, window_id: 2, x: 1, y: 1, snapshot_id: firstSnapshot }))
+      .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT", data: { reason: "window_mismatch" } } });
+    expect(connection.callRequests).toHaveLength(callsBeforeForeignAction);
+
     await provider.callTool(fence, "get_window_state", { pid: 10, window_id: 2 });
     const callsBeforeStaleAction = connection.callRequests.length;
     const stale = await provider.callTool(fence, "click", {
@@ -941,6 +947,8 @@ describe("public computer automation surface", () => {
     { name: "MCP error", result: { isError: true } },
     { name: "structured failure", result: { structuredContent: { ok: false } } },
     { name: "JSON failure", result: { content: [{ type: "text", text: '{"ok":false}' }] } },
+    { name: "missing observation payload", result: { content: [{ type: "text", text: "No window contents." }] } },
+    { name: "different window", result: { structuredContent: { pid: 10, window_id: 3 } } },
     { name: "invalid screenshot frame", result: { structuredContent: { ok: true, screenshot_frame_valid: false, screenshot_error: null } } },
     { name: "thrown observation failure", result: undefined }
   ])("invalidates only the failed window and its aliases after $name, until re-observed", async ({ result }) => {
@@ -976,11 +984,15 @@ describe("public computer automation surface", () => {
     if (result === undefined) {
       await expect(provider.callTool(fence, "get_window_state", target)).rejects.toMatchObject({ code: "transport_failed" });
     } else {
-      await expect(provider.callTool(fence, "get_window_state", target)).resolves.toEqual({ ...result, isError: true });
+      const failed = await provider.callTool(fence, "get_window_state", target);
+      expect(failed.isError).toBe(true);
+      expect(failed.structuredContent?.["snapshot_id"]).toBeUndefined();
     }
     const callsAfterFailure = connection.callRequests.length;
     for (const snapshotId of [firstId, "driver-1"]) {
       await expect(provider.callTool(fence, "click", { ...target, element_index: 0, snapshot_id: snapshotId }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" } });
+      await expect(provider.callTool(fence, "click", { ...target, x: 1, y: 1, snapshot_id: snapshotId }))
         .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" } });
     }
     expect(connection.callRequests).toHaveLength(callsAfterFailure);

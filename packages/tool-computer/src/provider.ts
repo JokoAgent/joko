@@ -723,8 +723,12 @@ export class ComputerToolProvider {
       }
       return this.#attachWindowScreenshot(entry, result, screenshot, signal, context);
     }
-    if (payload !== undefined && (payload["degraded"] === true || payload["frame_valid"] === false ||
-        failedScreenshotObservation(payload, arguments_["include_screenshot"] !== false))) {
+    if (payload === undefined || windowObservationMismatch(payload, processId, windowId)) {
+      entry.snapshots.invalidate(processId, windowId);
+      return errorToolResult("OBSERVATION_UNAVAILABLE", {});
+    }
+    if (payload["degraded"] === true || payload["frame_valid"] === false ||
+        failedScreenshotObservation(payload, arguments_["include_screenshot"] !== false)) {
       entry.snapshots.invalidate(processId, windowId);
       return { ...result, isError: true };
     }
@@ -753,7 +757,7 @@ export class ComputerToolProvider {
       if (driverResultFailed(result) || payload["degraded"] === true || payload["frame_valid"] === false
         || failedScreenshotObservation(payload, true)) return result;
       const { pid, window_id: windowId } = arguments_;
-      if (typeof pid === "number" && typeof windowId === "number" && failedActionObservation(payload, pid, windowId, true)) {
+      if (typeof pid === "number" && typeof windowId === "number" && windowObservationMismatch(payload, pid, windowId)) {
         return errorToolResult("OBSERVATION_UNAVAILABLE", {});
       }
       return await this.#attachWindowScreenshot(entry, result, screenshot, signal, context, typeof reportedScreenshot !== "string");
@@ -1726,11 +1730,14 @@ function windowObservationScope(args: Readonly<Record<string, unknown>>): Comput
     ...(typeof max_elements === "number" ? { max_elements } : {}), ...(typeof max_depth === "number" ? { max_depth } : {}) };
 }
 
-function failedActionObservation(payload: Record<string, unknown>, pid: number, windowId: number, screenshot: boolean): boolean {
+function windowObservationMismatch(payload: Record<string, unknown>, pid: number, windowId: number): boolean {
   const window = isRecord(payload["window"]) ? payload["window"] : undefined;
-  if ([payload["pid"], window?.["pid"]].some(value => typeof value === "number" && value !== pid)
-    || [payload["window_id"], window?.["window_id"], window?.["id"]].some(value => typeof value === "number" && value !== windowId)) return true;
-  if (screenshot) return failedScreenshotObservation(payload, true);
+  return [payload["pid"], window?.["pid"]].some(value => typeof value === "number" && value !== pid)
+    || [payload["window_id"], window?.["window_id"], window?.["id"]].some(value => typeof value === "number" && value !== windowId);
+}
+
+function failedActionObservation(payload: Record<string, unknown>, pid: number, windowId: number, screenshot: boolean): boolean {
+  if (windowObservationMismatch(payload, pid, windowId) || screenshot && failedScreenshotObservation(payload, true)) return true;
   const hasElements = Array.isArray(payload["elements"]) && payload["elements"].length > 0;
   const hasTree = typeof payload["tree_markdown"] === "string" && payload["tree_markdown"].trim() !== "";
   return payload["frame_valid"] === false || payload["degraded"] === true && !hasElements && !hasTree;
@@ -1738,7 +1745,7 @@ function failedActionObservation(payload: Record<string, unknown>, pid: number, 
 
 function failedScreenshotObservation(payload: Record<string, unknown>, requested: boolean): boolean {
   const error = payload["screenshot_error"];
-  return (error !== undefined && error !== null) || (requested && payload["screenshot_frame_valid"] === false);
+  return (error !== undefined && error !== null && error !== false && error !== "") || (requested && payload["screenshot_frame_valid"] === false);
 }
 
 function invalidateWindowObservation(
@@ -1759,7 +1766,8 @@ function staleSnapshotResult(
   name: ComputerPublicToolName,
   arguments_: Readonly<Record<string, unknown>>
 ): ComputerToolCallResult | undefined {
-  if (!ELEMENT_ACTION_TOOLS.has(name) || (typeof arguments_["element_index"] !== "number" && typeof arguments_["element_token"] !== "string")) return undefined;
+  if (!ELEMENT_ACTION_TOOLS.has(name) || (typeof arguments_["element_index"] !== "number"
+    && typeof arguments_["element_token"] !== "string" && typeof arguments_["snapshot_id"] !== "string")) return undefined;
   const token = arguments_["element_token"];
   const element = typeof token === "string" ? entry.snapshots.element(token) : undefined;
   const snapshotId = arguments_["snapshot_id"] ?? element?.snapshotId;
@@ -1781,7 +1789,7 @@ function staleSnapshotResult(
     snapshot_id: snapshotId,
     reason: verdict.reason,
     ...(verdict.latestSnapshotId === undefined ? {} : { latest_snapshot_id: verdict.latestSnapshotId }),
-    hint: "The element_index comes from a window snapshot that is no longer the latest observation of this window, so the target element may have moved or changed. Call get_window_state again for this pid/window_id, then retry with the fresh snapshot_id and element_index."
+    hint: "This snapshot is no longer usable for the requested window. Call get_window_state again for this pid/window_id and retry using the fresh observation."
   });
 }
 
