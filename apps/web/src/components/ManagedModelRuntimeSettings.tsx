@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type JSX } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
 import {
   Check,
   Cpu,
@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 
 import type { AppController } from "../controller.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import { translate, type MessageKey } from "../i18n.js";
 import type {
   Locale,
@@ -46,6 +47,9 @@ export function ManagedModelRuntimeSettings({
     || runtime.state === "starting"
     || runtime.transfers.some((transfer) => !transfer.done || transfer.phase === "paused")
   );
+  const connection = authenticatedConnectionKey(controller.state);
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
   useEffect(() => {
     const abort = new AbortController();
     let inFlight = false;
@@ -53,7 +57,7 @@ export function ManagedModelRuntimeSettings({
       if (inFlight || abort.signal.aborted) return;
       inFlight = true;
       try {
-        await controller.refreshManagedModelRuntimes(abort.signal);
+        await controllerRef.current.refreshManagedModelRuntimes(abort.signal);
       } catch {
         // The authoritative connection banner owns transport failures. A later
         // probe can still observe an externally started local runtime.
@@ -66,12 +70,12 @@ export function ManagedModelRuntimeSettings({
       abort.abort();
       window.clearInterval(timer);
     };
-  }, [active, controller]);
+  }, [active, connection]);
 
   if (runtimes.length === 0) return null;
   return <section className="managed-model-runtimes" aria-label={copy(controller.state.effectiveLocale).sectionLabel}>
     {runtimes.map((runtime) => <ManagedModelRuntimePanel
-      key={runtime.id}
+      key={JSON.stringify([connection, runtime.id])}
       controller={controller}
       runtime={runtime}
       runAction={runAction}
@@ -100,13 +104,13 @@ function ManagedModelRuntimePanel({
   const pendingRef = useRef(false);
   const [actionError, setActionError] = useState<string>();
   const lifetime = useRef<AbortController | undefined>(undefined);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const abort = new AbortController();
     lifetime.current = abort;
     pendingRef.current = false;
     setPending(false);
     return () => { abort.abort(); };
-  }, [controller, runtime.id]);
+  }, [runtime.id]);
   const repositoryModels = runtime.capabilities.supportsRepositoryModels === true;
   const canConfigure = runtime.capabilities.canConfigure === true;
   const catalog = useMemo(() => runtime.catalog.flatMap((model): CatalogEntry[] => repositoryModels
@@ -146,6 +150,7 @@ function ManagedModelRuntimePanel({
     setPending(true);
     setActionError(undefined);
     runAction(`managed-model-runtime:${runtime.id}:${key}`, async () => {
+      if (signal?.aborted) return;
       try { await effect(); }
       catch { if (!signal?.aborted) setActionError(text.actionFailed); }
       finally { if (!signal?.aborted) { pendingRef.current = false; setPending(false); } }
@@ -284,8 +289,14 @@ function RepositoryDownload({ controller, runtime, disabled, canDownload, text, 
   const [selectedFile, setSelectedFile] = useState("");
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "failed">("idle");
   const request = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => request.current?.abort(), [controller, runtime.id]);
-  useEffect(() => { if (!runtime.capabilities.canConfigure) { request.current?.abort(); setStatus("idle"); } }, [runtime.capabilities.canConfigure]);
+  useLayoutEffect(() => () => request.current?.abort(), [runtime.id]);
+  useEffect(() => {
+    if (runtime.capabilities.canConfigure) return;
+    request.current?.abort();
+    setFiles(undefined);
+    setSelectedFile("");
+    setStatus("idle");
+  }, [runtime.capabilities.canConfigure]);
   const normalized = repository.trim();
   const valid = /^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(normalized);
   const query = async (): Promise<void> => {
@@ -337,20 +348,33 @@ function ModelContextSettings({ controller, runtime, modelId, repositoryModel, d
   const [error, setError] = useState(false);
   const [readRevision, setReadRevision] = useState(0);
   const lifetime = useRef<AbortController | undefined>(undefined);
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
+  const connection = authenticatedConnectionKey(controller.state);
   const advertisedContext = runtime.installedModels.find((model) => model.name === modelId)?.contextWindowTokens;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const abort = new AbortController();
     lifetime.current = abort;
     writingRef.current = false;
+    setContext(undefined);
     setWriting(false);
     setLoading(true);
     setError(false);
-    void controller.getManagedModelContext(runtime.id, target, abort.signal).then((next) => {
-      if (abort.signal.aborted) return;
-      setContext(next); setValue(String(next.effectiveContextWindowTokens / 1_000)); setLoading(false);
-    }, () => { if (!abort.signal.aborted) { setError(true); setLoading(false); } });
     return () => abort.abort();
-  }, [controller, runtime.id, target, readRevision, runtime.capabilities.canConfigure, advertisedContext]);
+  }, [connection, runtime.id, target, runtime.capabilities.canConfigure]);
+  useEffect(() => {
+    const owner = lifetime.current;
+    if (owner === undefined || owner.signal.aborted || writingRef.current) return;
+    const abort = new AbortController();
+    const current = (): boolean => !abort.signal.aborted && !owner.signal.aborted && !writingRef.current;
+    setLoading(true);
+    setError(false);
+    void controllerRef.current.getManagedModelContext(runtime.id, target, abort.signal).then((next) => {
+      if (!current()) return;
+      setContext(next); setValue(String(next.effectiveContextWindowTokens / 1_000)); setLoading(false);
+    }, () => { if (current()) { setError(true); setLoading(false); } });
+    return () => abort.abort();
+  }, [connection, runtime.id, target, readRevision, runtime.capabilities.canConfigure, advertisedContext]);
   const tokens = Number(value) * 1_000;
   const valid = value.trim() !== "" && Number.isSafeInteger(tokens) && tokens >= 1_000 && tokens <= (context?.maximumContextWindowTokens ?? 0);
   const write = async (operation: "save" | "reset", preset?: number): Promise<void> => {

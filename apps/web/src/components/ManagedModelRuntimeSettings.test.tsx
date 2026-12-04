@@ -140,12 +140,14 @@ describe("ManagedModelRuntimeSettings", () => {
     const old = new Promise<RepositoryFiles>((resolve) => { finishOld = resolve; });
     const list = vi.fn().mockImplementationOnce(() => old).mockRejectedValueOnce(new Error("query failed")).mockResolvedValueOnce({ repository: "Owner/New-GGUF", sourceRevision: "new", files: [] }).mockResolvedValueOnce({ repository: "Owner/New-GGUF", sourceRevision: "new", files: [{ file: "Split-00001-of-00002.gguf", sizeBytes: 6_144 }, { file: "Whole.gguf", sizeBytes: 1_024 }] });
     controller.listManagedModelRepositoryFiles = list;
-    const { container } = await mountRuntime(controller, value);
+    const { container, root } = await mountRuntime(controller, value);
     const input = required(container.querySelector<HTMLInputElement>('[placeholder="owner/model-GGUF"]'));
     await changeInput(input, "Owner/Old-GGUF");
     await act(async () => buttonWithText(container, "Find files").click());
     expect(container.textContent).toContain("Loading repository files");
     const oldSignal = list.mock.calls[0]![2] as AbortSignal;
+    await act(async () => root.render(<ManagedModelRuntimeSettings controller={{ ...controller, state: { ...controller.state } }} runtimes={[value]} runAction={runNow} />));
+    expect(oldSignal.aborted).toBe(false);
     await changeInput(input, "Owner/New-GGUF");
     expect(oldSignal.aborted).toBe(true);
     await act(async () => finishOld({ repository: "Owner/Old-GGUF", sourceRevision: "old", files: [{ file: "Old.gguf", sizeBytes: 1_024 }] }));

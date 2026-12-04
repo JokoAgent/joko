@@ -52,6 +52,7 @@ import {
 } from "lucide-react";
 import type { AppController } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES, LINK_OPEN_DEFAULTS, type LinkOpenKind, type LinkOpenPreference } from "../local-state.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import { translate } from "../i18n.js";
 import { clampCodeSize, clampUiSize } from "../appearance-settings.js";
 import { WallpaperSection } from "./WallpaperSection.js";
@@ -3591,7 +3592,10 @@ export function ProviderSettings({ controller, snapshot, runAction, onSuccess, i
     [snapshot.managedModelRuntimes]
   );
   const pickerOwnerId = modelPreferenceOwnerId(controller.state.activeProfile?.serverId);
-  useEffect(() => {
+  const connection = authenticatedConnectionKey(controller.state);
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
+  useLayoutEffect(() => {
     const abort = new AbortController();
     runtimeAddLifetime.current = abort;
     runtimeAddPending.current = false;
@@ -3599,7 +3603,7 @@ export function ProviderSettings({ controller, snapshot, runAction, onSuccess, i
     setRuntimeAdding(false);
     setRuntimeAddError(false);
     return () => abort.abort();
-  }, [controller, pickerOwnerId]);
+  }, [connection, pickerOwnerId]);
   const pickerPreferences = useModelPickerOwnerPreferences(pickerOwnerId);
   const savedProviderOrder = snapshot.settings.providerOrder;
   const displayOrder = savedProviderOrder?.keys.length ? savedProviderOrder.keys : pickerPreferences.providerOrder;
@@ -3608,14 +3612,14 @@ export function ProviderSettings({ controller, snapshot, runAction, onSuccess, i
   useLayoutEffect(() => {
     setOrderFeedback(undefined);
     return () => { orderRequest.current = undefined; };
-  }, [controller, pickerOwnerId, controller.state.activeProfile?.id]);
+  }, [connection, pickerOwnerId]);
   const saveProviderOrder = useCallback(async (rows: readonly ProviderSettingsEntry[], appendOnly: boolean) => {
     if (!savedProviderOrder || pickerOwnerId === undefined || !rows.length) return false;
     const request = Symbol();
     orderRequest.current = request;
     setOrderFeedback("pending");
     try {
-      await controller.setProviderDisplayOrder(pickerOwnerId, savedProviderOrder.revision, rows.map(row => {
+      await controllerRef.current.setProviderDisplayOrder(pickerOwnerId, savedProviderOrder.revision, rows.map(row => {
         if (!row.runtime) throw new Error("Missing Provider runtime.");
         return { backendId: row.runtime.backendId, providerId: row.runtime.id };
       }), appendOnly);
@@ -3626,7 +3630,7 @@ export function ProviderSettings({ controller, snapshot, runAction, onSuccess, i
       if (orderRequest.current === request) setOrderFeedback("failed");
       return false;
     }
-  }, [controller, pickerOwnerId, savedProviderOrder]);
+  }, [pickerOwnerId, savedProviderOrder]);
   const providerOrderingAvailable = configuredProviders.every((entry) => entry.runtime !== undefined);
   const orderedProviders = useMemo(
     () => providerOrderingAvailable
@@ -3751,9 +3755,10 @@ export function ProviderSettings({ controller, snapshot, runAction, onSuccess, i
     setRuntimeAddError(false);
     runAction(`ensure-managed-runtime-provider:${runtimeId}`, async () => {
       try {
-        const ensured = await controller.ensureManagedModelRuntimeProvider(runtimeId);
         if (signal?.aborted || runtimeAddRequest.current !== occurrence) return;
-        await controller.refresh();
+        const ensured = await controllerRef.current.ensureManagedModelRuntimeProvider(runtimeId);
+        if (signal?.aborted || runtimeAddRequest.current !== occurrence) return;
+        await controllerRef.current.refresh();
         if (signal?.aborted || runtimeAddRequest.current !== occurrence) return;
         const route = ensured.providerRoutes?.[0];
         if (route === undefined) throw new Error("Managed Provider route is unavailable.");
