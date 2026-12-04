@@ -60,8 +60,8 @@ export async function verifySourcePackages(directory, identity) {
   return manifest;
 }
 
-export async function refreshSourceDependencies(root, pnpm) {
-  await pnpm(['update', '--recursive', '--no-save', '@jokoagent/linkspan-*'], root);
+export async function refreshSourceDependencies(root, pnpm, { lockfileOnly = false } = {}) {
+  await pnpm(['update', '--recursive', '--no-save', ...(lockfileOnly ? ['--lockfile-only', '--ignore-scripts'] : []), '@jokoagent/linkspan-*'], root);
   // Selected updates can leave optional peers in a partial importer context.
   // Resolve the declared workspace graph exactly as the lockfile workflow does,
   // without running lifecycle effects or discarding any source changes.
@@ -94,7 +94,7 @@ export async function buildSourceConsumers(checkout, destination, pnpm) {
   }
 }
 
-export async function prepareLinkspan(root = repositoryRoot, { sourceDirectory } = {}) {
+export async function prepareLinkspan(root = repositoryRoot, { sourceDirectory, lockfileOnly } = {}) {
   const source = JSON.parse(await readFile(join(root, 'linkspan.json'), 'utf8'));
   const runtime = join(root, '.runtime');
   await mkdir(runtime, { recursive: true });
@@ -109,25 +109,32 @@ export async function prepareLinkspan(root = repositoryRoot, { sourceDirectory }
   if (!prepared) {
     await pnpm(['install', '--frozen-lockfile'], checkout);
     const next = await mkdtemp(join(runtime, 'linkspan-packages-next-'));
-    await buildSourceConsumers(checkout, next, pnpm);
-    prepared = await verifySourcePackages(next, identity);
-    const prior = await lstat(packages).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    if (prior) {
-      if (!prior.isDirectory() || prior.isSymbolicLink() || resolve(await realpath(packages)).toLowerCase() !== resolve(packages).toLowerCase()) throw new Error('The package cache must be a canonical directory.');
-      const suffix = relative(runtime, packages);
-      if (suffix !== 'linkspan-packages' || isAbsolute(suffix)) throw new Error('Unsafe package cache target.');
-      await rm(packages, { recursive: true });
+    if (!/^linkspan-packages-next-[A-Za-z0-9]+$/u.test(relative(runtime, next))) throw new Error('Unsafe package staging target.');
+    let published = false;
+    try {
+      await buildSourceConsumers(checkout, next, pnpm);
+      prepared = await verifySourcePackages(next, identity);
+      const prior = await lstat(packages).catch(error => { if (error.code !== 'ENOENT') throw error; });
+      if (prior) {
+        if (!prior.isDirectory() || prior.isSymbolicLink() || resolve(await realpath(packages)).toLowerCase() !== resolve(packages).toLowerCase()) throw new Error('The package cache must be a canonical directory.');
+        const suffix = relative(runtime, packages);
+        if (suffix !== 'linkspan-packages' || isAbsolute(suffix)) throw new Error('Unsafe package cache target.');
+        await rm(packages, { recursive: true });
+      }
+      await rename(next, packages);
+      published = true;
+    } finally {
+      if (!published) await rm(next, { recursive: true, force: true });
     }
-    await rename(next, packages);
   }
   // Only these source dependencies are re-resolved. The other dependency
   // requirements remain those of the workspace and its ordinary lockfile.
-  await refreshSourceDependencies(root, pnpm);
+  await refreshSourceDependencies(root, pnpm, { lockfileOnly });
   await writeFile(join(runtime, 'linkspan-source.json'), JSON.stringify({ directory: checkout }, null, 2) + '\n');
   console.log(`Prepared Linkspan from ${sourceDirectory ? checkout : `remote ${source.ref}`} (${identity.sourceCommit}).`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { 'source-directory': { type: 'string' } } });
-  await prepareLinkspan(repositoryRoot, { sourceDirectory: values['source-directory'] });
+  const { values } = parseArgs({ options: { 'source-directory': { type: 'string' }, 'lockfile-only': { type: 'boolean' } } });
+  await prepareLinkspan(repositoryRoot, { sourceDirectory: values['source-directory'], lockfileOnly: values['lockfile-only'] });
 }

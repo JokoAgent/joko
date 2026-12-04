@@ -175,3 +175,12 @@ test('keeps the declared optional-peer graph stable across repeated source prepa
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('refreshes only the lockfile when the workflow excludes product lifecycle scripts', async () => {
+  const commands = [];
+  await refreshSourceDependencies('fixture', async (args, cwd) => { commands.push([args, cwd]); }, { lockfileOnly: true });
+  assert.deepEqual(commands, [
+    [['update', '--recursive', '--no-save', '--lockfile-only', '--ignore-scripts', '@jokoagent/linkspan-*'], 'fixture'],
+    [['install', '--lockfile-only', '--ignore-scripts'], 'fixture']
+  ]);
+});

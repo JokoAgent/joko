@@ -24,7 +24,7 @@ jobs:
           go-version: 1.27.3
           cache: false
       - name: Prepare declared remote workspace packages
-        run: node scripts/prepare-linkspan.mjs
+        run: node scripts/prepare-linkspan.mjs --lockfile-only
       - name: Resolve the declared dependency graph without lifecycle effects
         run: pnpm install --lockfile-only --ignore-scripts
       - name: Record exact source and changes
