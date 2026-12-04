@@ -41,10 +41,8 @@ public class JokoPartnerAudioModule: Module {
   private var voicePlaybackSampleRate = 24_000.0
   private var chunkIndexBase = 0
   private var highestChunkIndex = -1
-  private var ownsAudioSession = false
+  private var audioLease: JokoAudioSession.Lease?
   private var ownedVoiceProcessing = false
-  private var ownedSessionMode: AVAudioSession.Mode?
-  private var previousRecordingHaptics: Bool?
   private var targetSampleRate = 16_000.0
   private var interruptionObserver: NSObjectProtocol?
   private var routeChangeObserver: NSObjectProtocol?
@@ -226,7 +224,7 @@ public class JokoPartnerAudioModule: Module {
   // Must run on sessionStateQueue.
   private func prewarmAudioSessionLocked() {
     cancelScheduledDeactivateLocked()
-    if isCapturing {
+    if isCapturing || interruptedVoiceCall {
       return
     }
     defer { scheduleDeactivateLocked() }
@@ -235,7 +233,7 @@ public class JokoPartnerAudioModule: Module {
       return
     }
     do {
-      try activateAudioSessionLocked(session, voiceProcessing: false)
+      try activateAudioSessionLocked(voiceProcessing: false, idle: true)
       installAudioSessionObservers()
     } catch {
       // Best-effort only; start() reports configuration failures.
@@ -245,6 +243,8 @@ public class JokoPartnerAudioModule: Module {
   // Must run on sessionStateQueue.
   private func scheduleDeactivateLocked() {
     cancelScheduledDeactivateLocked()
+    guard audioLease != nil else { return }
+    JokoAudioSession.markIdle(audioLease)
     let workItem = DispatchWorkItem { [weak self] in
       guard let self else {
         return
@@ -279,32 +279,9 @@ public class JokoPartnerAudioModule: Module {
   // background notification is not ownership: never release a session we did
   // not activate, or one whose configuration has since been taken over.
   private func deactivateOwnedSessionLocked() {
-    guard ownsAudioSession else { return }
-    let wasVoiceProcessing = ownedVoiceProcessing
-    let previousMode = ownedSessionMode
-    ownsAudioSession = false
+    JokoAudioSession.release(audioLease)
+    audioLease = nil
     ownedVoiceProcessing = false
-    ownedSessionMode = nil
-    let session = AVAudioSession.sharedInstance()
-    let previousHaptics = previousRecordingHaptics
-    previousRecordingHaptics = nil
-    defer {
-      if let previousHaptics { try? session.setAllowHapticsAndSystemSoundsDuringRecording(previousHaptics) }
-    }
-    if wasVoiceProcessing {
-      guard session.category == .playAndRecord, previousMode == nil || session.mode == previousMode else { return }
-      try? session.setActive(false, options: .notifyOthersOnDeactivation)
-      return
-    }
-    // iOS may add mixWithOthers implicitly when duckOthers is requested.
-    guard sessionMatchesCaptureConfiguration(session) else { return }
-    try? session.setActive(false, options: .notifyOthersOnDeactivation)
-  }
-
-  private func sessionMatchesCaptureConfiguration(_ session: AVAudioSession) -> Bool {
-    return session.category == captureSessionCategory
-      && session.mode == captureSessionMode
-      && session.categoryOptions.subtracting(.mixWithOthers) == captureSessionOptions
   }
 
   // Must run on sessionStateQueue.
@@ -347,7 +324,6 @@ public class JokoPartnerAudioModule: Module {
 
     do {
       try activateAudioSessionLocked(
-        session,
         voiceProcessing: voiceProcessing,
         allowCarRouteFallback: allowBackground
       )
@@ -402,29 +378,13 @@ public class JokoPartnerAudioModule: Module {
   }
 
   private func activateAudioSessionLocked(
-    _ session: AVAudioSession,
     voiceProcessing: Bool,
     allowCarRouteFallback: Bool = false,
-    forceReactivate: Bool = false
+    forceReactivate: Bool = false,
+    idle: Bool = false
   ) throws {
-    // Reuse only our live, unchanged session. Interruptions and route loss clear
-    // ownership; another playback feature's configuration never counts as warm.
-    let matches: Bool
-    if forceReactivate {
-      matches = false
-    } else if voiceProcessing {
-      matches = ownsAudioSession && ownedVoiceProcessing
-        && session.category == .playAndRecord
-        && (ownedSessionMode == nil || session.mode == ownedSessionMode)
-    } else {
-      matches = ownsAudioSession && !ownedVoiceProcessing
-        && sessionMatchesCaptureConfiguration(session)
-    }
-    if !matches {
-      // A playback takeover can be followed by another recording before the
-      // keep-alive cleanup. Preserve the first snapshot across that reacquisition.
-      let previousHaptics = previousRecordingHaptics ?? session.allowHapticsAndSystemSoundsDuringRecording
-      let activatedMode: AVAudioSession.Mode
+    audioLease = try JokoAudioSession.acquire(replacing: audioLease, idle: idle) { session, canReuse in
+      if canReuse && !forceReactivate && ownedVoiceProcessing == voiceProcessing { return }
       if voiceProcessing {
         let useCarFallback = allowCarRouteFallback || isCarAudioRoute(session)
         let voiceOptions: AVAudioSession.CategoryOptions = useCarFallback
@@ -435,43 +395,24 @@ public class JokoPartnerAudioModule: Module {
           try? session.setPreferredIOBufferDuration(0.020)
           try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
           try session.setActive(true)
-          activatedMode = .voiceChat
         } catch {
-          guard useCarFallback else {
-            try? session.setAllowHapticsAndSystemSoundsDuringRecording(previousHaptics)
-            throw error
-          }
+          guard useCarFallback else { throw error }
           // CarPlay / CarAudio routes can reject .voiceChat during session activation;
           // fall back to standard full-duplex .default mode only on CarAudio routes.
-          do {
-            try session.setCategory(.playAndRecord, mode: .default, options: voiceOptions)
-            try? session.setPreferredIOBufferDuration(0.020)
-            try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-            try session.setActive(true)
-            activatedMode = .default
-          } catch {
-            try? session.setAllowHapticsAndSystemSoundsDuringRecording(previousHaptics)
-            throw error
-          }
+          try session.setCategory(.playAndRecord, mode: .default, options: voiceOptions)
+          try? session.setPreferredIOBufferDuration(0.020)
+          try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+          try session.setActive(true)
         }
       } else {
         try session.setCategory(captureSessionCategory, mode: captureSessionMode, options: captureSessionOptions)
         // A preference, not a promise: report the actual period after activation.
         try? session.setPreferredIOBufferDuration(0.010)
         try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-        do {
-          try session.setActive(true)
-        } catch {
-          try? session.setAllowHapticsAndSystemSoundsDuringRecording(previousHaptics)
-          throw error
-        }
-        activatedMode = captureSessionMode
+        try session.setActive(true)
       }
-      previousRecordingHaptics = previousHaptics
-      ownsAudioSession = true
-      ownedVoiceProcessing = voiceProcessing
-      ownedSessionMode = activatedMode
     }
+    ownedVoiceProcessing = voiceProcessing
     sessionActivatedAt = Date().timeIntervalSince1970 * 1000
   }
 
@@ -647,7 +588,6 @@ public class JokoPartnerAudioModule: Module {
     chunkIndexBase = highestChunkIndex + 1
     do {
       try activateAudioSessionLocked(
-        session,
         voiceProcessing: true,
         allowCarRouteFallback: allowBackgroundCapture,
         forceReactivate: true

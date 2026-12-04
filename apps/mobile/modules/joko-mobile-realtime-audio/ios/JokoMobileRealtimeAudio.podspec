@@ -15,6 +15,7 @@ Pod::Spec.new do |s|
   s.source           = { :path => '.' }
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
+  s.dependency 'JokoPartnerAudio'
   s.source_files     = '**/*.swift'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
