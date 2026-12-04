@@ -61,7 +61,9 @@ it("leases X11 input to the original display layout and acknowledges bounded Uni
 
 describe("Desktop Remote Desktop terminal lock helper", () => {
   it("confines the helper and waits for Source human admission and native ACK before completing input", async () => {
-    const child = inputChild(), complete = vi.fn(async () => {}), closed = vi.fn(async () => {});
+    const child = inputChild(), complete = vi.fn(async () => {});
+    let closeOwner!: () => void;
+    const closed = vi.fn(() => new Promise<void>(resolve => { closeOwner = resolve; }));
     let admit!: () => void; const admitted = new Promise<void>(resolve => { admit = resolve; });
     const ownership = { begin: vi.fn(async () => { await admitted; return complete; }), close: closed };
     const runtime: DesktopRemoteDesktopInputRuntime = { platform: "darwin", resolveBinary: async () => "helper", spawn: vi.fn(() => child as unknown as ChildProcessWithoutNullStreams),
@@ -73,7 +75,14 @@ describe("Desktop Remote Desktop terminal lock helper", () => {
     await vi.waitFor(() => expect(ownership.begin).toHaveBeenCalledOnce()); expect(child.stdin.read()).toBeNull();
     admit(); await vi.waitFor(() => expect(child.stdin.read()?.toString()).toContain('"x":0.2,"y":0.7'));
     expect(complete).not.toHaveBeenCalled(); child.stdout.write("ok\n"); await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
-    const stopping = input.release(); expect(closed).not.toHaveBeenCalled(); child.emit("close", 0, null); await stopping; expect(closed).toHaveBeenCalled();
+    let released = false;
+    const stopping = input.release().then(() => { released = true; });
+    expect(closed).not.toHaveBeenCalled();
+    child.emit("close", 0, null);
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(released).toBe(false);
+    closeOwner();
+    await stopping;
   });
   it("keeps each complete pointer batch hidden until its native ACK and samples wheel position when dispatched", async () => {
     const child = inputChild(), completions: ReturnType<typeof vi.fn>[] = [], points: { x: number; y: number }[][] = [];
@@ -196,20 +205,23 @@ describe("Desktop Remote Desktop terminal lock helper", () => {
       first.stdout.write("ready\n");
       await starting;
       input.stop();
-      await vi.advanceTimersByTimeAsync(1_500);
-      expect(first.kill).toHaveBeenCalledOnce();
-      await expect(input.release()).rejects.toThrowError("REMOTE_DESKTOP_LOCK_FAILED");
-
+      const releaseUnknown = expect(input.release()).rejects.toThrowError("REMOTE_DESKTOP_LOCK_FAILED");
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(first.kill.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
+      await releaseUnknown;
+      const blocked = expect(input.start("1", new AbortController().signal)).rejects.toThrowError("REMOTE_DESKTOP_INPUT_UNAVAILABLE");
+      await vi.advanceTimersByTimeAsync(3_500);
+      await blocked;
+      expect(runtime.spawn).toHaveBeenCalledOnce();
+      first.emit("close", 0, null);
       const restarting = input.start("1", new AbortController().signal);
       await vi.advanceTimersByTimeAsync(0);
       second.stdout.write("ready\n");
       await restarting;
-      const release = expect(input.release()).rejects.toThrowError("REMOTE_DESKTOP_LOCK_FAILED");
+      const release = input.release();
       second.emit("exit", 0, null);
       second.emit("close", 0, null);
       await release;
-      first.emit("close", 0, null);
-      await expect(input.release()).resolves.toBeUndefined();
       await input.retire();
     } finally {
       vi.useRealTimers();
@@ -270,7 +282,7 @@ it("privacy pause fails closed when fallback kill did not confirm actual helper 
     const input = new DesktopRemoteDesktopInput(vi.fn(), runtime); const signal = new AbortController().signal;
     const starting = input.start("1", signal); await vi.advanceTimersByTimeAsync(0); child.stdout.write("ready\n"); await starting;
     const pausing = expect(input.pauseForPrivacy(() => true, signal)).rejects.toThrowError("REMOTE_DESKTOP_PRIVACY_FAILED");
-    await vi.advanceTimersByTimeAsync(1500); await pausing; expect(child.kill).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(3_500); await pausing; expect(child.kill).toHaveBeenLastCalledWith("SIGKILL");
     child.emit("close", 0, null); await input.retire();
   } finally { vi.useRealTimers(); }
 });

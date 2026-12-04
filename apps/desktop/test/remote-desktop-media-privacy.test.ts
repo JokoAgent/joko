@@ -170,8 +170,10 @@ function fixture(beforeCaptureClose?: (leaseId: string, attemptId: string) => Pr
       args.push([...values]);
       const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
       const stdio: [PassThrough, PassThrough, PassThrough] = [stdin, stdout, stderr];
-      const process = Object.assign(new ChildProcess(), { stdin, stdout, stderr, stdio, kill: vi.fn(() => true) });
-      children.push({ process, stdin, stdout }); return process;
+      const process = new ChildProcess();
+      const kill = vi.fn(() => { queueMicrotask(() => process.emit("close", 0, null)); return true; });
+      const helper = Object.assign(process, { stdin, stdout, stderr, stdio, kill });
+      children.push({ process: helper, stdin, stdout }); return helper;
     } });
   const media = new DesktopRemoteDesktopMedia("/preload", native, undefined, undefined, undefined, beforeCaptureClose); cleanup.push(media);
   const respond = (index: number) => children[index]!.stdout.write(`${JSON.stringify({ jpeg: "AQ==", width: 1, height: 1, cursor: null })}\n`);
