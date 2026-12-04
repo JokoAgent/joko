@@ -51,7 +51,7 @@ it("opens and edits a paired Partner on its original HTTP node while keeping the
     serverId: credential.serverId, origin: credential.origin, name: "Shared node name" }));
   const webAuth = new Map([[a.connectionId, a.authKey], [b.connectionId, b.authKey]]);
   const webDirectory = new PartnerSourceDirectory({
-    probe: (origin: string, signal: AbortSignal) => probeOrchestratorOrigin(origin, signal, transportFor),
+    probe: (profile: { readonly origin: string }, signal: AbortSignal) => probeOrchestratorOrigin(profile.origin, signal, transportFor),
     readAuthKey: async (profile: { readonly id: string }) => webAuth.get(profile.id),
     createGateway: (profile: unknown, secret: string, callbacks: unknown) => createOrchestratorGateway(profile, secret, callbacks, transportFor),
     publish: () => undefined

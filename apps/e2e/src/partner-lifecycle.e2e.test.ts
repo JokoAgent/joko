@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import { PartnerDraftSchema, PartnerLifecycle, PermissionMode, RoutineRunStatus, RunState } from "@joko/contracts";
+import { PartnerRoutineStore } from "@joko/store";
 import { afterEach, expect, it } from "vitest";
 import { RealPiSystemFixture, REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, type CapturedProviderRequest } from "./real-pi-fixture.js";
 import { waitFor } from "./fixture.js";
@@ -54,7 +55,8 @@ it("reopens a paused Partner through authenticated HTTP, retains its files and m
   expect(fixture.application.store.getSession(sessionId).descriptor.binding.nativeSessionId).toBe(originalBinding.nativeSessionId);
   expect(fixture.application.store.listEvents({ sessionId, limit: 1000 }).length).toBeGreaterThanOrEqual(historyLength);
   expect(await readFile(join(home, "retained.txt"), "utf8")).toBe("Retained work.");
-  expect(await readFile(join(root, "data", "partner-routines", "routines.json"), "utf8")).not.toContain(paired.authKey);
+  const persisted = new PartnerRoutineStore(join(root, "data", "partner-routines"), fixture.application.store);
+  expect(JSON.stringify([await persisted.load(), persisted.history(enabled.id, 0, 100)])).not.toContain(paired.authKey);
   expect(fixture.providerRequests).toHaveLength(0);
 }, 120000);
 
