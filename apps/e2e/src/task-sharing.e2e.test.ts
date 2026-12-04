@@ -4,13 +4,14 @@ import { Code, createClient, type Client } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import * as contract from "@joko/contracts";
 import type { AdapterContext, PromptInput } from "@joko/core";
+import { createPublicServer } from "@joko/orchestrator";
 import { expect, it } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor, type PairedClient } from "./fixture.js";
 import { abortRunMutation, createSessionMutation, editQueuedInputMutation, pauseQueueMutation, pinMutation, queueItemFrom, sendInputMutation,
   sessionIdFrom, setQueueItemEditLockMutation, submit } from "./operations.js";
 
 type SharingClient = Client<typeof contract.TaskSharingService>;
-function sharing(fixture: OrchestratorE2eFixture, paired: PairedClient): SharingClient {
+function sharing(fixture: Pick<OrchestratorE2eFixture, "baseUrl">, paired: PairedClient): SharingClient {
   return createClient(contract.TaskSharingService, createConnectTransport({ baseUrl: fixture.baseUrl, httpVersion: "1.1", useBinaryFormat: true,
     defaultTimeoutMs: 10_000, interceptors: [next => request => { request.header.set("authorization", `Bearer ${paired.authKey}`); return next(request); }] }));
 }
@@ -176,7 +177,17 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
       && event.payload.kind.value.role === contract.MessageRole.USER);
     expect(input?.payload?.kind.value).toMatchObject({ userInputAccepted: true, sharedTaskAuthor: { memberId: joined.member!.memberId } });
     expect(input?.identity?.trace).toMatchObject({ traceId: parentTrace.slice(3, 35), parentSpanId: parentTrace.slice(36, 52) });
-    await ownerApi.removeTaskShareMember({ operationId: randomUUID(), shareId: share.shareId, memberId: joined.member!.memberId, memberGeneration: joined.member!.memberGeneration });
+    const secondListener = await createPublicServer(host.application);
+    try {
+      secondListener.log.level = "silent";
+      const baseUrl = await secondListener.listen({ host: "127.0.0.1", port: 0 });
+      const otherOwnerApi = sharing({ baseUrl }, owner);
+      const invitationRequest = { operationId: randomUUID(), shareId: share.shareId };
+      const invitationReply = await ownerApi.createTaskShareInvitation(invitationRequest);
+      expect(await otherOwnerApi.createTaskShareInvitation(invitationRequest)).toEqual(invitationReply);
+      await otherOwnerApi.removeTaskShareMember({ operationId: randomUUID(), shareId: share.shareId,
+        memberId: joined.member!.memberId, memberGeneration: joined.member!.memberGeneration });
+    } finally { await secondListener.close(); }
     await expect(visitorApi.getJoinedTaskSnapshot({ joinId: joined.joinId })).rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(guestSubmit(visitorApi, joined.joinId, edit, editId)).rejects.toMatchObject({ code: Code.PermissionDenied });
     await ownerApi.endTaskShare({ operationId: randomUUID(), shareId: share.shareId });
