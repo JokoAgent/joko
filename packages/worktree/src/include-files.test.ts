@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -45,6 +45,16 @@ describe("local worktree include boundaries", () => {
       await copyWorktreeIncludeFiles(source, destination, control);
       expect(commands).not.toHaveBeenCalled();
     } finally { commands.mockRestore(); }
+  });
+
+  it.skipIf(process.platform === "win32")("keeps ordinary includes when another selected link has no current target", async () => {
+    const { source, destination, control } = await fixture();
+    await writeFile(join(source, ".worktreeinclude"), "temporary-link\nnotes.txt\n");
+    await symlink("future-output.txt", join(source, "temporary-link"));
+    await writeFile(join(source, "notes.txt"), "included");
+    await copyWorktreeIncludeFiles(source, destination, control);
+    await expect(readFile(join(destination, "notes.txt"), "utf8")).resolves.toBe("included");
+    await expect(lstat(join(destination, "temporary-link"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("copies ordinary and ignored matches while excluding the top-level dependency directory from the Git listing", async () => {

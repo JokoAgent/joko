@@ -145,14 +145,19 @@ export async function copyWorktreeIncludeFiles(source: string, destination: stri
     for (const key of listing.stdout.split("\0")) if (key) candidates.add(key);
   }
   if (!candidates.size) return;
+  const pathKey = process.platform === "win32" || process.platform === "darwin"
+    ? (path: string) => path.normalize("NFC").toLowerCase()
+    : (path: string) => path;
+  const candidateKeys = new Set([...candidates].map(pathKey));
   const candidatesAndParents = new Set<string>();
-  for (const key of candidates) {
+  for (const key of candidateKeys) {
     for (const path of pathAndParents(key)) candidatesAndParents.add(path);
   }
   const protectedPaths = new Set<string>();
   // One existing index or HEAD entry suffices to protect a path, its parent or its descendants.
   const selectConflict = (tracked: string): boolean => {
-    const conflict = candidatesAndParents.has(tracked) ? tracked : firstPathInSet(tracked, candidates);
+    const key = pathKey(tracked);
+    const conflict = candidatesAndParents.has(key) ? key : firstPathInSet(key, candidateKeys);
     if (conflict === undefined || protectedPaths.has(conflict)) return false;
     protectedPaths.add(conflict);
     return true;
@@ -162,7 +167,7 @@ export async function copyWorktreeIncludeFiles(source: string, destination: stri
   const sourceRoot = await realpath(source), destinationRoot = await realpath(destination);
   for (const key of candidates) {
     control.check();
-    if (firstPathInSet(key, protectedPaths) !== undefined) continue;
+    if (firstPathInSet(pathKey(key), protectedPaths) !== undefined) continue;
     const from = resolve(sourceRoot, key), to = resolve(destinationRoot, key);
     if (!inside(sourceRoot, from) || !inside(destinationRoot, to)) throw new WorktreeServiceError("PATH_UNSAFE", "A worktree include path escaped its root.");
     await ordinaryParents(sourceRoot, from, false);
@@ -171,7 +176,12 @@ export async function copyWorktreeIncludeFiles(source: string, destination: stri
     const sourceInfo = await lstat(from);
     if (sourceInfo.isSymbolicLink()) {
       const target = await readlink(from);
-      if (isAbsolute(target) || !inside(sourceRoot, await realpath(from)) || !inside(destinationRoot, resolve(dirname(to), target))) continue;
+      if (isAbsolute(target) || !inside(destinationRoot, resolve(dirname(to), target))) continue;
+      const actual = await realpath(from).catch(error => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (actual === undefined || !inside(sourceRoot, actual)) continue;
       await symlink(target, to);
     } else if (sourceInfo.isFile()) {
       const input = await open(from, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
