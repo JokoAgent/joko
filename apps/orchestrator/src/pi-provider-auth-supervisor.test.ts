@@ -1014,6 +1014,27 @@ describe("PiProviderAuthSupervisor", () => {
     store.close();
   });
 
+  it.each(["completed", "error"] as const)("reports a re-login as %s against the exact prior credential", async expected => {
+    const { store, providers, providerId } = await fixture();
+    const previous: PiOAuthCredential = { type: "oauth", access: "old-fixture", refresh: "old-refresh", expires: NOW - 60_000 };
+    const fresh: PiOAuthCredential = { type: "oauth", access: "new-fixture", refresh: "new-refresh", expires: NOW + 60_000 };
+    await providers.writeNativeCredential({ providerId, serializedCredential: JSON.stringify(previous), expiresAt: previous.expires });
+    const supervisor = await PiProviderAuthSupervisor.create({ store, backendId: "managed-runtime", providers, now: () => NOW,
+      refreshPiGeneration: async () => {}, runtimeFactory: async credentials => {
+        const runtime = new FakePiRuntime(credentials, providerId);
+        vi.spyOn(runtime, "login").mockImplementation(async () => {
+          if (expected === "error") throw new Error("The example Provider declined the login.");
+          return fresh;
+        });
+        return runtime;
+      } });
+    try {
+      const { opaqueFlowId } = await supervisor.beginLogin(providerId, "device_code");
+      await expectFlowState(supervisor, opaqueFlowId, expected);
+      expect(JSON.parse(providers.readNativeCredential(providerId)!.serializedCredential)).toEqual(expected === "completed" ? fresh : previous);
+    } finally { await supervisor.close(); store.close(); }
+  });
+
   it.each(["completed", "refresh failed", "shutdown"] as const)("rejects cancellation after credential acceptance when synchronization is %s", async (outcome) => {
     const { store, providers, providerId, credentials } = await fixture();
     const credentialStored = deferred<void>();
