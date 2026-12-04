@@ -1022,6 +1022,7 @@ export class TaskCopySourceUnavailableError extends Error {}
 
 export class SessionHost {
   readonly #store: OperationalStore;
+  readonly #stopObservingVolatileStateRetirement: () => void;
   readonly #runtimeHandoffs: SessionRuntimeHandoffStore;
   readonly #artifactStore: ArtifactStore;
   readonly #adapters = new Map<string, BackendAdapter>();
@@ -1562,6 +1563,7 @@ export class SessionHost {
           ?? 0
       );
     }
+    this.#stopObservingVolatileStateRetirement = store.subscribe(event => this.#retireVolatileState(event));
   }
 
   get runSilenceTimeoutMs(): number { return this.#runSilenceTimeoutMs; }
@@ -4416,7 +4418,14 @@ export class SessionHost {
     try {
       execution = this.enqueueServiceInput({ operationId: stableId("input-handoff-completion", JSON.stringify([scope.sessionId, scope.targetId, scope.generation, requestId])),
         sessionId: scope.sessionId, source: "system", prompt,
-        onAdmitted: (_store, result) => { scope.assertCurrent(); this.#inputHandoffQueueScopes.set(result.queueItemId, scope); } });
+        onAdmitted: (store, result) => {
+          scope.assertCurrent();
+          store.afterCommit(() => {
+            if (!this.#disposed && store.getQueueItem(result.queueItemId).state === "accepted") {
+              this.#inputHandoffQueueScopes.set(result.queueItemId, scope);
+            }
+          });
+        } });
     } finally { this.#inputHandoffAdmissions.delete(prompt); }
     if (execution.replayed && this.#store.getQueueItem(execution.value.queueItemId).state === "accepted") {
       scope.assertCurrent(); this.#inputHandoffQueueScopes.set(execution.value.queueItemId, scope); void this.drain(scope.sessionId);
@@ -6513,7 +6522,16 @@ export class SessionHost {
   /** Codex applies approved Skill configuration when it attaches a native thread. */
   publishCodexSkillCatalogChange(backendId: string, targetId: string | undefined): void {
     if (targetId === undefined) this.nextBackendResourceCatalogEpoch(backendId);
-    else this.#targetResourceCatalogEpochs.set(targetId, ++this.#resourceCatalogEpoch);
+    else {
+      const target = this.#store.getTarget(targetId);
+      if (isTargetDeleted(target)) return;
+      this.#targetResourceCatalogEpochs.set(targetId, ++this.#resourceCatalogEpoch);
+    }
+    this.clearBackendResourceCatalogs(backendId, targetId);
+  }
+
+  retireDeletedTargetResourceCatalog(backendId: string, targetId: string): void {
+    this.#targetResourceCatalogEpochs.delete(targetId);
     this.clearBackendResourceCatalogs(backendId, targetId);
   }
 
@@ -13326,6 +13344,7 @@ export class SessionHost {
   async dispose(): Promise<void> {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#stopObservingVolatileStateRetirement();
     for (const timer of this.#queueLockWakeups.values()) clearTimeout(timer);
     this.#queueLockWakeups.clear();
     this.#prewarmer.dispose();
@@ -18908,6 +18927,29 @@ export class SessionHost {
     if (original === undefined) return false;
     clearTimeout(original.expiry);
     return this.#protectedMessagingPrompts.delete(queueItemId);
+  }
+
+  #retireVolatileState(event: PersistedEvent): void {
+    if (event.payload.type === "queue_update") {
+      const queueItemId = event.payload.itemId;
+      if (queueItemId === undefined || (!this.#inputHandoffQueueScopes.has(queueItemId) && !this.#protectedMessagingPrompts.has(queueItemId))) return;
+      const state = this.#store.getQueueItem(queueItemId).state;
+      if (state === "completed" || state === "cancelled" || state === "failed") {
+        this.#inputHandoffQueueScopes.delete(queueItemId);
+        this.#forgetProtectedMessagingPrompt(queueItemId);
+      }
+      return;
+    }
+    if (event.payload.type !== "session_changed") return;
+    const sessionId = event.sessionId;
+    const session = this.#store.findSession(sessionId)?.descriptor;
+    if (session === undefined || (!session.archived && session.deletedAt === undefined)) return;
+    this.#runtimeUsageReadings.delete(sessionId);
+    this.#compactionEventEpochs.delete(sessionId);
+    this.#silentStop.retireSession(sessionId);
+    for (const [queueItemId, scope] of this.#inputHandoffQueueScopes) {
+      if (scope.sessionId === sessionId) this.#inputHandoffQueueScopes.delete(queueItemId);
+    }
   }
 
   #failExpiredApplicationInput(item: QueueItemRecord, error: PublicError = {

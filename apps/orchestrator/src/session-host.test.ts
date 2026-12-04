@@ -224,7 +224,7 @@ it("leaves an ordinary cold task generation available for its first input after 
   expect(resume).toHaveBeenCalledExactlyOnceWith(binding, expect.objectContaining({ sessionId, generation: binding.generation + 1 }));
 });
 
-it("retains closed native usage through placeholder readings and fences it when the native binding changes", async () => {
+it.each(["the native binding changes", "the task is archived"] as const)("retains closed native usage through placeholder readings and releases it when %s", async (retirement) => {
   class UsageAdapter extends FakeBackendAdapter {
     placeholder = false;
     override async inspectSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState> {
@@ -246,7 +246,17 @@ it("retains closed native usage through placeholder readings and fences it when 
   await eventually(() => f.store.getRun(queued.value.runId).descriptor.state === "completed");
   await f.host.closeIfActive(sessionId);
   const session = f.store.getSession(sessionId);
-  f.store.updateSession(sessionId, { binding: { ...session.descriptor.binding, generation: session.descriptor.binding.generation + 1 } });
+  if (retirement === "the task is archived") {
+    expect(() => f.store.transaction(store => {
+      store.updateSession(sessionId, { archived: true });
+      throw new Error("rollback archive");
+    })).toThrow("rollback archive");
+    expect(f.host.getSessionRuntimeUsage(sessionId).closed).toBeDefined();
+    f.store.updateSession(sessionId, { archived: true });
+    f.store.updateSession(sessionId, { archived: false });
+  } else {
+    f.store.updateSession(sessionId, { binding: { ...session.descriptor.binding, generation: session.descriptor.binding.generation + 1 } });
+  }
   expect(f.host.getSessionRuntimeUsage(sessionId)).toMatchObject({ live: undefined, closed: undefined });
 });
 
