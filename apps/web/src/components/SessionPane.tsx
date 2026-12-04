@@ -1468,12 +1468,19 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     const isBindingCurrent = capturePaneMessageAction(true);
     const canRetry = retryOwner === undefined && session.backendId === "pi";
     const isOwnerCurrent = retryOwner ?? beginDerivedTaskAction(canRetry ? capturePaneMessageAction(true, "task") : isBindingCurrent).isCurrent;
-    if (!isBindingCurrent() || !isOwnerCurrent()) return;
-    runAction(`schedule-recovery:${input.runId}`, async () => {
-      const selection = await read(session.id, session.generation, input).catch(() => undefined);
+    const rememberSelection = (selection: FailedInputModelRead | undefined): void => {
       if (!isOwnerCurrent()) return;
       setPendingUsageLimitRecovery({ itemId: item.id, input, generation: session.generation, selection,
         canRetry, isOwnerCurrent, isBindingCurrent });
+    };
+    if (!isOwnerCurrent()) return;
+    if (!isBindingCurrent()) {
+      const current = controllerRef.current.state.snapshot.sessions.find(candidate => candidate.id === session.id);
+      if (canRetry && current !== undefined && current.generation > session.generation) rememberSelection({ kind: "runtimeChanged" });
+      return;
+    }
+    runAction(`schedule-recovery:${input.runId}`, async () => {
+      rememberSelection(await read(session.id, session.generation, input).catch(() => undefined));
     });
   };
   useEffect(() => {

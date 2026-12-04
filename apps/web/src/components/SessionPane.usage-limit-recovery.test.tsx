@@ -48,27 +48,29 @@ const model = { providerId: "original-provider", modelId: "original-model", fast
 const profile = { id: "profile-one", serverId: "server-one", deviceId: "device-one", name: "Local", origin: "https://localhost" };
 
 it.each([
+  { change: "the visible pane trails the current task at the click", earlyReceipt: false, stalePaneAtClick: true, expectedRetry: true },
   { change: "gateway moves before Web commits", earlyReceipt: true, expectedRetry: true },
   { change: "Web moves before the original receipt", earlyReceipt: false, expectedRetry: true },
   { change: "history reloads without a runtime change", earlyReceipt: false, sameGeneration: true, expectedRetry: false },
   { change: "a different failed Operation appears", earlyReceipt: false, replacement: true, expectedRetry: false },
   { change: "the document retires during history reload", earlyReceipt: false, retire: true, expectedRetry: false }
-])("revalidates the original quota click when $change", async ({ earlyReceipt, replacement, retire, expectedRetry, sameGeneration }) => {
+])("revalidates the original quota click when $change", async ({ earlyReceipt, replacement, retire, expectedRetry, sameGeneration, stalePaneAtClick }) => {
   let finishOriginal!: (result: FailedInputModelRead) => void;
   const originalReceipt = new Promise<FailedInputModelRead>(resolve => { finishOriginal = resolve; });
   const read = vi.fn<NonNullable<AppController["readFailedInputModel"]>>()
-    .mockResolvedValue({ kind: "override", model }).mockReturnValueOnce(originalReceipt);
+    .mockResolvedValue({ kind: "override", model });
+  if (!stalePaneAtClick) read.mockReturnValueOnce(originalReceipt);
   const navigate = vi.fn();
   const methods = {
     readFailedInputModel: read, navigate, setNavigationOpen: vi.fn(async () => undefined),
     getArtifactUrl: vi.fn(async () => "blob:artifact"), releaseArtifactUrl: vi.fn(),
     getPortableReplacementCleanup: vi.fn(async () => undefined)
   };
-  const render = (generation: bigint, timeline: readonly TimelineItemView[], timelineHistoryLoading = false) => {
+  const render = (generation: bigint, timeline: readonly TimelineItemView[], timelineHistoryLoading = false, snapshotGeneration = generation) => {
     const current = { ...session, generation };
     const controller = { ...methods, state: {
       ready: true, connectionState: "connected", connectionGeneration: 3, navigationRevision: 1,
-      profiles: [], activeProfile: profile, snapshot: { ...emptySnapshot(), sessions: [current], backends: [backend] },
+      profiles: [], activeProfile: profile, snapshot: { ...emptySnapshot(), sessions: [{ ...current, generation: snapshotGeneration }], backends: [backend] },
       route: { kind: "session", sessionId: session.id }, preferences: DEFAULT_UI_PREFERENCES,
       effectiveLocale: "en", extensionNotifications: []
     } } as unknown as AppController;
@@ -81,24 +83,25 @@ it.each([
       onRename={() => undefined} onArchive={() => undefined} onDelete={() => undefined}
     />));
   };
-  await render(1n, [quotaError]);
+  await render(1n, [quotaError], false, stalePaneAtClick ? 2n : 1n);
   const button = [...host.querySelectorAll("button")].find(candidate => candidate.textContent === "errorTail.scheduleAfterReset");
   expect(button).toBeDefined();
   await act(async () => button!.click());
-  expect(read.mock.calls).toEqual([[session.id, 1n, input]]);
+  const firstReads = stalePaneAtClick ? [] : [[session.id, 1n, input]];
+  expect(read.mock.calls).toEqual(firstReads);
 
   const generation = sameGeneration ? 1n : 2n;
   if (earlyReceipt) await act(async () => finishOriginal({ kind: "runtimeChanged" }));
   await render(generation, [], true);
   if (!earlyReceipt) await act(async () => finishOriginal({ kind: "override", model: sameGeneration ? model : { ...model, modelId: "retired-model" } }));
-  expect(read).toHaveBeenCalledTimes(1);
+  expect(read.mock.calls).toEqual(firstReads);
   expect(navigate).not.toHaveBeenCalled();
   expect(consumeUsageLimitScheduleIntent()).toBeUndefined();
 
   if (retire) await act(async () => window.dispatchEvent(new Event("pagehide")));
   const currentError = replacement ? { ...quotaError, failedInput: { ...input, operationId: "different-operation" } } : quotaError;
   await render(generation, [currentError]);
-  expect(read.mock.calls).toEqual(expectedRetry ? [[session.id, 1n, input], [session.id, 2n, input]] : [[session.id, 1n, input]]);
+  expect(read.mock.calls).toEqual(expectedRetry ? [...firstReads, [session.id, 2n, input]] : firstReads);
   if (expectedRetry || sameGeneration) {
     expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "schedules" });
     expect(consumeUsageLimitScheduleIntent()).toMatchObject({ sessionId: session.id, model, resetAtMs: 4_100_000_000_000 });
