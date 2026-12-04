@@ -125,6 +125,8 @@ describe("owned Browser proxy route", () => {
       value.gates[0]!.failure();
       expect(value.provider.running).toBe(false);
       await expect(value.provider.listPages()).rejects.toThrow();
+      await expect(value.provider.showExternalWindow()).rejects.toThrow("launch route is unknown");
+      expect(value.launch).toHaveBeenCalledTimes(1);
       const replacing = value.provider.start({});
       await vi.waitFor(() => expect(value.contexts[0]!.closeCount).toBe(1));
       expect(value.launch).toHaveBeenCalledTimes(1);

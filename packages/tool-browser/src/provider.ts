@@ -621,11 +621,12 @@ export class BrowserProvider {
   }
 
   start(options?: BrowserStartOptions): Promise<void> {
-    if (options === undefined && this.#routeBlocked) throw new Error("The Browser launch route is unknown; explicitly start or stop it before other actions.");
+    if (options === undefined) this.assertRouteAvailable();
     const requested = options === undefined ? this.#desiredRoute : parseBrowserProxyServer(options.proxyServer, options.proxyAllowedHostnames);
     if (requested.mode === "proxied" && this.#targetMode !== "external") throw new BrowserTargetModeConflictError("Proxy startup requires the external managed Browser.");
     this.assertStartAuthority(options);
     return this.queueLifecycle(async () => {
+      if (options === undefined) this.assertRouteAvailable();
       this.assertStartAuthority(options);
       if (this.#context !== undefined && !this.#routeBlocked && this.#route !== undefined
         && browserProxyRouteKey(this.#route) === browserProxyRouteKey(requested)) return;
@@ -725,7 +726,14 @@ export class BrowserProvider {
       if (this.#takeoverRequestPending || this.#leases.current() !== undefined || this.#takeovers.current() !== undefined) {
         throw new BrowserTargetModeConflictError("The dedicated Browser window cannot be shown during active control.");
       }
-      if (this.#context === undefined) await this.startNow();
+      this.assertRouteAvailable();
+      if (this.#context === undefined) {
+        const epoch = this.#lifecycleEpoch;
+        await this.retireContexts();
+        if (epoch !== this.#lifecycleEpoch) throw new BrowserLeaseConflictError("Browser operation was interrupted by recovery.");
+        this.assertRouteAvailable();
+        await this.startNow();
+      }
       const context = this.requireContext();
       const page = context.pages()[0] ?? await context.newPage();
       await page.bringToFront();
@@ -2611,8 +2619,12 @@ export class BrowserProvider {
     current.count += 1;
   }
 
-  private requireContext(): BrowserContext {
+  private assertRouteAvailable(): void {
     if (this.#routeBlocked) throw new Error("The Browser launch route is unknown; start or stop it before other actions.");
+  }
+
+  private requireContext(): BrowserContext {
+    this.assertRouteAvailable();
     if (this.#context === undefined) throw new Error("Browser provider is not running.");
     return this.#context;
   }

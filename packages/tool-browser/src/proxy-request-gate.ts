@@ -10,7 +10,13 @@ interface CdpMessage {
   readonly method?: string;
   readonly params?: Record<string, unknown>;
 }
-interface Pending { readonly resolve: (value: unknown) => void; readonly reject: (error: Error) => void; readonly timer: ReturnType<typeof setTimeout> }
+interface Pending {
+  readonly method: string;
+  readonly sessionId: string;
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (error: Error) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
 export interface BrowserProxyRequestGateHandle {
   readonly active: boolean;
   start(): Promise<void>;
@@ -103,9 +109,14 @@ export class BrowserProxyRequestGate implements BrowserProxyRequestGateHandle {
       if (typeof nested.id === "number") {
         const pending = this.#pending.get(nested.id);
         if (pending !== undefined) {
+          if (pending.sessionId !== child) throw new Error("The proxy gate response crossed target sessions.");
           this.#pending.delete(nested.id);
           clearTimeout(pending.timer);
-          if (nested.error !== undefined) pending.reject(new Error("The Browser proxy gate command failed."));
+          const error = nested.error as { readonly code?: number; readonly message?: string } | undefined;
+          // Chromium has already removed this interception. No request remains to release or deny.
+          const requestEnded = (pending.method === "Fetch.continueRequest" || pending.method === "Fetch.failRequest")
+            && error?.code === -32602 && error.message === "Invalid InterceptionId.";
+          if (nested.error !== undefined && !requestEnded) pending.reject(new Error("The Browser proxy gate command failed."));
           else pending.resolve(nested.result);
         }
       } else this.#enqueue(nested, child);
@@ -142,7 +153,6 @@ export class BrowserProxyRequestGate implements BrowserProxyRequestGateHandle {
           requestId, ...(allowed ? {} : { errorReason: "BlockedByClient" })
         }, parent);
       } catch {
-        // A destroyed request is harmless; a live target with a dead gate is not.
         if (this.active && this.#parents.has(parent)) this.#fail();
       }
     }
@@ -193,7 +203,7 @@ export class BrowserProxyRequestGate implements BrowserProxyRequestGateHandle {
         this.#pending.delete(id);
         reject(new Error("The Browser proxy gate command timed out."));
       }, COMMAND_TIMEOUT_MS);
-      this.#pending.set(id, { resolve: resolveCommand, reject, timer });
+      this.#pending.set(id, { method, sessionId, resolve: resolveCommand, reject, timer });
       void this.#command("Target.sendMessageToTarget", { sessionId, message: JSON.stringify({ id, method, params }) }, this.#parents.get(sessionId))
         .catch(() => {
           const pending = this.#pending.get(id);

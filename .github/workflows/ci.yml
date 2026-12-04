@@ -632,11 +632,11 @@ jobs:
       - name: Verify document publication after a workspace or external grant changes
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts -t 'publishes only to the exact approved directory|preserves the workspace document'
-      - name: Verify browser reads and bundled recipe dispatch
+      - name: Verify browser reads, proxy ownership and bundled recipe dispatch
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/tool-browser exec vitest run --reporter=verbose src/provider-primitives.test.ts
+          pnpm --filter @joko/tool-browser exec vitest run --reporter=verbose src/provider-primitives.test.ts src/provider-proxy.test.ts src/proxy-request-gate.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-tool-bridge.test.ts
       - name: Check spreadsheet bounds, LSP detection and realtime transcripts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
