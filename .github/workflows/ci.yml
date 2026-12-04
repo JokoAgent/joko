@@ -651,6 +651,12 @@ jobs:
         working-directory: apps/orchestrator
         shell: bash
         run: pnpm exec vitest run src/remote-workspace-regressions.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-workspace.log"
+      - name: Check native command retirement and plan requester ownership
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os != 'Windows' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/personal-development test:command-host 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/personal-command-host.log"
+          pnpm --filter @joko/store exec vitest run src/partner-network-plans.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/plan-requester.log"
       - name: Check the reproduced service boundaries and recovery failures
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         working-directory: apps/orchestrator
@@ -667,6 +673,7 @@ jobs:
           src/model-favorite-settings.test.ts src/credential-manager.test.ts src/pi-provider-auth-supervisor.test.ts src/provider-account-usage.test.ts
           src/partner-autonomy.test.ts src/partner-messaging.test.ts src/partner-network-plan-runtime.test.ts
           src/partner-manager.test.ts src/partner-group-runtime.test.ts src/partner-home-runtime.test.ts src/partner-routine-manager.test.ts src/partner-session-tasks.test.ts
+          src/personal-development-coordinator.test.ts
           src/hosted-agent-guest-peer-workflow.test.ts src/provider-group-hosted-lifecycle.test.ts src/provider-group-session-host.test.ts src/provider-group-source-native.test.ts src/provider-sharing-service.test.ts
           src/remote-pi-broker-source.test.ts src/remote-pi-process.test.ts src/remote-workspace-service.test.ts src/workspace-service.git-review.test.ts src/scheduler.test.ts
           src/remote-skill-input-system.test.ts src/remote-terminal-runtime.test.ts src/skill-market-manager.test.ts
