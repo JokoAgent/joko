@@ -1223,6 +1223,44 @@ it("switches only after an explicitly closed startup failure and retains uncerta
   await expect(f.create("group-start-unknown")).rejects.toThrow(); expect(next).not.toHaveBeenCalled();
   expect(new SessionRuntimeHandoffStore(f.store).creation("group-start-unknown")?.phase).toBe("unknown");
 });
+
+it.each(["fallback", "closed", "unknown"] as const)("settles a dedicated Schedule's original Provider Group startup as %s", async outcome => {
+  const f = await fixture();
+  const source = f.store.getSession((await f.create("dedicated-schedule-source")).value.sessionId).descriptor;
+  f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members: f.members }, 0n);
+  const failure = (unknown: boolean) => new JokoError({ code: unknown ? "NATIVE_START_UNKNOWN" : "NATIVE_START_FAILED",
+    message: "The original provider did not complete startup", phase: "session_start", retryable: !unknown,
+    stateMayHaveChanged: unknown, recovery: "Inspect the original creation." });
+  const first = vi.spyOn(f.first, "createSession").mockRejectedValueOnce(failure(outcome === "unknown"));
+  const next = vi.spyOn(f.second, "createSession");
+  if (outcome === "closed") next.mockRejectedValueOnce(failure(false));
+  const adopt = vi.fn();
+  const operationId = `dedicated-schedule-${outcome}`;
+  const createDedicated = () => f.host.createServiceSession({ serviceKind: "dedicated_schedule", operationId,
+    assertServiceScope: () => { expect(f.store.getSession(source.id).descriptor.binding).toEqual(source.binding); },
+    originSessionId: source.id, originSessionGeneration: source.binding.generation, targetId: source.targetId,
+    title: "Dedicated Schedule", providerId: "test", modelId: "text", permissionMode: "ask", planMode: false, fastMode: false,
+    dedicatedSchedule: { requestHash: `sha256:${"a".repeat(64)}`, adopt } });
+  const receipts = new SessionRuntimeHandoffStore(f.store);
+  if (outcome === "fallback") {
+    const created = (await createDedicated()).value.sessionId;
+    expect(f.store.getSession(created).descriptor.backendId).toBe(f.second.id);
+    expect(adopt).toHaveBeenCalledExactlyOnceWith(f.store, expect.objectContaining({ descriptor: expect.objectContaining({ id: created }) }));
+    expect(receipts.creation(operationId)).toBeUndefined();
+  } else {
+    await expect(createDedicated()).rejects.toThrow();
+    expect(adopt).not.toHaveBeenCalled();
+    if (outcome === "closed") expect(receipts.creation(operationId)).toBeUndefined();
+    else {
+      expect(receipts.creation(operationId)?.phase).toBe("unknown");
+      expect(f.store.getOperation(operationId).status).toBe("started");
+      await expect(createDedicated()).rejects.toThrow();
+    }
+  }
+  expect(first).toHaveBeenCalledOnce();
+  expect(next).toHaveBeenCalledTimes(outcome === "unknown" ? 0 : 1);
+});
+
 it("enqueues hidden owner input completion once and strips its marker before native dispatch", async () => {
   const f = await fixture(), sessionId = (await f.create("input-completion")).value.sessionId, session = f.store.getSession(sessionId).descriptor;
   const scope = { sessionId, targetId: session.targetId, generation: session.binding.generation, assertCurrent: () => {} }, nativeSend = f.first.send.bind(f.first);
