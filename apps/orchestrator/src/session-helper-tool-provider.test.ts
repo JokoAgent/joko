@@ -3,7 +3,7 @@ import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { Capability, PromptInput, SessionDescriptor, TaskMessageOrigin } from "@joko/core";
+import type { Capability, PartnerPrivateMessageOrigin, PromptInput, SessionDescriptor, TaskMessageOrigin } from "@joko/core";
 import { OperationalStore, type OperationExecution } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -353,6 +353,28 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(search.hits.every((hit) => hit.context.some((item) => item["isHit"] === true))).toBe(true);
     expect(search.vector_used).toBe(false);
     expect(search.vector_skip_reason).toEqual(expect.any(String));
+  });
+
+  it("keeps private partner traffic and hidden tasks out of session helper history", async () => {
+    const { store, provider, roots } = fixture();
+    createSession(store, { id: "hidden-task", targetId: "target-b", title: "Background task", hidden: true,
+      fastMode: false, permissionMode: "ask", planMode: false, createdAt: NOW + 100, updatedAt: NOW + 100 });
+    appendMessage(store, "ordinary-hit", "session-b", "user", "ordinary keyword", NOW + 10);
+    appendMessage(store, "private-reply", "session-b", "assistant", "private partner note", NOW + 11, {
+      messageId: "partner-message", threadId: "partner-thread", senderPartnerId: "sender",
+      recipientPartnerId: "recipient", senderDisplayName: "Partner"
+    });
+    appendMessage(store, "hidden-reply", "hidden-task", "assistant", "background task note", NOW + 12);
+
+    expect(resultData(await callNested(provider, "list_workdirs", {}))).toMatchObject({ workdirs: expect.arrayContaining([
+      expect.objectContaining({ workingDir: roots.b, sessionCount: 2 })
+    ]) });
+    expect(resultData(await callNested(provider, "get_chat_history", { workdir: roots.b, include_full_history: true })))
+      .toMatchObject({ messages: [expect.objectContaining({ id: "ordinary-hit" })] });
+    expect(errorData(await callNested(provider, "get_chat_history", { session_ids: ["hidden-task"] }))).toMatchObject({ errorCode: "NOT_FOUND" });
+    const search = resultData(await callNested(provider, "search_chat_history", { query: "ordinary", context_radius: 2 }));
+    expect(search).toMatchObject({ hits: [expect.objectContaining({ messageId: "ordinary-hit" })] });
+    expect(JSON.stringify(search)).not.toContain("private partner note");
   });
 
   it("freezes the task and Partner sender snapshot on an explicitly delivered message", async () => {
@@ -905,7 +927,8 @@ function appendMessage(
   sessionId: string,
   role: "user" | "assistant",
   text: string,
-  emittedAt: number
+  emittedAt: number,
+  partnerPrivateOrigin?: PartnerPrivateMessageOrigin
 ): void {
   const session = store.getSession(sessionId).descriptor;
   store.appendEvent({
@@ -916,7 +939,8 @@ function appendMessage(
     generation: session.binding.generation,
     emittedAt,
     traceId: `test:${id}`,
-    payload: { type: "message_complete", role, blocks: [{ kind: "text", text }] }
+    payload: { type: "message_complete", role, blocks: [{ kind: "text", text }],
+      ...(partnerPrivateOrigin === undefined ? {} : { partnerPrivateOrigin }) }
   });
 }
 

@@ -1324,7 +1324,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       lastSessionAt: number;
       agentKinds: Set<string>;
     }>();
-    for (const stored of this.#store.listSessions({ includeArchived: true })) {
+    for (const stored of this.#store.listSessions({ includeArchived: true, excludeHidden: true })) {
       const session = stored.descriptor;
       const workingDir = effectiveWorkdir(this.#store, session);
       const current = groups.get(workingDir);
@@ -2245,7 +2245,7 @@ function historyMessageFromEvent(event: PersistedEvent): HistoryMessage | undefi
       };
   switch (event.payload.type) {
     case "message_complete":
-      if (isInternalContinuation(event.payload)) return undefined;
+      if (isInternalContinuation(event.payload) || event.payload.partnerPrivateOrigin !== undefined) return undefined;
       return {
         event,
         role: event.payload.role,
@@ -2322,8 +2322,12 @@ function historySessionScope(
   backendId?: string
 ): readonly StoredSession[] {
   const sessions = requestedSessionIds === undefined
-    ? store.listSessions({ includeArchived: true, includeDeleted: true })
-    : requestedSessionIds.map((sessionId) => store.getSession(sessionId));
+    ? store.listSessions({ includeArchived: true, includeDeleted: true, excludeHidden: true })
+    : requestedSessionIds.map((sessionId) => {
+      const session = store.getSession(sessionId);
+      if (session.descriptor.hidden === true) throw new NotFoundError("Session", sessionId);
+      return session;
+    });
   return sessions.filter((session) =>
     (workdir === undefined || effectiveWorkdir(store, session.descriptor) === workdir) &&
     (backendId === undefined || session.descriptor.backendId === backendId)
