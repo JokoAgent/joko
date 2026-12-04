@@ -1448,7 +1448,8 @@ describe("PiResourceManager", () => {
     await writeFile(join(candidateRoot, "SKILL.md"), "---\nname: concurrent-skill\n---\nchanged\n");
     registerTarget(store, { id: "target-concurrent-skill", root: workspace, trusted: true });
     const [discovered] = await manager.discoverProjectResources({ backendId: "pi", targetId: "target-concurrent-skill", kinds: ["skill"] });
-    const approved = await manager.approve(discovered!.id, discovered!.discoveredRevision, "connection-project");
+    await manager.approve(discovered!.id, discovered!.discoveredRevision, "connection-project");
+    const approved = await manager.setEnabled(discovered!.id, true);
     const lease = await manager.acquireSkillContent({ resourceId: approved.id, expectedResourceVersion: approved.versionNumber });
     const preparedInput = { resourceId: approved.id, expectedResourceVersion: approved.versionNumber, expectedObservedRevision: lease.observedRevision };
     try {
