@@ -6,6 +6,7 @@ import { createInterface, type Interface as ReadlineInterface } from "node:readl
 export const WORKSPACE_FILE_INDEX_CAP = 30_000;
 /** Count ripgrep JSON match records (matching lines), not submatches. */
 export const WORKSPACE_SEARCH_MAX_MATCHES = 1_000;
+export const WORKSPACE_GIT_EXCLUSION = ["--iglob", "!.git", "--iglob", "!**/.git/**"] as const;
 const KILL_GRACE_MS = 200;
 
 import { textFileExtensions, textFileNames } from "@joko/contracts";
@@ -37,7 +38,7 @@ export type WorkspaceSearchProcessEvent =
     };
 
 export function workspaceFileIndexArguments(): readonly string[] {
-  return ["--files", "--hidden", "--no-messages", "--", "."];
+  return ["--files", "--hidden", "--no-messages", ...WORKSPACE_GIT_EXCLUSION, "--", "."];
 }
 
 export function workspaceTextSearchArguments(query: string, caseSensitive: boolean): readonly string[] {
@@ -49,6 +50,7 @@ export function workspaceTextSearchArguments(query: string, caseSensitive: boole
   ];
   for (const extension of textFileExtensions) args.push("--glob", `*${extension}`);
   for (const filename of textFileNames) args.push("--iglob", filename);
+  args.push(...WORKSPACE_GIT_EXCLUSION);
   if (!caseSensitive) args.push("-i");
   args.push("--", query, ".");
   return args;
@@ -72,7 +74,7 @@ export async function runWorkspaceFileIndex(input: {
     for await (const raw of process.reader) {
       throwIfAborted(input.signal);
       const path = canonicalRipgrepRelativePath(raw);
-      if (path === undefined) continue;
+      if (path === undefined || hasReservedGitSegment(path)) continue;
       paths.push(path);
       if (paths.length >= cap) {
         truncated = true;
@@ -126,10 +128,11 @@ export async function* streamWorkspaceTextSearch(input: {
         continue;
       }
       const beginPath = ripgrepBeginPath(parsed);
-      if (beginPath !== undefined) seenFiles.add(beginPath);
+      if (beginPath !== undefined && !hasReservedGitSegment(beginPath)) seenFiles.add(beginPath);
       if (!isWorkspaceRipgrepMatch(parsed)) continue;
       const matchPath = canonicalRipgrepRelativePath(parsed.data.path.text);
-      if (matchPath !== undefined) seenFiles.add(matchPath);
+      if (matchPath === undefined || hasReservedGitSegment(matchPath)) continue;
+      seenFiles.add(matchPath);
       matchCount += 1;
       yield { kind: "match", match: parsed };
       if (matchCount >= maximumMatches) {
@@ -150,6 +153,10 @@ export async function* streamWorkspaceTextSearch(input: {
   } finally {
     await process.dispose();
   }
+}
+
+export function hasReservedGitSegment(canonicalPath: string): boolean {
+  return canonicalPath.split("/").some((part) => part.toLowerCase() === ".git");
 }
 
 export function isWorkspaceRipgrepMatch(value: unknown): value is WorkspaceRipgrepMatch {
