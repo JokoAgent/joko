@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { link, lstat, mkdir, open, opendir, realpath, rename, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { PortableNativeSession } from "@joko/core";
 import { claudeCodeError } from "./errors.js";
@@ -9,7 +9,6 @@ import { repairClaudeTranscriptText } from "./transcript-tool-ids.js";
 
 const MAXIMUM_BYTES = 96 * 1024 * 1024;
 const MAXIMUM_PROJECT_KEY_LENGTH = 200;
-const MAXIMUM_PROJECTS = 10_000;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 interface ClaudeTranscriptSource {
@@ -67,24 +66,18 @@ async function locateClaudeTranscript(input: ClaudeTranscriptSource): Promise<st
   if (await optionalStat(projects) === undefined) return undefined;
   await assertDirectory(projects);
   const filename = `${input.sessionId}.jsonl`;
-  const key = projectKey(workplace, input.projectDirectoryName);
-  let path = join(projects, key, filename);
-  if (key.length > MAXIMUM_PROJECT_KEY_LENGTH || await optionalStat(path) === undefined) {
-    let match: string | undefined;
-    let count = 0;
-    const entries = await opendir(projects);
-    for await (const entry of entries) {
-      input.assertCurrent();
-      if (++count > MAXIMUM_PROJECTS) throw invalidTranscript();
-      if (!entry.isDirectory() || !entry.name.startsWith(key.slice(0, MAXIMUM_PROJECT_KEY_LENGTH))) continue;
-      const candidate = join(projects, entry.name, filename);
-      if (await optionalStat(candidate) === undefined) continue;
-      if (match !== undefined) throw invalidTranscript();
-      match = candidate;
+  let key = projectKey(workplace, input.projectDirectoryName);
+  if (key.length > MAXIMUM_PROJECT_KEY_LENGTH) {
+    // The pinned Agent SDK hashes the canonical workspace before sanitizing it.
+    const workspace = nativeProjectPath(workplace);
+    let hash = 0;
+    for (let index = 0; index < workspace.length; index += 1) {
+      hash = (Math.imul(31, hash) + workspace.charCodeAt(index)) | 0;
     }
-    if (match === undefined) return undefined;
-    path = match;
+    key = `${key.slice(0, MAXIMUM_PROJECT_KEY_LENGTH)}-${Math.abs(hash).toString(36)}`;
   }
+  const path = join(projects, key, filename);
+  if (await optionalStat(path) === undefined) return undefined;
   await assertDirectory(dirname(path));
   input.assertCurrent();
   return path;
@@ -237,9 +230,13 @@ function sameFile(before: Stats, after: Stats): boolean {
 }
 
 function projectKey(path: string, configured?: string): string {
-  if (configured === undefined) return path.normalize("NFC").replace(/[^a-zA-Z0-9]/g, "-");
+  if (configured === undefined) return nativeProjectPath(path).replace(/[^a-zA-Z0-9]/g, "-");
   if (!/^[A-Za-z0-9_-]{1,64}$/u.test(configured)) throw invalidTranscript();
   return configured;
+}
+
+function nativeProjectPath(path: string): string {
+  return process.platform === "darwin" ? path.normalize("NFC") : path;
 }
 
 function digest(bytes: Uint8Array): string { return createHash("sha256").update(bytes).digest("hex"); }
