@@ -167,7 +167,7 @@ describe("mounted Partner collaboration product chain", () => {
         operationId: "group-window-recovery", name: "Window recovery", displayName: "Group owner"
       })).room, "the group");
       browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
-      const context = await browser.newContext({ locale: "en-US" });
+      const context = await browser.newContext({ locale: "en-US", hasTouch: lock === "Web Locks" });
       if (lock === "IndexedDB") {
         await context.addInitScript(() => { Object.defineProperty(navigator, "locks", { value: undefined, configurable: true }); });
       }
@@ -266,16 +266,13 @@ describe("mounted Partner collaboration product chain", () => {
 
         if (lock === "Web Locks") {
           await copy.evaluate(node => (node as HTMLButtonElement).blur());
-          const touch = await context.newCDPSession(peer);
-          await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
           await peer.setViewportSize({ width: 390, height: 900 });
+          const navigation = peer.locator("button.panel-scrim--navigation");
+          if (await navigation.isVisible()) await navigation.tap();
           expect(await peer.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
           expect(await actions(peer).evaluate(node => getComputedStyle(node).opacity)).toBe("1");
           const createThread = actions(peer).getByRole("button", { name: "Create thread", exact: true });
-          await createThread.scrollIntoViewIfNeeded();
-          const box = required(await createThread.boundingBox(), "touch thread button");
-          await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }] });
-          await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          await createThread.tap();
           await peer.locator(".partner-network-thread textarea").waitFor();
         }
       } finally { release(); }
