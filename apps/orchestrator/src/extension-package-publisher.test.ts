@@ -11,7 +11,8 @@ import { ArtifactStore } from "./artifact-store.js";
 import {
   ExtensionPackagePublisher,
   type ExtensionPackageExportAuthority,
-  type ExtensionPackageExportJob
+  type ExtensionPackageExportJob,
+  type PreparedExtensionPackageExport
 } from "./extension-package-publisher.js";
 import { PiResourceManager } from "./resource-manager.js";
 import { mkdtemp } from "./test-paths.js";
@@ -26,6 +27,8 @@ afterEach(async () => {
 interface FixtureOptions {
   readonly afterStatePersisted?: (job: ExtensionPackageExportJob) => void | Promise<void>;
   readonly maximumFiles?: number;
+  readonly maximumRecords?: number;
+  readonly maximumConcurrentExports?: number;
 }
 
 async function fixture(options: FixtureOptions = {}) {
@@ -80,6 +83,8 @@ async function fixture(options: FixtureOptions = {}) {
     resources,
     artifacts,
     rootDirectory: join(root, "exports"),
+    maximumRecords: options.maximumRecords,
+    maximumConcurrentExports: options.maximumConcurrentExports,
     ...(options.afterStatePersisted === undefined ? {} : { afterStatePersisted: options.afterStatePersisted })
   });
   await publisher.initialize();
@@ -153,6 +158,71 @@ async function start(
 }
 
 describe("ExtensionPackagePublisher", () => {
+  it("replans history pruning for each prepared export and reloads the committed history", async () => {
+    const f = await fixture({ maximumRecords: 2 });
+    const commit = (prepared: PreparedExtensionPackageExport) =>
+      f.publisher.completePreparedMutation(prepared, finalize => f.store.transaction(finalize));
+    try {
+      const owner = authority(f);
+      for (const id of ["older-export", "newer-export"]) {
+        await commit(await f.publisher.prepareStart({ exportId: id, authority: owner }));
+        await commit(await f.publisher.prepareCancel(id, f.publisher.get(id).revision));
+      }
+      const first = await f.publisher.prepareStart({ exportId: "first-replacement", authority: owner });
+      const second = await f.publisher.prepareStart({ exportId: "second-replacement", authority: {
+        ...owner, extensionId: "extension_11111111111111111111111111111111"
+      } });
+      await Promise.all([commit(first), commit(second)]);
+      expect(f.publisher.list().map(job => job.id).sort()).toEqual(["first-replacement", "second-replacement"]);
+      await f.publisher.close();
+      const reloaded = new ExtensionPackagePublisher({ store: f.store, resources: f.resources, artifacts: f.artifacts,
+        rootDirectory: join(f.root, "exports"), maximumRecords: 2 });
+      await reloaded.initialize();
+      expect(reloaded.recoveredFromCorruption).toBe(false);
+      expect(reloaded.list().map(job => job.id).sort()).toEqual(["first-replacement", "second-replacement"]);
+      await reloaded.close();
+    } finally { await f.publisher.close(); f.store.close(); }
+  });
+
+  it("rechecks the extension, process-wide capacity, and shutdown when admitting an export", async () => {
+    const f = await fixture({ maximumConcurrentExports: 1 });
+    const commit = (prepared: PreparedExtensionPackageExport) =>
+      f.publisher.completePreparedMutation(prepared, finalize => f.store.transaction(finalize));
+    try {
+      const owner = authority(f);
+      const first = await f.publisher.prepareStart({ exportId: "first", authority: owner });
+      const same = await f.publisher.prepareStart({ exportId: "same-extension", authority: owner });
+      const another = await f.publisher.prepareStart({ exportId: "another-extension", authority: {
+        ...owner, extensionId: "extension_11111111111111111111111111111111"
+      } });
+      await commit(first);
+      await expect(commit(same)).rejects.toThrow("already has an active package export");
+      await expect(commit(another)).rejects.toThrow("concurrency limit");
+      await f.publisher.close();
+      await expect(commit(another)).rejects.toThrow("publisher is closing");
+      expect(f.publisher.list().map(job => job.id)).toEqual(["first"]);
+    } finally { await f.publisher.close(); f.store.close(); }
+  });
+
+  it("retains recent valid records when opening older export history above the limit", async () => {
+    const f = await fixture({ maximumRecords: 3 });
+    const commit = (prepared: PreparedExtensionPackageExport) =>
+      f.publisher.completePreparedMutation(prepared, finalize => f.store.transaction(finalize));
+    try {
+      for (const id of ["a-oldest", "b-recent", "c-latest"]) {
+        await commit(await f.publisher.prepareStart({ exportId: id, authority: authority(f) }));
+        await commit(await f.publisher.prepareCancel(id, f.publisher.get(id).revision));
+      }
+      await f.publisher.close();
+      const reloaded = new ExtensionPackagePublisher({ store: f.store, resources: f.resources, artifacts: f.artifacts,
+        rootDirectory: join(f.root, "exports"), maximumRecords: 2 });
+      await reloaded.initialize();
+      expect(reloaded.recoveredFromCorruption).toBe(false);
+      expect(reloaded.list().map(job => job.id).sort()).toEqual(["b-recent", "c-latest"]);
+      await reloaded.close();
+    } finally { await f.publisher.close(); f.store.close(); }
+  });
+
   it("creates a deterministic standard package Artifact, re-verifies it, and restores ready state", async () => {
     const f = await fixture();
     let activeStore: OperationalStore | undefined = f.store;
