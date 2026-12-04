@@ -139,7 +139,7 @@ export class RemoteClaudeRuntimeResolver implements ClaudeRemoteRuntimePort {
   readonly #storeGeneration: number;
   readonly #entries = new Map<string, ResolverEntry>();
   readonly #flights = new Map<string, Promise<ClaudeTargetRuntime>>();
-  #closing = false;
+  #closeFlight: Promise<void> | undefined;
   #closed = false;
 
   constructor(options: RemoteClaudeRuntimeResolverOptions) {
@@ -262,21 +262,18 @@ export class RemoteClaudeRuntimeResolver implements ClaudeRemoteRuntimePort {
     return { storedSessions, assertCurrent };
   }
 
-  async close(): Promise<void> {
-    if (this.#closed || this.#closing) return;
-    this.#closing = true;
-    let failure: unknown;
-    try {
-      await Promise.allSettled([...this.#flights.values()]);
-      const results = await Promise.allSettled([...this.#entries.values()].map(async (entry) => this.#retire(entry)));
-      const rejected = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
-      if (rejected.length === 1) failure = rejected[0]!.reason;
-      else if (rejected.length > 1) failure = new AggregateError(rejected.map((result) => result.reason), "Remote Claude runtimes could not all retire.");
-    } finally {
-      this.#closed = true;
-      this.#closing = false;
-    }
-    if (failure !== undefined) throw failure;
+  close(): Promise<void> {
+    this.#closeFlight ??= this.#close();
+    return this.#closeFlight;
+  }
+
+  async #close(): Promise<void> {
+    await Promise.allSettled([...this.#flights.values()]);
+    const results = await Promise.allSettled([...this.#entries.values()].map((entry) => this.#retire(entry)));
+    this.#closed = true;
+    const rejected = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
+    if (rejected.length === 1) throw rejected[0]!.reason;
+    if (rejected.length > 1) throw new AggregateError(rejected.map((result) => result.reason), "Remote Claude runtimes could not all retire.");
   }
 
   async #resolveFresh(
@@ -314,7 +311,7 @@ export class RemoteClaudeRuntimeResolver implements ClaudeRemoteRuntimePort {
       directoryAuthority?.assertCurrent();
     };
     const assertCurrent = (): void => {
-      if (this.#closed || this.#closing) throw runtimeFault("authority_changed", false);
+      if (this.#closeFlight !== undefined) throw runtimeFault("authority_changed", false);
       assertAuthorityCurrent();
       runtime?.assertManagerGenerationCurrent();
     };
@@ -433,7 +430,7 @@ export class RemoteClaudeRuntimeResolver implements ClaudeRemoteRuntimePort {
   }
 
   #assertOpen(): void {
-    if (this.#closed || this.#closing) throw runtimeFault("resolver_closed", false);
+    if (this.#closeFlight !== undefined) throw runtimeFault("resolver_closed", false);
   }
 }
 
@@ -591,7 +588,7 @@ class RemoteClaudeSdkRuntime implements ClaudeSdkRuntime {
           || access.source.workspaceAuthority !== input.sourceWorkspaceAuthority
           || access.source.sessionId !== input.sourceSessionId
           || access.target.workspaceAuthority !== input.targetWorkspaceAuthority) throw runtimeFault("invalid_response", true);
-        this.#storeOperations.add(access.operationId);
+        this.#rememberStoreOperation(access.operationId);
         return access;
       },
       prepareDerivation: async (input) => {
@@ -602,14 +599,16 @@ class RemoteClaudeSdkRuntime implements ClaudeSdkRuntime {
           || access.source.workspaceAuthority !== input.sourceWorkspaceAuthority
           || access.source.sessionId !== input.sourceSessionId
           || access.target.workspaceAuthority !== input.targetWorkspaceAuthority) throw runtimeFault("invalid_response", true);
-        this.#storeOperations.add(access.operationId);
+        this.#rememberStoreOperation(access.operationId);
         return access;
       },
       readOperation: async (access) => {
         this.#assertStoreTargetOperation(access);
-        return storeOperationSnapshot(
+        const snapshot = storeOperationSnapshot(
           await this.#storeOperation("store.readOperation", { access }), access
         );
+        if (snapshot.state === "adopted" || snapshot.state === "cleaned") this.#storeOperations.delete(access.operationId);
+        return snapshot;
       },
       recoverOperation: async (input) => {
         if (!UUID.test(input.operationId) || input.targetWorkspaceAuthority !== this.#options.workspaceAuthority
@@ -623,7 +622,7 @@ class RemoteClaudeSdkRuntime implements ClaudeSdkRuntime {
         );
         if (access.operationId !== input.operationId
           || access.target.workspaceAuthority !== input.targetWorkspaceAuthority) throw runtimeFault("invalid_response", true);
-        this.#storeOperations.add(access.operationId);
+        this.#rememberStoreOperation(access.operationId);
         return access;
       },
       cleanupOperation: async (access, input) => {
@@ -631,20 +630,25 @@ class RemoteClaudeSdkRuntime implements ClaudeSdkRuntime {
         if (input?.expectedChildSessionId !== undefined && !UUID.test(input.expectedChildSessionId)) {
           throw runtimeFault("store_access_mismatch", false);
         }
-        return storeOperationSnapshot(await this.#storeOperation("store.cleanupOperation", {
+        const snapshot = storeOperationSnapshot(await this.#storeOperation("store.cleanupOperation", {
           access, ...(input === undefined ? {} : { input })
         }), access);
+        if (snapshot.state === "cleaned") this.#storeOperations.delete(access.operationId);
+        return snapshot;
       },
       discardImport: async (access) => {
         this.#assertStoreSourceOperation(access, "import");
         const value = await this.#storeOperation("store.discardImport", { access });
         if (!isRecord(value) || value.discarded !== true) throw runtimeFault("invalid_response", true);
+        this.#storeOperations.delete(access.operationId);
       },
       adopt: async (access, sessionId) => {
         this.#assertStoreTargetOperation(access);
         if (!UUID.test(sessionId)) throw runtimeFault("store_access_mismatch", false);
-        return storeSessionAccess(await this.#storeOperation("store.adopt", { access, sessionId }),
+        const session = storeSessionAccess(await this.#storeOperation("store.adopt", { access, sessionId }),
           this.#options.storeAuthority.generation, this.#options.workspaceAuthority, sessionId, true);
+        this.#storeOperations.delete(access.operationId);
+        return session;
       },
       claim: async (input) => {
         this.#assertStoreSessionInput(input);
@@ -734,6 +738,16 @@ class RemoteClaudeSdkRuntime implements ClaudeSdkRuntime {
       ownsOperation: (operationId) => this.#storeOperations.has(operationId)
     };
     return Object.freeze(runtime);
+  }
+
+  #rememberStoreOperation(operationId: string): void {
+    // The remote Store owns idempotency. This only records recently observed receipts.
+    this.#storeOperations.delete(operationId);
+    this.#storeOperations.add(operationId);
+    if (this.#storeOperations.size > 4096) {
+      const oldest = this.#storeOperations.values().next().value;
+      if (oldest !== undefined) this.#storeOperations.delete(oldest);
+    }
   }
 
   #assertStoreSourceInput(input: {
@@ -950,6 +964,7 @@ class RemoteClaudeSdkRuntime implements ClaudeSdkRuntime {
       failure = error;
     }
     this.#closed = true;
+    this.#storeOperations.clear();
     if (failure !== undefined) throw failure;
   }
 
@@ -1008,7 +1023,8 @@ class RemoteClaudeSdkRuntime implements ClaudeSdkRuntime {
     let url: URL;
     try { url = new URL(raw); }
     catch { throw runtimeFault("provider_route_invalid", false); }
-    if (!["127.0.0.1", "::1", "localhost"].includes(url.hostname)) return { params };
+    const localDestinationHost = url.hostname === "[::1]" ? "::1" : url.hostname;
+    if (localDestinationHost !== "127.0.0.1" && localDestinationHost !== "::1" && localDestinationHost !== "localhost") return { params };
     const forwarding = this.#options.forwarding;
     if (forwarding === undefined) {
       throw runtimeFault("provider_forwarding_unavailable", false);
@@ -1017,7 +1033,7 @@ class RemoteClaudeSdkRuntime implements ClaudeSdkRuntime {
     if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw runtimeFault("provider_route_invalid", false);
     this.#options.assertForwardingCurrent();
     const forward = await forwarding.listen({
-      localDestinationHost: url.hostname as "127.0.0.1" | "::1" | "localhost",
+      localDestinationHost,
       localDestinationPort: port,
       remoteListenHost: "127.0.0.1",
       signal: params.options.abortController.signal
@@ -1025,7 +1041,7 @@ class RemoteClaudeSdkRuntime implements ClaudeSdkRuntime {
     try {
       this.#options.assertForwardingCurrent();
       const remoteUrl = new URL(url.toString());
-      remoteUrl.hostname = forward.remoteHost;
+      remoteUrl.hostname = forward.remoteHost === "::1" ? "[::1]" : forward.remoteHost;
       remoteUrl.port = String(forward.remotePort);
       return {
         params: {
@@ -1139,8 +1155,7 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
   readonly #queryId = randomUUID();
   readonly #sessionId: string;
   readonly #output = new AsyncValueQueue<unknown>();
-  readonly #callbackControllers = new Map<string, AbortController>();
-  readonly #hookCallbackIds = new Set<string>();
+  readonly #callbacks = new Map<string, { readonly channel: RemoteClaudeManagerChannel; readonly controller: AbortController; readonly hook: boolean }>();
   readonly #mcpModels = new Map<string, {
     readonly serverId: string; readonly channel: RemoteClaudeManagerChannel; readonly transport: Transport;
     readonly ready: Promise<void>; readonly unblock: () => void;
@@ -1150,6 +1165,7 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
     readonly output?: ReturnType<AjvJsonSchemaValidator["getValidator"]>;
   }>();
   #channel: RemoteClaudeManagerChannel | undefined;
+  #callbackChannel: RemoteClaudeManagerChannel | undefined;
   #attachmentId: string | undefined;
   #lastSeq = 0;
   #reconnectFlight: Promise<RemoteClaudeManagerChannel> | undefined;
@@ -1227,13 +1243,14 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
 
   close(): void {
     if (this.#closing) return;
-    this.#closing = true;
-    this.#cancelCallbacks();
     void this.retire(5_000).catch((error) => this.#output.fail(error));
   }
 
   retire(timeoutMs: number): Promise<void> {
-    this.#closing = true;
+    if (!this.#closing) {
+      this.#closing = true;
+      this.#cancelCallbacks();
+    }
     if (this.#retirement === undefined) {
       const attempt = this.#retire(timeoutMs);
       this.#retirement = attempt;
@@ -1402,9 +1419,9 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
   async #ensureChannel(forRetirement = false): Promise<RemoteClaudeManagerChannel> {
     if (this.#channel?.active) return this.#channel;
     if (this.#ended && !forRetirement) throw runtimeFault("query_closed", false);
-    this.#reconnectFlight ??= this.#reconnect();
-    try { return await this.#reconnectFlight; }
-    finally { this.#reconnectFlight = undefined; }
+    const flight = this.#reconnectFlight ??= this.#reconnect();
+    try { return await flight; }
+    finally { if (this.#reconnectFlight === flight) this.#reconnectFlight = undefined; }
   }
 
   async #reconnect(): Promise<RemoteClaudeManagerChannel> {
@@ -1426,7 +1443,7 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
       } catch (error) {
         previous = error;
         if (channel !== undefined) {
-          try { await channel.close(); }
+          try { await this.#detachChannel(channel); }
           catch (cleanupError) { previous = cleanupError; break; }
         }
         if (!(error instanceof RemoteClaudeManagerFault) || !error.transport) break;
@@ -1439,17 +1456,19 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
   }
 
   async #openChannel(): Promise<RemoteClaudeManagerChannel> {
-    let channel!: RemoteClaudeManagerChannel;
+    let channel: RemoteClaudeManagerChannel | undefined;
     channel = await RemoteClaudeManagerChannel.open({
       ...this.#options,
       onEvent: (frame) => this.#acceptEvent(frame),
-      onCallback: (frame) => this.#handleCallback(channel, frame),
-      onCallbackCancel: (callbackId) => this.#cancelCallback(callbackId),
+      onCallback: (frame) => channel === undefined ? undefined : this.#handleCallback(channel, frame),
+      onCallbackCancel: (callbackId) => { if (channel !== undefined) this.#cancelCallback(channel, callbackId); },
       onClosed: (error) => {
-        for (const [id, model] of this.#mcpModels) if (model.channel === channel) void this.#closeMcpModel(id, false);
-        if (this.#channel !== channel) return;
-        void channel.close().then(() => {
-          if (this.#channel === channel) this.#channel = undefined;
+        const closed = channel;
+        if (closed === undefined) return;
+        this.#cancelCallbacks(closed);
+        if (this.#channel !== closed) return;
+        void closed.close().then(() => {
+          if (this.#channel === closed) this.#channel = undefined;
           if (!this.#closing && !this.#ended) void this.#ensureChannel().catch(() => undefined);
         }).catch((cleanupError) => {
           this.#ended = true;
@@ -1457,10 +1476,12 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
         });
       }
     });
+    this.#callbackChannel = channel;
     return channel;
   }
 
   async #detachChannel(channel: RemoteClaudeManagerChannel): Promise<void> {
+    this.#cancelCallbacks(channel);
     await channel.close();
     if (this.#channel === channel) this.#channel = undefined;
   }
@@ -1502,18 +1523,27 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
       return;
     }
     const callbackId = frame.callbackId;
-    if (this.#callbackControllers.has(callbackId) || this.#callbackControllers.size >= MAXIMUM_CALLBACKS_PER_QUERY) {
+    if (this.#callbacks.has(callbackId) || this.#callbacks.size >= MAXIMUM_CALLBACKS_PER_QUERY) {
       await channel.sendCallback(callbackId, false);
       return;
     }
     const controller = new AbortController();
-    this.#callbackControllers.set(callbackId, controller);
-    if (frame.callback === "hook") this.#hookCallbackIds.add(callbackId);
+    const pending = { channel, controller, hook: frame.callback === "hook" };
+    this.#callbacks.set(callbackId, pending);
+    const assertCurrent = (): void => {
+      this.#options.assertCurrent();
+      this.#options.params.options.abortController.signal.throwIfAborted();
+      if (this.#closing || this.#ended || this.#callbackChannel !== channel || this.#callbacks.get(callbackId) !== pending) {
+        throw runtimeFault("callback_retired", false);
+      }
+      if (frame.callback === "oauth") controller.signal.throwIfAborted();
+    };
+    const reply = (value: unknown) => channel.sendCallback(callbackId, true, value, assertCurrent);
     try {
+      assertCurrent();
       if (frame.callback === "productMcpConnect") {
         const value = mcpModelFrame(frame.value), endpoint = this.#options.params.options.mcpModels?.find(model => model.serverId === value.serverId);
-        this.#options.assertCurrent(); controller.signal.throwIfAborted();
-        if (!endpoint || this.#closing || this.#ended || this.#mcpModels.has(value.channelId) || this.#mcpModels.size >= 256) throw runtimeFault("mcp_model_unavailable", false);
+        if (!endpoint || this.#mcpModels.has(value.channelId) || this.#mcpModels.size >= 256) throw runtimeFault("mcp_model_unavailable", false);
         let unblock!: () => void;
         const ready = new Promise<void>(resolve => { unblock = resolve; });
         const current = () => {
@@ -1527,41 +1557,39 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
               serverId: value.serverId, channelId: value.channelId, message: JSONRPCMessageSchema.parse(message) }, { timeoutMs: REQUEST_TIMEOUT_MS });
             current();
           },
-          close: () => this.#closeMcpModel(value.channelId),
+          close: () => this.#closeMcpModel(value.channelId, true, transport),
         };
         this.#mcpModels.set(value.channelId, { serverId: value.serverId, channel, transport, ready, unblock });
         if (this.#channel === channel && this.#attachmentId !== undefined) unblock();
-        try { await endpoint.connect(transport); controller.signal.throwIfAborted(); this.#options.assertCurrent(); }
-        catch (error) { await this.#closeMcpModel(value.channelId, false); throw error; }
-        await channel.sendCallback(callbackId, true, {});
+        try { await endpoint.connect(transport); controller.signal.throwIfAborted(); await reply({}); }
+        catch (error) { await this.#closeMcpModel(value.channelId, false, transport); throw error; }
       } else if (frame.callback === "productMcpMessage" || frame.callback === "productMcpClose") {
         const value = mcpModelFrame(frame.value, frame.callback === "productMcpMessage"), model = this.#mcpModels.get(value.channelId);
-        this.#options.assertCurrent(); controller.signal.throwIfAborted();
-        if (!model || model.serverId !== value.serverId || model.channel !== channel || this.#closing || this.#ended) throw runtimeFault("mcp_model_retired", false);
+        if (!model || model.serverId !== value.serverId || model.channel !== channel) throw runtimeFault("mcp_model_retired", false);
         if (frame.callback === "productMcpMessage") model.transport.onmessage?.(JSONRPCMessageSchema.parse(value.message));
         else await this.#closeMcpModel(value.channelId, false);
-        await channel.sendCallback(callbackId, true, {});
+        await reply({});
       } else if (frame.callback === "canUseTool") {
         const value = callbackRequest(frame.value);
         const result = await this.#options.params.options.canUseTool(value.toolName, value.input, {
           ...value.options,
           signal: controller.signal
         });
-        await channel.sendCallback(callbackId, true, result);
+        await reply(result);
       } else if (frame.callback === "oauth" && this.#options.params.options.getOAuthToken !== undefined) {
         let declined = false;
         const value = await this.#options.params.options.getOAuthToken({
           signal: controller.signal,
           onDecline: () => { declined = true; }
         });
-        await channel.sendCallback(callbackId, true, { value, declined });
+        await reply({ value, declined });
       } else if (frame.callback === "hook") {
         const request = hookCallbackRequest(frame.value, this.#options.params.options);
         const result = await request.callback(request.input, request.toolUseId, { signal: controller.signal });
         if (!isRecord(result) || encodedBytes(result) > MAXIMUM_HOOK_PAYLOAD_BYTES) {
           throw runtimeFault("callback_invalid", false);
         }
-        await channel.sendCallback(callbackId, true, result);
+        await reply(result);
       } else if (frame.callback === "managedAgentTool"
         && this.#options.params.options.managedAgentTool !== undefined) {
         const request = managedAgentCallbackRequest(frame.value);
@@ -1574,7 +1602,7 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
           || (result["isError"] !== undefined && typeof result["isError"] !== "boolean")) {
           throw runtimeFault("callback_invalid", false);
         }
-        await channel.sendCallback(callbackId, true, result);
+        await reply(result);
       } else if (frame.callback === "productMcpTool"
         && this.#options.params.options.mcpTools !== undefined) {
         const request = productMcpCallbackRequest(frame.value, this.#options.params.options.mcpTools);
@@ -1591,25 +1619,24 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
           || (!result.isError && validators?.output !== undefined && !validators.output(result.structuredContent).valid)) {
           throw runtimeFault("callback_invalid", false);
         }
-        await channel.sendCallback(callbackId, true, result);
+        await reply(result);
       } else {
         await channel.sendCallback(callbackId, false);
       }
     } catch {
       controller.abort();
       await channel.sendCallback(callbackId, false).catch(() => undefined);
-      if (frame.callback === "hook" && !this.#ended) this.#failProtocol();
+      if (pending.hook && !this.#closing && !this.#ended && this.#callbackChannel === channel) this.#failProtocol();
     } finally {
-      this.#callbackControllers.delete(callbackId);
-      this.#hookCallbackIds.delete(callbackId);
+      if (this.#callbacks.get(callbackId) === pending) this.#callbacks.delete(callbackId);
     }
   }
 
-  #cancelCallback(callbackId: string): void {
-    const hook = this.#hookCallbackIds.delete(callbackId);
-    this.#callbackControllers.get(callbackId)?.abort();
-    this.#callbackControllers.delete(callbackId);
-    if (hook && !this.#ended) this.#failProtocol();
+  #cancelCallback(channel: RemoteClaudeManagerChannel, callbackId: string): void {
+    const pending = this.#callbacks.get(callbackId);
+    if (pending?.channel !== channel) return;
+    pending.controller.abort();
+    if (pending.hook && !this.#closing && !this.#ended) this.#failProtocol();
   }
 
   #requireAttachment(): string {
@@ -1624,15 +1651,21 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
     void this.#channel?.close().catch(() => undefined);
   }
 
-  #cancelCallbacks(): void {
-    for (const controller of this.#callbackControllers.values()) controller.abort();
-    this.#callbackControllers.clear();
-    this.#hookCallbackIds.clear();
-    for (const id of this.#mcpModels.keys()) void this.#closeMcpModel(id, false);
+  #cancelCallbacks(channel?: RemoteClaudeManagerChannel): void {
+    if (channel === undefined || this.#callbackChannel === channel) this.#callbackChannel = undefined;
+    for (const [id, pending] of this.#callbacks) {
+      if (channel !== undefined && pending.channel !== channel) continue;
+      this.#callbacks.delete(id);
+      pending.controller.abort();
+    }
+    for (const [id, model] of this.#mcpModels) {
+      if (channel === undefined || model.channel === channel) void this.#closeMcpModel(id, false, model.transport).catch(() => undefined);
+    }
   }
 
-  async #closeMcpModel(id: string, notify = true): Promise<void> {
-    const model = this.#mcpModels.get(id); if (!model) return;
+  async #closeMcpModel(id: string, notify: boolean, transport?: Transport): Promise<void> {
+    const model = this.#mcpModels.get(id);
+    if (model === undefined || (transport !== undefined && model.transport !== transport)) return;
     this.#mcpModels.delete(id); model.unblock(); model.transport.onclose?.();
     if (notify && this.#channel === model.channel && this.#attachmentId !== undefined && !this.#ended) {
       await model.channel.request("query.mcpClose", { queryId: this.#queryId, attachmentId: this.#attachmentId, serverId: model.serverId, channelId: id }, { timeoutMs: REQUEST_TIMEOUT_MS }).catch(() => {});
@@ -1766,8 +1799,8 @@ class RemoteClaudeManagerChannel {
     });
   }
 
-  sendCallback(callbackId: string, ok: boolean, value?: unknown): Promise<void> {
-    return this.#send({ v: REMOTE_CLAUDE_PROTOCOL_VERSION, kind: "callback_result", callbackId, ok, ...(ok ? { value } : {}) });
+  sendCallback(callbackId: string, ok: boolean, value?: unknown, beforeWrite?: () => void): Promise<void> {
+    return this.#send({ v: REMOTE_CLAUDE_PROTOCOL_VERSION, kind: "callback_result", callbackId, ok, ...(ok ? { value } : {}) }, beforeWrite);
   }
 
   close(): Promise<void> {

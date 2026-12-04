@@ -181,6 +181,50 @@ describe("RemoteClaudeRuntimeResolver", () => {
     expect(messages).toHaveLength(before); expect(connect).toHaveBeenCalledOnce();
     await binding.runtime.retireQuery(query, 2_000);
   });
+
+  it("retires an active Query's OAuth and MCP callbacks before both resolver close callers finish", async () => {
+    const fixture = createFixture();
+    const binding = await fixture.resolver.resolve(fixture.target);
+    let releaseForward!: () => void;
+    const forwardExit = new Promise<void>(resolve => { releaseForward = resolve; });
+    const forwardClose = vi.fn(() => forwardExit);
+    fixture.forwarding.listen.mockResolvedValue({ remoteHost: "::1", remotePort: 39001, close: forwardClose });
+    const closeModel = vi.fn();
+    const connect = async (transport: Transport) => { transport.onclose = closeModel; await transport.start(); };
+    let callbackSignal: AbortSignal | undefined;
+    const getToken: NonNullable<ClaudeSdkQueryOptions["getOAuthToken"]> = async ({ signal }) => {
+      callbackSignal = signal;
+      await new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve(), { once: true }));
+      return null;
+    };
+    try {
+      await binding.runtime.query(queryParams(undefined, getToken, false, undefined, {
+        env: { ANTHROPIC_BASE_URL: "http://[::1]:4567/v1" },
+        mcpModels: [{ serverId: "resources", connect }]
+      }));
+      expect(fixture.forwarding.listen).toHaveBeenCalledWith(expect.objectContaining({ localDestinationHost: "::1", localDestinationPort: 4567 }));
+      expect(record(fixture.processes.startRequests.at(-1)?.params.options).env).toMatchObject({ ANTHROPIC_BASE_URL: "http://[::1]:39001/v1" });
+      await fixture.processes.invokeCallback("productMcpConnect", { serverId: "resources", channelId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" });
+      const callbackSettled = vi.fn();
+      void fixture.processes.invokeCallback("oauth", {}).then(callbackSettled, () => undefined);
+      await waitUntil(() => callbackSignal !== undefined);
+      const finished = vi.fn();
+      const first = fixture.resolver.close();
+      const second = fixture.resolver.close();
+      void second.then(finished, () => undefined);
+      await waitUntil(() => forwardClose.mock.calls.length === 1);
+      expect(callbackSignal?.aborted).toBe(true);
+      expect(closeModel).toHaveBeenCalledOnce();
+      expect(callbackSettled).not.toHaveBeenCalled();
+      expect(finished).not.toHaveBeenCalled();
+      releaseForward();
+      await Promise.all([first, second]);
+      expect(finished).toHaveBeenCalledOnce();
+    } finally {
+      releaseForward();
+      await fixture.resolver.close();
+    }
+  });
   it("routes fresh context lifecycle and Query claims through one exact remote authority", async () => {
     const fixture = createFixture();
     cleanups.push(() => fixture.resolver.close());
