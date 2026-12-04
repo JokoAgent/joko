@@ -275,6 +275,38 @@ describe("AndroidAutomationRuntime service lifecycle", () => {
 });
 
 describe("AndroidAutomationRuntime devices and actions", () => {
+  it.each(["session", "request", "runtime"] as const)("keeps queued input fenced after %s retirement", async authority => {
+    let enterSnapshot!: () => void;
+    const entered = new Promise<void>(resolve => { enterSnapshot = resolve; });
+    let finishSnapshot!: () => void;
+    const held = new Promise<void>(resolve => { finishSnapshot = resolve; });
+    const listDevices = vi.fn(async () => [READY_DEVICE]);
+    const adb = adapter({ listDevices, snapshot: async serial => { enterSnapshot(); await held; return snapshot(serial); } });
+    const runtime = new AndroidAutomationRuntime({ platform: "linux", adapter: adb, portProbe: async () => true });
+    const caller = new AbortController();
+    const active = runtime.snapshot({ sessionId: "snapshot-session" }).catch((error: unknown) => error);
+    await entered;
+    const queued = runtime.pressKey({ sessionId: "queued-session", key: "BACK", signal: caller.signal }).catch((error: unknown) => error);
+    let disposed: Promise<void> | undefined;
+    try {
+      await vi.waitFor(() => expect(listDevices).toHaveBeenCalledTimes(2));
+      if (authority === "session") runtime.closeSession("queued-session");
+      if (authority === "request") caller.abort();
+      if (authority === "runtime") disposed = runtime.dispose();
+      finishSnapshot();
+      await expect(queued).resolves.toMatchObject({ name: "AbortError" });
+      expect(adb.pressKey).not.toHaveBeenCalled();
+      if (authority === "runtime") {
+        await disposed;
+        await expect(active).resolves.toMatchObject({ name: "AbortError" });
+        expect(runtime.cachedSnapshotCount).toBe(0);
+      } else {
+        await expect(active).resolves.toMatchObject({ deviceSerial: READY_DEVICE.serial });
+        await expect(runtime.pressKey({ sessionId: "queued-session", key: "BACK" })).resolves.toMatchObject({ keyCode: 4 });
+      }
+    } finally { finishSnapshot(); await runtime.dispose(); }
+  });
+
   it("classifies multiple, unauthorized, offline, and absent devices", async () => {
     for (const [devices, code] of [
       [[READY_DEVICE, { ...READY_DEVICE, serial: "serial2" }], "multiple_devices"],

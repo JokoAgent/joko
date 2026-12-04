@@ -130,10 +130,13 @@ export class AndroidAutomationRuntime {
   readonly #onActivityStateChange: ((state: AndroidRuntimeActivityState) => void) | undefined;
   readonly #snapshots = new Map<string, CachedSnapshot>();
   readonly #deviceTails = new Map<string, Promise<void>>();
+  readonly #sessionOperations = new Map<string, { readonly controller: AbortController; active: number }>();
+  readonly #lifetime = new AbortController();
   readonly #deviceQuery = new SharedAndroidQuery<readonly AndroidConnectedDevice[]>();
   #ownsServer = false;
   #serverOwner: AndroidAdbAdapter | undefined;
   #disposed = false;
+  #disposeTask: Promise<void> | undefined;
   #checkingOperations = 0;
   #preparing = false;
   #lastEmittedActivity: AndroidRuntimeActivityState = "idle";
@@ -340,7 +343,8 @@ export class AndroidAutomationRuntime {
 
   async listDevices(signal?: AbortSignal): Promise<readonly AndroidConnectedDevice[]> {
     this.#assertSupported();
-    return this.#deviceQuery.run(signal, shared => this.#listDevicesNow(shared));
+    const lifetime = this.#lifetime.signal;
+    return this.#deviceQuery.run(signal === undefined ? lifetime : AbortSignal.any([lifetime, signal]), shared => this.#listDevicesNow(shared));
   }
 
   async startServer(signal?: AbortSignal): Promise<{ readonly managedByRuntime: boolean }> {
@@ -401,11 +405,11 @@ export class AndroidAutomationRuntime {
   }
 
   async snapshot(input: AndroidSessionInput): Promise<AndroidDeviceSnapshot> {
-    const sessionId = validateSessionId(input.sessionId);
-    const device = await this.#targetDevice(input.deviceSerial, input.signal);
-    return this.#enqueueDevice(device.serial, async () => {
-      const adapter = await this.#useAdapter(input.signal);
-      const snapshot = await adapter.snapshot(device.serial, input.signal);
+    return this.#runDevice(input, async (device, signal, sessionId) => {
+      const adapter = await this.#useAdapter(signal);
+      signal.throwIfAborted();
+      const snapshot = await adapter.snapshot(device.serial, signal);
+      signal.throwIfAborted();
       this.#snapshots.set(snapshotKey(sessionId, device.serial), {
         snapshot,
         capturedAt: this.#now()
@@ -418,14 +422,10 @@ export class AndroidAutomationRuntime {
     readonly deviceSerial: string;
     readonly point: AndroidPoint;
   }> {
-    const sessionId = validateSessionId(input.sessionId);
-    const device = await this.#targetDevice(input.deviceSerial, input.signal);
-    const hasIndex = input.elementIndex !== undefined;
-    const hasPoint = input.point !== undefined;
-    if (hasIndex === hasPoint) {
-      throw new AndroidRuntimeError("invalid_coordinate", "Tap requires exactly one node index or one coordinate.");
-    }
-    return this.#enqueueDevice(device.serial, async () => {
+    return this.#runDevice(input, async (device, signal, sessionId) => {
+      if ((input.elementIndex === undefined) === (input.point === undefined)) {
+        throw new AndroidRuntimeError("invalid_coordinate", "Tap requires exactly one node index or one coordinate.");
+      }
       let point: AndroidPoint;
       let screen: Pick<AndroidScreenState, "width" | "height">;
       let adapter: AndroidAdbAdapter | undefined;
@@ -451,16 +451,18 @@ export class AndroidAutomationRuntime {
         point = input.point as AndroidPoint;
         const cached = this.#freshSnapshot(sessionId, device.serial);
         if (cached === undefined) {
-          adapter = await this.#useAdapter(input.signal);
-          screen = await adapter.readScreenSize(device.serial, input.signal);
+          adapter = await this.#useAdapter(signal);
+          signal.throwIfAborted();
+          screen = await adapter.readScreenSize(device.serial, signal);
         } else {
           screen = cached.snapshot.screen;
         }
       }
       assertPointInScreen(point, screen);
-      adapter ??= await this.#useAdapter(input.signal);
+      adapter ??= await this.#useAdapter(signal);
+      signal.throwIfAborted();
       this.#dropSnapshotsForSerial(device.serial);
-      await adapter.tap(device.serial, point, input.signal);
+      await adapter.tap(device.serial, point, signal);
       return { deviceSerial: device.serial, point };
     });
   }
@@ -471,20 +473,20 @@ export class AndroidAutomationRuntime {
     readonly end: AndroidPoint;
     readonly durationMs: number;
   }> {
-    const sessionId = validateSessionId(input.sessionId);
-    const device = await this.#targetDevice(input.deviceSerial, input.signal);
-    const durationMs = input.durationMs ?? 300;
-    if (!Number.isSafeInteger(durationMs) || durationMs < 0 || durationMs > 60_000) {
-      throw new AndroidRuntimeError("invalid_coordinate", "Swipe duration must be between zero and 60 seconds.");
-    }
-    return this.#enqueueDevice(device.serial, async () => {
-      const adapter = await this.#useAdapter(input.signal);
+    return this.#runDevice(input, async (device, signal, sessionId) => {
+      const durationMs = input.durationMs ?? 300;
+      if (!Number.isSafeInteger(durationMs) || durationMs < 0 || durationMs > 60_000) {
+        throw new AndroidRuntimeError("invalid_coordinate", "Swipe duration must be between zero and 60 seconds.");
+      }
+      const adapter = await this.#useAdapter(signal);
+      signal.throwIfAborted();
       const screen = this.#freshSnapshot(sessionId, device.serial)?.snapshot.screen
-        ?? await adapter.readScreenSize(device.serial, input.signal);
+        ?? await adapter.readScreenSize(device.serial, signal);
+      signal.throwIfAborted();
       assertPointInScreen(input.start, screen);
       assertPointInScreen(input.end, screen);
       this.#dropSnapshotsForSerial(device.serial);
-      await adapter.swipe(device.serial, input.start, input.end, durationMs, input.signal);
+      await adapter.swipe(device.serial, input.start, input.end, durationMs, signal);
       return { deviceSerial: device.serial, start: input.start, end: input.end, durationMs };
     });
   }
@@ -493,12 +495,11 @@ export class AndroidAutomationRuntime {
     readonly deviceSerial: string;
     readonly characterCount: number;
   }> {
-    validateSessionId(input.sessionId);
-    const device = await this.#targetDevice(input.deviceSerial, input.signal);
-    return this.#enqueueDevice(device.serial, async () => {
-      const adapter = await this.#useAdapter(input.signal);
+    return this.#runDevice(input, async (device, signal) => {
+      const adapter = await this.#useAdapter(signal);
+      signal.throwIfAborted();
       this.#dropSnapshotsForSerial(device.serial);
-      await adapter.inputText(device.serial, input.text, input.signal);
+      await adapter.inputText(device.serial, input.text, signal);
       return { deviceSerial: device.serial, characterCount: Array.from(input.text).length };
     });
   }
@@ -508,12 +509,11 @@ export class AndroidAutomationRuntime {
     readonly key: AndroidKey;
     readonly keyCode: number;
   }> {
-    validateSessionId(input.sessionId);
-    const device = await this.#targetDevice(input.deviceSerial, input.signal);
-    return this.#enqueueDevice(device.serial, async () => {
-      const adapter = await this.#useAdapter(input.signal);
+    return this.#runDevice(input, async (device, signal) => {
+      const adapter = await this.#useAdapter(signal);
+      signal.throwIfAborted();
       this.#dropSnapshotsForSerial(device.serial);
-      const keyCode = await adapter.pressKey(device.serial, input.key, input.signal);
+      const keyCode = await adapter.pressKey(device.serial, input.key, signal);
       return { deviceSerial: device.serial, key: input.key, keyCode };
     });
   }
@@ -524,16 +524,15 @@ export class AndroidAutomationRuntime {
     readonly activity?: string;
     readonly output: string;
   }> {
-    validateSessionId(input.sessionId);
-    const device = await this.#targetDevice(input.deviceSerial, input.signal);
-    return this.#enqueueDevice(device.serial, async () => {
-      const adapter = await this.#useAdapter(input.signal);
+    return this.#runDevice(input, async (device, signal) => {
+      const adapter = await this.#useAdapter(signal);
+      signal.throwIfAborted();
       this.#dropSnapshotsForSerial(device.serial);
       const output = await adapter.launchApp(
         device.serial,
         input.packageName,
         input.activity,
-        input.signal
+        signal
       );
       return {
         deviceSerial: device.serial,
@@ -549,16 +548,15 @@ export class AndroidAutomationRuntime {
     readonly installed: true;
     readonly output: string;
   }> {
-    validateSessionId(input.sessionId);
-    const device = await this.#targetDevice(input.deviceSerial, input.signal);
-    return this.#enqueueDevice(device.serial, async () => {
-      const adapter = await this.#useAdapter(input.signal);
+    return this.#runDevice(input, async (device, signal) => {
+      const adapter = await this.#useAdapter(signal);
+      signal.throwIfAborted();
       this.#dropSnapshotsForSerial(device.serial);
       const output = await adapter.installArtifact(
         device.serial,
         input.artifactPath,
         input.options,
-        input.signal
+        signal
       );
       return { deviceSerial: device.serial, installed: true, output };
     });
@@ -566,23 +564,28 @@ export class AndroidAutomationRuntime {
 
   closeSession(sessionId: string): void {
     const safeSessionId = validateSessionId(sessionId);
+    const operations = this.#sessionOperations.get(safeSessionId);
+    this.#sessionOperations.delete(safeSessionId);
+    operations?.controller.abort();
     const prefix = `${safeSessionId}\0`;
     for (const key of this.#snapshots.keys()) {
       if (key.startsWith(prefix)) this.#snapshots.delete(key);
     }
   }
 
-  async dispose(signal?: AbortSignal): Promise<void> {
-    if (this.#disposed) return;
+  dispose(signal?: AbortSignal): Promise<void> {
+    if (this.#disposeTask !== undefined) return this.#disposeTask;
     this.#disposed = true;
     this.#snapshots.clear();
-    if (!this.#ownsServer) return;
-    try {
-      await this.#serverOwner?.killServer(signal);
-    } finally {
-      this.#ownsServer = false;
-      this.#serverOwner = undefined;
-    }
+    const retiring = Promise.resolve().then(async () => {
+      await Promise.all([this.#deviceQuery.settled(), ...this.#deviceTails.values()]);
+      if (!this.#ownsServer) return;
+      try { await this.#serverOwner?.killServer(signal); }
+      finally { this.#ownsServer = false; this.#serverOwner = undefined; }
+    });
+    this.#disposeTask = retiring;
+    this.#lifetime.abort();
+    return retiring;
   }
 
   async #listDevicesNow(signal?: AbortSignal): Promise<readonly AndroidConnectedDevice[]> {
@@ -665,6 +668,31 @@ export class AndroidAutomationRuntime {
     }
   }
 
+  async #runDevice<T>(input: AndroidSessionInput, operation: (device: AndroidConnectedDevice, signal: AbortSignal, sessionId: string) => Promise<T>): Promise<T> {
+    this.#assertSupported();
+    const sessionId = validateSessionId(input.sessionId);
+    const session = this.#sessionOperations.get(sessionId) ?? { controller: new AbortController(), active: 0 };
+    this.#sessionOperations.set(sessionId, session);
+    session.active++;
+    const owners = [this.#lifetime.signal, session.controller.signal];
+    if (input.signal !== undefined) owners.push(input.signal);
+    const signal = AbortSignal.any(owners);
+    try {
+      signal.throwIfAborted();
+      const device = await this.#targetDevice(input.deviceSerial, signal);
+      signal.throwIfAborted();
+      return await this.#enqueueDevice(device.serial, async () => {
+        signal.throwIfAborted();
+        const result = await operation(device, signal, sessionId);
+        signal.throwIfAborted();
+        return result;
+      });
+    } finally {
+      session.active--;
+      if (session.active === 0 && this.#sessionOperations.get(sessionId) === session) this.#sessionOperations.delete(sessionId);
+    }
+  }
+
   #enqueueDevice<T>(serial: string, operation: () => Promise<T>): Promise<T> {
     const previous = this.#deviceTails.get(serial) ?? Promise.resolve();
     const run = previous.then(operation, operation);
@@ -703,6 +731,7 @@ export class AndroidAutomationRuntime {
   }
 
   async #useAdapter(signal?: AbortSignal, allowPreparation = true): Promise<AndroidAdbAdapter> {
+    signal?.throwIfAborted();
     const existing = this.#adapter;
     if (existing !== undefined) return existing;
     return (await this.#resolveAdapter(signal, allowPreparation)).adapter;
@@ -712,6 +741,7 @@ export class AndroidAutomationRuntime {
     const resolver = this.#resolver;
     if (resolver === undefined) throw new AndroidRuntimeError("adb_not_found", "ADB adapter is unavailable.");
     const resolved = await resolver.resolve(signal, { allowPreparation });
+    signal?.throwIfAborted();
     this.#adapter = resolved.adapter;
     this.#executablePath = resolved.executablePath;
     this.#pathSource = resolved.pathSource;

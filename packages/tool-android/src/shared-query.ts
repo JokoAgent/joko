@@ -8,6 +8,10 @@ interface PendingQuery<T> {
 export class SharedAndroidQuery<T> {
   #pending: PendingQuery<T> | undefined;
 
+  async settled(): Promise<void> {
+    await this.#pending?.result.then(() => undefined, () => undefined);
+  }
+
   run(signal: AbortSignal | undefined, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (signal?.aborted) return Promise.reject(abortError());
     let query = this.#pending;
