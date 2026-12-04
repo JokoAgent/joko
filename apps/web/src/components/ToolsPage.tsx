@@ -1,7 +1,8 @@
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
 import { pluginCreatorDraft } from "../builtin-skill-intent.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import { registerWorkspaceHtmlPreviewSurface } from "../workspace-html-auto-reload.js";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, JSX, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode, WheelEvent as ReactWheelEvent } from "react";
 import {
   AlertTriangle,
@@ -277,6 +278,10 @@ type BrowserCommentSelectionInputView =
 
 export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, targets, locale, t, controller, runAction, onCapture, onStoreCapture, onUpload, onAction }: { readonly browser: BrowserView; readonly page?: BrowserPageView; readonly allowUploads: boolean; readonly screenshotBlobId?: string; readonly targets: readonly BrowserCommentDraftTarget[]; readonly locale: string; readonly t: Translator; readonly controller: AppController; readonly runAction: RunAction; readonly onCapture: (browserId: string, pageId: string) => void; readonly onStoreCapture: (browserId: string, pageId: string, blobId: string) => void; readonly onUpload: (browserId: string, pageId: string, documentId: string, file: File) => void; readonly onAction: (browserId: string, pageId: string, action: BrowserTakeoverActionView) => Promise<void> }): JSX.Element {
   const rootRef = useRef<HTMLDivElement>(null);
+  const connection = authenticatedConnectionKey(controller.state);
+  const occurrence = { connection, browserId: browser.id, generation: browser.generation, controller, t };
+  const occurrenceRef = useRef(occurrence);
+  occurrenceRef.current = occurrence;
   useEffect(() => {
     if (page === undefined || rootRef.current === null) return;
     return registerWorkspaceHtmlPreviewSurface(browser.id, page.id, rootRef.current);
@@ -309,7 +314,7 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
     if (targetKey !== undefined && targets.some((target) => target.key === targetKey)) return;
     const pending = preparedCommentRef.current;
     if (pending?.targetToken !== undefined && page !== undefined) {
-      void controller.updateBrowserCommentDesign(browser.id, page.id, {
+      void occurrenceRef.current.controller.updateBrowserCommentDesign(browser.id, page.id, {
         action: "reset",
         targetToken: pending.targetToken
       }).catch(() => undefined);
@@ -321,13 +326,14 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
       setCommentMode(false);
       setCommentEditor(emptyBrowserCommentEditorDraft());
     }
-  }, [browser.id, controller, page, targetKey, targets]);
+  }, [browser.id, page?.id, targetKey, targets]);
   useEffect(() => () => {
     if (copyResetRef.current !== undefined) window.clearTimeout(copyResetRef.current);
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     navigationGenerationRef.current += 1;
     commentEpochRef.current += 1;
+    commentPreviewChainRef.current = Promise.resolve();
     setNavigationPending(false);
     setCopied(false);
     setCommentMode(false);
@@ -335,19 +341,26 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
     setCommentSaving(false);
     setCommentError(undefined);
     setPreparedComment(undefined);
+    setCommentEditor(emptyBrowserCommentEditorDraft());
     setCommentPlacements([]);
     if (copyResetRef.current !== undefined) {
       window.clearTimeout(copyResetRef.current);
       copyResetRef.current = undefined;
     }
-  }, [browser.generation, page?.id, page?.url]);
+    return () => {
+      navigationGenerationRef.current += 1;
+      commentEpochRef.current += 1;
+    };
+  }, [connection, browser.id, browser.generation, page?.id, page?.url]);
   useEffect(() => {
     const pageId = page?.id;
-    if (pageId === undefined) return;
+    if (connection === undefined || pageId === undefined) return;
     return () => {
-      void controller.updateBrowserCommentDesign(browser.id, pageId, { action: "resetAll" }).catch(() => undefined);
+      const current = occurrenceRef.current;
+      if (current.connection !== connection || (current.browserId === browser.id && current.generation !== browser.generation)) return;
+      void current.controller.updateBrowserCommentDesign(browser.id, pageId, { action: "resetAll" }).catch(() => undefined);
     };
-  }, [browser.id, controller, page?.id]);
+  }, [browser.id, browser.generation, connection, page?.id]);
   const ownsPageTakeover = page !== undefined
     && browser.takeover?.state === "active"
     && browser.takeover.connectionId === controller.state.activeProfile?.id
@@ -433,6 +446,7 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
     let retainedCapture = false;
     try {
       screenshot = await annotateBrowserScreenshotUrl(await controller.getArtifactUrl(freshBlobId), placements);
+      if (commentEpochRef.current !== expectedEpoch) return "aborted";
       onStoreCapture(browser.id, page.id, freshBlobId);
       retainedCapture = true;
     } finally {
@@ -449,7 +463,8 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
       ...(styleChanges.length === 0 ? {} : { styleChanges })
     };
     await appendBrowserCommentDraftTarget(controller, prepared.draftTarget, item);
-    let continuation = commentEpochRef.current === expectedEpoch;
+    if (commentEpochRef.current !== expectedEpoch) return "committed-stopped";
+    let continuation = true;
     if (prepared.targetToken !== undefined) {
       try {
         await controller.updateBrowserCommentDesign(browser.id, page.id, {
@@ -459,9 +474,12 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
         });
       } catch {
         continuation = false;
-        await controller.updateBrowserCommentDesign(browser.id, page.id, { action: "resetAll" }).catch(() => undefined);
+        if (commentEpochRef.current === expectedEpoch) {
+          await controller.updateBrowserCommentDesign(browser.id, page.id, { action: "resetAll" }).catch(() => undefined);
+        }
       }
     }
+    if (commentEpochRef.current !== expectedEpoch) return "committed-stopped";
     const livePlacements: readonly BrowserCommentPlacementView[] = continuation
       ? placements.map((placement) => placement.pending
           ? { markerNumber: placement.markerNumber, point: placement.point, viewport: placement.viewport, pending: false }
@@ -487,6 +505,7 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
     void (async () => {
       if (previous?.targetToken !== undefined) {
         await controller.updateBrowserCommentDesign(browser.id, page.id, { action: "reset", targetToken: previous.targetToken });
+        if (commentEpochRef.current !== epoch) return;
         setCommentPlacements((current) => current.filter((placement) => !placement.pending));
       }
       const draft = await readBrowserCommentDraftTarget(controller, target);
@@ -510,9 +529,9 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
         setCommentSaving(true);
         try {
           const outcome = await saveBrowserComment(prepared, "", [], epoch);
-          if (outcome === "committed-stopped") setCommentMode(false);
+          if (outcome === "committed-stopped" && commentEpochRef.current === epoch) setCommentMode(false);
         } catch (cause) {
-          if (prepared.targetToken !== undefined) {
+          if (prepared.targetToken !== undefined && commentEpochRef.current === epoch) {
             await controller.updateBrowserCommentDesign(browser.id, page.id, { action: "reset", targetToken: prepared.targetToken }).catch(() => undefined);
           }
           throw cause;
@@ -565,16 +584,16 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
     const epoch = commentEpochRef.current;
     commentPreviewChainRef.current = commentPreviewChainRef.current.catch(() => undefined).then(async () => {
       if (commentEpochRef.current !== epoch || preparedCommentRef.current?.targetToken !== targetToken) return;
-      await controller.updateBrowserCommentDesign(browser.id, pageId, {
+      await occurrenceRef.current.controller.updateBrowserCommentDesign(browser.id, pageId, {
         action: "apply",
         targetToken,
         styles: preview.styles,
         ...(Object.prototype.hasOwnProperty.call(preview, "text") ? { text: preview.text } : {})
       });
     }).catch((cause: unknown) => {
-      if (commentEpochRef.current === epoch) setCommentError(cause instanceof Error ? cause.message : t("browser.commentCaptureFailed"));
+      if (commentEpochRef.current === epoch) setCommentError(cause instanceof Error ? cause.message : occurrenceRef.current.t("browser.commentCaptureFailed"));
     });
-  }, [browser.id, controller, page?.id, t]);
+  }, [browser.id, page?.id]);
 
   const submitBrowserComment = (text: string, styleChanges: readonly BrowserCommentStyleChangeView[]): void => {
     const prepared = preparedCommentRef.current;
@@ -586,7 +605,7 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
       try {
         await commentPreviewChainRef.current;
         const outcome = await saveBrowserComment(prepared, text, styleChanges, epoch);
-        if (outcome === "aborted") return;
+        if (outcome === "aborted" || commentEpochRef.current !== epoch) return;
         setPreparedComment(undefined);
         setCommentEditor(emptyBrowserCommentEditorDraft());
         if (outcome === "committed-stopped") setCommentMode(false);

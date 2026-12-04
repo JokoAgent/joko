@@ -139,7 +139,7 @@ jobs:
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'carries the full original two-frame GIF'
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/hosted-authentication.test.ts -t 'binds a subscription fingerprint'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'uses the bound Claude model catalog image correction'
-          pnpm --filter @joko/web exec vitest run src/components/ObjectiveIndicator.test.tsx src/components/NewSessionPage.command-palette.test.tsx
+          pnpm --filter @joko/web exec vitest run src/components/ObjectiveIndicator.test.tsx src/components/SessionContextBudget.test.tsx src/components/ToolsPage.browser-new-session.test.tsx src/components/NewSessionPage.command-palette.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-migration.test.ts src/setup-first-preview.test.ts src/desktop-menu-bar.test.tsx src/dev/VisualHarness.personalization.test.tsx src/dev/VisualHarness.tool-policy.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.partner-source.test.tsx src/partner-sources.test.ts src/gateway.partner.test.ts src/input-handoff-gateway.test.ts src/partner-network-entry-journal.test.ts src/builtin-skill-intent.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Inspector.git-push.test.tsx src/components/QueueStrip.test.tsx

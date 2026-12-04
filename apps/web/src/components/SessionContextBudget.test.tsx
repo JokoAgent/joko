@@ -5,7 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { RevisionSchema, SessionContextBudgetViewSchema, type SessionContextBudgetView } from "@joko/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
-import type { SessionView } from "../model.js";
+import { emptySnapshot, type SessionView } from "../model.js";
 import { translate } from "../i18n.js";
 import { SessionContextBudget } from "./SessionContextBudget.js";
 const roots: Root[] = [];
@@ -16,12 +16,15 @@ function fixture() {
   let view = create(SessionContextBudgetViewSchema, { sessionId: "one", generation: 1n, target: { backendId: "pi", providerId: "provider", modelId: "model" }, canConfigure: true,
     defaultWindowTokens: 1_000_000n, maximumWindowTokens: 1_000_000n, effectiveWindowTokens: 1_000_000n, sourceRevision: "catalog-one", revision: { value: 1n } });
   const read = vi.fn(async (_sessionId: string, _generation: bigint, _signal?: AbortSignal): Promise<SessionContextBudgetView> => view);
-  const save = vi.fn(async (_original: SessionContextBudgetView, tokens: number | undefined) => { view = create(SessionContextBudgetViewSchema, { ...view, budgetTokens: tokens === undefined ? undefined : BigInt(tokens),
+  const save = vi.fn(async (_original: SessionContextBudgetView, tokens: number | undefined, _signal?: AbortSignal) => { view = create(SessionContextBudgetViewSchema, { ...view, budgetTokens: tokens === undefined ? undefined : BigInt(tokens),
     effectiveWindowTokens: BigInt(tokens ?? 1_000_000), revision: create(RevisionSchema, { value: (view.revision?.value ?? 0n) + 1n }) }); });
-  const controller = { getSessionContextBudget: read, setSessionContextBudget: save } as unknown as AppController;
+  const controller = {
+    state: { connectionState: "connected", connectionGeneration: 1, activeProfile: { id: "profile", serverId: "node", origin: "http://localhost:3685" }, snapshot: emptySnapshot() },
+    getSessionContextBudget: read, setSessionContextBudget: save
+  } as unknown as AppController;
   const session = { id: "one", generation: 1n, backendId: "pi", model: { providerId: "provider", modelId: "model" }, context: { usedTokens: 600_000, contextWindow: 1_000_000 } } as SessionView;
   const host = document.createElement("div"); document.body.append(host); const root = createRoot(host); roots.push(root);
-  const render = async (target = session) => { await act(async () => root.render(<SessionContextBudget controller={controller} session={target} supported t={t} />)); };
+  const render = async (target = session, current = controller) => { await act(async () => root.render(<SessionContextBudget controller={current} session={target} supported t={t} />)); };
   const open = async () => { await act(async () => host.querySelector("button")!.click()); };
   return { controller, read, save, host, root, render, open, session, view: () => view };
 }
@@ -35,6 +38,27 @@ it("saves an exact percentage for this task and clears the override when choosin
   expect(f.session.context?.contextWindow).toBe(1_000_000);
   await act(async () => { select.value = "default"; select.dispatchEvent(new Event("change", { bubbles: true })); });
   expect(f.save).toHaveBeenLastCalledWith(expect.objectContaining({ budgetTokens: 500_000n }), undefined, expect.any(AbortSignal));
+});
+it("keeps a budget save in flight during a refresh of the same authenticated connection", async () => {
+  const f = fixture();
+  const write = f.save.getMockImplementation()!;
+  let release!: () => void;
+  f.save.mockImplementationOnce(async (...args) => {
+    await new Promise<void>(resolve => { release = resolve; });
+    await write(...args);
+  });
+  await f.render(); await f.open();
+  const select = document.querySelector<HTMLSelectElement>('select[aria-label="Task context budget"]')!;
+  await act(async () => { select.value = "500000"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  const signal = f.save.mock.calls[0]![2]!;
+  await f.render(f.session, { ...f.controller, state: { ...f.controller.state } });
+  expect(signal.aborted).toBe(false);
+  expect(f.read).toHaveBeenCalledOnce();
+  expect(select.disabled).toBe(true);
+  await act(async () => release());
+  expect(select.value).toBe("500000");
+  expect(select.disabled).toBe(false);
+  expect(f.read).toHaveBeenCalledTimes(2);
 });
 it("cancels an old task read and ignores its late result after switching tasks", async () => {
   const f = fixture(); let finish!: (view: SessionContextBudgetView) => void;

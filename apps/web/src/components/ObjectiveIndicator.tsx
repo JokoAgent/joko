@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 import { AlertTriangle, Pause, Pencil, Play, RotateCcw, Target, Trash2 } from "lucide-react";
 
 import type { AppController } from "../controller.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import type { ComposerDraft, ObjectiveView, SessionView } from "../model.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, Pill, Spinner, cx } from "./ui.js";
@@ -106,38 +107,11 @@ export function ObjectiveIndicator({
   const loadOwnerRef = useRef<object | undefined>(undefined);
   const observerRef = useRef<{ invalidate(): void; refresh(): void } | undefined>(undefined);
   const dialogFenceRef = useRef<ObjectiveDialogFence | undefined>(undefined);
-  const latestRef = useRef({
-    controller,
-    sessionId: session.id,
-    sessionGeneration: session.generation,
-    profileId: controller.state.activeProfile?.id,
-    serverId: controller.state.activeProfile?.serverId,
-    origin: controller.state.activeProfile?.origin,
-    connectionGeneration: controller.state.connectionGeneration,
-    connected: controller.state.connectionState === "connected",
-    host
-  });
-  latestRef.current = {
-    controller,
-    sessionId: session.id,
-    sessionGeneration: session.generation,
-    profileId: controller.state.activeProfile?.id,
-    serverId: controller.state.activeProfile?.serverId,
-    origin: controller.state.activeProfile?.origin,
-    connectionGeneration: controller.state.connectionGeneration,
-    connected: controller.state.connectionState === "connected",
-    host
-  };
-
-  const ownerKey = useMemo(() => JSON.stringify([
-    controller.state.activeProfile?.id,
-    controller.state.activeProfile?.serverId,
-    controller.state.activeProfile?.origin,
-    controller.state.connectionState,
-    session.id,
-    String(session.generation),
-    controller.state.connectionGeneration
-  ]), [controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.activeProfile?.origin, controller.state.connectionState, controller.state.connectionGeneration, session.generation, session.id]);
+  const connection = authenticatedConnectionKey(controller.state);
+  const ownerKey = JSON.stringify([connection, session.id, String(session.generation)]);
+  const owner = { ownerKey, connection, controller, host, t };
+  const latestRef = useRef(owner);
+  latestRef.current = owner;
 
   useEffect(() => {
     requestRef.current?.abort();
@@ -156,12 +130,12 @@ export function ObjectiveIndicator({
 
   useEffect(() => {
     const owner = {};
-    const source = latestRef.current;
     loadOwnerRef.current = owner;
+    objectiveRef.current = undefined;
     setObjective(undefined);
     setLoadError(undefined);
     setLoadState({ ownerKey, phase: "loading" });
-    if (controller.state.connectionState !== "connected" || host === null) return () => {
+    if (connection === undefined || host === null) return () => {
       if (loadOwnerRef.current === owner) loadOwnerRef.current = undefined;
     };
     const request = new AbortController();
@@ -181,14 +155,7 @@ export function ObjectiveIndicator({
     ownerWindow.addEventListener("pagehide", retire);
     const isCurrent = (): boolean => loadOwnerRef.current === owner
       && !request.signal.aborted
-      && latestRef.current.controller === controller
-      && latestRef.current.sessionId === session.id
-      && latestRef.current.sessionGeneration === session.generation
-      && latestRef.current.profileId === source.profileId
-      && latestRef.current.serverId === source.serverId
-      && latestRef.current.origin === source.origin
-      && latestRef.current.connectionGeneration === source.connectionGeneration
-      && latestRef.current.connected
+      && latestRef.current.ownerKey === ownerKey
       && latestRef.current.host === host
       && host.ownerDocument.defaultView === ownerWindow
       && host.isConnected;
@@ -219,19 +186,19 @@ export function ObjectiveIndicator({
       const valid = (): boolean => isCurrent() && generation === readGeneration;
       const failed = (reason: unknown): void => {
         if (!valid()) return;
-        setLoadError(reason instanceof Error ? reason.message : t("objective.loadFailed"));
+        setLoadError(reason instanceof Error ? reason.message : latestRef.current.t("objective.loadFailed"));
         if (!initialReady) setLoadState({ ownerKey, phase: "error" });
       };
       const deadline = ownerWindow.setTimeout(() => {
         timedOut = true;
         readAbort.abort();
-        failed(new Error(t("objective.loadFailed")));
+        failed(new Error(latestRef.current.t("objective.loadFailed")));
       }, 10_000);
       try {
-        const next = await controller.getObjective(session.id, readAbort.signal);
+        const next = await latestRef.current.controller.getObjective(session.id, readAbort.signal);
         if (!valid() || readAbort.signal.aborted) return;
         if (next !== undefined && (next.sessionId !== session.id || next.sessionGeneration !== session.generation)) {
-          throw new Error(t("objective.ownerChanged"));
+          throw new Error(latestRef.current.t("objective.ownerChanged"));
         }
         if (next === undefined) {
           objectiveRef.current = undefined;
@@ -259,7 +226,7 @@ export function ObjectiveIndicator({
       if (observerRef.current === observer) observerRef.current = undefined;
       if (loadOwnerRef.current === owner) loadOwnerRef.current = undefined;
     };
-  }, [controller, host, ownerKey, reload, session.generation, session.id, t]);
+  }, [connection, host, ownerKey, reload, session.generation, session.id]);
 
   useEffect(() => {
     if (objective?.status !== "active") return;
@@ -276,7 +243,7 @@ export function ObjectiveIndicator({
     const sourceHost = source.host;
     const ownerDocument = sourceHost?.ownerDocument;
     const ownerWindow = ownerDocument?.defaultView;
-    if (!source.connected || sourceHost === null || sourceHost === undefined || ownerDocument === undefined || ownerWindow === null || ownerWindow === undefined) {
+    if (source.connection === undefined || sourceHost === null || sourceHost === undefined || ownerDocument === undefined || ownerWindow === null || ownerWindow === undefined) {
       throw new Error(t("objective.ownerChanged"));
     }
     const request = new AbortController();
@@ -286,14 +253,7 @@ export function ObjectiveIndicator({
     ownerWindow.addEventListener("pagehide", retire);
     const current = (): boolean => requestRef.current === request
       && !request.signal.aborted
-      && latestRef.current.controller === source.controller
-      && latestRef.current.sessionId === source.sessionId
-      && latestRef.current.sessionGeneration === source.sessionGeneration
-      && latestRef.current.profileId === source.profileId
-      && latestRef.current.serverId === source.serverId
-      && latestRef.current.origin === source.origin
-      && latestRef.current.connectionGeneration === source.connectionGeneration
-      && latestRef.current.connected
+      && latestRef.current.ownerKey === source.ownerKey
       && latestRef.current.host === sourceHost
       && sourceHost.isConnected
       && sourceHost.ownerDocument === ownerDocument;

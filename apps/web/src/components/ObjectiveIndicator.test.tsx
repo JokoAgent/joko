@@ -193,6 +193,33 @@ describe("ObjectiveIndicator", () => {
     expect(controller.watchObjective).not.toHaveBeenCalled();
   });
 
+  it("keeps an edited objective and its receipt during refreshes of its original connection", async () => {
+    let current = objective("Original objective", 1n);
+    let complete!: () => void;
+    const controller = objectiveController({
+      getObjective: vi.fn(async () => current),
+      updateObjective: vi.fn(async (_original, patch) => {
+        await new Promise<void>(resolve => { complete = resolve; });
+        current = { ...current, ...patch, revision: 2n };
+        return current;
+      })
+    });
+    await render(controller);
+    await act(async () => required(document.querySelector<HTMLButtonElement>('button[aria-label="common.edit"]')).click());
+    const textarea = await waitForTextarea();
+    await act(async () => changeValue(textarea, "Preserved objective draft"));
+    const refreshed = { ...controller, state: { ...controller.state } };
+    await render(refreshed);
+    expect(textarea.value).toBe("Preserved objective draft");
+    expect(controller.getObjective).toHaveBeenCalledOnce();
+    await act(async () => primaryButton().click());
+    await render({ ...refreshed, state: { ...refreshed.state } });
+    await act(async () => { complete(); await settle(); });
+    expect(document.querySelector(".objective-indicator__text")?.textContent).toBe("Preserved objective draft");
+    expect(document.querySelector(".objective-dialog")).toBeNull();
+    expect(controller.updateObjective).toHaveBeenCalledOnce();
+  });
+
   it("observes after an unknown write without replaying the mutation", async () => {
     const controller = objectiveController({ clearObjective: vi.fn(async () => { throw new Error("Write outcome unknown"); }) });
     await render(controller);
