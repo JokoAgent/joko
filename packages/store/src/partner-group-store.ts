@@ -151,7 +151,10 @@ export class PartnerGroupStore {
     return this.#write(() => {
       const group = this.#active(groupId), id = identity(partnerId);
       if (!group.memberIds.includes(id)) {
-        this.#db.prepare("INSERT INTO group_members VALUES (?,?,?,0,?)").run(group.id, id, group.memberIds.length, this.#time()); this.#touch(group.id);
+        this.#db.prepare(`INSERT INTO group_members
+          SELECT ?,?,COALESCE(MAX(position),-1)+1,0,? FROM group_members WHERE group_id = ?`)
+          .run(group.id, id, this.#time(), group.id);
+        this.#touch(group.id);
       }
       return this.get(group.id);
     });
@@ -176,6 +179,7 @@ export class PartnerGroupStore {
         const old = previous.get(id);
         this.#db.prepare("INSERT INTO group_members VALUES (?,?,?,?,?)").run(groupId, id, position, old?.lastSeenSequence ?? 0, old?.joinedAt ?? this.#time());
       });
+      this.#clearRemovedOrganizer(groupId);
       this.#touch(groupId); return this.get(groupId);
     });
   }
@@ -184,9 +188,18 @@ export class PartnerGroupStore {
     return this.#write(() => {
       const groups = (this.#db.prepare("SELECT group_id FROM group_members WHERE partner_id = ?").all(partnerId) as Row[]).map(row => identity(row["group_id"]));
       this.#db.prepare("DELETE FROM group_members WHERE partner_id = ?").run(partnerId);
-      for (const groupId of groups) this.#touch(groupId);
+      for (const groupId of groups) {
+        this.#clearRemovedOrganizer(groupId);
+        this.#touch(groupId);
+      }
       return groups;
     });
+  }
+  #clearRemovedOrganizer(groupId: string): void {
+    this.#db.prepare(`UPDATE partner_groups SET organizer_partner_id = NULL
+      WHERE id = ? AND organizer_partner_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM group_members WHERE group_id = partner_groups.id AND partner_id = partner_groups.organizer_partner_id
+      )`).run(groupId);
   }
   appendMessage(groupId: string, input: AppendPartnerGroupMessage): { readonly message: PartnerGroupMessage; readonly created: boolean } {
     const clientId = identity(input.clientId), fingerprint = input.requestFingerprint === undefined ? operationBodyHash({ ...input, expectedRevision: undefined }) : requestFingerprint(input.requestFingerprint);
@@ -373,10 +386,14 @@ export class PartnerGroupStore {
       directoryRevision: integer(row["directory_revision"], 1), change: choice(row["change"], ["created", "updated", "deleted", "messages", "round", "plan", "read"]), createdAt: integer(row["created_at"], 0) };
   }
   #group(row: Row): PartnerGroupRecord {
-    return { id: identity(row["id"]), revision: integer(row["revision"], 1), name: groupName(row["name"]),
+    const id = identity(row["id"]);
+    const memberIds = this.memberships(id).map(member => member.partnerId);
+    const organizer = nullableIdentity(row["organizer_partner_id"]);
+    return { id, revision: integer(row["revision"], 1), name: groupName(row["name"]),
       replyMode: choice(row["reply_mode"], ["all", "mentioned"]), speakingMode: choice(row["speaking_mode"], ["auto", "sequential"]),
-      organizerPartnerId: nullableIdentity(row["organizer_partner_id"]), projectDir: row["project_dir"] === null ? null : text(row["project_dir"], 4096),
-      lifecycle: choice(row["lifecycle"], ["active", "deleting"]), memberIds: this.memberships(identity(row["id"])).map(member => member.partnerId),
+      organizerPartnerId: organizer !== null && memberIds.includes(organizer) ? organizer : null,
+      projectDir: row["project_dir"] === null ? null : text(row["project_dir"], 4096),
+      lifecycle: choice(row["lifecycle"], ["active", "deleting"]), memberIds,
       createdAt: integer(row["created_at"], 0), updatedAt: integer(row["updated_at"], 0) };
   }
   #message(row: Row): PartnerGroupMessage {
