@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { OperationalStore } from "@joko/store";
+import { operationBodyHash, type OperationalStore } from "@joko/store";
 import { knownModelTokenPrices, type ProviderModel } from "@joko/core";
 import { createPiModelCatalogAdditions, openAiDefaultWorkingContext, type PiSupportedApi } from "@joko/adapter-pi";
 
@@ -625,20 +625,30 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
   async #runLogin(active: ActiveFlow, runtime: PiProviderAuthRuntime): Promise<void> {
     const initial = this.#requireFlow(active.id);
     const signal = active.controller.signal;
+    let before: { readonly credentialDigest?: string } | undefined;
     try {
+      const prior = await this.#credentials.read(initial.providerId, { signal });
+      before = { credentialDigest: credentialDigest(prior) };
       const returned = validateCredential(await runtime.login(initial.providerId, initial.method === "api_key" ? "api_key" : "oauth", {
         signal,
         prompt: (prompt) => this.#answerPrompt(active, prompt, signal),
         notify: (event) => this.#handleAuthEvent(active, event)
       }));
       const stored = await this.#credentials.read(initial.providerId, { signal });
-      if (stored === undefined) {
+      const expected = credentialDigest(returned);
+      if (credentialDigest(stored) !== expected) {
+        const previous = before.credentialDigest;
         const persisted = await this.#credentials.modify(
           initial.providerId,
-          async () => returned,
+          async current => {
+            const digest = credentialDigest(current);
+            if (digest === expected) return undefined;
+            if (digest !== previous) throw new Error("The stored Provider credential changed during login.");
+            return returned;
+          },
           { signal }
         );
-        if (persisted === undefined) throw new Error("Provider login did not persist its credential.");
+        if (credentialDigest(persisted) !== expected) throw new Error("Provider login did not persist its credential.");
       }
       signal.throwIfAborted();
       active.credentialCommitStarted = true;
@@ -653,6 +663,7 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
     } catch (error) {
       const stored = await this.#credentials.read(initial.providerId).catch(() => undefined);
       if (signal.reason instanceof FlowCancelledError) return;
+      const credentialChanged = before !== undefined && stored !== undefined && credentialDigest(stored) !== before.credentialDigest;
       const interrupted = error instanceof FlowInterruptedError || signal.reason instanceof FlowInterruptedError;
       const cancelled = error instanceof FlowCancelledError;
       const timedOut = error instanceof FlowTimedOutError || signal.reason instanceof FlowTimedOutError;
@@ -662,7 +673,7 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
           error: "Provider login outcome is unknown after the Orchestrator runtime stopped."
         });
         this.#providers.setNativeAuthenticationState(initial.providerId, "error", "Provider login outcome is unknown after restart.");
-      } else if (stored !== undefined) {
+      } else if (credentialChanged) {
         this.#updateFlow(active.id, {
           state: "outcome_unknown",
           error: "Provider credential was saved, but login synchronization did not finish."
@@ -1267,6 +1278,10 @@ function validateCredential(value: unknown): PiCredential {
 
 function serializeCredential(value: PiCredential): string {
   return serializeJson(validateCredential(value));
+}
+
+function credentialDigest(value: PiCredential | undefined): string | undefined {
+  return value === undefined ? undefined : operationBodyHash(value);
 }
 
 function serializeJson(value: unknown): string {

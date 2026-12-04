@@ -84,17 +84,17 @@ describe("supportsProviderAccountUsage", () => {
   });
 });
 
-async function fixture(providerId = "openai-codex", seedManagedProvider = true, managedProviderEnabled = true) {
+async function fixture(providerId = "openai-codex", seedManagedProvider = true, managedProviderEnabled = true, now = () => NOW) {
   const root = await mkdtemp(join(tmpdir(), "joko-pi-provider-auth-"));
   const vault = await CredentialVault.open(join(root, "vault.key"));
   const credentials = new CredentialManager({
     vault,
     storagePath: join(root, "credential-records.json"),
-    now: () => NOW
+    now
   });
   await credentials.initialize();
-  const store = new OperationalStore(join(root, "orchestrator.db"), { now: () => NOW });
-  const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "managed-runtime", now: () => NOW });
+  const store = new OperationalStore(join(root, "orchestrator.db"), { now });
+  const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "managed-runtime", now });
   providers.initialize();
   if (seedManagedProvider) await providers.upsert({
     backendId: "managed-runtime", credentialOrigin: "",
@@ -1012,6 +1012,29 @@ describe("PiProviderAuthSupervisor", () => {
     await supervisor.close();
     expect(supervisor.getFlow(flow.opaqueFlowId)).toMatchObject({ state: "cancelled" });
     store.close();
+  });
+
+  it.each(["completed", "error"] as const)("reports a re-login as %s against the exact prior credential", async expected => {
+    let now = NOW - 120_000;
+    const { store, providers, providerId } = await fixture(undefined, true, true, () => now);
+    const previous: PiOAuthCredential = { type: "oauth", access: "old-fixture", refresh: "old-refresh", expires: NOW - 60_000 };
+    const fresh: PiOAuthCredential = { type: "oauth", access: "new-fixture", refresh: "new-refresh", expires: NOW + 60_000 };
+    const supervisor = await PiProviderAuthSupervisor.create({ store, backendId: "managed-runtime", providers, now: () => now,
+      refreshPiGeneration: async () => {}, runtimeFactory: async credentials => {
+        const runtime = new FakePiRuntime(credentials, providerId);
+        vi.spyOn(runtime, "login").mockImplementation(async () => {
+          if (expected === "error") throw new Error("The example Provider declined the login.");
+          return fresh;
+        });
+        return runtime;
+      } });
+    try {
+      await providers.writeNativeCredential({ providerId, serializedCredential: JSON.stringify(previous), expiresAt: previous.expires });
+      now = NOW;
+      const { opaqueFlowId } = await supervisor.beginLogin(providerId, "device_code");
+      await expectFlowState(supervisor, opaqueFlowId, expected);
+      expect(JSON.parse(providers.readNativeCredential(providerId)!.serializedCredential)).toEqual(expected === "completed" ? fresh : previous);
+    } finally { await supervisor.close(); store.close(); }
   });
 
   it.each(["completed", "refresh failed", "shutdown"] as const)("rejects cancellation after credential acceptance when synchronization is %s", async (outcome) => {
