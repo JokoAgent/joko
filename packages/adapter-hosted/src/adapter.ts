@@ -266,7 +266,15 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
     return absent();
   }
   async deleteSession(binding: NativeSessionBinding, context: AdapterContext): Promise<void> {
-    const active = await this.#activate(binding, context, "resume"); await this.#call(active, { kind: "delete" }, context); await this.#close(active); await this.#options.deleteWorkspace?.(context);
+    const active = await this.#activate(binding, context, "resume");
+    await this.#call(active, { kind: "delete" }, context);
+    const current = this.#sessions.get(context.sessionId);
+    if (current && (current.binding.opaqueRef !== binding.opaqueRef || current.binding.generation !== context.generation)) {
+      throw new Error("Hosted native deletion belongs to another context.");
+    }
+    if (current) await this.#close(current);
+    this.#check(context);
+    await this.#options.deleteWorkspace?.(context);
   }
   async exportSession(_context: AdapterContext): Promise<BlobRef> { throw new Error("Hosted native export is not connected."); }
   async navigateTree(target: NativeNavigationTarget, summarize: boolean, context: AdapterContext, instructions: string | undefined,
@@ -473,7 +481,9 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
   }
   #releaseIdle(active: ActiveSourceSession, idleMinutes = 1): Promise<boolean> {
     if (active.idleClosed) return Promise.resolve(true);
-    if (!active.idleRelease && (active.busy || active.failure || active.closing)) return Promise.resolve(false);
+    if (active.idleRelease?.flight) return active.idleRelease.flight;
+    if (active.closing || this.#sessions.get(active.context.sessionId) !== active
+      || !active.idleRelease && (active.busy || active.failure)) return Promise.resolve(false);
     const release = active.idleRelease ??= { id: randomUUID(), idleMinutes, attempted: false };
     return release.flight ??= (async () => {
       active.connection.assertCurrent();
@@ -507,6 +517,8 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
   #close(active: ActiveSourceSession): Promise<void> {
     active.controller.abortPending();
     return active.closing ??= (async () => {
+      // Reusing a logical workspace must wait for the exact retiring owner.
+      await active.idleRelease?.flight?.catch(() => undefined);
       if (!active.idleClosed) { await active.connection.close(); this.#unclosed.delete(active.runId); await active.controller.stop(); }
       active.unregisterPool?.(); active.unregisterPool = undefined;
       if (!active.idleClosed) await this.#options.releaseWorkspace?.(active.context);

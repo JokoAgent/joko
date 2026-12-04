@@ -223,6 +223,43 @@ it("forgets task input copies only after the exact native deletion and connectio
   } finally { await f.cleanup(); }
 });
 
+it("waits for the original workspace retirement before a native resume reuses it", async () => {
+  const f = await fixture();
+  let releaseWorkspace!: () => void;
+  const retirement = new Promise<void>(resolve => { releaseWorkspace = resolve; });
+  try {
+    const binding = await f.adapter.createSession({ target: f.context.target, providerId: "provider", modelId: "model", permissionMode: "ask", fastMode: false }, f.context);
+    f.release.mockReturnValueOnce(retirement);
+    f.endController(true);
+    await vi.waitFor(() => expect(f.release).toHaveBeenCalledOnce());
+    const resumed = f.adapter.resumeSession(binding, { ...f.context, binding });
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(f.open).toHaveBeenCalledTimes(1);
+      expect(f.release).toHaveBeenCalledTimes(1);
+    } finally { releaseWorkspace(); }
+    await resumed;
+    expect(f.open).toHaveBeenCalledTimes(2);
+    expect(f.release).toHaveBeenCalledTimes(1);
+  } finally { releaseWorkspace(); await f.cleanup(); }
+});
+
+it("closes the native owner that handled deletion after an idle reopen", async () => {
+  const pool = new HostedAgentConnectionPool({ idleMinutes: () => 1, maxRuns: () => 5 });
+  const f = await fixture(undefined, undefined, { connectionPool: pool });
+  try {
+    const binding = await f.adapter.createSession({ target: f.context.target, providerId: "provider", modelId: "model", permissionMode: "ask", fastMode: false }, f.context);
+    const deleting = f.adapter.deleteSession(binding, { ...f.context, binding });
+    f.endController(true);
+    await deleting;
+    expect(f.open).toHaveBeenCalledTimes(2);
+    expect(f.call.mock.calls.filter(([, , command]) => command.kind === "delete").map(([runId]) => runId))
+      .toEqual([f.open.mock.calls[1]![0].runId]);
+    expect(pool.occupied()).toBe(0);
+    expect(f.forget).toHaveBeenCalledOnce();
+  } finally { await f.cleanup(); }
+});
+
 it("keeps an uncertain idle release occupied and reconciles its exact receipt before resuming the retained native identity", async () => {
   let now = 0; const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   const pool = new HostedAgentConnectionPool({ idleMinutes: () => 1, maxRuns: () => 5 });
