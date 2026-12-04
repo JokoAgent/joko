@@ -5,18 +5,45 @@ import { isDeepStrictEqual } from "node:util";
 import type { RoutineState } from "@joko/core";
 import { serializeJson } from "./serialization.js";
 import { SensitiveDataError } from "./errors.js";
+import type { OperationalStore } from "./operational-store.js";
 
-/** One node-owned current-v1 snapshot, committed by same-directory atomic replacement. */
+const snapshotScope = "partner-routines";
+const snapshotKey = "state.v1";
+const snapshotBudget = 64 * 1024 * 1024;
+
+/** One node-owned current-v1 snapshot, with a legacy file reader for existing installations. */
 export class PartnerRoutineStore {
-  constructor(private readonly root: string) {}
+  constructor(private readonly root: string, private readonly owner?: OperationalStore) {}
 
   async load(): Promise<RoutineState | null> {
+    const owner = this.owner;
+    const durable = owner === undefined ? undefined : this.#readSnapshot(owner);
+    if (durable !== undefined) return durable;
+    const legacy = await this.#loadFile();
+    if (owner === undefined) return legacy;
+    if (legacy === null) return this.#readSnapshot(owner) ?? null;
+    return owner.transaction(store => {
+      const current = this.#readSnapshot(store);
+      if (current !== undefined) return current;
+      store.setSetting("service", snapshotScope, snapshotKey, legacy);
+      return legacy;
+    });
+  }
+
+  #readSnapshot(owner: OperationalStore): RoutineState | undefined {
+    const saved = owner.findSetting("service", snapshotScope, snapshotKey);
+    if (saved === undefined) return undefined;
+    validatedSnapshot(saved.value);
+    return saved.value as RoutineState;
+  }
+
+  async #loadFile(): Promise<RoutineState | null> {
     const path = join(this.root, "routines.json");
     try {
-      if ((await stat(path)).size > 64 * 1024 * 1024) throw new Error("Routine storage exceeds its read budget.");
+      if ((await stat(path)).size > snapshotBudget) throw new Error("Routine storage exceeds its read budget.");
       const value: unknown = JSON.parse(await readFile(path, "utf8"));
       assertState(value);
-      safeSnapshot(value);
+      validatedSnapshot(value);
       return value;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
@@ -25,9 +52,11 @@ export class PartnerRoutineStore {
   }
 
   async save(state: RoutineState): Promise<void> {
-    assertState(state);
-    const serialized = safeSnapshot(state);
-    if (Buffer.byteLength(serialized, "utf8") > 64 * 1024 * 1024) throw new Error("Routine storage exceeds its write budget.");
+    const serialized = validatedSnapshot(state);
+    if (this.owner !== undefined) {
+      this.owner.setSetting("service", snapshotScope, snapshotKey, JSON.parse(serialized) as RoutineState);
+      return;
+    }
     await mkdir(this.root, { recursive: true });
     const temporary = join(this.root, `${randomUUID()}.tmp`);
     try {
@@ -37,11 +66,23 @@ export class PartnerRoutineStore {
       await rm(temporary, { force: true });
     }
   }
+
+  async commitEvent<T>(state: RoutineState | undefined, writeSchedules: (owner: OperationalStore) => T): Promise<T> {
+    if (this.owner === undefined) throw new Error("Publishing a shared routine event requires its operational store.");
+    const snapshot = state === undefined ? undefined : JSON.parse(validatedSnapshot(state)) as RoutineState;
+    return this.owner.transaction(store => {
+      const result = writeSchedules(store);
+      if (snapshot !== undefined) store.setSetting("service", snapshotScope, snapshotKey, snapshot);
+      return result;
+    });
+  }
 }
 
-function safeSnapshot(state: RoutineState): string {
+function validatedSnapshot(state: unknown): string {
+  assertState(state);
   const raw: unknown = JSON.parse(JSON.stringify(state)); const safe = serializeJson(raw);
   if (!isDeepStrictEqual(raw, JSON.parse(safe))) throw new SensitiveDataError("Routine data must not contain credentials.");
+  if (Buffer.byteLength(safe, "utf8") > snapshotBudget) throw new Error("Routine storage exceeds its write budget.");
   return safe;
 }
 

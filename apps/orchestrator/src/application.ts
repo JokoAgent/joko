@@ -3012,7 +3012,7 @@ export async function createOrchestratorApplication(
   });
   schedulerForBridgeTools = scheduler;
   partnerRoutines = new PartnerRoutineManager({ partners, store, scheduler,
-    storage: new PartnerRoutineStore(join(config.dataDirectory, "partner-routines")) });
+    storage: new PartnerRoutineStore(join(config.dataDirectory, "partner-routines"), store) });
   const partnerAutonomy = new PartnerAutonomyManager({ store, profiles: partnerStore, partners, tasks: partnerSessionTasks,
     home: () => partnerHomeRuntime, peers: devicePeers });
   partnerRoutines.engine.attachScheduleEvents(scheduler.pluginEvents);

@@ -3,10 +3,11 @@ import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { OperationalStore } from "@joko/store";
+import { OperationalStore, PartnerRoutineStore, SCHEDULE_PLUGIN_EVENT_SCOPE } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
+import { RoutineEngine } from "./partner-routine-engine.js";
 import { scheduleExtensionSnapshot, scheduleWorktreeConfiguration } from "./schedule-extensions.js";
 import { ScheduleHookScriptInstaller } from "./schedule-hook-script-installer.js";
 import { SchedulePluginEventQueue, type SchedulePluginBatch } from "./schedule-plugin-event-queue.js";
@@ -116,6 +117,53 @@ describe("SchedulerToolBridgeProvider", () => {
       await call(provider, "schedule_resume", { id: schedule.id });
       now += 60_000; queue.tick(); expect(dispatch).toHaveBeenCalledTimes(2);
     } finally { queue.stop(); }
+  });
+
+  it("rolls back both plugin-event subscribers when the routine snapshot write fails", async () => {
+    const source = { id: "extension:calendar", name: "Calendar", status: "listening" as const,
+      events: [{ type: "change", name: "Change", fields: [] }] };
+    const { store, provider } = fixture({ pluginEvents: { listSources: () => [source],
+      validateSources: (...args) => queue.validateSources(...args) } });
+    const queue = new SchedulePluginEventQueue(store, () => NOW, async () => true, () => true);
+    queue.listSources = () => [source];
+    queue.start();
+    const storage = new PartnerRoutineStore(join(store.getTarget("target-a").descriptor.workspaceRoot, "routine-state"), store);
+    const execute = vi.fn(async () => ({}));
+    let serial = 0;
+    const engine = new RoutineEngine({ load: () => storage.load(), save: state => storage.save(state),
+      commitEvent: (state, write) => storage.commitEvent(state, write), execute,
+      now: () => NOW, id: () => `routine-test-${++serial}`, changed: () => undefined, onError: () => undefined });
+    const saveSetting = store.setSetting.bind(store);
+    const publish = () => engine.publish(source.id, { id: "exact-delivery", type: "change", occurredAt: NOW, data: {} });
+    try {
+      engine.attachScheduleEvents(queue);
+      await engine.start();
+      engine.registerSource(source);
+      const routine = await engine.put("partner", { name: "Observe changes", prompt: "Summarize", enabled: true, silentWhenIdle: true,
+        triggers: [{ id: "calendar", kind: "event", sourceId: source.id, eventType: "change", filters: [] }] });
+      const schedule = resultData(await call(provider, "schedule_create", { name: "Observe", manual: true, prompt: "Summarize",
+        pluginEventSources: [{ sourceId: source.id, events: ["change"], filters: [] }] })) as { id: string };
+      const write = vi.spyOn(store, "setSetting").mockImplementation((scope, id, key, value, at) => {
+        if (scope === "service" && id === "partner-routines" && key === "state.v1") {
+          expect(store.findSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, schedule.id)).toBeDefined();
+          throw new Error("Routine snapshot unavailable");
+        }
+        return saveSetting(scope, id, key, value, at);
+      });
+      try { await expect(publish()).rejects.toThrow("Routine snapshot unavailable"); }
+      finally { write.mockRestore(); }
+      expect(store.findSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, schedule.id)).toBeUndefined();
+      expect((await storage.load())?.receipts).toEqual({});
+      expect(engine.history(routine.id)).toEqual([]);
+      expect(execute).not.toHaveBeenCalled();
+
+      await expect(publish()).resolves.toEqual({ accepted: 2, duplicate: false });
+      await expect(publish()).resolves.toEqual({ accepted: 0, duplicate: true });
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+      expect(store.findSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, schedule.id)?.value).toMatchObject({
+        receipts: [[JSON.stringify([source.id, "exact-delivery"]), NOW]], pending: { events: [{ id: "exact-delivery" }] }
+      });
+    } finally { queue.stop(); await engine.stop(); }
   });
 
   it("keeps the saved model group, directories and original account when the agent edits only a notification", async () => {
