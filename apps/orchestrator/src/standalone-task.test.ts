@@ -8,7 +8,7 @@ import { createClient, createRouterTransport } from "@connectrpc/connect";
 import { publicNativeTurnError } from "@joko/adapter-codex";
 import { BackendMemoryKind, CapabilitySupport, EventSchema, ListSessionTimelineResponseSchema, MemorySettingsSchema, MessageRole, NativeMessageIdentitySchema, PartnerPrivateMessageOriginSchema,
   RunSchema, RunState, RunUsageSummarySchema, SessionService, type Event } from "@joko/contracts";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { exportStandaloneTimeline, standaloneTimeout, standaloneTrialUsage, waitForStandaloneTurn } from "./standalone-task.js";
 import { evaluationPlan, evaluationReport, pairedSummary, resolveEvaluationCell } from "./standalone-evaluation.js";
 import { standaloneExecutionClass, standaloneExternalReward, standaloneGradedOutcome, standaloneRetryLineage } from "./standalone-trial-retry.js";
@@ -521,7 +521,9 @@ it("replaces only the original infrastructure attempt and counts every actual co
   expect(standaloneRetryLineage(silent, { ...scope, ...limits }, 1).retryCount).toBe(1);
   expect(() => standaloneRetryLineage({ ...silent, turnStallMs: 500 }, { ...scope, ...limits }, 1)).toThrow("conflicts with its timeout policy");
   expect(() => standaloneRetryLineage(silent, { ...scope, ...limits, timeoutMs: 6500 }, 1)).toThrow("original trial's timeout policy");
-  expect(() => standaloneRetryLineage({ ...silent, status: "timed-out" }, { ...scope, ...limits }, 1)).toThrow("infrastructure");
+  expect(standaloneRetryLineage({ ...silent, status: "timed-out" }, { ...scope, ...limits }, 1).retryCount).toBe(1);
+  const timedOut = { ...silent, status: "timed-out", turns: [{ ...source.turns[0], state: "timed-out" }] };
+  expect(() => standaloneRetryLineage(timedOut, { ...scope, ...limits }, 1)).toThrow("infrastructure");
   const plan = { ...scope, backendId: "codex", planMode: true };
   const originalPlan = { ...source, ...plan, permissionMode: "ask" };
   expect(standaloneRetryLineage(originalPlan, plan, 1).retryCount).toBe(1);
