@@ -29,7 +29,8 @@ async function fixture(origin: string | (() => string) = "http://127.0.0.1:4327"
   const artifacts = new ArtifactStore({ rootDirectory: join(directory, "artifacts"), ingestRoots: [directory], repository: new OperationalArtifactRepository(store) });
   await artifacts.initialize();
   const prepare = vi.fn<TaskSharingRuntimePort["prepareOperation"]>(() => ({ kind: "transactional", commit: () => Uint8Array.of(1, 2) }));
-  const runtime: TaskSharingRuntimePort = { canShare: () => true, snapshot: async lease => create(contract.SnapshotSchema, {
+  const canShare = vi.fn<(sessionId: string) => boolean>(() => true);
+  const runtime: TaskSharingRuntimePort = { canShare, snapshot: async lease => create(contract.SnapshotSchema, {
     scope: { kind: { case: "session", value: { sessionId: lease.scope.sessionId } } } }), read: async () => new Uint8Array(), prepareOperation: prepare,
     projectEvent: () => undefined };
   const host = new TaskSharingHost({ store, artifacts, serverId: "host", origin, endpointPublicKey: `ed25519:${"a".repeat(64)}`, generation: () => 3n, runtime });
@@ -40,9 +41,40 @@ async function fixture(origin: string | (() => string) = "http://127.0.0.1:4327"
     return { ...joined, secret, lease: host.authenticate(`TaskShareGuest ${secret}`) };
   };
   cleanups.push(() => { host.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
-  return { store, artifacts, host, prepare, member, share, invitation };
+  return { store, artifacts, host, prepare, member, share, invitation, canShare };
 }
 const signal = () => new AbortController().signal;
+
+it("invalidates an existing invitation and guest lease when its task is no longer shareable", async () => {
+  const f = await fixture(), guest = f.member("a");
+  f.canShare.mockReturnValue(false);
+  f.host.reconcile();
+  expect(guest.lease.signal.aborted).toBe(true);
+  expect(() => f.host.authenticate(`TaskShareGuest ${guest.secret}`)).toThrow("cannot be shared");
+  expect(() => f.host.previewInvitation(f.invitation)).toThrow("cannot be shared");
+  expect(() => f.host.create({ operationId: "new-share", sessionId: "other-session" })).toThrow("cannot be shared");
+});
+
+it("omits private Partner messages from both guest events and the shared search index", async () => {
+  const f = await fixture(), { lease } = f.member("a");
+  const reads = new TaskSharingReads({ store: f.store } as ConnectServiceDependencies, () => 3n);
+  const partnerPrivateOrigin = { messageId: "private-message", threadId: "private-thread", senderPartnerId: "sender",
+    recipientPartnerId: "recipient", senderDisplayName: "Sender" };
+  const append = (id: string, role: "user" | "assistant", text: string, privateMessage: boolean) => f.store.appendEvent({
+    id, sessionId: "session", targetId: "target", backendId: "backend", generation: 1, traceId: "message",
+    payload: { type: "message_complete", role, blocks: [{ kind: "text", text }], ...(privateMessage ? { partnerPrivateOrigin } : {}) }
+  });
+  expect(reads.projectEvent(lease, append("private-user", "user", "fixturetoken private input", true))).toBeUndefined();
+  expect(reads.projectEvent(lease, append("private-assistant", "assistant", "fixturetoken private reply", true))).toBeUndefined();
+  const visible = append("public-assistant", "assistant", "fixturetoken public reply", false);
+  expect(reads.projectEvent(lease, visible)).toBeDefined();
+  const query = create(contract.SearchSessionMessagesRequestSchema, { scope: { case: "sessionId", value: "session" }, query: "fixturetoken" });
+  const raw = await reads.read(lease, contract.TaskShareMethod.SEARCH_SESSION_MESSAGES,
+    toBinary(contract.SearchSessionMessagesRequestSchema, query), signal());
+  const response = fromBinary(contract.SearchSessionMessagesResponseSchema, raw);
+  expect(response.page?.totalSize).toBe(1n);
+  expect(response.matches.map(match => match.eventId)).toEqual([visible.id]);
+});
 it("uses the current entrance for new invitations and preserves the exact original private operation reply", async () => {
   let origin = "http://127.0.0.1:4327";
   const f = await fixture(() => origin);

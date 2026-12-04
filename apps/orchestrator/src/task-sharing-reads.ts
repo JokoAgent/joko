@@ -12,6 +12,7 @@ import { fromProtoEventCursor, toProtoEventCursor, toProtoArtifact, toProtoBacke
 import { projectBackgroundTaskHistory } from "./background-task-history.js";
 import { readTaskBackgroundOutput } from "./background-task-output.js";
 import type { TaskShareLease } from "./task-sharing-host-types.js";
+import { isSharedInteractionVisible, isSharedQueueItemVisible, isSharedRunVisible } from "./task-sharing-visibility.js";
 
 /** Exact task reads over the original Store. This does not authenticate a
  * guest as a node owner or call ordinary RPC implementations with fake context. */
@@ -21,16 +22,19 @@ export class TaskSharingReads {
     lease.assertCurrent(); signal.throwIfAborted();
     const snapshot = this.dependencies.store.readConsistent(store => {
       lease.assertCurrent();
-      const base = store.getSessionSnapshot(lease.scope.sessionId);
-      const events = store.listEvents({ sessionId: lease.scope.sessionId, order: "desc", activeNativeTimeline: true, limit: 200 }).reverse();
+      const { sessionId } = lease.scope;
+      const base = store.getSessionSnapshot(sessionId);
+      const events = store.listEvents({ sessionId, order: "desc", activeNativeTimeline: true, limit: 200 }).reverse();
       return create(contract.SnapshotSchema, { snapshotId: `shared:${lease.scope.shareId}:${base.revision}`, revision: toProtoRevision(base.revision),
         scope: { kind: { case: "session", value: { sessionId: lease.scope.sessionId, recentTimelineItems: 200 } } },
         generation: this.generation(), server: serverInfo(this.dependencies, Date.now()), createdAt: toProtoTimestamp(Date.now()),
         resumeCursor: toProtoEventCursor(base.globalCursor, this.generation(), Date.now()),
-        sessions: [this.session(lease)], runs: base.runs.map(row => mapRun(store, row)),
-        queueItems: base.queueItems.filter(row => !row.body.backgroundCommandContinuation).map((row, index) => mapQueueItem(store, row, BigInt(index), this.dependencies.taskShares)),
-        queueControls: [mapQueueControl(store, lease.scope.sessionId)], interactions: base.interactions.map(row => mapInteraction(store, row)),
-        artifacts: base.artifacts.map(toProtoArtifact), timeline: events.flatMap(event => { const projected = this.projectEvent(lease, event); return projected ? [projected] : []; }),
+        sessions: [this.session(lease)], runs: base.runs.filter(row => isSharedRunVisible(store, sessionId, row.descriptor.id)).map(row => mapRun(store, row)),
+        queueItems: base.queueItems.filter(row => isSharedQueueItemVisible(store, row)).map((row, index) => mapQueueItem(store, row, BigInt(index), this.dependencies.taskShares)),
+        queueControls: [mapQueueControl(store, sessionId)],
+        interactions: base.interactions.filter(row => isSharedInteractionVisible(store, sessionId, row)).map(row => mapInteraction(store, row)),
+        artifacts: base.artifacts.filter(row => isSharedRunVisible(store, sessionId, row.runId)).map(toProtoArtifact),
+        timeline: events.flatMap(event => { const projected = this.projectEvent(lease, event); return projected ? [projected] : []; }),
         backends: store.listBackends().map(row => ({ ...toProtoBackend(row), error: undefined })),
         models: store.listBackends().flatMap(row => backendCatalogModels(this.dependencies, row.descriptor).map(model => toProtoModelDescriptor(row.descriptor.id, model))) });
     });
@@ -39,7 +43,16 @@ export class TaskSharingReads {
   projectEvent(lease: TaskShareLease, event: PersistedEvent): contract.Event | undefined {
     lease.assertCurrent();
     if (event.sessionId !== lease.scope.sessionId || !VISIBLE_EVENTS.has(event.payload.type)) return undefined;
-    if (event.payload.type === "message_complete" && isInternalContinuation(event.payload)) return undefined;
+    if (event.payload.type === "message_complete" && (event.payload.partnerPrivateOrigin !== undefined || isInternalContinuation(event.payload))) return undefined;
+    const store = this.dependencies.store;
+    if (!isSharedRunVisible(store, event.sessionId, event.runId)) return undefined;
+    const payload = event.payload;
+    const interactionId = payload.type === "interaction_opened" ? payload.interaction.id
+      : payload.type === "interaction_resolved" || payload.type === "interaction_dismissed" ? payload.interactionId : undefined;
+    if (interactionId !== undefined) {
+      const interaction = store.findInteraction(interactionId);
+      if (!interaction || !isSharedInteractionVisible(store, event.sessionId, interaction)) return undefined;
+    }
     const projected = eventWithServiceCursor(event, this.dependencies, this.generation());
     if (projected.payload?.kind.case === "queueItemChanged" && !projected.payload.kind.value.queueItem?.input) return undefined;
     if (projected.payload?.kind.case === "sessionChanged") projected.payload.kind.value.session = this.session(lease);
@@ -70,7 +83,7 @@ export class TaskSharingReads {
         const scope = request["scope"] as { case: string; value: string };
         if (scope?.case !== "sessionId" || scope.value !== sessionId) throw denied();
         const query = String(request["query"] ?? ""), filters = nativeSessionMessageSearchFilters(request["filters"] as contract.SessionMessageSearchFilters | undefined);
-        const result = store.searchSessionMessages({ scope: { sessionId }, query, ...(filters ? { filters } : {}),
+        const result = store.searchSessionMessages({ scope: { sessionId }, query, publicTaskMessagesOnly: true, ...(filters ? { filters } : {}),
           limit: Math.min(Math.max(page?.pageSize || 24, 1), 100), ...(page?.pageToken ? { pageToken: page.pageToken } : {}),
           semanticSkipReason: "Shared-task search uses the original durable keyword index." });
         output = { matches: result.matches.map(match => create(contract.SessionMessageSearchMatchSchema, { sessionId: match.sessionId,
@@ -80,29 +93,32 @@ export class TaskSharingReads {
           vectorUsed: result.vectorUsed, vectorSkipReason: result.vectorSkipReason ?? "", poolCapped: result.poolCapped }; break;
       }
       case contract.TaskShareMethod.LIST_RUNS: {
-        exactSession(); output = paged(store.listRuns({ sessionId }).map(row => mapRun(store, row)), page, "runs"); break;
+        exactSession(); output = paged(store.listRuns({ sessionId }).filter(row => isSharedRunVisible(store, sessionId, row.descriptor.id))
+          .map(row => mapRun(store, row)), page, "runs"); break;
       }
       case contract.TaskShareMethod.GET_RUN: {
-        const run = store.getRun(String(request["runId"])); if (run.descriptor.sessionId !== sessionId) throw denied();
+        const run = store.getRun(String(request["runId"]));
+        if (run.descriptor.sessionId !== sessionId || !isSharedRunVisible(store, sessionId, run.descriptor.id)) throw denied();
         output = { run: mapRun(store, run) }; break;
       }
       case contract.TaskShareMethod.LIST_QUEUE_ITEMS: {
-        exactSession(); const rows = store.getSessionSnapshot(sessionId).queueItems.filter(row => !row.body.backgroundCommandContinuation);
+        exactSession(); const rows = store.getSessionSnapshot(sessionId).queueItems.filter(row => isSharedQueueItemVisible(store, row));
         output = paged(rows.map((row, index) => mapQueueItem(store, row, BigInt(index), this.dependencies.taskShares)).filter(row => request["state"] === undefined || row.state === request["state"]), page, "queueItems"); break;
       }
       case contract.TaskShareMethod.GET_QUEUE_CONTROL: exactSession(); output = { queueControl: mapQueueControl(store, sessionId) }; break;
       case contract.TaskShareMethod.LIST_INTERACTIONS: {
-        exactSession(); const rows = store.getSessionSnapshot(sessionId).interactions;
+        exactSession(); const rows = store.getSessionSnapshot(sessionId).interactions.filter(row => isSharedInteractionVisible(store, sessionId, row));
         output = paged(rows.map(row => mapInteraction(store, row)), page, "interactions"); break;
       }
       case contract.TaskShareMethod.GET_INTERACTION: {
-        const item = store.getInteraction(String(request["interactionId"])); if (item.sessionId !== sessionId) throw denied();
+        const item = store.getInteraction(String(request["interactionId"])); if (!isSharedInteractionVisible(store, sessionId, item)) throw denied();
         output = { interaction: mapInteraction(store, item) }; break;
       }
       case contract.TaskShareMethod.GET_SESSION_STATISTICS:
         exactSession(); output = { statistics: await sessionStatistics(this.dependencies, sessionId) }; break;
       case contract.TaskShareMethod.LIST_BACKGROUND_TASKS: {
-        exactSession(); const rows = projectBackgroundTaskHistory(store.listSessionBackgroundTaskEvents(sessionId));
+        exactSession(); const rows = projectBackgroundTaskHistory(store.listSessionBackgroundTaskEvents(sessionId)
+          .filter(event => isSharedRunVisible(store, sessionId, event.runId)));
         output = paged(rows.filter(row => request["state"] === undefined || row.state === request["state"]), page, "backgroundTasks"); break;
       }
       case contract.TaskShareMethod.LIST_SUBAGENT_RUNS: {
@@ -111,11 +127,12 @@ export class TaskSharingReads {
       }
       case contract.TaskShareMethod.GET_SUBAGENT_RUN: {
         exactSession(); const result = store.getSessionSubagentRun(sessionId, String(request["subagentRunId"])); if (!result) throw denied();
+        if (!isSharedRunVisible(store, sessionId, result.event.runId)) throw denied();
         output = { run: toProtoSubagentRunDetail(result.run, { revision: result.event.revision, generation: result.event.generation, updatedAt: result.event.emittedAt }) }; break;
       }
       case contract.TaskShareMethod.LIST_SUBAGENT_TRANSCRIPT: {
         exactSession(); const run = store.getSessionSubagentRun(sessionId, String(request["subagentRunId"]));
-        if (!run?.run.capabilities.viewFullTranscript) throw denied();
+        if (!run?.run.capabilities.viewFullTranscript || !isSharedRunVisible(store, sessionId, run.event.runId)) throw denied();
         const result = store.listSubagentTranscript({ sessionId, subagentRunId: run.run.id, ...(request["childId"] ? { childId: String(request["childId"]) } : {}),
           limit: Math.min(page?.pageSize || 50, 200), ...(page?.pageToken ? { pageToken: page.pageToken } : {}) });
         output = { entries: result.entries.map(toProtoSubagentTranscriptEntry), page: { nextPageToken: result.nextPageToken ?? "", totalSize: BigInt(result.totalSize) }, tailPageToken: result.tailPageToken }; break;
@@ -145,8 +162,11 @@ export class TaskSharingReads {
       }
       case contract.TaskShareMethod.GET_BACKGROUND_TASK_OUTPUT: {
         exactSession();
+        const id = String(request["backgroundTaskId"] ?? "");
+        if (store.listSessionBackgroundTaskEvents(sessionId).some(event => event.payload.type === "background_task"
+          && event.payload.taskId === id && !isSharedRunVisible(store, sessionId, event.runId))) throw denied();
         output = { output: await readTaskBackgroundOutput(this.dependencies.sessionHost, sessionId,
-          String(request["backgroundTaskId"] ?? ""), Number(request["maximumBytes"] || 16_384), () => lease.assertCurrent(), signal) };
+          id, Number(request["maximumBytes"] || 16_384), () => lease.assertCurrent(), signal) };
         break;
       }
       case contract.TaskShareMethod.GET_OPERATION: {
@@ -168,11 +188,13 @@ export class TaskSharingReads {
       case contract.TaskShareMethod.LIST_ARTIFACTS: {
         exactSession(); if (request["referenceTargetSessionId"] || request["referenceTargetGeneration"] !== undefined) throw denied();
         const runId = String(request["runId"] ?? ""); if (runId && store.getRun(runId).descriptor.sessionId !== sessionId) throw denied();
-        const rows = store.getSessionSnapshot(sessionId).artifacts.filter(row => !runId || row.runId === runId);
+        const rows = store.getSessionSnapshot(sessionId).artifacts.filter(row => (!runId || row.runId === runId)
+          && isSharedRunVisible(store, sessionId, row.runId));
         output = { ...paged(rows.map(toProtoArtifact), page, "artifacts"), revision: toProtoRevision(store.health().revision) }; break;
       }
       case contract.TaskShareMethod.GET_ARTIFACT: {
-        const artifact = store.getArtifact(String(request["artifactId"])); if (artifact.sessionId !== sessionId) throw denied();
+        const artifact = store.getArtifact(String(request["artifactId"]));
+        if (artifact.sessionId !== sessionId || !isSharedRunVisible(store, sessionId, artifact.runId)) throw denied();
         output = { artifact: toProtoArtifact(artifact) }; break;
       }
       default: throw denied();

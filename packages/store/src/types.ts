@@ -1590,6 +1590,7 @@ export interface SessionMessageSearchFilters {
 export interface SearchSessionMessagesInput {
   readonly scope: SessionMessageSearchScope;
   readonly query: string;
+  readonly publicTaskMessagesOnly?: true;
   readonly filters?: SessionMessageSearchFilters;
   readonly limit?: number;
   readonly pageToken?: string;

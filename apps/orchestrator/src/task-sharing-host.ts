@@ -34,9 +34,10 @@ export class TaskSharingHost {
   }
   get(shareId: string): contract.TaskShare { return this.publicShare(this.shares.get(shareId)); }
   create(input: { readonly operationId: string; readonly sessionId: string }): contract.TaskShare {
-    if (!this.options.runtime.canShare(input.sessionId)) throw denied("This task cannot be shared.");
-    const result = this.options.store.runOperation({ id: input.operationId, kind: "task_share_create", body: input }, () =>
-      this.shares.create({ shareId: `share-${randomUUID()}`, sessionId: input.sessionId, invitationSha256Hex: hash(randomBytes(32).toString("base64url")) }).shareId);
+    const result = this.options.store.runOperation({ id: input.operationId, kind: "task_share_create", body: input }, () => {
+      if (!this.options.runtime.canShare(input.sessionId)) throw denied("This task cannot be shared.");
+      return this.shares.create({ shareId: `share-${randomUUID()}`, sessionId: input.sessionId, invitationSha256Hex: hash(randomBytes(32).toString("base64url")) }).shareId;
+    });
     return this.get(result.value);
   }
   invite(input: { readonly operationId: string; readonly shareId: string }): { share: contract.TaskShare; invitation: string } {
@@ -44,6 +45,7 @@ export class TaskSharingHost {
     if (previous !== undefined && !this.#invitationReplies.has(input.operationId)) throw new ConnectError("The invitation response is no longer available. Create a new invitation explicitly.", Code.FailedPrecondition);
     let invitation = this.#invitationReplies.get(input.operationId);
     const result = this.options.store.runOperation({ id: input.operationId, kind: "task_share_invite", body: input }, () => {
+      this.assertShareEligible(this.shares.active(input.shareId));
       const inviteSecret = randomBytes(32).toString("base64url");
       const share = this.shares.setInvitation(input.shareId, hash(inviteSecret));
       invitation = contract.buildTaskShareInvitation({ hostOrigin: this.origin(), hostServerId: this.options.serverId,
@@ -52,6 +54,7 @@ export class TaskSharingHost {
     });
     if (!invitation) throw new ConnectError("Create a new invitation explicitly.", Code.FailedPrecondition);
     const parsed = this.invitation(invitation), current = this.shares.get(result.value);
+    this.assertShareEligible(current);
     if (!this.shares.invitationMatches(current, safeGeneration(parsed.shareGeneration), hash(parsed.inviteSecret))) {
       this.#invitationReplies.delete(input.operationId);
       throw new ConnectError("The invitation is no longer available. Create a new invitation explicitly.", Code.FailedPrecondition);
@@ -100,7 +103,7 @@ export class TaskSharingHost {
   previewInvitation(invitation: string): contract.TaskShare {
     const parsed = this.invitation(invitation), share = this.shares.active(parsed.shareId);
     if (!this.shares.invitationMatches(share, safeGeneration(parsed.shareGeneration), hash(parsed.inviteSecret))) throw denied("The task invitation is no longer available.");
-    this.options.authorizeShare?.(share.shareId, share.sessionId);
+    this.assertShareEligible(share);
     return this.publicShare(share);
   }
   acceptJoin(input: { readonly intentId: string; readonly invitation: string; readonly credentialSha256Hex: string;
@@ -125,7 +128,7 @@ export class TaskSharingHost {
     let current;
     try { current = this.shares.byCredential(hash(secret)); } catch { throw denied("Task membership is unavailable or revoked."); }
     const { share, member } = current;
-    this.options.authorizeShare?.(share.shareId, share.sessionId);
+    this.assertShareEligible(share);
     const proof = { shareId: share.shareId, shareGeneration: share.shareGeneration, memberId: member.memberId,
       memberGeneration: member.memberGeneration, credentialSha256Hex: hash(secret) };
     const scope = create(contract.TaskShareScopeSchema, { hostServerId: this.options.serverId, shareId: share.shareId,
@@ -136,7 +139,7 @@ export class TaskSharingHost {
       assertCurrent: () => {
         controller.signal.throwIfAborted();
         if (this.#closed) throw denied("Task sharing is closed.");
-        this.options.authorizeShare?.(share.shareId, share.sessionId);
+        this.assertShareEligible(share);
         this.shares.authorize(proof);
       } };
     this.#leases.add({ lease, controller });
@@ -254,6 +257,10 @@ export class TaskSharingHost {
   }
   close(): void {
     this.#closed = true; this.#stopStore(); this.reconcile(); this.#invitationReplies.clear(); this.media?.close();
+  }
+  private assertShareEligible(share: TaskShareRecord): void {
+    if (!this.options.runtime.canShare(share.sessionId)) throw denied("This task cannot be shared.");
+    this.options.authorizeShare?.(share.shareId, share.sessionId);
   }
   private invitation(value: string): contract.TaskShareInvitation {
     const parsed = contract.parseTaskShareInvitation(value);
