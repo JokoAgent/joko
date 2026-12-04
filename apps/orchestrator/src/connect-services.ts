@@ -1460,9 +1460,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
     personalDevelopment: () => application.personalDevelopmentCoordinator,
     assertPersonalDevelopmentLocalConnection: connection => {
       const broker = application.personalDevelopmentNativeBroker;
-      if (broker === undefined || !broker.availability().available) throw new ConnectError("Personal development is unavailable.", Code.Unavailable);
+      if (broker === undefined) throw new ConnectError("Personal development is unavailable.", Code.Unavailable);
       try { broker.assertLocalDesktopConnection(connection); }
-      catch { throw new ConnectError("A local Desktop connection is required.", Code.PermissionDenied); }
+      catch (error) {
+        if (error instanceof ConnectError) throw error;
+        throw new ConnectError("A local Desktop connection is required.", Code.PermissionDenied);
+      }
     },
     ...(application.runtimeActivity === undefined ? {} : { runtimeActivity: application.runtimeActivity }),
     ...(application.runtimeGovernance === undefined ? {} : { runtimeGovernance: application.runtimeGovernance }),
@@ -19918,13 +19921,13 @@ async function dispatchMutation(
     }
     case "sendInput": {
       const assertPersonalOwner = () => assertPersonalDevelopmentSessionAccess(dependencies, () => connection, payload.value.sessionId, true);
-      assertPersonalOwner();
       const generation = mutation.preconditions.find((item) => item.entity?.kind === contract.EntityKind.SESSION && item.entity.id === payload.value.sessionId)?.expectedGeneration;
       if (generation === undefined || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER)) {
         throw invalidArgument("send_input requires the source Session generation precondition");
       }
       const disposition = deliveryMode(payload.value.deliveryMode);
       const prompt = fromProtoInputContent(payload.value.input, disposition);
+      assertPersonalOwner();
       let effectivePrompt = prompt;
       let assertRewriteAuthorized: (() => void) | undefined;
       let assertHookSourceCurrent: (() => void) | undefined;

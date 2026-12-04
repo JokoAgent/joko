@@ -37,11 +37,17 @@ describe("server-owned interactive work plans", () => {
     expect(original.status).toBe("waiting");
     f.send("A room message from the moderator", { actorId: moderator });
     expect(f.current()).toEqual(original);
-    expect(() => f.store.plans.action({ operationId: "moderator-continue", roomId: f.room.id, actorId: moderator,
-      planId: original.id, expectedRevision: original.revision, action: "continue", position: 0, targetId: "", sourceMessageId: "" })).toThrow();
-    expect(f.action("continue")?.status).toBe("running");
+    expect(f.store.plans.action({ operationId: "moderator-continue", roomId: f.room.id, actorId: moderator,
+      planId: original.id, expectedRevision: original.revision, action: "continue", position: 0, targetId: "", sourceMessageId: "" })?.status).toBe("running");
     expect(f.store.executions(f.room.id).filter(job => job.status === "queued" && job.kind === "plan-step"))
       .toMatchObject([{ requesterId: f.ownerId, accessMode: "owner", actorId: f.b }]);
+
+    f.action("stop");
+    f.send("Review the public result", { actorId: moderator, forcePlan: true });
+    f.settle(f.a, { decision: { needsPlan: true, steps: [{ actorId: f.a, task: "Write result" }, { actorId: f.b, task: "Review result" }] } });
+    expect(f.action("start")?.status).toBe("running");
+    expect(f.store.executions(f.room.id).filter(job => job.status === "queued" && job.kind === "plan-step"))
+      .toMatchObject([{ requesterId: moderator, accessMode: "chat", actorId: f.a }]);
   });
 
   it.each(["auto", "sequential"] as const)("keeps quiet sends out of the organizer with %s speaking", speakingMode => {
