@@ -1,6 +1,6 @@
 import { RunState, SessionWorkingStatusProjection, hasPublicWorkingSubject, workingStatusTurnKey,
   type Session, type Run, type Interaction, type SessionWorkingStatus, type WorkingPhase } from "@joko/contracts";
-import type { OperationalStore, PersistedEvent } from "@joko/store";
+import type { OperationalStore, PartnerStore, PersistedEvent } from "@joko/store";
 import type { PartnerManager } from "./partner-manager.js";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
 import { toProtoEvent, toProtoInteraction, toProtoRun, toProtoSession } from "./proto-mapper.js";
@@ -14,6 +14,7 @@ interface WorkingFacts {
 }
 interface TurnEntry {
   readonly partnerId: string;
+  readonly sessionId: string;
   readonly scope: string;
   readonly projection: SessionWorkingStatusProjection;
   cursor: bigint;
@@ -21,6 +22,7 @@ interface TurnEntry {
 }
 interface PartnerWorkingStatusOptions {
   readonly store: OperationalStore;
+  readonly directory: Pick<PartnerStore, "subscribeDirectory">;
   readonly partners: Pick<PartnerManager, "canonicalCaller" | "getPartner" | "listSessions">;
   readonly auxiliary: Pick<AuxiliaryTextRouting, "capture" | "isCurrent" | "run">;
 }
@@ -29,6 +31,7 @@ interface PartnerWorkingStatusOptions {
 export class PartnerWorkingStatusManager {
   readonly #options: PartnerWorkingStatusOptions;
   readonly #turns = new Map<string, TurnEntry>();
+  readonly #sessionOwners = new Map<string, string>();
   #unsubscribe?: () => void;
   #disposed = false;
 
@@ -36,23 +39,25 @@ export class PartnerWorkingStatusManager {
 
   start(): void {
     if (this.#disposed || this.#unsubscribe) return;
-    this.#unsubscribe = this.#options.store.subscribe((event) => this.#observe(event));
+    const stopDirectory = this.#options.directory.subscribeDirectory(() => {
+      for (const partnerId of [...this.#turns.keys()]) this.status(partnerId);
+    });
+    const stopEvents = this.#options.store.subscribe(event => this.#observe(event));
+    this.#unsubscribe = () => { stopEvents(); stopDirectory(); };
   }
 
   dispose(): void {
     this.#disposed = true; this.#unsubscribe?.(); this.#unsubscribe = undefined;
     for (const entry of this.#turns.values()) this.#retire(entry);
-    this.#turns.clear();
   }
 
   status(partnerId: string): SessionWorkingStatus | undefined {
     if (this.#disposed) return undefined;
     let sessionId: string | undefined;
-    try { sessionId = this.#options.partners.getPartner(partnerId).canonicalSessionId; } catch { return undefined; }
-    if (!sessionId) return undefined;
-    const facts = this.#facts(partnerId, sessionId);
-    let entry = this.#turns.get(sessionId);
-    if (!facts) { if (entry) { this.#retire(entry); this.#turns.delete(sessionId); } return undefined; }
+    try { sessionId = this.#options.partners.getPartner(partnerId).canonicalSessionId; } catch { /* The Partner is unavailable. */ }
+    const facts = sessionId ? this.#facts(partnerId, sessionId) : undefined;
+    let entry = this.#turns.get(partnerId);
+    if (!sessionId || !facts) { if (entry) this.#retire(entry); return undefined; }
     const run = facts.runs.find((run) => [RunState.DISPATCHING, RunState.DISPATCH_UNKNOWN, RunState.RUNNING, RunState.WAITING, RunState.RETRYING]
       .includes(run.state) && run.version?.generation === facts.session.version?.generation);
     const identity = { sessionId, targetId: facts.session.targetId, backendId: facts.session.backendId,
@@ -60,8 +65,9 @@ export class PartnerWorkingStatusManager {
     const scope = JSON.stringify([partnerId, workingStatusTurnKey(identity)]);
     if (!entry || entry.scope !== scope) {
       if (entry) this.#retire(entry);
-      entry = { partnerId, scope, projection: new SessionWorkingStatusProjection(facts.session, run), cursor: 0n, copies: new Map() };
-      this.#turns.set(sessionId, entry);
+      entry = { partnerId, sessionId, scope, projection: new SessionWorkingStatusProjection(facts.session, run), cursor: 0n, copies: new Map() };
+      this.#turns.set(partnerId, entry);
+      this.#sessionOwners.set(sessionId, partnerId);
     }
     // Replay every page of this turn after restart; never substitute a user's historical window.
     for (;;) {
@@ -71,12 +77,14 @@ export class PartnerWorkingStatusManager {
       if (page.length < 1000) break;
     }
     const status = entry.projection.read(facts.session, facts.runs, facts.interactions);
-    for (const [locale, localized] of entry.copies) {
+    if (!status && !run) this.#retire(entry);
+    else if (entry.copies.size > 0) {
       const planScope = this.#options.auxiliary.capture();
-      if (localized.scope !== planScope.runtimeRevision) { localized.copy.dispose(); entry.copies.delete(locale); }
-      else localized.copy.observe(status && hasPublicWorkingSubject(status.phase) ? status.phase : null);
+      for (const [locale, localized] of entry.copies) {
+        if (localized.scope !== planScope.runtimeRevision) { localized.copy.dispose(); entry.copies.delete(locale); }
+        else localized.copy.observe(status && hasPublicWorkingSubject(status.phase) ? status.phase : null);
+      }
     }
-    if (!status && !run) { this.#retire(entry); this.#turns.delete(sessionId); }
     return status;
   }
 
@@ -85,14 +93,14 @@ export class PartnerWorkingStatusManager {
     if (!current || !sameStatus(current, expected)) return undefined;
     if (!hasPublicWorkingSubject(current.phase)) return { ...current, caption: "" };
     if (!["en", "zh-CN", "zh-TW", "ja", "ko"].includes(locale)) throw new RangeError("Working caption language is invalid.");
-    const entry = this.#turns.get(current.sessionId)!;
+    const entry = this.#turns.get(partnerId)!;
     const plan = this.#options.auxiliary.capture();
     let localized = entry.copies.get(locale);
     if (localized?.scope !== plan.runtimeRevision) { localized?.copy.dispose(); localized = undefined; }
     if (!localized) {
       const eligible = (phase: WorkingPhase): boolean => {
         const active = this.status(partnerId);
-        return !this.#disposed && this.#options.auxiliary.isCurrent(plan) && this.#turns.get(current.sessionId) === entry
+        return !this.#disposed && this.#options.auxiliary.isCurrent(plan) && this.#turns.get(partnerId) === entry
           && active !== undefined && active.phase === phase && workingStatusTurnKey(active) === workingStatusTurnKey(current);
       };
       localized = { scope: plan.runtimeRevision, copy: new WorkingStatusCopy(async (phase, previous, signal) => {
@@ -107,7 +115,7 @@ export class PartnerWorkingStatusManager {
     }
     const caption = await localized.copy.request(current.phase);
     const after = this.status(partnerId);
-    return after && sameStatus(after, expected) && this.#turns.get(current.sessionId) === entry
+    return after && sameStatus(after, expected) && this.#turns.get(partnerId) === entry
       && this.#options.auxiliary.isCurrent(plan) ? { ...after, caption: caption ?? "" } : undefined;
   }
 
@@ -131,13 +139,15 @@ export class PartnerWorkingStatusManager {
   }
 
   #observe(event: PersistedEvent): void {
-    for (const [sessionId, entry] of this.#turns) {
-      if (event.sessionId === sessionId) { this.#observeFact(entry, event); entry.cursor = event.globalCursor; }
-      // Profile/session/route changes also revoke eligibility; status() cancels before publication is consumed.
-      this.status(entry.partnerId);
-    }
+    const partnerId = this.#sessionOwners.get(event.sessionId);
+    if (partnerId !== undefined) this.status(partnerId);
   }
-  #retire(entry: TurnEntry): void { for (const localized of entry.copies.values()) localized.copy.dispose(); entry.copies.clear(); }
+  #retire(entry: TurnEntry): void {
+    this.#turns.delete(entry.partnerId);
+    this.#sessionOwners.delete(entry.sessionId);
+    for (const localized of entry.copies.values()) localized.copy.dispose();
+    entry.copies.clear();
+  }
   #observeFact(entry: TurnEntry, event: PersistedEvent): void {
     if (event.payload.type === "done") {
       entry.projection.end({ sessionId: event.sessionId, targetId: event.targetId, backendId: event.backendId,
