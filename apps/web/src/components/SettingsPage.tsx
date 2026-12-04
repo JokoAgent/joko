@@ -3713,7 +3713,7 @@ export function ProviderSettings({ controller, snapshot, runAction, onSuccess, i
       void controller.refreshProviderAccountUsage(runtime.backendId, runtime.id).catch(() => requested.delete(providerKey));
     }
   }, [controller, snapshot.providers]);
-  const advancedOwnerKey = JSON.stringify([pickerOwnerId, controller.state.activeProfile?.id, controller.state.connectionGeneration, selectedProviderEntry?.id]);
+  const advancedOwnerKey = JSON.stringify([connection, pickerOwnerId, controller.state.activeProfile?.id, controller.state.connectionGeneration, selectedProviderEntry?.id]);
   const providerOwner = useRef(advancedOwnerKey);
   providerOwner.current = advancedOwnerKey;
   const refreshModels = useCallback(async (entry: ProviderSettingsEntry): Promise<void> => {

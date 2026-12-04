@@ -18,6 +18,7 @@ import {
   UsersRound
 } from "lucide-react";
 import type { AppController } from "../controller.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import { CONTACTS_TOOL_POLICY_ID, contactsDraftOwnerMatches } from "../contacts-draft.js";
 import type {
   ContactDirectoryView,
@@ -70,14 +71,23 @@ interface MergeConfirmation {
 
 type ContactImportSource = "vcard" | "system";
 
-export function ContactsSettings({ controller, locale, t }: {
+interface ContactsSettingsProps {
   readonly controller: AppController;
   readonly locale: Locale;
   readonly t: Translator;
-}): JSX.Element {
-  const ownerKey = controller.state.activeProfile?.id ?? "disconnected";
+}
+
+export function ContactsSettings(props: ContactsSettingsProps): JSX.Element {
+  const state = props.controller.state;
+  const ownerKey = authenticatedConnectionKey(state) ?? JSON.stringify([state.activeProfile?.id, state.connectionState]);
+  return <ContactsSettingsContent key={ownerKey} {...props} />;
+}
+
+function ContactsSettingsContent({ controller, locale, t }: ContactsSettingsProps): JSX.Element {
   const currentController = useRef(controller);
   currentController.current = controller;
+  const translateRef = useRef(t);
+  translateRef.current = t;
   const contactsPolicy = controller.state.snapshot?.settings.toolPolicies.find(policy => policy.toolProviderId === CONTACTS_TOOL_POLICY_ID);
   const [directory, setDirectory] = useState<ContactDirectoryView>();
   const [syncStatus, setSyncStatus] = useState<ContactSyncStatusView>();
@@ -129,7 +139,6 @@ export function ContactsSettings({ controller, locale, t }: {
     pageOffset: 0
   }), [appliedQuery, groupId, kind, status]);
   const loadedCatalog = useRef<{
-    readonly ownerKey: string;
     readonly options: typeof listOptions;
     readonly revision: bigint;
     readonly count: number;
@@ -141,23 +150,24 @@ export function ContactsSettings({ controller, locale, t }: {
     catalogRefreshing.current = true;
     setLoading(true);
     setError(undefined);
-    void controller.getContactDirectory(abort.signal).then(async (nextDirectory) => {
+    void currentController.current.getContactDirectory(abort.signal).then(async (nextDirectory) => {
+      if (abort.signal.aborted) return;
       const [nextGroups, firstPage] = await Promise.all([
-        controller.listContactGroups(abort.signal),
-        controller.listContacts(listOptions, abort.signal)
+        currentController.current.listContactGroups(abort.signal),
+        currentController.current.listContacts(listOptions, abort.signal)
       ]);
       let nextPage = firstPage;
       const contacts = [...nextPage.contacts];
       while (!abort.signal.aborted && nextPage.nextPageOffset !== undefined) {
         const current = loadedCatalog.current;
-        if (current?.ownerKey !== ownerKey || current.options !== listOptions || contacts.length >= current.count) break;
+        if (current === undefined || current.options !== listOptions || contacts.length >= current.count) break;
         const offset = nextPage.nextPageOffset;
-        nextPage = await controller.listContacts({ ...listOptions, pageOffset: offset }, abort.signal);
+        nextPage = await currentController.current.listContacts({ ...listOptions, pageOffset: offset }, abort.signal);
         contacts.push(...nextPage.contacts);
         if (nextPage.nextPageOffset !== undefined && nextPage.nextPageOffset <= offset) break;
       }
       if (abort.signal.aborted) return;
-      loadedCatalog.current = { ownerKey, options: listOptions, revision: nextDirectory.revision, count: contacts.length };
+      loadedCatalog.current = { options: listOptions, revision: nextDirectory.revision, count: contacts.length };
       setDirectory(nextDirectory);
       setSystemImportAvailable(nextDirectory.systemImportAvailable === true);
       setGroups(nextGroups);
@@ -166,7 +176,7 @@ export function ContactsSettings({ controller, locale, t }: {
         ? current : contacts[0]?.id);
       setCatalogGeneration(value => value + 1);
     }).catch((reason: unknown) => {
-      if (!abort.signal.aborted) setError(errorMessage(reason, t("contacts.loadFailed")));
+      if (!abort.signal.aborted) setError(errorMessage(reason, translateRef.current("contacts.loadFailed")));
     }).finally(() => {
       if (!abort.signal.aborted) {
         catalogRefreshing.current = false;
@@ -177,7 +187,7 @@ export function ContactsSettings({ controller, locale, t }: {
       catalogRefreshing.current = false;
       abort.abort();
     };
-  }, [controller, listOptions, ownerKey, reloadToken, t]);
+  }, [listOptions, reloadToken]);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -187,23 +197,23 @@ export function ContactsSettings({ controller, locale, t }: {
       if (loadingSync || abort.signal.aborted) return;
       loadingSync = true;
       try {
-        const value = await controller.getContactSyncStatus(abort.signal);
+        const value = await currentController.current.getContactSyncStatus(abort.signal);
         if (!abort.signal.aborted) {
           setSyncStatus(value);
           setSyncError(undefined);
         }
       } catch (reason) {
-        if (!abort.signal.aborted) setSyncError(errorMessage(reason, t("contacts.syncLoadFailed")));
+        if (!abort.signal.aborted) setSyncError(errorMessage(reason, translateRef.current("contacts.syncLoadFailed")));
       } finally {
         loadingSync = false;
       }
     };
     const checkDirectory = async (): Promise<void> => {
       const current = loadedCatalog.current;
-      if (checkingDirectory || catalogRefreshing.current || abort.signal.aborted || current?.ownerKey !== ownerKey) return;
+      if (checkingDirectory || catalogRefreshing.current || abort.signal.aborted || current === undefined) return;
       checkingDirectory = true;
       try {
-        const next = await controller.getContactDirectory(abort.signal);
+        const next = await currentController.current.getContactDirectory(abort.signal);
         if (!abort.signal.aborted && !catalogRefreshing.current && loadedCatalog.current?.revision === current.revision) {
           setSystemImportAvailable(next.systemImportAvailable === true);
           if (next.revision !== current.revision) setReloadToken(value => value + 1);
@@ -222,7 +232,7 @@ export function ContactsSettings({ controller, locale, t }: {
       clearInterval(timer);
       abort.abort();
     };
-  }, [controller, ownerKey, t]);
+  }, []);
 
   useEffect(() => {
     if (selectedId === undefined) {
@@ -233,18 +243,18 @@ export function ContactsSettings({ controller, locale, t }: {
     const abort = new AbortController();
     setProfile(current => current?.id === selectedId ? current : undefined);
     setDetailLoading(true);
-    void controller.getContact(selectedId, abort.signal).then((contact) => {
+    void currentController.current.getContact(selectedId, abort.signal).then((contact) => {
       if (!abort.signal.aborted) setProfile(contact);
     }).catch((reason: unknown) => {
       if (!abort.signal.aborted) {
         setProfile(undefined);
-        setError(errorMessage(reason, t("contacts.loadContactFailed")));
+        setError(errorMessage(reason, translateRef.current("contacts.loadContactFailed")));
       }
     }).finally(() => {
       if (!abort.signal.aborted) setDetailLoading(false);
     });
     return () => abort.abort();
-  }, [catalogGeneration, controller, ownerKey, selectedId, t]);
+  }, [catalogGeneration, selectedId]);
 
   const run = async <T,>(key: string, action: () => Promise<T>): Promise<T | undefined> => {
     setBusy(key);
@@ -546,7 +556,7 @@ export function ContactsSettings({ controller, locale, t }: {
   const loadMore = async (): Promise<void> => {
     const loaded = loadedCatalog.current;
     const offset = page.nextPageOffset;
-    if (loading || loaded?.ownerKey !== ownerKey || loaded.options !== listOptions || offset === undefined) return;
+    if (loading || loaded === undefined || loaded.options !== listOptions || offset === undefined) return;
     const next = await run("contact-more", () => controller.listContacts({ ...listOptions, pageOffset: offset }));
     if (next === undefined || loadedCatalog.current !== loaded) return;
     const contacts = [...page.contacts, ...next.contacts];
@@ -1056,6 +1066,10 @@ function RelationDialog({ controller, open, state, busy, t, onClose, onSubmit }:
   const [targetId, setTargetId] = useState("");
   const [relation, setRelation] = useState("");
   const [note, setNote] = useState("");
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
+  const contactId = state?.contact.id;
+  const editing = state?.relation !== undefined;
   useEffect(() => {
     setQuery("");
     setResults([]);
@@ -1064,15 +1078,15 @@ function RelationDialog({ controller, open, state, busy, t, onClose, onSubmit }:
     setNote(state?.relation?.note ?? "");
   }, [open, state?.relation?.id]);
   useEffect(() => {
-    if (!open || state?.relation !== undefined || query.trim() === "") return;
+    if (!open || contactId === undefined || editing || query.trim() === "") return;
     const abort = new AbortController();
     const timer = window.setTimeout(() => {
-      void controller.listContacts({ query: query.trim(), pageSize: 20 }, abort.signal).then((page) => {
-        if (!abort.signal.aborted) setResults(page.contacts.filter((contact) => contact.id !== state?.contact.id));
+      void controllerRef.current.listContacts({ query: query.trim(), pageSize: 20 }, abort.signal).then((page) => {
+        if (!abort.signal.aborted) setResults(page.contacts.filter((contact) => contact.id !== contactId));
       }).catch(() => { if (!abort.signal.aborted) setResults([]); });
     }, 180);
     return () => { window.clearTimeout(timer); abort.abort(); };
-  }, [controller, open, query, state?.contact.id, state?.relation]);
+  }, [open, query, contactId, editing]);
   if (state === undefined) return null;
   return <Modal open={open} title={state.relation === undefined ? t("contacts.addRelation") : t("contacts.editRelation")} onClose={onClose} showClose>
     <form className="contact-form" onSubmit={(event) => { event.preventDefault(); void onSubmit(targetId, relation.trim(), note.trim()); }}>
@@ -1170,20 +1184,22 @@ function ContactMergePicker({ controller, target, t, onClose, onChoose }: {
   const [query, setQuery] = useState("");
   const [request, setRequest] = useState({ query: "", offset: 0 });
   const [result, setResult] = useState<{ request: typeof request; page?: ContactListPageView; error?: string }>();
+  const latest = useRef({ controller, t });
+  latest.current = { controller, t };
 
   useEffect(() => {
     const abort = new AbortController();
-    void controller.listContacts({
+    void latest.current.controller.listContacts({
       ...(request.query === "" ? {} : { query: request.query }),
       pageSize: MERGE_PICKER_PAGE_SIZE,
       pageOffset: request.offset
     }, abort.signal).then((page) => {
       if (!abort.signal.aborted) setResult({ request, page });
     }).catch((reason: unknown) => {
-      if (!abort.signal.aborted) setResult({ request, error: errorMessage(reason, t("contacts.loadFailed")) });
+      if (!abort.signal.aborted) setResult({ request, error: errorMessage(reason, latest.current.t("contacts.loadFailed")) });
     });
     return () => abort.abort();
-  }, [controller, request, t]);
+  }, [request]);
 
   const current = result?.request === request ? result : undefined;
   const candidates = current?.page?.contacts.filter(({ id }) => id !== target.id) ?? [];

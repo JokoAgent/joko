@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 
 import type { AppController } from "../controller.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import type {
   BackendView,
   CollaborationDirectoryView,
@@ -52,12 +53,19 @@ type LoadState<T> =
   | { readonly kind: "error"; readonly message: string }
   | { readonly kind: "ready"; readonly value: T };
 
-export function SkillMarketSourcesTools({ controller, locale, t, onOpenMarket }: {
+interface SkillMarketSourcesToolsProps {
   readonly controller: AppController;
   readonly locale: string;
   readonly t: Translator;
   readonly onOpenMarket: () => void;
-}): JSX.Element {
+}
+
+export function SkillMarketSourcesTools(props: SkillMarketSourcesToolsProps): JSX.Element {
+  const state = props.controller.state;
+  return <SkillMarketSourcesContent key={state === undefined ? undefined : authenticatedConnectionKey(state)} {...props} />;
+}
+
+function SkillMarketSourcesContent({ controller, locale, t, onOpenMarket }: SkillMarketSourcesToolsProps): JSX.Element {
   const [catalog, setCatalog] = useState<LoadState<SkillMarketSourceCatalogView>>({ kind: "loading" });
   const [preflight, setPreflight] = useState<LoadState<SkillMarketGitPreflightView>>({ kind: "loading" });
   const [reload, setReload] = useState(0);
@@ -72,6 +80,8 @@ export function SkillMarketSourcesTools({ controller, locale, t, onOpenMarket }:
   const [removeCandidate, setRemoveCandidate] = useState<SkillMarketSourceView>();
   const loadRequest = useRef(0);
   const mutationGeneration = useRef(0);
+  const latest = useRef({ controller, t });
+  latest.current = { controller, t };
 
   useEffect(() => () => { mutationGeneration.current += 1; }, []);
 
@@ -80,20 +90,20 @@ export function SkillMarketSourcesTools({ controller, locale, t, onOpenMarket }:
     const abort = new AbortController();
     setCatalog({ kind: "loading" });
     setPreflight((current) => current.kind === "ready" ? current : { kind: "loading" });
-    void controller.listSkillMarketSources(abort.signal).then((value) => {
+    void latest.current.controller.listSkillMarketSources(abort.signal).then((value) => {
       if (abort.signal.aborted || request !== loadRequest.current) return;
       setCatalog({ kind: "ready", value });
       if (value.sources.length === 0) setEditorOpen(true);
     }).catch((cause: unknown) => {
-      if (!abort.signal.aborted && request === loadRequest.current) setCatalog({ kind: "error", message: errorMessage(cause, t) });
+      if (!abort.signal.aborted && request === loadRequest.current) setCatalog({ kind: "error", message: errorMessage(cause, latest.current.t) });
     });
-    void controller.getSkillMarketGitPreflight(abort.signal).then((value) => {
+    void latest.current.controller.getSkillMarketGitPreflight(abort.signal).then((value) => {
       if (!abort.signal.aborted && request === loadRequest.current) setPreflight({ kind: "ready", value });
     }).catch((cause: unknown) => {
-      if (!abort.signal.aborted && request === loadRequest.current) setPreflight({ kind: "error", message: errorMessage(cause, t) });
+      if (!abort.signal.aborted && request === loadRequest.current) setPreflight({ kind: "error", message: errorMessage(cause, latest.current.t) });
     });
     return () => abort.abort();
-  }, [controller, reload, t]);
+  }, [reload]);
 
   const mutate = (action: (signal: AbortSignal) => Promise<void>, succeeded?: () => void): void => {
     if (busy) return;
@@ -182,7 +192,7 @@ interface CatalogCursor {
   readonly revision?: bigint;
 }
 
-export function SkillMarketCatalogTools({ controller, backends, targets, locale, t, initialSelection, onOpenSources, onLearn }: {
+interface SkillMarketCatalogToolsProps {
   readonly controller: AppController;
   readonly backends: readonly BackendView[];
   readonly targets: readonly TargetView[];
@@ -191,7 +201,14 @@ export function SkillMarketCatalogTools({ controller, backends, targets, locale,
   readonly initialSelection?: SkillMarketEntryIdentityView;
   readonly onOpenSources: () => void;
   readonly onLearn?: (identity: SkillMarketEntryIdentityView) => void;
-}): JSX.Element {
+}
+
+export function SkillMarketCatalogTools(props: SkillMarketCatalogToolsProps): JSX.Element {
+  const state = props.controller.state;
+  return <SkillMarketCatalogContent key={state === undefined ? undefined : authenticatedConnectionKey(state)} {...props} />;
+}
+
+function SkillMarketCatalogContent({ controller, backends, targets, locale, t, initialSelection, onOpenSources, onLearn }: SkillMarketCatalogToolsProps): JSX.Element {
   const [query, setQuery] = useState("");
   const { listSkillMarketCatalog, getSkillMarketEntry, openSkillMarketPreview,
     listSkillMarketPreviewFiles, readSkillMarketPreviewFile, closeSkillMarketPreview } = controller;
@@ -439,15 +456,17 @@ function SkillMarketAccessDialog({ controller, entry, t, onClose, onChanged }: {
   const [audienceScopeIds, setAudienceScopeIds] = useState<readonly string[]>(entry.access.audienceScopeIds);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const latest = useRef({ controller, t });
+  latest.current = { controller, t };
   useEffect(() => {
     const abort = new AbortController();
-    void controller.getCollaborationDirectory(abort.signal).then((value) => {
+    void latest.current.controller.getCollaborationDirectory(abort.signal).then((value) => {
       if (!abort.signal.aborted) setDirectory({ kind: "ready", value });
     }).catch((cause: unknown) => {
-      if (!abort.signal.aborted) setDirectory({ kind: "error", message: errorMessage(cause, t) });
+      if (!abort.signal.aborted) setDirectory({ kind: "error", message: errorMessage(cause, latest.current.t) });
     });
     return () => abort.abort();
-  }, [controller, t]);
+  }, []);
   const publisher = entry.access.publisher;
   const available = directory.kind === "ready" && directory.value.available ? directory.value : undefined;
   const departments = available?.scopes.filter((scope) => scope.kind === "department") ?? [];

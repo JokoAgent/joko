@@ -122,6 +122,22 @@ describe("ProviderSettings model advanced journey", () => {
     expect(mounted.api.setModelWorkingContext).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a model context write pending through snapshots of the same connection", async () => {
+    let finish!: (value: ModelWorkingContextView) => void;
+    const write = vi.fn<AppController["setModelWorkingContext"]>(() => new Promise(resolve => { finish = resolve; }));
+    const mounted = await mount({ setModelWorkingContext: write });
+    await open(); await edit(contextInput(), "150"); await clickText("Save", ".model-working-context");
+    const signal = write.mock.calls[0]![3]!;
+    const refreshed = { ...mounted.api, state: { ...mounted.api.state } } as unknown as AppController;
+    await act(async () => mounted.root.render(mounted.element(refreshed)));
+    expect(signal.aborted).toBe(false);
+    expect(mounted.api.getModelWorkingContext).toHaveBeenCalledOnce();
+    expect(contextInput().disabled).toBe(true);
+    await act(async () => finish(context({ limitTokens: 150_000, effectiveContextWindowTokens: 150_000, revision: 8n })));
+    expect(contextInput().value).toBe("150");
+    expect(contextInput().disabled).toBe(false);
+  });
+
   it("keeps the working default distinct from capacity and warns only above the reported maximum", async () => {
     await mount({}, undefined, { metadata: { contextWindowSource: "estimated", contextWindowMax: 256_000 } }); await open();
     expect(document.body.textContent).toContain("Maximum context capacity");
@@ -281,7 +297,7 @@ async function mount(overrides: Record<string, unknown> = {}, managed?: ManagedM
   };
   const controller = api as unknown as AppController;
   const container = document.body.appendChild(document.createElement("div")); const root = createRoot(container); roots.push(root);
-  const element = () => <ProviderSettings controller={controller} snapshot={snapshot} runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />;
+  const element = (value = controller) => <ProviderSettings controller={value} snapshot={snapshot} runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />;
   await act(async () => root.render(element())); return { root, container, api, element };
 }
 function context(overrides: Partial<ModelWorkingContextView> = {}): ModelWorkingContextView { return { target: { backendId: "a", providerId: "provider", modelId: "model-primary" }, defaultContextWindowTokens: 100_123, effectiveContextWindowTokens: 100_123, customized: true, mixed: true, revision: 7n, sourceRevision: "source-7", canConfigure: true, ...overrides }; }

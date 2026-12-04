@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
+import { emptySnapshot } from "../model.js";
 import type {
   BackendView,
   ResourceView,
@@ -138,14 +139,19 @@ describe("SkillTools", () => {
     let resolve!: () => void;
     const pending = new Promise<void>((done) => { resolve = done; });
     const approveResource = vi.fn(() => pending);
-    const first = skillController({ listSkills: vi.fn(async () => ({ revision: 1n, skills: [skill] })), approveResource });
-    const second = skillController({ listSkills: vi.fn(async () => ({ revision: 1n, skills: [skill] })), approveResource });
+    const state = { activeProfile: { id: "profile", serverId: "node", origin: "http://localhost:3685" },
+      connectionState: "connected", connectionGeneration: 1, snapshot: emptySnapshot() } as AppController["state"];
+    const first = skillController({ state, listSkills: vi.fn(async () => ({ revision: 1n, skills: [skill] })), approveResource });
+    const second = skillController({ state: { ...state, connectionGeneration: 2 }, listSkills: vi.fn(async () => ({ revision: 1n, skills: [skill] })), approveResource });
     const container = document.createElement("div"); document.body.append(container);
     const root = createRoot(container); roots.push(root);
     const render = (controller: AppController, capable = true) => act(async () => root.render(<SkillTools controller={controller}
       resources={[resource]} backends={capable ? projectResourceBackends : []} targets={targets} locale="en" t={skillTranslator} />));
     await render(first); await settle();
     await act(async () => buttonWithText(container, "Approve resource").click());
+    await render({ ...first, state: { ...first.state } });
+    expect(buttonWithText(container, "Working").disabled).toBe(true);
+    expect(approveResource).toHaveBeenCalledOnce();
     await render(second); await settle();
     const reads = vi.mocked(second.listSkills).mock.calls.length;
     await act(async () => { resolve(); await pending; }); await settle();

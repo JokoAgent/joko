@@ -28,6 +28,25 @@ afterEach(async () => {
 });
 
 describe("Contacts device sync settings", () => {
+  it("keeps a directory refresh pending across snapshots of the same connection", async () => {
+    const base = contactController(contactSyncStatus());
+    let release!: () => void;
+    const getContactDirectory = vi.fn(async (_signal?: AbortSignal) => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return base.getContactDirectory();
+    });
+    const controller = { ...base, getContactDirectory } as unknown as AppController;
+    const element = (current: AppController) => <ContactsSettings controller={current} locale="en" t={(key, values) => translate("en", key, values)} />;
+    const { root, container } = await render(element(controller));
+    const signal = getContactDirectory.mock.calls[0]![0]!;
+    await act(async () => root.render(element({ ...controller, state: { ...controller.state } })));
+    expect(signal.aborted).toBe(false);
+    expect(getContactDirectory).toHaveBeenCalledOnce();
+    await act(async () => release());
+    expect(base.listContacts).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("Trusted Joko");
+  });
+
   it("opens macOS Contacts only by request, cancels its read, and commits the reviewed native preview", async () => {
     const base = contactController(contactSyncStatus());
     const preview: ContactVCardImportPreviewView = {

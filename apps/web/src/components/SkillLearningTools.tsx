@@ -3,6 +3,7 @@ import type { FormEvent, JSX } from "react";
 import { ArrowLeft, Check, FileDiff, FileText, RefreshCcw, Sparkles, X } from "lucide-react";
 
 import type { AppController } from "../controller.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import type { BackendView, SkillLearningRunView, SkillMarketEntryIdentityView, TargetView } from "../model.js";
 import { resourceKindsForBackend } from "../resource-capabilities.js";
 import { randomUuid } from "../web-crypto.js";
@@ -12,13 +13,20 @@ import { Button, Pill, SelectControl } from "./ui.js";
 type LoadState<T> = { readonly kind: "loading" } | { readonly kind: "error"; readonly message: string }
   | { readonly kind: "ready"; readonly value: T };
 
-export function SkillLearningTools({ controller, backends, targets, marketIdentity, t }: {
+interface SkillLearningToolsProps {
   readonly controller: AppController;
   readonly backends: readonly BackendView[];
   readonly targets: readonly TargetView[];
   readonly marketIdentity?: SkillMarketEntryIdentityView;
   readonly t: Translator;
-}): JSX.Element {
+}
+
+export function SkillLearningTools(props: SkillLearningToolsProps): JSX.Element {
+  const state = props.controller.state;
+  return <SkillLearningContent key={state === undefined ? undefined : authenticatedConnectionKey(state)} {...props} />;
+}
+
+function SkillLearningContent({ controller, backends, targets, marketIdentity, t }: SkillLearningToolsProps): JSX.Element {
   const eligible = useMemo(() => targets.filter((target) => !target.archived
     && backends.some((backend) => backend.id === target.backendId && resourceKindsForBackend(backend).includes("skill"))), [backends, targets]);
   const [targetId, setTargetId] = useState(eligible[0]?.id ?? "");
@@ -35,6 +43,8 @@ export function SkillLearningTools({ controller, backends, targets, marketIdenti
   const [reload, setReload] = useState(0);
   const sequence = useRef(0);
   const startSequence = useRef(0);
+  const latest = useRef({ controller, t });
+  latest.current = { controller, t };
   const active = detail?.kind === "ready" ? detail.value : undefined;
 
   useEffect(() => {
@@ -50,20 +60,20 @@ export function SkillLearningTools({ controller, backends, targets, marketIdenti
     const load = (): void => {
       if (running || abort.signal.aborted) return;
       running = true;
-      void controller.listSkillLearningRuns(abort.signal).then(async (items) => {
+      void latest.current.controller.listSkillLearningRuns(abort.signal).then(async (items) => {
         if (abort.signal.aborted || generation !== sequence.current) return;
         setRuns({ kind: "ready", value: items });
         const id = selectedId ?? items[0]?.id;
         if (id === undefined) { setDetail(undefined); return; }
         if (selectedId === undefined) setSelectedId(id);
-        const run = await controller.getSkillLearningRun(id, abort.signal);
+        const run = await latest.current.controller.getSkillLearningRun(id, abort.signal);
         if (abort.signal.aborted || generation !== sequence.current) return;
         setDetail({ kind: "ready", value: run });
         setSelectedFile((current) => current !== undefined && run.proposal?.files.some((file) => file.key === current)
           ? current : run.proposal?.files.find((file) => file.key === "SKILL.md")?.key ?? run.proposal?.files[0]?.key);
       }).catch((cause: unknown) => {
         if (abort.signal.aborted || generation !== sequence.current) return;
-        const message = cause instanceof Error ? cause.message : t("skills.learning.error");
+        const message = cause instanceof Error ? cause.message : latest.current.t("skills.learning.error");
         setRuns((current) => current.kind === "ready" ? current : { kind: "error", message });
         setDetail((current) => current?.kind === "ready" ? current : { kind: "error", message });
       }).finally(() => { running = false; });
@@ -71,7 +81,7 @@ export function SkillLearningTools({ controller, backends, targets, marketIdenti
     load();
     const timer = window.setInterval(load, 4_000);
     return () => { abort.abort(); window.clearInterval(timer); };
-  }, [controller, reload, selectedId, t]);
+  }, [reload, selectedId]);
 
   const start = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
