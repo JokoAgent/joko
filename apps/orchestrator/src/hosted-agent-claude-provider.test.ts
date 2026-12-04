@@ -55,6 +55,10 @@ describe("hosted native Provider scope", () => {
         const foreign = await request("host-other-model"); expect(foreign.status).not.toBe(200); await foreign.text(); expect(received).toEqual(["allowed-child"]);
       } finally { child.release(); parent.release(); binding.dispose(); }
       await expect(scoped.runtime.prepare({ ...owner, sessionId: "other-native-task", providerId: "shared-provider", modelId: "selected" })).rejects.toThrow("owner changed");
+      nativeOwner.generation = 2;
+      await expect(scoped.runtime.prepare({ ...owner, providerId: "shared-provider", modelId: "selected" })).rejects.toThrow("owner changed");
+      const replacement = await scoped.runtime.prepare({ ...owner, sessionGeneration: 2, providerId: "shared-provider", modelId: "selected" });
+      replacement.dispose();
     } finally {
       lifetime.abort(); scoped.runtime.dispose(); await scoped.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); store.close();
       const suffix = relative(resolve(tmpdir()), directory); if (!suffix || suffix === ".." || suffix.startsWith(".." + sep)) throw new Error("Unsafe test cleanup.");

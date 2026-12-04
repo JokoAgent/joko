@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
@@ -55,6 +56,12 @@ export interface HostedAgentRunOptions {
     readonly nativeOwner: { readonly sessionId: string; readonly targetId: string; readonly generation: number; readonly backendInstanceGeneration: number } }) => BackendAdapter | Promise<BackendAdapter>;
 }
 interface CallReceipt { readonly digest: string; readonly result: Promise<unknown>; settled: boolean }
+interface HostedInputBlobs {
+  readonly operationId: string;
+  readonly generation: number;
+  readonly images: readonly BlobRef[];
+  active: boolean;
+}
 const READ_ONLY_HOSTED_CALLS = new Set<HostedAgentCall["kind"]>([
   "state", "turn_activity", "commands", "resources", "tools", "tree", "history", "background_output", "workflow_progress"
 ]);
@@ -101,7 +108,8 @@ export class HostedAgentRun {
   #startupSettled = false;
   #inputOperationId?: string;
   #shellOperationId?: string;
-  #inputImages: readonly BlobRef[] = [];
+  readonly #inputBlobs = new AsyncLocalStorage<HostedInputBlobs>();
+  readonly #pendingFollowUps = new Set<string>();
   #activeProvider?: string;
   #usageTurn?: string;
   #lastUsage?: UsageSnapshot;
@@ -246,7 +254,9 @@ export class HostedAgentRun {
       };
       const pendingNavigation = this.#navigation.read();
       const retainedBinding = pendingNavigation?.sourceRetired ? pendingNavigation.binding : prior.binding;
-      const nativeOwner = { sessionId: `hosted-session:${this.id}`, targetId: `hosted-target:${this.#storageKey}`, generation: retainedBinding?.generation ?? 1, backendInstanceGeneration: 1 };
+      const currentGeneration = () => this.#context?.generation ?? retainedBinding?.generation ?? 1;
+      const nativeOwner = { sessionId: `hosted-session:${this.id}`, targetId: `hosted-target:${this.#storageKey}`,
+        get generation() { return currentGeneration(); }, backendInstanceGeneration: 1 };
       if (hosted.workspace.mcpEnabled && !this.#persistentReadOnly) this.#mcp = await HostedAgentNativeMcp.create({ owner: nativeOwner, signal: this.#lifetime.signal,
         assertCurrent: () => this.#assertAuthority(), execute: (request, signal) => this.exchange.tool({ operation: "mcp.request", request }, signal,
           request.kind === "catalog" || request.kind === "model_open" || request.kind === "model_poll" || request.kind === "model_close" ? this.#options.runId : this.#inputOperationId ?? this.#options.runId) });
@@ -318,7 +328,13 @@ export class HostedAgentRun {
   }
   async #emit(event: EventPayload, metadata?: AdapterEventMetadata, operationId?: string): Promise<void> {
     this.#assertAuthority();
+    if (operationId !== undefined && this.#pendingFollowUps.has(operationId)
+      && (event.type === "run_state" && event.state === "running" || event.type === "message_complete" && event.role === "user")) {
+      this.#pendingFollowUps.delete(operationId);
+      this.#inputOperationId = operationId;
+    }
     const usageOwner = operationId === this.#options.runId ? this.#inputOperationId ?? operationId : operationId;
+    const terminal = event.type === "done" || event.type === "run_state" && ["completed", "aborted", "failed"].includes(event.state);
     if (this.#options.usage && !this.#usageTurn && event.type === "run_state" && event.state === "running" && usageOwner) {
       const modelId = this.#usageFollowUps.get(usageOwner);
       if (modelId) {
@@ -331,10 +347,10 @@ export class HostedAgentRun {
     if (event.type === "background_task" && this.#adapter?.getBackgroundWorkflowProgress) this.#options.store.observeBackgroundTaskBinding(this.id, this.#leaseId, event.taskId,
       event.startedAt, event.state === "running" || event.state === "waiting" || event.state === "queued");
     if (event.type === "usage") { this.#lastUsage = event.usage; this.#usageObserved = true; }
-    if (this.#usageTurn && (event.type === "done" || event.type === "run_state" && ["completed", "aborted", "failed"].includes(event.state))) {
+    if (this.#usageTurn && terminal && usageOwner === this.#usageTurn) {
       this.#options.usage?.finish(this.#usageTurn, this.#usageObserved ? this.#lastUsage : undefined); this.#usageTurn = undefined;
     }
-    if (event.type === "done" || event.type === "run_state" && ["completed", "aborted", "failed"].includes(event.state)) this.#activeProvider = undefined;
+    if (terminal && (this.#inputOperationId === undefined || usageOwner === this.#inputOperationId)) this.#activeProvider = undefined;
     else if (event.type === "run_state" && ["running", "waiting", "retrying", "dispatch_unknown"].includes(event.state)) this.#activeProvider = this.#context?.modelSelection?.providerId ?? this.#options.providerId;
     if (event.type === "native_session_changed") {
       const binding: NativeSessionBinding = { opaqueRef: event.opaqueRef,
@@ -349,7 +365,7 @@ export class HostedAgentRun {
     // Some native SDK subscriptions retain the creation context. Once a turn
     // is dispatched, its foreground events still belong to that original
     // input operation so the Source can settle its exact queue item.
-    let owner = operationId === this.#options.runId ? this.#inputOperationId ?? operationId : operationId;
+    let owner = usageOwner;
     if (event.type === "tool_start" && event.name === "subagent" && owner) {
       const previous = this.#nativeToolOwners.get(event.callId);
       if (previous !== undefined && previous !== owner) throw new Error("The original native tool owner conflicts.");
@@ -365,6 +381,11 @@ export class HostedAgentRun {
       if (scopeId !== undefined && event.run.providerRunIds[0] === scopeId) this.#retireBackgroundTools(scopeId);
     }
     this.exchange.emit(event, metadata, owner);
+    if (terminal && usageOwner !== undefined) {
+      this.#pendingFollowUps.delete(usageOwner);
+      this.#usageFollowUps.delete(usageOwner);
+      if (event.type === "done" && usageOwner === this.#inputOperationId) this.#inputOperationId = undefined;
+    }
     if (event.type === "tool_result" && event.name === "subagent") this.#nativeToolOwners.delete(event.callId);
   }
   #retireBackgroundTools(scopeId: string): void {
@@ -466,20 +487,25 @@ export class HostedAgentRun {
     finally { if (input.operation === "tool.end") this.#toolOwners.delete(input.callId); }
   }
   async #readInputBlob(blob: BlobRef): Promise<Uint8Array> {
-    const operationId = this.#inputOperationId;
-    const expected = this.#inputImages.find(candidate => candidate.id === blob.id && candidate.sha256 === blob.sha256 && candidate.byteLength === blob.byteLength && candidate.mimeType === blob.mimeType);
-    if (!operationId || !expected || !Number.isSafeInteger(blob.byteLength) || blob.byteLength < 0 || blob.byteLength > this.#options.artifactCapacityBytes) throw new Error("The native input image is outside this dispatch.");
+    const input = this.#inputBlobs.getStore();
+    const expected = input?.images.find(candidate => candidate.id === blob.id && candidate.sha256 === blob.sha256 && candidate.byteLength === blob.byteLength && candidate.mimeType === blob.mimeType);
+    if (!input || !expected || !Number.isSafeInteger(blob.byteLength) || blob.byteLength < 0 || blob.byteLength > this.#options.artifactCapacityBytes) throw new Error("The native input image is outside this dispatch.");
+    const assertInputCurrent = () => {
+      this.#assertCurrent();
+      if (!input.active || this.#context?.generation !== input.generation) throw new Error("The original native image dispatch expired.");
+    };
+    assertInputCurrent();
     const parts: Buffer[] = []; let received = 0;
     while (received < blob.byteLength) {
-      this.#assertCurrent();
       const maximum = Math.min(1024 * 1024, blob.byteLength - received);
-      const result = await this.exchange.tool({ operation: "input.blob", blob: expected, offset: received, maximum }, this.#lifetime.signal, operationId);
+      const result = await this.exchange.tool({ operation: "input.blob", blob: expected, offset: received, maximum }, this.#lifetime.signal, input.operationId);
+      assertInputCurrent();
       if (!result || typeof result.data !== "string" || result.data.length > Math.ceil(maximum / 3) * 4) throw new Error("The Source input image is invalid.");
       const bytes = Buffer.from(result.data, "base64");
       if (!bytes.length || bytes.length > maximum || bytes.toString("base64") !== result.data) throw new Error("The Source input image is invalid.");
       parts.push(bytes); received += bytes.length;
     }
-    const bytes = Buffer.concat(parts); this.#assertCurrent();
+    const bytes = Buffer.concat(parts);
     if (received !== blob.byteLength || createHash("sha256").update(bytes).digest("hex") !== blob.sha256) throw new Error("The Source input image failed integrity validation.");
     return bytes;
   }
@@ -494,6 +520,10 @@ export class HostedAgentRun {
   #disposeNative(): Promise<void> {
     return this.#cleanup ??= (async () => {
       await this.#adapter?.dispose(); await this.#mcp?.close(); await this.#artifacts?.close(); this.#toolOwners.clear(); this.#backgroundOwners.clear(); this.#nativeToolOwners.clear(); this.#nativeCleaned = true; this.#activeProvider = undefined;
+      this.#inputOperationId = undefined;
+      this.#pendingFollowUps.clear();
+      this.#usageFollowUps.clear();
+      this.#inputBlobs.disable();
       try { if (this.#claimed && this.#options.store.find(this.id)?.leaseId === this.#leaseId) this.#options.store.close(this.id, this.#leaseId); }
       finally { if (!this.#purgeRequested) this.#slot.release(); }
     })().catch(error => { this.#cleanup = undefined; throw error; });
@@ -534,27 +564,7 @@ export class HostedAgentRun {
       case "idle_release_status": return this.#idleReleaseStatus(command.releaseCallId);
       case "state": return adapter.inspectSession(this.#binding!, context);
       case "turn_activity": return await adapter.readLiveTurnRunning?.(this.#binding!, context) ?? null;
-      case "send":
-        if (this.#options.usage && !this.#usageTurn && !this.#activeProvider && command.input.disposition !== "steer") {
-          const state = await adapter.inspectSession(this.#binding!, context); this.#assertCurrent();
-          if (!state.streaming && !state.compacting && state.pendingMessages === 0) {
-            this.#lastUsage = state.usage; this.#usageObserved = false;
-            this.#options.usage.begin(id, context.modelSelection!.modelId, state.usage); this.#usageTurn = id;
-          }
-        }
-        if (this.#options.usage && this.#usageTurn !== id && command.input.disposition === "follow_up") {
-          if (this.#usageFollowUps.size >= 256) throw new Error("Hosted queued usage attribution capacity is exhausted.");
-          this.#usageFollowUps.set(id, context.modelSelection!.modelId);
-        }
-        this.#activeProvider = context.modelSelection?.providerId ?? this.#options.providerId;
-        this.#inputOperationId = id;
-        this.#inputImages = command.input.images.map(image => ({ ...image.blob }));
-        this.#options.assertModelAllowed(context.modelSelection!.providerId, context.modelSelection!.modelId);
-        if (command.durableFence) {
-          if (!adapter.sendWithDurableNativeDispatchFence) throw new Error("Hosted native dispatch fencing is unsupported.");
-          await adapter.sendWithDurableNativeDispatchFence(command.input, context, preparation => this.exchange.nativeDispatch(id, preparation, this.#lifetime.signal));
-        } else await adapter.send(command.input, context);
-        return null;
+      case "send": return this.#send(id, command, context);
       case "abort": await adapter.abort(context); return null;
       case "delete": await adapter.deleteSession(this.#binding!, context); return null;
       case "set_model": {
@@ -707,6 +717,61 @@ export class HostedAgentRun {
     if (receipt?.state === "completed" && receipt.resultJson === "false") return "busy";
     return "unknown";
   }
+  async #send(id: string, command: Extract<HostedAgentCall, { kind: "send" }>, context: AdapterContext): Promise<null> {
+    const adapter = this.#adapter!, selection = context.modelSelection!;
+    const disposition = command.input.disposition;
+    const assertDispatchCurrent = () => {
+      this.#assertCurrent();
+      if (this.#context?.generation !== context.generation || this.#navigating) throw new Error("The original native input owner changed.");
+      if (disposition === "prompt" && (this.#inputOperationId || this.#activeProvider)) throw new Error("A native input is still active.");
+      this.#options.assertModelAllowed(selection.providerId, selection.modelId);
+    };
+    if (command.durableFence && !adapter.sendWithDurableNativeDispatchFence) throw new Error("Hosted native dispatch fencing is unsupported.");
+    assertDispatchCurrent();
+    if (this.#options.usage && !this.#usageTurn && !this.#activeProvider && disposition === "prompt") {
+      const state = await adapter.inspectSession(this.#binding!, context);
+      assertDispatchCurrent();
+      if (!state.streaming && !state.compacting && state.pendingMessages === 0) {
+        this.#lastUsage = state.usage;
+        this.#usageObserved = false;
+        this.#options.usage.begin(id, selection.modelId, state.usage);
+        this.#usageTurn = id;
+      }
+    }
+    if (disposition === "prompt") {
+      this.#inputOperationId = id;
+      this.#activeProvider = selection.providerId;
+    } else if (disposition === "follow_up") {
+      if (this.#pendingFollowUps.size >= 256) throw new Error("Hosted queued input capacity is exhausted.");
+      this.#pendingFollowUps.add(id);
+      if (this.#options.usage) this.#usageFollowUps.set(id, selection.modelId);
+    }
+    const blobs: HostedInputBlobs = { operationId: id, generation: context.generation, active: true,
+      images: command.input.images.map(image => ({ ...image.blob })) };
+    try {
+      await this.#inputBlobs.run(blobs, async () => {
+        if (command.durableFence) await adapter.sendWithDurableNativeDispatchFence!(command.input, context,
+          preparation => this.exchange.nativeDispatch(id, preparation, this.#lifetime.signal));
+        else await adapter.send(command.input, context);
+      });
+    } catch (error) {
+      if (!(error instanceof JokoError) || !error.publicError.stateMayHaveChanged) {
+        this.#pendingFollowUps.delete(id);
+        this.#usageFollowUps.delete(id);
+        if (this.#usageTurn === id) {
+          this.#options.usage?.finish(id, this.#usageObserved ? this.#lastUsage : undefined);
+          this.#usageTurn = undefined;
+        }
+        if (this.#inputOperationId === id) {
+          this.#inputOperationId = undefined;
+          this.#activeProvider = undefined;
+        }
+      }
+      throw error;
+    } finally { blobs.active = false; }
+    return null;
+  }
+
   async #navigate(id: string, command: Extract<HostedAgentCall, { kind: "navigate" }>, context: AdapterContext): Promise<null> {
     const adapter = this.#adapter!, sourceBinding = this.#binding!;
     let nativeConfirmed = false;
