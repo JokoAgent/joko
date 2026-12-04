@@ -493,9 +493,9 @@ export class SkillPublicationManager {
   async cancel(jobId: string, expectedRevision: bigint): Promise<SkillPublicationJob> {
     const id = normalizedJobId(jobId);
     const revision = positiveRevision(expectedRevision, "Skill publication revision");
-    const active = this.#active.get(id);
-    const result = await this.#mutate(async () => {
+    return this.#mutate(async () => {
       const current = this.#require(id);
+      const active = this.#active.get(id);
       if (BigInt(current.revision) !== revision) throw new Error("Skill publication changed after it was observed.");
       if (TERMINAL.has(current.state)) throw new Error("Skill publication is already terminal.");
       if (current.state === "reconciling" || active?.finalSwitched === true) {
@@ -512,10 +512,9 @@ export class SkillPublicationManager {
             error: "Cancellation requested before the final manifest switch."
           };
       this.#replaceRecord(current, next);
+      active?.controller.abort();
       return publicJob(next, false);
     });
-    active?.controller.abort();
-    return result;
   }
 
   async retry(jobId: string, expectedRevision: bigint, nextJobId: string): Promise<SkillPublicationJob> {
@@ -750,6 +749,7 @@ export class SkillPublicationManager {
         return;
       }
       await lease.assertCurrent(signal);
+      assertPublicationCanAdvance(this.#require(jobId));
       const committed = await this.#market.commitLocalPublication({
         jobId,
         sourceId: authority.sourceId,
@@ -770,6 +770,7 @@ export class SkillPublicationManager {
         afterFinalSwitch: () => { active.finalSwitched = true; },
         finalize: (store, result) => {
           const current = this.#require(jobId);
+          if (!active.finalSwitched) throw new Error("Skill publication did not confirm the final manifest switch.");
           const published = publishedJob(current, result, this.#now());
           store.setSetting("service", this.#scopeId, SETTING_KEY, this.#catalogReplacing(published));
           return published;
@@ -845,17 +846,17 @@ export class SkillPublicationManager {
   }
 
   async #failed(jobId: string, error: unknown): Promise<void> {
-    const job = await this.#transition(jobId, (current) => ({
+    const job = await this.#transition(jobId, (current) => current.state === "cancelling" ? terminalJob(current, "cancelled", this.#now()) : ({
       ...terminalJob(current, "failed", this.#now()),
       error: publicError(error)
-    }));
+    }), true);
     await this.#afterStatePersisted?.(job);
   }
 
   async #cancelled(jobId: string): Promise<void> {
     const current = this.#records.get(jobId);
     if (current === undefined || TERMINAL.has(current.state)) return;
-    const job = await this.#transition(jobId, (value) => terminalJob(value, "cancelled", this.#now()));
+    const job = await this.#transition(jobId, (value) => terminalJob(value, "cancelled", this.#now()), true);
     await this.#afterStatePersisted?.(job);
   }
 
@@ -871,7 +872,7 @@ export class SkillPublicationManager {
         error: publicError(error),
         updatedAt: this.#now()
       };
-    });
+    }, true);
     await this.#afterStatePersisted?.(job);
   }
 
@@ -882,11 +883,13 @@ export class SkillPublicationManager {
 
   async #transition(
     jobId: string,
-    update: (current: StoredSkillPublicationJob) => StoredSkillPublicationJob
+    update: (current: StoredSkillPublicationJob) => StoredSkillPublicationJob,
+    settling = false
   ): Promise<SkillPublicationJob> {
     return this.#mutate(async () => {
       const current = this.#require(jobId);
-      if (TERMINAL.has(current.state)) return publicJob(current, current.state === "published");
+      if (settling && TERMINAL.has(current.state)) return publicJob(current, current.state === "published");
+      if (!settling) assertPublicationCanAdvance(current);
       const next = validateStoredJob(update(current));
       this.#replaceRecord(current, next);
       return publicJob(next, this.#active.get(jobId)?.finalSwitched === true);
@@ -1067,11 +1070,20 @@ function copyGates(value: readonly SkillPublicationGate[]): readonly SkillPublic
   }));
 }
 
+function assertPublicationCanAdvance(current: StoredSkillPublicationJob): void {
+  if (TERMINAL.has(current.state) || current.state === "cancelling") {
+    throw new DOMException("The original Skill publication already settled or is cancelling.", "AbortError");
+  }
+}
+
 function publishedJob(
   current: StoredSkillPublicationJob,
   publication: SkillMarketPublicationResult,
   at: number
 ): StoredSkillPublicationJob {
+  if (TERMINAL.has(current.state) || current.intent === undefined) {
+    throw new Error("Skill publication finalization requires its original active manifest intent.");
+  }
   const { error: _error, ...base } = current;
   return {
     ...base,
