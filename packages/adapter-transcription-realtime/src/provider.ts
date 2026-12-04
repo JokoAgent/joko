@@ -23,7 +23,6 @@ export interface RealtimeTranscriptionRoute {
 
 export interface RealtimeTranscriptionProviderOptions extends RealtimeTranscriptionRoute {
   readonly locale?: string;
-  readonly now?: () => number;
 }
 
 export type RealtimeTranscriptionErrorCode =
@@ -63,7 +62,6 @@ const MINIMUM_COMMIT_AUDIO_MS = 100;
 const MAXIMUM_MESSAGE_BYTES = 256 * 1024;
 const MAXIMUM_TRANSCRIPT_CHARACTERS = 200_000;
 const MAXIMUM_REPLAY_AUDIO_MS = 60_000;
-const PARTIAL_CONFIRMATION_LATENCY_MS = 1_500;
 const KEEPALIVE_INTERVAL_MS = 25_000;
 const KEEPALIVE_TIMEOUT_MS = 8_000;
 const ALLOWED_QUERY_KEYS = new Set([
@@ -94,8 +92,7 @@ interface ValidatedRoute {
 
 interface ReplayChunk {
   readonly pcm: Buffer;
-  readonly durationMs: number;
-  readonly addedAt: number;
+  readonly startSample: number;
 }
 
 export class RealtimeTranscriptionProvider implements AsrProvider {
@@ -108,17 +105,23 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
   readonly #targetPcmSampleRate: number;
   readonly #connectTimeoutMs: number;
   readonly #flushTimeoutMs: number;
-  readonly #now: () => number;
   readonly #listeners = new Set<(event: AsrEvent) => void>();
   readonly #intentionalSockets = new WeakSet<WebSocket>();
   #socket: WebSocket | undefined;
+  #socketGeneration = 0;
   #startRequest: AsrStartRequest | undefined;
   #state: "idle" | "starting" | "started" | "stopped" = "idle";
   #itemOrder: string[] = [];
   #partials = new Map<string, string>();
   #finals = new Map<string, string>();
   #replay: ReplayChunk[] = [];
-  #replayDurationMs = 0;
+  #capturedSamples = 0;
+  #confirmedSamples = 0;
+  #confirmedItems = 0;
+  #socketStartSample: number | undefined;
+  #sentThroughSample = 0;
+  readonly #audioEnds = new Map<string, number>();
+  readonly #manualCommits: number[] = [];
   #bufferedDurationMs = 0;
   #pendingCommits = 0;
   readonly #pendingItems = new Set<string>();
@@ -140,7 +143,6 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
     this.#targetPcmSampleRate = route.targetPcmSampleRate;
     this.#connectTimeoutMs = route.connectTimeoutMs;
     this.#flushTimeoutMs = route.flushTimeoutMs;
-    this.#now = options.now ?? Date.now;
   }
 
   async start(request: AsrStartRequest): Promise<void> {
@@ -170,13 +172,15 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
       this.#targetPcmSampleRate
     );
     if (pcm.byteLength === 0) return;
-    this.#bufferReplay({ pcm, durationMs: chunk.durationMs, addedAt: this.#now() });
+    const audio = { pcm, startSample: this.#capturedSamples };
+    this.#capturedSamples += pcm.byteLength / 2;
+    this.#replay.push(audio);
+    const maximumSamples = MAXIMUM_REPLAY_AUDIO_MS * this.#targetPcmSampleRate / 1000;
+    this.#trimReplayBefore(this.#capturedSamples - maximumSamples);
     if (!this.#socketReady || this.#recovery !== undefined) return;
     const socket = this.#socket as WebSocket | undefined;
     if (socket === undefined || socket.readyState !== WebSocket.OPEN) return;
-    this.#send(socket, buildAppendAudioMessage(pcm.toString("base64"), this.#protocol));
-    this.#bufferedDurationMs += chunk.durationMs;
-    this.#audioStreamed = true;
+    this.#sendAudio(socket, audio);
   }
 
   async flushAudio(): Promise<void> {
@@ -197,6 +201,7 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
         return;
       }
       this.#send(socket, { type: "input_audio_buffer.commit" });
+      this.#manualCommits.push(this.#sentThroughSample);
       this.#bufferedDurationMs = 0;
       this.#pendingCommits += 1;
     }
@@ -204,25 +209,15 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
   }
 
   async stop(): Promise<void> {
+    this.#stopKeepalive();
     if (this.#state === "stopped") return;
     this.#state = "stopped";
     this.#socketReady = false;
     this.#audioStreamed = false;
     this.#pendingItems.clear();
-    this.#stopKeepalive();
     this.#resolveFlushWaiters();
-    const socket = this.#socket;
-    this.#socket = undefined;
-    if (socket !== undefined) {
-      this.#intentionalSockets.add(socket);
-      if (socket.readyState === WebSocket.CONNECTING) socket.terminate();
-      else if (socket.readyState === WebSocket.OPEN) socket.close();
-    }
-    this.#replay = [];
-    this.#replayDurationMs = 0;
-    this.#partials.clear();
-    this.#finals.clear();
-    this.#itemOrder = [];
+    this.#retireSocket();
+    this.#resetTranscript();
     this.#apiKey = undefined;
     this.#listeners.clear();
   }
@@ -243,33 +238,41 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
   }
 
   async #performRecovery(): Promise<void> {
+    this.#assertReplayComplete();
     this.#socketReady = false;
-    for (const [itemId, value] of this.#partials) {
-      if (value !== "" && !this.#finals.has(itemId)) this.#finals.set(itemId, value);
-    }
-    this.#partials.clear();
-    const oldSocket = this.#socket;
-    this.#socket = undefined;
-    if (oldSocket !== undefined) {
-      this.#intentionalSockets.add(oldSocket);
-      if (oldSocket.readyState === WebSocket.CONNECTING) oldSocket.terminate();
-      else if (oldSocket.readyState === WebSocket.OPEN) oldSocket.close();
-    }
+    this.#bufferedDurationMs = 0;
+    this.#audioStreamed = false;
+    this.#pendingCommits = 0;
+    this.#pendingItems.clear();
+    this.#resolveFlushWaiters();
+    this.#manualCommits.length = 0;
+    this.#socketStartSample = undefined;
+    this.#sentThroughSample = 0;
     this.#stopKeepalive();
+    this.#retireSocket();
     await this.#connect();
     if (this.#state !== "started") throw new RealtimeTranscriptionError("network");
     const socket = this.#socket as WebSocket | undefined;
     if (socket === undefined || socket.readyState !== WebSocket.OPEN) {
       throw new RealtimeTranscriptionError("network");
     }
-    this.#bufferedDurationMs = 0;
-    this.#pendingItems.clear();
-    for (const chunk of this.#replay) {
-      this.#send(socket, buildAppendAudioMessage(chunk.pcm.toString("base64"), this.#protocol));
-      this.#bufferedDurationMs += chunk.durationMs;
-      this.#audioStreamed = true;
-    }
+    this.#assertReplayComplete();
+    for (const chunk of this.#replay) this.#sendAudio(socket, chunk);
+    // Every item after the confirmed audio boundary will be transcribed again.
+    for (const itemId of this.#itemOrder.splice(this.#confirmedItems)) this.#finals.delete(itemId);
+    this.#partials.clear();
+    this.#audioEnds.clear();
     this.#socketReady = true;
+  }
+
+  #retireSocket(): void {
+    const socket = this.#socket;
+    this.#socket = undefined;
+    if (socket === undefined) return;
+    this.#intentionalSockets.add(socket);
+    const finishHandshake = this.#handshakeReady.get(socket);
+    if (finishHandshake !== undefined) finishHandshake(new RealtimeTranscriptionError("network"));
+    else if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
   }
 
   async #connect(): Promise<void> {
@@ -286,6 +289,7 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
       handshakeTimeout: this.#connectTimeoutMs
     });
     this.#socket = socket;
+    this.#socketGeneration += 1;
     this.#attachSocket(socket);
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -301,7 +305,7 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
         else {
           if (this.#socket === socket) this.#socket = undefined;
           this.#intentionalSockets.add(socket);
-          if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) socket.terminate();
+          if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
           reject(failure);
         }
       };
@@ -330,6 +334,9 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
       // signal from external listeners by resolving through a dedicated hook.
       this.#handshakeReady.set(socket, (failure) => finish(failure));
     });
+    if (this.#state === "stopped" || this.#socket !== socket || socket.readyState !== WebSocket.OPEN) {
+      throw new RealtimeTranscriptionError("network");
+    }
     this.#startKeepalive(socket);
   }
 
@@ -373,29 +380,51 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
     try { event = JSON.parse(bytes.toString("utf8")); }
     catch { return; }
     if (!isRecord(event) || typeof event["type"] !== "string") return;
+    const nativeItemId = event["item_id"];
+    const itemId = typeof nativeItemId === "string" && nativeItemId.length > 0 && nativeItemId.length <= 512
+      ? `${this.#socketGeneration}:${nativeItemId}` : undefined;
     switch (event["type"]) {
       case "session.updated":
         this.#handshakeReady.get(socket)?.();
         this.#handshakeReady.delete(socket);
         return;
+      case "input_audio_buffer.speech_started":
+        if (this.#protocol === "qwenRealtime" && itemId !== undefined) this.#registerItem(itemId);
+        return;
+      case "input_audio_buffer.speech_stopped": {
+        const offset = event["audio_end_ms"], start = this.#socketStartSample;
+        if (this.#protocol !== "qwenRealtime" || itemId === undefined || start === undefined
+          || typeof offset !== "number" || !Number.isSafeInteger(offset) || offset <= 0) return;
+        const endSample = start + offset * this.#targetPcmSampleRate / 1000;
+        if (endSample > this.#sentThroughSample) return;
+        this.#registerItem(itemId);
+        this.#audioEnds.set(itemId, endSample);
+        this.#confirmCompletedAudio();
+        return;
+      }
       case "input_audio_buffer.committed":
-        if (typeof event["item_id"] === "string") {
-          this.#registerItem(event["item_id"]);
-          this.#pendingItems.add(event["item_id"]);
+        if (itemId !== undefined && !this.#finals.has(itemId) && !this.#pendingItems.has(itemId)) {
+          this.#registerItem(itemId);
+          this.#pendingItems.add(itemId);
+          if (this.#protocol === "openaiRealtime") {
+            const end = this.#manualCommits.shift();
+            if (end !== undefined) this.#audioEnds.set(itemId, end);
+          }
         }
         if (this.#protocol === "qwenRealtime") this.#bufferedDurationMs = 0;
         return;
       case "conversation.item.input_audio_transcription.delta":
-        this.#acceptDelta(event);
+        this.#acceptDelta(itemId, event["delta"]);
         return;
       case "conversation.item.input_audio_transcription.text":
-        this.#acceptText(event);
+        this.#acceptText(itemId, event["text"], event["stash"]);
         return;
       case "conversation.item.input_audio_transcription.completed":
-        this.#acceptCompleted(event);
+        this.#acceptCompleted(itemId, typeof event["transcript"] === "string" ? event["transcript"] : event["text"]);
         return;
       case "conversation.item.input_audio_transcription.failed":
-        if (typeof event["item_id"] === "string") this.#pendingItems.delete(event["item_id"]);
+        if (itemId !== undefined) this.#pendingItems.delete(itemId);
+        if (this.#pendingCommits > 0) this.#pendingCommits -= 1;
         this.#emit({ type: "error", category: categoryForEvent(event), recoverable: false });
         this.#resolveFlushWaiters();
         return;
@@ -420,40 +449,36 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
     }
   }
 
-  #acceptDelta(event: Readonly<Record<string, unknown>>): void {
-    const itemId = event["item_id"];
-    const delta = event["delta"];
-    if (typeof itemId !== "string" || typeof delta !== "string") return;
+  #acceptDelta(itemId: string | undefined, delta: unknown): void {
+    if (itemId === undefined || typeof delta !== "string" || this.#finals.has(itemId)) return;
     const next = `${this.#partials.get(itemId) ?? ""}${delta}`;
     if (!this.#acceptTranscriptSize(next)) return;
     this.#registerItem(itemId);
     this.#partials.set(itemId, next);
-    this.#confirmOldAudio();
     this.#publishPartial();
   }
 
-  #acceptText(event: Readonly<Record<string, unknown>>): void {
-    const itemId = event["item_id"];
-    const text = event["text"];
-    if (typeof itemId !== "string" || typeof text !== "string") return;
-    const preview = `${text}${typeof event["stash"] === "string" ? event["stash"] : ""}`;
+  #acceptText(itemId: string | undefined, text: unknown, stash: unknown): void {
+    if (itemId === undefined || typeof text !== "string" || this.#finals.has(itemId)) return;
+    const preview = `${text}${typeof stash === "string" ? stash : ""}`;
     if (!this.#acceptTranscriptSize(preview)) return;
     this.#registerItem(itemId);
     this.#partials.set(itemId, preview);
-    this.#confirmOldAudio();
     this.#publishPartial();
   }
 
-  #acceptCompleted(event: Readonly<Record<string, unknown>>): void {
-    const itemId = event["item_id"];
-    const text = typeof event["transcript"] === "string" ? event["transcript"] : event["text"];
-    if (typeof itemId !== "string" || typeof text !== "string" || !this.#acceptTranscriptSize(text)) return;
+  #acceptCompleted(itemId: string | undefined, text: unknown): void {
+    if (itemId === undefined || typeof text !== "string" || this.#finals.has(itemId) || !this.#acceptTranscriptSize(text)) return;
     this.#registerItem(itemId);
     this.#pendingItems.delete(itemId);
     this.#finals.set(itemId, text);
     this.#partials.delete(itemId);
+    if (this.#protocol === "openaiRealtime" && !this.#audioEnds.has(itemId) && this.#pendingCommits === 1 && this.#manualCommits.length === 1) {
+      // Some compatible servers emit only the terminal event for a single manual commit.
+      this.#audioEnds.set(itemId, this.#manualCommits.shift()!);
+    }
     if (this.#pendingCommits > 0) this.#pendingCommits -= 1;
-    this.#confirmOldAudio();
+    this.#confirmCompletedAudio();
     this.#emit({ type: "stable", text: this.#aggregateTranscript() });
     if (this.#protocol === "openaiRealtime" && this.#pendingCommits === 0) this.#resolveFlushWaiters();
   }
@@ -473,7 +498,7 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
   }
 
   #registerItem(itemId: string): void {
-    if (itemId.length === 0 || itemId.length > 512 || this.#itemOrder.includes(itemId)) return;
+    if (this.#itemOrder.includes(itemId)) return;
     this.#itemOrder.push(itemId);
   }
 
@@ -483,21 +508,37 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
     return false;
   }
 
-  #bufferReplay(chunk: ReplayChunk): void {
-    this.#replay.push(chunk);
-    this.#replayDurationMs += chunk.durationMs;
-    while (this.#replayDurationMs > MAXIMUM_REPLAY_AUDIO_MS && this.#replay.length > 1) {
-      const removed = this.#replay.shift();
-      if (removed !== undefined) this.#replayDurationMs -= removed.durationMs;
+  #confirmCompletedAudio(): void {
+    for (const itemId of this.#itemOrder.slice(this.#confirmedItems)) {
+      const end = this.#audioEnds.get(itemId);
+      if (end === undefined || end <= this.#confirmedSamples || !this.#finals.has(itemId)) break;
+      this.#confirmedItems++;
+      this.#confirmedSamples = end;
+      this.#audioEnds.delete(itemId);
+    }
+    this.#trimReplayBefore(this.#confirmedSamples);
+  }
+
+  #trimReplayBefore(sample: number): void {
+    let remove = 0;
+    while (this.#replay[remove] && this.#replay[remove]!.startSample + this.#replay[remove]!.pcm.byteLength / 2 <= sample) remove++;
+    if (remove > 0) this.#replay.splice(0, remove);
+    const first = this.#replay[0];
+    if (first && first.startSample < sample) {
+      this.#replay[0] = { startSample: sample, pcm: first.pcm.subarray((sample - first.startSample) * 2) };
     }
   }
 
-  #confirmOldAudio(): void {
-    const cutoff = this.#now() - PARTIAL_CONFIRMATION_LATENCY_MS;
-    while (this.#replay.length > 0 && this.#replay[0]!.addedAt < cutoff) {
-      const removed = this.#replay.shift()!;
-      this.#replayDurationMs -= removed.durationMs;
-    }
+  #assertReplayComplete(): void {
+    if ((this.#replay[0]?.startSample ?? this.#capturedSamples) > this.#confirmedSamples) throw new RealtimeTranscriptionError("network");
+  }
+
+  #sendAudio(socket: WebSocket, chunk: ReplayChunk): void {
+    this.#send(socket, buildAppendAudioMessage(chunk.pcm.toString("base64"), this.#protocol));
+    this.#socketStartSample ??= chunk.startSample;
+    this.#sentThroughSample = chunk.startSample + chunk.pcm.byteLength / 2;
+    this.#bufferedDurationMs += chunk.pcm.byteLength * 500 / this.#targetPcmSampleRate;
+    this.#audioStreamed = true;
   }
 
   #waitForFlush(): Promise<void> {
@@ -557,7 +598,13 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
     this.#partials.clear();
     this.#finals.clear();
     this.#replay = [];
-    this.#replayDurationMs = 0;
+    this.#capturedSamples = 0;
+    this.#confirmedSamples = 0;
+    this.#confirmedItems = 0;
+    this.#socketStartSample = undefined;
+    this.#sentThroughSample = 0;
+    this.#audioEnds.clear();
+    this.#manualCommits.length = 0;
     this.#bufferedDurationMs = 0;
     this.#pendingCommits = 0;
   }
