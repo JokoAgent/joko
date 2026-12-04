@@ -18,11 +18,16 @@ describe("WeChat transport effects and recovery", () => {
   it("accepts fenced parts and interaction cards at the full Unicode limit", async () => {
     const sent: string[] = [];
     const transport = new WeChatTransport({ connectionId: "conn-1", generation: 1, credentials,
-      fetch: async (_url, init) => {
+      fetch: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith("notifystart")) return new Response(JSON.stringify({ ret: 0 }));
+        if (path.endsWith("getupdates")) return new Response(JSON.stringify({ ret: 0, msgs: [], get_updates_buf: "" }));
+        if (!path.endsWith("sendmessage")) throw new Error("Unexpected WeChat fixture route.");
         const body = JSON.parse(String(init?.body)) as { msg: { item_list: { text_item: { text: string } }[] } };
         sent.push(body.msg.item_list[0]!.text_item.text);
         return new Response(JSON.stringify({ ret: 0 }));
       } });
+    await transport.probe();
     const context = { contextToken: "fixture-context", clientId: "full-text" };
     const single = "🟢".repeat(WECHAT_MAXIMUM_TEXT_POINTS);
     expect(splitWeChatText(single)).toEqual([single]);
