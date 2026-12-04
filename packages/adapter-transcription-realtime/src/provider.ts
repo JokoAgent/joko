@@ -204,20 +204,14 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
   }
 
   async stop(): Promise<void> {
+    this.#stopKeepalive();
     if (this.#state === "stopped") return;
     this.#state = "stopped";
     this.#socketReady = false;
     this.#audioStreamed = false;
     this.#pendingItems.clear();
-    this.#stopKeepalive();
     this.#resolveFlushWaiters();
-    const socket = this.#socket;
-    this.#socket = undefined;
-    if (socket !== undefined) {
-      this.#intentionalSockets.add(socket);
-      if (socket.readyState === WebSocket.CONNECTING) socket.terminate();
-      else if (socket.readyState === WebSocket.OPEN) socket.close();
-    }
+    this.#retireSocket();
     this.#replay = [];
     this.#replayDurationMs = 0;
     this.#partials.clear();
@@ -248,14 +242,8 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
       if (value !== "" && !this.#finals.has(itemId)) this.#finals.set(itemId, value);
     }
     this.#partials.clear();
-    const oldSocket = this.#socket;
-    this.#socket = undefined;
-    if (oldSocket !== undefined) {
-      this.#intentionalSockets.add(oldSocket);
-      if (oldSocket.readyState === WebSocket.CONNECTING) oldSocket.terminate();
-      else if (oldSocket.readyState === WebSocket.OPEN) oldSocket.close();
-    }
     this.#stopKeepalive();
+    this.#retireSocket();
     await this.#connect();
     if (this.#state !== "started") throw new RealtimeTranscriptionError("network");
     const socket = this.#socket as WebSocket | undefined;
@@ -270,6 +258,16 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
       this.#audioStreamed = true;
     }
     this.#socketReady = true;
+  }
+
+  #retireSocket(): void {
+    const socket = this.#socket;
+    this.#socket = undefined;
+    if (socket === undefined) return;
+    this.#intentionalSockets.add(socket);
+    const finishHandshake = this.#handshakeReady.get(socket);
+    if (finishHandshake !== undefined) finishHandshake(new RealtimeTranscriptionError("network"));
+    else if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
   }
 
   async #connect(): Promise<void> {
@@ -301,7 +299,7 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
         else {
           if (this.#socket === socket) this.#socket = undefined;
           this.#intentionalSockets.add(socket);
-          if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) socket.terminate();
+          if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
           reject(failure);
         }
       };
@@ -330,6 +328,9 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
       // signal from external listeners by resolving through a dedicated hook.
       this.#handshakeReady.set(socket, (failure) => finish(failure));
     });
+    if (this.#state === "stopped" || this.#socket !== socket || socket.readyState !== WebSocket.OPEN) {
+      throw new RealtimeTranscriptionError("network");
+    }
     this.#startKeepalive(socket);
   }
 

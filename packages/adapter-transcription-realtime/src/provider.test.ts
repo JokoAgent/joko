@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import type { AddressInfo } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import type { AsrEvent } from "@joko/voice-input";
 import {
   RealtimeTranscriptionProvider,
@@ -125,6 +126,26 @@ describe("RealtimeTranscriptionProvider", () => {
       apiKey: "bad-key",
       connectTimeoutMs: 2_000
     })).resolves.toEqual({ ok: false, reason: "authenticationFailed" });
+  });
+
+  it("settles a cancelled probe promptly when the peer stalls the realtime handshake", async () => {
+    const server = await testServer();
+    const waiting = new Promise<WebSocket>(resolve => server.once("connection", socket => {
+      socket.once("message", () => {
+        socket.pause();
+        resolve(socket);
+      });
+    }));
+    const abort = new AbortController();
+    const probe = probeRealtimeTranscriptionRoute({ protocol: "openaiRealtime", endpoint: endpoint(server),
+      model: "model", connectTimeoutMs: 30_000 }, { signal: abort.signal });
+    const peer = await waiting;
+    try {
+      abort.abort();
+      expect(await Promise.race([probe, delay(2_000, "still waiting", { ref: false })])).toEqual({ ok: false, reason: "network" });
+    } finally {
+      peer.resume();
+    }
   });
 
   it("rejects unsafe routes and deterministically resamples PCM16", () => {
