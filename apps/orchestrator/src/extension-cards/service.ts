@@ -30,6 +30,7 @@ export interface ExtensionCardPush extends ExtensionCardRow {
 }
 interface CallEntry {
   readonly scope: ExtensionCardScope;
+  inFlight: boolean;
   hasCard: boolean;
   lastAcceptedAt: number | null;
   settledAt: number | null;
@@ -58,7 +59,7 @@ export class ExtensionCardService {
     return entry.workingSince !== null && now - entry.workingSince <= EXTENSION_CARD_WORKING_WINDOW_MS;
   }
   #open(entry: CallEntry, now: number): boolean {
-    if (this.#working(entry, now)) return true;
+    if (entry.inFlight || this.#working(entry, now)) return true;
     if (entry.reopenedAt !== null && now - entry.reopenedAt > EXTENSION_CARD_REOPEN_WINDOW_MS) return false;
     return entry.settledAt === null || now - entry.settledAt <= GRACE_MS;
   }
@@ -71,12 +72,13 @@ export class ExtensionCardService {
     if (!CALL_ID.test(callId) || this.#calls.has(callId) || this.#calls.size >= 4096 || !scope.sessionId) {
       throw new Error("Extension card call registration unavailable.");
     }
-    this.#calls.set(callId, { scope: { ...scope }, hasCard: false, lastAcceptedAt: null, settledAt: null, reopenedAt: null, workingSince: null });
+    this.#calls.set(callId, { scope: { ...scope }, inFlight: true, hasCard: false, lastAcceptedAt: null, settledAt: null, reopenedAt: null, workingSince: null });
   }
   async finalizeCall(callId: string): Promise<boolean> {
     await this.#writes.get(callId)?.catch(() => undefined);
     const entry = this.#calls.get(callId);
     if (!entry) return false;
+    entry.inFlight = false;
     entry.settledAt = this.#now();
     return entry.hasCard;
   }
@@ -87,7 +89,7 @@ export class ExtensionCardService {
   }
   inFlightCallInfoOf(callId: string): ExtensionCardScope | null {
     const entry = this.#calls.get(callId);
-    return entry && entry.settledAt === null && entry.reopenedAt === null ? { ...entry.scope } : null;
+    return entry?.inFlight ? { ...entry.scope } : null;
   }
   reopenForAction(callId: string, scope: ExtensionCardScope): boolean {
     this.#sweep();
@@ -98,7 +100,7 @@ export class ExtensionCardService {
       entry.settledAt = null; entry.reopenedAt = this.#now(); entry.lastAcceptedAt = null;
     } else {
       if (this.#calls.size >= 4096) return false;
-      this.#calls.set(callId, { scope: { ...scope }, hasCard: true, settledAt: null, reopenedAt: this.#now(),
+      this.#calls.set(callId, { scope: { ...scope }, inFlight: false, hasCard: true, settledAt: null, reopenedAt: this.#now(),
         lastAcceptedAt: null, workingSince: null });
     }
     return true;

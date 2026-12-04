@@ -45,13 +45,26 @@ interface SubscriptionQueue {
   readonly items: { readonly event: SubscriptionEvent; readonly assertCurrent: () => void }[];
   dropped: number;
 }
+interface CallGuard {
+  readonly signal: AbortSignal;
+  readonly workerSignal?: AbortSignal;
+  readonly assertCurrent: () => void;
+  readonly actionAuthorities?: Set<() => void>;
+  usage?: { nonce: string; record: () => void };
+}
+
+function captureCallAuthority(guard: CallGuard): () => void {
+  const actions = [...(guard.actionAuthorities ?? [])];
+  return () => { guard.assertCurrent(); for (const assertAction of actions) assertAction(); };
+}
+
 interface Instance {
   readonly authority: Authority; readonly connectionId: string; readonly abort: AbortController;
   unregister: () => void; current: boolean; context?: BrowserContext; page?: Page; surface?: ExtensionMainViewSurface;
   opening?: Promise<Page>; readonly tickets: Map<string, { scope: ExtensionCardScope; assertCurrent: () => void }>;
   readonly calls: Set<string>; pending: number;
   readonly taskViewGestures: Map<string, { connectionId: string; observedAt: number; sourceSessionId: string; assertCurrent: () => void }>;
-  readonly callGuards: Map<string, { signal: AbortSignal; workerSignal?: AbortSignal; assertCurrent: () => void; usage?: { nonce: string; record: () => void } }>;
+  readonly callGuards: Map<string, CallGuard>;
   messageHookFailures: number;
   messageHooksPending: number;
   readonly subscriptions: SubscriptionQueue;
@@ -489,9 +502,10 @@ export class ExtensionCardRuntime {
         if (!declaration || !this.#network || typeof request.callId !== "string") return { ok: false };
         const scope = this.options.cards.cards.callInfoOf(request.callId), guard = instance.callGuards.get(request.callId);
         if (!scope || scope.extensionId !== id || scope.authorityKey !== instance.authority.key || !guard) return { ok: false };
+        const assertCall = captureCallAuthority(guard);
         return this.#network.request({ extensionId: id, authorityKey: instance.authority.key, declaration,
           readOnly: this.options.store.findSessionRuntimePolicy(scope.sessionId)?.policy === "review_read_only",
-          task: scope, signal: guard.signal, assertCurrent: () => { current(); guard.assertCurrent(); this.options.cards.assertAuthority(scope); } }, request);
+          task: scope, signal: guard.signal, assertCurrent: () => { current(); assertCall(); this.options.cards.assertAuthority(scope); } }, request);
       }
       case "node-request":
       case "download-start":
@@ -555,7 +569,8 @@ export class ExtensionCardRuntime {
     const call = instance.callGuards.get(callId), scope = this.options.cards.cards.callInfoOf(callId);
     if (!call || !scope || scope.extensionId !== instance.authority.surface.extensionId || scope.authorityKey !== instance.authority.key)
       throw Object.assign(new Error("The source call is unavailable."), { code: "SOURCE_CALL_EXPIRED" });
-    const assertCurrent = () => { current(); call.assertCurrent(); };
+    const assertCall = captureCallAuthority(call);
+    const assertCurrent = () => { current(); assertCall(); };
     assertCurrent(); return { assertCurrent, signal: AbortSignal.any([instance.abort.signal, call.signal]), sourceSessionId: scope.sessionId };
   }
   async #call(instance: Instance, name: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal | undefined, context: BridgeToolCallContext): Promise<BridgeToolCallResult> {
@@ -583,7 +598,8 @@ export class ExtensionCardRuntime {
     const callSignal = AbortSignal.any([callAbort.signal, instance.abort.signal, ...(signal ? [signal] : [])]);
     const assertCallCurrent = () => { callSignal.throwIfAborted(); assertCurrent(); };
     for (const id of instance.callGuards.keys()) if (!this.options.cards.cards.callInfoOf(id)) instance.callGuards.delete(id);
-    instance.callGuards.set(callId, { signal: callSignal, workerSignal: workerAbort.signal, assertCurrent: assertCallCurrent, ...(usage ? { usage } : {}) });
+    instance.callGuards.set(callId, { signal: callSignal, workerSignal: workerAbort.signal, assertCurrent: assertCallCurrent,
+      actionAuthorities: new Set(), ...(usage ? { usage } : {}) });
     instance.calls.add(callId);
     let rejectAbort: (reason?: unknown) => void = () => {};
     const cancelled = new Promise<never>((_, reject) => { rejectAbort = reject; });
@@ -645,32 +661,39 @@ export class ExtensionCardRuntime {
     const page = await this.#ensure(instance); this.#assert(instance); assertCurrent();
     beforeDelivery?.();
     for (const id of instance.callGuards.keys()) if (!this.options.cards.cards.callInfoOf(id)) instance.callGuards.delete(id);
-    instance.callGuards.set(event.spawnCallId, { signal: instance.abort.signal, assertCurrent: () => { assertCurrent(); this.options.cards.assertAuthority(scope); } });
+    const assertAction = () => { assertCurrent(); this.options.cards.assertAuthority(scope); };
+    const sharesTool = instance.calls.has(event.spawnCallId);
+    const tool = sharesTool ? instance.callGuards.get(event.spawnCallId) : undefined;
+    if (sharesTool && tool?.actionAuthorities === undefined) throw new Error("The original extension tool is unavailable.");
+    const assertDelivery = () => { assertAction(); tool?.assertCurrent(); };
+    assertDelivery();
     const taskViewGesture = !event.change && !!connectionId && instance.authority.taskViewInstallation !== undefined;
     const agentAction = !event.change && instance.authority.runtime.agent === true;
     const token = taskViewGesture || agentAction ? randomUUID() : undefined;
     if (token && agentAction) {
       if (instance.tickets.size >= 64) throw new Error("Extension action capacity reached.");
-      instance.tickets.set(token, { scope, assertCurrent });
+      instance.tickets.set(token, { scope, assertCurrent: assertDelivery });
       const timer = setTimeout(() => instance.tickets.delete(token), 10 * 60_000); timer.unref();
     }
     if (token && taskViewGesture) {
       if (instance.taskViewGestures.size >= 64) throw new Error("Extension task-view gesture capacity reached.");
-      instance.taskViewGestures.set(token, { connectionId, sourceSessionId: scope.sessionId, observedAt: event.ts, assertCurrent });
+      instance.taskViewGestures.set(token, { connectionId, sourceSessionId: scope.sessionId, observedAt: event.ts, assertCurrent: assertDelivery });
       const timer = setTimeout(() => instance.taskViewGestures.delete(token), 3_000); timer.unref();
     }
     let timer: NodeJS.Timeout | undefined, timedOut = false;
     try {
+      if (tool?.actionAuthorities !== undefined) tool.actionAuthorities.add(assertAction);
+      else instance.callGuards.set(event.spawnCallId, { signal: instance.abort.signal, assertCurrent: assertAction });
       await Promise.race([page.evaluate(async payload => (window as unknown as { __jokoRuntime: { event(payload: unknown): Promise<void> } }).__jokoRuntime.event(payload),
         { ...event, sessionId: scope.sessionId, ...(token ? { userActionToken: token } : {}) }), new Promise<never>((_, reject) => {
           timer = setTimeout(() => { timedOut = true; this.#retire(instance); void this.#reconcile(); reject(new Error("Extension action timed out. Check the current card before retrying.")); }, 8000); timer.unref();
         })]);
-      this.#assert(instance); assertCurrent();
+      this.#assert(instance); assertDelivery();
     } catch (error) {
       if (token && !timedOut) { instance.tickets.delete(token); instance.taskViewGestures.delete(token); }
       throw error;
     }
-    finally { clearTimeout(timer); }
+    finally { clearTimeout(timer); tool?.actionAuthorities?.delete(assertAction); }
   }
   async deliverDeviceSync(extensionId: string, event: unknown, signal: AbortSignal, assertCaller: () => void): Promise<boolean> {
     const instance = this.#instances.get(extensionId); if (!instance || !instance.authority.runtime.deviceSync) return false;

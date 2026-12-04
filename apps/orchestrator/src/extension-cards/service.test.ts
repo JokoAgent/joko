@@ -40,6 +40,16 @@ describe("extension card publication", () => {
     expect(await f.publish()).toEqual({ accepted: true }); f.tick(11 * 60_000);
     expect(await f.publish()).toMatchObject({ accepted: false });
   });
+  it("keeps the original tool in flight while an action shares its card", async () => {
+    const f = fixture();
+    expect(await f.publish()).toEqual({ accepted: true });
+    expect(f.service.reopenForAction("call-one", scope)).toBe(true);
+    expect(f.service.inFlightCallInfoOf("call-one")).toEqual(scope);
+    f.tick(11 * 60_000);
+    expect(f.service.callInfoOf("call-one")).toEqual(scope);
+    expect(await f.service.finalizeCall("call-one")).toBe(true);
+    expect(f.service.inFlightCallInfoOf("call-one")).toBeNull();
+  });
   it("rate-limits updates without consuming the first accepted version", async () => {
     const f = fixture(); expect(await f.publish({ version: 2 })).toMatchObject({ accepted: false });
     expect(await f.publish()).toEqual({ accepted: true });
