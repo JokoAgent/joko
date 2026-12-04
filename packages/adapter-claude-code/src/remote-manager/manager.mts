@@ -1678,11 +1678,12 @@ function remoteEnvironment(value, configRoot, tmpRoot) {
     if (typeof item === "string" && Buffer.byteLength(item, "utf8") <= 4096) output[name] = item;
   }
   for (const [key, raw] of Object.entries(value)) {
-    if (!/^[A-Z_][A-Z0-9_]{0,127}$/u.test(key)) throw fault("invalid_environment", false);
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u.test(key)) throw fault("invalid_environment", false);
     if (raw === undefined || raw === null) continue;
     if (typeof raw !== "string" || Buffer.byteLength(raw, "utf8") > 1024 * 1024) throw fault("invalid_environment", false);
-    if (PATH_BACKED_CREDENTIALS.has(key) && raw.length > 0) throw fault("path_credential_unsupported", false);
-    if (ENVIRONMENT_PREFIXES.some((prefix) => key.startsWith(prefix))) output[key] = raw;
+    const upperKey = key.toUpperCase();
+    if (PATH_BACKED_CREDENTIALS.has(upperKey) && raw.length > 0) throw fault("path_credential_unsupported", false);
+    if (key === upperKey && ENVIRONMENT_PREFIXES.some((prefix) => key.startsWith(prefix))) output[key] = raw;
   }
   delete output.CLAUDE_CODE_GIT_BASH_PATH;
   output.HOME = configRoot;
