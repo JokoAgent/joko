@@ -95,7 +95,10 @@ interface UploadTicket {
 interface ManagedCredentialReservation {
   readonly kind: CredentialKind;
   readonly providerId?: string;
+  readonly nativePi?: true;
 }
+
+const NATIVE_PI_CREDENTIAL_PREFIX = "cred_pi_oauth_";
 
 export interface CredentialManagerOptions {
   readonly vault: CredentialVault;
@@ -682,7 +685,7 @@ export class CredentialManager {
     readonly displayName: string;
     readonly kind: CredentialKind;
     readonly providerId?: string;
-    readonly expiresAt: number;
+    readonly expiresAt?: number;
   }): Promise<boolean> {
     this.#assertInitialized();
     const reference = normalizeReference(input.credentialReferenceId);
@@ -694,7 +697,7 @@ export class CredentialManager {
     if (byteLength === 0 || byteLength > this.#maximumSecretBytes || input.secret.includes("\0")) {
       throw new Error("Managed credential value is outside the configured limit.");
     }
-    if (!Number.isSafeInteger(input.expiresAt) || input.expiresAt < 1) {
+    if (input.expiresAt !== undefined && (!Number.isSafeInteger(input.expiresAt) || input.expiresAt < 1)) {
       throw new Error("Managed credential rollback expiry is invalid.");
     }
     return this.#mutate(async () => {
@@ -707,7 +710,7 @@ export class CredentialManager {
         displayName,
         kind: input.kind,
         ...(providerId === undefined ? {} : { providerId }),
-        expiresAt: input.expiresAt,
+        ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
         lastRefreshedAt: now,
         createdAt: current.createdAt,
         updatedAt: now,
@@ -726,7 +729,11 @@ export class CredentialManager {
 
   resolve(credentialReferenceId: string): string {
     this.#assertInitialized();
-    const record = this.#requireRecord(normalizeReference(credentialReferenceId));
+    const reference = normalizeReference(credentialReferenceId);
+    if (reference.startsWith(NATIVE_PI_CREDENTIAL_PREFIX) || this.#managedReferences.get(reference)?.nativePi) {
+      throw new Error("Native Pi credentials require the original Provider account.");
+    }
+    const record = this.#requireRecord(reference);
     if (record.expiresAt !== undefined && record.expiresAt <= this.#now()) throw new Error("Credential is expired.");
     return this.#vault.open(record.sealed, record.credentialReferenceId);
   }
@@ -748,14 +755,14 @@ export class CredentialManager {
   }
 
   findUserCredential(credentialReferenceId: string): CredentialDescriptor | undefined {
-    return this.#managedReferences.has(credentialReferenceId) ? undefined : this.find(credentialReferenceId);
+    return this.#isManagedReference(credentialReferenceId) ? undefined : this.find(credentialReferenceId);
   }
 
   list(filter: { readonly providerId?: string; readonly kind?: CredentialKind } = {}): readonly CredentialDescriptor[] {
     this.#assertInitialized();
     const now = this.#now();
     return [...this.#records.values()]
-      .filter((record) => !this.#managedReferences.has(record.credentialReferenceId))
+      .filter((record) => !this.#isManagedReference(record.credentialReferenceId))
       .filter((record) => filter.providerId === undefined || record.providerId === filter.providerId)
       .filter((record) => filter.kind === undefined || record.kind === filter.kind)
       .sort((left, right) => left.displayName.localeCompare(right.displayName, "en") || left.credentialReferenceId.localeCompare(right.credentialReferenceId, "en"))
@@ -784,6 +791,7 @@ export class CredentialManager {
     readonly credentialReferenceId: string;
     readonly kind: CredentialKind;
     readonly providerId?: string;
+    readonly nativePi?: true;
   }): void {
     this.#assertInitialized();
     const reference = normalizeReference(input.credentialReferenceId);
@@ -792,6 +800,7 @@ export class CredentialManager {
     const existingReservation = this.#managedReferences.get(reference);
     if (existingReservation !== undefined) {
       this.#assertManagedReservation(reference, input.kind, providerId);
+      if (existingReservation.nativePi !== input.nativePi) throw new Error("Managed credential reference has an unexpected owner.");
       return;
     }
     const record = this.#records.get(reference);
@@ -800,7 +809,8 @@ export class CredentialManager {
     }
     this.#managedReferences.set(reference, {
       kind: input.kind,
-      ...(providerId === undefined ? {} : { providerId })
+      ...(providerId === undefined ? {} : { providerId }),
+      ...(input.nativePi === undefined ? {} : { nativePi: input.nativePi })
     });
   }
 
@@ -858,9 +868,13 @@ export class CredentialManager {
   }
 
   #assertUserManagedReference(reference: string): void {
-    if (this.#managedReferences.has(reference)) {
+    if (this.#isManagedReference(reference)) {
       throw new Error("Adapter-owned credentials must be changed through their Provider account operation.");
     }
+  }
+
+  #isManagedReference(reference: string): boolean {
+    return reference.startsWith(NATIVE_PI_CREDENTIAL_PREFIX) || this.#managedReferences.has(reference);
   }
 
   #assertManagedReservation(reference: string, kind: CredentialKind, providerId: string | undefined): void {
@@ -1358,6 +1372,9 @@ export class ProviderCatalogManager {
       for (const item of storedNative.value.entries) {
         const entry = nativeProviderAuthFromStorage(item);
         if (this.#nativeEntries.has(entry.providerId)) throw new Error("Native Provider auth catalog contains duplicate Provider IDs.");
+        if (entry.credentialReferenceId !== undefined) this.#credentials.reserveManagedSecret({
+          credentialReferenceId: entry.credentialReferenceId, kind: entry.kind, providerId: entry.providerId, nativePi: true
+        });
         this.#nativeEntries.set(entry.providerId, entry);
       }
     }
@@ -2202,30 +2219,19 @@ export class ProviderCatalogManager {
       const kind: CredentialKind = parsed.type === "api_key"
         ? "api_key"
         : entry.kind === "subscription" ? "subscription" : "oauth";
-      let credential: CredentialDescriptor;
-      if (existing === undefined) {
-        const ticket = this.#credentials.createUploadTicket({
-          kind,
-          providerId: input.providerId
-        });
-        this.#credentials.upload(ticket.credentialUploadTicketId, input.serializedCredential);
-        credential = await this.#credentials.commitUpload({
-          credentialUploadTicketId: ticket.credentialUploadTicketId,
-          credentialReferenceId: reference,
-          displayName: `${entry.displayName} native sign-in`,
-          kind,
-          providerId: input.providerId,
-          ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt })
-        });
-      } else {
-        if (existing.providerId !== input.providerId || existing.kind !== kind) {
-          throw new Error("Native Provider credential reference belongs to a different purpose.");
-        }
-        credential = await this.#credentials.replaceSecret(reference, input.serializedCredential, {
-          ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
-          refreshedAt: this.#now()
-        });
-      }
+      this.#credentials.reserveManagedSecret({ credentialReferenceId: reference, kind, providerId: input.providerId, nativePi: true });
+      const previousSecret = existing && this.#credentials.resolveForRefresh(reference);
+      const written = await this.#credentials.compareAndSetManagedSecret({
+        credentialReferenceId: reference,
+        expectedSecret: previousSecret,
+        secret: input.serializedCredential,
+        displayName: existing?.displayName ?? `${entry.displayName} native sign-in`,
+        kind,
+        providerId: input.providerId,
+        ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt })
+      });
+      if (!written) throw new Error("Native Provider credential changed while sign-in was pending.");
+      const credential = this.#credentials.find(reference)!;
       const updated: NativeProviderAuthEntry = {
         ...entry,
         credentialReferenceId: reference,
@@ -2236,7 +2242,13 @@ export class ProviderCatalogManager {
       try {
         await this.#bumpAndPersistNative(() => this.#nativeEntries.set(input.providerId, entry));
       } catch (error) {
-        if (existing === undefined) await this.#credentials.delete(reference).catch(() => undefined);
+        if (existing === undefined) {
+          await this.#credentials.deleteManagedSecretIfCurrent(reference, input.serializedCredential).catch(() => undefined);
+        } else {
+          await this.#credentials.restoreManagedSecretExact({ credentialReferenceId: reference,
+            expectedSecret: input.serializedCredential, secret: previousSecret!, displayName: existing.displayName,
+            kind, providerId: input.providerId, expiresAt: existing.expiresAt }).catch(() => undefined);
+        }
         throw error;
       }
       this.#authentication.delete(input.providerId);
@@ -2279,7 +2291,7 @@ export class ProviderCatalogManager {
       };
       this.#nativeEntries.set(providerId, updated);
       await this.#bumpAndPersistNative(() => this.#nativeEntries.set(providerId, entry));
-      await this.#credentials.delete(reference);
+      await this.#credentials.deleteManagedSecret(reference);
       this.#authentication.delete(providerId);
       return true;
     });
@@ -2504,12 +2516,14 @@ export class ProviderCatalogManager {
       if (!identity.reference || this.describeAccountBalance(identity.backendId, identity.providerId)?.key !== identity.key) throw new Error("The original Provider credential changed.");
     };
     assertCurrent();
-    let key = this.#credentials.resolve(identity.reference!);
+    let key: string;
     if (identity.native) {
-      const credential = parseNativePiCredential(key);
+      const stored = this.readNativeCredential(identity.providerId);
+      if (!stored) throw new Error("The Provider API key is unavailable.");
+      const credential = parseNativePiCredential(stored.serializedCredential);
       if (credential.type !== "api_key" || !credential.key) throw new Error("The Provider API key is unavailable.");
       key = credential.key;
-    }
+    } else key = this.#credentials.resolve(identity.reference!);
     assertCurrent(); const result = await operation(key); assertCurrent(); return result;
   }
 
@@ -2923,27 +2937,13 @@ export class ProviderCatalogManager {
     }
   }
 
-  async #bumpAndPersistNative(rollback?: () => void): Promise<void> {
-    const previousGeneration = this.#generation;
-    this.#generation += 1;
-    try {
-      this.#store.transaction((store) => {
-        store.setSetting("service", this.#scopeId, "provider_catalog", {
-          format: 1,
-          generation: this.#generation,
-          configurations: providerConfigurationsForStorage([...this.#entries.values()]),
-          ...(this.#geminiImageConnection === undefined ? {} : { geminiImageConnection: this.#geminiImageConnection })
-        } satisfies StoredProviderCatalog);
-        store.setSetting("service", this.#scopeId, "native_provider_auth_catalog", {
-          format: 1,
-          entries: [...this.#nativeEntries.values()].map(nativeProviderAuthForStorage)
-        } satisfies StoredNativeProviderAuthCatalog);
-      });
-    } catch (error) {
-      this.#generation = previousGeneration;
-      rollback?.();
-      throw error;
-    }
+  #bumpAndPersistNative(rollback?: () => void): Promise<void> {
+    return this.#bumpAndPersist(rollback, () => {
+      this.#store.setSetting("service", this.#scopeId, "native_provider_auth_catalog", {
+        format: 1,
+        entries: [...this.#nativeEntries.values()].map(nativeProviderAuthForStorage)
+      } satisfies StoredNativeProviderAuthCatalog);
+    });
   }
 
   #mutate<T>(callback: () => Promise<T>): Promise<T> {
@@ -3447,7 +3447,7 @@ function normalizeReference(value: string): string {
 }
 
 function nativeCredentialReference(providerId: string): string {
-  return `cred_pi_oauth_${createHash("sha256").update(providerId).digest("hex").slice(0, 32)}`;
+  return `${NATIVE_PI_CREDENTIAL_PREFIX}${createHash("sha256").update(providerId).digest("hex").slice(0, 32)}`;
 }
 
 function rememberCredentialOrigin(bindings: Map<string, ReadonlySet<string>>, reference: string, origin: string): void {

@@ -55,6 +55,7 @@ describe("CredentialManager", () => {
       const original = catalog();
       await original.upsertConfiguration(configuration("https://original.example.test", key, header));
       expect(await original.delete("custom")).toBe(true);
+      await original.registerNativeAuthProviders([{ provider: { id: "native", models: [] }, displayName: "Native", kind: "api_key" }]);
       const reopened = catalog();
       const other = "https://other.example.test";
       const newKey = await upload("api_key"), newHeader = await upload("header_secret");
@@ -63,6 +64,33 @@ describe("CredentialManager", () => {
       await reopened.upsertConfiguration(configuration(other, newKey, newHeader));
       expect(reopened.canPreviewWithSavedApiKey(newKey, other)).toBe(true);
       expect(reopened.canPreviewWithSavedApiKey(key, other)).toBe(false);
+    } finally { store.close(); }
+  });
+
+  it("keeps a native Pi key in its original account across credential and catalog reopen", async () => {
+    const { credentials, store, root, now } = await fixture();
+    const registration = { provider: { id: "native", models: [] }, displayName: "Native", kind: "api_key" } as const;
+    try {
+      const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi", now: () => now });
+      providers.initialize();
+      await providers.registerNativeAuthProviders([registration]);
+      const native = { type: "api_key", key: "scoped-fixture-key" };
+      const { credentialReferenceId } = await providers.persistNativeAuth({ providerId: "native",
+        expectedCatalogGeneration: providers.generation, credential: native });
+
+      const storagePath = join(root, "credential-records.json");
+      const reopenedCredentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath, now: () => now });
+      await reopenedCredentials.initialize();
+      const reopened = new ProviderCatalogManager({ store, credentials: reopenedCredentials, nativeBackendId: "pi", now: () => now });
+      reopened.initialize();
+      await reopened.registerNativeAuthProviders([registration]);
+      expect(reopenedCredentials.list({ providerId: "native" })).toEqual([]);
+      expect(reopenedCredentials.findUserCredential(credentialReferenceId)).toBeUndefined();
+      expect(() => reopenedCredentials.resolve(credentialReferenceId)).toThrow("original Provider account");
+      expect(reopened.loadNativeAuth({ providerIds: ["native"], expectedCatalogGeneration: reopened.generation }).credentials)
+        .toEqual({ native });
+      expect(await reopened.deleteNativeCredential("native")).toBe(true);
+      expect(reopenedCredentials.find(credentialReferenceId)).toBeUndefined();
     } finally { store.close(); }
   });
 

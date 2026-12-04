@@ -626,7 +626,7 @@ describe("PiProviderAuthSupervisor", () => {
     });
     await reloadedSupervisor.close();
     store.close();
-    expect(credentials.list({ providerId })).toHaveLength(1);
+    expect(credentials.list({ providerId })).toEqual([]);
   });
 
   it("activates only the authenticated managed Provider and preserves a later manual disable", async () => {
@@ -1045,7 +1045,8 @@ describe("PiProviderAuthSupervisor", () => {
       const { opaqueFlowId } = await supervisor.beginLogin(providerId, "device_code");
       runtime.completeLogin();
       await credentialStored.promise;
-      expect(credentials.list({ providerId })).toHaveLength(1);
+      expect(providers.readNativeCredential(providerId)?.descriptor.configured).toBe(true);
+      expect(credentials.list({ providerId })).toEqual([]);
       expect(() => supervisor.cancel(opaqueFlowId)).toThrow(PiProviderAuthCredentialCommitStartedError);
       allowNativeReturn.resolve();
       await generationStarted.promise;
@@ -1058,7 +1059,8 @@ describe("PiProviderAuthSupervisor", () => {
       await expectFlowState(supervisor, opaqueFlowId, expectedState);
       await supervisor.close();
       expect(supervisor.getFlow(opaqueFlowId)).toMatchObject({ state: expectedState });
-      expect(credentials.list({ providerId })).toHaveLength(1);
+      expect(providers.readNativeCredential(providerId)?.descriptor.configured).toBe(true);
+      expect(credentials.list({ providerId })).toEqual([]);
       expect(providers.get("managed-runtime", providerId).authenticationState)
         .toBe(outcome === "completed" ? "authenticated" : "error");
     } finally {
