@@ -224,11 +224,12 @@ export class NativeQueryUsage {
             : rawContribution[key] !== independentlyObserved[key]));
         if (unbaselined && !startsAtZero && !matches || scopeMismatch) this.#uncertainModels.add(model);
         const matchesContribution = provesSnapshot(rawContribution, independentlyObserved);
-        const contribution = scopeMismatch || !unbaselined && this.#uncertainModels.has(model) && !matchesContribution
+        const provenEmpty = tokenKeys.every(key => tokenKnown(rawContribution, key) && rawContribution[key] === 0);
+        const contribution = scopeMismatch || !unbaselined && this.#uncertainModels.has(model) && !matchesContribution && !provenEmpty
           ? independentlyObserved ?? unknownTokens() : rawContribution;
         const contributionScopeProven = !scopeMismatch && (!this.#uncertainModels.has(model)
           || matchesContribution
-          || tokenKeys.every(key => rawContribution[key] === 0));
+          || provenEmpty);
         const cacheComplete = current.cacheReadKnown && current.cacheWriteKnown && contribution.cacheReadKnown && contribution.cacheWriteKnown;
         if (!cacheComplete) {
           cacheCountersComplete = false;
