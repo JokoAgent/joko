@@ -5,6 +5,7 @@ import { parseWeChatJson } from "./codec.js";
 import {
   mapWeChatFetchFailure,
   weChatAuthLoss,
+  weChatCancelled,
   weChatHttp,
   weChatInvalid,
   weChatMalformed,
@@ -254,7 +255,7 @@ export class WeChatApiClient {
     readonly operation: string;
     readonly timeoutMs?: number;
   }, signal: AbortSignal): Promise<Record<string, unknown>> {
-    signal.throwIfAborted();
+    if (signal.aborted) throw weChatCancelled();
     const baseUrl = input.baseUrl ?? validateWeChatOrigin(this.#requireCredentials().baseUrl);
     const url = new URL(endpoint, baseUrl);
     const timeout = timeoutSignal(signal, input.timeoutMs ?? this.#apiTimeoutMs);

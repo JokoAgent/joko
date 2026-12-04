@@ -42,6 +42,10 @@ describe("WeChat media security", () => {
     expect(isPublicAddress("127.0.0.1")).toBe(false);
     expect(isPublicAddress("169.254.169.254")).toBe(false);
     expect(isPublicAddress("::ffff:127.0.0.1")).toBe(false);
+    expect(isPublicAddress("2001:db8::1")).toBe(false);
+    expect(isPublicAddress("3fff::1")).toBe(false);
+    expect(isPublicAddress("203.0.113.1")).toBe(false);
+    expect(isPublicAddress("2606:4700:4700::1111")).toBe(true);
   });
 
   it("treats upload as one unknown effect and requires encrypted response parameter", async () => {

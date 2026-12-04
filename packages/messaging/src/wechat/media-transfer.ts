@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
-import { isIP } from "node:net";
 
+import { isPublicAddress } from "../public-address.js";
 import { MessagingTransportError } from "../types.js";
 import { validateWeChatHttpsUrl, type WeChatFetch } from "./api.js";
 import { weChatCancelled, weChatHttp, weChatInvalid, weChatMalformed, weChatNetwork } from "./errors.js";
@@ -172,26 +172,7 @@ async function pinnedHttpsRequest(
   });
 }
 
-export function isPublicAddress(value: string): boolean {
-  const family = isIP(value);
-  if (family === 4) {
-    const parts = value.split(".").map(Number);
-    const [a, b, c] = parts;
-    if (a === undefined || b === undefined || c === undefined) return false;
-    if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
-    if (a === 100 && b >= 64 && b <= 127) return false;
-    if (a === 169 && b === 254) return false;
-    if (a === 172 && b >= 16 && b <= 31) return false;
-    if (a === 192 && (b === 168 || b === 0)) return false;
-    if (a === 198 && b >= 18 && b <= 19) return false;
-    return true;
-  }
-  if (family === 6) {
-    const normalized = value.toLowerCase();
-    return (normalized.startsWith("2") || normalized.startsWith("3")) && !normalized.includes(".");
-  }
-  return false;
-}
+export { isPublicAddress } from "../public-address.js";
 
 async function readBoundedBytes(response: Response, maximumBytes: number): Promise<Uint8Array> {
   const rawLength = response.headers.get("content-length");

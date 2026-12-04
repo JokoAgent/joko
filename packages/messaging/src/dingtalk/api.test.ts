@@ -7,6 +7,20 @@ const APP_SECRET = "ding-app-secret-value";
 const BASE = "http://127.0.0.1:7777";
 
 describe("DingTalkApi", () => {
+  it("reports an in-flight cancellation without dispatching a fallback send", async () => {
+    const caller = new AbortController();
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, options) => {
+      caller.abort();
+      options?.signal?.throwIfAborted();
+      throw new Error("The send signal was expected to be aborted.");
+    });
+    const api = createApi(fetch);
+    const target = { kind: "direct" as const, id: "owner-1", sessionWebhook: `${BASE}/session`, sessionWebhookExpiresAt: Date.now() + 60_000 };
+    await expect(api.sendText(target, "message", caller.signal)).rejects.toMatchObject({ code: "cancelled", options: { effect: "unknown" } });
+    await expect(api.sendText(target, "message", caller.signal)).rejects.toMatchObject({ code: "cancelled", options: { effect: "none" } });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it("opens the official Stream subscription using direct OAuth credentials", async () => {
     const requests: Array<{ readonly path: string; readonly body: unknown }> = [];
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

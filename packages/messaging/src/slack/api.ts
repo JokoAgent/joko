@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
-import { isIP } from "node:net";
 
+import { isPublicAddress } from "../public-address.js";
 import { MessagingTransportError, type MessagingEffectCertainty } from "../types.js";
 import { slackId, slackTimestamp } from "./codec.js";
 
@@ -397,23 +397,6 @@ async function pinnedHttpsRequest(
       : new MessagingTransportError("network", "Slack file transfer failed.", { retryable: true, effect })));
     request.end(body === undefined ? undefined : Buffer.from(body));
   });
-}
-
-function isPublicAddress(value: string): boolean {
-  const family = isIP(value);
-  if (family === 4) {
-    const [a, b, c] = value.split(".").map(Number);
-    if (a === undefined || b === undefined || c === undefined) return false;
-    if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
-    if (a === 100 && b >= 64 && b <= 127) return false;
-    if (a === 169 && b === 254) return false;
-    if (a === 172 && b >= 16 && b <= 31) return false;
-    if (a === 192 && (b === 168 || b === 0)) return false;
-    if (a === 198 && b >= 18 && b <= 19) return false;
-    return true;
-  }
-  if (family === 6) return /^[23]/u.test(value.toLowerCase()) && !value.includes(".");
-  return false;
 }
 
 function slackFailure(code: string, status: number, effect: MessagingEffectCertainty): MessagingTransportError {

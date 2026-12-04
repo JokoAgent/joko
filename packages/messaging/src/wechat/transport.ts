@@ -63,6 +63,7 @@ export class WeChatTransport {
   readonly #voiceDecoder: WeChatVoiceDecoderOptions | undefined;
   readonly #initialCursor: string;
   readonly #media = new Map<string, MediaSlot>();
+  readonly #sendLifetime = new AbortController();
   #firstPoll: { readonly cursor: string; readonly result: WeChatPollResult } | null = null;
   #probed = false;
   #closed = false;
@@ -180,8 +181,9 @@ export class WeChatTransport {
     const visible = filterWeChatMarkdown(input.text).trim() || EMPTY_TEXT;
     if (Array.from(visible).length > WECHAT_MAXIMUM_TEXT_POINTS) throw weChatInvalid("WeChat text delivery must contain one 3500-character part.");
     input.assertCurrent?.();
-    await this.#api.sendText({ peerId: input.address.providerConversationId, text: visible, context, signal: input.signal ?? new AbortController().signal });
-    this.#assertOpen();
+    const lifetime = this.#sendLifetime.signal;
+    const signal = input.signal === undefined ? lifetime : AbortSignal.any([lifetime, input.signal]);
+    await this.#api.sendText({ peerId: input.address.providerConversationId, text: visible, context, signal });
     return { providerMessageId: context.clientId, address: input.address };
   }
 
@@ -201,7 +203,8 @@ export class WeChatTransport {
       throw weChatInvalid("WeChat outbound media must be between 1 byte and 5 MiB.");
     }
     const classified = classifyWeChatOutbound(attachment);
-    const signal = input.signal ?? new AbortController().signal;
+    const lifetime = this.#sendLifetime.signal;
+    const signal = input.signal === undefined ? lifetime : AbortSignal.any([lifetime, input.signal]);
     signal.throwIfAborted();
     input.assertCurrent?.();
     const prepared = prepareWeChatUpload(attachment.bytes);
@@ -239,7 +242,6 @@ export class WeChatTransport {
       fileName: classified.fileName,
       signal
     });
-    this.#assertOpen();
     return { providerMessageId: context.clientId, address: input.address };
   }
 
@@ -305,6 +307,7 @@ export class WeChatTransport {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#sendLifetime.abort();
     this.#firstPoll = null;
     this.#media.clear();
     if (this.#probed) await this.#api.notifyLifecycle(false, new AbortController().signal).catch(() => undefined);

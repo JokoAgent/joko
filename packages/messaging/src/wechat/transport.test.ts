@@ -15,6 +15,24 @@ function encrypt(bytes: Uint8Array, key: Uint8Array): Uint8Array {
 }
 
 describe("WeChat transport effects and recovery", () => {
+  it.each(["pending", "confirmed"] as const)("keeps the original %s send result after transport closure", async stage => {
+    let transport: WeChatTransport;
+    transport = new WeChatTransport({ connectionId: "conn-1", generation: 1, credentials,
+      fetch: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith("getupdates")) return new Response(JSON.stringify({ ret: 0, msgs: [], get_updates_buf: "" }));
+        if (path.endsWith("sendmessage")) {
+          await transport.close();
+          if (stage === "pending") init?.signal?.throwIfAborted();
+        }
+        return new Response(JSON.stringify({ ret: 0 }));
+      } });
+    await transport.probe();
+    const sending = transport.sendTextPart({ address, text: "hello", context: { contextToken: "fixture-context", clientId: "original-send" } });
+    if (stage === "pending") await expect(sending).rejects.toMatchObject({ code: "cancelled", options: { effect: "unknown" } });
+    else await expect(sending).resolves.toMatchObject({ providerMessageId: "original-send", address });
+  });
+
   it("accepts fenced parts and interaction cards at the full Unicode limit", async () => {
     const sent: string[] = [];
     const transport = new WeChatTransport({ connectionId: "conn-1", generation: 1, credentials,

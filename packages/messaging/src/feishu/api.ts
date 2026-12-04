@@ -193,13 +193,7 @@ export class FeishuApi implements FeishuApiPort {
     replyToMessageId?: string,
     signal?: AbortSignal
   ): Promise<string> {
-    return this.#effect(async () => this.#sendMessage(
-      address,
-      "text",
-      JSON.stringify({ text }),
-      replyToMessageId,
-      signal
-    ));
+    return this.#sendMessage(address, "text", JSON.stringify({ text }), replyToMessageId, signal);
   }
 
   async sendAttachment(
@@ -208,7 +202,7 @@ export class FeishuApi implements FeishuApiPort {
     replyToMessageId?: string,
     signal?: AbortSignal
   ): Promise<string> {
-    return this.#effect(async () => {
+    return this.#read(async () => {
       signal?.throwIfAborted();
       if (attachment.bytes.byteLength < 1) throw invalidInput("Feishu attachment is empty.");
       let messageType: "image" | "file";
@@ -241,11 +235,11 @@ export class FeishuApi implements FeishuApiPort {
   }
 
   async sendCard(address: MessagingAddress, card: unknown, signal?: AbortSignal, replyToMessageId?: string): Promise<string> {
-    return this.#effect(async () => this.#sendMessage(address, "interactive", JSON.stringify(card), replyToMessageId, signal));
+    return this.#sendMessage(address, "interactive", JSON.stringify(card), replyToMessageId, signal);
   }
 
   async sendRichReply(address: MessagingAddress, text: string, images: readonly FeishuOutboundAttachment[], replyToMessageId?: string, signal?: AbortSignal, fallbackProgressMessageId?: string): Promise<string> {
-    return this.#effect(async () => {
+    return this.#read(async () => {
       const prepared: Array<{ key: string; alt: string }> = [];
       for (const image of images) {
         signal?.throwIfAborted();
@@ -268,34 +262,29 @@ export class FeishuApi implements FeishuApiPort {
 
   async recallMessage(messageId: string, signal?: AbortSignal): Promise<void> {
     await this.#effect(async () => {
-      signal?.throwIfAborted();
       const result = await this.#client.im.v1.message.delete({ path: { message_id: requiredFeishuIdentifier(messageId, 'message') } });
-      assertBusinessSuccess(result, 'progress recall'); signal?.throwIfAborted();
-    });
+      assertBusinessSuccess(result, 'progress recall');
+    }, signal);
   }
 
   async patchCard(messageId: string, card: unknown, signal?: AbortSignal): Promise<void> {
     await this.#effect(async () => {
-      signal?.throwIfAborted();
       const response = await this.#client.im.v1.message.patch({
         path: { message_id: requiredFeishuIdentifier(messageId, "message") },
         data: { content: JSON.stringify(card) }
       });
       assertBusinessSuccess(response, "card update");
-      signal?.throwIfAborted();
-    });
+    }, signal);
   }
 
   async addReaction(messageId: string, emojiType: string, signal?: AbortSignal): Promise<void> {
     await this.#effect(async () => {
-      signal?.throwIfAborted();
       const response = await this.#client.im.v1.messageReaction.create({
         path: { message_id: requiredFeishuIdentifier(messageId, "message") },
         data: { reaction_type: { emoji_type: requiredFeishuIdentifier(emojiType, "reaction", 64) } }
       });
       assertBusinessSuccess(response, "reaction");
-      signal?.throwIfAborted();
-    });
+    }, signal);
   }
 
   async #sendMessage(
@@ -305,35 +294,25 @@ export class FeishuApi implements FeishuApiPort {
     replyToMessageId: string | undefined,
     signal: AbortSignal | undefined
   ): Promise<string> {
-    signal?.throwIfAborted();
-    let response: Awaited<ReturnType<Lark.Client["im"]["v1"]["message"]["create"]>>;
+    if (signal?.aborted) throw cancelledFeishu(false);
     const replyTarget = replyToMessageId ?? (address.providerThreadId === null
       ? undefined
-      : await this.#resolveThreadAnchor(address, signal));
-    if (replyTarget !== undefined) {
-      response = await this.#client.im.v1.message.reply({
-        path: { message_id: requiredFeishuIdentifier(replyTarget, "reply message") },
-        data: {
-          msg_type: messageType,
-          content,
-          reply_in_thread: address.providerThreadId !== null
-        }
-      });
-    } else {
-      response = await this.#client.im.v1.message.create({
-        params: { receive_id_type: address.conversationKind === "direct" ? "open_id" : "chat_id" },
-        data: {
-          receive_id: requiredFeishuIdentifier(address.providerConversationId, "conversation"),
-          msg_type: messageType,
-          content
-        }
-      });
-    }
-    assertBusinessSuccess(response, "message delivery");
-    signal?.throwIfAborted();
-    const messageId = response.data?.message_id;
-    if (messageId === undefined || messageId === "") throw providerRejected("Feishu delivery returned no message identity.");
-    return requiredFeishuIdentifier(messageId, "message");
+      : await this.#read(() => this.#resolveThreadAnchor(address, signal)));
+    return this.#effect(async () => {
+      const response = replyTarget === undefined
+        ? await this.#client.im.v1.message.create({
+          params: { receive_id_type: address.conversationKind === "direct" ? "open_id" : "chat_id" },
+          data: { receive_id: requiredFeishuIdentifier(address.providerConversationId, "conversation"), msg_type: messageType, content }
+        })
+        : await this.#client.im.v1.message.reply({
+          path: { message_id: requiredFeishuIdentifier(replyTarget, "reply message") },
+          data: { msg_type: messageType, content, reply_in_thread: address.providerThreadId !== null }
+        });
+      assertBusinessSuccess(response, "message delivery");
+      const messageId = response.data?.message_id;
+      if (messageId === undefined || messageId === "") throw providerRejected("Feishu delivery returned no message identity.");
+      return requiredFeishuIdentifier(messageId, "message");
+    }, signal);
   }
 
   async #resolveThreadAnchor(address: MessagingAddress, signal?: AbortSignal): Promise<string> {
@@ -360,7 +339,8 @@ export class FeishuApi implements FeishuApiPort {
     }
   }
 
-  async #effect<T>(action: () => Promise<T>): Promise<T> {
+  async #effect<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) throw cancelledFeishu(false);
     try {
       return await action();
     } catch (error) {
@@ -385,9 +365,7 @@ function assertBusinessSuccess(value: unknown, operation: string): void {
 
 function mapProviderError(error: unknown, effectful: boolean): MessagingTransportError {
   if (error instanceof MessagingTransportError) return error;
-  if (isAbortError(error)) {
-    return new MessagingTransportError("cancelled", "Feishu operation was cancelled.", { retryable: false, effect: "none" });
-  }
+  if (isAbortError(error)) return cancelledFeishu(effectful);
   const status = providerStatus(error);
   const message = providerMessage(error);
   if (status === 401 || status === 403 || credentialFailure(undefined, message)) {
@@ -425,6 +403,10 @@ function mapProviderError(error: unknown, effectful: boolean): MessagingTranspor
 
 function providerRejected(message: string): MessagingTransportError {
   return new MessagingTransportError("provider_rejected", message, { retryable: false, effect: "none" });
+}
+
+function cancelledFeishu(dispatched: boolean): MessagingTransportError {
+  return new MessagingTransportError("cancelled", "Feishu operation was cancelled.", { retryable: false, effect: dispatched ? "unknown" : "none" });
 }
 
 function invalidInput(message: string): MessagingTransportError {
@@ -516,7 +498,7 @@ function conflictFailure(message: string): boolean {
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof Error && (error.name === "AbortError" || /aborted|cancelled/iu.test(error.message));
+  return error instanceof Error && (error.name === "AbortError" || error.name === "CanceledError" || /aborted|cancelled/iu.test(error.message));
 }
 
 function boundedProviderMessage(value: string): string {

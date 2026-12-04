@@ -8,8 +8,8 @@ export function weChatMalformed(message: string, retryable = false): MessagingTr
   return new MessagingTransportError("malformed_response", message, { retryable, effect: "none" });
 }
 
-export function weChatCancelled(message = "WeChat operation was cancelled."): MessagingTransportError {
-  return new MessagingTransportError("cancelled", message, { retryable: false, effect: "none" });
+export function weChatCancelled(message = "WeChat operation was cancelled.", effect: MessagingEffectCertainty = "none"): MessagingTransportError {
+  return new MessagingTransportError("cancelled", message, { retryable: false, effect });
 }
 
 export function weChatAuthLoss(message: string): MessagingTransportError {
@@ -46,7 +46,7 @@ export function mapWeChatFetchFailure(error: unknown, input: {
   readonly operation: string;
 }): MessagingTransportError {
   if (error instanceof MessagingTransportError) return error;
-  if (input.signal.aborted) return weChatCancelled();
+  if (input.signal.aborted) return weChatCancelled(undefined, input.effect);
   return weChatNetwork(
     input.timedOut ? `${input.operation} timed out.` : `${input.operation} failed.`,
     input.effect
