@@ -793,11 +793,23 @@ describe("Partner independent Session tasks", () => {
     expect(deletion.phase).toBe("completed"); expect(f.store.getSession(task.sessionId!).descriptor.archived).toBe(true);
     expect(f.tasks.list(f.partner.id)).toEqual([]);
   });
-  it("authenticates generated HTTP task lists and controls against SQLite and the real Host queue", async () => {
-    const f = await fixture(), task = await f.tasks.start(f.parent, "task:http", { instruction: "Visible task" }, () => undefined);
-    await vi.waitFor(() => expect(f.primary.inputs).toHaveLength(1));
+  it.each(["canonical", "topic", "retired topic"] as const)("authenticates HTTP controls for an independent task from a %s Session", async origin => {
+    const f = await fixture(30_000, undefined, origin === "canonical" ? undefined : "pi");
     const connections = new ConnectionManager(f.store), challenge = connections.issuePairing("Task observer");
     const paired = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Task observer" });
+    let parentId = f.parent;
+    if (origin !== "canonical") {
+      const parent = f.store.getSession(f.parent).descriptor;
+      const event = f.store.appendEvent({ backendId: parent.backendId, targetId: parent.targetId, sessionId: parent.id,
+        generation: parent.binding.generation, traceId: "task-topic-root", payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Project summary" }] } });
+      const root = f.store.findVisibleSessionMessageOrigin({ sessionId: parent.id, eventId: event.id })!;
+      const topic = await f.partners.ensureTopic({ operationId: "task-topic", connection: paired.connection, partnerId: f.partner.id,
+        expectedRevision: f.partner.revision, root: { sessionId: parent.id, generation: parent.binding.generation, eventId: root.eventId, messageId: root.messageId },
+        assertCurrent() {} });
+      parentId = topic.link.sessionId;
+    }
+    const task = await f.tasks.start(parentId, "task:http", { instruction: "Visible task" }, () => undefined);
+    await vi.waitFor(() => expect(f.primary.inputs.filter(input => input.context.sessionId === task.sessionId)).toHaveLength(1));
     const server = await createPublicServer({ config: { publicOrigin: "http://127.0.0.1", allowInsecureLoopback: true, allowInsecureLan: false, corsOrigins: [], webDirectory: join(f.root, "no-web"), dataDirectory: f.managed },
       store: f.store, connections, artifacts: {}, blobTransfers: {}, artifactRepository: {}, workspaces: f.workspaces, workspaceChanges: {}, scheduler: {}, adapters: [f.primary, f.secondary], browserActivity: [],
       sessionHost: f.host, partners: f.partners, partnerSessionTasks: f.tasks } as unknown as OrchestratorApplication); server.log.level = "silent";
@@ -809,8 +821,47 @@ describe("Partner independent Session tasks", () => {
       const paused = await client.controlPartnerSessionTask({ requestId: "human-pause", partnerId: f.partner.id, taskId: task.id, expectedPartnerRevision: { value: f.partner.revision }, expectedTaskRevision: listed.tasks[0]!.revision, action: contract.PartnerSessionTaskAction.PAUSE });
       expect(paused.task?.control).toBe(contract.PartnerSessionTaskControl.PAUSED); expect(f.store.getQueueControl(task.sessionId!).paused).toBe(true);
       await expect(client.controlPartnerSessionTask({ requestId: "stale-control", partnerId: f.partner.id, taskId: task.id, expectedPartnerRevision: { value: f.partner.revision }, expectedTaskRevision: listed.tasks[0]!.revision, action: contract.PartnerSessionTaskAction.RESUME })).rejects.toMatchObject({ code: Code.Aborted });
+      const resumed = await client.controlPartnerSessionTask({ requestId: "human-resume", partnerId: f.partner.id, taskId: task.id,
+        expectedPartnerRevision: { value: f.partner.revision }, expectedTaskRevision: paused.task!.revision, action: contract.PartnerSessionTaskAction.RESUME });
+      expect(resumed.task?.control).toBe(contract.PartnerSessionTaskControl.ACTIVE);
+      await vi.waitFor(() => {
+        expect(f.primary.inputs.filter(input => input.context.sessionId === task.sessionId)).toHaveLength(2);
+        expect(f.tasks.list(f.partner.id).find(row => row.id === task.id)?.status).toBe("running");
+      });
+      if (origin === "retired topic") {
+        const operationId = "archive-original-topic";
+        f.store.prepareSessionLifecycleCleanup({ operationId, sessionId: parentId, disposition: "archive" });
+        const pending = await client.listPartnerSessions({ partnerId: f.partner.id });
+        await expect(client.controlPartnerSessionTask({ requestId: "pending-topic-cancel", partnerId: f.partner.id, taskId: task.id,
+          expectedPartnerRevision: { value: f.partner.revision }, expectedTaskRevision: pending.tasks.find(row => row.id === task.id)!.revision,
+          action: contract.PartnerSessionTaskAction.CANCEL })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+        expect(f.store.findOperation("partner-task-client:pending-topic-cancel")).toBeUndefined();
+        await f.host.prepareSessionLifecycleClose(parentId, "archive");
+        await f.host.closeIfActive(parentId);
+        f.store.advanceSessionLifecycleCleanup({ operationId, phase: "close" });
+        f.store.finalizeSessionLifecycleCleanup({ operationId });
+        expect(f.store.getSession(parentId).descriptor.archived).toBe(true);
+      }
+      const running = await client.listPartnerSessions({ partnerId: f.partner.id });
+      const currentTask = { partnerId: f.partner.id, taskId: task.id, expectedPartnerRevision: { value: f.partner.revision },
+        expectedTaskRevision: running.tasks.find(row => row.id === task.id)!.revision };
+      if (origin === "retired topic") {
+        await expect(client.controlPartnerSessionTask({ ...currentTask, requestId: "retired-topic-pause", action: contract.PartnerSessionTaskAction.PAUSE }))
+          .rejects.toMatchObject({ code: Code.FailedPrecondition });
+        await expect(client.controlPartnerSessionTask({ ...currentTask, requestId: "retired-topic-resume", action: contract.PartnerSessionTaskAction.RESUME }))
+          .rejects.toMatchObject({ code: Code.FailedPrecondition });
+        expect(() => f.tasks.stop(f.parent, task.id, "canonical-tool-cancel", "cancel", () => undefined)).toThrow("authorized conversation");
+      }
+      const cancelled = await client.controlPartnerSessionTask({ ...currentTask, requestId: "human-cancel", action: contract.PartnerSessionTaskAction.CANCEL });
+      expect(cancelled.task?.status).toBe(contract.PartnerSessionTaskStatus.CANCELLED);
       const unauthenticated = createClient(contract.PartnerService, createConnectTransport({ baseUrl, httpVersion: "1.1" }));
       await expect(unauthenticated.listPartnerSessions({ partnerId: f.partner.id })).rejects.toMatchObject({ code: Code.Unauthenticated });
+      if (origin === "retired topic") {
+        const execution = f.tasks.list(f.partner.id).find(row => row.id === task.id)!.execution;
+        expect(f.store.findOperation(`${task.id}:result:${execution}`)).toBeUndefined();
+        expect(f.primary.inputs.filter(input => input.context.sessionId === f.parent)).toHaveLength(0);
+        expect(f.store.getOperation("partner-task-client:human-cancel")).toMatchObject({ status: "completed", response: { taskId: task.id, sessionId: task.sessionId } });
+      }
     } finally { await server.close(); }
   });
   it("hands off a canonical Partner after a generated authenticated HTTP profile change and publishes the durable boundary", async () => {
@@ -899,11 +950,15 @@ describe("Partner independent Session tasks", () => {
     } finally { abort.abort(); await server.close(); }
   });
 });
-async function fixture(streamDelayMs = 30_000, appDefaultModel?: () => SessionRuntimeProfile | undefined) {
+async function fixture(streamDelayMs = 30_000, appDefaultModel?: () => SessionRuntimeProfile | undefined, primaryAdapterKind?: "pi") {
   const root = mkdtempSync(join(tmpdir(), "joko-session-task-")), managed = join(root, "managed"), project = join(root, "project"); mkdirSync(managed); mkdirSync(project);
   const store = new OperationalStore(join(managed, "operational.db")), partnerStore = new PartnerStore(join(managed, "partners.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(managed, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] }); await artifacts.initialize();
   const primary = new RecordedAdapter({ ...profile, streamDelayMs }), secondary = new RecordedAdapter({ ...profile, streamDelayMs, id: "task-secondary" }); let tasks!: PartnerSessionTaskManager;
+  if (primaryAdapterKind) {
+    const describe = primary.describe.bind(primary);
+    vi.spyOn(primary, "describe").mockImplementation(async () => ({ ...await describe(), adapterKind: primaryAdapterKind }));
+  }
   const host = new SessionHost(store, artifacts, [primary, secondary], { partnerSessionPaused: sessionId => partnerStore.isPartnerSessionPaused(sessionId) || tasks?.isHeld(sessionId) === true,
     partnerSessionRestarting: sessionId => partnerStore.isPartnerSessionRestarting(sessionId),
     partnerSessionRetiring: sessionId => partnerStore.isPartnerSessionRetiring(sessionId) || tasks?.isRetiring(sessionId) === true,

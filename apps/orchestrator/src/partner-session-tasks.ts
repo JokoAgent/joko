@@ -356,10 +356,29 @@ export class PartnerSessionTaskManager {
   }
 
   stop(sessionId: string, id: string, operationId: string, mode: "cancel" | "pause" | "request-stop", assertCaller: () => void) {
-    this.#owned(sessionId, id);
+    const readOwned = () => this.#owned(sessionId, id);
+    readOwned();
+    return this.#stop(id, operationId, mode, readOwned, assertCaller);
+  }
+
+  /** Called by authenticated Partner management for its exact original topic task. */
+  cancelTopicFromManagement(canonicalSessionId: string, original: PartnerSessionTaskRecord, operationId: string, assertCaller: () => void) {
+    const readOwned = () => {
+      const task = this.#read(original.id), profile = this.partners.canonicalCaller(canonicalSessionId);
+      if (task.partnerId !== profile.id || task.topicOperationId === undefined || task.topicOperationId !== original.topicOperationId
+        || task.parentSessionId !== original.parentSessionId || task.sessionId !== original.sessionId || task.execution !== original.execution
+        || (this.#privateParentId(task, profile) !== task.parentSessionId
+          && !this.partners.isRetiredIndependentTaskTopic(profile, task.parentSessionId, task.topicOperationId))) throw changed();
+      return task;
+    };
+    return this.#stop(original.id, operationId, "cancel", readOwned, assertCaller, true);
+  }
+
+  #stop(id: string, operationId: string, mode: "cancel" | "pause" | "request-stop",
+    readOwned: () => PartnerSessionTaskRecord, assertCaller: () => void, allowRetiredTopic = false) {
     return this.#serial(id, async () => {
       assertCaller();
-      const owned = this.#owned(sessionId, id);
+      const owned = readOwned();
       const prior = this.store.findOperation(operationId);
       if (prior?.kind === CANCEL_OPERATION) {
         const body = prior.body as { taskId: string; sessionId: string; status: CancellationStatus };
@@ -373,7 +392,7 @@ export class PartnerSessionTaskManager {
         if ((queuePause.body as { sessionId: string }).sessionId !== owned.sessionId) throw invalid("This stop identity belongs to another task.");
         return this.#reconcile(id);
       }
-      const task = await this.#reconcile(id); this.#assertTaskSession(task);
+      const task = await this.#reconcile(id); this.#assertTaskSession(task, allowRetiredTopic);
       if (!isActive(task.status) && task.status !== "unknown" && task.control === "active") return task;
       if (mode === "request-stop") {
         if (task.control !== "active") return task;
@@ -388,7 +407,10 @@ export class PartnerSessionTaskManager {
         } catch { throw new PartnerSessionTaskError("STOP_UNCONFIRMED", "The stop request is unconfirmed. Inspect the same execution before another control action."); }
         return this.#reconcile(id);
       }
-      if (mode === "cancel") return this.#cancel(task, operationId, "cancelled", assertCaller);
+      if (mode === "cancel") {
+        const assertOwner = allowRetiredTopic ? () => { assertCaller(); readOwned(); } : assertCaller;
+        return this.#cancel(task, operationId, "cancelled", assertOwner, allowRetiredTopic);
+      }
       if (task.control === "cancelling") return task;
       return this.#pause(task, operationId, assertCaller);
     });
@@ -452,11 +474,12 @@ export class PartnerSessionTaskManager {
       return task;
     }
   }
-  async #cancel(task: PartnerSessionTaskRecord, operationId: string, status: CancellationStatus, assertCurrent: () => void) {
+  async #cancel(task: PartnerSessionTaskRecord, operationId: string, status: CancellationStatus, assertCurrent: () => void,
+    allowRetiredTopic = status === "timed-out") {
     const { sessionId, execution } = task;
     if (!sessionId) throw invalid("The task Session is unconfirmed.");
     const receipt = { taskId: task.id, sessionId, execution, status };
-    const assertOwner = () => { assertCurrent(); this.#assertTaskSession(task, status === "timed-out"); };
+    const assertOwner = () => { assertCurrent(); this.#assertTaskSession(task, allowRetiredTopic); };
     const claim = this.store.claimDeferredEffectOperation({
       id: operationId, kind: CANCEL_OPERATION, body: receipt
     }, () => {

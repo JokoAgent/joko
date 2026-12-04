@@ -23,15 +23,27 @@ export function createPartnerSessionTaskControl(manager: PartnerSessionTaskManag
     if (![contract.PartnerSessionTaskAction.PAUSE, contract.PartnerSessionTaskAction.RESUME, contract.PartnerSessionTaskAction.CANCEL].includes(request.action)) throw new ConnectError("A valid task action is required.", Code.InvalidArgument);
     try {
       return await manager.partners.runOwnedManagement(request.partnerId, revision, async () => {
-        const profile = manager.partners.getPartner(request.partnerId), sessionId = profile.canonicalSessionId!;
+        const profile = manager.partners.getPartner(request.partnerId), canonicalSessionId = profile.canonicalSessionId!;
         const setting = manager.store.getSetting<PartnerSessionTaskRecord>("service", "partner.session-tasks", request.taskId);
         if (setting.revision !== taskRevision || setting.value.partnerId !== profile.id) throw new ConnectError("The independent task changed. Refresh before continuing.", Code.Aborted);
+        const topicOperationId = setting.value.topicOperationId;
+        const sessionId = topicOperationId === undefined ? canonicalSessionId : setting.value.parentSessionId;
+        const cancelTopic = topicOperationId !== undefined && request.action === contract.PartnerSessionTaskAction.CANCEL;
         const assertCurrent = () => {
           authenticate(context);
-          if (manager.partners.canonicalCaller(sessionId).revision !== revision) throw new ConnectError("The Partner changed.", Code.Aborted);
+          const current = manager.partners.canonicalCaller(canonicalSessionId);
+          if (current.id !== profile.id || current.revision !== revision) throw new ConnectError("The Partner changed.", Code.Aborted);
+          if (topicOperationId !== undefined && !cancelTopic) {
+            const topic = manager.partners.independentTaskTopic(sessionId);
+            if (topic?.operationId !== topicOperationId || topic.profile.id !== profile.id) {
+              throw new ConnectError("The task's original topic changed.", Code.FailedPrecondition);
+            }
+          }
         };
+        assertCurrent();
         const operationId = `partner-task-client:${request.requestId}`;
-        const task = request.action === contract.PartnerSessionTaskAction.RESUME
+        const task = cancelTopic ? await manager.cancelTopicFromManagement(canonicalSessionId, setting.value, operationId, assertCurrent)
+          : request.action === contract.PartnerSessionTaskAction.RESUME
           ? await manager.message(sessionId, request.taskId, operationId, { mode: "resume" }, assertCurrent)
           : await manager.stop(sessionId, request.taskId, operationId, request.action === contract.PartnerSessionTaskAction.PAUSE ? "pause" : "cancel", assertCurrent);
         assertCurrent(); return create(contract.ControlPartnerSessionTaskResponseSchema, { task: toProtoSessionTask(manager, task) });
