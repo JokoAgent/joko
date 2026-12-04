@@ -403,7 +403,7 @@ import {
   showDesktopRemoteDesktopPermissionGuide
 } from "./remote-desktop-main.js";
 import { createDesktopRemoteDesktopControllerDirectory } from "./remote-desktop-controller-directory.js";
-import { desktopRemoteDesktopWindowsHost, type DesktopRemoteDesktopWindowsSupport } from "./remote-desktop-windows-host.js";
+import { desktopRemoteDesktopWindowsHost, verifyPackagedWindowsUpdatePublisher, type DesktopRemoteDesktopWindowsSupport } from "./remote-desktop-windows-host.js";
 import type { DesktopRemoteDesktopHost } from "./remote-desktop-host.js";
 import { createDesktopRemoteDesktopUdpRetirement } from "./remote-desktop-udp-retirement.js";
 import {
@@ -7443,6 +7443,7 @@ async function initializeDesktopUpdateService(): Promise<void> {
       removeUpdateDownloadedListener: (listener) =>
         nativeAutoUpdater.removeListener("update-downloaded", listener as never)
     }, {
+      ...(process.platform !== "win32" ? {} : { verifyWindowsInstaller: verifyPackagedWindowsUpdatePublisher }),
       ...(appImage === undefined ? {} : { linuxAppImage: {
         installation: appImage,
         relaunch: path => Boolean(app.relaunch({ execPath: path, args: process.argv.slice(1) }))

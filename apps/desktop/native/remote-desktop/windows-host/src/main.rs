@@ -173,6 +173,17 @@ fn run() -> Staged<()> {
             let installation = bundled()?;
             service::elevate_staged_uninstall(&installation)
         }
+        Some("--verify-update-publisher") if args.len() == 4 => {
+            let pid = args[1]
+                .parse::<u32>()
+                .map_err(|_| Failure::new(Step::Args, 0))?;
+            let caller = process(pid).stage(Step::ClientIdentity)?;
+            let main = image(caller.0).stage(Step::ClientIdentity)?;
+            if !security::is_packaged_main_image(&main, &bundled()?.install) {
+                return refuse(Step::ClientIdentity);
+            }
+            service::verify_update_publisher(&main, Path::new(&args[2]), &args[3])
+        }
         Some("--status") if args.len() == 1 => {
             let status = match bundled() {
                 Ok(installation) if service::pid(&installation.service()).is_ok() => {

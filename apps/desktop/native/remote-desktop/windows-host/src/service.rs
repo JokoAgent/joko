@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     io::{self, BufRead, Write},
     mem, ptr,
+    os::windows::process::CommandExt,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex,
@@ -415,6 +416,53 @@ pub fn elevate_staged_uninstall(installation: &Installation) -> Staged<()> {
     let script =
         powershell_uninstall_script(&scm, &installation.staged, &installation.service(), &legacy);
     run_elevated_powershell(&script)
+}
+
+pub fn verify_update_publisher(
+    main: &std::path::Path,
+    installer: &std::path::Path,
+    version: &str,
+) -> Staged<()> {
+    if !installer.is_absolute()
+        || !installer.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return refuse(Step::Args);
+    }
+    let _main = read_lock(main).stage(Step::ClientIdentity)?;
+    let _installer = read_lock(installer).stage(Step::ProtectedOpen)?;
+    let executable = system_file("WindowsPowerShell\\v1.0\\powershell.exe").stage(Step::ProtectedOpen)?;
+    let mut script = format!(
+        "$ErrorActionPreference='Stop'; $env:PSModulePath=Join-Path $PSHOME 'Modules'; $main={}; $installer={}; $version={};",
+        powershell_literal(&main.to_string_lossy()),
+        powershell_literal(&installer.to_string_lossy()),
+        powershell_literal(version),
+    );
+    script.push_str(r#"
+function Get-EmbeddedSigner([string]$path) {
+  $signature = Get-AuthenticodeSignature -LiteralPath $path
+  if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or $null -eq $signature.SignerCertificate) {
+    throw 'The packaged file has no valid embedded signature.'
+  }
+  return $signature.SignerCertificate.Thumbprint
+}
+if ((Get-EmbeddedSigner $main) -ne (Get-EmbeddedSigner $installer)) { exit 1 }
+if ([Diagnostics.FileVersionInfo]::GetVersionInfo($installer).ProductVersion -cne $version) { exit 1 }
+exit 0
+"#);
+    let directory = executable.parent().ok_or(Failure::new(Step::ProtectedOpen, 0))?;
+    let status = std::process::Command::new(&executable)
+        .current_dir(directory)
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &encode_powershell(&script)])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .stage(Step::ProtectedOpen)?;
+    if !status.success() {
+        return refuse(Step::ClientIdentity);
+    }
+    Ok(())
 }
 
 fn run_elevated_powershell(script: &str) -> Staged<()> {
