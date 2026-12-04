@@ -23005,6 +23005,9 @@ async function dispatchMutation(
       if (rawProviderId !== "" && providerId === "") throw invalidArgument("provider_id is invalid");
       if (managedProviderCatalogApplies(dependencies, backendId, providerId || undefined)) {
         const providers = dependencies.providers;
+        if (providerId !== "" && providers.listManaged(backendId).some(entry => entry.provider.id === providerId && !entry.enabled)) {
+          throw new ConnectError("The selected Provider is disabled.", Code.FailedPrecondition);
+        }
         if (!payload.value.automatic && providerId !== "" && providers.canDiscoverProviderModels(backendId, providerId)) {
           let review: ProviderModelWithdrawalReview | undefined;
           return presented(await dependencies.sessionHost.mutate({

@@ -657,6 +657,26 @@ describe("ProviderCatalogManager", () => {
     store.close();
   });
 
+  it("keeps disabled managed providers out of authenticated model discovery", async () => {
+    const { credentials, store } = await fixture();
+    try {
+      const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });
+      providers.initialize();
+      const ticket = credentials.createUploadTicket();
+      credentials.upload(ticket.credentialUploadTicketId, "fixture-discovery-key");
+      const credentialReferenceId = "cred_disabled_discovery";
+      await credentials.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId, credentialReferenceId, displayName: "Discovery fixture", kind: "api_key" });
+      await providers.upsert({ backendId: "pi", kind: "custom_endpoint", displayName: "Disabled discovery", enabled: false,
+        credentialOrigin: "https://models.example.test", credentialBindings: { DISCOVERY_API_KEY: credentialReferenceId },
+        supportsLogin: false, supportsLogout: true, supportsRefresh: false, provider: { id: "disabled-catalog", api: "openai-responses",
+          baseUrl: "https://models.example.test/v1", apiKeyEnv: "DISCOVERY_API_KEY", models: [{ id: "existing" }] } });
+      const outbound = vi.fn<typeof fetch>();
+      expect(providers.canDiscoverProviderModels("pi", "disabled-catalog")).toBe(false);
+      await expect(providers.discoverProviderModels("pi", "disabled-catalog", outbound)).rejects.toBeInstanceOf(Error);
+      expect(outbound).not.toHaveBeenCalled();
+    } finally { store.close(); }
+  });
+
   it.each(["openai-responses", "google-generative-ai", "anthropic-messages"] as const)("shows newly discovered direct Pi text models from %s by default", async api => {
     const { credentials, store } = await fixture();
     const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });

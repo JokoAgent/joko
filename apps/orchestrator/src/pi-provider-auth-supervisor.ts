@@ -313,6 +313,7 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
 
   supportsModelRefresh(providerId: string): boolean {
     if (this.#closed || this.#runtime === undefined) return false;
+    if (this.#managedModelRefreshDisabled(providerId)) return false;
     if (this.#providers.canDiscoverProviderModels(this.#backendId, providerId)) return true;
     return this.#supportsAutomaticModelRefresh(providerId);
   }
@@ -970,6 +971,7 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
     providerId: string,
     automatic: boolean
   ): Promise<{ readonly added: number; readonly activate: boolean } | undefined> {
+    if (this.#managedModelRefreshDisabled(providerId)) return undefined;
     const existing = this.#modelRefreshFlights.get(providerId);
     if (existing !== undefined) {
       if (automatic || existing.forced) return existing.promise;
@@ -1024,6 +1026,10 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
 
   #supportsAutomaticModelRefresh(providerId: string): boolean {
     return typeof this.#runtime?.getProvider(providerId)?.refreshModels === "function";
+  }
+
+  #managedModelRefreshDisabled(providerId: string): boolean {
+    return this.#providers.listManaged(this.#backendId).some(entry => entry.provider.id === providerId && !entry.enabled);
   }
 
   #assertOpen(): void {

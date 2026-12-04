@@ -2061,7 +2061,7 @@ export class ProviderCatalogManager {
   canDiscoverProviderModels(backendId: string, providerId: string): boolean {
     this.#assertInitialized();
     const entry = this.#entries.get(managedProviderKey(backendId, providerId));
-    return entry?.provider.baseUrl !== undefined;
+    return entry?.enabled === true && entry.provider.baseUrl !== undefined;
   }
 
   async discoverProviderModels(
@@ -2074,7 +2074,7 @@ export class ProviderCatalogManager {
     this.#assertInitialized();
     const normalized = managedProviderKey(backendId, providerId);
     const captured = this.#entries.get(normalized);
-    if (captured === undefined || captured.provider.baseUrl === undefined) {
+    if (captured?.enabled !== true || captured.provider.baseUrl === undefined) {
       throw new ProviderModelDiscoveryError("unsafe_endpoint");
     }
     assertAuthorityCurrent?.();
@@ -2087,7 +2087,8 @@ export class ProviderCatalogManager {
       const spec = this.#modelDiscoverySpec(captured);
       const assertCurrent = () => {
         assertAuthorityCurrent?.();
-        if (this.#entries.get(normalized)?.version !== captured.version || this.#modelDiscoveries.get(normalized) !== discovery)
+        const current = this.#entries.get(normalized);
+        if (current?.enabled !== true || current.version !== captured.version || this.#modelDiscoveries.get(normalized) !== discovery)
           throw new Error("Provider configuration changed during model catalog refresh.");
         if (credentialGenerations.some(({ reference, generation }) => {
           const credential = this.#credentials.find(reference);
