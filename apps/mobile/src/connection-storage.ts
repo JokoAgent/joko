@@ -175,6 +175,17 @@ export function createMobileStorage(
     }
   };
 
+  const readProtectedConnection = async (key: string): Promise<string | null> => {
+    await secureAvailable();
+    try { return await secure.getItem(key); }
+    catch {
+      throw new MobileCredentialStorageError(
+        "unavailable",
+        "Protected credential storage could not be read. The saved connection was kept."
+      );
+    }
+  };
+
   const writeEndpointTransport = async (profile: MobileConnectionProfile): Promise<void> => {
     if (profile.transportKind === undefined || profile.transportKind === 'https' || profile.transportKind === 'webrtc') return;
     if (profile.endpointPublicKey === undefined) throw new Error('The selected transport requires a trusted node public key.');
@@ -185,15 +196,7 @@ export function createMobileStorage(
 
   const readCredential = async (profileId: string): Promise<PairedCredential | undefined> => {
     assertLocalId(profileId, "connection profile");
-    await secureAvailable();
-    let raw: string | null;
-    try { raw = await secure.getItem(credentialKey(profileId)); }
-    catch {
-      throw new MobileCredentialStorageError(
-        "unavailable",
-        "Protected credential storage could not be read. The saved connection was kept."
-      );
-    }
+    const raw = await readProtectedConnection(credentialKey(profileId));
     if (raw === null) return undefined;
     try {
       const credential = readCredentialValue(JSON.parse(raw));
@@ -272,9 +275,11 @@ export function createMobileStorage(
 
   return {
     readConnectionEntries: profile => serialized(async () => {
-      const owner = entryOwner(profile); await secureAvailable();
-      const raw = await secure.getItem(`joko.mobile.entries.v1.${profile.profileId}`);
-      return raw === null ? undefined : parseSavedConnectionEntries(JSON.parse(raw), owner);
+      const owner = entryOwner(profile);
+      const raw = await readProtectedConnection(`joko.mobile.entries.v1.${profile.profileId}`);
+      if (raw === null) return undefined;
+      try { return parseSavedConnectionEntries(JSON.parse(raw), owner); }
+      catch { throw new MobileCredentialStorageError("unreadable", "The protected connection entrances are invalid. Pair this Joko node again."); }
     }),
     writeConnectionEntries: (profile, entries) => serialized(async () => {
       const owner = entryOwner(profile); await secureAvailable();
@@ -320,8 +325,7 @@ export function createMobileStorage(
       }
       if (profile.endpointPublicKey === undefined) throw new Error('The selected transport requires a trusted node public key.');
       if (profile.transportKind === 'webrtc') { selectEndpointTransport(profile.origin, profile.endpointPublicKey, 'webrtc'); return; }
-      await secureAvailable();
-      const raw = await secure.getItem(`${transportPrefix}${profile.profileId}`);
+      const raw = await readProtectedConnection(`${transportPrefix}${profile.profileId}`);
       if (raw === null) throw new MobileCredentialStorageError('unreadable', 'The private transport locator is unavailable. Import its trusted invitation again.');
       let parsed: { owner?: unknown; transport?: unknown };
       try { parsed = JSON.parse(raw) as typeof parsed; }

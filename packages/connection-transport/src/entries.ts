@@ -215,7 +215,8 @@ export interface ConnectionEntryStorage {
 }
 export async function resolvePreparedConnection(owner: ConnectionEntryOwner, saved: SavedConnectionEntries,
   readAuthKey: () => Promise<string | undefined>, supported: (kind: EndpointTransportKind) => boolean,
-  signal: AbortSignal, selectedId?: string, save?: (next: SavedConnectionEntries) => Promise<void>) {
+  signal: AbortSignal, selectedId?: string, save?: (next: SavedConnectionEntries) => Promise<void>,
+  onAuthorizationRejected?: (error: unknown) => void) {
   const failures: unknown[] = [];
   let next = saved;
   for (const entry of connectionEntryCandidates(saved, supported, selectedId)) {
@@ -245,6 +246,7 @@ export async function resolvePreparedConnection(owner: ConnectionEntryOwner, sav
       const timedOut = authorizationDeadline.aborted && code === Code.Canceled;
       // Only a transport outage is eligible for fallback. Revocation, malformed
       // replies and trust failures must never be disguised as unavailable routes.
+      if (code === Code.Unauthenticated) onAuthorizationRejected?.(error);
       if (isEndpointTrustError(error) || code === Code.Unauthenticated || code === Code.PermissionDenied
         || !timedOut && !entryTransportUnavailable(error)) throw error;
       failures.push(timedOut ? authorizationDeadline.reason : error);

@@ -2,10 +2,10 @@
 import Foundation
 import Security
 
-// Only already-paired voice connection slots may be read after the first unlock.
+// Only the already-paired connection's credential and routes are available after first unlock.
 enum JokoCarPlayCredentialAccess {
   static func protection(for key: String) -> String? {
-    guard key.range(of: #"\Ajoko\.mobile\.connection-credential\.v1\.[a-zA-Z0-9_-]{1,128}\z"#, options: .regularExpression) != nil else { return nil }
+    guard key.range(of: #"\Ajoko\.mobile\.(?:connection-(?:credential|transport)|entries)\.v1\.[a-zA-Z0-9_-]{1,128}\z"#, options: .regularExpression) != nil else { return nil }
     return kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
   }
 
@@ -60,14 +60,18 @@ enum JokoCarPlayCredentialAccess {
           let carProtection = protection(for: key) else { continue }
         let target = carPlay ? carProtection : kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
         let current = item[kSecAttrAccessible as String] as? String
-        if current == target { foundDevice = true; continue }
+        if current == target {
+          foundDevice = foundDevice || key.hasPrefix("joko.mobile.connection-credential.v1.")
+          continue
+        }
         if !carPlay && current != carProtection { continue }
         // Do not weaken a biometric/passcode policy if a future writer introduces one.
         guard unlocked,
           let current,
           (carPlay ? (current == kSecAttrAccessibleWhenUnlocked as String || current == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String) : current == carProtection),
           isUnconstrainedAccessControl(item[kSecAttrAccessControl as String], accessible: current) else {
-          return false
+          if unlocked { return false }
+          continue
         }
         // Match the primary-key attributes used by expo-secure-store without kSecAttrAccessible
         // in the search query, which can cause SecItemUpdate to miss or fail on iOS.

@@ -1,6 +1,6 @@
 import type { DesktopVoiceCallRecord } from "@joko/contracts";
 import type { CarPlayBinding, CarPlayCaptions } from "./mobile-carplay-native";
-import type { MobilePartnerVoice, MobilePartnerVoiceTransport, VoicePartner } from "./mobile-partner-voice";
+import { MobilePartnerVoiceAccessError, type MobilePartnerVoice, type MobilePartnerVoiceTransport, type VoicePartner } from "./mobile-partner-voice";
 
 type PortResolver = (connected: () => boolean, signal: AbortSignal) => Promise<MobilePartnerVoiceTransport | undefined>;
 
@@ -108,7 +108,16 @@ export class MobilePartnerCarPlay {
       if (selected && !this.voice.active) await this.voice.prepare(port, selected, true);
       if (!current()) return;
       this.#reason = selected ? "" : "noCompanions";
-    } catch { if (!current()) return; this.#partners = []; this.#selected = ""; this.#reason = "connectionFailed"; }
+    } catch (error) {
+      if (!current()) return;
+      this.#partners = []; this.#selected = "";
+      this.#reason = error instanceof MobilePartnerVoiceAccessError ? error.reason : "connectionFailed";
+      if (error instanceof MobilePartnerVoiceAccessError) {
+        const owner = this.#port?.ownerKey;
+        this.#port = undefined;
+        if (owner && this.voice.ownerKey === owner) this.voice.clear();
+      }
+    }
     if (current()) await this.#render();
   }
   async #command(action: string) {
