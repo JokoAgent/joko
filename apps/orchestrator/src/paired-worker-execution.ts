@@ -147,6 +147,7 @@ export function incomingPairedWorker(store: OperationalStore, sessionId: string)
 export class PairedWorkerExecution {
   readonly #active = new Map<string, Promise<unknown>>();
   readonly #runtimeHandoffs: PairedWorkerRuntimeHandoffs;
+  #startupRecovered = false;
   #bridge?: PairedWorkerToolForwarder;
   constructor(readonly nodeId: string, readonly settings: HostedAgentSettings,
     readonly host: Pick<SessionHost, "createServiceSession" | "enqueueServiceInput" | "closeIfActive" | "assertSessionLifecycleIdle">
@@ -154,10 +155,6 @@ export class PairedWorkerExecution {
     readonly forwardDesktop?: (controllerDeviceId: string, desktopDeviceId: string) => PairedWorkerToolForwarder) {
     this.#runtimeHandoffs = new PairedWorkerRuntimeHandoffs(settings, () => host.collaborationRuntimeSources?.() ?? [], binding => this.assertExecution(binding));
     host.setPairedWorkerRuntimeHandoffs?.(this.#runtimeHandoffs);
-    for (const binding of activeIncomingWorkers(settings.store)) {
-      if (binding.state === "opening") this.#closedOpening(binding, binding.open);
-      else this.#runtimeHandoffs.rememberStartup(binding);
-    }
     host.setPairedWorkerQueueGuard?.((item, claiming) => {
       const current = incomingPairedWorker(settings.store, item.sessionId);
       if (!current) return;
@@ -177,6 +174,15 @@ export class PairedWorkerExecution {
         throw new Error("The paired Worker no longer owns this queued input.");
       }
     });
+  }
+
+  recoverAfterBackendStartup(): void {
+    if (this.#startupRecovered) return;
+    for (const binding of activeIncomingWorkers(this.settings.store)) {
+      if (binding.state === "opening") this.#closedOpening(binding, binding.open);
+      else this.#runtimeHandoffs.rememberStartup(binding);
+    }
+    this.#startupRecovered = true;
   }
 
   async resumeModelComputerQueues(refresh: (backendId: string) => Promise<boolean>): Promise<void> {
