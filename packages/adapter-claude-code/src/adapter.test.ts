@@ -437,6 +437,48 @@ describe("ClaudeCodeAdapter", () => {
     } finally { await adapter.dispose(); }
   });
 
+  test("accounts for explicit compaction on its own operation before both later turns", async () => {
+    const sdk = new FakeSdkRuntime({ autoAdmitTurns: false });
+    sdk.queryInitialization = { ...initialization(), commands: [{ name: "compact", description: "Compact", argumentHint: "" }] };
+    const adapter = adapterFor(sdk);
+    try {
+      const base = contextFor();
+      const binding = await adapter.createSession(createInput(), base.context);
+      const nativeId = binding.nativeSessionId!;
+      const query = sdk.queries[0]!;
+      const complete = (sequence: number, reply: string) => {
+        const result = resultMessage(nativeId, { result: reply, totalCostUsd: sequence / 50 });
+        const assistant = assistantMessage(nativeId, randomUUID(), [{ type: "text", text: reply }]);
+        query.push({ ...assistant, message: { ...assistant.message, usage: result.usage } });
+        query.push({ ...result, modelUsage: { "model-a": { ...result.modelUsage["model-a"],
+          inputTokens: 10 * sequence, outputTokens: 5 * sequence, cacheReadInputTokens: 2 * sequence, cacheCreationInputTokens: sequence } } });
+      };
+      const turn = async (sequence: number) => {
+        const bound = contextFor(binding, { operationId: `metered-turn-${sequence}` });
+        const admitted = adapter.send(textPrompt(`Input ${sequence}`), bound.context);
+        await eventually(() => query.receivedInputs.length === sequence);
+        query.push(systemInit(nativeId));
+        await admitted;
+        complete(sequence, `Reply ${sequence}`);
+        await eventually(() => bound.events.some(event => event.type === "done"));
+        return bound.events.find(event => event.type === "usage");
+      };
+      expect(await turn(1)).toMatchObject({ usage: { totalTokens: 18, cost: 0.02, nativeAccounting: { costComplete: true } } });
+
+      const compact = contextFor(binding, { operationId: "metered-explicit-compact" });
+      const confirmation = adapter.compact(undefined, compact.context);
+      await eventually(() => query.receivedInputs.length === 2);
+      query.push(systemInit(nativeId));
+      query.push({ type: "system", subtype: "compact_boundary", session_id: nativeId, uuid: randomUUID(),
+        compact_metadata: { trigger: "manual", pre_tokens: 12_000, post_tokens: 2_000 } });
+      complete(2, "Compacted");
+      await expect(confirmation).resolves.toBe("compacted");
+      expect(compact.events).toEqual([expect.objectContaining({ type: "usage", usage: expect.objectContaining({ totalTokens: 36, cost: 0.04 }) })]);
+      expect(await turn(3)).toMatchObject({ usage: { totalTokens: 54, cost: 0.06, nativeAccounting: { costComplete: true } } });
+      expect(await turn(4)).toMatchObject({ usage: { totalTokens: 72, cost: 0.08, nativeAccounting: { costComplete: true } } });
+    } finally { await adapter.dispose(); }
+  });
+
   test("keeps native system compaction unknown when a null status and Result lack a terminal receipt", async () => {
     const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
     const adapter = adapterFor(runtime);
