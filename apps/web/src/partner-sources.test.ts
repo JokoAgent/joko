@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { EndpointTrustError } from "@joko/connection-transport/trust";
 import type { GatewayCallbacks, OrchestratorGateway } from "./gateway.js";
 import { emptySnapshot, type AppSnapshot, type ConnectionProfile, type PartnerProfileView, type PartnerSessionView } from "./model.js";
 import { PartnerSourceDirectory, parsePartnerSourceCache, partnerSourceKey, partnerSourceRows, validatePartnerSourceSession } from "./partner-sources.js";
@@ -28,6 +29,21 @@ describe("independent Partner source directory", () => {
     expect(view.connections).toEqual([{ profileId: first.id, options: { snapshotOnly: true } }, { profileId: second.id, options: { snapshotOnly: true } }]);
     const resolved = await view.directory.resolve(partnerSourceKey(second), "same-partner", new AbortController().signal);
     expect(resolved.session.id).toBe("session-node-b");
+    view.directory.dispose();
+  });
+  it("clears a source's cached cards and leaves its credential unread when endpoint proof fails", async () => {
+    const view = fixture();
+    const saved = { ...first, origin: "http://192.168.10.2:3030", endpointPublicKey: `ed25519:${"a".repeat(64)}` };
+    const key = partnerSourceKey(saved);
+    view.directory.sync([saved]);
+    await view.directory.refresh(key);
+    expect(view.directory.getSources()[0]).toMatchObject({ status: "online", rows: [{ id: "same-partner" }] });
+    view.probe.mockRejectedValueOnce(new EndpointTrustError());
+    view.readAuthKey.mockClear();
+    await view.directory.refresh(key);
+    expect(view.readAuthKey).not.toHaveBeenCalled();
+    expect(view.directory.getSources()[0]).toMatchObject({ status: "identityMismatch", rows: [] });
+    expect(localStorage.getItem("joko.partner-source.v1." + key)).toBeNull();
     view.directory.dispose();
   });
   it("keeps only the failed source's display shard while the other source updates and clears revoked identities", async () => {
@@ -177,8 +193,12 @@ function fixture() {
   const revokedOwners = new Set<string>(), failedSnapshots = new Set<string>(), pendingSnapshots = new Map<string, Promise<void>>(), ownerReads: string[] = [];
   const connections: { profileId: string; options: unknown }[] = [], partnerReads = vi.fn(), avatarReads = vi.fn();
   const readAuthKey = vi.fn(async (profile: ConnectionProfile) => { order.push("secret:" + profile.serverId); return "private-auth-key"; });
+  const probe = vi.fn(async (owner: ConnectionProfile) => {
+    order.push("probe:" + owner.serverId);
+    return { serverId: identityMismatch.has(owner.id) ? "changed" : owner.serverId };
+  });
   const directory = new PartnerSourceDirectory({ storage: localStorage, publish: vi.fn(), readAuthKey,
-    probe: async origin => { const owner = origin === first.origin ? first : second; order.push("probe:" + owner.serverId); return { serverId: identityMismatch.has(owner.id) ? "changed" : owner.serverId }; },
+    probe,
     createGateway: (owner, _secret, callbacks: GatewayCallbacks) => {
       const snapshot = ownerSnapshot(owner);
       const partner = () => ({ ...profile(owner), displayName: names.get(owner.id) ?? "Partner on " + owner.name,
@@ -191,7 +211,7 @@ function fixture() {
           return { partners: large.has(owner.id) ? Array.from({ length: 201 }, (_, index) => ({ ...partner(), id: "partner-" + index })) : [partner()], directory: {} }; }
       } as unknown as OrchestratorGateway;
     } });
-  return { directory, order, readAuthKey, names, failedReads, revoked, identityMismatch, large, images, pendingReads, connections, ownerReads, revokedOwners, failedSnapshots, pendingSnapshots, partnerReads, avatarReads };
+  return { directory, order, probe, readAuthKey, names, failedReads, revoked, identityMismatch, large, images, pendingReads, connections, ownerReads, revokedOwners, failedSnapshots, pendingSnapshots, partnerReads, avatarReads };
 }
 function profile(owner: ConnectionProfile): PartnerProfileView { return { id: "same-partner", revision: 1n, profileVersion: 1n, displayName: "Partner", description: "", avatar: "orbit", identitySource: "private identity", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-" + owner.serverId, canonicalSessionId: "session-" + owner.serverId,
   capabilities: { permissionMode: "ask", planMode: false, modelChain: [] }, usesDirectoryDefaults: true, createdAt: 1, updatedAt: 1,
