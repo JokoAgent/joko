@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { CredentialManager, ProviderCatalogManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
+import { cleanSetupCredentialJournal } from "./setup-credential-exchange.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -28,7 +29,7 @@ async function fixture(now = 1_800_000_000_000) {
   });
   await credentials.initialize();
   const store = new OperationalStore(join(root, "orchestrator.db"), { now: () => now });
-  return { root, credentials, store, now };
+  return { root, vault, credentials, store, now };
 }
 
 describe("CredentialManager", () => {
@@ -146,6 +147,54 @@ describe("CredentialManager", () => {
       await expect(credentials.commitNewManagedUpload({ ...input, credentialUploadTicketId: other.credentialUploadTicketId })).rejects.toThrow("does not authorize");
       await expect(credentials.commitUpload({ credentialUploadTicketId: other.credentialUploadTicketId,
         kind: "api_key", providerId: "provider-owner", displayName: "Provider", connectionId: "owner" })).resolves.toMatchObject({ configured: true });
+    } finally { store.close(); }
+  });
+
+  it("publishes only the credential with a committed receiving receipt and retires an expired pending slot", async () => {
+    const { credentials, store, vault, root, now } = await fixture();
+    const storagePath = join(root, "credential-records.json");
+    const scopes = { sourceScope: "test-setup-exports", destinationScope: "test-setup-imports", managedDestination: true } as const;
+    const stage = async (reference: string, digest: string) => {
+      const input = { credentialReferenceId: reference, kind: "api_key" as const, displayName: "Setup fixture",
+        expectedSecret: undefined, secret: "approved-fixture-credential", setupTransfer: { digest, assertCurrent: () => undefined } };
+      credentials.reserveManagedSecret(input);
+      await expect(credentials.compareAndSetManagedSecret(input)).resolves.toBe(true);
+      expect(credentials.find(reference)).toBeUndefined();
+      expect(() => credentials.resolve(reference)).toThrow("Credential reference does not exist.");
+      return input;
+    };
+    try {
+      const published = await stage("setup-image", "a".repeat(64));
+      const expired = await stage("setup-plugin", "b".repeat(64));
+      const saved = async () => JSON.parse(await readFile(storagePath, "utf8")) as {
+        records: Array<{ credentialReferenceId: string; sealed: unknown }>
+      };
+      const originalSeal = (await saved()).records.find(record => record.credentialReferenceId === published.credentialReferenceId)?.sealed;
+      store.setSetting("service", scopes.destinationScope, "published", {
+        offer: "receiving-receipt", expiresAt: now + 60_000, applied: true,
+        envelopeDigest: published.setupTransfer.digest, managedCredentialReference: published.credentialReferenceId
+      });
+      store.setSetting("service", scopes.destinationScope, "expired", {
+        offer: "receiving-receipt", expiresAt: now - 1, applied: false,
+        envelopeDigest: expired.setupTransfer.digest, managedCredentialReference: expired.credentialReferenceId
+      });
+
+      const reopened = new CredentialManager({ vault, storagePath, now: () => now });
+      await reopened.initialize();
+      expect(reopened.find(published.credentialReferenceId)).toBeUndefined();
+      expect(reopened.setupTransferSlotStatus(expired.credentialReferenceId)).toBe("occupied");
+      const host = { vault, credentials: reopened, store, serverId: "receiving-node" };
+      await cleanSetupCredentialJournal(host, scopes, now);
+      expect(reopened.resolve(published.credentialReferenceId)).toBe(published.secret);
+      expect(originalSeal).toBeDefined();
+      expect((await saved()).records.find(record => record.credentialReferenceId === published.credentialReferenceId)?.sealed)
+        .toEqual(originalSeal);
+      expect(reopened.setupTransferSlotStatus(expired.credentialReferenceId)).toBe("empty");
+      reopened.reserveManagedSecret(expired);
+      await expect(reopened.compareAndSetManagedSecret({ ...expired, setupTransfer: undefined, secret: "new-fixture-credential" }))
+        .resolves.toBe(true);
+      await cleanSetupCredentialJournal(host, scopes, now);
+      expect(reopened.resolve(expired.credentialReferenceId)).toBe("new-fixture-credential");
     } finally { store.close(); }
   });
 

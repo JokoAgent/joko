@@ -229,28 +229,30 @@ it.each([
     const sealed = (await requester.clients.settings.requestSetupBuiltinCredentialTransfer({ offer })).sealed!;
     expect(Buffer.from(sealed.ciphertext).includes(sourceSecret)).toBe(false);
     const vault = destination.application.credentials!, write = vault.compareAndSetManagedSecret.bind(vault);
-    let ref = "", generation: string | undefined;
+    let ref = "";
     const lostWrite = vi.spyOn(vault, "compareAndSetManagedSecret").mockImplementationOnce(async input => {
       expect(await write(input)).toBe(true);
       ref = input.credentialReferenceId;
-      generation = vault.find(ref)?.generation;
       throw new Error("The image credential write acknowledgement was lost.");
     });
     try { await expect(receiver.clients.settings.applySetupBuiltinCredentialTransfer({ transferId, sealed })).rejects.toBeDefined(); }
     finally { lostWrite.mockRestore(); }
     expect(ref).toMatch(/^cred_surface_/u);
-    expect(generation).toBeTruthy();
+    expect(vault.find(ref)).toBeUndefined();
+    expect(() => vault.resolve(ref)).toThrow("Credential reference does not exist.");
+    expect((await readCredential(receiver)).saved).toBe(false);
     expect((await receiver.clients.settings.listSetupBuiltinCredentialTransfers({})).received).toEqual([]);
     const rootDirectory = destination.rootDirectory;
     await destination.close({ removeRoot: false });
     destination = await RealPiSystemFixture.start({ rootDirectory });
     const reopened = { ...receiver, clients: destination.clients(receiver.authKey) }, settings = reopened.clients.settings;
     expect((await settings.listSetupBuiltinCredentialTransfers({})).pending).toMatchObject([{ transferId, displayName: credential.displayName }]);
+    expect(destination.application.credentials!.find(ref)).toBeUndefined();
     const resumed = await settings.resumeSetupCredentialTransfer({ kind: contract.SetupCredentialTransferKind.BUILTIN, transferId });
     expect(resumed.receipt).toMatchObject({ transferId, itemId: String(kind) });
     const receipt = await settings.applySetupBuiltinCredentialTransfer({ transferId, sealed });
     expect(receipt).toMatchObject({ transferId, kind });
-    expect(destination.application.credentials!.find(ref)?.generation).toBe(generation);
+    expect(destination.application.credentials!.find(ref)?.configured).toBe(true);
     expect(destination.application.credentials!.resolve(ref)).toBe(sourceSecret);
     expect((await reopened.clients.backend.getProvider(target)).provider?.credentialSurfaces).toEqual(
       expect.arrayContaining([expect.objectContaining({ surfaceId: target.surfaceId, configured: true })]));

@@ -94,7 +94,7 @@ export class SetupPluginCredentialTransferOwner {
       const current = slots(host, subject);
       if (current.length !== 1) throw new ConnectError("The exact receiving plugin credential field is unavailable.", Code.FailedPrecondition);
       const slot = current[0]!;
-      if (slot.credential && (importDigest === undefined || !host.credentials.ownsSetupTransferWrite(slot.reference, importDigest))) {
+      if (host.credentials.setupTransferSlotStatus(slot.reference, importDigest) === "occupied") {
         throw new ConnectError("The receiving plugin already has a credential for this field.", Code.AlreadyExists);
       }
       return slot;
@@ -103,6 +103,7 @@ export class SetupPluginCredentialTransferOwner {
       purpose: "setup-plugin-credentials",
       sourceScope: "setup-plugin-credential-exports",
       destinationScope: "setup-plugin-credential-imports",
+      managedDestination: true,
       createOffer: (fields, credential) => create(OFFER, { ...fields, credential }),
       subject: offer => offer.credential,
       validateSubject: reviewedCredential,
@@ -156,9 +157,8 @@ export class SetupPluginCredentialTransferOwner {
         assertCurrent();
         const reference = host.catalog.reserveImportedNetworkCredential(slot.extensionId, slot.revision, subject.fieldKey, secret.kind);
         if (reference !== slot.reference) throw new ConnectError("The receiving plugin field changed.", Code.FailedPrecondition);
-        if (!await host.credentials.compareAndSetManagedSecret({ credentialReferenceId: reference, kind: secret.kind,
-          displayName: slot.hint.displayName, secret: secret.value, expiresAt: secret.expiresAt, expectedSecret: undefined,
-          setupTransfer: { digest: control.importDigest, assertCurrent } })) {
+        if (!await control.stageManagedCredential({ credentialReferenceId: reference, kind: secret.kind,
+          displayName: slot.hint.displayName, secret: secret.value, expiresAt: secret.expiresAt, assertCurrent })) {
           throw new ConnectError("The receiving plugin already has a credential for this field.", Code.AlreadyExists);
         }
         assertCurrent();

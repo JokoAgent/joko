@@ -74,7 +74,7 @@ export class SetupBuiltinCredentialTransferOwner {
     function receivingSlot(subject: contract.SetupBuiltinCredential, importDigest?: string) {
       const current = resolveSurface(host, subject.kind, subject.backendId);
       if (!current) throw new ConnectError("The receiving image credential surface is unavailable.", Code.FailedPrecondition);
-      if (current.credential && (importDigest === undefined || !host.credentials.ownsSetupTransferWrite(current.credentialReferenceId, importDigest))) {
+      if (host.credentials.setupTransferSlotStatus(current.credentialReferenceId, importDigest) === "occupied") {
         throw new ConnectError("The receiving image credential is already configured.", Code.AlreadyExists);
       }
       return current;
@@ -83,6 +83,7 @@ export class SetupBuiltinCredentialTransferOwner {
       purpose: "setup-builtin-credentials",
       sourceScope: "setup-builtin-credential-exports",
       destinationScope: "setup-builtin-credential-imports",
+      managedDestination: true,
       createOffer: (fields, credential) => create(OFFER, { ...fields, credential }),
       subject: offer => offer.credential,
       validateSubject: reviewedCredential,
@@ -130,15 +131,14 @@ export class SetupBuiltinCredentialTransferOwner {
             throw new ConnectError("The receiving image credential surface changed.", Code.FailedPrecondition);
           }
         };
-        if (!await host.credentials.compareAndSetManagedSecret({ credentialReferenceId, kind: "api_key", providerId: provider.providerId,
-          displayName, secret: secret.value, expiresAt: secret.expiresAt, expectedSecret: undefined,
-          setupTransfer: { digest: control.importDigest, assertCurrent } })) {
+        if (!await control.stageManagedCredential({ credentialReferenceId, kind: "api_key", providerId: provider.providerId,
+          displayName, secret: secret.value, expiresAt: secret.expiresAt, assertCurrent })) {
           throw new ConnectError("The receiving image credential is already configured.", Code.AlreadyExists);
         }
         assertCurrent();
         control.commitCatalog(() => undefined);
-        await host.refresh();
-      }
+      },
+      afterCommit: () => host.refresh()
     });
   }
 
