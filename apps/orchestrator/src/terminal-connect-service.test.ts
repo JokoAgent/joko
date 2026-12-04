@@ -5,7 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
-import { TerminalError, TerminalProvider, type TerminalPty, type TerminalProviderOptions } from "@joko/tool-terminal";
+import { TerminalError, TerminalProvider, type TerminalDescriptor, type TerminalPty, type TerminalProviderOptions } from "@joko/tool-terminal";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTerminalConnectService } from "./terminal-connect-service.js";
 
@@ -14,6 +14,33 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
 describe("TerminalService authority and volatile transport", () => {
+  it("keeps accepting terminal starts beyond the old lifetime cap and remembers a closed original request", async () => {
+    const f = await fixture();
+    let active: TerminalDescriptor | undefined;
+    let generation = 0;
+    const start = vi.spyOn(f.provider, "create").mockImplementation(async (input, _signal, beforeSpawn) => {
+      beforeSpawn?.();
+      const timestamp = new Date(0).toISOString();
+      active = { id: input.id, sessionId: input.sessionId, targetId: input.targetId, generation: ++generation,
+        status: "running", exitConfirmed: false, shellId: "fixture", shellLabel: "Fixture", cwd: input.workspaceRoot,
+        cols: 80, rows: 24, createdAt: timestamp, updatedAt: timestamp };
+      return active;
+    });
+    vi.spyOn(f.provider, "list").mockImplementation(() => active === undefined ? [] : [active]);
+    vi.spyOn(f.provider, "close").mockImplementation(async () => { active = undefined; });
+    const request = (index: number) => create(contract.CreateTerminalRequestSchema, {
+      sessionId: "task", requestId: `normal-terminal-${index}`, initialPalette: palette
+    });
+    for (let index = 0; index <= 4096; index += 1) {
+      const { terminal } = await f.service.createTerminal(request(index), f.context);
+      await f.service.closeTerminal(create(contract.CloseTerminalRequestSchema, {
+        sessionId: "task", terminalId: terminal!.id, generation: terminal!.generation
+      }), f.context);
+    }
+    await expect(f.service.createTerminal(request(0), f.context)).rejects.toMatchObject({ code: Code.NotFound });
+    expect(start).toHaveBeenCalledTimes(4097);
+  }, 30_000);
+
   it("checks task read and mutation authority before accessing the terminal provider", async () => {
     const authorizeSession = vi.fn((_context: HandlerContext, _sessionId: string, mutate: boolean) => {
       throw new ConnectError("Task is private.", mutate ? Code.FailedPrecondition : Code.PermissionDenied);
@@ -444,12 +471,14 @@ async function fixture(options: Pick<TerminalProviderOptions, "resolveRemoteRunt
   const listeners = new Set<() => void>();
   let authorized = true;
   let effectiveRoot = root;
+  let cleanupService: (() => void) | undefined;
   const service = createTerminalConnectService({ terminals: provider, store, effectiveTarget: () => ({ workspaceRoot: effectiveRoot }),
     authenticate: (context) => { if (!authorized) throw new ConnectError("Connection revoked.", Code.Unauthenticated); return { id: (context as HandlerContext & { connectionId?: string }).connectionId ?? "connection" }; },
     onRevoked: (_id, listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    registerCleanup: (callback) => { cleanupService = callback; },
     ...(authorizeSession === undefined ? {} : { authorizeSession }),
     ...(isSessionMutationBlocked === undefined ? {} : { isSessionMutationBlocked }) });
-  cleanups.push(async () => { await provider.dispose(); store.close(); await rm(root, { recursive: true, force: true }); });
+  cleanups.push(async () => { cleanupService?.(); await provider.dispose(); store.close(); await rm(root, { recursive: true, force: true }); });
   return { root, store, ptys, spawn, provider, service, listeners, scope: { sessionId: "task", targetId: "target", workspaceRoot: root },
     context: { signal: new AbortController().signal } as HandlerContext,
     setEffectiveRoot: (value: string) => { effectiveRoot = value; },
