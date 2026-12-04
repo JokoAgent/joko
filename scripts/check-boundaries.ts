@@ -67,7 +67,7 @@ export interface BoundaryCheckOptions {
 }
 
 const CLIENT_PACKAGES = new Set(["@joko/web", "@joko/mobile", "@joko/desktop"]);
-const BACKEND_ONLY_THIRD_PARTY_DEPENDENCIES = new Set([
+export const BACKEND_ONLY_THIRD_PARTY_DEPENDENCIES = new Set([
   "better-sqlite3",
   "@earendil-works/pi-coding-agent",
   "@openai/codex-sdk",

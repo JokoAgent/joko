@@ -27,10 +27,22 @@ describe("source policy boundaries", () => {
 
   it("skips an uninstalled dependency link before inspecting its target", () => {
     const root = fixture();
-    const dependencies = join(root, "apps", "web", "node_modules");
+    const dependencies = join(root, "apps", "web", "src", "node_modules");
     mkdirSync(dependencies, { recursive: true });
     symlinkSync(join(root, "absent-package"), join(dependencies, "package"), "junction");
     expect(checkSourcePolicy({ workspaceRoot: root })).toEqual([]);
+  });
+
+  it("checks package boundaries in public scripts and client entry modules", () => {
+    const root = fixture();
+    source(root, "apps/web/public/surface.js", 'import "../../../packages/tool-terminal/src/index.js";');
+    source(root, "apps/mobile/index.js", 'import "better-sqlite3";');
+    source(root, "apps/desktop/src/surface.richjs", 'void import("@joko/remote-ssh");');
+    expect(checkSourcePolicy({ workspaceRoot: root })).toEqual(expect.arrayContaining([
+      expect.stringContaining("relative path (found ../../../packages/tool-terminal/src/index.js)"),
+      expect.stringContaining("backend dependency better-sqlite3"),
+      expect.stringContaining("backend package @joko/remote-ssh")
+    ]));
   });
 
   it("rejects direct Web imports from implementation packages", () => {

@@ -1,15 +1,18 @@
-import { existsSync, globSync, readFileSync, statSync } from "node:fs";
-import { extname, relative, resolve } from "node:path";
+import { globSync, lstatSync, readFileSync } from "node:fs";
+import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { BACKEND_ONLY_THIRD_PARTY_DEPENDENCIES, WORKSPACE_DEPENDENCY_ALLOWLIST } from "./check-boundaries.js";
 
-const SCOPES = ["apps/web/src", "apps/mobile/src", "apps/desktop/src"] as const;
+const CLIENTS = ["web", "mobile", "desktop"] as const;
 const CHECKED_EXTENSIONS = new Set([
-  ".cjs", ".cts", ".js", ".mjs", ".mts", ".ts", ".tsx"
+  ".cjs", ".cts", ".connjs", ".js", ".jsx", ".mjs", ".mts", ".richjs", ".ts", ".tsx"
 ]);
 const GENERATED_DIRECTORIES = new Set(["build", "coverage", "dist", "node_modules", "out", "release"]);
-const IMPORT_SPECIFIER_PATTERN = /(?:(?:\bfrom\s*|\bimport\s*(?:type\s*)?\(\s*|\bimport\s*|(?<!\.)\brequire\s*\(\s*)["']([^"']+)["'])/gu;
-const BACKEND_RELATIVE_ESCAPE_PATTERN = /(?:^|\/)(?:packages\/(?:store|adapter-[^/]+)|apps\/orchestrator)(?:\/|$)/u;
-const FORBIDDEN_CLIENT_BACKEND_PACKAGE_PATTERN = /^@joko\/(?:store|orchestrator|adapter-[^/]+)(?:\/|$)/u;
+const WEB_IMPORTS = new Set([
+  "@joko/contracts", "@joko/contracts/server-access", "@joko/connection-transport", "@joko/connection-transport/trust",
+  "@joko/connection-transport/device-authorization", "@joko/connection-transport/entries", "@joko/connection-transport/server-access"
+]);
 
 export interface SourcePolicyCheckOptions {
   readonly workspaceRoot: string;
@@ -17,78 +20,72 @@ export interface SourcePolicyCheckOptions {
 
 export function checkSourcePolicy(options: SourcePolicyCheckOptions): readonly string[] {
   const workspaceRoot = resolve(options.workspaceRoot);
-  const files = discoverCheckedFiles(workspaceRoot);
+  const assetRoot = resolve(workspaceRoot, "packages/brand-assets");
   const errors: string[] = [];
-
-  for (const path of files) {
-    const displayed = displayPath(workspaceRoot, path);
-    const normalized = displayed.replaceAll("\\", "/");
-    if (normalized.startsWith("apps/web/src/")) {
-      errors.push(...webImportErrors(displayed, readFileSync(path, "utf8")));
-    } else if (normalized.startsWith("apps/mobile/src/") || normalized.startsWith("apps/desktop/src/")) {
-      errors.push(...clientBackendImportErrors(displayed, readFileSync(path, "utf8")));
+  for (const client of CLIENTS) {
+    const app = `apps/${client}`;
+    const clientRoot = resolve(workspaceRoot, app);
+    const allowed = WORKSPACE_DEPENDENCY_ALLOWLIST[`@joko/${client}`]!;
+    for (const path of discoverCheckedFiles(workspaceRoot, app)) {
+      const displayed = relative(workspaceRoot, path);
+      for (const specifier of importSpecifiers(path)) {
+        const segments = specifier.split("/");
+        const packageName = specifier.startsWith("@") ? segments.slice(0, 2).join("/") : segments[0];
+        if (specifier.startsWith("@joko/") && packageName !== undefined && (!allowed.has(packageName)
+          || client === "web" && !WEB_IMPORTS.has(specifier) && !specifier.startsWith("@joko/brand-assets/"))) {
+          errors.push(client === "web"
+            ? `${displayed}: Web UI may import only generated contracts or inert brand assets from workspace packages (found ${specifier})`
+            : `${displayed}: Client UI/host source must not directly import backend package ${specifier}`);
+        } else if (packageName !== undefined && BACKEND_ONLY_THIRD_PARTY_DEPENDENCIES.has(packageName)) {
+          errors.push(`${displayed}: Client UI/host source must not import backend dependency ${specifier}`);
+        } else if (specifier.startsWith(".")) {
+          const target = resolve(dirname(path), specifier.replaceAll("\\", "/").split(/[?#]/u, 1)[0]!);
+          if (!inside(clientRoot, target) && !(allowed.has("@joko/brand-assets") && inside(assetRoot, target))) {
+            errors.push(`${displayed}: ${client === "web" ? "Web UI" : "Client UI/host source"} must not import backend implementation files via relative path (found ${specifier})`);
+          }
+        }
+      }
     }
   }
-
   return errors;
 }
 
-function discoverCheckedFiles(workspaceRoot: string): readonly string[] {
+function discoverCheckedFiles(workspaceRoot: string, app: string): readonly string[] {
   const selected = new Set<string>();
-  for (const scope of SCOPES) {
-    const root = resolve(workspaceRoot, scope);
-    if (!existsSync(root)) continue;
-    for (const match of globSync(`${scope}/**/*`, { cwd: workspaceRoot })) {
+  if (!lstatSync(resolve(workspaceRoot, app), { throwIfNoEntry: false })?.isDirectory()) return [];
+  for (const pattern of [`${app}/*`, `${app}/src/**/*`, `${app}/public/**/*`]) {
+    const parent = pattern.slice(0, pattern.indexOf("/*"));
+    if (!lstatSync(resolve(workspaceRoot, parent), { throwIfNoEntry: false })?.isDirectory()) continue;
+    for (const match of globSync(pattern, { cwd: workspaceRoot, exclude: entry => GENERATED_DIRECTORIES.has(entry.split(/[\\/]/u).at(-1) ?? "") })) {
       const path = resolve(workspaceRoot, match);
-      if (skippedGeneratedPath(workspaceRoot, path) || !statSync(path).isFile()) continue;
-      if (CHECKED_EXTENSIONS.has(extname(path).toLocaleLowerCase("en-US"))) selected.add(path);
+      if (CHECKED_EXTENSIONS.has(extname(path).toLowerCase()) && lstatSync(path, { throwIfNoEntry: false })?.isFile()) selected.add(path);
     }
   }
   return [...selected].sort((left, right) => left.localeCompare(right, "en"));
 }
 
-function skippedGeneratedPath(workspaceRoot: string, path: string): boolean {
-  return relative(workspaceRoot, path).split(/[\\/]/u).some((segment) => GENERATED_DIRECTORIES.has(segment));
+function inside(root: string, target: string): boolean {
+  const child = relative(root, target);
+  return child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
 }
 
-function webImportErrors(displayedPath: string, source: string): readonly string[] {
-  const errors: string[] = [];
-  for (const match of source.matchAll(IMPORT_SPECIFIER_PATTERN)) {
-    const specifier = match[1];
-    if (specifier === undefined) continue;
-    if (specifier.startsWith("@joko/")
-      && specifier !== "@joko/contracts"
-      && specifier !== "@joko/contracts/server-access"
-      && specifier !== "@joko/connection-transport"
-      && specifier !== "@joko/connection-transport/trust"
-      && specifier !== "@joko/connection-transport/device-authorization"
-      && specifier !== "@joko/connection-transport/entries"
-      && specifier !== "@joko/connection-transport/server-access"
-      && !specifier.startsWith("@joko/brand-assets/")) {
-      errors.push(`${displayedPath}: Web UI may import only generated contracts or inert brand assets from workspace packages (found ${specifier})`);
-    } else if (specifier.startsWith(".") && BACKEND_RELATIVE_ESCAPE_PATTERN.test(specifier.replaceAll("\\", "/"))) {
-      errors.push(`${displayedPath}: Web UI must not import backend implementation files via relative path (found ${specifier})`);
+function importSpecifiers(path: string): readonly string[] {
+  const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest);
+  const specifiers: string[] = [];
+  const visit = (node: ts.Node): void => {
+    let value: ts.Node | undefined;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) value = node.moduleSpecifier;
+    else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) value = node.moduleReference.expression;
+    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) value = node.argument.literal;
+    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+      || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
+      value = node.arguments[0];
     }
-  }
-  return errors;
-}
-
-function clientBackendImportErrors(displayedPath: string, source: string): readonly string[] {
-  const errors: string[] = [];
-  for (const match of source.matchAll(IMPORT_SPECIFIER_PATTERN)) {
-    const specifier = match[1];
-    if (specifier === undefined) continue;
-    if (FORBIDDEN_CLIENT_BACKEND_PACKAGE_PATTERN.test(specifier)) {
-      errors.push(`${displayedPath}: Client UI/host source must not directly import backend package ${specifier}`);
-    } else if (specifier.startsWith(".") && BACKEND_RELATIVE_ESCAPE_PATTERN.test(specifier.replaceAll("\\", "/"))) {
-      errors.push(`${displayedPath}: Client UI/host source must not import backend implementation files via relative path (found ${specifier})`);
-    }
-  }
-  return errors;
-}
-
-function displayPath(workspaceRoot: string, path: string): string {
-  return relative(workspaceRoot, path) || path;
+    if (value !== undefined && ts.isStringLiteralLike(value)) specifiers.push(value.text);
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(source, visit);
+  return specifiers;
 }
 
 function runCli(): void {
