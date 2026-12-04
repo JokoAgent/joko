@@ -32,6 +32,7 @@ interface ScriptedPiProcessOptions {
   readonly contextUsage?: { readonly tokens: number; readonly contextWindow: number };
   readonly contextTokens?: number;
   readonly compactEmitsEvents?: boolean;
+  readonly deferCompaction?: boolean;
   readonly toolImage?: { readonly data: string; readonly mimeType: string };
   readonly bash?: {
     readonly deltas?: readonly string[];
@@ -116,6 +117,8 @@ class ScriptedPiProcess extends EventEmitter {
   #pendingBash: { readonly command: Record<string, unknown>; readonly timer: NodeJS.Timeout } | undefined;
   #runtimeToolCatalogSent = false;
   #contextTokens: number | undefined;
+  #pendingCompaction: Record<string, unknown> | undefined;
+  compactionAbortRequested = false;
 
   constructor(spec: PiProcessSpec, private readonly options: ScriptedPiProcessOptions = {}) {
     super();
@@ -159,6 +162,23 @@ class ScriptedPiProcess extends EventEmitter {
     this.isStreaming = false;
     this.#send({ type: "agent_settled" });
   }
+
+  startDeferredCompaction(): void {
+    if (this.#pendingCompaction === undefined) throw new Error("No compaction was dispatched");
+    this.isCompacting = true;
+    this.#send({ type: "compaction_start", reason: "manual" });
+  }
+
+  settleDeferredCompactionAbort(): void {
+    const command = this.#pendingCompaction;
+    if (command === undefined || !this.compactionAbortRequested) throw new Error("No compaction abort was dispatched");
+    this.#pendingCompaction = undefined;
+    this.isCompacting = false;
+    this.#send({ type: "compaction_end", reason: "manual", aborted: true, willRetry: false });
+    this.#send({ type: "response", id: command.id, command: "compact", success: false, error: "Compaction aborted" });
+  }
+
+  setContextTokens(tokens: number): void { this.#contextTokens = tokens; }
 
   emitAssistant(text: string): void {
     this.#send({ type: "message_start", message: { role: "assistant", content: [] } });
@@ -283,6 +303,10 @@ class ScriptedPiProcess extends EventEmitter {
         return;
       case "clear_queue":
         this.#success(command, this.options.clearQueueResponseData ?? { steering: [], followUp: [] });
+        return;
+      case "abort":
+        if (this.isCompacting && this.#pendingCompaction !== undefined) this.compactionAbortRequested = true;
+        this.#success(command);
         return;
       case "prompt":
         if (
@@ -495,6 +519,10 @@ class ScriptedPiProcess extends EventEmitter {
         this.#success(command);
         return;
       case "compact":
+        if (this.options.deferCompaction) {
+          this.#pendingCompaction = command;
+          return;
+        }
         if (this.options.compactEmitsEvents) this.#send({ type: "compaction_start", reason: "manual" });
         if (this.options.compactEmitsEvents) {
           this.#send({
@@ -1999,6 +2027,67 @@ describe("PiBackendAdapter", () => {
     } finally {
       await adapter.dispose();
     }
+  });
+
+  it.each([
+    { timing: "before prompt", stop: "Run control" },
+    { timing: "before prompt", stop: "invocation signal" },
+    { timing: "after turn", stop: "session control" }
+  ])("cancels Pi threshold compaction $timing through $stop and holds the mutation lane for settlement", async ({ timing, stop }) => {
+    const root = await mkdtemp(join(tmpdir(), "joko-pi-threshold-stop-"));
+    const workspace = join(root, "workspace"), agentHome = join(root, "agent-home");
+    await mkdir(workspace); await mkdir(agentHome);
+    const afterTurn = timing === "after turn";
+    let child!: ScriptedPiProcess;
+    const adapter = createPiAdapter({
+      agentHome, sessionRoot: agentHome, versionProbe: async () => "pi 99.1.0",
+      settings: { compaction: { enabled: true, thresholdPercent: 75 } },
+      processFactory: spec => {
+        child = new ScriptedPiProcess(spec, { contextUsage: { tokens: afterTurn ? 20 : 80, contextWindow: 100 },
+          deferCompaction: true, holdAgentLifecycle: true });
+        return child as unknown as PiProcessHandle;
+      }
+    });
+    const target: TargetDescriptor = { id: "compact-stop-target", backendId: "pi", displayName: "Compaction", workspaceRoot: workspace, managed: true, trusted: true };
+    const events: EventPayload[] = [];
+    const context = makeContext(target, events);
+    const invocation = new AbortController();
+    try {
+      const binding = await adapter.createSession({ target, fastMode: false, permissionMode: "ask" }, context);
+      const bound = { ...context, binding };
+      const inputOwner = { inputQueueItemId: "original-input", inputAttemptId: "original-attempt" };
+      const sending = adapter.send({ text: "original prompt", images: [], files: [], mentions: [], disposition: "prompt" }, {
+        ...bound, ...inputOwner, signal: invocation.signal
+      }).catch((error: unknown) => error);
+      if (afterTurn) {
+        await expect(sending).resolves.toBeUndefined();
+        child.setContextTokens(80);
+        child.settle();
+      }
+      await vi.waitFor(() => expect(child.commands.some(command => command.type === "compact")).toBe(true));
+      const stopContext = stop === "Run control" ? { ...bound, ...inputOwner, assertRunControlCurrent: vi.fn() } : bound;
+      if (stop === "invocation signal") child.startDeferredCompaction();
+      const stopping = stop === "invocation signal" ? undefined : adapter.abort(stopContext).catch((error: unknown) => error);
+      if (stop === "invocation signal") invocation.abort();
+      else {
+        await flushAdapterEvents();
+        expect(child.commands.some(command => command.type === "abort")).toBe(false);
+        child.startDeferredCompaction();
+      }
+      await vi.waitFor(() => expect(child.compactionAbortRequested).toBe(true));
+      const renaming = adapter.setName("after native settlement", bound).catch((error: unknown) => error);
+      await flushAdapterEvents();
+      expect(child.commands.some(command => command.type === "set_session_name")).toBe(false);
+      expect(events.filter(event => event.type === "compaction").map(event => event.state)).toEqual(["started"]);
+      child.settleDeferredCompactionAbort();
+      if (stopping !== undefined) await expect(stopping).resolves.toBeUndefined();
+      await expect(renaming).resolves.toBeUndefined();
+      if (!afterTurn) await expect(sending).resolves.toMatchObject({ publicError: { code: "PI_PROMPT_ABORTED_BEFORE_DISPATCH", stateMayHaveChanged: false } });
+      await vi.waitFor(() => expect(events.filter(event => event.type === "compaction").map(event => [event.reason, event.state]))
+        .toEqual([["threshold", "started"], ["threshold", "aborted"]]));
+      expect(child.commands.filter(command => command.type === "prompt")).toHaveLength(afterTurn ? 1 : 0);
+      if (afterTurn) await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ type: "done", outcome: "aborted" })));
+    } finally { await adapter.dispose(); await rm(root, { recursive: true, force: true }); }
   });
 
   it("persists the native dispatch fence after automatic compaction and immediately before prompt acceptance", async () => {

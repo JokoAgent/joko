@@ -5557,18 +5557,9 @@ export class SessionHost {
       // confirmed. The Adapter still rechecks authority at native dispatch.
       if (options !== undefined && "beforeAbort" in options) options.beforeAbort();
       const session = lease.stored.descriptor;
-      const stopInput = options !== undefined && "ownerStop" in options
-        && original.source === "user" && original.parentRunId === undefined
+      const stopInput = action === "abort"
         && original.activeAttemptId !== undefined && originalQueue !== undefined
         && this.#store.getBackend(session.backendId).descriptor.adapterKind === "pi"
-        && context.hostedExecution === undefined && context.runtimePolicy === undefined
-        && context.target.remoteWorkspace === undefined && !session.hidden && session.automationOrigin === undefined
-        && !session.derivationOrigin?.sideChat && this.#store.sessionCreationServiceKind(sessionId) === undefined
-        && this.#partnerSessionPolicy(sessionId) === undefined
-        && this.#store.findSetting("service", sessionId, PERSONAL_DEVELOPMENT_PURPOSE_KEY) === undefined
-        && this.#store.findCollaborationWorkerBySession(sessionId) === undefined
-        && !this.#applicationQueueGuards.has(originalQueue.id)
-        && this.isOwnerRunInput(originalQueue)
         ? { inputQueueItemId: originalQueue.id, inputAttemptId: original.activeAttemptId } : {};
       const objectiveStop = this.#onObjectiveRunStopDispatched;
       const objectiveControl = action === "abort" && options !== undefined && "ownerStop" in options
@@ -17481,6 +17472,20 @@ export class SessionHost {
               stateMayHaveChanged: false,
               recovery: "Inspect Backend diagnostics and explicitly retry when safe."
             });
+          if (adapterFailure.code === "PI_PROMPT_ABORTED_BEFORE_DISPATCH" && !adapterFailure.stateMayHaveChanged
+            && attemptId !== undefined && item.disposition === "prompt" && dispatchPreparation.phase === "sending"
+            && this.#store.getQueueItem(item.id).state === "dispatching"
+            && this.#store.getBackend(this.#store.getSession(sessionId).descriptor.backendId).descriptor.adapterKind === "pi") {
+            this.#store.transaction(store => {
+              store.cancelQueueItem({ queueItemId: item.id, traceId: `stop:${run.descriptor.id}` });
+              store.finishAttempt(attemptId!);
+              this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
+              removeNativeDispatchRecoveryEntry(store, sessionId, run.descriptor.id);
+            });
+            this.#providerGroups?.service.turnSettled(sessionId, false);
+            this.#providerGroups?.reporter.leasesChanged();
+            continue;
+          }
           const failure: PublicError = reviewReadOnly ? {
             code: "REVIEWER_DISPATCH_FAILED",
             message: adapterFailure.stateMayHaveChanged
