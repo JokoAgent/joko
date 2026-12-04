@@ -87,6 +87,8 @@ export async function publishDocumentOutput(input: {
   if (targetName === "." || targetName === ".." || targetName.includes("\0")) {
     throw new DocumentOutputError("PATH_NOT_ALLOWED", "Document output filename is invalid.");
   }
+  const expectedBytes = input.bytes.byteLength;
+  const expectedHash = createHash("sha256").update(input.bytes).digest("hex");
   const request: WriterRequest = {
     root: writerRoot,
     rootDev: String(writerRootIdentity.dev),
@@ -114,13 +116,17 @@ export async function publishDocumentOutput(input: {
   if (realPath !== path) {
     throw new DocumentOutputError("PATH_NOT_ALLOWED", "Published document path changed.");
   }
-  const readback = await readPreparedDocumentInput({
-    root: writerRoot, path: realPath, expected: await fs.lstat(realPath, { bigint: true }),
-    ...(approved === undefined ? {} : { approved })
-  }, MAXIMUM_OUTPUT_BYTES, input.signal);
+  let readback: Buffer;
+  try {
+    const expected = await fs.lstat(realPath, { bigint: true });
+    readback = await readPreparedDocumentInput({ root: writerRoot, path: realPath, expected,
+      ...(approved === undefined ? {} : { approved }) }, expectedBytes, input.signal);
+  } catch {
+    assertCurrent();
+    throw new DocumentOutputError("OUTPUT_FAILED", "Published document could not be read back.");
+  }
   const sha256 = createHash("sha256").update(readback).digest("hex");
-  if (readback.byteLength !== input.bytes.byteLength
-    || sha256 !== createHash("sha256").update(input.bytes).digest("hex")) {
+  if (readback.byteLength !== expectedBytes || sha256 !== expectedHash) {
     throw new DocumentOutputError("OUTPUT_FAILED", "Published document failed readback verification.");
   }
   assertCurrent();
