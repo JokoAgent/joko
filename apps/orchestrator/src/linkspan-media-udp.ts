@@ -101,14 +101,21 @@ export class LinkspanRemoteDesktopUdpMapping implements RemoteDesktopUdpMappingP
         || operation.completionMode !== "external_effect" || operation.status === "failed"
         || operation.bodyHash !== operationBodyHash(journalBody(record, this.options.serverId))) { this.#blocked = true; continue; }
       const resource = record.resource;
-      if (resource?.provider === record.provider && resource.requestId === record.requestId && mediaProcessIsRetired(record)) this.#retired(record);
-      else { this.#blocked = true; this.#save({ ...record, state: "outcome_unknown" }); }
+      try {
+        if (resource?.provider === record.provider && resource.requestId === record.requestId && mediaProcessIsRetired(record)) {
+          this.#retired(record);
+          continue;
+        }
+      } catch { /* An unresolved durable retirement remains fenced. */ }
+      this.#blocked = true; this.#save({ ...record, state: "outcome_unknown" });
     }
   }
 
   async mapAnswer(input: MediaUdpInput, sdp: string): Promise<string> {
     if (!this.#eligible(input)) return sdp;
-    const attempt = await this.#attempt(input);
+    let attempt: Attempt | undefined;
+    try { attempt = await this.#attempt(input); }
+    catch { input.signal.throwIfAborted(); input.lifetimeSignal.throwIfAborted(); input.assertCurrent(); this.#unavailable(input, "provider_unavailable"); return sdp; }
     if (!attempt) return sdp;
     const lines = sdp.split(/\r?\n/u); const sections = parseSections(lines);
     const proof = digest(JSON.stringify([...sections.values()]));
@@ -125,7 +132,7 @@ export class LinkspanRemoteDesktopUdpMapping implements RemoteDesktopUdpMappingP
         const mapped = await this.#candidate(input, attempt, candidate, section.ufrag);
         if (mapped) additions.set(index, `a=${mapped}`);
       }
-      input.signal.throwIfAborted(); input.assertCurrent();
+      if (!this.#eligible(input) || attempt.retired || this.#attempts.get(input.leaseId) !== attempt) return sdp;
       if (additions.size === 0) { this.#unavailable(input, "candidate_unprovable"); return sdp; }
       const result: string[] = []; index = -1; const emitted = new Set<number>();
       const emit = (): void => { const value = additions.get(index); if (value && !emitted.has(index)) { result.push(value); emitted.add(index); } };
@@ -164,7 +171,7 @@ export class LinkspanRemoteDesktopUdpMapping implements RemoteDesktopUdpMappingP
         if (attempt.publicSeen.has(key)) continue;
         try {
           const mapped = await this.#candidate(input, attempt, candidate, section.ufrag);
-          if (mapped) { attempt.publicSeen.add(key); attempt.projection.push(create(RemoteDesktopIceCandidateSchema, { ...value, candidate: mapped, usernameFragment: section.ufrag })); }
+          if (mapped && !attempt.retired) { attempt.publicSeen.add(key); attempt.projection.push(create(RemoteDesktopIceCandidateSchema, { ...value, candidate: mapped, usernameFragment: section.ufrag })); }
         } catch { input.signal.throwIfAborted(); input.lifetimeSignal.throwIfAborted(); input.assertCurrent(); this.#unavailable(input, "provider_unavailable"); }
       }
       if (attempt.projection.length > 144) throw new Error("The bounded ICE projection was exceeded.");
@@ -175,7 +182,12 @@ export class LinkspanRemoteDesktopUdpMapping implements RemoteDesktopUdpMappingP
     attempt.exchange = pending.then(() => {}, () => {}); return pending;
   }
 
-  async releaseLease(leaseId: string): Promise<void> { const attempt = this.#attempts.get(leaseId); if (attempt) await this.#retire(attempt); this.#attempts.delete(leaseId); }
+  async releaseLease(leaseId: string): Promise<void> {
+    const attempt = this.#attempts.get(leaseId);
+    if (attempt === undefined) return;
+    await this.#retire(attempt);
+    if (this.#attempts.get(leaseId) === attempt) this.#attempts.delete(leaseId);
+  }
   async retireLocalCapture(input: { readonly hostConnectionId: string; readonly targetDeviceId: string; readonly leaseId: string; readonly attemptId: string }): Promise<void> {
     const attempt = this.#attempts.get(input.leaseId);
     if (attempt?.attemptId === input.attemptId) {
@@ -199,11 +211,18 @@ export class LinkspanRemoteDesktopUdpMapping implements RemoteDesktopUdpMappingP
   }
   async #attempt(input: MediaUdpInput): Promise<Attempt | undefined> {
     let attempt = this.#attempts.get(input.leaseId);
-    if (attempt && attempt.attemptId !== input.attemptId) { await this.#retire(attempt); this.#attempts.delete(input.leaseId); attempt = undefined; }
+    if (attempt && attempt.attemptId !== input.attemptId) {
+      await this.#retire(attempt);
+      const current = this.#attempts.get(input.leaseId);
+      if (current !== attempt) return current?.attemptId === input.attemptId && !current.retired ? current : undefined;
+      this.#attempts.delete(input.leaseId); attempt = undefined;
+    }
     if (attempt) return attempt.retired ? undefined : attempt;
     if (this.#active && !this.#active.retired) { this.#unavailable(input, "mapping_busy"); return; }
     if (this.#active?.cleanup) await this.#active.cleanup;
     if (this.#blocked || !this.#eligible(input)) return;
+    attempt = this.#attempts.get(input.leaseId);
+    if (attempt !== undefined) return attempt.attemptId === input.attemptId && !attempt.retired ? attempt : undefined;
     attempt = { leaseId: input.leaseId, attemptId: input.attemptId, hostConnectionId: input.hostConnectionId, targetDeviceId: input.identity.targetDeviceId, abort: new AbortController(), sections: new Map(), projection: [], publicSeen: new Set(), nativeAfter: 0, nativeComplete: false, retired: false };
     this.#attempts.set(input.leaseId, attempt); return attempt;
   }
@@ -247,8 +266,8 @@ export class LinkspanRemoteDesktopUdpMapping implements RemoteDesktopUdpMappingP
         onResource: resource => { const identity = resource.processId === undefined ? undefined : captureLinkspanProcessIdentity(resource.processId); record = { ...record, resource,
           ...(identity === undefined ? {} : { resourceProcessIdentity: identity }) }; attempt.record = record; this.#save(record); } });
       attempt.mapping = mapping;
-      const closed = (): void => { lifetime.removeEventListener("abort", stop); attempt.retired = true; this.#retired(record); };
-      void mapping.closed.then(closed).catch(() => { this.#blocked = true; this.#save({ ...record, state: "outcome_unknown" }); });
+      const closed = (): void => { lifetime.removeEventListener("abort", stop); this.#confirmClosed(attempt, record); };
+      void mapping.closed.then(closed, () => this.#markUnconfirmed(attempt, record)).catch(() => { this.#blocked = true; });
       // Free SDK tunnels may allocate their public address at startup. Resolve
       // only that confirmed mapping, while the original capture still owns it.
       attempt.publicAddress ??= await (this.options.resolvePublicAddress ?? resolvePublicAddress)(mapping.mapping.publicHost, lifetime);
@@ -259,9 +278,12 @@ export class LinkspanRemoteDesktopUdpMapping implements RemoteDesktopUdpMappingP
       return mapping;
     } catch (error) {
       lifetime.removeEventListener("abort", stop);
-      if (attempt.mapping) { try { await attempt.mapping.close(); this.#retired(record); } catch { this.#blocked = true; this.#save({ ...record, state: "outcome_unknown" }); } }
-      else if (record.resource === undefined && !(error !== null && typeof error === "object" && "outcome" in error && error.outcome === "unknown")) this.#retired(record);
-      else { this.#blocked = true; this.#save({ ...record, state: "outcome_unknown" }); }
+      if (attempt.mapping) {
+        try { await attempt.mapping.close(); this.#confirmClosed(attempt, record); }
+        catch { this.#markUnconfirmed(attempt, record); }
+      } else if (record.resource === undefined && !(error !== null && typeof error === "object" && "outcome" in error && error.outcome === "unknown")) {
+        this.#confirmClosed(attempt, record);
+      } else this.#markUnconfirmed(attempt, record);
       attempt.retired = true; throw error;
     }
   }
@@ -272,18 +294,14 @@ export class LinkspanRemoteDesktopUdpMapping implements RemoteDesktopUdpMappingP
       // publication or terminates a PID. A late confirmed exit may settle an
       // earlier cleanup timeout while the native socket is still held.
       if (attempt.cleanupUnknown && record && resource?.provider === record.provider && resource.requestId === record.requestId && mediaProcessIsRetired(record)) {
-        this.#retired(record); attempt.cleanup = Promise.resolve();
-        this.#blocked = this.options.store.listSettingsByKeyPrefix("service", "orchestrator", PREFIX).some(({ value }) => {
-          const current = value as MediaJournal; return current.entryId === record.entryId && current.state !== "closed";
-        });
+        this.#confirmClosed(attempt, record);
       }
       return attempt.cleanup;
     }
-    let reserved: ReturnType<OperationalStore["getOperation"]> | undefined;
     let journalFailure: unknown;
     if (attempt.record) try {
       const record = attempt.record, id = `${record.requestId}:retire`, body = { originalRequestId: record.requestId, entryId: record.entryId, controllerConnectionId: record.connectionId };
-      reserved = this.options.store.findOperation(id) ?? this.options.store.claimDeferredEffectOperation({ id,
+      const reserved = this.options.store.findOperation(id) ?? this.options.store.claimDeferredEffectOperation({ id,
         kind: "connection.media.udp.retire", body }).operation;
       if (reserved.kind !== "connection.media.udp.retire" || reserved.connectionId !== undefined
         || reserved.completionMode !== "external_effect" || reserved.status === "failed" || reserved.bodyHash !== operationBodyHash(body)) throw new Error("The original UDP cleanup intent conflicts.");
@@ -293,32 +311,63 @@ export class LinkspanRemoteDesktopUdpMapping implements RemoteDesktopUdpMappingP
       let mapping = attempt.mapping;
       if (!mapping) try { mapping = await attempt.pending; } catch {
         const record = attempt.record;
-        if (!record || this.options.store.findSetting<MediaJournal>("service", "orchestrator", PREFIX + record.requestId)?.value.state === "closed") return;
-        attempt.cleanupUnknown = true; this.#blocked = true;
+        if (!record || this.#journalClosed(record)) return;
+        this.#markUnconfirmed(attempt, record);
         throw new Error("UDP media startup cleanup is unconfirmed; the original operation is retained.");
       }
       if (!mapping) return;
       const record = attempt.record!;
-      try { await mapping.close();
+      try {
+        if (!this.#journalClosed(record)) await mapping.close();
         if (journalFailure) throw journalFailure;
-        this.#retired(record);
-        if (reserved && reserved.status !== "completed") this.options.store.completeDeferredEffectOperation(reserved.id, reserved.bodyHash, () => ({ state: "closed" })); }
-      catch { attempt.cleanupUnknown = true; this.#blocked = true; if (attempt.record) this.#save({ ...attempt.record, state: "outcome_unknown" }); throw new Error("UDP media cleanup is unconfirmed; the original operation is retained."); }
+        this.#confirmClosed(attempt, record);
+      } catch {
+        if (!journalFailure && this.#journalClosed(record)) return;
+        this.#markUnconfirmed(attempt, record);
+        throw new Error("UDP media cleanup is unconfirmed; the original operation is retained.");
+      }
     });
     attempt.cleanup = cleanup;
     void cleanup.catch(() => {});
     attempt.retired = true; attempt.abort.abort();
     return cleanup;
   }
+  #journalClosed(record: MediaJournal): boolean {
+    return this.options.store.findSetting<MediaJournal>("service", "orchestrator", PREFIX + record.requestId)?.value.state === "closed";
+  }
+  #confirmClosed(attempt: Attempt, record: MediaJournal): void {
+    this.#retired(record);
+    attempt.retired = true;
+    attempt.cleanupUnknown = false;
+    if (attempt.cleanup !== undefined) attempt.cleanup = Promise.resolve();
+    if (this.#active === attempt) this.#active = undefined;
+    this.#blocked = this.options.store.listSettingsByKeyPrefix("service", "orchestrator", PREFIX).some(({ value }) => {
+      const current = value as MediaJournal;
+      return current.entryId === record.entryId && (current.state === "outcome_unknown" || current.state !== "closed"
+        && current.requestId !== this.#active?.record?.requestId);
+    });
+  }
+  #markUnconfirmed(attempt: Attempt, record: MediaJournal): void {
+    if (this.#journalClosed(record)) return;
+    attempt.retired = true; attempt.cleanupUnknown = true; this.#blocked = true;
+    this.#save({ ...record, state: "outcome_unknown" });
+  }
   #save(record: MediaJournal): void { this.options.store.setSetting("service", "orchestrator", PREFIX + record.requestId, record); }
   #retired(record: MediaJournal): void {
-    const operation = this.options.store.getOperation(record.requestId);
-    if (operation.status !== "completed") this.options.store.completeDeferredEffectOperation(record.requestId, operation.bodyHash, () => { this.#save({ ...record, state: "closed" }); return { state: "closed" }; });
-    else this.#save({ ...record, state: "closed" });
-    const cleanup = this.options.store.findOperation(`${record.requestId}:retire`);
-    if (cleanup && cleanup.kind === "connection.media.udp.retire" && cleanup.connectionId === undefined
-      && cleanup.completionMode === "external_effect" && cleanup.status !== "failed"
-      && cleanup.bodyHash === operationBodyHash({ originalRequestId: record.requestId, entryId: record.entryId, controllerConnectionId: record.connectionId }) && cleanup.status !== "completed") this.options.store.completeDeferredEffectOperation(cleanup.id, cleanup.bodyHash, () => ({ state: "closed" }));
+    this.options.store.transaction(store => {
+      const operation = store.getOperation(record.requestId);
+      const cleanup = store.findOperation(`${record.requestId}:retire`);
+      if (cleanup && (cleanup.kind !== "connection.media.udp.retire" || cleanup.connectionId !== undefined
+        || cleanup.completionMode !== "external_effect" || cleanup.status === "failed"
+        || cleanup.bodyHash !== operationBodyHash({ originalRequestId: record.requestId, entryId: record.entryId, controllerConnectionId: record.connectionId }))) {
+        throw new Error("The original UDP cleanup intent conflicts.");
+      }
+      if (operation.status !== "completed") store.completeDeferredEffectOperation(record.requestId, operation.bodyHash, () => {
+        this.#save({ ...record, state: "closed" }); return { state: "closed" };
+      });
+      else if (!this.#journalClosed(record)) this.#save({ ...record, state: "closed" });
+      if (cleanup && cleanup.status !== "completed") store.completeDeferredEffectOperation(cleanup.id, cleanup.bodyHash, () => ({ state: "closed" }));
+    });
   }
   #unavailable(input: MediaUdpInput, reason: "local_host_required" | "candidate_unprovable" | "provider_unavailable" | "mapping_busy"): void {
     const key = `${input.leaseId}:${input.attemptId}:${reason}`; if (this.#reported.has(key) || this.#reported.size >= 256) return; this.#reported.add(key);

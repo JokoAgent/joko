@@ -4,20 +4,45 @@ import type { Socket } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { acceptWebSocket } from "@jokoagent/linkspan-noise";
 import { serveHttp } from "@jokoagent/linkspan-http/node";
+import { DevicePeerService } from "@joko/contracts";
+import { DEVICE_PEER_AGENT_AUTHORIZATION_HEADER } from "@joko/device-peer";
 import type { OrchestratorApplication } from "./application.js";
 import { ConnectionAuthenticationError } from "./connection-manager.js";
 import type { ByteChannel } from "@jokoagent/linkspan-core";
 
+const devicePeerAgentPaths = new Set([
+  DevicePeerService.method.openDevicePeerAgentRoute,
+  DevicePeerService.method.openDevicePeerAgentCommandRoute,
+  DevicePeerService.method.publishDevicePeerAgentRoute
+].map(method => `/${DevicePeerService.typeName}/${method.name}`));
+
+export function linkspanConnectionAuthentication(connections: OrchestratorApplication["connections"], input: {
+  readonly authorization?: string;
+  readonly agentAuthorization?: string;
+}) {
+  const { authorization, agentAuthorization } = input;
+  if (authorization !== undefined) return () => connections.authenticate(authorization);
+  if (agentAuthorization !== undefined) return () => connections.authenticateDevicePeerAgent(agentAuthorization);
+  return undefined;
+}
+
 /** All carriers share these exact application handlers and revocation gates. */
-export function serveLinkspanChannel(application: OrchestratorApplication, channel: ByteChannel, backendOrigin: string, signal: AbortSignal): Promise<void> {
-  return serveHttp(channel, { origin: backendOrigin, signal, authorize: ({ headers }) => {
-    const authorization = headers.get("authorization");
-    if (authorization === null) return;
+export function serveLinkspanChannel(application: OrchestratorApplication, channel: ByteChannel, backendOrigin: string, signal: AbortSignal,
+  onAuthorized?: (connectionId: string) => void): Promise<void> {
+  return serveHttp(channel, { origin: backendOrigin, signal, authorize: ({ headers, target }) => {
+    const agent = devicePeerAgentPaths.has(target.split("?", 1)[0]!);
+    const authenticate = linkspanConnectionAuthentication(application.connections, agent
+      ? { agentAuthorization: headers.get(DEVICE_PEER_AGENT_AUTHORIZATION_HEADER) ?? undefined }
+      : { authorization: headers.get("authorization") ?? undefined });
+    if (authenticate === undefined) return;
     let connection;
-    try { connection = application.connections.authenticate(authorization); }
+    try { connection = authenticate(); }
     catch (error) { if (error instanceof ConnectionAuthenticationError) return; throw error; }
     const dispose = application.connections.onRevoked(connection.id, () => channel.abort(new Error("Connection was revoked.")));
-    try { application.connections.authenticate(authorization); } catch (error) { dispose(); throw error; }
+    try {
+      if (authenticate().id !== connection.id) throw new Error("The Linkspan connection authority changed.");
+      onAuthorized?.(connection.id);
+    } catch (error) { dispose(); throw error; }
     return dispose;
   } });
 }
