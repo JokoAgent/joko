@@ -307,7 +307,9 @@ describe("remote Claude manager protocol", () => {
     const opening = first.request("query.start", startParams, QUERY_ID);
     await startedQuery;
     const competingRequest = { ...startParams, requestId: randomUUID() };
-    try { await expect(first.request("query.start", competingRequest)).rejects.toThrow("query_exists"); }
+    const competingClient = await FrameClient.connect(socketPath);
+    cleanups.push(() => competingClient.close());
+    try { await expect(competingClient.request("query.start", competingRequest)).rejects.toThrow("query_exists"); }
     finally { provideQuery(); }
     const started = await opening as Record<string, unknown>;
     expect(started).toMatchObject({ queryId: QUERY_ID, sessionId: SESSION_ID });
