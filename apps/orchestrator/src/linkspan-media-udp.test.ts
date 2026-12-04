@@ -19,21 +19,30 @@ const sdp = (port?: number) => ["v=0", "a=ice-ufrag:ufragA", "a=ice-pwd:privateN
 const budget = { paidEnabled: false, maximumBytes: 65536, maximumSessionMs: 60000 };
 const pinggy: DatagramConfig = { provider: "pinggy", runtime: "sdk", sdkDirectory: "prepared-pinggy-sdk", budget };
 
-async function fixture(options: { readonly local?: () => boolean; readonly startup?: () => Promise<void>; readonly failCleanup?: () => boolean; readonly pid?: number; readonly configuration?: DatagramConfig; readonly sdkOwned?: boolean } = {}) {
+async function fixture(options: { readonly local?: () => boolean; readonly startup?: () => Promise<void>; readonly failCleanup?: () => boolean; readonly pid?: number; readonly configuration?: DatagramConfig; readonly sdkOwned?: boolean; readonly manualCloseNotice?: boolean } = {}) {
   const store = new OperationalStore(":memory:");
   const connection = store.createConnection({ id: "controller-connection", deviceId: "controller", device: { kind: "web", platform: "web", defaultName: "Controller" }, name: "Controller", authKeyDigest: "controller-digest" });
   const configuration: DatagramConfig = options.configuration ?? { provider: "pangolin", helper: { executable: process.execPath, version: "pangolin-embedded-1", target: `${process.platform}-${process.arch}`, sha256: "a".repeat(64) }, budget: { paidEnabled: false, maximumBytes: 65536, maximumSessionMs: 60000 }, publicHost: "udp.example", publicPort: 32145, endpoint: "https://pangolin.example", siteId: "dedicated", siteSecret: "private-publisher-secret", remoteNodeId: "owned-node" };
   const config = { remoteDesktopUdp: { entryId: "entrance" }, dataDirectory: "unused", workspace: { root: "unused" } } as OrchestratorConfig;
   let bridgePort = 0; const closed = vi.fn(); const resolvedHosts: string[] = [];
+  const notices: { notifyClosed(): Promise<void>; notifyUncertain(): Promise<void> }[] = [];
   const start = vi.fn(async (_configuration: DatagramConfig, input: DatagramMappingOptions): Promise<DatagramMapping> => {
     expect(store.getOperation(input.requestId).status).toBe("started");
     const bridge = await createDatagramBridge(input.localTarget, configuration.budget); bridgePort = bridge.port;
     const resource = { provider: configuration.provider, requestId: input.requestId, id: `udp:${input.requestId}`, ...(options.sdkOwned ? {} : { processId: options.pid ?? 999_999_999 }), executableSha256: "a".repeat(64), createdByHost: true };
     input.onResource?.(resource); await options.startup?.();
-    let ended!: (result: { reason: "stopped" }) => void; let closePromise: Promise<void> | undefined;
-    const lifetime = new Promise<{ reason: "stopped" }>(resolve => { ended = resolve; });
+    let ended!: (result: { reason: "stopped" }) => void, uncertain!: (error: Error) => void; let closePromise: Promise<void> | undefined;
+    const lifetime = new Promise<{ reason: "stopped" }>((resolve, reject) => { ended = resolve; uncertain = reject; });
+    notices.push({
+      async notifyClosed() { await bridge.close(); ended({ reason: "stopped" }); await lifetime; },
+      async notifyUncertain() { uncertain(new Error("The test Provider reported an uncertain outcome.")); await lifetime.catch(() => {}); }
+    });
     const close = (): Promise<void> => {
-      closePromise ??= (async () => { if (options.failCleanup?.()) throw new Error("private-publisher-error"); closed(); await bridge.close(); ended({ reason: "stopped" }); })(); return closePromise;
+      closePromise ??= (async () => {
+        if (options.failCleanup?.()) throw new Error("private-publisher-error");
+        closed(); await bridge.close();
+        if (!options.manualCloseNotice) ended({ reason: "stopped" });
+      })(); return closePromise;
     };
     cleanups.push(() => bridge.close());
     return { kind: `${configuration.provider}.udp` as DatagramMapping["kind"], mapping: { protocol: "udp", publicHost: configuration.publicHost ?? "allocated-udp.example", publicPort: bridge.port, localAddress: input.localTarget.address, localPort: input.localTarget.port, ownerId: input.localTarget.ownerId, requestId: input.requestId, expiresAt: Date.now() + 60000 }, resource, closed: lifetime, close };
@@ -45,7 +54,7 @@ async function fixture(options: { readonly local?: () => boolean; readonly start
   const lease = new AbortController(); const request = new AbortController();
   const input: MediaUdpInput = { controllerConnectionId: connection.id, hostConnectionId: "local-main-connection", identity: { targetDeviceId: "local-main", targetDeviceRevision: 1n, relationId: "relation", relationRevision: 1n, routeGeneration: 7 }, leaseId: "media-lease", attemptId: "original-attempt", lifetimeSignal: lease.signal, signal: request.signal,
     assertCurrent: () => { lease.signal.throwIfAborted(); } };
-  return { store, provider, createProvider, input, lease, request, start, closed, resolvedHosts, bridgePort: () => bridgePort };
+  return { store, provider, createProvider, input, lease, request, start, closed, resolvedHosts, notices, bridgePort: () => bridgePort };
 }
 
 it("maps only an authenticated same-host UDP candidate, preserves SDP identity, and carries real packets to the exact capture socket", async () => {
@@ -193,6 +202,29 @@ it("can confirm a late original process exit on an explicit cleanup retry withou
   await f.provider.retireLocalCapture(request);
   expect(f.store.findSetting<{ state: string }>("service", "orchestrator", `runtime.linkspan.media_udp.${record.requestId}`)?.value.state).toBe("closed");
   expect(f.store.getOperation(`${record.requestId}:retire`).status).toBe("completed"); expect(f.start).toHaveBeenCalledTimes(1);
+});
+
+it("keeps native ICE available during uncertain cleanup and accepts a later exact closure", async () => {
+  let canClose = false;
+  const f = await fixture({ pid: process.pid, failCleanup: () => !canClose });
+  const answer = sdp(4444), replacement = { ...f.input, attemptId: "next-attempt" };
+  expect(await f.provider.mapAnswer(f.input, answer)).toContain(" typ srflx ");
+  expect(await f.provider.mapAnswer(replacement, answer)).toBe(answer);
+  const original = f.store.listSettingsByKeyPrefix("service", "orchestrator", "runtime.linkspan.media_udp.")[0]!.value as { requestId: string; state: string };
+  expect(original.state).toBe("outcome_unknown");
+  await f.notices[0]!.notifyClosed(); canClose = true;
+  expect(f.store.getOperation(`${original.requestId}:retire`).status).toBe("completed");
+  expect(await f.provider.mapAnswer(replacement, answer)).toContain(" typ srflx ");
+  expect(f.start).toHaveBeenCalledTimes(2);
+});
+
+it("preserves a confirmed UDP journal when the connector's later notification is uncertain", async () => {
+  const f = await fixture({ pid: process.pid, manualCloseNotice: true });
+  await f.provider.mapAnswer(f.input, sdp(4444));
+  await f.provider.releaseLease(f.input.leaseId);
+  await f.notices[0]!.notifyUncertain();
+  expect(f.store.listSettingsByKeyPrefix("service", "orchestrator", "runtime.linkspan.media_udp.")[0]?.value).toMatchObject({ state: "closed" });
+  expect(await f.provider.mapAnswer({ ...f.input, attemptId: "next-attempt" }, sdp(4444))).toContain(" typ srflx ");
 });
 
 it("never acknowledges capture retirement after an uncertain startup with a still-live original helper", async () => {
