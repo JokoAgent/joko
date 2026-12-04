@@ -615,6 +615,14 @@ interface PendingPermission {
   readonly promise: Promise<ClaudePermissionResult>;
 }
 
+interface WorkingContextRecovery {
+  readonly runtime: NativeRuntime;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly cancellation: AbortController;
+  startup?: Promise<NativeRuntime>;
+}
+
 interface NativeRuntime {
   readonly nativeUsage: NativeQueryUsage;
   readonly modelUsageObserver: NativeModelUsageObserver;
@@ -752,7 +760,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
   readonly #sessions = new Map<string, NativeRuntime>();
   readonly #idleSessionExits = new Map<string, NativeSessionBinding>();
   readonly #nativeTextFlights = new Set<AbortController>();
-  readonly #workingContextRecoveries = new Map<string, { readonly runtime: NativeRuntime; readonly providerId: string; readonly modelId: string }>();
+  readonly #workingContextRecoveries = new Map<string, WorkingContextRecovery>();
   readonly #models = new Map<string, ClaudeSdkModelInfo>();
   readonly #toolNames = new Set<string>();
   readonly #catalogSources = new WeakMap<NativeSessionCatalogEntry, CatalogBindingSource>();
@@ -1529,11 +1537,16 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const runtimePolicy = reviewResumeRuntimePolicy(context);
     await this.validateTarget(context.target);
     const resumedBinding = this.#resumeBindingForContext(binding, context);
+    const recoveringWorkingContext = this.#workingContextRecoveries.has(context.sessionId);
+    if (recoveringWorkingContext) {
+      await this.refreshModelWorkingContext({ ...context, binding: resumedBinding });
+    }
     const existing = this.#sessions.get(context.sessionId);
     if (existing !== undefined) {
       this.#assertCurrent(existing, context, resumedBinding);
       return nativeState(existing);
     }
+    if (recoveringWorkingContext) throw continuityGap();
     const runtime = await this.#startRuntime(resumedBinding, context, {
       resume: true,
       permissionMode: "ask",
@@ -1871,18 +1884,28 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
   async detachSession(binding: NativeSessionBinding, context: AdapterContext): Promise<void> {
     await this.validateTarget(context.target);
     this.#assertBindingContext(binding, context);
-    const runtime = this.#sessions.get(context.sessionId);
+    const recovery = this.#workingContextRecoveries.get(context.sessionId);
+    const runtime = this.#sessions.get(context.sessionId) ?? recovery?.runtime;
     if (runtime === undefined) {
       if (this.hasConfirmedIdleSessionExit(context.sessionId, binding)) this.#idleSessionExits.delete(context.sessionId);
       return;
     }
-    if (runtime.closed && !runtime.retirementConfirmed) {
-      this.#assertRetirementContext(runtime, context, binding);
-      await this.#retireRuntime(runtime);
-      return;
+    if (runtime.closed) this.#assertRetirementContext(runtime, context, binding);
+    else this.#assertCurrent(runtime, context, binding);
+    if (recovery !== undefined) {
+      recovery.cancellation.abort();
+      await recovery.startup?.catch(() => undefined);
+      const attached = this.#sessions.get(context.sessionId);
+      if (attached !== undefined && attached !== runtime) {
+        if (attached.closed) this.#assertRetirementContext(attached, context, binding);
+        else this.#assertCurrent(attached, context, binding);
+        await this.#retireRuntime(attached);
+      }
     }
-    this.#assertCurrent(runtime, context, binding);
     await this.#retireRuntime(runtime);
+    if (recovery !== undefined && this.#workingContextRecoveries.get(context.sessionId) === recovery) {
+      this.#workingContextRecoveries.delete(context.sessionId);
+    }
   }
 
   override async closeSession(binding: NativeSessionBinding, context: AdapterContext): Promise<void> {
@@ -1915,10 +1938,9 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         recovery: "Wait for the owning operation to retire before deleting native state."
       });
     }
-    const runtime = this.#sessions.get(context.sessionId);
+    const runtime = this.#sessions.get(context.sessionId) ?? this.#workingContextRecoveries.get(context.sessionId)?.runtime;
     if (runtime !== undefined && runtime.nativeSessionId === nativeSessionId) {
-      this.#assertCurrent(runtime, context, binding);
-      await this.#retireRuntime(runtime);
+      await this.detachSession(binding, context);
     }
     if (context.signal.aborted) {
       throw claudeCodeError("NATIVE_SESSION_DELETE_CANCELLED", "The native Session delete was cancelled before dispatch.", "session_delete");
@@ -3349,7 +3371,13 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     }
     const token = Symbol();
     runtime.pendingControl = token;
+    const recovery: WorkingContextRecovery | undefined = forceWorkingContext
+      ? { runtime, providerId, modelId, cancellation: new AbortController() } : undefined;
+    const replacementContext = recovery === undefined ? context : {
+      ...context, signal: AbortSignal.any([context.signal, recovery.cancellation.signal])
+    };
     let retired = false;
+    let replacement: NativeRuntime | undefined;
     try {
       const info = await waitFor(this.#sessionInfo(
         runtime.nativeSessionId,
@@ -3374,7 +3402,10 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         }
       }
       retired = true;
-      if (forceWorkingContext) this.#workingContextRecoveries.set(context.sessionId, { runtime, providerId, modelId });
+      if (recovery !== undefined) {
+        runtime.requiresConfirmedRetirement = true;
+        this.#workingContextRecoveries.set(context.sessionId, recovery);
+      }
       await this.#retireRuntime(runtime);
       if (!runtime.processRetirementConfirmed) {
         await waitFor(runtime.sdkRuntime.retireQuery(runtime.query, this.#teardownTimeoutMs), this.#teardownTimeoutMs,
@@ -3401,23 +3432,31 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
           }
         }
       }
-      context.signal.throwIfAborted();
+      replacementContext.signal.throwIfAborted();
+      if (recovery !== undefined && this.#sessions.has(context.sessionId)) throw continuityGap();
       const retainedEffort = replacementEffort ?? normalizeProductEffort(runtime.effort);
-      const replacement = await this.#startRuntime(runtime.binding, context, {
+      const starting = this.#startRuntime(runtime.binding, replacementContext, {
         resume: !restartFresh, providerId, modelId,
+        requiresConfirmedRetirement: forceWorkingContext,
         permissionMode: runtime.permissionMode, fastMode: forceWorkingContext ? runtime.fastMode : false,
         ...(retainedEffort !== undefined && model.thinkingLevels.includes(retainedEffort) ? { effort: retainedEffort } : {}),
         additionalDirectories: runtime.additionalDirectories,
         ...(context.appendSystemPrompt === undefined ? {} : { appendSystemPrompt: context.appendSystemPrompt }),
         runtimePolicy: runtime.runtimePolicy
       });
-      if (runtime.planMode) await this.setPlanMode(true, context);
-      if (forceWorkingContext) this.#workingContextRecoveries.delete(context.sessionId);
+      if (recovery !== undefined) recovery.startup = starting;
+      replacement = await starting;
+      if (runtime.planMode) await this.setPlanMode(true, replacementContext);
+      replacementContext.signal.throwIfAborted();
+      if (recovery !== undefined && this.#workingContextRecoveries.get(context.sessionId) === recovery) {
+        this.#workingContextRecoveries.delete(context.sessionId);
+      }
       return replacement.managedRoute === undefined ? model : managedProviderModel(replacement.managedRoute.model, replacement.managedRoute.thinkingLevelMap);
     } catch (error) {
       if (retired) {
-        const replacement = this.#sessions.get(context.sessionId);
-        if (replacement !== undefined && replacement !== runtime) await this.#retireRuntime(replacement);
+        if (replacement !== undefined && this.#sessions.get(context.sessionId) === replacement) {
+          await this.#retireRuntime(replacement);
+        }
         throw managedRouteUnavailable(true);
       }
       throw error;
@@ -3433,26 +3472,45 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const retained = this.#workingContextRecoveries.get(context.sessionId);
     if (retained !== undefined) {
       const previous = retained.runtime;
-      if (previous.sessionGeneration !== context.generation || context.binding?.opaqueRef !== previous.binding.opaqueRef
-        || previous.backendInstanceGeneration !== this.#instanceGeneration || previous.target.id !== context.target.id
-        || previous.target.workspaceRoot !== context.target.workspaceRoot) throw continuityGap();
-      previous.assertRuntimeCurrent();
-      await this.#retireRuntime(previous);
-      if (!previous.processRetirementConfirmed) {
-        await waitFor(previous.sdkRuntime.retireQuery(previous.query, this.#teardownTimeoutMs), this.#teardownTimeoutMs,
-          context.signal, () => managedRouteUnavailable(true));
-        previous.processRetirementConfirmed = true;
+      if (context.binding === undefined) throw continuityGap();
+      this.#assertRetirementContext(previous, context, context.binding);
+      if (previous.pendingControl !== undefined) throw managedRouteUnavailable(true);
+      const token = Symbol();
+      const replacementContext = { ...context, signal: AbortSignal.any([context.signal, retained.cancellation.signal]) };
+      previous.pendingControl = token;
+      try {
+        replacementContext.signal.throwIfAborted();
+        const attached = this.#sessions.get(context.sessionId);
+        if (attached !== undefined && attached !== previous) {
+          if (!attached.closed) throw continuityGap();
+          this.#assertRetirementContext(attached, context, previous.binding);
+          await this.#retireRuntime(attached);
+        }
+        await this.#retireRuntime(previous);
+        const info = await this.#sessionInfo(previous.nativeSessionId, previous.target, replacementContext.signal, targetRuntimeOf(previous), previous.storedSessionAccess);
+        if (info === undefined && (!previous.freshSessionCanRestart || await this.#sessionHasHistory(previous, replacementContext.signal))) throw continuityGap();
+        if (info !== undefined) assertSessionInfoIdentity(info, previous.nativeSessionId);
+        replacementContext.signal.throwIfAborted();
+        if (this.#sessions.has(context.sessionId)) throw continuityGap();
+        const starting = this.#startRuntime(previous.binding, replacementContext, { resume: info !== undefined,
+          providerId: retained.providerId, modelId: retained.modelId, permissionMode: previous.permissionMode,
+          requiresConfirmedRetirement: true,
+          fastMode: previous.fastMode, ...(previous.effort === undefined ? {} : { effort: previous.effort }),
+          additionalDirectories: previous.additionalDirectories, runtimePolicy: previous.runtimePolicy,
+          ...(previous.appendSystemPrompt === undefined ? {} : { appendSystemPrompt: previous.appendSystemPrompt }) });
+        retained.startup = starting;
+        const replacement = await starting;
+        try {
+          if (previous.planMode) await this.setPlanMode(true, replacementContext);
+          replacementContext.signal.throwIfAborted();
+        } catch (error) {
+          if (this.#sessions.get(context.sessionId) === replacement) await this.#retireRuntime(replacement);
+          throw error;
+        }
+        if (this.#workingContextRecoveries.get(context.sessionId) === retained) this.#workingContextRecoveries.delete(context.sessionId);
+      } finally {
+        if (previous.pendingControl === token) previous.pendingControl = undefined;
       }
-      const info = await this.#sessionInfo(previous.nativeSessionId, previous.target, context.signal, targetRuntimeOf(previous), previous.storedSessionAccess);
-      if (info === undefined && (!previous.freshSessionCanRestart || await this.#sessionHasHistory(previous, context.signal))) throw continuityGap();
-      if (info !== undefined) assertSessionInfoIdentity(info, previous.nativeSessionId);
-      await this.#startRuntime(previous.binding, context, { resume: info !== undefined,
-        providerId: retained.providerId, modelId: retained.modelId, permissionMode: previous.permissionMode,
-        fastMode: previous.fastMode, ...(previous.effort === undefined ? {} : { effort: previous.effort }),
-        additionalDirectories: previous.additionalDirectories, runtimePolicy: previous.runtimePolicy,
-        ...(previous.appendSystemPrompt === undefined ? {} : { appendSystemPrompt: previous.appendSystemPrompt }) });
-      if (previous.planMode) await this.setPlanMode(true, context);
-      this.#workingContextRecoveries.delete(context.sessionId);
     }
     const attached = this.#sessions.get(context.sessionId);
     if (attached === undefined) return;
@@ -3818,6 +3876,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       return;
     }
     this.#disposed = true;
+    await this.#cancelWorkingContextRecoveries();
     this.#idleSessionExits.clear();
     try {
       await this.#oauthAccount?.dispose();
@@ -3872,6 +3931,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     try { this.#managedProviders?.dispose(); }
     catch (error) { failures.push(error); }
     this.#disposed = true;
+    await this.#cancelWorkingContextRecoveries();
     this.#idleSessionExits.clear();
     try {
       await this.#oauthAccount?.dispose();
@@ -3884,6 +3944,13 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     try { await this.#closeSdkRuntimes(); }
     catch (error) { failures.push(error); }
     throwCombinedFailures(failures, "Claude Code Adapter resources could not all retire.");
+  }
+
+  async #cancelWorkingContextRecoveries(): Promise<void> {
+    const recoveries = [...this.#workingContextRecoveries.values()];
+    for (const recovery of recoveries) recovery.cancellation.abort();
+    await Promise.allSettled(recoveries.map(recovery => recovery.startup));
+    this.#workingContextRecoveries.clear();
   }
 
   #withNativeMemoryOperation<T>(operation: () => Promise<T>): Promise<T> {
@@ -3907,6 +3974,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       readonly additionalDirectories: readonly ApprovedDirectory[];
       readonly runtimePolicy: "standard" | "review_read_only";
       readonly mcpLease?: ClaudeMcpRuntimeLease;
+      readonly requiresConfirmedRetirement?: boolean;
     }
   ): Promise<NativeRuntime> {
     await prepareClaudeHostedExecution(context);
@@ -4140,7 +4208,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         appendSystemPrompt: launch.appendSystemPrompt,
         textResources,
         nativeSkills,
-        ...(nativeSkills !== undefined && nativeSkills.skills.length > 0 ? { requiresConfirmedRetirement: true } : {}),
+        ...(launch.requiresConfirmedRetirement || (nativeSkills !== undefined && nativeSkills.skills.length > 0)
+          ? { requiresConfirmedRetirement: true } : {}),
         capabilities: new Set(),
         pendingPermissions: new Map(),
         resolvedPermissions: new Map(),
@@ -7549,7 +7618,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         { recovery: "Reconnect the exact Remote Host before retrying retirement." }
       );
     }
-    if (this.#sessions.get(runtime.productSessionId) !== runtime
+    if ((this.#sessions.get(runtime.productSessionId) !== runtime
+        && this.#workingContextRecoveries.get(runtime.productSessionId)?.runtime !== runtime)
       || runtime.productSessionId !== context.sessionId
       || runtime.sessionGeneration !== context.generation
       || runtime.backendInstanceGeneration !== context.backendInstanceGeneration

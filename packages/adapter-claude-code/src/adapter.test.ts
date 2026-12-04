@@ -625,7 +625,7 @@ describe("ClaudeCodeAdapter", () => {
     } finally { await adapter.dispose(); }
   });
 
-  test("fences unconfirmed working context Query exit and restores the committed budget on exact retry", async () => {
+  test.each(["refresh", "resume"])("fences unconfirmed working context Query exit and restores the committed budget on %s", async (retry) => {
     const runtime = new FakeSdkRuntime(), adapter = adapterFor(runtime); let budget = 12_000;
     const base = { ...contextFor().context, resolveModelWorkingContext: () => budget };
     try {
@@ -634,9 +634,33 @@ describe("ClaudeCodeAdapter", () => {
       await expect(adapter.refreshModelWorkingContext(bound)).rejects.toBeDefined();
       expect(runtime.queries).toHaveLength(1);
       budget = 12_000; runtime.retirementFailure = false;
-      await adapter.refreshModelWorkingContext(bound);
+      if (retry === "resume") await adapter.resumeSession(binding, bound);
+      else await adapter.refreshModelWorkingContext(bound);
       expect(runtime.queries[1]!.params.options).toMatchObject({ resume: binding.nativeSessionId, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "12000" } });
-    } finally { await adapter.dispose(); }
+      await adapter.send(textPrompt("after retry"), { ...bound, operationId: "after-context-retry" });
+      expect(runtime.queries).toHaveLength(2);
+    } finally { runtime.retirementFailure = false; await adapter.dispose(); }
+  });
+
+  test("retires the exact working context replacement when restoring plan mode fails again", async () => {
+    const runtime = new FakeSdkRuntime(), adapter = adapterFor(runtime);
+    let budget = 12_000;
+    const base = { ...contextFor().context, resolveModelWorkingContext: () => budget };
+    const permissionMode = vi.spyOn(FakeSdkQuery.prototype, "setPermissionMode");
+    try {
+      const binding = await adapter.createSession(createInput({ providerId: "claude-code", modelId: "model-a" }), base);
+      const bound = { ...base, binding };
+      await adapter.setPlanMode(true, bound);
+      budget = 30_000;
+      permissionMode.mockRejectedValueOnce(new Error("plan not applied")).mockRejectedValueOnce(new Error("plan still not applied"));
+      await expect(adapter.refreshModelWorkingContext(bound)).rejects.toBeDefined();
+      await expect(adapter.refreshModelWorkingContext(bound)).rejects.toBeDefined();
+      expect(runtime.queries).toHaveLength(3);
+      for (const query of runtime.queries) expect(runtime.retiredQueries).toContain(query);
+      await adapter.resumeSession(binding, bound);
+      expect(runtime.queries).toHaveLength(4);
+      expect(runtime.queries[3]!.permissionCalls).toContain("plan");
+    } finally { permissionMode.mockRestore(); await adapter.dispose(); }
   });
   test("isolates explicit skills with native setting sources and frozen command overrides even for an empty shelf", async () => {
     const runtime = new FakeSdkRuntime(), adapter = adapterFor(runtime, { resolveNativeSkills: async () => [],
