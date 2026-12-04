@@ -6,7 +6,7 @@ import { createClient, Code, ConnectError } from "@connectrpc/connect";
 import { createConnectTransport, endpointOrigin, parseTrustedNodeInvitation } from "@joko/connection-transport/node";
 import * as contract from "@joko/contracts";
 import type { BlobRef, TargetDescriptor } from "@joko/core";
-import { operationBodyHash, type ConnectionRecord, type OperationalStore } from "@joko/store";
+import { isTargetDeleted, operationBodyHash, type ConnectionRecord, type OperationalStore } from "@joko/store";
 import { TaskCopyRepositoryRootError } from "@joko/worktree";
 import type { ArtifactStore } from "./artifact-store.js";
 import { isLoopbackHost, isPrivateLanHttpOrigin } from "./config.js";
@@ -82,12 +82,29 @@ export class TaskCopyHost {
     const existing = this.#preparations.get(key);
     if (existing) {
       if (existing.binding !== binding) throw conflict();
-      return existing.promise;
+      return this.#awaitPreparation(existing.promise, owner, signal);
     }
     if (this.#preparations.size >= MAXIMUM_ACTIVE_TRANSFERS) throw new ConnectError("The node is currently preparing too many task copies.", Code.ResourceExhausted);
-    const promise = this.#prepare(input, owner, signal).catch(error => { this.#preparations.delete(key); throw error; });
+    const promise = this.#prepare(input, owner).catch(error => {
+      if (this.#preparations.get(key)?.promise === promise) this.#preparations.delete(key);
+      throw error;
+    });
     this.#preparations.set(key, { binding, promise });
-    return promise;
+    return this.#awaitPreparation(promise, owner, signal);
+  }
+
+  async #awaitPreparation(promise: Promise<PreparedTaskCopy>, owner: ConnectionRecord, signal: AbortSignal): Promise<PreparedTaskCopy> {
+    let cancel!: () => void;
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      cancel = () => reject(signal.reason);
+      if (signal.aborted) cancel(); else signal.addEventListener("abort", cancel, { once: true });
+    });
+    try {
+      const grant = await Promise.race([promise, cancelled]);
+      this.#fence(owner, signal);
+      if (this.#transfers.get(grant.transferId)?.grant !== grant) throw new ConnectError("The task copy read grant has expired.", Code.FailedPrecondition);
+      return grant;
+    } finally { signal.removeEventListener("abort", cancel); }
   }
 
   async *read(input: { readonly transferId: string; readonly operationId: string; readonly destinationServerId: string;
@@ -173,17 +190,19 @@ export class TaskCopyHost {
     await Promise.allSettled([...this.#preparations.values(), ...this.#receiving.values()].map(value => value.promise));
   }
 
-  async #prepare(input: SourceRequest, owner: ConnectionRecord, requestSignal: AbortSignal): Promise<PreparedTaskCopy> {
+  async #prepare(input: SourceRequest, owner: ConnectionRecord): Promise<PreparedTaskCopy> {
     const capture = this.options.host.captureTaskCopySource(input.sessionId, input.generation);
     const stop = new AbortController();
     const revoke = this.options.connections.onRevoked(owner.id, () => stop.abort());
-    const signal = AbortSignal.any([requestSignal, this.#stop.signal, stop.signal, AbortSignal.timeout(CAPTURE_TTL_MS)]);
+    const signal = AbortSignal.any([this.#stop.signal, stop.signal, AbortSignal.timeout(CAPTURE_TTL_MS)]);
     const check = () => { this.#fence(owner, signal); capture.assertCurrent(); };
     let directory: PrivateDirectory | undefined;
+    const stagedPackages = new Set<string>();
     let published = false;
     try {
       capture.assertWorkspaceIdle();
       directory = await createPrivateDirectory(await this.#scratchRoot(), "source-");
+      const layout = await createPrivateDirectory(directory.path, "layout-");
       const maximum = this.options.artifacts.maximumBlobBytes;
       let remaining = maximum;
       const workspaceIndexes = new Map<string, number>();
@@ -197,11 +216,13 @@ export class TaskCopyHost {
         if (workspace === undefined) {
           workspace = workspaceIndexes.size;
           workspaceIndexes.set(root, workspace);
-          const stage = await createPrivateDirectory(directory.path, "workspace-");
-          const snapshot = await captureTaskCopyWorkspace({ root, stage: stage.path, excludedRoots: capture.excludedRoots(member.root),
-            maximumBytes: remaining, signal, assertCurrent: check });
-          remaining -= snapshot.uncompressedBytes;
-          await rename(snapshot.archive, join(directory.path, taskCopyWorkspaceName(workspace)));
+          const stage = await createPrivateDirectory(layout.path, "workspace-");
+          try {
+            const snapshot = await captureTaskCopyWorkspace({ root, stage: stage.path, excludedRoots: capture.excludedRoots(member.root),
+              maximumBytes: remaining, signal, assertCurrent: check });
+            remaining -= snapshot.uncompressedBytes;
+            await rename(snapshot.archive, join(layout.path, taskCopyWorkspaceName(workspace)));
+          } finally { await removePrivateDirectory(stage); }
         }
         memberWorkspaces.push(workspace);
       }
@@ -209,6 +230,7 @@ export class TaskCopyHost {
         capture.assertWorkspaceIdle();
         const history = await this.options.host.exportPortableSession({ sessionId: member.sessionId, taskCopyRoot: member.root,
           applicationVersion: this.options.applicationVersion, expiresAt: Date.now() + CAPTURE_TTL_MS + TRANSFER_TTL_MS }, check);
+        stagedPackages.add(history.artifact.id);
         if (history.fidelity === "product_only" || history.missingMediaCount !== 0) {
           throw new ConnectError("This Backend could not prepare the complete native task history.", Code.FailedPrecondition);
         }
@@ -216,13 +238,18 @@ export class TaskCopyHost {
         remaining -= history.artifact.byteLength;
         if (remaining < 0) throw new ConnectError("The workspace and worker histories exceed the task copy limit.", Code.ResourceExhausted);
         const data = await this.options.artifacts.readBlob(history.artifact);
-        await writeFile(join(directory.path, taskCopyWorkerName(index - 1)), data.data, { flag: "wx", mode: 0o600, signal });
+        await writeFile(join(layout.path, taskCopyWorkerName(index - 1)), data.data, { flag: "wx", mode: 0o600, signal });
+        this.#releaseStaging([history.artifact.id]);
+        stagedPackages.delete(history.artifact.id);
         workers.push({ ...capture.workers[index - 1]!.values, workspace: memberWorkspaces[index]! });
       }
       if (exported === undefined) throw invalidGrant();
       capture.assertWorkspaceIdle();
-      const archive = await packageTaskCopyLayout(directory.path, { format: 1, workspaces: workspaceIndexes.size,
+      const assembled = await packageTaskCopyLayout(layout.path, { format: 1, workspaces: workspaceIndexes.size,
         goal: capture.goal === undefined ? undefined : { ...capture.goal, workers } });
+      const archive = join(directory.path, "copy.tar");
+      await rename(assembled, archive);
+      await removePrivateDirectory(layout);
       const workspaceArchive = await digestFile(archive, maximum, check);
       check();
       const grant: PreparedTaskCopy = Object.freeze({ transferId: randomUUID(), secret: randomBytes(32), operationId: input.operationId,
@@ -241,7 +268,11 @@ export class TaskCopyHost {
       if (error instanceof TaskCopyRepositoryRootError) throw new ConnectError(error.message, Code.FailedPrecondition);
       throw error;
     } finally {
-      if (!published) { revoke(); if (directory) await removePrivateDirectory(directory); }
+      if (!published) {
+        revoke();
+        try { this.#releaseStaging([...stagedPackages]); }
+        finally { if (directory) await removePrivateDirectory(directory); }
+      }
     }
   }
 
@@ -250,7 +281,14 @@ export class TaskCopyHost {
     this.#transfers.delete(lease.grant.transferId);
     this.#preparations.delete(`${lease.owner.id}:${lease.grant.operationId}`);
     clearTimeout(lease.timer); lease.revoke(); lease.stop.abort();
+    this.#releaseStaging([lease.package.id]);
     void removePrivateDirectory(lease.directory).catch(() => undefined);
+  }
+
+  #releaseStaging(ids: readonly string[]): void {
+    if (ids.length === 0) return;
+    try { this.options.store.releaseArtifactStaging(ids); }
+    catch { /* The original expiry still bounds the unadopted artifact. */ }
   }
 
   #fence(owner: ConnectionRecord, signal?: AbortSignal): void {
@@ -278,6 +316,7 @@ export class TaskCopyHost {
     const check = () => this.#fence(owner, signal);
     let stage: PrivateDirectory | undefined;
     const destinations: PrivateDirectory[] = [];
+    const stagedPackages: string[] = [];
     let ready = false;
     try {
       check();
@@ -286,21 +325,21 @@ export class TaskCopyHost {
         || prepared.operationId !== grant.operationId || prepared.targetId !== targetId)) throw conflict();
       const receipt = this.receipt(grant.operationId, owner);
       if (receipt) return receipt;
+      const checkParent = () => {
+        check();
+        if (!input.parentTarget) return undefined;
+        const parent = store.getTarget(input.parentTarget.id);
+        if (parent.revision !== input.parentTarget.revision || parent.descriptor.remoteWorkspace || parent.descriptor.managed
+          || !parent.descriptor.trusted || isTargetDeleted(parent)) {
+          throw new ConnectError("The approved destination project changed or is unavailable.", Code.FailedPrecondition);
+        }
+        return parent.descriptor.workspaceRoot;
+      };
+      const parent = checkParent();
+      this.#assertBackend(input.backendId, grant.backendId);
       if (!prepared) {
         if (grant.expiresAt <= Date.now()) throw new ConnectError("The source task copy grant expired.", Code.FailedPrecondition);
         if (store.findOperation(grant.operationId) !== undefined || store.listTargets().some(item => item.descriptor.id === targetId)) throw conflict();
-        this.#assertBackend(input.backendId, grant.backendId);
-        const checkParent = () => {
-          check();
-          if (!input.parentTarget) return undefined;
-          const parent = store.getTarget(input.parentTarget.id);
-          if (parent.revision !== input.parentTarget.revision || parent.descriptor.remoteWorkspace || parent.descriptor.managed
-            || !parent.descriptor.trusted || (parent.metadata as { readonly deletedAt?: unknown })?.deletedAt !== undefined) {
-            throw new ConnectError("The approved destination project changed or is unavailable.", Code.FailedPrecondition);
-          }
-          return parent.descriptor.workspaceRoot;
-        };
-        const parent = checkParent();
         const canonicalParent = parent === undefined
           ? await privatePath(await realpath(this.options.dataDirectory), grant.managed ? "managed-workspaces" : "copied-projects")
           : await realpath(parent);
@@ -349,12 +388,14 @@ export class TaskCopyHost {
         const targets = [target];
         const workers: DestinationCopyWorker[] = [];
         const blob = await ingestTaskCopyPackage(artifacts, packagePath, signal, checkParent, grant.sessionPackage);
+        stagedPackages.push(blob.id);
         for (const [index, worker] of (layout.goal?.workers ?? []).entries()) {
           const workerTargetId = `${targetId}-worker-${index}`;
           targets.push({ id: workerTargetId, backendId: chosenWorkerBackend[index]!, displayName: `${layout.goal!.title} · ${worker.label}`,
             workspaceRoot: destinations[worker.workspace]!.path, managed: parent === undefined && worker.managed, trusted: false });
           const packagePath = join(stage.path, taskCopyWorkerName(index));
           const packageBlob = await ingestTaskCopyPackage(artifacts, packagePath, signal, checkParent);
+          stagedPackages.push(packageBlob.id);
           workers.push({ ...worker, targetId: workerTargetId, operationId: `${grant.operationId}:worker:${index}`, package: packageBlob });
         }
         for (const item of targets) { await host.validateTarget(item); checkParent(); }
@@ -374,23 +415,28 @@ export class TaskCopyHost {
         });
         ready = true;
       }
-      check();
-      await assertCopyDirectories(prepared.directories, check);
+      await assertCopyDirectories(prepared.directories, checkParent);
       const members: StagedTaskCopyWorker[] = [];
       for (const worker of prepared.goal?.workers ?? []) {
+        checkParent();
         const imported = await host.importPortableSession({ operationId: worker.operationId, connection: owner, targetId: worker.targetId,
           package: worker.package, fastMode: false, permissionMode: "ask", planMode: false, overwrite: false,
-          taskCopy: { kind: "worker" }, assertTaskCopyCurrent: check });
+          taskCopy: { kind: "worker" }, assertTaskCopyCurrent: checkParent });
         members.push({ ...worker, sessionId: imported.value.sessionId });
       }
+      checkParent();
       const imported = await host.importPortableSession({ operationId: grant.operationId, connection: owner, targetId,
-        package: prepared.package, fastMode: false, permissionMode: "ask", planMode: false, overwrite: false, assertTaskCopyCurrent: check,
+        package: prepared.package, fastMode: false, permissionMode: "ask", planMode: false, overwrite: false, assertTaskCopyCurrent: checkParent,
         taskCopy: prepared.goal === undefined ? undefined : { kind: "lead", goal: { ...prepared.goal, workers: members } } });
+      this.#releaseStaging([prepared.package.id, ...(prepared.goal?.workers ?? []).map(worker => worker.package.id)]);
       return { operationId: grant.operationId, targetId, task: imported.value, workspace: prepared.workspace };
     } finally {
       revoke();
       if (stage) await removePrivateDirectory(stage).catch(() => undefined);
-      if (!ready) await Promise.allSettled(destinations.map(removePrivateDirectory));
+      if (!ready) {
+        this.#releaseStaging(stagedPackages);
+        await Promise.allSettled(destinations.map(removePrivateDirectory));
+      }
     }
   }
 
