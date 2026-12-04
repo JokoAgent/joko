@@ -47,6 +47,24 @@ export const spawnPiProcess: PiProcessFactory = (spec) =>
     stdio: ["pipe", "pipe", "pipe"]
   }) as ChildProcessWithoutNullStreams;
 
+/** Hold the original child if the RPC transport could not be constructed. */
+export function retireUnboundPiProcess(process: PiProcessHandle, redactValues: readonly string[]): (graceMs: number) => Promise<void> {
+  let exited = false;
+  const exit = new Promise<void>((resolve) => {
+    const confirmExit = (): void => {
+      exited = true;
+      resolve();
+    };
+    process.once("exit", confirmExit);
+    process.on("error", error => { if (isProcessSpawnError(error)) confirmExit(); });
+    if (typeof process.exitCode === "number" || typeof process.signalCode === "string") confirmExit();
+  });
+  for (const stream of [process.stdin, process.stdout, process.stderr]) stream?.on("error", () => undefined);
+  return async graceMs => {
+    if (!exited) await confirmProcessTermination(process, exit, graceMs, redactValues);
+  };
+}
+
 interface PendingRequest {
   readonly command: string;
   readonly stateMayHaveChanged: boolean;
@@ -186,7 +204,7 @@ export class PiRpcTransport {
     this.#process.on("error", (error) => {
       if (this.#closed) return;
       const syscall = (error as NodeJS.ErrnoException).syscall;
-      const spawnFailure = typeof syscall === "string" && (syscall === "spawn" || syscall.startsWith("spawn "));
+      const spawnFailure = isProcessSpawnError(error);
       // Node can emit a kill error synchronously and leave the process alive.
       // Keep listening through both signals and await the actual exit.
       if (syscall === "kill" || (this.#terminating && !spawnFailure)) return;
@@ -197,9 +215,13 @@ export class PiRpcTransport {
         recovery: "Verify the installed Pi executable, RPC compatibility, and service account PATH."
       }, this.#redactValues);
       this.#rejectAll(this.#fatalError);
-      queueMicrotask(() => this.#finishExit(this.#process.exitCode, this.#process.signalCode));
+      this.#failWrites(this.#fatalError);
+      if (spawnFailure) queueMicrotask(() => this.#finishExit(this.#process.exitCode, this.#process.signalCode));
     });
     this.#process.once("exit", (code, signal) => this.#finishExit(code, signal));
+    if (this.#process.exitCode !== null || this.#process.signalCode !== null) {
+      this.#finishExit(this.#process.exitCode, this.#process.signalCode);
+    }
   }
 
   get pid(): number | undefined {
@@ -208,6 +230,10 @@ export class PiRpcTransport {
 
   get closed(): boolean {
     return this.#closed || this.#terminating;
+  }
+
+  assertAcceptingRequests(message: string): void {
+    if (this.closed || this.#fatalError) throw this.#closedError(message);
   }
 
   /** Fence protocol traffic before an identity-checked external tree kill. */
@@ -259,7 +285,7 @@ export class PiRpcTransport {
     if (command.type === "extension_ui_response") {
       throw piError("PI_PROTOCOL_INVALID_REQUEST", "extension_ui_response is a notification, not an RPC request", "dispatch");
     }
-    if (this.#closed || this.#terminating || this.#fatalError) throw this.#closedError("Cannot dispatch to a failed or closed Pi runtime");
+    this.assertAcceptingRequests("Cannot dispatch to a failed or closed Pi runtime");
     if (this.#serviceRecoveryActive && !this.#serviceRecoveryDispatch) {
       throw piError(
         "PI_SERVICE_RECOVERY_PENDING",
@@ -341,7 +367,7 @@ export class PiRpcTransport {
   }
 
   async notify(command: PiRpcCommand): Promise<void> {
-    if (this.#closed || this.#terminating || this.#fatalError) throw this.#closedError("Cannot send a notification to a failed or closed Pi runtime");
+    this.assertAcceptingRequests("Cannot send a notification to a failed or closed Pi runtime");
     await this.#write(command);
   }
 
@@ -364,35 +390,13 @@ export class PiRpcTransport {
 
   async #awaitTermination(graceMs: number): Promise<PiProcessExit> {
     if (this.#closed) return this.#exitPromise;
-    this.#process.stdin.end();
-    let signalFailure: unknown;
     try {
-      this.#process.kill("SIGTERM");
+      return await confirmProcessTermination(this.#process, this.#exitPromise, graceMs, this.#redactValues);
     } catch (error) {
-      signalFailure = error;
+      this.#fatalError = asPiError(error, { code: "PI_PROCESS_KILL_UNCONFIRMED", phase: "shutdown" });
+      this.#rejectAll(this.#fatalError);
+      throw this.#fatalError;
     }
-
-    if (await settlesWithin(this.#exitPromise, graceMs)) return this.#exitPromise;
-
-    try {
-      this.#process.kill("SIGKILL");
-    } catch (error) {
-      signalFailure = error;
-    }
-    const confirmationMs = Math.max(25, Math.min(graceMs, 5_000));
-    if (await settlesWithin(this.#exitPromise, confirmationMs)) return this.#exitPromise;
-
-    const error = piError("PI_PROCESS_KILL_UNCONFIRMED", "Pi did not confirm exit after SIGKILL", "shutdown", {
-      retryable: true,
-      stateMayHaveChanged: true,
-      recovery: "Keep the generation fenced and inspect the service-node process before starting a replacement runtime.",
-      ...(signalFailure === undefined ? {} : { cause: asPiError(signalFailure, {
-        code: "PI_PROCESS_SIGNAL_FAILED", phase: "shutdown"
-      }, this.#redactValues) })
-    });
-    this.#fatalError = error;
-    this.#rejectAll(error);
-    throw error;
   }
 
   waitForExit(): Promise<PiProcessExit> {
@@ -795,6 +799,36 @@ function boundedRecoveryDelay(deadline: number): Promise<void> {
   return new Promise((resolveDelay) => {
     const timer = setTimeout(resolveDelay, delayMs);
     timer.unref?.();
+  });
+}
+
+function isProcessSpawnError(error: Error): boolean {
+  const syscall = (error as NodeJS.ErrnoException).syscall;
+  return typeof syscall === "string" && (syscall === "spawn" || syscall.startsWith("spawn "));
+}
+
+async function confirmProcessTermination<T>(
+  process: PiProcessHandle, exit: Promise<T>, graceMs: number, redactValues: readonly string[]
+): Promise<T> {
+  if (!Number.isFinite(graceMs) || graceMs < 0) {
+    throw piError("PI_INVALID_SHUTDOWN_TIMEOUT", "Pi shutdown timeout must be a finite non-negative number", "shutdown");
+  }
+  let signalFailure: unknown;
+  try { process.stdin?.end(); } catch (error) { signalFailure = error; }
+  try { process.kill("SIGTERM"); } catch (error) { signalFailure = error; }
+  if (await settlesWithin(exit, graceMs)) return exit;
+
+  try { process.kill("SIGKILL"); } catch (error) { signalFailure = error; }
+  const confirmationMs = Math.max(25, Math.min(graceMs, 5_000));
+  if (await settlesWithin(exit, confirmationMs)) return exit;
+
+  throw piError("PI_PROCESS_KILL_UNCONFIRMED", "Pi did not confirm exit after SIGKILL", "shutdown", {
+    retryable: true,
+    stateMayHaveChanged: true,
+    recovery: "Keep the generation fenced and inspect the service-node process before starting a replacement runtime.",
+    ...(signalFailure === undefined ? {} : { cause: asPiError(signalFailure, {
+      code: "PI_PROCESS_SIGNAL_FAILED", phase: "shutdown"
+    }, redactValues) })
   });
 }
 

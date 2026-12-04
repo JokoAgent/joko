@@ -411,6 +411,29 @@ describe("PiRpcTransport", () => {
     expect(transport.closed).toBe(true);
   });
 
+  it("recognizes a process that exited before its transport was attached", async () => {
+    const process = new FakeProcess();
+    process.exitCode = 1;
+    const kill = vi.spyOn(process, "kill");
+    const transport = new PiRpcTransport({ process: process as unknown as PiProcessHandle, generation: 4 });
+
+    await expect(transport.terminate(10)).resolves.toMatchObject({ code: 1, expected: false });
+    expect(kill).not.toHaveBeenCalled();
+  });
+
+  it("rejects requests on a process fault but awaits its real exit receipt", async () => {
+    const process = new FakeProcess();
+    const transport = new PiRpcTransport({ process: process as unknown as PiProcessHandle, generation: 4 });
+    const onExit = vi.fn();
+    transport.onExit(onExit);
+    process.emit("error", new Error("Unsettled process fault"));
+
+    await expect(transport.request({ type: "get_state" })).rejects.toThrow("Unsettled process fault");
+    expect(onExit).not.toHaveBeenCalled();
+    await expect(transport.terminate(10)).resolves.toMatchObject({ code: 0, signal: "SIGTERM", expected: true });
+    expect(onExit).toHaveBeenCalledOnce();
+  });
+
   it("keeps a denied process fenced through both signals and allows a later exit confirmation", async () => {
     vi.useFakeTimers();
     try {
