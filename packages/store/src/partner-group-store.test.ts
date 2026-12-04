@@ -61,6 +61,21 @@ describe("Partner group durable authority", () => {
     expect(() => f.store.appendMessage(group.id, { ...message("foreign-mention"), mentions: { all: false, partnerIds: ["foreign"] } })).toThrow();
     expect(f.store.latestSequence(group.id)).toBe(0); expect(f.store.get(group.id).revision).toBe(1);
   });
+  it("retires a removed organizer and appends against persisted member positions", () => {
+    const f = fixture();
+    const group = create(f.store);
+    const organized = f.store.update(group.id, group.revision, { organizerPartnerId: "writer" });
+    const changed = f.store.setMembers(group.id, organized.revision, ["reviewer", "designer"]);
+    expect(changed.organizerPartnerId).toBeNull();
+    const replacement = f.store.update(group.id, changed.revision, { organizerPartnerId: "reviewer" });
+    expect(replacement.organizerPartnerId).toBe("reviewer");
+    expect(f.store.removePartner("reviewer")).toEqual([group.id]);
+    f.reopen();
+    const remaining = f.store.get(group.id);
+    expect(remaining.organizerPartnerId).toBeNull();
+    expect(f.store.update(group.id, remaining.revision, { name: "Renamed team" }).name).toBe("Renamed team");
+    expect(f.store.ensureExecutionMember(group.id, "executor").memberIds).toEqual(["designer", "executor"]);
+  });
   it("persists one open plan with its card and recovers an interrupted step only as waiting for explicit retry", () => {
     const f = fixture(), group = create(f.store);
     const input = { requestText: "Write and review the result", attachments: [], organizerPartnerId: "writer", organizerName: "Writer",
