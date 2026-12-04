@@ -1,15 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { link, lstat, mkdir, open, opendir, realpath, rename, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { PortableNativeSession } from "@joko/core";
 import { claudeCodeError } from "./errors.js";
 import { record } from "./projection.js";
 import { repairClaudeTranscriptText } from "./transcript-tool-ids.js";
+import { claudeProjectDirectoryName, claudeProjectKeyStem, MAXIMUM_PROJECT_KEY_LENGTH } from "./claude-project-directory.js";
 
 const MAXIMUM_BYTES = 96 * 1024 * 1024;
-const MAXIMUM_PROJECT_KEY_LENGTH = 200;
-const MAXIMUM_PROJECTS = 10_000;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 interface ClaudeTranscriptSource {
@@ -67,24 +66,9 @@ async function locateClaudeTranscript(input: ClaudeTranscriptSource): Promise<st
   if (await optionalStat(projects) === undefined) return undefined;
   await assertDirectory(projects);
   const filename = `${input.sessionId}.jsonl`;
-  const key = projectKey(workplace, input.projectDirectoryName);
-  let path = join(projects, key, filename);
-  if (key.length > MAXIMUM_PROJECT_KEY_LENGTH || await optionalStat(path) === undefined) {
-    let match: string | undefined;
-    let count = 0;
-    const entries = await opendir(projects);
-    for await (const entry of entries) {
-      input.assertCurrent();
-      if (++count > MAXIMUM_PROJECTS) throw invalidTranscript();
-      if (!entry.isDirectory() || !entry.name.startsWith(key.slice(0, MAXIMUM_PROJECT_KEY_LENGTH))) continue;
-      const candidate = join(projects, entry.name, filename);
-      if (await optionalStat(candidate) === undefined) continue;
-      if (match !== undefined) throw invalidTranscript();
-      match = candidate;
-    }
-    if (match === undefined) return undefined;
-    path = match;
-  }
+  const key = input.projectDirectoryName === undefined ? claudeProjectDirectoryName(workplace) : configuredProjectKey(input.projectDirectoryName);
+  const path = join(projects, key, filename);
+  if (await optionalStat(path) === undefined) return undefined;
   await assertDirectory(dirname(path));
   input.assertCurrent();
   return path;
@@ -106,7 +90,7 @@ export async function stageClaudePortableTranscript(input: {
   input.assertCurrent();
   const { sessionId: source, rows } = parseTranscript(input.bytes);
   const workspace = await realpath(input.workspace);
-  const key = projectKey(workspace, input.projectDirectoryName);
+  const key = input.projectDirectoryName === undefined ? claudeProjectKeyStem(workspace) : configuredProjectKey(input.projectDirectoryName);
   if (key.length > MAXIMUM_PROJECT_KEY_LENGTH) {
     throw claudeCodeError("CLAUDE_PORTABLE_PROJECT_PATH_UNSUPPORTED", "The destination path is too long for a portable Claude session.",
       "session", { recovery: "Choose a destination with a shorter workspace path." });
@@ -236,8 +220,7 @@ function sameFile(before: Stats, after: Stats): boolean {
     && before.size === after.size && before.nlink === after.nlink && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs;
 }
 
-function projectKey(path: string, configured?: string): string {
-  if (configured === undefined) return path.normalize("NFC").replace(/[^a-zA-Z0-9]/g, "-");
+function configuredProjectKey(configured: string): string {
   if (!/^[A-Za-z0-9_-]{1,64}$/u.test(configured)) throw invalidTranscript();
   return configured;
 }

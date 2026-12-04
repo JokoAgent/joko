@@ -891,9 +891,19 @@ export class ClaudeDurableSessionStore implements SessionStore {
         assertOperationChildSession(session, operation, this.#access);
         assertSessionIntegrity(database, session);
         if (operation.state === "child_pending" || operation.state === "child_reserved") {
+          const batchDigest = entryBatchDigest(uniqueBatchEntries(entries));
           if (key.subpath !== undefined || operation.reservationBatchDigest === null
-            || operation.reservationBatchDigest !== entryBatchDigest(entries)) {
+            || (operation.reservationBatchDigest !== batchDigest && operation.reservationBatchDigest !== entryBatchDigest(entries))) {
             throw failure("CONFLICT", operation.state === "child_pending");
+          }
+          assertReservedChildBatch(database, session, { ...operation, reservationBatchDigest: batchDigest });
+          if (operation.reservationBatchDigest !== batchDigest) {
+            // An exact replay can verify and upgrade receipts formerly written before UUID deduplication.
+            const migrated = database.prepare(`
+              UPDATE operations SET reservation_batch_digest = ?, revision = revision + 1, updated_at = ?
+              WHERE operation_id = ? AND generation = ? AND revision = ?
+            `).run(batchDigest, now(), operation.operationId, operation.generation, operation.revision);
+            requireSingleChange(migrated.changes);
           }
           // A rejected append is retried by the SDK. The first transaction is
           // already durable: pending retries repeat only the callback, while a
@@ -1132,7 +1142,8 @@ function createReservedChild(
   key: SessionKey,
   entries: readonly PreparedEntry[]
 ): void {
-  assertSessionBudget(0, 0, 0, entries.length, sumBytes(entries), 0);
+  const batch = uniqueBatchEntries(entries);
+  assertSessionBudget(0, 0, 0, batch.length, sumBytes(batch), 0);
   const mtime = now();
   database.prepare(`
     INSERT INTO sessions (
@@ -1149,7 +1160,7 @@ function createReservedChild(
     mtime
   );
   const session = requireSession(database, access.target.workspaceAuthority, key.sessionId);
-  appendSessionEntries(database, session, undefined, entries, true);
+  appendSessionEntries(database, session, undefined, batch, true);
   const result = database.prepare(`
     UPDATE operations
     SET child_session_id = ?, reservation_state = 'pending', reservation_batch_digest = ?,
@@ -1159,7 +1170,7 @@ function createReservedChild(
       AND child_session_id IS NULL
   `).run(
     key.sessionId,
-    entryBatchDigest(entries),
+    entryBatchDigest(batch),
     now(),
     access.operationId,
     access.generation,
@@ -1240,22 +1251,15 @@ function deduplicateOperationEntries(
   entries: readonly PreparedEntry[]
 ): PreparedEntry[] {
   const pending: PreparedEntry[] = [];
-  const batchUuids = new Map<string, PreparedEntry>();
   const lookup = database.prepare(`
     SELECT entry_json, entry_digest FROM operation_source_entries
     WHERE operation_id = ? AND uuid = ?
   `);
-  for (const entry of entries) {
+  for (const entry of uniqueBatchEntries(entries)) {
     if (entry.uuid === null) {
       pending.push(entry);
       continue;
     }
-    const withinBatch = batchUuids.get(entry.uuid);
-    if (withinBatch !== undefined) {
-      if (withinBatch.digest !== entry.digest || withinBatch.json !== entry.json) throw failure("CONFLICT");
-      continue;
-    }
-    batchUuids.set(entry.uuid, entry);
     const existing = lookup.get(operationId, entry.uuid) as Record<string, unknown> | undefined;
     if (existing === undefined) {
       pending.push(entry);
@@ -1275,22 +1279,15 @@ function deduplicateSessionEntries(
   entries: readonly PreparedEntry[]
 ): PreparedEntry[] {
   const pending: PreparedEntry[] = [];
-  const batchUuids = new Map<string, PreparedEntry>();
   const lookup = database.prepare(`
     SELECT entry_json, entry_digest FROM session_entries
     WHERE workspace_authority = ? AND session_id = ? AND subpath = ? AND uuid = ?
   `);
-  for (const entry of entries) {
+  for (const entry of uniqueBatchEntries(entries)) {
     if (entry.uuid === null) {
       pending.push(entry);
       continue;
     }
-    const withinBatch = batchUuids.get(entry.uuid);
-    if (withinBatch !== undefined) {
-      if (withinBatch.digest !== entry.digest || withinBatch.json !== entry.json) throw failure("CONFLICT");
-      continue;
-    }
-    batchUuids.set(entry.uuid, entry);
     const existing = lookup.get(session.workspaceAuthority, session.sessionId, subpath, entry.uuid) as
       Record<string, unknown> | undefined;
     if (existing === undefined) {
@@ -1302,6 +1299,23 @@ function deduplicateSessionEntries(
     }
   }
   return pending;
+}
+
+function uniqueBatchEntries(entries: readonly PreparedEntry[]): PreparedEntry[] {
+  const unique: PreparedEntry[] = [];
+  const byUuid = new Map<string, PreparedEntry>();
+  for (const entry of entries) {
+    if (entry.uuid !== null) {
+      const previous = byUuid.get(entry.uuid);
+      if (previous !== undefined) {
+        if (previous.digest !== entry.digest || previous.json !== entry.json) throw failure("CONFLICT");
+        continue;
+      }
+      byUuid.set(entry.uuid, entry);
+    }
+    unique.push(entry);
+  }
+  return unique;
 }
 
 function confirmReservation(

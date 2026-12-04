@@ -688,7 +688,7 @@ describe("ClaudeCodeAdapter", () => {
     const runtime = new FakeSdkRuntime(), adapter = adapterFor(runtime);
     let budget = 12_000;
     const base = { ...contextFor().context, resolveModelWorkingContext: () => budget };
-    const permissionMode = vi.spyOn(FakeSdkQuery.prototype, "setPermissionMode");
+    const permissionMode = vi.spyOn(FakeQuery.prototype, "setPermissionMode");
     try {
       const binding = await adapter.createSession(createInput({ providerId: "claude-code", modelId: "model-a" }), base);
       const bound = { ...base, binding };

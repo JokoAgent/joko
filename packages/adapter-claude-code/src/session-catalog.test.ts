@@ -321,7 +321,7 @@ async function catalogFixture(): Promise<{
   roots.push(root);
   const configDirectory = join(root, ".claude");
   const projectsDirectory = join(configDirectory, "projects");
-  const fallbackWorkspace = join(root, "workspace");
+  const fallbackWorkspace = join(root, "workspace_revision.1 notes");
   await mkdir(projectsDirectory, { recursive: true });
   return { root, configDirectory, projectsDirectory, fallbackWorkspace };
 }
@@ -341,5 +341,5 @@ async function writeTranscript(
 }
 
 function storageName(path: string): string {
-  return path.replace(/[\\/:]/g, "-");
+  return path.replace(/[^a-zA-Z0-9]/g, "-");
 }

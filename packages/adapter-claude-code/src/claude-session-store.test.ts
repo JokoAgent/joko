@@ -138,9 +138,11 @@ describe("ClaudeDurableSessionStore", () => {
       }
     });
     let appendSettled = false;
+    const childEntry = { type: "user", uuid: randomUUID(), nested: { preserved: "yes" } };
+    const childKey = { projectKey: targetKey.projectKey, sessionId: childSessionId };
     const append = forkStore.append(
-      { projectKey: targetKey.projectKey, sessionId: childSessionId },
-      [{ type: "user", uuid: randomUUID(), nested: { preserved: "yes" } }]
+      childKey,
+      [childEntry, { ...childEntry }]
     ).then(() => { appendSettled = true; });
     await started;
     expect(appendSettled).toBe(false);
@@ -157,6 +159,7 @@ describe("ClaudeDurableSessionStore", () => {
       childSessionId,
       childReservationConfirmed: true
     });
+    await expect(forkStore.append(childKey, [childEntry])).resolves.toBeUndefined();
 
     const adopted = adoptClaudeSessionStoreChild(fixture.authority, operation, childSessionId);
     expect(adoptClaudeSessionStoreChild(fixture.authority, operation, childSessionId)).toEqual(adopted);
