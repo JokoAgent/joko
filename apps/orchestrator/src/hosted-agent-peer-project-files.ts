@@ -12,15 +12,17 @@ const trees = [".claude/rules", ".claude/skills", ".claude/agents", ".claude/com
 export async function snapshotPeerSourceProject(context: AdapterContext, peer: HostedAgentPeerWorkspace, nativeKind: string,
   resourceAllowed?: SourceProjectFilesOptions["resourceAllowed"]): Promise<readonly HostedProjectFile[]> {
   const root = context.target.workspaceRoot, files = new Map<string, HostedProjectFile>(), paths = new Map<string, string>();
-  const roots = [root, peer.home, ...(context.extraDirectories ?? []).map(value => value.path)];
+  const roots = [root, ...(context.extraDirectories ?? []).map(value => value.path)];
   const queue: { actual: string; wire: string; depth: number; content: string }[] = []; let bytes = 0, visited = 0;
   const guard = () => { context.signal.throwIfAborted(); peer.assertCurrent(); };
-  const add = async (actual: string, wire: string, depth = 0, permissionSettings = false, exactAncestor = false, nonBlank = false): Promise<string | undefined> => {
+  const add = async (actual: string, wire: string, depth = 0, permissionSettings = false, exactPath = false, nonBlank = false): Promise<string | undefined> => {
     guard(); if (files.size >= 512 || ++visited > 4096 || !wire || wire.length > 1024 || wire.includes("\\") || posix.isAbsolute(wire) || wire.split("/").includes("..")) return;
     const previous = paths.get(actual); if (previous) return previous;
     try {
       const canonical = await peer.canonical(actual, context.signal); guard();
-      if (!(roots.some(parent => peer.inside(parent, canonical)) || exactAncestor && peer.same(actual, canonical)) || !permissionSettings && (isShareCredentialPath(actual) || isShareCredentialPath(canonical))) return;
+      if (exactPath ? !peer.same(actual, canonical) : !roots.some(parent => peer.inside(parent, canonical))) return;
+      if (isShareCredentialPath(canonical) && (!permissionSettings || !peer.same(actual, canonical))
+        || !permissionSettings && isShareCredentialPath(actual)) return;
       const info = await peer.info(canonical, context.signal); if (info.kind !== "file" || info.size > 512 * 1024) return;
       const contentBytes = await peer.read(canonical, 512 * 1024, context.signal); guard();
       let content = new TextDecoder("utf-8", { fatal: true }).decode(contentBytes);
@@ -63,7 +65,7 @@ export async function snapshotPeerSourceProject(context: AdapterContext, peer: H
     }
     for (const name of nativeKind === "codex" ? [".codex/AGENTS.override.md", ".codex/AGENTS.md"] : [".claude/CLAUDE.md", ".claude/CLAUDE.local.md"]) {
       const actual = peer.paths.join(peer.home, ...name.split("/"));
-      const selected = await add(actual, `.claude/rules/source-context/${hash(actual)}.md`, 0, false, false, nativeKind === "codex");
+      const selected = await add(actual, `.claude/rules/source-context/${hash(actual)}.md`, 0, false, true, nativeKind === "codex");
       if (nativeKind === "codex" && selected) break;
     }
   }
@@ -73,11 +75,11 @@ export async function snapshotPeerSourceProject(context: AdapterContext, peer: H
     const targets = new Map<string, string>();
     for (const value of imports) {
       const expanded = value.startsWith("~/") ? peer.paths.join(peer.home, value.slice(2)) : value;
-      const actual = peer.paths.resolve(peer.paths.dirname(entry.actual), expanded), existing = paths.get(actual);
+      const actual = peer.paths.resolve(peer.paths.dirname(entry.actual), expanded);
+      if (!roots.some(parent => peer.inside(parent, actual))) continue;
+      const existing = paths.get(actual);
       if (existing) targets.set(value, existing);
       else {
-        // Imported files stay inside the task, HOME, or approved extra roots.
-        if (![root, peer.home, ...(context.extraDirectories ?? []).map(item => item.path)].some(parent => peer.inside(parent, actual))) continue;
         const wire = await add(actual, `.claude/rules/source-context/${hash(actual)}.md`, entry.depth + 1); if (wire) targets.set(value, wire);
       }
     }
