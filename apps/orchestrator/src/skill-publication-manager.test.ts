@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { OperationalStore } from "@joko/store";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SkillMarketManager } from "./skill-market-manager.js";
 import {
@@ -112,6 +112,29 @@ describe("SkillPublicationManager", () => {
     });
     expect(f.market.snapshot()).toMatchObject({ revision: 1n, sources: [{ entryCount: 0 }] });
     expect(stringifyWithBigInts(completed)).not.toContain("actual-secret-value");
+  });
+
+  it("cancels a pending Skill publication when its worker starts before the queued cancellation commits", async () => {
+    const f = await fixture();
+    const preview = await f.publisher.preview({ resourceId: f.resource.id, expectedResourceRevision: f.resource.versionNumber,
+      sourceId: f.source.id, expectedSourceRevision: f.source.revision });
+    const job = await startFromPreview(f.publisher, preview,
+      { slug: "sample-skill", name: "Sample Skill", description: "Cancel before publishing.", tags: [], version: "1.0.0" }, "publish-cancel-race");
+    const manifest = join(f.marketRoot, ".agents", "skills", "marketplace.json");
+    const before = await readFile(manifest, "utf8");
+    const commit = vi.spyOn(f.market, "commitLocalPublication");
+    const cancelled = f.publisher.cancel(job.id, job.revision);
+    f.publisher.begin(job.id);
+    await expect(cancelled).resolves.toMatchObject({ state: "cancelled" });
+    await expect(f.publisher.wait(job.id)).resolves.toMatchObject({ state: "cancelled" });
+    expect(commit).not.toHaveBeenCalled();
+    expect(await readFile(manifest, "utf8")).toBe(before);
+
+    await f.publisher.close();
+    const reopened = new SkillPublicationManager({ store: f.store, resources: f.resources, market: f.market,
+      collaboration: f.collaboration, rootDirectory: f.publicationRoot });
+    try { await reopened.initialize(); expect(reopened.get(job.id)).toMatchObject({ state: "cancelled" }); }
+    finally { await reopened.close(); }
   });
 
   it("cancels during packaging before final switch and resumes a persisted pending job after process restart", async () => {
