@@ -377,6 +377,9 @@ interface QueueItemReorderInput<Placement> {
   readonly at?: number;
 }
 
+type ScheduleRunAttentionPolicy = (runId: string, state: "completed" | "aborted" | "failed") =>
+  Pick<UpdateRunStateInput, "suppressTerminalAttention" | "markScheduleRunRead" | "notifyScheduleRunMobile">;
+
 type InteractionListOptions = {
   readonly sessionId?: string;
   readonly runId?: string;
@@ -823,6 +826,7 @@ export class OperationalStore {
   private readonly now: () => number;
   private readonly idFactory: () => string;
   private readonly suppressSessionNotifications: OperationalStoreOptions["suppressSessionNotifications"];
+  private scheduleRunAttentionPolicy?: ScheduleRunAttentionPolicy;
   private readonly assistantTextForSearch: OperationalStoreOptions["assistantTextForSearch"];
   private readonly subscribers = new Set<EventSubscriber>();
   private readonly operationSubscribers = new Set<(operationId: string) => void>();
@@ -1929,6 +1933,12 @@ export class OperationalStore {
     this.assertOpen();
     this.subscribers.add(subscriber);
     return () => this.subscribers.delete(subscriber);
+  }
+
+  /** Applies the node's Schedule completion policy inside the original Run transaction. */
+  setScheduleRunAttentionPolicy(policy: ScheduleRunAttentionPolicy): void {
+    this.assertOpen();
+    this.scheduleRunAttentionPolicy = policy;
   }
 
   /** Commit-ordered wakeups for durable Operation row changes that do not
@@ -10368,6 +10378,13 @@ export class OperationalStore {
         const attempt = this.getAttempt(input.activeAttemptId);
         if (attempt.descriptor.runId !== input.runId) {
           throw new StoreError("The active attempt does not belong to the run.");
+        }
+      }
+      if (current.descriptor.source === "schedule" && isTerminalRunState(input.state) && this.scheduleRunAttentionPolicy) {
+        const scheduleAttention = this.scheduleRunAttentionPolicy(input.runId, input.state);
+        input = { ...scheduleAttention, ...input };
+        if (input.notifyScheduleRunMobile && (!input.suppressTerminalAttention || input.markScheduleRunRead)) {
+          input = { ...input, notifyScheduleRunMobile: false };
         }
       }
       const now = this.now();
@@ -24400,7 +24417,7 @@ function decisionText(value: InteractionDecision): string {
   return serializeJson(value);
 }
 
-function isTerminalRunState(state: RunState): boolean {
+function isTerminalRunState(state: RunState): state is "completed" | "aborted" | "failed" {
   return state === "completed" || state === "aborted" || state === "failed";
 }
 

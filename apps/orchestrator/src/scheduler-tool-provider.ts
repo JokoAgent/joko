@@ -429,12 +429,12 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
           return toolResult(await this.#setPreRunHook(arguments_, caller, signal));
         case "schedule_notify_current_run": {
           assertKeys(arguments_, ["runId"]);
-          const runId = this.#setRunNotification("notify", caller, arguments_["runId"]);
+          const runId = this.#setRunNotification("notify", context, arguments_["runId"]);
           return toolResult({ notified: true, runId });
         }
         case "schedule_silence_current_run": {
           assertKeys(arguments_, ["runId"]);
-          const runId = this.#setRunNotification("silent", caller, arguments_["runId"]);
+          const runId = this.#setRunNotification("silent", context, arguments_["runId"]);
           return toolResult({ silenced: true, runId });
         }
       }
@@ -791,16 +791,20 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
 
   #setRunNotification(
     mode: "silent" | "notify",
-    caller: SessionDescriptor,
+    context: BridgeToolCallContext,
     requestedRunId: unknown
   ): string {
     const runId = requestedRunId === undefined
       ? undefined
       : requiredId({ runId: requestedRunId }, "runId");
+    context.assertCurrent?.();
+    context.nativeRootQueueInput?.assertCurrent();
     try {
       const resolved = this.#runNotifications[mode === "silent" ? "silence" : "notify"]({
-        sessionId: caller.id,
-        targetId: caller.targetId,
+        sessionId: context.sessionId,
+        targetId: context.targetId,
+        generation: context.generation,
+        inputQueueItem: context.inputQueueItem,
         ...(runId === undefined ? {} : { runId })
       });
       return resolved.runId;

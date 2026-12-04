@@ -266,8 +266,10 @@ describe("Partner routine authority and independent execution", () => {
     expect((await t.tools.callTool("routine_run_now", { id: ready.id, expectedRevision: ready.revision }, undefined, runCaller)).isError).toBe(false);
     await vi.waitFor(() => expect(f.adapter.sent).toHaveLength(1));
     const routineSession = f.store.getSession(f.adapter.sent[0]!.sessionId).descriptor;
+    const queue = f.store.listQueueItems({ sessionId: routineSession.id, states: ["dispatching", "backend_accepted"], limit: 1 })[0]!;
     const notified = await t.tools.callTool("schedule_notify_current_run", {}, undefined, {
-      ...t.caller, sessionId: routineSession.id, targetId: routineSession.targetId, generation: routineSession.binding.generation });
+      ...t.caller, sessionId: routineSession.id, targetId: routineSession.targetId, generation: routineSession.binding.generation,
+      inputQueueItem: { id: queue.id, runId: queue.runId, attemptId: queue.attemptId! } });
     expect(notified.isError, JSON.stringify(notified)).toBe(false);
     expect(t.notifications.hasOverride((notified.structuredContent!.result as { runId: string }).runId)).toBe(true);
     await vi.waitFor(() => expect(f.routines.history(f.partner.id, ready.id).runs[0]?.status).toBe("success"), { timeout: 5000 });

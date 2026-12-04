@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { create } from "@bufbuild/protobuf";
@@ -10,6 +10,7 @@ import { mkdtempSync } from "./test-paths.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { SessionHost } from "./session-host.js";
+import { ConnectionManager } from "./connection-manager.js";
 import { createScheduleHookConnectMethods } from "./schedule-hook-connect-service.js";
 import { ScheduleHookScriptInstaller, scheduleHookScriptCommand } from "./schedule-hook-script-installer.js";
 
@@ -98,6 +99,30 @@ describe("Schedule hook management owner", () => {
     if (process.platform === "win32") { writeFileSync(join(active.root, "%EXPANDED%.mjs"), "process.exit(0)");
       await expect(active.api.prepareScheduleHook!(create(contract.PrepareScheduleHookRequestSchema, { context: active.scope, source: { case: "workspaceFile", value: "%EXPANDED%.mjs" } }), context())).rejects.toMatchObject({ code: Code.InvalidArgument }); }
   });
+  it("retires an in-flight hook when its original connection is revoked", async () => {
+    const f = fixture(), marker = join(f.root, "started.txt"), script = join(f.root, "check.mjs");
+    writeFileSync(script, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'started'); setInterval(() => {}, 1000);`);
+    const operationId = "test-hook-revoked";
+    const result = f.api.testScheduleHook!(create(contract.TestScheduleHookRequestSchema, { operationId, context: f.scope,
+      hook: { command: scheduleHookScriptCommand(script) } }), context());
+    const retired = expect(result).rejects.toMatchObject({ code: Code.Unauthenticated });
+    try { await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 5_000 }); }
+    finally { f.retire(); }
+    await retired;
+    expect(f.store.getOperation(operationId).status).toBe("failed");
+  });
+
+  it("rejects generic hook access to a Partner routine or a deleted Target", async () => {
+    const f = fixture(), target = f.store.getTarget(f.scope.targetId);
+    f.store.upsertSchedule({ id: "owned-routine", backendId: f.scope.backendId, targetId: f.scope.targetId, sessionMode: "fresh",
+      name: "Routine", kind: "manual", timezone: "UTC", enabled: true, executionSnapshot: { partnerRoutine: { routineId: "routine" } },
+      prompt: { text: "Run the routine", images: [], files: [], mentions: [], disposition: "prompt" }, overlapPolicy: "skip", misfirePolicy: "skip" });
+    const read = (scope: contract.ScheduleHookContext) => f.api.prepareScheduleHook!(create(contract.PrepareScheduleHookRequestSchema, {
+      context: scope, source: { case: "workspaceFile", value: "check.mjs" } }), context());
+    await expect(read({ ...f.scope, scheduleId: "owned-routine" })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    f.store.upsertTarget(target.descriptor, { deletedAt: Date.now() });
+    await expect(read(f.scope)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+  });
 });
 
 function fixture(installer = new ScheduleHookScriptInstaller({ generate: async () => "process.exit(2)" })) {
@@ -106,12 +131,14 @@ function fixture(installer = new ScheduleHookScriptInstaller({ generate: async (
     installationState: "installed", authenticationState: "authenticated", capabilities: new Map(), models: [], tools: [], diagnostics: [] });
   store.upsertTarget({ id: "target", backendId: "backend", displayName: "Workspace", workspaceRoot: root, trusted: true, managed: false });
   const connection = store.createConnection({ id: "connection", name: "Owner", authKeyDigest: "digest" });
+  const connections = new ConnectionManager(store);
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
   mkdirSync(join(root, "artifacts")); const host = new SessionHost(store, artifacts, []);
   let active = true;
   const api = createScheduleHookConnectMethods({ store, installer, sessionHost: host, authenticate: () => {
     if (!active) throw new ConnectError("Owner retired", Code.PermissionDenied); return connection;
-  } });
+  }, onRevoked: connections.onRevoked.bind(connections) });
   cleanup.push(async () => { await host.dispose(); store.close(); rmSync(root, { recursive: true, force: true }); });
-  return { root, store, connection, installer, api, retire: () => { active = false; }, scope: create(contract.ScheduleHookContextSchema, { targetId: "target", backendId: "backend", scheduleName: "Check" }) };
+  return { root, store, connection, installer, api, retire: () => { active = false; connections.revoke(connection.id); },
+    scope: create(contract.ScheduleHookContextSchema, { targetId: "target", backendId: "backend", scheduleName: "Check" }) };
 }
