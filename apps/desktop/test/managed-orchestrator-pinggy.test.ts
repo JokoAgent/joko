@@ -144,6 +144,8 @@ it('preserves the selected Node and both licenses through the Desktop builder an
   const nodeLicense = `orchestrator-runtime/dist/linkspan-runtime/${layout.nodeDirectory}/LICENSE`;
   writeFileSync(resolve(dirname(destination), nodeLicense), 'Changed license');
   expect(compare().changed).toEqual([nodeLicense]);
+  await expect(copyPreparedLinkspanRuntimes(project, dirname(destination))).rejects.toThrow(/already contains files/u);
+  expect(readFileSync(resolve(dirname(destination), nodeLicense), 'utf8')).toBe('Changed license');
 });
 
 const preparedEntry = process.env.JOKO_DESKTOP_PINGGY_PREPARED_ENTRY?.trim();

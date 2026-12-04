@@ -1,5 +1,5 @@
 const { createHash } = require("node:crypto");
-const { cp, lstat, readFile, readdir, realpath, writeFile } = require("node:fs/promises");
+const { constants, chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, writeFile } = require("node:fs/promises");
 const { createRequire } = require("node:module");
 const { basename, extname, isAbsolute, join, relative, resolve, sep } = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -331,7 +331,25 @@ async function copyPreparedLinkspanRuntimes(projectDir, resourcesRoot) {
     }
     await auditRegularDistributionTree(source, "prepared Linkspan runtime", { forbidSourceDirectories: false });
     const destination = resolve(resourcesRoot, to);
-    await cp(source, destination, { recursive: true, errorOnExist: true, force: false });
+    await mkdir(destination, { recursive: true });
+    const layout = await auditRegularDistributionTree(destination, "packaged Linkspan layout", { forbidSourceDirectories: false });
+    if (layout.files) throw new Error("The packaged Linkspan layout already contains files.");
+    await copyPreparedLinkspanDirectory(source, destination);
+  }
+}
+
+async function copyPreparedLinkspanDirectory(source, destination) {
+  for (const entry of await readdir(source, { withFileTypes: true })) {
+    const from = join(source, entry.name), to = join(destination, entry.name);
+    const info = await lstat(from);
+    if (info.isDirectory() && !info.isSymbolicLink()) {
+      await mkdir(to, { recursive: true });
+      if (!samePath(await realpath(to), to)) throw new Error("The packaged Linkspan directory changed during copy.");
+      await copyPreparedLinkspanDirectory(from, to);
+    } else if (info.isFile() && !info.isSymbolicLink()) {
+      await copyFile(from, to, constants.COPYFILE_EXCL);
+      if (process.platform !== "win32") await chmod(to, info.mode & 0o777);
+    } else throw new Error("The prepared Linkspan runtime changed during copy.");
   }
 }
 
