@@ -870,7 +870,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     options: { baseRevision?: unknown; headRevision?: unknown; ignoreWhitespace?: unknown } = {}
   ): Promise<WorkspaceGitDiff> {
     const processes = transports.processes;
-    const revision = await repositoryRevision(processes, registration.root);
+    const revision = await repositoryRevision(registration, transports);
     const pathArgs = ["--", ...paths.map(literalGitPathspec)];
     const whitespace = options.ignoreWhitespace === true ? ["--ignore-all-space"] : [];
     const tracked = (await runRemote(processes, "git", ["diff", "--no-ext-diff", "--find-renames", ...whitespace, ...pathArgs], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
@@ -883,7 +883,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
       ? ""
       : (await runRemote(processes, "git", ["diff", "--no-ext-diff", "--no-textconv", ...whitespace, "--end-of-options", base, head ?? "HEAD", ...pathArgs], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
     const headRevision = head ?? await gitOptional(processes, registration.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
-    if (await repositoryRevision(processes, registration.root) !== revision) throw new WorkspaceGitReviewError("Remote Review changed while it was read.", "stale");
+    if (await repositoryRevision(registration, transports) !== revision) throw new WorkspaceGitReviewError("Remote Review changed while it was read.", "stale");
     return {
       index,
       workingTree,
@@ -959,7 +959,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     transports: RemoteTransports,
     input: RemoteGitDiffFileInput
   ): Promise<{ text: string; truncated: boolean; repositoryRevision: string }> {
-    const current = await repositoryRevision(transports.processes, registration.root);
+    const current = await repositoryRevision(registration, transports);
     if (current !== input.expectedRepositoryRevision) throw new WorkspaceGitReviewError("Remote Review is stale.", "stale");
     const path = canonicalRelative(input.path);
     let bytes: Buffer;
@@ -1071,7 +1071,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     if (input.target === "hunk" && (!Number.isSafeInteger(input.hunkIndex) || (input.hunkIndex ?? -1) < 0)) {
       throw new WorkspaceGitReviewError("A non-negative remote hunk index is required.", "invalid");
     }
-    const current = await repositoryRevision(processes, registration.root);
+    const current = await repositoryRevision(registration, transports);
     if (current !== input.expectedRepositoryRevision) throw new WorkspaceGitReviewError("Remote Review is stale.", "stale");
     const path = canonicalRelative(input.path);
     const paths = [...new Set([input.oldPath, path].filter((value): value is string => value !== undefined && value !== "").map(value => canonicalRelative(value)))];
@@ -1090,11 +1090,11 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
       if (input.action !== "revert") args.push("--cached");
       if (reverse) args.push("--reverse");
       if (input.ignoreWhitespace) args.push("--ignore-space-change");
-      if (await repositoryRevision(processes, registration.root) !== current) throw new WorkspaceGitReviewError("Remote Review is stale.", "stale");
+      if (await repositoryRevision(registration, transports) !== current) throw new WorkspaceGitReviewError("Remote Review is stale.", "stale");
       await requireRemoteGitRoot(registration, transports);
       await runRemote(processes, "git", [...args, "-"], registration.root, 20_000, 4 * 1024 * 1024, patch);
     }
-    return repositoryRevision(processes, registration.root);
+    return repositoryRevision(registration, transports);
   }
 
   async #applyUntrackedFileMutation(registration: WorkspaceRegistration, transports: RemoteTransports,
@@ -1107,7 +1107,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     await assertRemoteMutationPath(registration, transports.files, absolute, true);
     const before = await transports.files.stat(absolute);
     if (before.kind !== "file") throw new WorkspaceGitReviewError("Remote Review file actions require a regular file.", "unsupported");
-    if (await repositoryRevision(transports.processes, registration.root) !== revision) throw new WorkspaceGitReviewError("Remote Review is stale.", "stale");
+    if (await repositoryRevision(registration, transports) !== revision) throw new WorkspaceGitReviewError("Remote Review is stale.", "stale");
     await requireRemoteGitRoot(registration, transports);
     await assertRemoteMutationPath(registration, transports.files, absolute, true);
     if (remoteRevision(await transports.files.stat(absolute)) !== remoteRevision(before)) throw new WorkspaceGitReviewError("The selected remote file changed.", "stale");
@@ -1120,7 +1120,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     if (input.message.trim() === "" || Buffer.byteLength(input.message) > WORKSPACE_GIT_COMMIT_MESSAGE_MAXIMUM_BYTES || input.message.includes("\0")) {
       throw new WorkspaceGitReviewError("Remote commit message is invalid.", "invalid");
     }
-    const before = await repositoryRevision(processes, registration.root);
+    const before = await repositoryRevision(registration, transports);
     if (before !== input.expectedRepositoryRevision) throw new WorkspaceGitReviewError("Remote Review is stale.", "stale");
     const assertIdle = async () => {
       if (await gitOperationInProgress(processes, transports.files, pathApi(registration), registration.root)) {
@@ -1136,7 +1136,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     await assertIdle();
     await runRemote(processes, "git", ["commit", "-F", "-"], registration.root, 120_000, 4 * 1024 * 1024, input.message);
     const headRevision = (await runRemote(processes, "git", ["rev-parse", "HEAD"], registration.root, 20_000, 1024 * 1024)).stdout.trim();
-    return { previousRepositoryRevision: before, repositoryRevision: await repositoryRevision(processes, registration.root), headRevision };
+    return { previousRepositoryRevision: before, repositoryRevision: await repositoryRevision(registration, transports), headRevision };
   }
 
   async #push(
@@ -1144,14 +1144,13 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     transports: RemoteTransports,
     input: RemoteGitPushInput
   ): Promise<WorkspaceGitPushResult> {
-    const processes = transports.processes;
     const ssh = registration.remote?.binding.kind === "ssh";
     const git = remoteReviewGit(registration, transports);
     const { remote, remoteRef } = input;
     if (ssh) validateGitRemoteName(remote);
     else if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(remote)) throw new WorkspaceGitReviewError("Remote name is invalid.", "invalid");
     await validateGitRemoteRef(git, remoteRef);
-    const before = await repositoryRevision(processes, registration.root);
+    const before = await repositoryRevision(registration, transports);
     const head = (await git(["rev-parse", "HEAD"], 20_000, 1024 * 1024)).stdout.trim();
     if (before !== input.expectedRepositoryRevision || head !== input.expectedHeadRevision) throw new WorkspaceGitReviewError("Remote branch is stale.", "stale");
     const destinations = await readReviewRemoteDestinations(git, remote, true);
@@ -1194,7 +1193,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
       if (currentDestinations.length !== destinations.length || currentDestinations.some((destination, index) => destination !== destinations[index])) {
         throw new WorkspaceGitReviewError("The configured push destination changed; refresh and retry.", "stale");
       }
-      if (await repositoryRevision(processes, registration.root) !== before) {
+      if (await repositoryRevision(registration, transports) !== before) {
         throw new WorkspaceGitReviewError("Remote branch is stale.", "stale");
       }
     }
@@ -1214,13 +1213,13 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
         throw new WorkspaceGitReviewError("Git push failed.", "apply_failed");
       }
       const lease = await readLease();
-      if (await repositoryRevision(processes, registration.root) !== before) {
+      if (await repositoryRevision(registration, transports) !== before) {
         throw new WorkspaceGitReviewError("Remote branch is stale.", "stale");
       }
       return { kind: "needs_force", repositoryRevision: before, headRevision: head, remote, remoteRef, ...lease };
     }
     if (branch !== undefined && setUpstream) await recordReviewPushUpstream(git, branch, head, remote, remoteRef);
-    return { kind: "pushed", repositoryRevision: await repositoryRevision(processes, registration.root), headRevision: head, remote, remoteRef };
+    return { kind: "pushed", repositoryRevision: await repositoryRevision(registration, transports), headRevision: head, remote, remoteRef };
   }
 
   #require(id: string): WorkspaceRegistration {
@@ -1575,6 +1574,10 @@ async function runRemote(
   let bytes = 0;
   return new Promise((resolve, reject) => {
     let settled = false;
+    let exited = process.exitCode !== null || process.signalCode !== null;
+    let exitCode = process.signalCode === null ? process.exitCode : null;
+    let stdoutEnded = process.stdout.readableEnded;
+    let stderrEnded = process.stderr.readableEnded;
     const cleanup = (): void => { clearTimeout(timer); signal.removeEventListener("abort", abort); };
     const fail = (error: unknown): void => {
       if (settled) return;
@@ -1595,25 +1598,34 @@ async function runRemote(
     };
     process.stdout.on("data", collect(stdout));
     process.stderr.on("data", collect(stderr));
-    process.stdout.on("error", fail); process.stderr.on("error", fail); process.stdin.on("error", fail);
+    process.stdout.on("error", fail); process.stderr.on("error", fail);
+    process.stdin.on("error", error => { if (input !== undefined) fail(error); });
     process.once("error", fail);
     signal.addEventListener("abort", abort, { once: true });
-    process.once("exit", (code) => {
-      if (settled) return;
+    const complete = () => {
+      if (settled || !exited || !stdoutEnded || !stderrEnded) return;
       settled = true; cleanup();
       const stdoutBytes = Buffer.concat(stdout);
       const result = {
         stdout: stdoutBytes.toString("utf8"),
         stdoutBytes,
         stderr: Buffer.concat(stderr).toString("utf8"),
-        exitCode: code ?? -1
+        exitCode: exitCode ?? -1
       };
       if (!accepted.has(result.exitCode)) reject(new Error("Remote process failed safely."));
       else resolve(result);
-    });
+    };
+    process.stdout.once("end", () => { stdoutEnded = true; complete(); });
+    process.stderr.once("end", () => { stderrEnded = true; complete(); });
+    process.once("exit", (code, exitSignal) => { exited = true; exitCode = exitSignal === null ? code : null; complete(); });
     if (signal.aborted) abort();
-    else if (input === undefined) process.stdin.end();
-    else process.stdin.end(input, "utf8");
+    else {
+      if (!exited) {
+        if (input === undefined) process.stdin.end();
+        else process.stdin.end(input, "utf8");
+      } else if (input !== undefined) fail(new Error("The remote process exited before receiving its input."));
+      complete();
+    }
   });
 }
 
@@ -1663,19 +1675,44 @@ function parseGitStatus(value: string): GitState["changes"][number] | undefined 
   return { path: canonicalRelative(path), index: unmerged ? "U" : index, worktree: unmerged ? "U" : worktree };
 }
 
-async function repositoryRevision(processes: RemoteProcessTransportPort, cwd: string): Promise<string> {
+async function repositoryRevision(registration: WorkspaceRegistration, transports: RemoteTransports): Promise<string> {
+  const { files, processes, assertCurrent } = transports, cwd = registration.root;
   const [status, index, workingTree, untracked] = await Promise.all([
     runRemote(processes, "git", ["-c", "core.fsmonitor=false", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"], cwd, 20_000, MAXIMUM_PROCESS_OUTPUT),
     runRemote(processes, "git", ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", "--no-color"], cwd, 30_000, MAXIMUM_PROCESS_OUTPUT),
     runRemote(processes, "git", ["diff", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", "--no-color"], cwd, 30_000, MAXIMUM_PROCESS_OUTPUT),
     runRemote(processes, "git", ["ls-files", "--others", "--exclude-standard", "-z"], cwd, 20_000, MAXIMUM_PROCESS_OUTPUT)
   ]);
+  const signal = AbortSignal.timeout(30_000);
   const identity = createHash("sha256");
-  for (const path of untracked.stdout.split("\0").filter(Boolean)) {
-    const diff = await runRemote(processes, "git", ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", "--no-color", "--", "/dev/null", path],
-      cwd, 30_000, MAXIMUM_PROCESS_OUTPUT, undefined, new Set([0, 1]));
-    identity.update(path).update("\0").update(diff.stdoutBytes).update("\0");
+  const paths = untracked.stdout.split("\0").filter(Boolean).map(path => canonicalRelative(path));
+  const batchSize = 8;
+  for (let offset = 0; offset < paths.length; offset += batchSize) {
+    signal.throwIfAborted(); assertCurrent();
+    const entries = await Promise.all(paths.slice(offset, offset + batchSize).map(async path => {
+      const absolute = remoteWorkspacePath(registration, path, false);
+      const info = await files.stat(absolute, signal);
+      const regular = info.kind === "file" && await files.realpath(absolute, signal) === absolute;
+      return { path, absolute, version: remoteRevision(info), regular };
+    }));
+    signal.throwIfAborted(); assertCurrent();
+    const regular = entries.filter(entry => entry.regular);
+    if (regular.length > 0) {
+      const hashed = await runRemote(processes, "git", ["hash-object", "--no-filters", "--", ...regular.map(entry => entry.path)],
+        cwd, 30_000, 1024, undefined, new Set([0]), signal);
+      const objects = hashed.stdout.trim().split(/\r?\n/u);
+      if (objects.length !== regular.length || objects.some(oid => !immutableRevision(oid))) {
+        throw new WorkspaceGitReviewError("Remote untracked file identities could not be verified.", "stale");
+      }
+      const current = await Promise.all(regular.map(entry => files.stat(entry.absolute, signal)));
+      if (current.some((info, index) => remoteRevision(info) !== regular[index]!.version)) {
+        throw new WorkspaceGitReviewError("An untracked file changed while Remote Review was read.", "stale");
+      }
+      identity.update(JSON.stringify(objects));
+    }
+    identity.update(JSON.stringify(entries.map(({ path, version, regular }) => [path, version, regular])));
   }
+  assertCurrent();
   return hashText(JSON.stringify([status.stdout, index.stdout, workingTree.stdout, untracked.stdout, identity.digest("hex")]));
 }
 

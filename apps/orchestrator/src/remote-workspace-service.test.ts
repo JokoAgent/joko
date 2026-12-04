@@ -40,6 +40,7 @@ describe("RemoteWorkspaceService", () => {
     await files.write({ path: "/workspace/.git/config", content: Buffer.from("private metadata"), mode: 0o600 });
 
     const processRequests: RemoteProcessStartRequest[] = [];
+    let largeUntracked = false, untrackedObject = "b".repeat(40);
     const processes: RemoteProcessTransportPort = {
       open: async (request) => {
         processRequests.push(request);
@@ -55,7 +56,13 @@ describe("RemoteWorkspaceService", () => {
                 submatches: [{ start: 6, end: 12 }]
               }
             })}\n`
-          });
+          }, true);
+        }
+        if (request.executable === "git" && request.args[0] === "ls-files" && largeUntracked) {
+          return new CompletedRemoteProcess({ stdout: "large.bin\0special-entry\0" });
+        }
+        if (request.executable === "git" && request.args[0] === "hash-object") {
+          return new CompletedRemoteProcess({ stdout: `${untrackedObject}\n` }, true);
         }
         if (request.executable === "git" && request.args.includes("status") && request.args.includes("--porcelain=v1")) {
           return new CompletedRemoteProcess({ stdout: "## main\0 M README.md\0" });
@@ -183,6 +190,30 @@ describe("RemoteWorkspaceService", () => {
     const git = await workspaces.gitState("workspace-a");
     expect(git).toMatchObject({ repository: true, branch: "main", dirty: true });
     expect(git.changes).toMatchObject([{ path: "README.md", index: " ", worktree: "M" }]);
+
+    for (const name of ["large.bin", "special-entry"]) {
+      await files.write({ path: `/workspace/${name}`, content: Buffer.from("remote review fixture"), mode: 0o644 });
+    }
+    const stat = files.stat.bind(files);
+    const specialStat = vi.spyOn(files, "stat").mockImplementation(async path => {
+      const current = await stat(path);
+      if (path === "/workspace/large.bin") return { ...current, size: 20 * 1024 * 1024 };
+      if (path === "/workspace/special-entry") return { ...current, kind: "other" };
+      return current;
+    });
+    try {
+      largeUntracked = true;
+      const first = await workspaces.gitDiff("workspace-a");
+      expect(first.workingTree).toContain("large.bin");
+      expect(first.workingTree).toContain("special-entry");
+      untrackedObject = "c".repeat(40);
+      const changed = await workspaces.gitDiff("workspace-a");
+      expect(changed.repositoryRevision).not.toBe(first.repositoryRevision);
+      const hashes = processRequests.filter(request => request.args[0] === "hash-object");
+      expect(hashes.length).toBe(4);
+      expect(hashes.every(request => JSON.stringify(request.args) === JSON.stringify(["hash-object", "--no-filters", "--", "large.bin"]))).toBe(true);
+      expect(processRequests.some(request => request.args.includes("--no-index"))).toBe(false);
+    } finally { specialStat.mockRestore(); }
 
     expect(scopes.length).toBeGreaterThan(8);
     expect(scopes.every(([targetId, hostId]) => targetId === "target-a" && hostId === "host-a")).toBe(true);
@@ -711,15 +742,19 @@ class CompletedRemoteProcess extends EventEmitter implements RemoteProcessHandle
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
 
-  constructor(result: { readonly stdout?: string; readonly stderr?: string; readonly exitCode?: number }) {
+  constructor(result: { readonly stdout?: string; readonly stderr?: string; readonly exitCode?: number }, earlyExit = false) {
     super();
+    const finish = () => {
+      this.exitCode = result.exitCode ?? 0;
+      this.emit("exit", this.exitCode, null);
+    };
+    if (earlyExit) finish();
     setImmediate(() => {
       if (result.stdout !== undefined) this.stdout.end(result.stdout);
       else this.stdout.end();
       if (result.stderr !== undefined) this.stderr.end(result.stderr);
       else this.stderr.end();
-      this.exitCode = result.exitCode ?? 0;
-      this.emit("exit", this.exitCode, null);
+      if (!earlyExit) finish();
     });
   }
 
