@@ -98,6 +98,40 @@ class FakeClock {
 }
 
 describe("macOS native task-status host", () => {
+  it("retires an in-flight native window load immediately when the projection is cleared", async () => {
+    const windows: FakeWindow[] = [];
+    const newTask = vi.fn();
+    let finish!: () => void;
+    const host = createMacNativeTaskStatusHost({ supported: true,
+      getDisplays: () => [{ id: 1, name: "Primary", primary: true, bounds: { x: 0, y: 0, width: 1600, height: 900 } }],
+      createWindow: bounds => {
+        const window = new FakeWindow(bounds);
+        if (windows.length === 0) window.loadDocument = () => new Promise(resolve => { finish = resolve; });
+        windows.push(window);
+        return window;
+      },
+      onAction: () => undefined, onNewTask: newTask, onOpenSettings: () => undefined,
+      onToggleSounds: () => undefined, playSound: () => undefined });
+    host.setSettings({ enabled: true, display: { mode: "all" }, layout: "normal", sounds: SOUND_SETTINGS });
+    const snapshot = (revision: string) => parseDesktopNativeTaskStatusSnapshot({ ownerId: "renderer", revision, locale: "en",
+      sessions: [{ sessionId: "one", title: "Task", detail: "", phase: "running", activityLines: [], updatedAt: 1 }] });
+    host.publish(snapshot("1"));
+    host.clearProjection();
+    expect(windows[0]!.destroyed).toBe(true);
+    expect(host.surface()).toBeUndefined();
+    finish();
+    await Promise.resolve();
+    expect(windows[0]!.shown).toBe(0);
+    windows[0]!.navigate!("joko-task-status://new-task");
+    expect(newTask).not.toHaveBeenCalled();
+    host.publish(snapshot("2"));
+    expect(windows).toHaveLength(2);
+    expect(host.surface()?.sessions).toHaveLength(1);
+    windows[0]!.navigate!("joko-task-status://new-task");
+    expect(newTask).not.toHaveBeenCalled();
+    host.dispose();
+  });
+
   it("switches completed cards and restores an optimistic archive until its original entry is confirmed", () => {
     const windows: FakeWindow[] = [], actions: DesktopNativeTaskStatusAction[] = [];
     const host = createMacNativeTaskStatusHost({ supported: true,

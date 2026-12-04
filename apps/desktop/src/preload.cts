@@ -187,6 +187,7 @@ const DESKTOP_CHANNELS = {
   nativeTaskStatusGetSettings: "joko:native-task-status:settings:get",
   nativeTaskStatusSetSettings: "joko:native-task-status:settings:set",
   nativeTaskStatusSettingsChanged: "joko:native-task-status:settings:changed",
+  nativeTaskStatusProjectionRequested: "joko:native-task-status:projection:requested",
   nativeTaskStatusGetDisplays: "joko:native-task-status:displays:get",
   nativeTaskStatusPreviewSound: "joko:native-task-status:sound:preview",
   nativeTaskStatusSelectSoundFile: "joko:native-task-status:sound:select-file",
@@ -357,9 +358,19 @@ function createMainDocumentPreloadClaim(): string {
   const hexadecimal = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   return `${hexadecimal.slice(0, 8)}-${hexadecimal.slice(8, 12)}-${hexadecimal.slice(12, 16)}-${hexadecimal.slice(16, 20)}-${hexadecimal.slice(20)}`;
 }
-const nativeTaskStatusSupported = ipcRenderer.sendSync(
-  DESKTOP_CHANNELS.nativeTaskStatusGetAvailability
-) === true;
+const nativeTaskStatusAvailability: unknown = ipcRenderer.sendSync(DESKTOP_CHANNELS.nativeTaskStatusGetAvailability);
+let nativeTaskStatusProjectionRevision = typeof nativeTaskStatusAvailability === "number" && Number.isSafeInteger(nativeTaskStatusAvailability)
+  ? nativeTaskStatusAvailability : undefined;
+const nativeTaskStatusSupported = nativeTaskStatusProjectionRevision !== undefined;
+const nativeTaskStatusProjectionListeners = new Set<(refresh: boolean) => void>();
+if (nativeTaskStatusSupported) {
+  ipcRenderer.on(DESKTOP_CHANNELS.nativeTaskStatusProjectionRequested, (_event, revision: unknown, refresh: unknown) => {
+    if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < nativeTaskStatusProjectionRevision!
+      || typeof refresh !== "boolean") return;
+    nativeTaskStatusProjectionRevision = revision;
+    for (const listener of nativeTaskStatusProjectionListeners) listener(refresh);
+  });
+}
 const preferredSystemLocale = readPreferredSystemLocale();
 const attentionBadgeSupported = process.platform === "darwin" || process.platform === "win32"
   || process.platform === "linux";
@@ -882,7 +893,7 @@ const desktopApi = Object.freeze({
       } catch (error) {
         return Promise.reject(error);
       }
-      return ipcRenderer.invoke(DESKTOP_CHANNELS.nativeTaskStatusPublish, parsed);
+      return ipcRenderer.invoke(DESKTOP_CHANNELS.nativeTaskStatusPublish, mainDocumentOccurrence, nativeTaskStatusProjectionRevision, parsed);
     },
     setVisibleSessions: (sessionIds: readonly string[]): Promise<void> => {
       let parsed: readonly string[];
@@ -891,7 +902,12 @@ const desktopApi = Object.freeze({
       } catch (error) {
         return Promise.reject(error);
       }
-      return ipcRenderer.invoke(DESKTOP_CHANNELS.nativeTaskStatusSetVisibleSessions, parsed).then(() => undefined);
+      return ipcRenderer.invoke(DESKTOP_CHANNELS.nativeTaskStatusSetVisibleSessions, mainDocumentOccurrence, nativeTaskStatusProjectionRevision, parsed).then(() => undefined);
+    },
+    onProjectionRequested: (listener: (refresh: boolean) => void): (() => void) => {
+      if (typeof listener !== "function") throw new TypeError("Native task-status projection listener must be a function.");
+      nativeTaskStatusProjectionListeners.add(listener);
+      return () => { nativeTaskStatusProjectionListeners.delete(listener); };
     },
     onAction: (listener: (action: DesktopNativeTaskStatusAction) => void): (() => void) => {
       if (typeof listener !== "function") throw new TypeError("Native task-status action listener must be a function.");

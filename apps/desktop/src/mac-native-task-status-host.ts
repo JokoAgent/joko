@@ -102,6 +102,7 @@ export interface MacNativeTaskStatusHost {
   readonly setSettings: (settings: DesktopNativeTaskStatusSettings) => void;
   readonly setApplicationFocused: (focused: boolean) => void;
   readonly publish: (snapshot: DesktopNativeTaskStatusSnapshot) => void;
+  readonly clearProjection: () => void;
   readonly refreshDisplays: () => void;
   readonly refreshVisibility: () => void;
   readonly surface: () => DesktopNativeTaskStatusSurface | undefined;
@@ -175,6 +176,23 @@ export function createMacNativeTaskStatusHost(options: MacNativeTaskStatusHostOp
   const terminalRevealUntil = new Map<string, number>();
   const terminalObservedAt = new Map<string, number>();
   const smartSuppressions = new Map<string, { readonly identity: string; readonly until: number }>();
+
+  const resetProjectionHistory = (): void => {
+    pendingCompletions.clear();
+    selectedCompletion = undefined;
+    remoteTracker.reset();
+    passiveRemoteSessions = new Set();
+    handoffPassiveSessions.clear();
+    localDismissedSessions.clear();
+    handoffFocusTokens.clear();
+    manualExpandedDisplayId = undefined;
+    manualExpandedAt = undefined;
+    smartSuppressions.clear();
+    compactCurrentSessionId = undefined;
+    compactCurrentUntil = undefined;
+    terminalRevealUntil.clear();
+    terminalObservedAt.clear();
+  };
 
   const playConfiguredSound = (event: DesktopNativeTaskStatusSoundEvent): void => {
     if (settings?.sounds.enabled !== true) return;
@@ -721,8 +739,10 @@ export function createMacNativeTaskStatusHost(options: MacNativeTaskStatusHostOp
         const window = options.createWindow(bounds);
         entry = { displayId: display.id, display, displayIndex, window, bounds, renderToken: 0, retiring: false };
         hosted.set(display.id, entry);
-        window.onWillNavigate((url) => handleNavigation(display.id, url));
         const target = entry;
+        window.onWillNavigate((url) => {
+          if (hosted.get(display.id) === target && !target.retiring && !window.isDestroyed()) handleNavigation(display.id, url);
+        });
         window.onBoundsChanged((next) => handleWindowBoundsChanged(target, next));
         window.denyNewWindows();
         window.onClosed(() => {
@@ -789,26 +809,19 @@ export function createMacNativeTaskStatusHost(options: MacNativeTaskStatusHostOp
       applicationFocused = focused;
       render();
     },
+    clearProjection: () => {
+      snapshot = undefined;
+      lastIncomingSnapshot = undefined;
+      observedSnapshot = false;
+      resetProjectionHistory();
+      render();
+    },
     publish: (next: DesktopNativeTaskStatusSnapshot) => {
       if (disposed || !options.supported || !isNewerNativeTaskStatusSnapshot(snapshot, next)) return;
       const previous = lastIncomingSnapshot ?? snapshot;
       const displayedIds = new Set(snapshot?.sessions.map(session => session.sessionId));
       lastIncomingSnapshot = next;
-      if (previous?.ownerId !== next.ownerId) {
-        pendingCompletions.clear();
-        selectedCompletion = undefined;
-        remoteTracker.reset();
-        handoffPassiveSessions.clear();
-        localDismissedSessions.clear();
-        handoffFocusTokens.clear();
-        manualExpandedDisplayId = undefined;
-        manualExpandedAt = undefined;
-        smartSuppressions.clear();
-        compactCurrentSessionId = undefined;
-        compactCurrentUntil = undefined;
-        terminalRevealUntil.clear();
-        terminalObservedAt.clear();
-      }
+      if (previous?.ownerId !== next.ownerId) resetProjectionHistory();
       const nextTerminalKeys = new Set(next.sessions
         .filter((session) => isTerminalPhase(session.phase))
         .map((session) => transientKey(session.sessionId, session.phase)));
