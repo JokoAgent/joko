@@ -589,6 +589,10 @@ jobs:
         run: |
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/hosted-executor.test.ts -t 'releases the original tool scope'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/hosted-execution.test.ts
+          pnpm --filter @joko/adapter-hosted exec vitest run --reporter=verbose src/adapter.test.ts -t 'original workspace retirement|handled deletion after an idle reopen'
+      - name: Verify Pi child retirement after a timeout or credential revocation
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/managed-subagent-runner.test.ts -t 'exhaust the original relative lifetime|acknowledges abort but never settles'
       - name: Verify managed Personal Development tasks and terminal authority
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/personal-development-coordinator.test.ts src/terminal-connect-service.test.ts src/worktree-branch-sync-service.test.ts
