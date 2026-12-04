@@ -6,6 +6,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// Only copy/downmix runs on the capture render thread; resampling, bridging, and
 /// PCM playback scheduling run on the caller's serialized non-realtime queue.
 @interface JokoPartnerPcmCapture : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+- (instancetype)initWithPlaybackQueue:(dispatch_queue_t)playbackQueue;
 @property(nonatomic, readonly) AVAudioEngine *engine;
 @property(nonatomic, readonly) double inputSampleRate;
 @property(nonatomic, readonly) BOOL overflowed;

@@ -27,7 +27,7 @@ private let captureSessionOptions: AVAudioSession.CategoryOptions = [
 ]
 
 public class JokoPartnerAudioModule: Module {
-  private let capture = JokoPartnerPcmCapture()
+  private lazy var capture = JokoPartnerPcmCapture(playbackQueue: sessionStateQueue)
   private var drainTimer: DispatchSourceTimer?
   private var recentChunks: [[String: Any]] = []
   private var captureId = ""

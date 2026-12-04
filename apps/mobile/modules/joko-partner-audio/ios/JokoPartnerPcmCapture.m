@@ -76,6 +76,17 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   }
 }
 
+@interface JokoPartnerPlaybackSpan : NSObject
+@property(nonatomic, copy) NSString *itemId;
+@property(nonatomic) AVAudioFramePosition startFrame;
+@property(nonatomic) AVAudioFramePosition endFrame;
+@property(nonatomic) AVAudioFramePosition earlierItemFrames;
+@property(nonatomic) AVAudioFramePosition audioFrames;
+@end
+
+@implementation JokoPartnerPlaybackSpan
+@end
+
 @implementation JokoPartnerPcmCapture {
   AudioRing *_ring;
   AVAudioSinkNode *_sink;
@@ -92,15 +103,18 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   NSMutableData *_pending;
   double _pendingCapturedAt;
   NSInteger _chunkIndex;
-  NSUInteger _playbackGeneration;
-  NSString *_activePlaybackItemId;
-  double _activePlaybackStartMs;
-  double _activePlaybackQueuedMs;
+  dispatch_queue_t _playbackQueue;
+  _Atomic(uint64_t) _playbackGeneration;
+  NSMutableArray<JokoPartnerPlaybackSpan *> *_playbackSpans;
+  NSMutableDictionary<NSString *, NSNumber *> *_itemFrames;
+  NSMutableOrderedSet<NSString *> *_playbackItems;
+  AVAudioFramePosition _scheduledThrough;
   double _lastLevelEmitMs;
 }
 
-- (instancetype)init {
+- (instancetype)initWithPlaybackQueue:(dispatch_queue_t)playbackQueue {
   if ((self = [super init])) {
+    atomic_init(&_playbackGeneration, 0);
     _ring = calloc(1, sizeof(AudioRing));
     if (!_ring) return nil;
     _engine = [AVAudioEngine new];
@@ -108,6 +122,10 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
     mach_timebase_info(&info);
     _hostTicksToMs = (double)info.numer / info.denom / 1e6;
     _playbackRate = 24000.0;
+    _playbackQueue = playbackQueue;
+    _playbackSpans = [NSMutableArray new];
+    _itemFrames = [NSMutableDictionary new];
+    _playbackItems = [NSMutableOrderedSet new];
   }
   return self;
 }
@@ -210,11 +228,6 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   _hostAnchor = mach_absolute_time();
   _wallAnchor = NSDate.date.timeIntervalSince1970 * 1000;
   _captureMuted = NO;
-  _activePlaybackItemId = nil;
-  _activePlaybackStartMs = 0;
-  _activePlaybackQueuedMs = 0;
-  _lastLevelEmitMs = 0;
-  _playbackGeneration++;
 
   AudioRing *ring = _ring;
   // No ObjC/Swift calls, allocation, dispatch or locks in this receiver.
@@ -256,25 +269,22 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   const double effectiveRate = (isfinite(sampleRate) && sampleRate >= 8000 && sampleRate <= 48000)
     ? sampleRate : _playbackRate;
   const NSUInteger inputFrames = pcm16.length / sizeof(int16_t);
-  const double nowMs = NSDate.date.timeIntervalSince1970 * 1000.0;
-  if (![_activePlaybackItemId isEqualToString:itemId]) {
-    _activePlaybackItemId = [itemId copy];
-    _activePlaybackStartMs = nowMs;
-    _activePlaybackQueuedMs = 0;
+  if (inputFrames == 0 && !done) return YES;
+  NSUInteger outputFrames = inputFrames;
+  if (inputFrames > 0 && effectiveRate != _playbackRate) {
+    outputFrames = MAX((NSUInteger)1, (NSUInteger)llround((double)inputFrames * _playbackRate / effectiveRate));
   }
-  const NSUInteger generation = _playbackGeneration;
-
-  if (inputFrames > 0) {
+  if (outputFrames > UINT32_MAX) return NO;
+  // An empty terminal chunk uses a one-frame silent marker behind its audio.
+  const AVAudioFrameCount scheduledFrames = (AVAudioFrameCount)MAX(outputFrames, 1);
+  AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:_playbackFormat
+                                                           frameCapacity:scheduledFrames];
+  if (!buffer) return NO;
+  buffer.frameLength = scheduledFrames;
+  float *dst = buffer.floatChannelData[0];
+  double sumSq = 0.0;
+  if (outputFrames) {
     const int16_t *src = (const int16_t *)pcm16.bytes;
-    const NSUInteger outputFrames = (effectiveRate == _playbackRate)
-      ? inputFrames
-      : MAX((NSUInteger)1, (NSUInteger)llround((double)inputFrames * _playbackRate / effectiveRate));
-    AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:_playbackFormat
-                                                             frameCapacity:(AVAudioFrameCount)outputFrames];
-    if (!buffer) return NO;
-    buffer.frameLength = (AVAudioFrameCount)outputFrames;
-    float *dst = buffer.floatChannelData[0];
-    double sumSq = 0.0;
     for (NSUInteger i = 0; i < outputFrames; i++) {
       NSUInteger srcIdx = (effectiveRate == _playbackRate)
         ? i
@@ -283,97 +293,122 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
       dst[i] = sample;
       sumSq += (double)sample * (double)sample;
     }
-    const double chunkMs = (double)outputFrames / _playbackRate * 1000.0;
-    _activePlaybackQueuedMs += chunkMs;
-    const double rms = sqrt(sumSq / (double)outputFrames);
-    const double level = fmin(1.0, rms * 3.5);
-    const double playedMs = [self currentPlayedMsLocked];
+  } else {
+    dst[0] = 0.0f;
+  }
 
-    if (self.onPlaybackLevel && (nowMs - _lastLevelEmitMs >= 50.0)) {
-      _lastLevelEmitMs = nowMs;
-      void (^levelCb)(NSString *, double, double) = self.onPlaybackLevel;
-      NSString *capturedItem = [itemId copy];
-      dispatch_async(dispatch_get_main_queue(), ^{
-        levelCb(capturedItem, level, playedMs);
-      });
-    }
-
-    __weak typeof(self) weakSelf = self;
-    NSString *capturedItem = [itemId copy];
-    const double queuedTotalMs = _activePlaybackQueuedMs;
-    [_player scheduleBuffer:buffer
-          completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
-               completionHandler:^(AVAudioPlayerNodeCompletionCallbackType callbackType) {
-      (void)callbackType;
+  const BOOL playing = _player.isPlaying;
+  const AVAudioFramePosition rendered = [self renderedPlaybackFrame];
+  AVAudioFramePosition start = _scheduledThrough;
+  AVAudioTime *time = nil;
+  if (playing && start <= rendered) {
+    // Following an underrun the player timeline has advanced through silence.
+    // Start the next buffer in the future so even that gap has an exact anchor.
+    const double quantum = AVAudioSession.sharedInstance.IOBufferDuration;
+    start = rendered + MAX(1, (AVAudioFramePosition)ceil(quantum * _playbackRate));
+    time = [AVAudioTime timeWithSampleTime:start atRate:_playbackRate];
+  }
+  JokoPartnerPlaybackSpan *span = [JokoPartnerPlaybackSpan new];
+  span.itemId = itemId;
+  span.startFrame = start;
+  span.endFrame = start + scheduledFrames;
+  span.earlierItemFrames = _itemFrames[itemId].longLongValue;
+  span.audioFrames = (AVAudioFramePosition)outputFrames;
+  _scheduledThrough = span.endFrame;
+  _itemFrames[itemId] = @(span.earlierItemFrames + span.audioFrames);
+  [_playbackItems removeObject:itemId];
+  [_playbackItems addObject:itemId];
+  if (_playbackItems.count > 64) {
+    NSString *oldest = _playbackItems.firstObject;
+    [_itemFrames removeObjectForKey:oldest];
+    [_playbackItems removeObjectAtIndex:0];
+  }
+  [_playbackSpans addObject:span];
+  const uint64_t generation = atomic_load(&_playbackGeneration);
+  __weak typeof(self) weakSelf = self;
+  [_player scheduleBuffer:buffer atTime:time options:0
+    completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
+         completionHandler:^(AVAudioPlayerNodeCompletionCallbackType callbackType) {
+    if (callbackType != AVAudioPlayerNodeCompletionDataPlayedBack) return;
+    __strong typeof(self) capture = weakSelf;
+    if (!capture || atomic_load(&capture->_playbackGeneration) != generation) return;
+    dispatch_async(capture->_playbackQueue, ^{
+      if (atomic_load(&capture->_playbackGeneration) != generation) return;
+      [capture->_playbackSpans removeObjectIdenticalTo:span];
       if (!done) return;
-      __strong typeof(self) strongSelf = weakSelf;
-      if (!strongSelf || strongSelf->_playbackGeneration != generation) return;
-      void (^finishCb)(NSString *, double) = strongSelf.onPlaybackFinished;
-      if (finishCb) {
+      const AVAudioFramePosition totalFrames = span.earlierItemFrames + span.audioFrames;
+      if (capture->_itemFrames[span.itemId].longLongValue == totalFrames) {
+        [capture->_itemFrames removeObjectForKey:span.itemId];
+        [capture->_playbackItems removeObject:span.itemId];
+      }
+      void (^finish)(NSString *, double) = capture.onPlaybackFinished;
+      if (finish) {
+        const double totalMs = totalFrames / capture->_playbackRate * 1000.0;
         dispatch_async(dispatch_get_main_queue(), ^{
-          finishCb(capturedItem, queuedTotalMs);
+          if (atomic_load(&capture->_playbackGeneration) == generation) finish(span.itemId, totalMs);
         });
       }
-    }];
-    if (!_player.isPlaying) {
-      [_player play];
-    }
-  } else if (done) {
-    // Empty terminal chunk: schedule a 1-frame silent marker so completion fires
-    // strictly after all previously queued buffers have played out.
-    AVAudioPCMBuffer *marker = [[AVAudioPCMBuffer alloc] initWithPCMFormat:_playbackFormat frameCapacity:1];
-    marker.frameLength = 1;
-    marker.floatChannelData[0][0] = 0.0f;
-    __weak typeof(self) weakSelf = self;
-    NSString *capturedItem = [itemId copy];
-    const double queuedTotalMs = _activePlaybackQueuedMs;
-    [_player scheduleBuffer:marker
-          completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
-               completionHandler:^(AVAudioPlayerNodeCompletionCallbackType callbackType) {
-      (void)callbackType;
-      __strong typeof(self) strongSelf = weakSelf;
-      if (!strongSelf || strongSelf->_playbackGeneration != generation) return;
-      void (^finishCb)(NSString *, double) = strongSelf.onPlaybackFinished;
-      if (finishCb) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-          finishCb(capturedItem, queuedTotalMs);
-        });
-      }
-    }];
-    if (!_player.isPlaying) {
-      [_player play];
-    }
+    });
+  }];
+  if (!playing) [_player play];
+
+  const double nowMs = NSDate.date.timeIntervalSince1970 * 1000.0;
+  void (^levelCallback)(NSString *, double, double) = self.onPlaybackLevel;
+  if (outputFrames && levelCallback && nowMs - _lastLevelEmitMs >= 50.0) {
+    _lastLevelEmitMs = nowMs;
+    const double level = fmin(1.0, sqrt(sumSq / (double)outputFrames) * 3.5);
+    const AVAudioFramePosition audible = [self audiblePlaybackFrame];
+    const double playedMs = [self playedMillisecondsForSpan:span audibleFrame:audible];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      __strong typeof(self) capture = weakSelf;
+      if (capture && atomic_load(&capture->_playbackGeneration) == generation) levelCallback(span.itemId, level, playedMs);
+    });
   }
   return YES;
 }
 
-- (double)currentPlayedMsLocked {
-  if (!_player || !_activePlaybackItemId) return 0.0;
+- (AVAudioFramePosition)renderedPlaybackFrame {
   AVAudioTime *nodeTime = _player.lastRenderTime;
-  if (nodeTime) {
-    AVAudioTime *playerTime = [_player playerTimeForNodeTime:nodeTime];
-    if (playerTime && playerTime.sampleRate > 0 && playerTime.sampleTime >= 0) {
-      double ms = ((double)playerTime.sampleTime / playerTime.sampleRate) * 1000.0;
-      return fmin(_activePlaybackQueuedMs, fmax(0.0, ms));
-    }
+  AVAudioTime *playerTime = nodeTime ? [_player playerTimeForNodeTime:nodeTime] : nil;
+  if (!playerTime.isSampleTimeValid || playerTime.sampleRate <= 0) return 0;
+  return MAX(0, (AVAudioFramePosition)floor(playerTime.sampleTime * _playbackRate / playerTime.sampleRate));
+}
+
+- (AVAudioFramePosition)audiblePlaybackFrame {
+  const AVAudioFramePosition latency = (AVAudioFramePosition)ceil(_player.outputPresentationLatency * _playbackRate);
+  return MAX(0, [self renderedPlaybackFrame] - latency);
+}
+
+- (double)playedMillisecondsForSpan:(JokoPartnerPlaybackSpan *)span audibleFrame:(AVAudioFramePosition)frame {
+  const AVAudioFramePosition inBuffer = MIN(span.audioFrames, MAX(0, frame - span.startFrame));
+  return (span.earlierItemFrames + inBuffer) / _playbackRate * 1000.0;
+}
+
+- (JokoPartnerPlaybackSpan *)spanAtAudibleFrame:(AVAudioFramePosition)frame {
+  for (JokoPartnerPlaybackSpan *span in _playbackSpans) {
+    if (frame < span.endFrame) return span;
   }
-  double elapsed = (NSDate.date.timeIntervalSince1970 * 1000.0) - _activePlaybackStartMs;
-  return fmin(_activePlaybackQueuedMs, fmax(0.0, elapsed));
+  return _playbackSpans.lastObject;
+}
+
+- (void)resetPlaybackClock {
+  atomic_fetch_add(&_playbackGeneration, 1);
+  [_playbackSpans removeAllObjects];
+  [_playbackItems removeAllObjects];
+  [_itemFrames removeAllObjects];
+  _scheduledThrough = 0;
+  _lastLevelEmitMs = 0;
 }
 
 - (NSDictionary *)stopPlayback {
-  NSString *itemId = _activePlaybackItemId;
-  double playedMs = [self currentPlayedMsLocked];
-  _playbackGeneration++;
-  _activePlaybackItemId = nil;
-  _activePlaybackStartMs = 0;
-  _activePlaybackQueuedMs = 0;
-  if (_player) {
-    [_player stop];
-    [_player reset];
-  }
-  if (itemId) {
-    return @{ @"itemId": itemId, @"playedMs": @(floor(playedMs)) };
+  const AVAudioFramePosition audible = [self audiblePlaybackFrame];
+  JokoPartnerPlaybackSpan *span = [self spanAtAudibleFrame:audible];
+  double playedMs = span ? [self playedMillisecondsForSpan:span audibleFrame:audible] : 0;
+  [self resetPlaybackClock];
+  [_player stop];
+  [_player reset];
+  if (span) {
+    return @{ @"itemId": span.itemId, @"playedMs": @(floor(playedMs)) };
   }
   return @{ @"itemId": [NSNull null], @"playedMs": @(0) };
 }
@@ -450,10 +485,7 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
 }
 
 - (void)stop {
-  _playbackGeneration++;
-  _activePlaybackItemId = nil;
-  _activePlaybackStartMs = 0;
-  _activePlaybackQueuedMs = 0;
+  [self resetPlaybackClock];
   _voiceProcessingActive = NO;
   [_player stop];
   [_cuePlayer stop];
