@@ -8,8 +8,19 @@ interface Tokens {
   readonly cacheWriteTokens: number;
 }
 
-interface ModelUsage extends Tokens {
+interface ObservedTokens extends Tokens {
+  readonly cacheReadKnown: boolean;
+  readonly cacheWriteKnown: boolean;
+}
+
+interface ModelUsage extends ObservedTokens {
   readonly costMicros?: number;
+}
+
+interface RequestObservation {
+  readonly model: string;
+  readonly baseline: ObservedTokens | undefined;
+  readonly delta: ObservedTokens;
 }
 
 interface ModelDelta extends Tokens {
@@ -43,10 +54,10 @@ export class NativeQueryUsage {
   readonly #startsAtZero: boolean;
   #previous = new Map<string, ModelUsage>();
   #uncertainModels = new Set<string>();
-  #observed = new Map<string, Tokens>();
-  #requests = new Map<string, { readonly model: string; readonly tokens: Tokens }>();
+  #observed = new Map<string, RequestObservation>();
+  #requests = new Map<string, { readonly model: string; readonly tokens: ObservedTokens }>();
   #total: Tokens = emptyTokens();
-  #modelTotals = new Map<string, ModelUsage>();
+  #modelTotals = new Map<string, Tokens & { readonly costMicros: number }>();
   #costMicros = 0;
   #previousTotalCost?: number;
   #baselineUnavailable = false;
@@ -66,13 +77,26 @@ export class NativeQueryUsage {
     const message = record(record(envelope)?.["message"]);
     const model = message?.["model"];
     const requestId = message?.["id"];
-    const tokens = nativeTokens(message?.["usage"]);
-    if (!identity(model) || !identity(requestId) || tokens === undefined) return;
+    const observed = nativeTokens(message?.["usage"]);
+    if (!identity(model) || !identity(requestId) || observed === undefined) return;
     const previous = this.#requests.get(requestId);
-    if (previous !== undefined && (previous.model !== model || tokenKeys.some(key => tokens[key] < previous.tokens[key]))) return;
+    if (previous !== undefined && (previous.model !== model || tokenKeys.some(key =>
+      tokenKnown(observed, key) && tokenKnown(previous.tokens, key) && observed[key] < previous.tokens[key]))) return;
     if (this.#requests.size >= 65_536 && previous === undefined) return;
-    const delta = difference(tokens, previous?.tokens ?? emptyTokens());
-    this.#observed.set(model, add(this.#observed.get(model) ?? emptyTokens(), delta));
+    const tokens = {
+      ...observed,
+      cacheReadTokens: observed.cacheReadKnown ? observed.cacheReadTokens : previous?.tokens.cacheReadTokens ?? 0,
+      cacheWriteTokens: observed.cacheWriteKnown ? observed.cacheWriteTokens : previous?.tokens.cacheWriteTokens ?? 0,
+      cacheReadKnown: observed.cacheReadKnown || (previous?.tokens.cacheReadKnown ?? false),
+      cacheWriteKnown: observed.cacheWriteKnown || (previous?.tokens.cacheWriteKnown ?? false)
+    };
+    const pending = this.#observed.get(requestId);
+    const baseline = pending === undefined ? previous?.tokens : pending.baseline;
+    this.#observed.set(requestId, { model, baseline, delta: {
+      ...difference(tokens, baseline ?? emptyTokens()),
+      cacheReadKnown: tokens.cacheReadKnown && (baseline === undefined || baseline.cacheReadKnown),
+      cacheWriteKnown: tokens.cacheWriteKnown && (baseline === undefined || baseline.cacheWriteKnown)
+    } });
     this.#requests.set(requestId, { model, tokens });
   }
 
@@ -99,10 +123,10 @@ export class NativeQueryUsage {
       const usage = record(event["usage"]);
       if (!usage) return;
       for (const key of ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]) {
-        if (usage[key] !== undefined && (counter(usage[key]) === undefined
+        if (usage[key] !== undefined && usage[key] !== null && (counter(usage[key]) === undefined
           || counter(request.usage[key]) !== undefined && (usage[key] as number) < (request.usage[key] as number))) request.invalid = true;
       }
-      request.usage = { ...request.usage, ...usage };
+      request.usage = { ...request.usage, ...Object.fromEntries(Object.entries(usage).filter(([, value]) => value != null)) };
       return;
     }
     if (event["type"] !== "message_stop") return;
@@ -112,15 +136,16 @@ export class NativeQueryUsage {
     // Per-block assistant frames can carry placeholder output counts. The raw
     // closed request supplies the independent final count before Result joins it.
     this.observeAssistant({ message: { id: request.requestId, model: request.modelId, usage: request.usage } });
+    const { cacheReadKnown, cacheWriteKnown, ...counts } = tokens;
     const speed = request.usage["speed"], tier = request.usage["service_tier"];
     const fastMode = speed === "fast" ? true : speed === "standard" ? false : request.fastMode;
-    if (request.epoch !== this.#epoch || typeof fastMode !== "boolean" || this.#closed.size >= 4096
+    if (!cacheReadKnown || !cacheWriteKnown || request.epoch !== this.#epoch || typeof fastMode !== "boolean" || this.#closed.size >= 4096
       || speed !== undefined && speed !== null && speed !== "fast" && speed !== "standard"
       || tier !== undefined && tier !== null && tier !== "standard") return;
     const cache = record(request.usage["cache_creation"]), oneHour = counter(cache?.["ephemeral_1h_input_tokens"]), fiveMinutes = counter(cache?.["ephemeral_5m_input_tokens"]);
     const cacheWrite1hTokens = tokens.cacheWriteTokens === 0 ? 0
       : oneHour !== undefined && fiveMinutes !== undefined && oneHour + fiveMinutes === tokens.cacheWriteTokens ? oneHour : undefined;
-    this.#closed.set(request.requestId, { requestId: request.requestId, modelId: request.modelId, ...tokens,
+    this.#closed.set(request.requestId, { requestId: request.requestId, modelId: request.modelId, ...counts,
       totalTokens: totalTokens(tokens), fastMode, requestedAt: request.requestedAt,
       ...(cacheWrite1hTokens === undefined ? {} : { cacheWrite1hTokens }) });
   }
@@ -131,8 +156,14 @@ export class NativeQueryUsage {
     this.#epoch += 1;
     const value = record(envelope) ?? {};
     const models = record(value["modelUsage"]);
-    const observed = this.#observed;
-    this.#observed = new Map();
+    const observed = new Map<string, ObservedTokens>();
+    for (const { model, delta } of this.#observed.values()) {
+      const previous = observed.get(model);
+      observed.set(model, previous === undefined ? delta : { ...add(previous, delta),
+        cacheReadKnown: previous.cacheReadKnown && delta.cacheReadKnown,
+        cacheWriteKnown: previous.cacheWriteKnown && delta.cacheWriteKnown });
+    }
+    this.#observed.clear();
     const totalCost = nativeCostMicros(value["total_cost_usd"]);
     const fallback = nativeTokens(value["usage"]);
     // An empty gateway reply can replace the cumulative Query snapshot with zeros.
@@ -151,6 +182,7 @@ export class NativeQueryUsage {
     const modelSnapshotValid = models !== undefined && Object.keys(models).length <= 256;
     let tokensComplete = modelSnapshotValid;
     let costComplete = tokensComplete;
+    let cacheCountersComplete = true;
     let firstSnapshotProven = tokensComplete;
     let resetObserved = false;
     let moneyScopeProven = !this.#suppressNextMoney;
@@ -173,28 +205,36 @@ export class NativeQueryUsage {
         const current = modelTokens(raw);
         if (!identity(model) || current === undefined) { tokensComplete = false; costComplete = false; firstSnapshotProven = false; continue; }
         const prior = this.#baselineUnavailable ? undefined : this.#previous.get(model);
-        const reset = prior !== undefined && (tokenKeys.some(key => current[key] < prior[key])
+        const reset = prior !== undefined && (tokenKeys.some(key => tokenKnown(current, key) && tokenKnown(prior, key) && current[key] < prior[key])
           || current.costMicros !== undefined && prior.costMicros !== undefined && current.costMicros < prior.costMicros);
         resetObserved ||= reset;
         const unbaselined = prior === undefined || reset;
         const observedKey = observedOwners.get(model);
         const independentlyObserved = observedKey === undefined ? undefined : observed.get(observedKey);
-        const matches = independentlyObserved !== undefined && tokenKeys.every(key => current[key] === independentlyObserved[key]);
+        const matches = provesSnapshot(current, independentlyObserved);
         const startsAtZero = this.#startsAtZero && !this.#baselineUnavailable;
         // First/resumed or rolled-back snapshots establish a native baseline. Only an
         // actual zero-origin Query or independently matching requests can prove their money.
         const rawContribution = unbaselined
-          ? startsAtZero ? current : independentlyObserved ?? emptyTokens()
-          : difference(current, prior);
-        const scopeMismatch = independentlyObserved !== undefined && tokenKeys.some(key => unbaselined
-          ? startsAtZero && rawContribution[key] < independentlyObserved[key]
-          : rawContribution[key] !== independentlyObserved[key]);
+          ? startsAtZero || matches ? withObservedCacheLowerBound(current, independentlyObserved) : independentlyObserved ?? unknownTokens()
+          : modelDelta(current, prior, independentlyObserved);
+        const scopeMismatch = independentlyObserved !== undefined && tokenKeys.some(key =>
+          tokenKnown(rawContribution, key) && tokenKnown(independentlyObserved, key) && (unbaselined
+            ? startsAtZero && rawContribution[key] < independentlyObserved[key]
+            : rawContribution[key] !== independentlyObserved[key]));
         if (unbaselined && !startsAtZero && !matches || scopeMismatch) this.#uncertainModels.add(model);
-        const contribution = scopeMismatch || !unbaselined && this.#uncertainModels.has(model)
-          ? independentlyObserved ?? emptyTokens() : rawContribution;
+        const matchesContribution = provesSnapshot(rawContribution, independentlyObserved);
+        const contribution = scopeMismatch || !unbaselined && this.#uncertainModels.has(model) && !matchesContribution
+          ? independentlyObserved ?? unknownTokens() : rawContribution;
         const contributionScopeProven = !scopeMismatch && (!this.#uncertainModels.has(model)
-          || independentlyObserved !== undefined && tokenKeys.every(key => rawContribution[key] === independentlyObserved[key])
+          || matchesContribution
           || tokenKeys.every(key => rawContribution[key] === 0));
+        const cacheComplete = current.cacheReadKnown && current.cacheWriteKnown && contribution.cacheReadKnown && contribution.cacheWriteKnown;
+        if (!cacheComplete) {
+          cacheCountersComplete = false;
+          tokensComplete = false;
+          costComplete = false;
+        }
         if (!contributionScopeProven) {
           tokensComplete = false;
           moneyScopeProven = false;
@@ -207,7 +247,8 @@ export class NativeQueryUsage {
           ? startsAtZero || matches : prior.costMicros !== undefined);
         modelDeltas.set(model, { ...contribution,
           costMicros: moneyKnown ? unbaselined ? current.costMicros! : current.costMicros! - prior.costMicros! : 0,
-          tokensComplete: contributionScopeProven && (!unbaselined || startsAtZero || matches), costComplete: moneyKnown });
+          tokensComplete: cacheComplete && contributionScopeProven && (!unbaselined || startsAtZero || matches),
+          costComplete: moneyKnown && cacheComplete });
         if (moneyKnown) deltaCost = safeAdd(deltaCost, unbaselined ? current.costMicros! : current.costMicros! - prior.costMicros!);
         else costComplete = false;
         if (unbaselined && !startsAtZero && !matches) {
@@ -229,6 +270,7 @@ export class NativeQueryUsage {
     }
     for (const [model, tokens] of observed) if (!included.has(model)) {
       delta = add(delta, tokens);
+      cacheCountersComplete &&= tokens.cacheReadKnown && tokens.cacheWriteKnown;
       if (this.#modelTotals.has(model) || modelDeltas.has(model) || modelDeltas.size < 256) modelDeltas.set(model, { ...tokens, costMicros: 0, tokensComplete: false, costComplete: false });
       tokensComplete = false;
       costComplete = false;
@@ -240,6 +282,7 @@ export class NativeQueryUsage {
       && (models === undefined || !tokensComplete)) {
       // SDK result.usage is a current-turn main-loop observation, not inclusive accounting.
       delta = fallback;
+      cacheCountersComplete &&= fallback.cacheReadKnown && fallback.cacheWriteKnown;
       tokensComplete = false;
       costComplete = false;
     }
@@ -247,7 +290,7 @@ export class NativeQueryUsage {
       || !this.#hasResult && firstSnapshotProven
       || this.#previousTotalCost !== undefined && !resetObserved && totalCost >= this.#previousTotalCost)) {
       deltaCost = this.#previousTotalCost === undefined ? totalCost : totalCost - this.#previousTotalCost;
-      costComplete = true;
+      costComplete = cacheCountersComplete;
     }
     if (!moneyScopeProven) { deltaCost = 0; costComplete = false; }
     const namedCost = [...modelDeltas.values()].reduce((sum, item) => safeAdd(sum, item.costMicros), 0);
@@ -295,27 +338,55 @@ export class NativeQueryUsage {
   }
 }
 
-function nativeTokens(value: unknown): Tokens | undefined {
+function nativeTokens(value: unknown): ObservedTokens | undefined {
   const usage = record(value);
   if (usage === undefined) return undefined;
-  const inputTokens = counter(usage["input_tokens"]);
-  const outputTokens = counter(usage["output_tokens"]);
-  const cacheReadTokens = counter(usage["cache_read_input_tokens"] ?? 0);
-  const cacheWriteTokens = counter(usage["cache_creation_input_tokens"] ?? 0);
-  return inputTokens === undefined || outputTokens === undefined || cacheReadTokens === undefined || cacheWriteTokens === undefined
-    ? undefined : { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens };
+  return observedTokens(usage["input_tokens"], usage["output_tokens"], usage["cache_read_input_tokens"], usage["cache_creation_input_tokens"]);
 }
 
 function modelTokens(value: unknown): ModelUsage | undefined {
   const usage = record(value);
   if (usage === undefined) return undefined;
-  const inputTokens = counter(usage["inputTokens"]);
-  const outputTokens = counter(usage["outputTokens"]);
-  const cacheReadTokens = counter(usage["cacheReadInputTokens"] ?? 0);
-  const cacheWriteTokens = counter(usage["cacheCreationInputTokens"] ?? 0);
+  const tokens = observedTokens(usage["inputTokens"], usage["outputTokens"], usage["cacheReadInputTokens"], usage["cacheCreationInputTokens"]);
   const costMicros = nativeCostMicros(usage["costUSD"]);
-  return inputTokens === undefined || outputTokens === undefined || cacheReadTokens === undefined || cacheWriteTokens === undefined
-    ? undefined : { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, ...(costMicros === undefined ? {} : { costMicros }) };
+  return tokens === undefined ? undefined : { ...tokens, ...(costMicros === undefined ? {} : { costMicros }) };
+}
+
+function observedTokens(input: unknown, output: unknown, cacheRead: unknown, cacheWrite: unknown): ObservedTokens | undefined {
+  const inputTokens = counter(input), outputTokens = counter(output);
+  const cacheReadTokens = cacheRead == null ? 0 : counter(cacheRead);
+  const cacheWriteTokens = cacheWrite == null ? 0 : counter(cacheWrite);
+  if (inputTokens === undefined || outputTokens === undefined || cacheReadTokens === undefined || cacheWriteTokens === undefined) return undefined;
+  return { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheReadKnown: cacheRead != null, cacheWriteKnown: cacheWrite != null };
+}
+
+function unknownTokens(): ObservedTokens {
+  return { ...emptyTokens(), cacheReadKnown: false, cacheWriteKnown: false };
+}
+
+function tokenKnown(tokens: ObservedTokens, key: typeof tokenKeys[number]): boolean {
+  if (key === "cacheReadTokens") return tokens.cacheReadKnown;
+  if (key === "cacheWriteTokens") return tokens.cacheWriteKnown;
+  return true;
+}
+
+function provesSnapshot(snapshot: ObservedTokens, observed: ObservedTokens | undefined): boolean {
+  return observed !== undefined && tokenKeys.every(key =>
+    tokenKnown(snapshot, key) && (tokenKnown(observed, key) ? snapshot[key] === observed[key] : snapshot[key] === 0));
+}
+
+function modelDelta(current: ModelUsage, prior: ModelUsage, observed: ObservedTokens | undefined): ObservedTokens {
+  const cacheReadKnown = current.cacheReadKnown && prior.cacheReadKnown;
+  const cacheWriteKnown = current.cacheWriteKnown && prior.cacheWriteKnown;
+  return { ...difference(current, prior), cacheReadKnown, cacheWriteKnown,
+    cacheReadTokens: cacheReadKnown ? current.cacheReadTokens - prior.cacheReadTokens : observed?.cacheReadTokens ?? 0,
+    cacheWriteTokens: cacheWriteKnown ? current.cacheWriteTokens - prior.cacheWriteTokens : observed?.cacheWriteTokens ?? 0 };
+}
+
+function withObservedCacheLowerBound(snapshot: ObservedTokens, observed: ObservedTokens | undefined): ObservedTokens {
+  return { ...snapshot,
+    cacheReadTokens: snapshot.cacheReadKnown ? snapshot.cacheReadTokens : observed?.cacheReadTokens ?? 0,
+    cacheWriteTokens: snapshot.cacheWriteKnown ? snapshot.cacheWriteTokens : observed?.cacheWriteTokens ?? 0 };
 }
 
 function nativeCostMicros(value: unknown): number | undefined {
