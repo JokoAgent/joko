@@ -1570,6 +1570,7 @@ async function pairPartnerBrowser(page: Page, node: RealPiSystemFixture, device:
 }
 
 async function connectSavedPartnerBrowser(page: Page, node: RealPiSystemFixture, device: string): Promise<void> {
+  await page.bringToFront();
   await page.goto(`${node.baseUrl}/#/partners`, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Saved nodes", exact: true }).click();
   await page.locator(".profile-card", { hasText: device }).getByRole("button", { name: "Connect", exact: true }).click();

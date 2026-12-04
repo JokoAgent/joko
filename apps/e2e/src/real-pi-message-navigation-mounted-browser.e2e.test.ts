@@ -42,7 +42,9 @@ mountedIt("uses the saved running-message preference with published Pi and prese
     await expect.poll(() => preference.innerText()).toContain("Steer current run");
     await changeRoute("#/tasks/" + sessionId);
     const editor = page.locator(".composer-rich-editor__content[contenteditable=true]");
-    await editor.fill("Start the held native run"); await editor.press("Enter");
+    await editor.fill("Start the held native run");
+    await page.locator(".composer__send").getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => requests.map(row => row.mode)).toEqual([QueueDeliveryMode.PROMPT]);
     await expect.poll(() => fixture.providerRequests.length, { timeout: 20_000 }).toBeGreaterThan(0);
     const steer = page.locator(".composer__send .send-button").and(page.getByRole("button", { name: "Steer current run", exact: true }));
     await editor.fill("Queue after the held run");
