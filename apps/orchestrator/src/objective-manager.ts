@@ -34,6 +34,9 @@ const OVERLOAD_RESUME_DELAY_MS = 60_000;
 const OVERLOAD_MAXIMUM = 3;
 const OVERLOAD_WAIT_REASON = "upstream capacity is temporarily unavailable";
 const DEFAULT_NO_PROGRESS_TURN_LIMIT = 3;
+// Match the persisted Objective counters and keep numbered turn receipts unique.
+const MAXIMUM_STORED_TURNS = 10_000;
+const MAXIMUM_STORED_NO_PROGRESS_TURNS = 1_000;
 
 type ObjectiveSessionHost = Pick<
   SessionHost,
@@ -119,8 +122,15 @@ export class ObjectiveManager {
     if (this.#unsubscribe !== undefined) return;
     this.#unsubscribe = this.#store.subscribe((event) => {
       if (event.sessionId === "") return;
-      if (this.#store.findObjective(event.sessionId) === undefined) return;
-      void this.#reconcile(event.sessionId, false);
+      if (this.#store.findObjective(event.sessionId) === undefined) {
+        if (event.payload.type === "session_changed") {
+          this.#cancelUsageTimer(event.sessionId);
+          this.#cancelDispatchTimer(event.sessionId);
+          this.#publish(event.sessionId);
+        }
+        return;
+      }
+      this.#runInBackground(this.#reconcile(event.sessionId, false));
     });
     for (const objective of this.#store.listObjectives()) {
       await this.#reconcile(
@@ -526,7 +536,7 @@ export class ObjectiveManager {
   resumeOnOpen(sessionId: string): void {
     if (this.#closed) return;
     if (!objectiveSessionEligible(this.#store, sessionId)) return;
-    void this.#reconcile(sessionId, true);
+    this.#runInBackground(this.#reconcile(sessionId, true));
   }
 
   async close(): Promise<void> {
@@ -615,9 +625,9 @@ export class ObjectiveManager {
       return updated.status === "active" && updated.pendingRunId === undefined;
     }
 
-    const turnsUsed = current.turnsUsed + 1;
+    const turnsUsed = Math.min(MAXIMUM_STORED_TURNS, current.turnsUsed + 1);
     const evidence = readTurnEvidence(this.#store, current.sessionId, run, current.pendingAttemptId);
-    const tokensUsed = current.tokensUsed + evidence.tokens;
+    const tokensUsed = Math.min(Number.MAX_SAFE_INTEGER, current.tokensUsed + evidence.tokens);
     const verdict = parseObjectiveVerdict(evidence.assistantText);
     let status: ObjectiveStatus = "active";
     let reason: string | null = verdict?.reason || null;
@@ -654,13 +664,11 @@ export class ObjectiveManager {
       status = "blocked";
       reason = verdict.reason || "agent reported blocked";
     } else {
-      noProgressTurns = evidence.sawToolUse ? 0 : current.noProgressTurns + 1;
-      if (current.tokenBudget !== undefined && tokensUsed >= current.tokenBudget) {
+      noProgressTurns = evidence.sawToolUse ? 0 : Math.min(MAXIMUM_STORED_NO_PROGRESS_TURNS, current.noProgressTurns + 1);
+      const budget = budgetPreflight({ ...current, tokensUsed, turnsUsed });
+      if (budget !== undefined) {
         status = "budget_limited";
-        reason = `token budget reached (${tokensUsed}/${current.tokenBudget})`;
-      } else if (current.maximumTurns !== undefined && turnsUsed >= current.maximumTurns) {
-        status = "budget_limited";
-        reason = `maximum turns reached (${turnsUsed}/${current.maximumTurns})`;
+        reason = budget;
       } else if (
         current.noProgressTurnLimit !== undefined &&
         noProgressTurns >= current.noProgressTurnLimit
@@ -842,8 +850,9 @@ export class ObjectiveManager {
     const timer = setTimeout(() => {
       if (this.#usageTimers.get(sessionId)?.timer !== timer) return;
       this.#usageTimers.delete(sessionId);
-      void this.#autoResumeUsage(sessionId, ownerGeneration, usageResetAt);
+      this.#runInBackground(this.#autoResumeUsage(sessionId, ownerGeneration, usageResetAt));
     }, delay);
+    timer.unref();
     this.#usageTimers.set(sessionId, { at: usageResetAt, ownerGeneration, timer });
   }
 
@@ -905,10 +914,22 @@ export class ObjectiveManager {
       DISPATCH_REJECTION_BASE_DELAY_MS * (2 ** Math.max(0, attempts - 1))
     );
     const timer = setTimeout(() => {
+      if (this.#dispatchTimers.get(sessionId) !== timer) return;
       this.#dispatchTimers.delete(sessionId);
-      void this.#kick(sessionId, true);
+      this.#runInBackground(this.#kick(sessionId, true));
     }, delay);
+    timer.unref();
     this.#dispatchTimers.set(sessionId, timer);
+  }
+
+  #runInBackground(work: Promise<void>): void {
+    void work.catch(() => {
+      if (this.#closed) return;
+      try {
+        this.#store.appendDiagnostic({ severity: "warning", component: "objective",
+          code: "OBJECTIVE_RECONCILIATION_FAILED", message: "An Objective could not be reconciled.", details: {} });
+      } catch { /* The Store may be closing after a failed reconciliation. */ }
+    });
   }
 
   #cancelUsageTimer(sessionId: string): void {
@@ -933,6 +954,7 @@ export class ObjectiveManager {
   }
 
   #publish(sessionId: string): void {
+    if (this.#closed) return;
     const listeners = this.#listeners.get(sessionId);
     if (listeners === undefined) return;
     const value = this.#store.findObjective(sessionId);
@@ -943,7 +965,10 @@ export class ObjectiveManager {
 
   async #withLock<T>(sessionId: string, action: () => Promise<T> | T): Promise<T> {
     const prior = this.#locks.get(sessionId) ?? Promise.resolve();
-    const result = prior.catch(() => undefined).then(action);
+    const result = prior.then(() => {
+      this.#assertOpen();
+      return action();
+    });
     const tail = result.then(() => undefined, () => undefined);
     this.#locks.set(sessionId, tail);
     try {
@@ -1168,8 +1193,9 @@ function budgetPreflight(objective: ObjectiveRecord): string | undefined {
   if (objective.tokenBudget !== undefined && objective.tokensUsed >= objective.tokenBudget) {
     return `token budget reached (${objective.tokensUsed}/${objective.tokenBudget})`;
   }
-  if (objective.maximumTurns !== undefined && objective.turnsUsed >= objective.maximumTurns) {
-    return `maximum turns reached (${objective.turnsUsed}/${objective.maximumTurns})`;
+  const maximumTurns = objective.maximumTurns ?? MAXIMUM_STORED_TURNS;
+  if (objective.turnsUsed >= maximumTurns) {
+    return `maximum turns reached (${objective.turnsUsed}/${maximumTurns})`;
   }
   return undefined;
 }

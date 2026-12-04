@@ -56,6 +56,47 @@ describe("ObjectiveManager", () => {
     expect(fixture.store.getOperation("unlimited-limits").body).toMatchObject({ noProgressTurnLimit: null });
     expect(unlimited.ownerGeneration).toBeGreaterThan(defaults.ownerGeneration);
   });
+
+  it("settles a previously admitted turn at the persisted counter ceiling on startup", async () => {
+    const fixture = createFixture();
+    const current = await fixture.manager.set({ ...setInput("settle-at-ceiling", fixture), noProgressTurnLimit: null });
+    const pending = fixture.host.admissions[0]!;
+    fixture.store.updateObjective({ sessionId: current.sessionId, expectedRevision: current.revision,
+      expectedOwnerGeneration: current.ownerGeneration, turnsUsed: 10_000, noProgressTurns: 1_000,
+      tokensUsed: Number.MAX_SAFE_INTEGER });
+    makeRunning(fixture.store, pending);
+    recordTokens(fixture.store, { sourceId: "native-accounting:session", totalTokens: 2, measuredAt: 1, runId: pending.runId });
+    appendAssistant(fixture.store, pending.runId, verdict("continue", "More work remains"), usage(2));
+    finishRunning(fixture.store, pending, "completed");
+
+    await fixture.manager.initialize();
+
+    const settled = fixture.store.getObjective(current.sessionId);
+    expect(settled).toMatchObject({ status: "budget_limited", turnsUsed: 10_000, noProgressTurns: 1_000,
+      tokensUsed: Number.MAX_SAFE_INTEGER });
+    expect(settled.pendingRunId).toBeUndefined();
+    expect(fixture.host.admissions).toHaveLength(1);
+  });
+
+  it("cancels the usage timer and clears the watched objective when its task is deleted", async () => {
+    vi.useFakeTimers();
+    const fixture = createFixture({ now: Date.now });
+    const original = fixture.store.putObjective({ sessionId: fixture.sessionId, text: "Wait for quota" });
+    fixture.store.updateObjective({ sessionId: fixture.sessionId, expectedRevision: original.revision,
+      expectedOwnerGeneration: original.ownerGeneration, status: "usage_limited", usageResetAt: Date.now() + 60_000 });
+    const previousTimers = vi.getTimerCount();
+    await fixture.manager.initialize();
+    expect(vi.getTimerCount()).toBe(previousTimers + 1);
+    const receive = vi.fn();
+    const unsubscribe = fixture.manager.subscribe(fixture.sessionId, receive);
+    const session = fixture.store.getSession(fixture.sessionId);
+
+    fixture.store.updateSession(fixture.sessionId, { deletedAt: Date.now() }, session.revision);
+
+    expect(vi.getTimerCount()).toBe(previousTimers);
+    expect(receive).toHaveBeenCalledExactlyOnceWith(undefined);
+    unsubscribe();
+  });
   it("cancels and clears an accepted Objective Queue owner when paused", async () => {
     const fixture = createFixture();
     const started = await fixture.manager.set(setInput("set-accepted", fixture));
