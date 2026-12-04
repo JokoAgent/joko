@@ -133,6 +133,16 @@ export class DesktopRemoteDesktopWindowsHost {
 
 export const desktopRemoteDesktopWindowsHost = new DesktopRemoteDesktopWindowsHost();
 
+export async function verifyPackagedWindowsUpdatePublisher(path: string, version: string): Promise<boolean> {
+  if (process.platform !== "win32" || !app.isPackaged) return false;
+  try {
+    const runtime = windowsRuntime();
+    const { service } = await runtime.resolve();
+    await runtime.execute(service, ["--verify-update-publisher", String(process.pid), path, version], 25_000);
+    return true;
+  } catch { return false; }
+}
+
 function windowsRuntime(): DesktopRemoteDesktopWindowsRuntime {
   return {
     get platform() { return process.platform; },

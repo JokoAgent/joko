@@ -210,10 +210,7 @@ pub fn authorize_client(pid: u32, install: &Path, development: bool) -> Result<(
         return denied();
     }
     let client_image = image(client.0)?;
-    let packaged = client_image.parent().is_some_and(|p| same_file(p, install))
-        && client_image.file_name().is_some_and(|n| {
-            n.eq_ignore_ascii_case("Joko.exe") || n.eq_ignore_ascii_case("JokoDev.exe")
-        });
+    let packaged = is_packaged_main_image(&client_image, install);
     // Source-mode Electron is named electron.exe and lives under
     // node_modules, so it cannot satisfy the packaged installation-parent
     // check. The PID is still the one explicitly approved by the elevated
@@ -226,6 +223,13 @@ pub fn authorize_client(pid: u32, install: &Path, development: bool) -> Result<(
         return denied();
     }
     Ok((client, session))
+}
+
+pub fn is_packaged_main_image(image: &Path, install: &Path) -> bool {
+    image.parent().is_some_and(|p| same_file(p, install))
+        && image.file_name().is_some_and(|name| {
+            name.eq_ignore_ascii_case("Joko.exe") || name.eq_ignore_ascii_case("JokoDev.exe")
+        })
 }
 
 /// Whether two files hold exactly the same bytes. Used to confirm that the

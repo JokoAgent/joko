@@ -428,6 +428,47 @@ describe("electron-updater driver", () => {
     }
   });
 
+  it("requires the Windows release publisher for download, recovery, and install", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-update-publisher-"));
+    const pending = join(root, "pending");
+    const installer = join(pending, "Joko-2.0.0.exe");
+    const version = "2.0.0";
+    const contents = "fixture installer bytes";
+    const sha512 = createHash("sha512").update(contents).digest("base64");
+    const feed = "https://updates.example.com/joko/stable";
+    const verifyWindowsInstaller = vi.fn(async () => true);
+    const updater = new FakeAppUpdater();
+    const driver = createElectronUpdateDriver(updater as unknown as AppUpdater, new EventEmitter(), { platform: "win32", verifyWindowsInstaller });
+    try {
+      await mkdir(pending);
+      await writeFile(installer, contents);
+      await writeFile(join(pending, "update-info.json"), JSON.stringify({ fileName: "Joko-2.0.0.exe", sha512 }));
+      updater.downloadedUpdateHelper = downloadedHelper(pending, installer, sha512, version);
+      driver.configure(feed);
+      verifyWindowsInstaller.mockResolvedValueOnce(false);
+      await expect(driver.downloadUpdate(version)).rejects.toMatchObject({ name: "DesktopUpdateDownloadFailure" });
+      await expect(readFile(join(pending, "joko-staged-update-v1.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      await driver.downloadUpdate(version);
+      await expect(driver.promoteStagedUpdate(version)).resolves.toMatchObject({ promoted: true });
+
+      const restarted = new FakeAppUpdater();
+      restarted.downloadedUpdateHelper = downloadedHelper(pending, null, null, null);
+      const quit = vi.fn();
+      const recovered = createElectronUpdateDriver(restarted as unknown as AppUpdater, new EventEmitter(), {
+        platform: "win32", verifyWindowsInstaller, quitHandoff: { quit, once: vi.fn(), removeListener: vi.fn() }
+      });
+      recovered.configure(feed);
+      verifyWindowsInstaller.mockResolvedValueOnce(false);
+      await expect(recovered.hydrateStagedUpdate()).resolves.toBeNull();
+      await expect(recovered.hydrateStagedUpdate()).resolves.toEqual({ version });
+      verifyWindowsInstaller.mockResolvedValueOnce(false);
+      await expect(recovered.relaunchToInstall(version)).rejects.toThrow("publisher or installer version");
+      expect(verifyWindowsInstaller).toHaveBeenLastCalledWith(installer, version);
+      expect(quit).not.toHaveBeenCalled();
+      expect(restarted.quitAndInstall).not.toHaveBeenCalled();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("fails closed when a verified cross-feed installer cannot be durably revoked during hydration", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-update-driver-cross-feed-revoke-"));
     const pending = join(root, "pending");

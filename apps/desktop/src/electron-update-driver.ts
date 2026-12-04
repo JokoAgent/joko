@@ -94,6 +94,7 @@ export interface ElectronUpdateDriverOptions {
   readonly platform?: NodeJS.Platform;
   readonly installHandoffTimeoutMs?: number;
   readonly quitHandoff?: ElectronUpdateQuitHandoff;
+  readonly verifyWindowsInstaller?: (path: string, version: string) => Promise<boolean>;
   readonly linuxAppImage?: {
     readonly installation: LinuxAppImageInstallation;
     readonly relaunch: (path: string) => boolean;
@@ -121,6 +122,7 @@ export function createElectronUpdateDriver(
   updater.autoRunAppAfterInstall = true;
   const platform = options.platform ?? process.platform;
   const appImage = platform === "linux" ? options.linuxAppImage : undefined;
+  const verifyWindowsInstaller = platform === "win32" ? options.verifyWindowsInstaller : undefined;
   const writePrivateFile = options.writePrivateFile ?? atomicWritePrivateFile;
   const deleteDurablePrivateFile = options.deletePrivateFile ?? deletePrivateFile;
   const installHandoffTimeoutMs = options.installHandoffTimeoutMs ?? DESKTOP_UPDATE_INSTALL_HANDOFF_TIMEOUT_MS;
@@ -153,6 +155,9 @@ export function createElectronUpdateDriver(
       const staged = await readVerifiedStagedUpdate(helper, platform);
       if (staged === undefined || (appImage !== undefined &&
         !(await acceptsStagedAppImage(appImage.installation, helper, staged)))) return null;
+      if (verifyWindowsInstaller !== undefined
+        && (staged.packageFile !== undefined || !await verifyWindowsInstaller(
+          resolve(helper.cacheDirForPendingUpdate, staged.installer.fileName), staged.version))) return null;
       if (staged.feedSha256 !== feedSha256) {
         const revoked = await durablyQuarantineStagedUpdate(
           resolve(helper.cacheDirForPendingUpdate),
@@ -246,7 +251,7 @@ export function createElectronUpdateDriver(
       }
       try {
         await updater.downloadUpdate();
-        await persistVerifiedStagedUpdate(updater, version, platform, feedSha256, writePrivateFile, appImage?.installation);
+        await persistVerifiedStagedUpdate(updater, version, platform, feedSha256, writePrivateFile, appImage?.installation, verifyWindowsInstaller);
         stagedDownloadInThisProcess = true;
         pendingPromotionSnapshot = snapshot;
       } catch {
@@ -259,9 +264,21 @@ export function createElectronUpdateDriver(
         throw new DesktopUpdateDownloadFailure(restored);
       }
     },
-    relaunchToInstall: (version?: string): Promise<void> => appImage === undefined
-      ? requestNativeInstall()
-      : installLinuxAppImage(version, appImage),
+    relaunchToInstall: async (version?: string): Promise<void> => {
+      if (verifyWindowsInstaller !== undefined) {
+        const feed = feedSha256;
+        const helper = await internalDownloadHelper(updater);
+        const staged = helper === undefined ? undefined : await readVerifiedStagedUpdate(helper, "win32", feed);
+        if (!feed || !helper || !staged?.eligible || staged.version !== version || staged.packageFile !== undefined) {
+          throw new Error("A verified Windows update is unavailable.");
+        }
+        const installer = resolve(helper.cacheDirForPendingUpdate, staged.installer.fileName);
+        if (helper._file !== installer || !await verifyWindowsInstaller(installer, staged.version) || feedSha256 !== feed) {
+          throw new Error("The Windows update publisher or installer version could not be verified.");
+        }
+      }
+      return appImage === undefined ? requestNativeInstall() : installLinuxAppImage(version, appImage);
+    },
     onProgress: (listener: (progress: DesktopUpdateDriverProgressInfo) => void) => {
       const wrapped = (progress: ProgressInfo): void => listener({
         percent: progress.percent,
@@ -489,7 +506,8 @@ async function persistVerifiedStagedUpdate(
   platform: "win32" | "darwin" | "linux",
   feedSha256: string,
   writePrivateFile: (path: string, bytes: Uint8Array) => Promise<void>,
-  appImage?: LinuxAppImageInstallation
+  appImage?: LinuxAppImageInstallation,
+  verifyWindowsInstaller?: (path: string, version: string) => Promise<boolean>
 ): Promise<void> {
   if (compareDesktopUpdateVersions(version, version) !== 0) {
     throw new Error("Desktop update version is not strict SemVer.");
@@ -539,6 +557,9 @@ async function persistVerifiedStagedUpdate(
   };
   if (appImage !== undefined && !(await acceptsStagedAppImage(appImage, helper, staged))) {
     throw new Error("Desktop update is not a matching AppImage.");
+  }
+  if (verifyWindowsInstaller !== undefined && (staged.packageFile !== undefined || !await verifyWindowsInstaller(helper._file, version))) {
+    throw new Error("The Windows update publisher or installer version could not be verified.");
   }
   await writePersistedStagedUpdate(pendingDirectory, staged, writePrivateFile);
   await rm(resolve(pendingDirectory, STAGED_UPDATE_QUARANTINE_FILE), { force: true }).catch(() => undefined);
