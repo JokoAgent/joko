@@ -1869,14 +1869,17 @@ export class PartnerManager {
   }
 
   async #serialized<T>(partnerId: string, action: () => Promise<T>): Promise<T> {
-    const home = this.#homeScope.getStore();
-    if (this.#homeChanging(partnerId) && !(home?.active && home.key === partnerId)) {
-      throw new PartnerStoreError("PARTNER_CHANGED", "The Partner is changing its execution computer. Wait or recover that change first.");
-    }
+    const assertHomeWritable = () => {
+      const home = this.#homeScope.getStore();
+      if (this.#homeChanging(partnerId) && !(home?.active && home.key === partnerId)) {
+        throw new PartnerStoreError("PARTNER_CHANGED", "The Partner is changing its execution computer. Wait or recover that change first.");
+      }
+    };
+    assertHomeWritable();
     const current = this.#importScope.getStore();
     if (current?.active && current.key === partnerId) return action();
     const previous = this.#locks.get(partnerId) ?? Promise.resolve();
-    const task = previous.catch(() => undefined).then(action);
+    const task = previous.catch(() => undefined).then(() => { assertHomeWritable(); return action(); });
     const tail = task.then(() => undefined, () => undefined);
     this.#locks.set(partnerId, tail);
     void tail.finally(() => {
