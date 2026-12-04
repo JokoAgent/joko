@@ -66,6 +66,27 @@ const target: TargetDescriptor = {
 };
 
 describe("ClaudeCodeAdapter", () => {
+  test("starts hosted subscription discovery and queries with only the scoped proxy credential", async () => {
+    const runtime = new FakeSdkRuntime();
+    const readSerialized = vi.fn(async () => { throw new Error("The SDK must use the scoped proxy."); });
+    const adapter = adapterFor(runtime, {
+      hostedSubscriptionTransport: { endpoint: "http://127.0.0.1:32123", bearer: "b".repeat(43), assertCurrent: () => undefined },
+      credentialPort: { readSerialized, compareAndSet: async () => false, deleteExact: async () => false, restoreExact: async () => false },
+      environment: { CLAUDE_CODE_OAUTH_TOKEN: "discarded-fixture-token" },
+      settingSources: []
+    });
+    try {
+      await adapter.describe();
+      await adapter.createSession(createInput(), contextFor().context);
+      expect(readSerialized).not.toHaveBeenCalled();
+      for (const options of [runtime.probeInputs[0]!, runtime.queries[0]!.params.options]) {
+        expect(options.env.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:32123");
+        expect(options.env.ANTHROPIC_AUTH_TOKEN).toBe("b".repeat(43));
+        expect(options.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+        expect(options.getOAuthToken).toBeUndefined();
+      }
+    } finally { await adapter.dispose(); }
+  });
   test("keeps askpass in the original local task Query and refreshes its private route on resume", async () => {
     const sdk = new FakeSdkRuntime(); let route = "route-first";
     const taskShellEnv = vi.fn((context: AdapterContext) => ({ JOKO_INPUT_HANDOFF_ROUTE: `${context.sessionId}:${route}`, SUDO_ASKPASS: "/private/askpass" }));
