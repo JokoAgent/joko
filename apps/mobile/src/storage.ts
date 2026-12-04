@@ -41,15 +41,15 @@ export const mobilePlainStorage: MobilePlainStorageDriver & {
   multiRemove: (keys: readonly string[]) => AsyncStorage.multiRemove([...keys])
 };
 
-const pairedCredentialSlot = /^joko\.mobile\.connection-credential\.v1\.[a-zA-Z0-9_-]{1,128}$/u;
+const pairedConnectionSlot = /^joko\.mobile\.(?:connection-(?:credential|transport)|entries)\.v1\.[a-zA-Z0-9_-]{1,128}$/u;
 export const mobileSecureStorage = {
   isAvailable: () => SecureStore.isAvailableAsync(),
   getItem: async (key: string) => {
-    if (pairedCredentialSlot.test(key)) await restoreOrdinaryCredentialProtection();
+    if (pairedConnectionSlot.test(key)) await restoreOrdinaryCredentialProtection();
     return SecureStore.getItemAsync(key);
   },
   setItem: (key: string, value: string) => SecureStore.setItemAsync(key, value, {
-    keychainAccessible: pairedCredentialSlot.test(key) && mobileCarPlay()
+    keychainAccessible: pairedConnectionSlot.test(key) && mobileCarPlay()
       ? SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY : SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY
   }),
   removeItem: (key: string) => SecureStore.deleteItemAsync(key)

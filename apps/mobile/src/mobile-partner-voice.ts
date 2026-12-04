@@ -8,6 +8,9 @@ import {
 } from "@joko/contracts";
 
 export interface VoicePartner { readonly id: string; readonly name: string; readonly sessionId: string; readonly generation: bigint }
+export class MobilePartnerVoiceAccessError extends Error {
+  constructor(readonly reason: "unlock" | "signIn", message: string) { super(message); }
+}
 export interface MobilePartnerVoiceTransport {
   readonly ownerKey: string;
   readonly profileId?: string;

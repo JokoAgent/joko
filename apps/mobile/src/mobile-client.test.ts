@@ -4579,6 +4579,64 @@ describe("mobile Partner private authority", () => {
     expect(() => port!.assertCurrent()).toThrow("CarPlay owner changed");
   });
 
+  it.each(["owner", "catalog", "control"] as const)("retires a revoked locked cold CarPlay credential during %s", async phase => {
+    const network = fakeNetwork(), iosDevice = create(DeviceSchema, { ...device, platform: "ios" });
+    const revoked = new ConnectError("Original connection was revoked", Code.Unauthenticated);
+    network.readOwner = vi.fn(async () => {
+      if (phase === "owner") throw revoked;
+      return { connection, device: iosDevice, snapshot: create(SnapshotSchema, { ...runtimeControlProjection(), devices: [iosDevice] }) };
+    });
+    network.listPartnerCatalog = vi.fn(async () => {
+      if (phase === "catalog") throw revoked;
+      return { directory: { revision: 1n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 2000 }, partners: [profilePartner] };
+    });
+    network.controlPartnerVoice = vi.fn(async () => { throw revoked; });
+    const saved = memoryStorage(credential);
+    const app = new MobileClient(network, saved.storage, { scan: async () => [] }, () => "id", "ios");
+    clients.push(app); app.setForeground(false); await app.start();
+    const signal = new AbortController().signal;
+    await expect((async () => {
+      const port = await app.carPlayVoiceTransport(() => true, signal);
+      const [target] = await port!.list(signal);
+      await port!.control(target!, create(ControlDesktopVoiceConversationRequestSchema, {
+        action: DesktopVoiceConversationAction.SNAPSHOT, sessionId: target!.sessionId, sessionGeneration: target!.generation
+      }), signal);
+    })()).rejects.toMatchObject({ reason: "signIn" });
+    expect(saved.storage.deleteCredential).toHaveBeenCalledExactlyOnceWith(credential.profileId);
+    expect(saved.automatic()).toBe(false);
+    expect(app.state).toMatchObject({ status: "revoked", saved: [{ profileId: credential.profileId, credentialState: "missing" }] });
+    await expect(app.carPlayVoiceTransport(() => true, signal)).resolves.toBeUndefined();
+  });
+
+  it("uses a prepared backup for locked cold CarPlay without changing the saved route", async () => {
+    const pinned = { ...credential, origin: "https://carplay-primary.example", endpointPublicKey: `ed25519:${"f".repeat(64)}` };
+    const entryApi = await import("@joko/connection-transport/entries");
+    const owner = { profileId: pinned.profileId, serverId: pinned.serverId, deviceId: pinned.deviceId, endpointPublicKey: pinned.endpointPublicKey };
+    const backup = { id: "carplay-backup", origin: "https://carplay-backup.example", provider: "direct", name: "Backup",
+      kind: "https" as const, published: true, prepared: true };
+    const saved = memoryStorage(pinned), network = fakeNetwork(), iosDevice = create(DeviceSchema, { ...device, platform: "ios" });
+    const entries = entryApi.initialConnectionEntries(owner, pinned);
+    saved.storage.readConnectionEntries = vi.fn(async () => entries);
+    saved.storage.loadEndpointTransport = vi.fn(async () => undefined);
+    const resolve = vi.mocked(entryApi.resolvePreparedConnection).mockImplementationOnce(async (_owner, _entries, readKey) =>
+      ({ entry: backup, authKey: await readKey() ?? "", failures: [], saved: entries }));
+    network.readOwner = vi.fn(async () => ({ connection, device: iosDevice,
+      snapshot: create(SnapshotSchema, { ...runtimeControlProjection(), devices: [iosDevice] }) }));
+    network.listPartnerCatalog = vi.fn(async () => ({ directory: { revision: 1n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 2000 },
+      partners: [profilePartner] }));
+    network.controlPartnerVoice = vi.fn(async () => create(ControlDesktopVoiceConversationResponseSchema));
+    const app = new MobileClient(network, saved.storage, { scan: async () => [] }, () => "id", "ios");
+    clients.push(app); app.setForeground(false); await app.start();
+    const signal = new AbortController().signal;
+    try {
+      const port = await app.carPlayVoiceTransport(() => true, signal);
+      expect(await port!.list(signal)).toHaveLength(1);
+      expect(network.readOwner).toHaveBeenCalledWith(expect.objectContaining({ origin: backup.origin, authKey: pinned.authKey }), undefined, signal);
+      expect(saved.storage.loadEndpointTransport).not.toHaveBeenCalled();
+      expect(saved.storage.saveConnection).not.toHaveBeenCalled();
+    } finally { resolve.mockRestore(); }
+  });
+
   it("resolves paused Partner settings, requires fresh resume ownership and blocks a preflight retired in background", async () => {
     const network = fakeNetwork(); let currentPartner = { ...profilePartner, lifecycle: "paused" as const, pauseCleanupPending: false };
     network.readOwner = vi.fn(async () => ({ connection, device, snapshot: runtimeControlProjection() }));

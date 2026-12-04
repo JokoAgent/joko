@@ -4,7 +4,7 @@ import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./
 import { extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
 import { DesktopVoiceConversationAction, ExtensionPackageAction } from "@joko/contracts";
-import type { MobilePartnerVoiceTransport } from "./mobile-partner-voice";
+import { MobilePartnerVoiceAccessError, type MobilePartnerVoiceTransport } from "./mobile-partner-voice";
 import { COLLABORATION_WORKER_HARD_LIMIT_CODE, PAIRED_WORKER_SELECTION_CHANGED_CODE, ErrorInfoSchema, type ManagePairedWorkerRequest } from "@joko/contracts";
 import { assertExecutionSelection, mobileExecutionDevices, mobileExecutionTargets, mobilePairedOperation, mobilePairedOutcome, ownsMobilePairedOperation, pairedOwnerDigest, pairedWorkerOpen, pairedWorkerUpdate,
   placementRoute, type MobileWorkerDiscovery, type MobileWorkerPlacement } from "./mobile-paired-workers";
@@ -1864,7 +1864,7 @@ export class MobileClient {
       if (this.#joinedTask || this.#credential !== credential || this.#partnerPrivateAuthorityKey(this.#state, retiring || carConnected()) !== ownerKey) {
         throw new Error("The paired mobile voice owner changed.");
       }
-    });
+    }, carConnected);
   }
 
   async carPlayVoiceTransport(carConnected: () => boolean, signal: AbortSignal): Promise<MobilePartnerVoiceTransport | undefined> {
@@ -1872,7 +1872,8 @@ export class MobileClient {
     if (live) return live;
     const selected = () => this.#activeProfileId ?? this.#automaticProfileId;
     const profile = this.#profiles.find(item => item.profileId === selected());
-    if (this.platform !== "ios" || !carConnected() || !profile) return undefined;
+    if (this.platform !== "ios" || !carConnected() || !profile || this.#state.status === "revoked"
+      || this.#state.saved.some(row => row.profileId === profile.profileId && ["missing", "unreadable", "identity-conflict"].includes(row.credentialState))) return undefined;
     const check = (retiring = false) => {
       if (this.#disposed || this.#joinedTask || !retiring && !carConnected() || selected() !== profile.profileId
         || !this.#profiles.includes(profile) || this.#state.status === "revoked"
@@ -1881,29 +1882,73 @@ export class MobileClient {
       }
     };
     const loading = () => { signal.throwIfAborted(); check(); };
-    loading();
-    await this.storage.loadEndpointTransport?.(profile); loading();
-    rememberEndpointTrust(profile);
-    const node = await this.network.inspect(profile.origin, signal); loading();
-    if (node.serverId !== profile.serverId) throw new CredentialIdentityError();
-    const credential = await this.storage.loadCredential(profile.profileId); loading();
-    if (!credential || !credentialMatchesProfile(credential, profile)) throw new CredentialIdentityError();
-    const observed = await this.network.readOwner(credential, undefined, signal); loading();
-    this.#assertOwner(credential, observed, node);
-    const ownerKey = this.#pairedPartnerAuthorityKey(credential, node, observed.snapshot);
-    if (!ownerKey || observed.device.platform.toLowerCase() !== "ios") throw new CredentialIdentityError();
-    return this.#partnerVoicePort(credential, ownerKey, () => this.#state.owner ?? observed.snapshot, retiring => {
-      check(retiring);
-      if (this.#credential && (this.#credential.authKey !== credential.authKey
-        || this.#partnerPrivateAuthorityKey(this.#state, true) !== ownerKey)) throw new CredentialIdentityError();
-    });
+    let authenticated = false;
+    try {
+      loading();
+      let savedCredential: PairedCredential | undefined;
+      const readCredential = async (): Promise<PairedCredential> => {
+        const credential = savedCredential ?? await this.storage.loadCredential(profile.profileId);
+        loading();
+        if (!credential || !credentialMatchesProfile(credential, profile)) throw new CredentialIdentityError();
+        savedCredential = credential;
+        return credential;
+      };
+      let entrance = profile;
+      const entries = profile.endpointPublicKey ? await this.storage.readConnectionEntries?.(profile) : undefined;
+      loading();
+      if (entries && profile.endpointPublicKey) {
+        const api = await import("@joko/connection-transport/entries");
+        const owner = { profileId: profile.profileId, serverId: profile.serverId, deviceId: profile.deviceId, endpointPublicKey: profile.endpointPublicKey };
+        const resolved = await api.resolvePreparedConnection(owner, entries, async () => (await readCredential()).authKey,
+          this.connectionEntrySupported, signal, undefined, undefined, () => { authenticated = true; });
+        loading();
+        api.activateConnectionEntry(owner, resolved.entry);
+        entrance = { ...profile, entryId: resolved.entry.id, origin: resolved.entry.origin, transportKind: resolved.entry.kind };
+      } else {
+        await this.storage.loadEndpointTransport?.(profile);
+        loading();
+        rememberEndpointTrust(profile);
+      }
+      const node = await this.network.inspect(entrance.origin, signal);
+      loading();
+      if (node.serverId !== profile.serverId) throw new CredentialIdentityError();
+      const original = await readCredential();
+      const credential = { ...original, entryId: entrance.entryId, origin: entrance.origin, transportKind: entrance.transportKind };
+      authenticated = true;
+      const observed = await this.network.readOwner(credential, undefined, signal);
+      loading();
+      this.#assertOwner(credential, observed, node);
+      const ownerKey = this.#pairedPartnerAuthorityKey(credential, node, observed.snapshot);
+      if (!ownerKey || observed.device.platform.toLowerCase() !== "ios") throw new CredentialIdentityError();
+      return this.#partnerVoicePort(credential, ownerKey, () => this.#state.owner ?? observed.snapshot, retiring => {
+        check(retiring);
+        if (this.#credential && (this.#credential.authKey !== credential.authKey
+          || this.#partnerPrivateAuthorityKey(this.#state, true) !== ownerKey)) throw new CredentialIdentityError();
+      }, carConnected);
+    } catch (error) {
+      loading();
+      if (error instanceof MobileCredentialStorageError && error.failure === "unavailable") {
+        throw new MobilePartnerVoiceAccessError("unlock", message(error));
+      }
+      if (authenticated || !isRevoked(error)) await this.#handlePartnerVoiceAuthorityError(error, profile.profileId, true);
+      throw error;
+    }
   }
 
   #partnerVoicePort(credential: PairedCredential, ownerKey: string, snapshot: () => MobileState["owner"],
-    check: (retiring: boolean) => void): MobilePartnerVoiceTransport | undefined {
+    check: (retiring: boolean) => void, carConnected: () => boolean): MobilePartnerVoiceTransport | undefined {
     const control = this.network.controlPartnerVoice, list = this.network.listPartnerCatalog;
     if (!control || !list) return undefined;
     const assertCurrent = () => check(false);
+    const invoke = async <T>(effect: () => Promise<T>, signal?: AbortSignal, retiring = false): Promise<T> => {
+      try { return await effect(); }
+      catch (error) {
+        signal?.throwIfAborted();
+        check(retiring);
+        await this.#handlePartnerVoiceAuthorityError(error, credential.profileId, carConnected());
+        throw error;
+      }
+    };
     return { ownerKey, profileId: credential.profileId, newId: () => this.newId(), assertCurrent, assertPaired: () => check(true),
       waitForForeground: async signal => {
         signal.throwIfAborted(); check(true);
@@ -1924,7 +1969,7 @@ export class MobileClient {
       },
       list: async signal => {
         assertCurrent();
-        const catalog = await list.call(this.network, credential, signal);
+        const catalog = await invoke(() => list.call(this.network, credential, signal), signal);
         assertCurrent();
         return catalog.partners.flatMap(partner => {
           if (partner.lifecycle !== "active" || partner.initializationState !== "ready" || !partner.canonicalSessionId || partner.pauseCleanupPending) return [];
@@ -1939,10 +1984,23 @@ export class MobileClient {
         check(retiring);
         const session = snapshot()?.sessions.find(row => row.sessionId === target.sessionId);
         if (!session || session.archived || session.nativeBinding?.runtimeGeneration !== target.generation) throw new Error("The Partner voice task changed.");
-        const value = await control.call(this.network, credential, target.id, request, signal);
+        const value = await invoke(() => control.call(this.network, credential, target.id, request, signal), signal, retiring);
         check(retiring); return value;
       }
     };
+  }
+
+  async #handlePartnerVoiceAuthorityError(error: unknown, profileId: string, allowBackground: boolean): Promise<void> {
+    if (isRevoked(error)) {
+      const detail = "This Joko connection was revoked.";
+      await this.#invalidateCredential(this.#epoch, profileId, detail, allowBackground);
+      throw new MobilePartnerVoiceAccessError("signIn", detail);
+    }
+    if (error instanceof CredentialIdentityError || isEndpointTrustError(error)) {
+      const detail = "The saved Partner voice connection changed. Pair its Joko node again.";
+      await this.#identityConflict(this.#epoch, profileId, detail, allowBackground);
+      throw new MobilePartnerVoiceAccessError("signIn", detail);
+    }
   }
 
   partnerConversationTransport(): MobilePartnerConversationTransport | undefined {
@@ -6413,8 +6471,8 @@ export class MobileClient {
     if (projectedConnection.state !== ConnectionState.CONNECTED || projectedDevice.revoked) throw new RevokedError();
   }
 
-  async #identityConflict(epoch: number, profileId: string, error: string): Promise<void> {
-    if (!this.#current(epoch)) return;
+  async #identityConflict(epoch: number, profileId: string, error: string, allowBackground = false): Promise<void> {
+    if (!this.#current(epoch, allowBackground)) return;
     this.#connectionAttemptAbort?.abort();
     this.#connectionAttemptAbort = undefined;
     this.#connectionAttemptEpoch += 1;
@@ -6430,13 +6488,13 @@ export class MobileClient {
       historyBusy: false, historyEnd: false, before: undefined, pending: [], offlineSnapshotAt: undefined,
       error });
     const cleanup = await this.#clearOfflineCache(profileId);
-    if (!this.#current(retirementEpoch)) return;
+    if (!this.#current(retirementEpoch, allowBackground)) return;
     const detail = [error, cleanup].filter(Boolean).join(" ");
     this.#set({ busy: false, saved: this.#savedViews(profileId, "identity-conflict", detail), error: detail });
   }
 
-  async #invalidateCredential(epoch: number, profileId: string, error: string): Promise<void> {
-    if (!this.#current(epoch)) return;
+  async #invalidateCredential(epoch: number, profileId: string, error: string, allowBackground = false): Promise<void> {
+    if (!this.#current(epoch, allowBackground)) return;
     this.#connectionAttemptAbort?.abort();
     this.#connectionAttemptAbort = undefined;
     this.#connectionAttemptEpoch += 1;
@@ -6453,7 +6511,7 @@ export class MobileClient {
       historyBusy: false, historyEnd: false, before: undefined, pending: [], offlineSnapshotAt: undefined,
       error });
     const offlineCacheFailure = await this.#clearOfflineCache(profileId);
-    if (!this.#current(retirementEpoch)) return;
+    if (!this.#current(retirementEpoch, allowBackground)) return;
     let automaticFailure: string | undefined;
     const wasAutomatic = this.#automaticProfileId === profileId;
     if (wasAutomatic) {
@@ -6463,14 +6521,14 @@ export class MobileClient {
       }
       catch (failure) { automaticFailure = message(failure); }
     }
-    if (!this.#current(retirementEpoch)) return;
+    if (!this.#current(retirementEpoch, allowBackground)) return;
     let credentialFailureMessage: string | undefined;
     try {
       await this.storage.deleteCredential(profileId);
       if (wasAutomatic) this.#automaticProfileId = undefined;
     }
     catch (failure) { credentialFailureMessage = message(failure); }
-    if (!this.#current(retirementEpoch)) return;
+    if (!this.#current(retirementEpoch, allowBackground)) return;
     const cleanupFailure = [credentialFailureMessage, automaticFailure, offlineCacheFailure].filter(Boolean).join(" ") || undefined;
     const cleanupError = cleanupFailure === undefined ? undefined : ` ${cleanupFailure}`;
     this.#set({ status: "revoked", busy: false, activeProfileId: undefined,
