@@ -586,7 +586,7 @@ describe("CollaborationGoalManager", () => {
       traceId: "collaboration-test:pause"
     });
 
-    const send = async (operationId: string, message: string) => {
+    const send = async (operationId: string, message: string, images?: Parameters<typeof fixture.manager.sendMessage>[0]["images"]) => {
       const worker = fixture.store.getCollaborationWorker(created.worker.id);
       return (await fixture.manager.sendMessage({
         operationId,
@@ -595,12 +595,17 @@ describe("CollaborationGoalManager", () => {
         callerLeadSessionId: fixture.leadSessionId,
         expectedWorkerRevision: worker.revision,
         expectedSessionGeneration: worker.sessionGeneration!,
-        message
+        message,
+        ...(images === undefined ? {} : { images })
       })).dispatch;
     };
     let first = await send("queue-send-one", "one");
     const second = await send("queue-send-two", "two");
-    const third = await send("queue-send-three", "three");
+    const staged = await fixture.artifacts.ingestBytes(Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"),
+      { fileName: "merge-fixture.gif", mimeType: "image/gif", expiresAt: Date.now() + 60_000 });
+    const blob = fixture.store.getArtifact(staged.id).blob;
+    const third = await send("queue-send-three", "three", { digest: operationBodyHash([blob]), assertCurrent: () => undefined,
+      stage: async () => ({ images: [{ blob }], release: () => fixture.store.releaseArtifactStaging([blob.id]) }) });
     expect([first, second, third].map((dispatch) =>
       fixture.store.getQueueItem(dispatch.queueItemId!).state)).toEqual(["accepted", "accepted", "accepted"]);
 
@@ -632,6 +637,12 @@ describe("CollaborationGoalManager", () => {
       body: { text: "one edited\n\ntwo" }
     });
     expect(fixture.store.getQueueItem(second.queueItemId!).state).toBe("cancelled");
+    expect(() => fixture.manager.mergeDispatches({
+      operationId: "queue-merge-with-images", goalId: goal.id, workerId: created.worker.id, callerLeadSessionId: fixture.leadSessionId,
+      dispatches: [merged[0]!, third].map(dispatch => ({ dispatchId: dispatch.id, expectedDispatchRevision: dispatch.revision,
+        expectedQueueRevision: fixture.store.getQueueItem(dispatch.queueItemId!).revision }))
+    })).toThrow("cannot discard images");
+    expect(fixture.store.getQueueItem(third.queueItemId!)).toMatchObject({ state: "accepted", body: { images: [{ blob }] } });
 
     const cancelled = fixture.manager.cancelDispatch({
       operationId: "queue-cancel-three",

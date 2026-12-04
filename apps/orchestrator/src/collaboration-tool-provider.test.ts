@@ -128,6 +128,49 @@ describe("CollaborationToolBridgeProvider", () => {
     expect((await rawNestedCall(provider, context(store, sessionId, "6"), "move_queued_message", { ...reportRef, position: 0 })).isError).toBe(true);
   });
 
+  it.each(["dispatching", "dispatch_unknown"] as const)("keeps the original %s slot and protects displaced messages", async state => {
+    const { store, host, provider, leadSessionId } = await createFixture();
+    const lead = (seed: string) => context(store, leadSessionId, seed);
+    await nestedCall(provider, lead("a"), "start_goal", { title: "Queue order", objective: "Keep the original dispatch in place." });
+    const { worker } = await nestedCall(provider, lead("b"), "create_worker", { label: "Reviewer", role: "review" }) as { worker: PublicWorker };
+    const sessionId = worker.session_id!, scope = { worker_id: worker.id };
+    const connection = store.getConnection("collaboration-tool-test-connection");
+    store.setQueuePaused({ sessionId, paused: true, traceId: "pause-worker" });
+    const earlier = host.enqueueInput({ connection, sessionId, operationId: "history", prompt: {
+      images: [], files: [], mentions: [], disposition: "prompt", text: "Earlier input" } }).value.queueItemId;
+    store.cancelQueueItem({ queueItemId: earlier, traceId: "cancel-history" });
+    const send = async (seed: string, message: string) => {
+      await nestedCall(provider, lead(seed), "send_to_worker", { ...scope, message });
+      return store.listQueueItems({ sessionId }).find(item => item.body.text === message)!;
+    };
+    const consuming = await send("c", "Current dispatch");
+    store.transaction(tx => {
+      tx.setQueuePaused({ sessionId, paused: false, traceId: "admit-current" });
+      const generation = tx.getBackend(PI_LIKE_PROFILE.id).instanceGeneration;
+      expect(tx.claimNextQueueItem({ sessionId, backendInstanceGeneration: generation })?.id).toBe(consuming.id);
+      if (state === "dispatch_unknown") tx.updateQueueState({ queueItemId: consuming.id, state, traceId: "unknown-dispatch" });
+      tx.setQueuePaused({ sessionId, paused: true, traceId: "pause-worker-again" });
+    });
+    const original = store.getQueueItem(consuming.id);
+    expect(original.position).toBeGreaterThan(0);
+    const first = await send("d", "First waiting"), second = await send("e", "Second waiting");
+    const move = (position: number, seed: string) => rawNestedCall(provider, lead(seed), "move_queued_message",
+      { ...scope, queued_message_id: second.id, position });
+    const lock = { queueItemId: first.id, connectionId: connection.id, lockToken: "waiting-edit-lock" };
+    const locked = store.setQueueItemEditLock({ ...lock, locked: true });
+    expect((await move(1, "f")).isError).toBe(true);
+    expect(store.getQueueItem(first.id).revision).toBe(locked.revision);
+    store.setQueueItemEditLock({ ...lock, locked: false });
+    expect(resultData(await move(1, "0"))).toMatchObject({ queued_message_id: second.id, position: 1 });
+    expect(resultData(await move(0, "1"))).toMatchObject({ queued_message_id: second.id, position: 1 });
+    expect(await nestedCall(provider, lead("2"), "get_worker_queue_status", scope)).toMatchObject({ queue: [
+      { queued_message_id: consuming.id, position: 0, consuming: true },
+      { queued_message_id: second.id, position: 1, consuming: false },
+      { queued_message_id: first.id, position: 2, consuming: false }
+    ] });
+    expect(store.getQueueItem(consuming.id)).toMatchObject({ position: original.position, revision: original.revision });
+  });
+
   it("counts the Lead queue but reveals only the calling Worker's original pending reports", async () => {
     const { store, host, provider, leadSessionId } = await createFixture();
     const lead = context(store, leadSessionId, "a");

@@ -365,6 +365,18 @@ type QueueItemListOptions = {
   readonly offset?: number;
 };
 
+interface QueueItemReorderInput<Placement> {
+  readonly queueItemId: string;
+  readonly placement: Placement;
+  readonly connectionId?: string;
+  readonly taskShare?: TaskShareGuestProof;
+  readonly lockToken?: string;
+  readonly editLockToken?: string;
+  readonly expectedRevision?: bigint;
+  readonly traceId: string;
+  readonly at?: number;
+}
+
 type InteractionListOptions = {
   readonly sessionId?: string;
   readonly runId?: string;
@@ -5808,6 +5820,9 @@ export class OperationalStore {
       if (selectedIndexes.some((index, position) => index !== firstIndex + position)) {
         throw new StoreError("A collaboration Queue merge must be one contiguous pending segment in Queue order.");
       }
+      if (dispatches.slice(1).some(({ queueItem }) => queueItem.body.images.length > 0)) {
+        throw new StoreError("A collaboration Queue merge cannot discard images attached to a later dispatch.");
+      }
       const mergedMessage = collaborationText(
         dispatches.map(({ dispatch }) => dispatch.message).join("\n\n"),
         "merged dispatch message"
@@ -11094,17 +11109,17 @@ export class OperationalStore {
     });
   }
 
-  reorderQueueItem(input: {
-    readonly queueItemId: string;
-    readonly placement: QueuePlacement | { readonly position: number };
-    readonly connectionId?: string;
-    readonly taskShare?: TaskShareGuestProof;
-    readonly lockToken?: string;
-    readonly editLockToken?: string;
-    readonly expectedRevision?: bigint;
-    readonly traceId: string;
-    readonly at?: number;
-  }): QueueItemRecord {
+  reorderQueueItem(input: QueueItemReorderInput<QueuePlacement | { readonly position: number }>): QueueItemRecord {
+    return this.applyQueueItemReorder(input).item;
+  }
+
+  reorderPendingQueueItem(input: QueueItemReorderInput<{ readonly pendingPosition: number }>): number {
+    return this.applyQueueItemReorder(input).pendingIndex;
+  }
+
+  private applyQueueItemReorder(input: QueueItemReorderInput<
+    QueuePlacement | { readonly position: number } | { readonly pendingPosition: number }
+  >): { readonly item: QueueItemRecord; readonly pendingIndex: number } {
     return this.transaction(() => {
       const current = this.getQueueItem(input.queueItemId);
       if (input.expectedRevision !== undefined && input.expectedRevision !== current.revision) {
@@ -11131,16 +11146,23 @@ export class OperationalStore {
         at,
         input.taskShare === undefined ? undefined : taskShareQueueLockOwner(input.taskShare)
       );
-      const waiting = collectStorePages((offset, limit) => this.listQueueItems({
+      const pending = collectStorePages((offset, limit) => this.listQueueItems({
         sessionId: current.sessionId,
-        states: ["accepted"],
+        states: ["accepted", "dispatching", "dispatch_unknown"],
         limit,
         offset
       }));
+      const slots = pending.flatMap((item, index) => item.state === "accepted" ? [index] : []);
+      const waiting = slots.map(index => pending[index]!);
       if (!waiting.some(item => item.id === current.id)) throw new NotFoundError("Waiting queue item", current.id);
       const ordered = waiting.filter(item => item.id !== current.id);
       let index: number;
-      if ("position" in input.placement) {
+      if ("pendingPosition" in input.placement) {
+        const { pendingPosition } = input.placement;
+        if (!Number.isSafeInteger(pendingPosition) || pendingPosition < 0) throw new StoreError("Queue position must be a non-negative integer.");
+        const slot = slots.findIndex(position => position >= pendingPosition);
+        index = slot < 0 ? ordered.length : slot;
+      } else if ("position" in input.placement) {
         const { position } = input.placement;
         if (!Number.isSafeInteger(position) || position < 0) throw new StoreError("Queue position must be a non-negative integer.");
         index = Math.min(position, ordered.length);
@@ -11161,8 +11183,21 @@ export class OperationalStore {
       ordered.splice(index, 0, current);
       const revision = asSqlInteger(this.requireActiveRevision());
       const changed: string[] = [];
-      for (const [position, item] of ordered.entries()) {
-        if (item.position === position && item.id !== current.id) continue;
+      let previousPosition = -1;
+      let waitingIndex = 0;
+      for (const slot of pending) {
+        const item = slot.state === "accepted" ? ordered[waitingIndex++]! : slot;
+        const position = Math.max(previousPosition + 1, slot.position);
+        if (!Number.isSafeInteger(position)) throw new StoreError("Queue position exceeds the supported range.");
+        previousPosition = position;
+        if (item.position === position && item.id === slot.id && item.id !== current.id) continue;
+        if (item.state !== "accepted") {
+          // Occupied slots keep their place. Repair older colliding positions
+          // without changing the dispatch's revision or execution ownership.
+          this.database.prepare("UPDATE queue_items SET position = ? WHERE id = ?").run(position, item.id);
+          continue;
+        }
+        if (item.id !== current.id) this.assertQueueItemEditAuthority(item.id, undefined, undefined, at);
         this.database.prepare(`
           UPDATE queue_items SET position = ?, updated_at = ?, revision = ?
           WHERE id = ? AND state = 'accepted'
@@ -11172,7 +11207,7 @@ export class OperationalStore {
       const updated = this.getQueueItem(current.id);
       const session = this.getSession(updated.sessionId);
       for (const id of changed) this.appendQueueEvent(id === updated.id ? updated : this.getQueueItem(id), session, input.traceId);
-      return updated;
+      return { item: updated, pendingIndex: slots[index]! };
     });
   }
 
