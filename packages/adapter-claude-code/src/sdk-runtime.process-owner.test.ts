@@ -252,10 +252,12 @@ describe("Claude SDK owned custom spawn", () => {
       expect(await firstSessionStore.load({ projectKey: targetProjectKey, sessionId: childSessionId })).toHaveLength(1);
       expect(await readdir(join(root, "1"))).toHaveLength(2);
       unconfirmed = false;
-      const [process] = await runtime.inspectQueryProcesses(first);
-      expect(process?.pid).toBe(children[0]!.pid);
+      const [owned] = await runtime.inspectQueryProcesses(first);
+      const [concurrent] = await runtime.inspectQueryProcesses(second);
+      expect(owned?.pid).toEqual(expect.any(Number));
+      expect(owned?.pid).not.toBe(concurrent?.pid);
       const firstExit = new Promise<void>((resolvePromise) => children[0]!.once("exit", () => resolvePromise()));
-      await runtime.terminateQueryProcess(first, { pid: process!.pid, processInstanceId: process!.ownerToken }, 1_000);
+      await runtime.terminateQueryProcess(first, { pid: owned!.pid, processInstanceId: owned!.ownerToken }, 1_000);
       await firstExit;
       await runtime.retireQuery(first, 1_000);
       await expect(firstSessionStore.load({ projectKey: targetProjectKey, sessionId: childSessionId }))

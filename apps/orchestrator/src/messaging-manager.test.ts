@@ -1611,10 +1611,11 @@ describe("MessagingManager", () => {
     const originalAdapter = new ControlledReplyAdapter();
     const destinationAdapter = new ControlledReplyAdapter({
       ...PI_LIKE_PROFILE, id: "wechat-default-backend",
-      capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "session.reset"
+      capabilities: [{ key: "permission.change", supported: true }, ...PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "session.reset"
         ? { ...capability, supported: false } : capability.key === "permission.modes"
-          ? { ...capability, options: PI_LIKE_PROFILE.permissionModes } : capability)
+          ? { ...capability, options: PI_LIKE_PROFILE.permissionModes } : capability)]
     });
+    const changePermission = vi.spyOn(destinationAdapter, "setPermissionMode");
     const fixture = await createFixture(undefined, () => [originalAdapter, destinationAdapter], undefined, undefined, undefined, undefined, () => transport);
     cleanups.push(() => gates.forEach(gate => gate.release()));
     const { store, host } = fixture;
@@ -1700,9 +1701,11 @@ describe("MessagingManager", () => {
     gates[4]!.release();
     await vi.waitFor(() => expect(destinationAdapter.context?.sessionId).toBe(sessionId), { timeout: 5_000 });
     expect(destinationAdapter.context?.target.workspaceRoot).toBe(alternateRoot);
+    expect(changePermission).toHaveBeenLastCalledWith("ask", expect.objectContaining({ sessionId }));
     await destinationAdapter.finish("New WeChat answer");
     await vi.waitFor(() => expect(requestFor("follow-up")?.status).toBe("completed"), { timeout: 5_000 });
     await vi.waitFor(() => host.assertSessionLifecycleIdle(sessionId));
+    expect(changePermission).toHaveBeenLastCalledWith("auto", expect.objectContaining({ sessionId }));
     nativeCreate.mockRejectedValueOnce(new Error("The native creation receipt was lost."));
     gates[5]!.release();
     await vi.waitFor(() => expect(commandFor("unknown-new")?.status).toBe("unknown"), { timeout: 5_000 });
