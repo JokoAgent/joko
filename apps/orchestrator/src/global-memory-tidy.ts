@@ -15,7 +15,8 @@ interface TidyState {
   readonly lastRunAt?: number;
   readonly lastErrorAt?: number;
   readonly lastResult?: TidyResult;
-  readonly active?: { readonly id: string; readonly manual: boolean };
+  readonly active?: { readonly id: string; readonly manual: boolean; readonly touchedPartners?: string[];
+    readonly marks?: Readonly<Record<string, Watermark>> };
 }
 export interface TidyHome {
   readonly id: string;
@@ -60,7 +61,7 @@ export class GlobalMemoryTidy {
           const operation = store.findOperation(active.id);
           if (operation?.kind === "runGlobalMemoryTidy" && operation.status === "started") store.failEffectOperation(active.id, operation.bodyHash, new Error(summary));
         }
-        this.#finish({ outcome: "error", summary, touchedPartners: [] }, {}, this.#now());
+        this.#finish({ outcome: "error", summary, touchedPartners: active.touchedPartners ?? [] }, active.marks ?? {}, this.#now());
       });
     }
   }
@@ -133,7 +134,8 @@ export class GlobalMemoryTidy {
     this.#active = controller;
     const check = () => { controller.signal.throwIfAborted(); checkCaller(); };
     const run = async () => {
-      let marks: Record<string, Watermark> = {};
+      const marks: Record<string, Watermark> = {};
+      const touched: string[] = [];
       let globalSkillsReviewedAt: number | undefined;
       let result: TidyResult;
       let failure = "The original local Partner Homes could not be inspected.";
@@ -164,25 +166,26 @@ export class GlobalMemoryTidy {
           const raw = await this.options.infer(input, controller.signal, current, Math.min(12, Math.max(6, candidates.length * 3)) * 60_000);
           current();
           failure = "The model returned an invalid memory tidy plan.";
-          const plan = readPlan(raw, selected.map(home => home.id)), touched: string[] = [];
+          const plan = readPlan(raw, selected.map(home => home.id));
           failure = "The original Home or its saved changes could not be confirmed.";
           for (const { home, prepared } of candidates) {
             current();
             const change = plan.partners.get(home.id);
             if (change && await prepared.apply(id, manual, change)) touched.push(home.name);
+            const finished = this.#now();
+            marks[home.id] = { targetId: home.targetId, reviewedAt: started,
+              filesSince: home.concurrentActivity(finished) ? started : finished };
+            const saved = this.#read();
+            if (saved.active?.id === id) this.#write({ ...saved, active: { id, manual, touchedPartners: touched, marks } });
           }
           current();
-          const finished = this.#now();
           if (manual || changedGlobalSkills.length) globalSkillsReviewedAt = started;
-          for (const home of selected) marks[home.id] = { targetId: home.targetId, reviewedAt: started,
-            filesSince: home.concurrentActivity(finished) ? started : finished };
           result = { outcome: touched.length ? "updated" : "idle", summary: plan.summary, touchedPartners: touched };
         }
       } catch {
         // Captured model content and native diagnostic bodies never enter the
         // public operation or settings snapshot.
-        marks = {};
-        result = { outcome: "error", summary: controller.signal.aborted ? "Memory tidy was interrupted." : failure, touchedPartners: [] };
+        result = { outcome: "error", summary: controller.signal.aborted ? "Memory tidy was interrupted." : failure, touchedPartners: touched };
       }
       try {
         return this.options.store.transaction(() => {
@@ -191,7 +194,7 @@ export class GlobalMemoryTidy {
           return complete(result);
         });
       } catch (error) {
-        this.#finish({ outcome: "error", summary: "The original memory tidy authority changed.", touchedPartners: [] }, {}, this.#now());
+        this.#finish({ outcome: "error", summary: "The original memory tidy authority changed.", touchedPartners: touched }, marks, this.#now());
         throw error;
       }
     };
@@ -202,7 +205,7 @@ export class GlobalMemoryTidy {
     const { active: _active, ...current } = this.#read();
     if (result.outcome === "skipped") { this.#write(current); return; }
     if (result.outcome === "error") {
-      this.#write({ ...current, lastErrorAt: now, lastResult: result });
+      this.#write({ ...current, homes: { ...current.homes, ...marks }, lastErrorAt: now, lastResult: result });
       return;
     }
     const { lastErrorAt: _error, ...success } = current;
