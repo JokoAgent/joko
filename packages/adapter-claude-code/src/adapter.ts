@@ -2463,9 +2463,10 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const turn = runtime.activeTurn;
     if (turn === undefined) return;
     turn.stopping = true;
+    this.#clearNativeContinuationTimer(turn);
     turn.mcpCallCancellation.abort();
-    turn.interruptConfirmation ??= deferred<void>();
-    void turn.interruptConfirmation.promise.catch(() => undefined);
+    const interruptConfirmation = turn.interruptConfirmation ??= deferred<void>();
+    void interruptConfirmation.promise.catch(() => undefined);
     let wakeTaskIds: readonly string[] = [];
     let nativeWakeTaskIds: readonly string[] = [];
     let wakeStopResults = Promise.resolve<PromiseSettledResult<void>[]>([]);
@@ -2525,7 +2526,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     for (const taskId of nativeWakeTaskIds) {
       await this.#publishNativeTaskEmissions(runtime, runtime.nativeTasks.confirmStopped(taskId));
     }
-    turn.interruptConfirmation.resolve(undefined);
+    interruptConfirmation.resolve(undefined);
     if (turn.awaitingNativeContinuation) {
       await this.#settleNativeContinuation(runtime, turn, "aborted");
     }
@@ -4721,7 +4722,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     if (isTurnInitialization) await this.#publishFastModeStatus(runtime, turn, envelope);
     if (turn.awaitingNativeContinuation
       && (type === "stream_event" || type === "assistant" || type === "result")) {
-      if (this.#isKnownNativeContinuationPrelude(turn, type, envelope)) return;
+      if (turn.stopping || this.#isKnownNativeContinuationPrelude(turn, type, envelope)) return;
       this.#beginNativeContinuationSegment(turn);
     }
     if (isTurnFrame) {
@@ -5276,7 +5277,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     } else if (result.outcome === "completed") {
       if (this.#authenticationState !== "not_required") this.#authenticationState = "authenticated";
     }
-    const wakeTaskIds = result.error === undefined
+    const wakeTaskIds = turn.interruptConfirmation === undefined && result.error === undefined
       && result.outcome === "completed"
       && runtime.nativeTaskProjectionEnabled
       ? [...new Set([
@@ -5285,7 +5286,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         ])]
       : [];
     if (wakeTaskIds.length > 0) {
-      this.#awaitNativeContinuation(runtime, turn, wakeTaskIds);
+      await this.#awaitNativeContinuation(runtime, turn, wakeTaskIds);
       return;
     }
     turn.terminalClaimed = true;
@@ -5301,7 +5302,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     }
   }
 
-  #awaitNativeContinuation(runtime: NativeRuntime, turn: ActiveTurn, rawTaskIds: readonly string[]): void {
+  async #awaitNativeContinuation(runtime: NativeRuntime, turn: ActiveTurn, rawTaskIds: readonly string[]): Promise<void> {
     this.#clearNativeContinuationTimer(turn);
     turn.awaitingNativeContinuation = true;
     // The foreground result is only an intermediate provider boundary while
@@ -5313,6 +5314,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     for (const rawTaskId of rawTaskIds) addBoundedIdentity(turn.continuationTaskIds, rawTaskId);
     turn.pendingContinuationTaskIds.clear();
     this.#pumpManagedNotifications(runtime, turn);
+    await this.#reconcileNativeContinuation(runtime, turn);
   }
 
   #beginNativeContinuationSegment(turn: ActiveTurn): void {
@@ -5320,8 +5322,6 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     turn.awaitingNativeContinuation = false;
     turn.nativeContinuationSegment = true;
     turn.managedNotificationDispatched = false;
-    turn.stopping = false;
-    turn.interruptConfirmation = undefined;
     turn.continuationTaskIds.clear();
     turn.pendingContinuationTaskIds.clear();
     for (const notification of turn.managedNotifications.values()) {
@@ -5357,7 +5357,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
   }
 
   async #reconcileNativeContinuation(runtime: NativeRuntime, turn: ActiveTurn): Promise<void> {
-    if (!this.#isTurnCurrent(runtime, turn) || !turn.awaitingNativeContinuation
+    if (!this.#isTurnCurrent(runtime, turn) || !turn.awaitingNativeContinuation || turn.stopping
       || turn.continuationTaskIds.size === 0) return;
     for (const rawTaskId of this.#rootWakeTaskIds(runtime)) {
       addBoundedIdentity(turn.continuationTaskIds, rawTaskId);
@@ -5389,7 +5389,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     turn: ActiveTurn,
     outcome: "completed" | "aborted"
   ): Promise<void> {
-    if (!this.#isTurnCurrent(runtime, turn) || !turn.awaitingNativeContinuation || turn.terminalClaimed) return;
+    if (!this.#isTurnCurrent(runtime, turn) || !turn.awaitingNativeContinuation || turn.terminalClaimed
+      || (outcome === "completed" && turn.stopping)) return;
     turn.terminalClaimed = true;
     turn.mcpCallCancellation.abort();
     this.#clearNativeContinuation(turn);

@@ -578,6 +578,7 @@ export class DefaultClaudeSdkRuntime implements ClaudeSdkRuntime {
   readonly #queryProcesses = new WeakMap<ClaudeSdkQuery, {
     readonly leases: DurableProcessLease[];
     readonly sessionStore?: ClaudeDurableSessionStore;
+    confirmedTargetedRetirement: boolean;
   }>();
   readonly #sessionStoreAuthority: ClaudeSessionStoreAuthority | undefined;
   #module: Promise<LoadedSdkModule> | undefined;
@@ -906,6 +907,7 @@ export class DefaultClaudeSdkRuntime implements ClaudeSdkRuntime {
       }) as unknown as ClaudeSdkQuery;
       this.#queryProcesses.set(query, {
         leases,
+        confirmedTargetedRetirement: false,
         ...(querySessionStore === undefined ? {} : { sessionStore: querySessionStore })
       });
       return query;
@@ -917,13 +919,16 @@ export class DefaultClaudeSdkRuntime implements ClaudeSdkRuntime {
 
   async retireQuery(query: ClaudeSdkQuery, timeoutMs: number): Promise<void> {
     const owner = this.#queryProcesses.get(query);
-    if (this.#processOwner === undefined || owner === undefined || owner.leases.length === 0) {
+    const processOwner = this.#processOwner;
+    if (processOwner === undefined || owner === undefined || owner.leases.length === 0 && !owner.confirmedTargetedRetirement) {
       throw new Error("The exact native Query process cannot be confirmed retired.");
     }
-    const results = await Promise.allSettled(owner.leases.map((lease) => this.#processOwner!.retireLease(lease, timeoutMs)));
+    const leases = new Set(owner.leases);
+    const results = await Promise.allSettled([...leases].map((lease) => processOwner.retireLease(lease, timeoutMs)));
     const failed = results.find((result) => result.status === "rejected");
     if (failed?.status === "rejected") throw failed.reason;
-    owner.leases.splice(0, owner.leases.length);
+    if (this.#queryProcesses.get(query) !== owner) return;
+    if (owner.leases.some(lease => !leases.has(lease))) throw new Error("The native Query added a process during retirement.");
     owner.sessionStore?.close();
     this.#queryProcesses.delete(query);
   }
@@ -950,10 +955,12 @@ export class DefaultClaudeSdkRuntime implements ClaudeSdkRuntime {
     }
     const lease = owner.leases[index]!;
     const outcome = await processOwner.retireLeaseWithOutcome(lease, timeoutMs);
-    if (owner.leases[index] === lease) owner.leases.splice(index, 1);
     if (outcome !== "terminated") {
       throw new Error("The exact native Query process fence was stale before retirement.");
     }
+    owner.confirmedTargetedRetirement = true;
+    const currentIndex = owner.leases.indexOf(lease);
+    if (currentIndex >= 0) owner.leases.splice(currentIndex, 1);
   }
 
   async getSessionInfo(

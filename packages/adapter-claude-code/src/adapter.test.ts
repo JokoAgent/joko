@@ -5035,7 +5035,7 @@ describe("ClaudeCodeAdapter", () => {
     await adapter.closeSession(binding, contextFor(binding).context);
   });
 
-  test("settles a completed workflow when its automatic continuation never arrives", async () => {
+  test.each([false, true])("settles a completed workflow without an automatic continuation (notification before result: %s)", async (earlyNotification) => {
     const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
     const adapter = adapterFor(runtime, { nativeContinuationGraceMs: 10 });
     const binding = await adapter.createSession(createInput(), contextFor().context);
@@ -5054,17 +5054,21 @@ describe("ClaudeCodeAdapter", () => {
       taskType: "local_workflow",
       description: "Workflow"
     }));
-    query.push(resultMessage(binding.nativeSessionId!, { result: "Workflow is running", totalCostUsd: 0.1 }));
-    await eventually(() => active.events.some((event) => event.type === "usage"));
-    expect(active.events.some((event) => event.type === "done")).toBe(false);
-    query.push(taskNotification(binding.nativeSessionId!, rawTaskId, toolUseId, {
+    const notification = taskNotification(binding.nativeSessionId!, rawTaskId, toolUseId, {
       status: "completed",
       summary: "Workflow completed",
       outputFile: "C:\\private\\workflow.txt",
       totalTokens: 20,
       toolUses: 1,
       durationMs: 200
-    }));
+    });
+    if (earlyNotification) query.push(notification);
+    query.push(resultMessage(binding.nativeSessionId!, { result: "Workflow is running", totalCostUsd: 0.1 }));
+    if (!earlyNotification) {
+      await eventually(() => active.events.some((event) => event.type === "usage"));
+      expect(active.events.some((event) => event.type === "done")).toBe(false);
+      query.push(notification);
+    }
 
     await eventually(() => active.events.some((event) => event.type === "done"));
     expect(active.events.filter((event) => event.type === "done")).toEqual([{ type: "done", outcome: "completed" }]);
@@ -5088,7 +5092,16 @@ describe("ClaudeCodeAdapter", () => {
     await eventually(() => active.events.some((event) => event.type === "usage"));
     expect(active.events.some((event) => event.type === "done")).toBe(false);
 
-    await adapter.abort(active.context);
+    let confirmInterrupt!: (receipt: { readonly still_queued: readonly string[] }) => void;
+    query.interruptHandler = async () => new Promise(resolve => { confirmInterrupt = resolve; });
+    const stopping = adapter.abort(active.context);
+    await eventually(() => query.interruptCalls === 1);
+    query.push(assistantMessage(binding.nativeSessionId!, "late-workflow-frame", [{ type: "text", text: "Buffered continuation" }]));
+    query.push(resultMessage(binding.nativeSessionId!, { result: "Late reply", totalCostUsd: 0.1 }));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(active.events.some(event => event.type === "done")).toBe(false);
+    confirmInterrupt({ still_queued: [] });
+    await stopping;
 
     expect(query.stopTaskCalls).toEqual([rawTaskId]);
     expect(query.interruptCalls).toBe(1);
