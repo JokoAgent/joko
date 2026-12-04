@@ -15,6 +15,7 @@ export interface InputHandoffOwner {
 }
 export interface InputHandoffNativePort {
   createDriver(assertCurrent: () => void): { readonly driver: HandoffDriver; readonly hostPid: number } | null;
+  retireLiveView?(requestId: string, controllerDeviceId?: string): void;
 }
 export interface InputHandoffCoordinatorOptions {
   readonly credentials: Pick<CredentialManager, "createUploadTicket" | "consumeServiceInput" | "retireServiceInput">;
@@ -61,7 +62,7 @@ export class InputHandoffCoordinator {
         options.publish?.(value.sessionId, value.request);
       },
       notifyOwner: options.notifyOwner,
-      onClosed: (_sessionId, requestId) => { this.#releaseLiveOwners(this.#requests.get(requestId)); this.#requests.delete(requestId); this.#retireRequestTickets(requestId); },
+      onClosed: (_sessionId, requestId) => { this.#releaseLiveOwners(requestId, this.#requests.get(requestId)); this.#requests.delete(requestId); this.#retireRequestTickets(requestId); },
       continueAgent: async (_sessionId, requestId, metadata) => {
         const entry = this.#requests.get(requestId); if (!entry) return;
         this.#assert(entry.scope); await options.continueAgent(entry.scope, requestId, metadata); this.#assert(entry.scope);
@@ -159,7 +160,11 @@ export class InputHandoffCoordinator {
     if (!step.liveView || step.terminal || !entry.native) return false;
     entry.liveOwners ??= new Map(); entry.liveOwners.get(owner.deviceId)?.unlisten?.();
     const live: LiveOwner = { owner }; entry.liveOwners.set(owner.deviceId, live);
-    live.unlisten = owner.onRevoked?.(() => { if (entry.liveOwners?.get(owner.deviceId) === live) entry.liveOwners.delete(owner.deviceId); });
+    live.unlisten = owner.onRevoked?.(() => {
+      if (entry.liveOwners?.get(owner.deviceId) !== live) return;
+      entry.liveOwners.delete(owner.deviceId);
+      this.options.native.retireLiveView?.(requestId, owner.deviceId);
+    });
     try { owner.assertCurrent(); this.#assert(entry.scope); return true; }
     catch (error) { live.unlisten?.(); if (entry.liveOwners.get(owner.deviceId) === live) entry.liveOwners.delete(owner.deviceId); throw error; }
   }
@@ -187,12 +192,12 @@ export class InputHandoffCoordinator {
   }
   cleanupSession(sessionId: string): void {
     this.#service.cleanupForSession(sessionId); this.#askpass.removeSession(sessionId); this.#sessions.delete(sessionId); this.#shellScopes.delete(sessionId);
-    for (const [id, entry] of this.#requests) if (entry.scope.sessionId === sessionId) { this.#releaseLiveOwners(entry); this.#retireRequestTickets(id); this.#requests.delete(id); }
+    for (const [id, entry] of this.#requests) if (entry.scope.sessionId === sessionId) { this.#releaseLiveOwners(id, entry); this.#retireRequestTickets(id); this.#requests.delete(id); }
   }
   async close(): Promise<void> {
     if (this.#closed) return; this.#closed = true; clearInterval(this.#sweep); this.#service.cleanupAll();
     for (const [id, ticket] of this.#tickets) this.#retireTicket(id, ticket);
-    for (const entry of this.#requests.values()) this.#releaseLiveOwners(entry);
+    for (const [id, entry] of this.#requests) this.#releaseLiveOwners(id, entry);
     this.#requests.clear(); this.#sessions.clear(); this.#shellScopes.clear(); await this.#askpass.close();
   }
   #startTerminal(request: TerminalPromptRequest) {
@@ -209,7 +214,11 @@ export class InputHandoffCoordinator {
   #request(id: string): RequestScope { const entry = this.#requests.get(id); if (!entry) throw new Error("Input handoff is unavailable."); this.#assert(entry.scope); return entry; }
   #assert(scope: InputHandoffTaskScope): void { if (this.#closed) throw new Error("Input handoff has closed."); scope.assertCurrent(); }
   #actor(owner: InputHandoffOwner): InputHandoffHolder { return owner.local ? { local: true } : { deviceId: owner.deviceId }; }
-  #releaseLiveOwners(entry: RequestScope | undefined): void { for (const live of entry?.liveOwners?.values() ?? []) live.unlisten?.(); entry?.liveOwners?.clear(); }
+  #releaseLiveOwners(requestId: string, entry: RequestScope | undefined): void {
+    for (const live of entry?.liveOwners?.values() ?? []) live.unlisten?.();
+    entry?.liveOwners?.clear();
+    this.options.native.retireLiveView?.(requestId);
+  }
   #retireRequestTickets(requestId: string, connectionId?: string): void { for (const [id, ticket] of this.#tickets) if (ticket.requestId === requestId && (connectionId === undefined || ticket.connectionId === connectionId)) this.#retireTicket(id, ticket); }
   #retireTicket(id: string, ticket: InputTicket): void {
     if (this.#tickets.get(id) !== ticket) return; this.#tickets.delete(id); ticket.unlisten?.();
