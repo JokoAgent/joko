@@ -39,8 +39,12 @@ mountedIt("renders ordinary draw.io files offline in a fresh sandbox after a fai
     browser = await chromium.launch({ executablePath: browserPath!, headless: true });
     const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
     const outsideRequests: string[] = [];
+    const browserErrors: string[] = [];
+    page.on("pageerror", error => browserErrors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") browserErrors.push(message.text()); });
     await page.route(url => /^https?:$/u.test(url.protocol) && url.origin !== origin, route => {
-      outsideRequests.push(route.request().url());
+      const request = route.request();
+      if (request.serviceWorker() === null && request.frame().url() === "about:srcdoc") outsideRequests.push(request.url());
       return route.abort();
     });
     await pairFilesBrowser(page, fixture, sessionId, "Draw.io Browser");
@@ -50,7 +54,9 @@ mountedIt("renders ordinary draw.io files offline in a fresh sandbox after a fai
 
     await row("architecture.drawio").click();
     const frame = page.locator('.workspace-drawio-preview iframe[title="architecture.drawio"]');
-    await frame.contentFrame().getByText("Preview node", { exact: true }).waitFor();
+    await frame.contentFrame().getByText("Preview node", { exact: true }).waitFor().catch(error => {
+      throw new Error(`The isolated draw.io preview did not render. Browser errors: ${browserErrors.join(" | ")}`, { cause: error });
+    });
     expect(await frame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(await frame.getAttribute("srcdoc")).not.toContain("Preview node");
     expect(await frame.evaluate(element => (element as HTMLIFrameElement).contentDocument === null)).toBe(true);

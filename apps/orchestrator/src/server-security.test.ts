@@ -85,6 +85,12 @@ describe("Orchestrator Web content security policy", () => {
         expect((await server.inject({ method: "GET", url: "/isolated-surface.js" + search })).headers["cross-origin-resource-policy"]).toBe("cross-origin");
       }
       expect((await server.inject({ method: "GET", url: "/app.js" })).headers["cross-origin-resource-policy"]).toBe("same-site");
+      for (const script of ["viewer-static.min-B8AZawZ8.js", "workspace-drawio-frame-BrHMwIfu.js"]) {
+        const resource = await server.inject({ method: "GET", url: `/assets/${script}` });
+        expect(resource.headers["cross-origin-resource-policy"]).toBe("cross-origin");
+        const other = await server.inject({ method: "GET", url: `/other/${script}` });
+        expect(other.headers["cross-origin-resource-policy"]).toBe("same-site");
+      }
       const extension = await server.inject({ method: "GET",
         url: `/v1/extensions/main-views/extension_surface_${"a".repeat(32)}/${"b".repeat(64)}/index.html` });
       expect(extension.headers["permissions-policy"]).toContain("microphone=()");

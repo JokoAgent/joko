@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type JSX } from "react";
 import { File, RefreshCcw } from "lucide-react";
 
 import type { Theme } from "../model.js";
-import viewerUrl from "../vendor/drawio/viewer-static.min.js?url";
+import viewerUrl from "../vendor/drawio/viewer-static.min.js?url&no-inline";
 import { Button, Spinner } from "./ui.js";
 import frameUrl from "./workspace-drawio-frame.js?url&no-inline";
 
