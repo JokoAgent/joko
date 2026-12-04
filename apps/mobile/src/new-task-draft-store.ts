@@ -87,6 +87,13 @@ export interface MobileNewTaskDraft extends MobileNewTaskEditableDraft {
   readonly conversation?: MobileNewTaskConversation;
 }
 
+export function editableMobileNewTaskDraft(draft: MobileNewTaskEditableDraft): MobileNewTaskEditableDraft {
+  return { targetId: draft.targetId, name: draft.name, input: draft.input,
+    ...(draft.taskModelGroup === undefined ? {} : { taskModelGroup: draft.taskModelGroup }),
+    ...(draft.worktree === undefined ? {} : { worktree: draft.worktree }),
+    ...(draft.collaboration === undefined ? {} : { collaboration: draft.collaboration }) };
+}
+
 export interface MobileNewTaskFollowUp {
   readonly operationId: string;
   readonly input: MobileComposerDraft;

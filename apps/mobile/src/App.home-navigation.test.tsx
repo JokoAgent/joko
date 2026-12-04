@@ -27,6 +27,8 @@ import type { MobileDrawerProps } from "./MobileDrawer";
 import type { MobileTaskHeader } from "./MobileTaskHeader";
 import type { MobileWindowGeometry } from "./mobile-window-geometry";
 import type { MobileThemePreferenceState } from "./mobile-theme-preference";
+import type { UseMobileVoiceInputOptions } from "./use-mobile-voice-input";
+import type { MobileIncomingShareSnapshot } from "./mobile-incoming-share";
 
 type NativeProps = {
   children?: ReactNode;
@@ -118,6 +120,9 @@ let dimensions = { width: 390, height: 844, scale: 1, fontScale: 1 };
 let platformOS = "android";
 let taskWindowGeometry: MobileWindowGeometry | undefined;
 let observedHeaderRole: "ordinary" | "worker" = "ordinary";
+let pendingHeaderRole: Promise<"ordinary" | "worker"> | undefined;
+let voiceOptions: UseMobileVoiceInputOptions;
+let incomingShareSnapshot: MobileIncomingShareSnapshot = { supported: false, busy: false };
 let headerSourceEpoch = 0;
 let shareSelectionActive = false;
 let composerProps: ComponentProps<typeof MobileComposerRichInput>;
@@ -170,7 +175,7 @@ const client = new Proxy({
   sessionAttentionOwnerKey: () => state.status === "connected" ? `${state.activeProfileId}/${state.owner?.generation}` : undefined,
   acknowledgeSessionAttention,
   taskHeaderSourceKey: () => state.status === "connected" && state.selectedId ? `${state.activeProfileId}/${state.selectedId}/${headerSourceEpoch}` : undefined,
-  readTaskHeaderRole: async () => observedHeaderRole,
+  readTaskHeaderRole: async () => pendingHeaderRole ?? observedHeaderRole,
   taskCollaborationApi: () => collaborationApi,
   newTaskCollaborationDraft: projectNewTaskWorker,
   newTaskModels: () => empty,
@@ -301,7 +306,7 @@ beforeAll(async () => {
     vi.doMock(`./${name}`, () => new Proxy({}, { get: () => ({}), has: () => true,
       getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: {} }) }));
   vi.doMock("./mobile-file-share", () => ({ mobileFileShare: { maintain: hydrate } }));
-  const incomingShare = { snapshot: { supported: false, busy: false }, subscribe, refresh: hydrate };
+  const incomingShare = { get snapshot() { return incomingShareSnapshot; }, subscribe, refresh: hydrate };
   vi.doMock("./mobile-incoming-share", () => new Proxy({ mobileIncomingShare: incomingShare }, {
     get: (object, key) => key in object ? object[key as keyof typeof object] : {}, has: () => true,
     getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: {} }) }));
@@ -362,7 +367,10 @@ beforeAll(async () => {
     if (ref && typeof ref !== "function") ref.current = { focus() {}, blur() {} } as never;
     return createElement("div", { "data-testid": "task-composer" }, props.draft.text);
   }), MobileComposerAtomChips: () => null, MobileAttachmentTray: () => null }));
-  vi.doMock("./use-mobile-voice-input", () => ({ useMobileVoiceInput: () => ({ busy: false, recording: false, preparing: false }) }));
+  vi.doMock("./use-mobile-voice-input", () => ({ useMobileVoiceInput: (options: UseMobileVoiceInputOptions) => {
+    voiceOptions = options;
+    return { busy: false, recording: false, preparing: false };
+  } }));
   vi.doMock("./use-mobile-partner-read", () => ({ useMobilePartnerIdentity: () => ({ ready: true, retrySequence: 0, partner: learningPartner }),
     useMobilePartnerRead: () => ({ ready: true, partner: learningPartner, retry() {} }) }));
   vi.doMock("./use-mobile-audio-artwork", () => ({ useMobileAudioArtwork: () => new Map() }));
@@ -385,6 +393,8 @@ beforeEach(async () => {
   themeSnapshot = { preference: "system", status: "ready", saving: false };
   setNativeColorScheme.mockClear();
   observedHeaderRole = "ordinary"; shareSelectionActive = false;
+  pendingHeaderRole = undefined;
+  incomingShareSnapshot = { supported: false, busy: false };
   headerSourceEpoch = 0;
   createNewTask.mockClear();
   taskModelGroupTransport.mockReset();
@@ -659,6 +669,43 @@ async function renderTask(patch: Partial<TaskProps> = {}): Promise<void> {
 async function closeTaskDrawer(): Promise<void> { await act(async () => finishDrawerClose?.()); }
 
 describe("actual Home navigation hosts", () => {
+  it("binds handheld voice only to a confirmed ordinary task in the active surface", async () => {
+    await renderTask();
+    expect(voiceOptions.handheld).toBe(true);
+    await renderTask({ voiceSurfaceActive: false });
+    expect(voiceOptions).toMatchObject({ handheld: false, enabled: false });
+    state = { ...state, taskSource: { kind: "joined" } as MobileState["taskSource"] };
+    await renderTask();
+    expect(voiceOptions.handheld).toBe(false);
+    state = { ...state, taskSource: undefined };
+    learningPartner = { ...profilePartner, canonicalSessionId: "current", homeTargetId: "dialogue" };
+    await renderTask();
+    expect(voiceOptions.handheld).toBe(false);
+    learningPartner = undefined;
+    let resolve!: (role: "ordinary" | "worker") => void;
+    pendingHeaderRole = new Promise(done => { resolve = done; });
+    headerSourceEpoch++;
+    await renderTask();
+    expect(voiceOptions.handheld).toBe(false);
+    await act(async () => resolve("worker"));
+    expect(voiceOptions).toMatchObject({ handheld: false, enabled: false });
+  });
+
+  it("keeps the handheld key out of the existing-task share destination", async () => {
+    const renderNewTask = (voiceSurfaceActive = true) => act(async () => root.render(createElement(NewTaskScreen, {
+      colors, state, locale: "en", onBack, onCreated: onNew, onImportedExistingTask() {}, showIncomingShareEmpty: false, voiceSurfaceActive
+    })));
+    await renderNewTask();
+    expect(voiceOptions.handheld).toBe(true);
+    incomingShareSnapshot = { supported: true, busy: false, batch: { status: "ready", batchId: "share", orderKey: "1", createdAtUnixMs: 1, overflowCount: 0, items: [],
+      claim: { claimId: "claim", destinationKind: "existing_task", sessionId: "current", targetId: "project", surfaceOwnerKey: "owner", policyKey: "policy", acceptedItemIds: [], acceptedItemProofs: [] } } };
+    await renderNewTask();
+    expect(voiceOptions.handheld).toBe(false);
+    incomingShareSnapshot = { supported: true, busy: false };
+    await renderNewTask(false);
+    expect(voiceOptions).toMatchObject({ handheld: false, enabled: false });
+  });
+
   it("shows a remote Worker's original computer and retained origin after collaboration ends", async () => {
     const owner = state.owner!;
     const withOrigin = (released: boolean) => create(SnapshotSchema, { ...owner, sessions: owner.sessions.map(session =>
