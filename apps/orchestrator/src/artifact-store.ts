@@ -86,7 +86,7 @@ export class ArtifactStore {
   readonly #maximumBlobBytes: number;
   readonly #ticketTtlMs: number;
   readonly #now: () => number;
-  readonly #blobPublications = new Map<string, Promise<void>>();
+  readonly #blobOperations = new Map<string, Promise<void>>();
   readonly #nativeInputPublications = new Map<string, Promise<string>>();
   readonly #dispatchInputArtifacts = new AsyncLocalStorage<ActiveDispatchInputArtifacts>();
 
@@ -329,7 +329,11 @@ export class ArtifactStore {
     assertBlobIdentity(blob, artifact);
     const suffix = nativeInputSuffixes[format];
     const key = `${artifact.storagePath}${suffix}`;
-    const operation = this.#nativeInputPublications.get(key) ?? this.prepareNativeInputPath(artifact, suffix);
+    const operation = this.#nativeInputPublications.get(key) ?? this.withBlobStorage(artifact.storagePath, async () => {
+      const current = await this.requireArtifact(blob.id);
+      assertBlobIdentity(blob, current);
+      return this.prepareNativeInputPath(current, suffix);
+    });
     this.#nativeInputPublications.set(key, operation);
     try {
       const path = await operation;
@@ -472,18 +476,17 @@ export class ArtifactStore {
     const records = await this.#options.repository.deleteExpiredArtifacts(this.#now());
     const failures: unknown[] = [];
     let collected = 0;
-    const suffixes = Object.values(nativeInputSuffixes);
     for (const record of records) {
       try {
-        await Promise.all(suffixes.map(suffix => this.#nativeInputPublications.get(`${record.storagePath}${suffix}`)?.catch(() => undefined)));
-        const verified = await this.verifyStoragePath(record).catch(ignoreMissingArtifactFile);
-        if (await this.#options.repository.hasLiveStorageReference(record.storagePath)) continue;
-        for (const suffix of suffixes) {
-          const native = await this.verifyStoragePath({ ...record, storagePath: `${record.storagePath}${suffix}` }, suffix).catch(ignoreMissingArtifactFile);
-          if (native !== undefined) await unlink(native.canonical).catch(ignoreMissingArtifactFile);
-        }
-        if (verified === undefined) continue;
-        const removed = await unlink(record.storagePath).then(() => true, ignoreMissingArtifactFile);
+        const removed = await this.withBlobStorage(record.storagePath, async () => {
+          const verified = await this.verifyStoragePath(record).catch(ignoreMissingArtifactFile);
+          if (await this.#options.repository.hasLiveStorageReference(record.storagePath)) return false;
+          for (const suffix of artifactInputFileSuffixes) {
+            const native = await this.verifyStoragePath({ ...record, storagePath: `${record.storagePath}${suffix}` }, suffix).catch(ignoreMissingArtifactFile);
+            if (native !== undefined) await unlink(native.canonical).catch(ignoreMissingArtifactFile);
+          }
+          return verified !== undefined && await unlink(verified.canonical).then(() => true, ignoreMissingArtifactFile);
+        });
         if (removed) collected += 1;
       } catch (error) {
         failures.push(error);
@@ -562,16 +565,18 @@ export class ArtifactStore {
       await this.#options.repository.putArtifact(record);
       return record;
     };
-    // A single Blob file can back staged and permanent references with different names.
-    // Serialize publication at that path while each caller checks its own authority.
-    const pending = this.#blobPublications.get(storagePath);
-    const operation = pending === undefined ? publish() : pending.then(publish);
+    return this.withBlobStorage(storagePath, publish);
+  }
+
+  // The canonical bytes and format-specific input copies share their storage lifetime.
+  private async withBlobStorage<T>(storagePath: string, perform: () => Promise<T>): Promise<T> {
+    const operation = (this.#blobOperations.get(storagePath) ?? Promise.resolve()).then(perform);
     const settled = operation.then(() => undefined, () => undefined);
-    this.#blobPublications.set(storagePath, settled);
+    this.#blobOperations.set(storagePath, settled);
     try {
       return await operation;
     } finally {
-      if (this.#blobPublications.get(storagePath) === settled) this.#blobPublications.delete(storagePath);
+      if (this.#blobOperations.get(storagePath) === settled) this.#blobOperations.delete(storagePath);
     }
   }
 
@@ -683,6 +688,12 @@ export class ArtifactStore {
 
 const nativeInputSuffixes = { "application/pdf": ".pdf", "image/gif": ".gif" } as const;
 type NativeInputSuffix = (typeof nativeInputSuffixes)[keyof typeof nativeInputSuffixes];
+const artifactInputFileSuffixes = Object.values(nativeInputSuffixes);
+
+export function originalArtifactStoragePath(path: string): string {
+  const suffix = artifactInputFileSuffixes.find(value => path.endsWith(value));
+  return suffix === undefined ? path : path.slice(0, -suffix.length);
+}
 
 function ignoreMissingArtifactFile(error: unknown): undefined {
   if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;

@@ -4,6 +4,7 @@ import { existsSync, lstatSync, renameSync, rmSync, type Stats } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type { ArtifactRecord, MaintenanceEffectRecord, MaintenanceJobRecord, OperationalStore } from "@joko/store";
+import { originalArtifactStoragePath } from "./artifact-store.js";
 
 const ARTIFACT_ROW_PAGE_SIZE = 100_000;
 const MAXIMUM_PROTECTED_DIGESTS = 1_000;
@@ -405,15 +406,16 @@ export class ArtifactMaintenance {
         const secondPath = join(firstPath, second.name);
         for (const entry of await readdir(secondPath, { withFileTypes: true })) {
           const path = join(secondPath, entry.name);
-          if (!entry.isFile() || entry.isSymbolicLink() || !SHA256_PATTERN.test(entry.name)
-            || entry.name.slice(0, 2) !== first.name || entry.name.slice(2, 4) !== second.name) {
+          const digest = originalArtifactStoragePath(entry.name);
+          if (!entry.isFile() || entry.isSymbolicLink() || !SHA256_PATTERN.test(digest)
+            || digest.slice(0, 2) !== first.name || digest.slice(2, 4) !== second.name) {
             unsafeEntryCount += 1;
             continue;
           }
           const identity = await safeFileIdentity(path, this.#rootDirectory);
           if (identity === undefined) {
             unsafeEntryCount += 1;
-          } else if (!activeStorageKeys.has(resolve(path))) {
+          } else if (!activeStorageKeys.has(resolve(secondPath, digest))) {
             orphans.push(identity);
           }
         }
@@ -515,6 +517,7 @@ export class ArtifactMaintenance {
     if (effect.state === "completed" || effect.state === "skipped") return;
     if (effect.state === "unknown") throw new ArtifactMaintenanceScanChangedError();
     const { identity, quarantineRelativePath } = effect.payload;
+    const storageKey = originalArtifactStoragePath(identity.path);
     const expectedId = createHash("sha256").update(identity.relativePath).digest("hex");
     if (expectedId !== effect.id || identity.path !== resolve(this.#rootDirectory, identity.relativePath)
       || quarantineRelativePath !== join(".maintenance-trash", effect.jobId, effect.id)
@@ -547,7 +550,7 @@ export class ArtifactMaintenance {
         this.#recordEffect(effect, "unknown");
         throw new ArtifactMaintenanceScanChangedError();
       }
-      if (effect.kind === "artifact_blob" && this.#store.hasLiveArtifactStorageKey(identity.path)) {
+      if (effect.kind === "artifact_blob" && this.#store.hasLiveArtifactStorageKey(storageKey)) {
         this.#recordEffect(effect, "skipped");
         return;
       }
@@ -556,7 +559,7 @@ export class ArtifactMaintenance {
       this.#recordEffect(effect, "quarantined");
     }
     this.#updateJob(effect.jobId, "deleting", this.#store.getMaintenanceJob("artifact", effect.jobId).percent);
-    if (effect.kind === "artifact_blob" && this.#store.hasLiveArtifactStorageKey(identity.path)) {
+    if (effect.kind === "artifact_blob" && this.#store.hasLiveArtifactStorageKey(storageKey)) {
       if (!existsSync(identity.path)) {
         const current = await safeFileIdentity(quarantine, this.#rootDirectory);
         if (current === undefined || !samePhysicalIdentity(identity, current)) {
@@ -576,7 +579,7 @@ export class ArtifactMaintenance {
       this.#recordEffect(effect, "unknown");
       throw new ArtifactMaintenanceScanChangedError();
     }
-    if (effect.kind === "artifact_blob" && this.#store.hasLiveArtifactStorageKey(identity.path)
+    if (effect.kind === "artifact_blob" && this.#store.hasLiveArtifactStorageKey(storageKey)
       && !existsSync(identity.path)) {
       renameSync(quarantine, identity.path);
       this.#recordEffect(effect, "skipped");
