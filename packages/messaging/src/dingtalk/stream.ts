@@ -8,6 +8,7 @@ import type { DingTalkCallbackUpdate } from "./model.js";
 
 const ROBOT_TOPIC = "/v1.0/im/bot/messages/get";
 const MAXIMUM_STREAM_MESSAGE_BYTES = 1024 * 1024;
+const MAXIMUM_BUFFERED_UPDATES = 1_000;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 8_000;
 
@@ -84,7 +85,9 @@ export class DingTalkStreamClient {
     if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 0 || timeoutSeconds > 50) {
       throw invalidInput("DingTalk poll timeout must be between 0 and 50 seconds.");
     }
-    await this.connect(input.signal);
+    if (this.#stopped) throw cancelled();
+    input.signal?.throwIfAborted();
+    if (this.#updates.length === 0) await this.connect(input.signal);
     const deadline = Date.now() + timeoutSeconds * 1_000;
     while (this.#updates.length === 0 && timeoutSeconds > 0) {
       if (this.#terminalError !== null) throw this.#terminalError;
@@ -153,6 +156,7 @@ export class DingTalkStreamClient {
         if (this.#socket === socket) this.#awaitingPong = false;
       });
       socket.on("message", (data) => {
+        if (this.#socket !== socket || this.#stopped || this.#terminalError !== null) return;
         try {
           this.#handleMessage(socket, data);
         } catch (error) {
@@ -167,7 +171,7 @@ export class DingTalkStreamClient {
       });
       socket.once("error", () => {
         const failure = network("DingTalk Stream connection failed.");
-        if (this.#socket === socket && !this.#stopped) this.#terminalError = failure;
+        if (this.#socket === socket && !this.#stopped) this.#terminalError ??= failure;
         finish(failure);
         this.#notify();
       });
@@ -219,6 +223,12 @@ export class DingTalkStreamClient {
       return;
     }
     if (value["type"] !== "CALLBACK" || topic !== ROBOT_TOPIC || typeof value["data"] !== "string") return;
+    if (this.#updates.length >= MAXIMUM_BUFFERED_UPDATES) {
+      this.#terminalError = network("DingTalk inbound buffer is full.");
+      socket.close(1013, "Inbound buffer is full");
+      this.#notify();
+      return;
+    }
 
     // Provider callback acknowledgement is protocol-critical and intentionally
     // precedes slow attachment adoption / Session dispatch. The durable request
