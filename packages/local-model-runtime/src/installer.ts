@@ -3,9 +3,13 @@ import { execFile } from "node:child_process";
 import { createWriteStream, existsSync } from "node:fs";
 import { chmod, lstat, mkdir, readFile, readdir, realpath, rename, rm, statfs, writeFile } from "node:fs/promises";
 import https from "node:https";
+import type { IncomingMessage } from "node:http";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 import { LocalRuntimeError } from "./errors.js";
+import { runtimeAbortReason } from "./runtime-wait.js";
 import { assertArchiveEntrySafe, assertPathWithin } from "./security.js";
 import type { RuntimeInstallProgress, RuntimePreflight } from "./types.js";
 
@@ -85,19 +89,19 @@ export function runtimeInstallPreflight(input: {
   };
 }
 
-export function isAllowedDownloadUrl(value: string, expectedAssetName?: string): boolean {
+export function isAllowedDownloadUrl(value: string, expectedAssetName?: string, expectedVersion?: string): boolean {
   let url: URL;
   try {
     url = new URL(value);
   } catch {
     return false;
   }
-  if (url.protocol !== "https:" || !DOWNLOAD_HOSTS.has(url.hostname.toLowerCase())) return false;
+  if (url.protocol !== "https:" || url.port || url.username || url.password || !DOWNLOAD_HOSTS.has(url.hostname.toLowerCase())) return false;
   if (url.hostname.toLowerCase() !== "github.com") return true;
-  const expected = expectedAssetName === undefined
-    ? "(?:ollama-(?:darwin|linux-(?:amd64|arm64))\\.tgz|ollama-windows-(?:amd64|arm64)\\.zip)"
-    : expectedAssetName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  return new RegExp(`^/ollama/ollama/releases/download/v\\d+\\.\\d+\\.\\d+/${expected}$`, "u").test(url.pathname);
+  const asset = /^\/ollama\/ollama\/releases\/download\/v(\d+\.\d+\.\d+)\/([A-Za-z0-9._-]+)$/u.exec(url.pathname);
+  return asset?.[2] !== undefined && [...ASSET_BY_TARGET.values()].includes(asset[2])
+    && (expectedAssetName === undefined || asset[2] === expectedAssetName)
+    && (expectedVersion === undefined || asset[1] === expectedVersion);
 }
 
 export function selectOfficialAsset(
@@ -117,7 +121,7 @@ export function selectOfficialAsset(
   const sizeBytes = item["size"];
   const url = item["browser_download_url"];
   if (digest?.[1] === undefined || !validAssetSize(sizeBytes)) return undefined;
-  if (typeof url !== "string" || !isAllowedDownloadUrl(url, assetName)) return undefined;
+  if (typeof url !== "string" || !isAllowedDownloadUrl(url, assetName, match[1])) return undefined;
   return { version: match[1], assetName, url, sha256: digest[1].toLowerCase(), sizeBytes };
 }
 
@@ -144,6 +148,7 @@ export async function resolveOfficialAsset(input: {
   readonly fetchImpl?: typeof fetch;
   readonly signal?: AbortSignal;
 }): Promise<OfficialRuntimeAsset> {
+  if (input.signal?.aborted) throw runtimeAbortReason(input.signal);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
   const onAbort = () => controller.abort();
@@ -161,6 +166,8 @@ export async function resolveOfficialAsset(input: {
     });
     if (!response.ok) throw new LocalRuntimeError("DOWNLOAD_REJECTED", "The official release could not be resolved.");
     const asset = selectOfficialAsset(await boundedReleaseJson(response), input.platform, input.arch);
+    if (input.signal?.aborted) throw runtimeAbortReason(input.signal);
+    if (controller.signal.aborted) throw new LocalRuntimeError("DOWNLOAD_TIMEOUT", "The official release lookup timed out.");
     if (asset === undefined) throw new LocalRuntimeError(runtimeAssetName(input.platform, input.arch) === undefined ? "UNSUPPORTED_PLATFORM" : "DOWNLOAD_REJECTED", "No verified runtime asset is available for this platform.");
     return asset;
   } catch (error) {
@@ -181,7 +188,8 @@ export async function downloadOfficialAsset(input: {
   readonly onProgress?: (completedBytes: number, totalBytes: number) => void;
   readonly get?: typeof https.get;
 }): Promise<void> {
-  if (!isAllowedDownloadUrl(input.asset.url, input.asset.assetName) || !validAssetSize(input.asset.sizeBytes)
+  if (input.signal?.aborted) throw runtimeAbortReason(input.signal);
+  if (!isAllowedDownloadUrl(input.asset.url, input.asset.assetName, input.asset.version) || !validAssetSize(input.asset.sizeBytes)
     || !/^[a-f0-9]{64}$/iu.test(input.asset.sha256)) {
     throw new LocalRuntimeError("DOWNLOAD_REJECTED", "The runtime asset is not allowlisted.");
   }
@@ -190,83 +198,79 @@ export async function downloadOfficialAsset(input: {
   const digest = createHash("sha256");
   let completed = 0;
   const get = input.get ?? https.get;
+  const stalled = new AbortController();
+  const signal = input.signal === undefined ? stalled.signal : AbortSignal.any([input.signal, stalled.signal]);
   let timeout: ReturnType<typeof setTimeout> | undefined;
-  let abort: (error: LocalRuntimeError) => void = () => undefined;
   const resetTimeout = (): void => {
     clearTimeout(timeout);
-    timeout = setTimeout(() => abort(new LocalRuntimeError("DOWNLOAD_TIMEOUT", "The runtime download stalled.")), DOWNLOAD_TIMEOUT_MS);
+    timeout = setTimeout(() => stalled.abort(new LocalRuntimeError("DOWNLOAD_TIMEOUT", "The runtime download stalled.")), DOWNLOAD_TIMEOUT_MS);
   };
-  const onAbort = (): void => abort(new LocalRuntimeError("OPERATION_CANCELLED", "The operation was cancelled."));
   try {
-    await new Promise<void>((resolvePromise, reject) => {
-      let settled = false;
-      let activeRequest: ReturnType<typeof https.get> | undefined;
-      const finish = (error?: Error) => {
-        if (settled) return;
-        settled = true;
-        error === undefined ? resolvePromise() : reject(error);
-      };
-      abort = (error) => {
-        activeRequest?.destroy();
-        finish(error);
-      };
-      const follow = (url: string, redirects: number) => {
-        if (redirects > MAX_REDIRECTS || !isAllowedDownloadUrl(url, redirects === 0 ? input.asset.assetName : undefined)) {
-          finish(new LocalRuntimeError("DOWNLOAD_REJECTED", "The runtime download redirected to a blocked location."));
-          return;
-        }
-        resetTimeout();
-        activeRequest = get(url, { headers: { "user-agent": "Joko-Orchestrator" } }, (response) => {
-          resetTimeout();
-          const status = response.statusCode ?? 0;
-          if (status >= 300 && status < 400 && response.headers.location !== undefined) {
-            response.resume();
-            follow(new URL(response.headers.location, url).toString(), redirects + 1);
-            return;
-          }
-          const declared = Number(response.headers["content-length"] ?? input.asset.sizeBytes);
-          if (status !== 200 || !Number.isSafeInteger(declared) || declared !== input.asset.sizeBytes) {
-            response.resume();
-            finish(new LocalRuntimeError(declared > input.asset.sizeBytes ? "DOWNLOAD_TOO_LARGE" : "DOWNLOAD_REJECTED", "The runtime download size differs from its verified release."));
-            return;
-          }
-          const output = createWriteStream(temporary, { flags: "wx", mode: 0o600 });
-          const fail = () => finish(new LocalRuntimeError("DOWNLOAD_REJECTED", "The runtime download failed."));
-          response.on("data", (chunk: Buffer) => {
-            resetTimeout();
-            completed += chunk.byteLength;
-            if (completed > input.asset.sizeBytes) {
-              response.destroy();
-              output.destroy();
-              finish(new LocalRuntimeError("DOWNLOAD_TOO_LARGE", "The runtime download exceeded its verified size."));
-              return;
-            }
-            digest.update(chunk);
-            input.onProgress?.(completed, input.asset.sizeBytes);
-          });
-          response.on("error", fail);
-          output.on("error", fail);
-          response.pipe(output);
-          output.on("close", () => finish());
-        });
-        activeRequest.on("error", () => finish(new LocalRuntimeError("DOWNLOAD_REJECTED", "The runtime download failed.")));
-      };
-      if (input.signal?.aborted) {
-        finish(new LocalRuntimeError("OPERATION_CANCELLED", "The operation was cancelled."));
-        return;
+    let url = input.asset.url;
+    let response: IncomingMessage;
+    for (let redirects = 0; ; redirects++) {
+      if (redirects > MAX_REDIRECTS || !isAllowedDownloadUrl(url, input.asset.assetName, input.asset.version)) {
+        throw new LocalRuntimeError("DOWNLOAD_REJECTED", "The runtime download redirected to a blocked location.");
       }
-      input.signal?.addEventListener("abort", onAbort, { once: true });
-      follow(input.asset.url, 0);
-    });
-    if (completed !== input.asset.sizeBytes || digest.digest("hex") !== input.asset.sha256) {
+      resetTimeout();
+      response = await openDownloadResponse(url, get, signal);
+      if (signal.aborted) { response.destroy(); throw runtimeAbortReason(signal); }
+      const status = response.statusCode ?? 0;
+      if (status < 300 || status >= 400 || response.headers.location === undefined) break;
+      response.destroy();
+      try { url = new URL(response.headers.location, url).toString(); }
+      catch { throw new LocalRuntimeError("DOWNLOAD_REJECTED", "The runtime returned an invalid redirect location."); }
+    }
+    const declared = Number(response.headers["content-length"] ?? input.asset.sizeBytes);
+    if (response.statusCode !== 200 || !Number.isSafeInteger(declared) || declared !== input.asset.sizeBytes) {
+      response.destroy();
+      throw new LocalRuntimeError(declared > input.asset.sizeBytes ? "DOWNLOAD_TOO_LARGE" : "DOWNLOAD_REJECTED", "The runtime download size differs from its verified release.");
+    }
+    resetTimeout();
+    const verify = new Transform({ transform(chunk: Buffer, _encoding, done) {
+      if (signal.aborted) { done(runtimeAbortReason(signal)); return; }
+      resetTimeout();
+      completed += chunk.byteLength;
+      if (completed > input.asset.sizeBytes) { done(new LocalRuntimeError("DOWNLOAD_TOO_LARGE", "The runtime download exceeded its verified size.")); return; }
+      digest.update(chunk);
+      try { input.onProgress?.(completed, input.asset.sizeBytes); }
+      catch { done(new LocalRuntimeError("DOWNLOAD_REJECTED", "The runtime download progress could not be saved.")); return; }
+      done(null, chunk);
+    } });
+    await pipeline(response, verify, createWriteStream(temporary, { flags: "wx", mode: 0o600 }), { signal });
+    clearTimeout(timeout);
+    if (signal.aborted) throw runtimeAbortReason(signal);
+    if (completed !== input.asset.sizeBytes || digest.digest("hex") !== input.asset.sha256.toLowerCase()) {
       throw new LocalRuntimeError("CHECKSUM_MISMATCH", "The runtime download did not match the official checksum.");
     }
     await rename(temporary, input.destination);
+  } catch (error) {
+    if (signal.aborted) throw runtimeAbortReason(signal);
+    if (error instanceof LocalRuntimeError) throw error;
+    throw new LocalRuntimeError("DOWNLOAD_REJECTED", "The runtime download failed.");
   } finally {
     clearTimeout(timeout);
-    input.signal?.removeEventListener("abort", onAbort);
     await rm(temporary, { force: true }).catch(() => undefined);
   }
+}
+
+function openDownloadResponse(url: string, get: typeof https.get, signal: AbortSignal): Promise<IncomingMessage> {
+  return new Promise((resolveResponse, reject) => {
+    let request: ReturnType<typeof https.get> | undefined;
+    const cleanup = () => signal.removeEventListener("abort", abort);
+    const abort = () => { cleanup(); request?.destroy(); reject(runtimeAbortReason(signal)); };
+    if (signal.aborted) { abort(); return; }
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      request = get(url, { headers: { "user-agent": "Joko-Orchestrator" } }, response => {
+        cleanup();
+        if (signal.aborted) response.destroy();
+        else resolveResponse(response);
+      });
+      request.on("error", error => { cleanup(); reject(error); });
+      if (signal.aborted) abort();
+    } catch (error) { cleanup(); reject(error); }
+  });
 }
 
 function tarBinary(platform: NodeJS.Platform, environment: NodeJS.ProcessEnv): string {
@@ -275,14 +279,22 @@ function tarBinary(platform: NodeJS.Platform, environment: NodeJS.ProcessEnv): s
 }
 
 function execFileText(binary: string, arguments_: readonly string[], timeoutMs: number, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) return Promise.reject(runtimeAbortReason(signal));
   return new Promise((resolvePromise, reject) => {
-    const child = execFile(binary, [...arguments_], { timeout: timeoutMs, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
-      if (error !== null) reject(new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive could not be inspected or extracted."));
-      else resolvePromise(stdout);
-    });
+    let closed = false;
+    let result: { readonly error: Error | null; readonly stdout: string } | undefined;
+    const finish = () => {
+      if (!closed || result === undefined) return;
+      signal?.removeEventListener("abort", abort);
+      if (signal?.aborted) reject(runtimeAbortReason(signal));
+      else if (result.error !== null) reject(new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive could not be inspected or extracted."));
+      else resolvePromise(result.stdout);
+    };
+    const child = execFile(binary, [...arguments_], { timeout: timeoutMs, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: 4 * 1024 * 1024 },
+      (error, stdout) => { result = { error, stdout }; finish(); });
+    child.once("close", () => { closed = true; finish(); });
     const abort = () => {
-      child.kill();
-      reject(new LocalRuntimeError("OPERATION_CANCELLED", "The operation was cancelled."));
+      try { child.kill("SIGKILL"); } catch { /* The child close receipt still owns staging cleanup. */ }
     };
     if (signal?.aborted) abort();
     else signal?.addEventListener("abort", abort, { once: true });
@@ -380,9 +392,17 @@ export async function installManagedRuntime(input: {
   readonly extractArchive?: typeof extractOfficialArchive;
   readonly readFreeDiskBytes?: (directory: string) => Promise<number>;
 }): Promise<{ readonly version: string; readonly binary: string; readonly archiveSha256: string }> {
+  const checkCancelled = () => {
+    if (input.signal?.aborted) throw runtimeAbortReason(input.signal);
+  };
+  checkCancelled();
   const emit = (progress: RuntimeInstallProgress) => input.onProgress?.(progress);
   emit({ phase: "resolving", done: false });
   const asset = await (input.resolveAsset ?? resolveOfficialAsset)({ platform: input.platform, arch: input.arch, signal: input.signal });
+  checkCancelled();
+  if (asset.assetName !== runtimeAssetName(input.platform, input.arch) || VERSION_RE.exec(asset.version)?.[1] !== asset.version) {
+    throw new LocalRuntimeError("DOWNLOAD_REJECTED", "The verified runtime asset does not match the installation target.");
+  }
   const root = runtimeRoot(input.dataRoot);
   const downloads = join(root, "downloads");
   const archive = join(downloads, `${asset.version}-${asset.assetName}`);
@@ -391,10 +411,7 @@ export async function installManagedRuntime(input: {
   const previousDirectory = join(root, `.previous-${randomUUID()}`);
   const manifestPath = runtimeManifestPath(input.dataRoot);
   const temporaryManifest = `${manifestPath}.${randomUUID()}.tmp`;
-  let displaced = false, promoted = false, committed = false;
-  const checkCancelled = () => {
-    if (input.signal?.aborted) throw new LocalRuntimeError("OPERATION_CANCELLED", "The operation was cancelled.");
-  };
+  let displaced = false, promoted = false, committed = false, ownsStage = true;
   try {
     await mkdir(downloads, { recursive: true, mode: 0o700 });
     const freeDiskBytes = input.readFreeDiskBytes === undefined
@@ -440,6 +457,7 @@ export async function installManagedRuntime(input: {
       }
       await rename(stage, versionDirectory);
       promoted = true;
+      ownsStage = false;
     }
     const promotedStat = await lstat(binary);
     if (!promotedStat.isFile() || promotedStat.isSymbolicLink()) {
@@ -459,13 +477,23 @@ export async function installManagedRuntime(input: {
     return { version: asset.version, binary, archiveSha256: asset.sha256 };
   } catch (error) {
     // current.json still selects the original installation until its atomic rename.
-    if (promoted) await rename(versionDirectory, stage);
-    if (displaced) await rename(previousDirectory, versionDirectory);
+    const rollback: unknown[] = [];
+    if (promoted) {
+      try { await rename(versionDirectory, stage); ownsStage = true; } catch (failure) { rollback.push(failure); }
+    }
+    if (displaced) {
+      try { await rename(previousDirectory, versionDirectory); } catch (failure) { rollback.push(failure); }
+    }
+    if (rollback.length > 0) {
+      const cause = new AggregateError(rollback, "The original runtime was retained but its directory could not be restored.", { cause: error });
+      if (error instanceof LocalRuntimeError) throw new LocalRuntimeError(error.code, error.message, { cause });
+      throw new AggregateError(rollback, error instanceof Error ? error.message : "Runtime installation failed.", { cause: error });
+    }
     throw error;
   } finally {
     if (committed && displaced) await rm(previousDirectory, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
     await rm(temporaryManifest, { force: true }).catch(() => undefined);
-    await rm(stage, { recursive: true, force: true }).catch(() => undefined);
+    if (ownsStage) await rm(stage, { recursive: true, force: true }).catch(() => undefined);
     await rm(archive, { force: true }).catch(() => undefined);
   }
 }

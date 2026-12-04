@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { LocalRuntimeError } from "./errors.js";
 import {
   downloadOfficialAsset,
+  extractOfficialArchive,
   installManagedRuntime,
   isAllowedDownloadUrl,
   DOWNLOAD_TIMEOUT_MS,
@@ -56,6 +57,7 @@ describe("official runtime installer", () => {
     expect(isAllowedDownloadUrl("https://github.com/other/repository/releases/download/v1.0.0/ollama-darwin.tgz", "ollama-darwin.tgz")).toBe(false);
     expect(isAllowedDownloadUrl("http://github.com/ollama/ollama/releases/download/v0.32.14/ollama-darwin.tgz", "ollama-darwin.tgz")).toBe(false);
     expect(isAllowedDownloadUrl("https://example.invalid/ollama-darwin.tgz", "ollama-darwin.tgz")).toBe(false);
+    expect(isAllowedDownloadUrl("https://github.com/ollama/ollama/releases/download/v0.32.14/ollama-darwin.tgz", "ollama-darwin.tgz", "0.32.15")).toBe(false);
   });
 
   it("preflights platform support and installation disk headroom", () => {
@@ -165,6 +167,31 @@ describe("official runtime installer", () => {
       get
     });
     await expect(readFile(destination)).resolves.toEqual(data);
+  });
+
+  it("closes a cancelled download before removing its incomplete temporary file", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "joko-runtime-cancel-download-"));
+    const destination = join(directory, "runtime.tgz"), abort = new AbortController();
+    const response = Object.assign(new PassThrough(), { statusCode: 200, headers: { "content-length": "12" } });
+    const get = ((_url: unknown, _options: unknown, callback: (response: PassThrough) => void) => {
+      queueMicrotask(() => { callback(response); response.write("part"); });
+      return Object.assign(new EventEmitter(), { destroy: vi.fn() });
+    }) as unknown as typeof https.get;
+    try {
+      const stopped = expect(downloadOfficialAsset({ asset: { version: "0.32.14", assetName: "ollama-darwin.tgz",
+        url: "https://github.com/ollama/ollama/releases/download/v0.32.14/ollama-darwin.tgz", sha256: "ab".repeat(32), sizeBytes: 12 },
+        destination, signal: abort.signal, get })).rejects.toMatchObject({ code: "OPERATION_CANCELLED" });
+      await vi.waitFor(async () => expect(await readdir(directory)).toEqual([expect.stringMatching(/\.part$/u)]));
+      abort.abort();
+      await stopped;
+      expect(response.destroyed).toBe(true);
+      expect(await readdir(directory)).toEqual([]);
+    } finally { abort.abort(); await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it("skips archive inspection when extraction is already cancelled", async () => {
+    await expect(extractOfficialArchive({ archivePath: "unused.tgz", destination: "unused-extraction", platform: "linux",
+      signal: AbortSignal.abort() })).rejects.toMatchObject({ code: "OPERATION_CANCELLED" });
   });
 
   it("removes an unverified partial instead of promoting it", async () => {
