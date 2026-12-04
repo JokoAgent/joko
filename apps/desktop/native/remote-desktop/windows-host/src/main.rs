@@ -131,7 +131,7 @@ fn run() -> Staged<()> {
             }
             staging::unstage(&installation)
         }
-        Some("--elevate-install") if args.len() == 2 || args.len() == 3 => {
+        Some("--elevate-install" | "--elevate-uninstall") if args.len() == 2 || args.len() == 3 => {
             let pid = args[1]
                 .parse::<u32>()
                 .map_err(|_| Failure::new(Step::Args, 0))?;
@@ -146,6 +146,9 @@ fn run() -> Staged<()> {
             };
             let (main, _) = security::authorize_client(pid, &installation.install, development)
                 .stage(Step::ClientIdentity)?;
+            if args[0] == "--elevate-uninstall" {
+                return service::elevate_staged_uninstall(&installation);
+            }
             let trusted_main = if development {
                 None
             } else {
@@ -166,8 +169,9 @@ fn run() -> Staged<()> {
             )
         }
         Some("--elevate-uninstall") if args.len() == 1 => {
+            // Existing NSIS uninstaller: there is no running Electron Main.
             let installation = bundled()?;
-            service::elevate(&installation, &["--uninstall-from".to_owned()], None)
+            service::elevate_staged_uninstall(&installation)
         }
         Some("--status") if args.len() == 1 => {
             let status = match bundled() {
