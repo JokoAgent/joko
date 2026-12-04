@@ -23,13 +23,22 @@ export function createPartnerSessionTaskControl(manager: PartnerSessionTaskManag
     if (![contract.PartnerSessionTaskAction.PAUSE, contract.PartnerSessionTaskAction.RESUME, contract.PartnerSessionTaskAction.CANCEL].includes(request.action)) throw new ConnectError("A valid task action is required.", Code.InvalidArgument);
     try {
       return await manager.partners.runOwnedManagement(request.partnerId, revision, async () => {
-        const profile = manager.partners.getPartner(request.partnerId), sessionId = profile.canonicalSessionId!;
+        const profile = manager.partners.getPartner(request.partnerId), canonicalSessionId = profile.canonicalSessionId!;
         const setting = manager.store.getSetting<PartnerSessionTaskRecord>("service", "partner.session-tasks", request.taskId);
         if (setting.revision !== taskRevision || setting.value.partnerId !== profile.id) throw new ConnectError("The independent task changed. Refresh before continuing.", Code.Aborted);
+        const topicOperationId = setting.value.topicOperationId;
+        const sessionId = topicOperationId === undefined ? canonicalSessionId : setting.value.parentSessionId;
         const assertCurrent = () => {
           authenticate(context);
-          if (manager.partners.canonicalCaller(sessionId).revision !== revision) throw new ConnectError("The Partner changed.", Code.Aborted);
+          if (manager.partners.canonicalCaller(canonicalSessionId).revision !== revision) throw new ConnectError("The Partner changed.", Code.Aborted);
+          if (topicOperationId !== undefined) {
+            const topic = manager.partners.independentTaskTopic(sessionId);
+            if (topic?.operationId !== topicOperationId || topic.profile.id !== profile.id) {
+              throw new ConnectError("The task's original topic changed.", Code.FailedPrecondition);
+            }
+          }
         };
+        assertCurrent();
         const operationId = `partner-task-client:${request.requestId}`;
         const task = request.action === contract.PartnerSessionTaskAction.RESUME
           ? await manager.message(sessionId, request.taskId, operationId, { mode: "resume" }, assertCurrent)
