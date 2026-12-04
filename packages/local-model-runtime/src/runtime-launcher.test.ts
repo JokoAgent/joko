@@ -12,8 +12,9 @@ import { OllamaRuntimeLauncher } from "./runtime-launcher.js";
 function childProcess() {
   const child = new EventEmitter() as EventEmitter & { killed: boolean; kill: ReturnType<typeof vi.fn> };
   child.killed = false;
-  child.kill = vi.fn(() => {
+  child.kill = vi.fn((signal: NodeJS.Signals) => {
     child.killed = true;
+    queueMicrotask(() => child.emit("exit", null, signal));
     return true;
   });
   return child as unknown as ChildProcess;
@@ -107,6 +108,50 @@ describe("OllamaRuntimeLauncher", () => {
       sleep: async () => { activeOwner = { ownerId: "owner-a", generation: 2 }; }
     });
     await expect(launcher.start({ owner: { ownerId: "owner-a", generation: 1 }, currentOwner: () => activeOwner })).rejects.toMatchObject({ code: "OWNER_CHANGED" });
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+  });
+
+  it("fails a child that exited during startup without probing someone else's loopback service", async () => {
+    const child = childProcess();
+    const version = vi.fn(async () => { throw new LocalRuntimeError("RUNTIME_UNREACHABLE", "not ready"); });
+    const launcher = new OllamaRuntimeLauncher({ client: { version }, dataRoot: "unused", platform: "linux", arch: "x64",
+      exists: path => path === "/usr/bin/ollama", spawnProcess: (() => {
+        queueMicrotask(() => child.emit("exit", 1, null));
+        return child;
+      }) as typeof spawn, sleep: () => new Promise(() => undefined) });
+    const owner = { ownerId: "owner-a", generation: 1 };
+    await expect(launcher.start({ owner, currentOwner: () => owner })).rejects.toMatchObject({ code: "START_FAILED" });
+    expect(version).toHaveBeenCalledOnce();
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it("retires an owned Ollama child when startup never becomes ready", async () => {
+    const child = childProcess();
+    let time = 0;
+    const launcher = new OllamaRuntimeLauncher({ client: { version: async () => { throw new LocalRuntimeError("RUNTIME_UNREACHABLE", "not ready"); } },
+      dataRoot: "unused", platform: "linux", arch: "x64", exists: path => path === "/usr/bin/ollama",
+      now: () => time, sleep: async () => { time += 15_000; }, spawnProcess: (() => child) as typeof spawn });
+    const owner = { ownerId: "owner-a", generation: 1 };
+    await expect(launcher.start({ owner, currentOwner: () => owner })).rejects.toMatchObject({ code: "START_FAILED" });
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+    await launcher.stopManaged();
+    expect(child.kill).toHaveBeenCalledOnce();
+  });
+
+  it("cancels the in-flight readiness probe and retires only its owned process", async () => {
+    const child = childProcess();
+    const version = vi.fn(async (_signal?: AbortSignal): Promise<string> => { throw new LocalRuntimeError("RUNTIME_UNREACHABLE", "not ready"); })
+      .mockImplementationOnce(async () => { throw new LocalRuntimeError("RUNTIME_UNREACHABLE", "not ready"); })
+      .mockImplementationOnce(() => new Promise(() => undefined));
+    const launcher = new OllamaRuntimeLauncher({ client: { version }, dataRoot: "unused", platform: "linux", arch: "x64",
+      exists: path => path === "/usr/bin/ollama", spawnProcess: (() => child) as typeof spawn, sleep: async () => undefined });
+    const owner = { ownerId: "owner-a", generation: 1 }, signal = new AbortController();
+    const stopped = expect(launcher.start({ owner, currentOwner: () => owner, signal: signal.signal })).rejects.toMatchObject({ code: "OPERATION_CANCELLED" });
+    await vi.waitFor(() => expect(version).toHaveBeenCalledTimes(2));
+    signal.abort();
+    await stopped;
+    expect(version.mock.calls[1]?.[0]?.aborted).toBe(true);
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
   });
 });

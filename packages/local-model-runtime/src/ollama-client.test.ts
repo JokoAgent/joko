@@ -1,9 +1,10 @@
-import { createServer } from "node:http";
+import { EventEmitter } from "node:events";
+import http, { createServer, type ClientRequest, type IncomingMessage } from "node:http";
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 
 import { LocalRuntimeError } from "./errors.js";
-import { OllamaLoopbackClient, parsePullLine, type RuntimeFetch } from "./ollama-client.js";
+import { OllamaLoopbackClient, parsePullLine, streamOllamaPull, type RuntimeFetch } from "./ollama-client.js";
 import { OLLAMA_LOOPBACK_ORIGIN } from "./types.js";
 
 describe("OllamaLoopbackClient", () => {
@@ -108,5 +109,33 @@ describe("OllamaLoopbackClient", () => {
     expect(parsePullLine("not-json")).toBeUndefined();
     expect(() => parsePullLine("x".repeat(65 * 1024))).toThrow(LocalRuntimeError);
     await expect(client.pull("../bad", () => undefined)).rejects.toMatchObject({ code: "MODEL_INVALID" });
+  });
+
+  it.each(["idle", "progress callback"] as const)("closes the pull on %s failure", async failure => {
+    vi.useFakeTimers();
+    const request = Object.assign(new EventEmitter(), { destroy: vi.fn(), write: vi.fn(), end: vi.fn() });
+    const response = Object.assign(new EventEmitter(), { statusCode: 200, setEncoding: vi.fn() });
+    const requestMock = vi.spyOn(http, "request").mockImplementation(((_options: unknown, ready: (result: IncomingMessage) => void) => {
+      queueMicrotask(() => ready(response as unknown as IncomingMessage));
+      return request as unknown as ClientRequest;
+    }) as typeof http.request);
+    const progress = vi.fn(() => { if (failure === "progress callback") throw new Error("Unavailable progress store"); });
+    try {
+      const stopped = expect(streamOllamaPull("model-a", progress)).rejects.toMatchObject({
+        code: failure === "idle" ? "RUNTIME_UNREACHABLE" : "RUNTIME_ERROR"
+      });
+      await Promise.resolve();
+      if (failure === "idle") await vi.advanceTimersByTimeAsync(119_999);
+      response.emit("data", '{"status":"downloading"}\n');
+      if (failure === "idle") {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(request.destroy).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(119_999);
+      }
+      await stopped;
+      response.emit("data", '{"status":"success"}\n');
+      expect(progress).toHaveBeenCalledOnce();
+      expect(request.destroy).toHaveBeenCalledOnce();
+    } finally { requestMock.mockRestore(); vi.useRealTimers(); }
   });
 });

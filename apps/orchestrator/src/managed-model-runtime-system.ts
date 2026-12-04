@@ -158,9 +158,12 @@ export async function createManagedModelRuntimeSystem(
   });
   const registry = new ManagedModelRuntimeRegistry([controller, ggufController]);
   let closed = false;
+  let retiring = false;
+  let shutdown: Promise<void> | undefined;
   return {
     registry,
     async prepareProviderRuntime(context) {
+      if (retiring) throw new LocalRuntimeError("OWNER_CHANGED", "The managed runtime system is retiring.");
       const { target, modelSelection, signal } = context;
       if (modelSelection === undefined) return;
       if (modelSelection.providerId === MANAGED_LOCAL_PROVIDER_ID) {
@@ -208,10 +211,18 @@ export async function createManagedModelRuntimeSystem(
     removeProvider: providerId => ggufProviders.removeProvider(owner, providerId),
     async close() {
       if (closed) return;
-      await registry.close();
-      launcher.stopManaged();
-      activeOwner = undefined;
-      closed = true;
+      if (shutdown !== undefined) return shutdown;
+      retiring = true;
+      const ending = (async () => {
+        const failures: unknown[] = [];
+        try { await registry.close(); } catch (error) { failures.push(error); }
+        try { await launcher.stopManaged(); } catch (error) { failures.push(error); }
+        if (failures.length > 0) throw new AggregateError(failures, "A managed model runtime has not confirmed shutdown.");
+        activeOwner = undefined;
+        closed = true;
+      })().finally(() => { if (shutdown === ending) shutdown = undefined; });
+      shutdown = ending;
+      return ending;
     }
   };
 }

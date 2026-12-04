@@ -9,6 +9,7 @@ const PROBE_TIMEOUT_MS = 1_500;
 const API_TIMEOUT_MS = 8_000;
 const MAX_JSON_BYTES = 8 * 1024 * 1024;
 const MAX_PULL_LINE_BYTES = 64 * 1024;
+const PULL_IDLE_TIMEOUT_MS = 120_000;
 
 export type RuntimeFetch = (
   input: string,
@@ -211,11 +212,19 @@ export function streamOllamaPull(
   return new Promise((resolve, reject) => {
     let settled = false;
     let sawSuccess = false;
+    let idle: NodeJS.Timeout | undefined;
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
+      clearTimeout(idle);
       signal?.removeEventListener("abort", abort);
-      error === undefined ? resolve() : reject(error);
+      if (error === undefined) resolve();
+      else { request.destroy(); reject(error); }
+    };
+    const resetIdle = () => {
+      clearTimeout(idle);
+      idle = setTimeout(() => finish(new LocalRuntimeError("RUNTIME_UNREACHABLE", "The model pull stopped reporting progress.")), PULL_IDLE_TIMEOUT_MS);
+      idle.unref();
     };
     const request = http.request({
       host: "127.0.0.1",
@@ -224,6 +233,8 @@ export function streamOllamaPull(
       method: "POST",
       headers: { "content-type": "application/json" }
     }, (response) => {
+      if (settled) { response.destroy(); return; }
+      resetIdle();
       if ((response.statusCode ?? 0) >= 300) {
         response.resume();
         finish(new LocalRuntimeError(response.statusCode === 404 ? "MODEL_NOT_FOUND" : "RUNTIME_ERROR", "The local runtime rejected the model pull."));
@@ -236,24 +247,26 @@ export function streamOllamaPull(
         try {
           event = parsePullLine(line);
         } catch (error) {
-          request.destroy();
           finish(error instanceof Error ? error : new LocalRuntimeError("RUNTIME_ERROR", "The local runtime returned invalid progress."));
           return false;
         }
         if (event === undefined) return true;
         if (event.error !== undefined) {
-          request.destroy();
           finish(pullError(event.error, name));
           return false;
         }
         if (event.status?.toLowerCase() === "success") sawSuccess = true;
-        onEvent(event);
-        return true;
+        try { onEvent(event); }
+        catch (error) {
+          finish(error instanceof LocalRuntimeError ? error : new LocalRuntimeError("RUNTIME_ERROR", "The model pull progress could not be saved."));
+        }
+        return !settled;
       };
       response.on("data", (chunk: string) => {
+        if (settled) return;
+        resetIdle();
         buffer += chunk;
         if (Buffer.byteLength(buffer, "utf8") > MAX_PULL_LINE_BYTES * 2) {
-          request.destroy();
           finish(new LocalRuntimeError("RUNTIME_ERROR", "The local runtime returned oversized progress."));
           return;
         }
@@ -262,15 +275,16 @@ export function streamOllamaPull(
         for (const line of lines) if (!consume(line)) return;
       });
       response.on("end", () => {
+        if (settled) return;
         if (buffer !== "" && !consume(buffer)) return;
         if (signal?.aborted) finish(new LocalRuntimeError("OPERATION_CANCELLED", "The operation was cancelled."));
         else if (!sawSuccess) finish(new LocalRuntimeError("RUNTIME_ERROR", "The model pull ended before completion."));
         else finish();
       });
+      response.on("aborted", () => finish(new LocalRuntimeError("RUNTIME_UNREACHABLE", "The local runtime connection ended unexpectedly.")));
       response.on("error", () => finish(new LocalRuntimeError("RUNTIME_UNREACHABLE", "The local runtime connection ended unexpectedly.")));
     });
     const abort = () => {
-      request.destroy();
       finish(new LocalRuntimeError("OPERATION_CANCELLED", "The operation was cancelled."));
     };
     request.on("error", () => {
@@ -283,6 +297,7 @@ export function streamOllamaPull(
       return;
     }
     signal?.addEventListener("abort", abort, { once: true });
+    resetIdle();
     request.write(JSON.stringify({ name, stream: true }));
     request.end();
   });

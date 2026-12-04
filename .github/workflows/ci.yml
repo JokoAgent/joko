@@ -134,7 +134,7 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/runtime-governance-settings.test.ts src/setup-silent-stop-auto-resume.test.ts src/model-catalog-image-input.test.ts src/model-catalog-base-display.test.ts src/model-source-catalog.test.ts src/local-model-catalog-settings.test.ts src/local-model-catalog-validation.test.ts src/managed-model-runtime-controller.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/mcp-router.test.ts -t 'exports only portable remote MCP settings'
-          pnpm --filter @joko/local-model-runtime exec vitest run --reporter=verbose src/manager.test.ts src/curated-catalog.test.ts src/local-catalog-overrides.test.ts src/llama-cpp-manager.test.ts
+          pnpm --filter @joko/local-model-runtime exec vitest run --reporter=verbose src/manager.test.ts src/runtime-launcher.test.ts src/ollama-client.test.ts src/curated-catalog.test.ts src/local-catalog-overrides.test.ts src/llama-cpp-manager.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ProviderSettings.model-advanced.test.tsx src/components/ManagedModelRuntimeSettings.test.tsx src/components/ProviderEditor.test.tsx src/dev/VisualHarness.scheduler.test.tsx
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'carries the full original two-frame GIF'
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/hosted-authentication.test.ts -t 'binds a subscription fingerprint'
