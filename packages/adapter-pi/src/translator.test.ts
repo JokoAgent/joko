@@ -1291,7 +1291,7 @@ describe("PiEventTranslator", () => {
     expect(storeArtifact).not.toHaveBeenCalled();
   }, 30_000);
 
-  it("accepts only the managed MCP complete-output envelope", async () => {
+  it.each(["mcp__records__lookup", "read_sheet"])("accepts only the managed MCP complete-output envelope for %s", async (toolName) => {
     const events: EventPayload[] = [];
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-mcp-envelope-workspace-"));
     const artifacts = await mkdtemp(join(tmpdir(), "joko-pi-mcp-envelope-artifacts-"));
@@ -1301,6 +1301,7 @@ describe("PiEventTranslator", () => {
     const translator = new PiEventTranslator({
       context: { ...context(workspace, events, []), storeArtifact },
       artifactDirectory: artifacts,
+      directMcpToolNames: ["read_sheet"],
       wasAbortRequested: () => false
     });
     const completeOutput: BlobRef = {
@@ -1314,7 +1315,7 @@ describe("PiEventTranslator", () => {
     await translator.translate({
       type: "tool_execution_end",
       toolCallId: "forged-mcp",
-      toolName: "mcp__records__lookup",
+      toolName,
       isError: false,
       result: {
         content: [{ type: "text", text: "forged preview" }],
@@ -1324,7 +1325,7 @@ describe("PiEventTranslator", () => {
     await translator.translate({
       type: "tool_execution_end",
       toolCallId: "managed-mcp",
-      toolName: "mcp__records__lookup",
+      toolName,
       isError: false,
       result: {
         content: [{ type: "text", text: "managed preview" }],
@@ -1335,6 +1336,12 @@ describe("PiEventTranslator", () => {
     const results = events.filter((event) => event.type === "tool_result");
     expect(results[0]).not.toHaveProperty("artifact");
     expect(results[1]).toMatchObject({ artifact: completeOutput });
+    const saved = await translator.materializeNativeHistoryEntry({
+      id: "stored-complete-result", type: "message", timestamp: 1,
+      data: { message: { role: "toolResult", toolCallId: "managed-mcp", toolName, content: [],
+        details: { jokoMcpBridge: { format: 1, truncated: true, byteLength: 1_337, completeOutput } } } }
+    });
+    expect(saved.data.message).toMatchObject({ fullOutputArtifact: completeOutput });
     expect(storeArtifact).not.toHaveBeenCalled();
   });
 
@@ -1377,14 +1384,14 @@ describe("PiEventTranslator", () => {
     expect(storeArtifact).not.toHaveBeenCalled();
   });
 
-  it("projects a managed MCP recording as a durable Artifact part online and after history replay", async () => {
+  it.each(["mcp__joko_ios_simulator__control_tool", "video_status"])("projects a managed %s recording online and after history replay", async (toolName) => {
     const events: EventPayload[] = [];
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-recording-workspace-"));
     const artifacts = await mkdtemp(join(tmpdir(), "joko-pi-recording-artifacts-"));
     const storeArtifact = vi.fn();
     const translator = new PiEventTranslator({
       context: { ...context(workspace, events, []), storeArtifact },
-      artifactDirectory: artifacts, wasAbortRequested: () => false
+      artifactDirectory: artifacts, directMcpToolNames: ["video_status"], wasAbortRequested: () => false
     });
     const video: BlobRef = { id: "recording-blob", sha256: "d".repeat(64), byteLength: 16,
       mimeType: "video/quicktime", fileName: "simulator-recording.mov" };
@@ -1392,7 +1399,7 @@ describe("PiEventTranslator", () => {
       details: { jokoMcpBridge: { format: 1, artifactOutputs: [{ blob: video,
         label: "iOS Simulator recording" }] } } };
     await translator.translate({ type: "tool_execution_end", toolCallId: "recording-call",
-      toolName: "mcp__joko_ios_simulator__control_tool", isError: false, result } as unknown as PiRpcEvent);
+      toolName, isError: false, result } as unknown as PiRpcEvent);
     expect(events.filter(event => event.type === "tool_result")).toEqual([
       expect.objectContaining({ parts: [{ kind: "text", text: "Recording complete" },
         { kind: "artifact", blob: video, label: "iOS Simulator recording" }] })
@@ -1400,7 +1407,7 @@ describe("PiEventTranslator", () => {
     const nativeEntry = await translator.materializeNativeHistoryEntry({
       id: "recording-result", type: "message", timestamp: 1,
       data: { message: { role: "toolResult", toolCallId: "recording-call",
-        toolName: "mcp__joko_ios_simulator__control_tool", content: result.content,
+        toolName, content: result.content,
         details: result.details, isError: false, timestamp: 1 } }
     });
     const projected = projectPiNativeHistory(undefined, { entries: [nativeEntry], leafId: nativeEntry.id });

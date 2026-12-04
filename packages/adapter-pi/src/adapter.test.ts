@@ -6268,6 +6268,7 @@ describe("PiBackendAdapter", () => {
         keyless: true,
         models: [
           { id: "test-model", supportsFastMode: true },
+          { id: "another-fast-model", supportsFastMode: true },
           { id: "standard-model", supportsFastMode: false }
         ]
       }],
@@ -6307,6 +6308,7 @@ describe("PiBackendAdapter", () => {
       await adapter.setFastMode(true, boundContext);
       expect(JSON.parse(await readFile(String(specs[0]?.env.JOKO_PI_CONTROL_FILE), "utf8"))).toMatchObject({
         fastMode: true,
+        fastModeRoute: { providerId: "local", modelId: "test-model" },
         policyGeneration: 1
       });
       await expect(adapter.inspectSession(binding, boundContext)).resolves.toMatchObject({ fastMode: true });
@@ -6323,6 +6325,10 @@ describe("PiBackendAdapter", () => {
       await adapter.setModel("local", "test-model", boundContext);
       await adapter.setFastMode(true, boundContext);
       await expect(adapter.inspectSession(binding, boundContext)).resolves.toMatchObject({ fastMode: true });
+      await adapter.setModel("local", "another-fast-model", boundContext);
+      expect(JSON.parse(await readFile(String(specs[0]?.env.JOKO_PI_CONTROL_FILE), "utf8"))).toMatchObject({
+        fastMode: true, fastModeRoute: { providerId: "local", modelId: "another-fast-model" }
+      });
     } finally {
       await adapter.dispose().catch(() => undefined);
     }

@@ -55,6 +55,7 @@ export interface PiEventTranslatorOptions {
   /** Generation-fenced dispatch tier sampled when native usage completes. */
   readonly isFastMode?: () => boolean;
   readonly redactValues?: readonly string[];
+  readonly directMcpToolNames?: readonly string[];
   /** Shared within one product session; named tool outputs retain their native occurrence. */
   readonly artifactCache?: Map<string, BlobRef>;
 }
@@ -65,6 +66,7 @@ export class PiEventTranslator {
   readonly #wasAbortRequested: () => boolean;
   readonly #isFastMode: (() => boolean) | undefined;
   readonly #redactValues: readonly string[];
+  readonly #directMcpToolNames: ReadonlySet<string>;
   readonly #artifactCache: Map<string, BlobRef>;
   readonly #messageNamespace = randomUUID();
   #assistantMessageOrdinal = 0;
@@ -92,6 +94,7 @@ export class PiEventTranslator {
     this.#wasAbortRequested = options.wasAbortRequested;
     this.#isFastMode = options.isFastMode;
     this.#redactValues = options.redactValues ?? [];
+    this.#directMcpToolNames = new Set(options.directMcpToolNames);
     this.#artifactCache = options.artifactCache ?? new Map();
   }
 
@@ -143,13 +146,14 @@ export class PiEventTranslator {
       const { fullOutputPath, ...safeDetails } = details ?? {};
       const toolName = typeof message.toolName === "string" ? message.toolName : "tool";
       const isToolResult = message.role === "toolResult";
-      const bridgedImages = isToolResult && isManagedMcpToolName(toolName)
+      const bridged = isToolResult && this.#isManagedMcpToolName(toolName);
+      const bridgedImages = bridged
         ? trustedMcpImageOutputs(details, this.#artifactCapacityBytes())
         : [];
-      const bridgedArtifacts = isToolResult && isManagedMcpToolName(toolName)
+      const bridgedArtifacts = bridged
         ? trustedMcpArtifactOutputs(details, this.#artifactCapacityBytes())
         : [];
-      const bridgedArtifact = isToolResult && isManagedMcpToolName(toolName)
+      const bridgedArtifact = bridged
         ? trustedMcpCompleteOutput(details, this.#artifactCapacityBytes())
         : undefined;
       const materialized = bridgedArtifact === undefined &&
@@ -179,6 +183,10 @@ export class PiEventTranslator {
       ...entry,
       data: this.#redactNativeValue(data) as Readonly<Record<string, unknown>>
     };
+  }
+
+  #isManagedMcpToolName(name: string): boolean {
+    return this.#directMcpToolNames.has(name) || name.startsWith("mcp__") || name === "image_generate" || name === "image_edit";
   }
 
   async translate(event: PiRpcEvent, terminalContexts?: readonly AdapterContext[]): Promise<void> {
@@ -700,11 +708,12 @@ export class PiEventTranslator {
     }
     const result = isRecord(record[field]) ? record[field] : undefined;
     const toolName = stringValue(record.toolName, "tool");
+    const bridged = this.#isManagedMcpToolName(toolName);
     const details = result && isRecord(result.details) ? result.details : undefined;
     let projection: { readonly output: string; readonly parts: readonly ToolResultContentPart[] };
     try {
       projection = await this.#projectToolContent(result);
-      if (isManagedMcpToolName(toolName)) {
+      if (bridged) {
         const images = trustedMcpImageOutputs(details, this.#artifactCapacityBytes());
         const artifacts = trustedMcpArtifactOutputs(details, this.#artifactCapacityBytes());
         if (images.length > 0 || artifacts.length > 0) projection = {
@@ -730,7 +739,7 @@ export class PiEventTranslator {
       ? details.fullOutputPath
       : undefined;
     try {
-      artifact = isManagedMcpToolName(toolName)
+      artifact = bridged
         ? trustedMcpCompleteOutput(details, this.#artifactCapacityBytes())
         : undefined;
       if (artifact !== undefined) {
@@ -1829,10 +1838,6 @@ function nativeContentWithManagedOutputs(
   if (Array.isArray(content)) return [...content, ...parts];
   if (typeof content === "string") return [{ type: "text", text: content }, ...parts];
   return parts;
-}
-
-function isManagedMcpToolName(value: string): boolean {
-  return value.startsWith("mcp__") || value === "image_generate" || value === "image_edit";
 }
 
 function extensionForMime(mimeType: string): string {

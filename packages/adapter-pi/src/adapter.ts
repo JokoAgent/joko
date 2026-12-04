@@ -2315,7 +2315,7 @@ export class PiBackendAdapter implements
             { stateMayHaveChanged: true }
           );
         }
-        await this.#advanceRuntimePolicy(runtime);
+        await this.#advanceRuntimePolicy(runtime, identity);
         const levels = await this.getAvailableThinkingLevels(context);
         const projected = this.#projectRuntimeModel(runtime, responseData(response) as PiRpcModel, levels, supportsFastMode);
         const profile = this.#spawnProfiles.get(context.sessionId);
@@ -2463,6 +2463,7 @@ export class PiBackendAdapter implements
   }
 
   async #setFastModeWithinMutation(enabled: boolean, context: AdapterContext, runtime: PiRuntime): Promise<void> {
+    let fastModeRoute: PiRuntimeControl["fastModeRoute"];
     if (enabled) {
       const state = await this.getState(context);
       const model = state.model as unknown as PiRpcModel | undefined;
@@ -2474,13 +2475,17 @@ export class PiBackendAdapter implements
           { recovery: "Select a model that explicitly advertises Fast Mode support." }
         );
       }
+      fastModeRoute = { providerId: model.provider, modelId: model.id };
     }
     const currentControl = await readControl(runtime.controlPath, runtime.transport.generation);
-    if (currentControl.fastMode === enabled) return;
+    if (currentControl.fastMode === enabled && currentControl.fastModeRoute?.providerId === fastModeRoute?.providerId
+      && currentControl.fastModeRoute?.modelId === fastModeRoute?.modelId) return;
+    const { fastModeRoute: _previousRoute, ...current } = currentControl;
     const nextControl: PiRuntimeControl = {
-      ...currentControl,
+      ...current,
       policyGeneration: currentControl.policyGeneration + 1,
       fastMode: enabled,
+      ...(fastModeRoute === undefined ? {} : { fastModeRoute }),
       writtenAt: new Date().toISOString()
     };
     await this.#applyRuntimeControl(runtime, nextControl);
@@ -4535,7 +4540,7 @@ export class PiBackendAdapter implements
           await this.#setFastModeWithinMutation(false, context, runtime);
           policyAdvanced = true;
         }
-        if (!policyAdvanced) await this.#advanceRuntimePolicy(runtime);
+        if (!policyAdvanced) await this.#advanceRuntimePolicy(runtime, identity);
         const levels = await this.getAvailableThinkingLevels(context);
         const projected = this.#projectRuntimeModel(runtime, rpcModel, levels, supportsFastMode);
         const responseEffort = typeof data.thinkingLevel === "string"
@@ -5387,21 +5392,15 @@ export class PiBackendAdapter implements
       permissionMode: profile.initialPermissionMode,
       planMode: profile.initialPlanMode,
       fastMode: profile.initialFastMode,
+      ...(profile.initialFastMode && profile.providerId !== undefined && profile.modelId !== undefined
+        ? { fastModeRoute: { providerId: profile.providerId, modelId: profile.modelId } } : {}),
       approvedRoots: hosted ? [] : context.target.remoteWorkspace === undefined
         ? await validateApprovedDirectories(context.extraDirectories ?? [], context.target.workspaceRoot)
         : await options.validateRemoteHomeDirectories?.(context, context.extraDirectories ?? []) ?? [],
       runtimePolicy: profile.runtimePolicy,
       writtenAt: new Date().toISOString()
     };
-    await writeRuntimeControl(controlPath, {
-      generation: context.generation,
-      policyGeneration: control.policyGeneration,
-      permissionMode: control.permissionMode,
-      planMode: control.planMode,
-      fastMode: control.fastMode,
-      approvedRoots: control.approvedRoots,
-      runtimePolicy: control.runtimePolicy
-    });
+    await writeRuntimeControl(controlPath, runtimeControlForWrite(control));
     await writeSilentEncryptedRetryControl(
       silentEncryptedRetryControlPath,
       context.generation,
@@ -5846,6 +5845,7 @@ export class PiBackendAdapter implements
         artifactDirectory,
         wasAbortRequested: () => runtime.abortRequested,
         isFastMode: () => runtime.control.fastMode,
+        directMcpToolNames: runtime.mcpTools.flatMap(tool => tool.runtimeName === undefined ? [] : [tool.runtimeName]),
         redactValues,
         artifactCache: this.#artifactRefsBySession.get(context.sessionId) ?? this.#createArtifactRefCache(context.sessionId)
       });
@@ -6463,9 +6463,10 @@ export class PiBackendAdapter implements
     );
   }
 
-  async #advanceRuntimePolicy(runtime: PiRuntime): Promise<void> {
+  async #advanceRuntimePolicy(runtime: PiRuntime, model?: { readonly provider: string; readonly id: string }): Promise<void> {
     const current = await readControl(runtime.controlPath, runtime.transport.generation);
-    await this.#applyRuntimeControl(runtime, { ...current, policyGeneration: current.policyGeneration + 1 });
+    await this.#applyRuntimeControl(runtime, { ...current, policyGeneration: current.policyGeneration + 1,
+      ...(current.fastMode && model !== undefined ? { fastModeRoute: { providerId: model.provider, modelId: model.id } } : {}) });
   }
 
   async #applyRuntimeControl(runtime: PiRuntime, control: PiRuntimeControl, context?: AdapterContext): Promise<void> {
@@ -8320,6 +8321,8 @@ async function readControl(path: string, expectedGeneration: number): Promise<Pi
       (value.permissionMode === "ask" || value.permissionMode === "auto" || value.permissionMode === "bypassPermissions") &&
       typeof value.planMode === "boolean" &&
       typeof value.fastMode === "boolean" &&
+      (value.fastModeRoute === undefined || value.fastMode === true && isRecord(value.fastModeRoute)
+        && typeof value.fastModeRoute.providerId === "string" && typeof value.fastModeRoute.modelId === "string") &&
       (value.runtimePolicy === "standard" || value.runtimePolicy === "review_read_only") &&
       Array.isArray(value.approvedRoots) &&
       value.approvedRoots.every((root) => isRecord(root) && typeof root.path === "string" &&
@@ -8348,6 +8351,7 @@ function runtimeControlForWrite(control: PiRuntimeControl): Omit<PiRuntimeContro
     permissionMode: control.permissionMode,
     planMode: control.planMode,
     fastMode: control.fastMode,
+    ...(control.fastModeRoute === undefined ? {} : { fastModeRoute: control.fastModeRoute }),
     approvedRoots: control.approvedRoots,
     runtimePolicy: control.runtimePolicy
   };

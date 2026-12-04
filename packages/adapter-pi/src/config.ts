@@ -151,6 +151,7 @@ export interface PiRuntimeControl {
   readonly permissionMode: PermissionMode;
   readonly planMode: boolean;
   readonly fastMode: boolean;
+  readonly fastModeRoute?: { readonly providerId: string; readonly modelId: string };
   readonly approvedRoots: readonly PiApprovedRoot[];
   readonly runtimePolicy: "standard" | "review_read_only";
   readonly writtenAt: string;

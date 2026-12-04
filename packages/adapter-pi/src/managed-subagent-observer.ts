@@ -1164,9 +1164,12 @@ function runtimePolicyOwner(run: PhysicalRun): string {
 }
 
 function sameRuntimePolicy(left: Readonly<Record<string, unknown>> | PiRuntimeControl, right: PiRuntimeControl): boolean {
+  const leftRoute = left["fastModeRoute"], rightRoute = right.fastModeRoute;
+  const sameFastModeRoute = rightRoute === undefined ? leftRoute === undefined
+    : isRecord(leftRoute) && leftRoute["providerId"] === rightRoute.providerId && leftRoute["modelId"] === rightRoute.modelId;
   return left["generation"] === right.generation && left["policyGeneration"] === right.policyGeneration
     && left["permissionMode"] === right.permissionMode && left["planMode"] === right.planMode
-    && left["fastMode"] === right.fastMode && left["runtimePolicy"] === right.runtimePolicy
+    && left["fastMode"] === right.fastMode && sameFastModeRoute && left["runtimePolicy"] === right.runtimePolicy
     && JSON.stringify(left["approvedRoots"]) === JSON.stringify(right.approvedRoots);
 }
 

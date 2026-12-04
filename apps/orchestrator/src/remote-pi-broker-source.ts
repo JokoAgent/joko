@@ -2693,6 +2693,15 @@ function managedRuntimePolicy(value, generation) {
     || !["ask", "auto", "bypassPermissions"].includes(value.permissionMode)
     || typeof value.planMode !== "boolean" || typeof value.fastMode !== "boolean"
     || value.runtimePolicy !== "standard" || !Array.isArray(value.approvedRoots)) fail();
+  let fastModeRoute;
+  if (value.fastModeRoute !== undefined) {
+    if (!value.fastMode || value.fastModeRoute === null || typeof value.fastModeRoute !== "object"
+      || Array.isArray(value.fastModeRoute)) fail();
+    fastModeRoute = {
+      providerId: boundedText(value.fastModeRoute.providerId, 128),
+      modelId: boundedText(value.fastModeRoute.modelId, 512)
+    };
+  }
   const approvedRoots = value.approvedRoots.map((root) => {
     const path = boundedText(root?.path, 4096);
     if (!isAbsolute(path) || !sameNativePath(resolve(path), path)
@@ -2701,7 +2710,8 @@ function managedRuntimePolicy(value, generation) {
   });
   return {
     generation, policyGeneration: value.policyGeneration, permissionMode: value.permissionMode,
-    planMode: value.planMode, fastMode: value.fastMode, runtimePolicy: value.runtimePolicy, approvedRoots
+    planMode: value.planMode, fastMode: value.fastMode, ...(fastModeRoute === undefined ? {} : { fastModeRoute }),
+    runtimePolicy: value.runtimePolicy, approvedRoots
   };
 }
 async function writeManagedRuntimeControl(session, value) {
