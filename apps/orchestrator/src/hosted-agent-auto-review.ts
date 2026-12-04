@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import { posix, resolve, win32 } from "node:path";
 import { createPiAutoReviewer, type AutoReviewControl } from "@joko/adapter-pi";
 import type { AdapterContext, NativeToolAuthorizationDecision, ToolCall } from "@joko/core";
 import type { OperationalStore } from "@joko/store";
@@ -7,6 +7,7 @@ import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
 import type { HostedAgentExecutorPolicy } from "./hosted-agent-executor.js";
 import { realPathOrAncestor } from "./hosted-agent-workspace.js";
 import { readNativeOwnerInstructions } from "./native-owner-intent.js";
+import { remoteWorkspacePathStyle } from "./remote-execution-router.js";
 
 /** Reuses the native deterministic/contextual reviewer on the task node. The
  * auxiliary owner retains model credentials, deadlines and route revocation. */
@@ -42,12 +43,22 @@ export function createHostedAgentAutoReviewer(options: {
         .map(content => ({ type: "message", message: { role: "user", content } }));
     };
     const captured = control();
+    const remote = context.target.remoteWorkspace;
+    const pathStyle = remote === undefined ? undefined : remoteWorkspacePathStyle(remote);
     const digest = createHash("sha256").update(JSON.stringify([plan.models, plan.revision.toString(), plan.runtimeRevision])).digest("hex");
-    const key = createHash("sha256").update(JSON.stringify([identity, digest, captured.approvedRoots])).digest("hex");
+    const key = createHash("sha256").update(JSON.stringify([identity, digest, captured.approvedRoots, pathStyle])).digest("hex");
     let reviewer = reviewers.get(key);
     if (!reviewer) {
-      reviewer = createPiAutoReviewer({ resolvePath: (value, cwd) => {
-        try { return realPathOrAncestor(resolve(cwd, value)); } catch { return undefined; }
+      reviewer = createPiAutoReviewer({ platform: pathStyle === undefined ? process.platform : pathStyle === "win32" ? "win32" : "linux",
+        resolvePath: (value, cwd) => {
+          if (pathStyle === undefined) {
+            try { return realPathOrAncestor(resolve(cwd, value)); } catch { return undefined; }
+          }
+          // HostedAgentExecutor has already resolved the operand on the original peer.
+          const paths = pathStyle === "win32" ? win32 : posix;
+          if (!paths.isAbsolute(cwd) || pathStyle === "posix" && value.includes("\\")
+            || pathStyle === "win32" && /^[A-Za-z]:(?![\\/])/u.test(value)) return undefined;
+          return paths.resolve(cwd, value);
       } });
       reviewers.set(key, reviewer); if (reviewers.size > 128) { const oldest = reviewers.keys().next().value!; reviewers.get(oldest)?.clear(); reviewers.delete(oldest); }
     }

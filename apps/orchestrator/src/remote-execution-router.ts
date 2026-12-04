@@ -113,7 +113,7 @@ export class RemoteExecutionRouter {
       binding,
       executionIdentity: stableBindingIdentity(binding),
       authorityIdentity: peerAuthorityIdentity(authority),
-      pathStyle: pathStyle(binding),
+      pathStyle: remoteWorkspacePathStyle(binding),
       files,
       assertCurrent: () => authority.assertCurrent(["files"])
     });
@@ -162,7 +162,7 @@ export class RemoteExecutionRouter {
       binding,
       executionIdentity: stableBindingIdentity(binding),
       authorityIdentity: peerAuthorityIdentity(authority),
-      pathStyle: pathStyle(binding),
+      pathStyle: remoteWorkspacePathStyle(binding),
       files: ports.files,
       processes: ports.processes,
       ...(authority.capabilities.includes("forwarding") && ports.forwarding !== undefined
@@ -210,7 +210,7 @@ export class RemoteExecutionRouter {
       binding,
       executionIdentity: stableBindingIdentity(binding),
       authorityIdentity: peerAuthorityIdentity(authority),
-      pathStyle: pathStyle(binding),
+      pathStyle: remoteWorkspacePathStyle(binding),
       processes: ports.processes,
       ...(authority.capabilities.includes("forwarding") && ports.forwarding !== undefined
         ? { forwarding: ports.forwarding }
@@ -258,7 +258,7 @@ export class RemoteExecutionRouter {
       binding,
       executionIdentity: stableBindingIdentity(binding),
       authorityIdentity: peerAuthorityIdentity(authority),
-      pathStyle: pathStyle(binding),
+      pathStyle: remoteWorkspacePathStyle(binding),
       files: ports.files,
       processes: ports.processes,
       terminals: ports.terminals,
@@ -328,7 +328,7 @@ function peerAuthorityIdentity(authority: {
   });
 }
 
-function pathStyle(binding: RemoteWorkspaceBinding): "posix" | "win32" {
+export function remoteWorkspacePathStyle(binding: RemoteWorkspaceBinding): "posix" | "win32" {
   if (binding.kind === "ssh") return "posix";
   return /^[A-Za-z]:[\\/]/u.test(binding.workspaceRoot) || binding.workspaceRoot.startsWith("\\\\")
     ? "win32"

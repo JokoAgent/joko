@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -44,11 +45,27 @@ async function fixture() {
     format: 1, callId: `call-${++index}`, requestId: `call-${index}:1`, operation: "tool.begin", payload: { name, input }
   });
   cleanup.push(async () => { executor.dispose(); if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe cleanup."); await rm(root, { recursive: true, force: true }); });
-  return { task, agent, context, session, events, run, listEvents, begin, questions: () => questions,
+  return { task, agent, context, session, events, run, listEvents, begin, review, questions: () => questions,
     ownerText: (value: string) => { ownerText = value; },
     verdict: (value: string) => { verdict = value; }, revoke: () => { current = false; },
     policy: (value: Partial<HostedAgentExecutorPolicy>) => { policy = { ...policy, ...value, revision: policy.revision + ":next" }; } };
 }
+
+it.each([
+  ["/remote/Project", "/remote/Project/notes.txt"],
+  ["D:\\Remote\\Project", "d:\\remote\\project\\notes.txt"]
+] as const)("reviews the original remote workspace %s using the peer's path rules", async (root, file) => {
+  const f = await fixture();
+  const signal = new AbortController().signal;
+  const target = { ...f.context.target, workspaceRoot: root, remoteWorkspace: { kind: "device_peer" as const,
+    controllerDeviceId: "controller", targetDeviceId: "peer", workspaceRoot: root } };
+  const localRealpath = vi.spyOn(realpathSync, "native");
+  try {
+    await expect(f.review({ ...f.context, target }, { name: "read", args: { path: file } }, signal, () => {})).resolves.toMatchObject({ verdict: "allow" });
+    expect(localRealpath).not.toHaveBeenCalled();
+    expect(f.run).not.toHaveBeenCalled();
+  } finally { localRealpath.mockRestore(); }
+});
 
 it("reviews an ambiguous native operation with complete original-node user intent and the auxiliary model owner", async () => {
   const f = await fixture();
