@@ -780,7 +780,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     if (options.hostedSubscriptionTransport) {
       const transport = options.hostedSubscriptionTransport, endpoint = new URL(transport.endpoint);
       transport.assertCurrent();
-      if (!options.credentialPort || endpoint.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(endpoint.hostname)
+      if (endpoint.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(endpoint.hostname)
         || !endpoint.port || endpoint.username || endpoint.password || endpoint.pathname !== "/" || endpoint.search || endpoint.hash
         || !/^[A-Za-z0-9_-]{32,256}$/u.test(transport.bearer)) throw new Error("The hosted subscription transport is invalid.");
       subscriptionEnvironment = { ANTHROPIC_BASE_URL: transport.endpoint, ANTHROPIC_API_KEY: transport.bearer,
@@ -791,7 +791,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       allowedKeys: [...CLAUDE_RUNTIME_ENVIRONMENT_KEYS, "ENABLE_TOOL_SEARCH"],
       overrides: {
         ...options.environment,
-        ...(options.credentialPort === undefined ? {} : managedAuthEnvironmentOverrides()),
+        ...(options.credentialPort === undefined && subscriptionEnvironment === undefined ? {} : managedAuthEnvironmentOverrides()),
         ...subscriptionEnvironment,
         CLAUDE_CODE_SUBAGENT_MODEL: undefined,
         CLAUDE_CODE_SUBAGENT_MODEL_FORCE: undefined,
@@ -862,7 +862,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       ...Object.values(options.managedProviders?.environment ?? {}),
       ...childEnvironment.sensitiveValues
     ], () => [...this.#oauthAccount?.redactionValues() ?? [], ...this.#privateManagedWorktreePaths]);
-    this.#oauthAccount = options.credentialPort === undefined
+    this.#oauthAccount = options.credentialPort === undefined || this.#hostedSubscriptionTransport !== undefined
       ? undefined
       : new ClaudeCodeOAuthAccount({
           credentials: options.credentialPort,
@@ -880,6 +880,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
   }
 
   override async describe(): Promise<BackendDescriptor> {
+    this.#hostedSubscriptionTransport?.assertCurrent();
     let runtimeAuthorization: Awaited<ReturnType<ClaudeCodeOAuthAccount["runtimeAuthorization"]>> = undefined;
     let managedAccount: ClaudeCodeAccountSnapshot | undefined;
     if (this.#oauthAccount !== undefined) {
