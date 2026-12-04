@@ -6441,7 +6441,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       assertDispatchNotCancelled(dispatchSignal);
       if (!this.#matchesCoreFence(runtime, context)
         || runtime.hostGeneration !== hostGeneration
-        || !this.#host.isActiveGeneration(hostGeneration)) {
+        || !runtime.host.isActiveGeneration(hostGeneration)) {
         throw adapterError({
           code: "CODEX_RUNTIME_GENERATION_STALE",
           message: "The Codex runtime changed before the derived Session could be dispatched.",
@@ -6463,7 +6463,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
           forkConfiguration[`mcp_servers.${route.name}.enabled`] = false;
         }
       }
-      response = await this.#host.request("thread/fork", {
+      response = await runtime.host.request("thread/fork", {
         threadId: runtime.threadId,
         ...(boundary === undefined ? {} : { lastTurnId: boundary.turnId }),
         cwd: derivation.target.workspaceRoot,
