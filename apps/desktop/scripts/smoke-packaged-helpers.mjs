@@ -9,6 +9,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { relative, resolve } from "node:path";
+import { preparedLinkspanResources } from "./audit-packaged.cjs";
 
 const BUILDER_IGNORED_NAMES = new Set([".DS_Store", ".gitkeep"]);
 const COMPARE_BUFFER_BYTES = 128 * 1024;
@@ -76,7 +77,8 @@ export function compareConfiguredExtraResourceMirrors(options) {
   const expected = new Map();
   const ownedDirectories = [];
   const ownedFiles = [];
-  for (const fileSet of options.extraResources) {
+  const prepared = preparedLinkspanResources.filter(({ from }) => lstatSync(resolve(options.applicationRoot, from), { throwIfNoEntry: false }) !== undefined);
+  for (const fileSet of [...options.extraResources, ...prepared]) {
     if (typeof fileSet?.from !== "string" || typeof fileSet?.to !== "string" ||
       (fileSet.filter !== undefined && (!Array.isArray(fileSet.filter) ||
         fileSet.filter.some((pattern) => typeof pattern !== "string")))) {

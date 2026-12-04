@@ -44,8 +44,9 @@ describe("native task-status contract across the actual preload and Main parser"
     const f = loadPreload("main-document");
     const api = f.exposed["nativeTaskStatus"] as { publish(value: unknown): Promise<void> };
     f.invoke.mockImplementation(async (channel: string, ...parameters: unknown[]) => {
-      const [value] = parameters;
+      const [document, projection, value] = parameters;
       expect(channel).toBe(DESKTOP_CHANNELS.nativeTaskStatusPublish);
+      expect([document, projection]).toEqual(["main-document", NATIVE_TASK_PROJECTION_REVISION]);
       expect(parseDesktopNativeTaskStatusSnapshot(value)).toEqual(value);
     });
     for (const sessions of [
@@ -57,7 +58,8 @@ describe("native task-status contract across the actual preload and Main parser"
     ]) {
       const value = snapshot(sessions);
       await expect(api.publish(value)).resolves.toBeUndefined();
-      expect(f.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.nativeTaskStatusPublish, parseDesktopNativeTaskStatusSnapshot(value));
+      expect(f.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.nativeTaskStatusPublish, "main-document",
+        NATIVE_TASK_PROJECTION_REVISION, parseDesktopNativeTaskStatusSnapshot(value));
     }
   });
 
@@ -91,13 +93,16 @@ describe("native task-status contract across the actual preload and Main parser"
     const key = JSON.stringify([profile[0], profile[1], "1", "1", "00000000-0000-4000-8000-000000000004", JSON.stringify(profile), 2]);
     expect(key.length).toBeGreaterThan(256);
     expect(key.length).toBeLessThanOrEqual(1024);
-    f.invoke.mockImplementation(async (channel: string, value: unknown) => {
+    f.invoke.mockImplementation(async (channel: string, document: unknown, projection: unknown, value: unknown) => {
       expect(channel).toBe(DESKTOP_CHANNELS.nativeTaskStatusSetVisibleSessions);
+      expect([document, projection]).toEqual(["task-document", NATIVE_TASK_PROJECTION_REVISION + 1]);
       expect(parseDesktopNativeTaskStatusVisibleSessionIds(value)).toEqual(value);
     });
+    f.listeners.get(DESKTOP_CHANNELS.nativeTaskStatusProjectionRequested)!({}, NATIVE_TASK_PROJECTION_REVISION + 1, true);
     for (const value of [[key], ["x".repeat(1024)], Array.from({ length: 8 }, (_, index) => `visible-task-${index}`), []]) {
       await expect(api.setVisibleSessions(value)).resolves.toBeUndefined();
-      expect(f.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.nativeTaskStatusSetVisibleSessions, value);
+      expect(f.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.nativeTaskStatusSetVisibleSessions, "task-document",
+        NATIVE_TASK_PROJECTION_REVISION + 1, value);
     }
     f.invoke.mockClear();
     for (const value of [key, [key, key], ["x".repeat(1025)], ["invalid\u0000identity"], [` ${key}`], [undefined],
@@ -211,6 +216,8 @@ function delivery(documentOccurrence: string, deliveryOccurrence = 1): unknown {
   });
 }
 
+const NATIVE_TASK_PROJECTION_REVISION = 7;
+
 function loadPreload(
   documentOccurrence: string,
   crypto: {
@@ -276,6 +283,7 @@ function loadPreload(
           return openWithOccurrence;
         }
         if (channel === "joko:locale:preferred-system:get") return preferredSystemLocale;
+        if (channel === DESKTOP_CHANNELS.nativeTaskStatusGetAvailability) return NATIVE_TASK_PROJECTION_REVISION;
         return false;
       },
       invoke,
