@@ -1,5 +1,4 @@
 import { constants as bufferConstants } from "node:buffer";
-import { StringDecoder } from "node:string_decoder";
 import { piError } from "./errors.js";
 
 export const DEFAULT_PI_JSONL_RECORD_BYTES = 16 * 1024 * 1024;
@@ -26,7 +25,7 @@ export interface StrictJsonLineDecoderOptions {
  * separators that are legal inside JSON strings.
  */
 export class StrictJsonLineDecoder {
-  readonly #decoder = new StringDecoder("utf8");
+  readonly #decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   #maxRecordBytes: number;
   readonly #maxRecordBytesCeiling: number;
   readonly #onValue: (value: unknown) => void;
@@ -101,10 +100,6 @@ export class StrictJsonLineDecoder {
         { stateMayHaveChanged: true, recovery: "Resume the native session and reconcile its durable entry cursor." }
       );
     }
-    const trailing = this.#decoder.end();
-    if (trailing.length !== 0) {
-      throw piError("PI_PROTOCOL_TRUNCATED_UTF8", "Pi stdout ended inside a UTF-8 sequence", "stream");
-    }
   }
 
   #append(chunk: Buffer): void {
@@ -130,9 +125,18 @@ export class StrictJsonLineDecoder {
     if (record.length === 0) {
       throw piError("PI_PROTOCOL_EMPTY_RECORD", "Pi emitted an empty JSONL record", "stream", { stateMayHaveChanged: true });
     }
-    const text = this.#decoder.write(record);
+    let text: string;
     try {
-      this.#onValue(JSON.parse(text) as unknown);
+      text = this.#decoder.decode(record);
+    } catch (error) {
+      throw piError("PI_PROTOCOL_INVALID_UTF8", "Pi emitted a JSONL record with invalid UTF-8", "stream", {
+        stateMayHaveChanged: true,
+        cause: error
+      });
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(text);
     } catch (error) {
       throw piError("PI_PROTOCOL_INVALID_JSON", "Pi emitted invalid JSONL", "stream", {
         stateMayHaveChanged: true,
@@ -140,6 +144,7 @@ export class StrictJsonLineDecoder {
         cause: error
       });
     }
+    this.#onValue(value);
   }
 }
 
