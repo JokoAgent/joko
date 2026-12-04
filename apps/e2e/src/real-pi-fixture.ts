@@ -189,21 +189,15 @@ export class RealPiSystemFixture {
         || options.taskSharing === true && options.port === 0)) {
         throw new Error("The real Pi fixture requires a valid public loopback port.");
       }
-      // Hold ports named in the service configuration while the fixture's
-      // own Provider chooses its ephemeral port, including across restarts.
+      const startProvider = () => startLocalProvider(providerRequests, providerResponseGate, options.providerUsage,
+        options.overflowRequestNumbers, options.providerResponder, options.providerApi, options.persistedProviderPort);
+      // Claim the saved endpoint before asking the OS for any new ports on restart.
+      if (options.persistedProviderPort !== undefined) providerServer = await startProvider();
       if ((options.port ?? 0) > 0 || options.taskSharing === true) reservedPublic = await reserveLoopbackPort(options.port ?? 0);
       if (options.enableInternalServer === true) reservedInternal = await reserveLoopbackPort(options.internalPort ?? 0);
       const publicPort = reservedPublic?.port ?? 0;
       const internalPort = reservedInternal?.port ?? options.internalPort ?? 4317;
-      providerServer = await startLocalProvider(
-        providerRequests,
-        providerResponseGate,
-        options.providerUsage,
-        options.overflowRequestNumbers,
-        options.providerResponder,
-        options.providerApi,
-        options.persistedProviderPort
-      );
+      providerServer ??= await startProvider();
       const providerAddress = providerServer.address() as AddressInfo;
       const provider: PiManagedProvider = {
         id: REAL_PI_PROVIDER_ID,
