@@ -689,6 +689,22 @@ describe("PartnerStore", () => {
     expectStoreError(() => store.reservePrivateMessage({ ...input, content: "Different body." }), "PARTNER_INVALID");
   });
 
+  it("fails queued private messages and updates the thread in the same deletion claim", () => {
+    const store = memoryStore(["generated"]);
+    const first = readyPartner(store, "partner-one", "Aster", "session-one");
+    const second = readyPartner(store, "partner-two", "Beryl", "session-two");
+    const pending = store.reservePrivateMessage({
+      senderPartnerId: first.id, recipientPartnerId: second.id,
+      senderSessionId: "session-one", recipientSessionId: "session-two", content: "For the original recipient."
+    });
+    const request = { requestId: "deletion-with-queued-message", partnerId: first.id,
+      expectedRevision: first.revision, confirmName: first.displayName };
+    const claimed = store.claimPartnerDeletion(request);
+    expect(store.getPrivateMessage(pending.message.id)).toMatchObject({ deliveryStatus: "failed" });
+    expect(store.getPrivateThread(pending.thread.id, second.id)).toMatchObject({ thread: { messageCount: 0 }, messages: [] });
+    expect(store.claimPartnerDeletion(request)).toEqual(claimed);
+  });
+
   it("persists revision-fenced delegation recovery and target Session ownership", () => {
     const store = memoryStore(["generated"]);
     const requester = readyPartner(store, "partner-one", "Aster", "session-one");

@@ -108,7 +108,7 @@ describe("Partner public working facts and captions", () => {
     const { id: partnerId, revision: expectedRevision } = f.partner;
     if (action === "move") f.partnerStore.moveHome({ partnerId, expectedRevision, sourceSessionId: f.session.id,
       targetId: "new-target", sessionId: "new-session", capabilities: f.partner.capabilities });
-    else f.partnerStore.claimPartnerDeletion({ requestId: "delete-owner", partnerId, expectedRevision, confirmName: f.partner.displayName });
+    else f.partnerStore.claimPartnerDeletion({ requestId: "delete-working-partner", partnerId, expectedRevision, confirmName: f.partner.displayName });
     expect(request!.signal.aborted).toBe(true);
     profileReads.mockClear();
     f.append({ type: "status", key: "retired" });
