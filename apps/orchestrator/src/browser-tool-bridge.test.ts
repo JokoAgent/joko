@@ -18,6 +18,23 @@ import type { LanDiscoveryService } from "./lan-discovery.js";
 const knowledgeStores = new Set<OperationalStore>();
 afterEach(() => { for (const store of knowledgeStores) store.close(); knowledgeStores.clear(); });
 
+it("keeps admitting read-only recipe owners after the bounded Browser learning cache fills", async () => {
+  const store = browserBridgeAuthorityStore();
+  knowledgeStores.add(store);
+  const descriptor = store.getSession("session-a").descriptor;
+  const adapterFetch = vi.fn<typeof fetch>(async () => new Response(`<feed><entry><id>http://arxiv.org/abs/1706.03762v7</id>
+    <title>Attention and context</title><published>2017-06-12T00:00:00Z</published><author><name>Researcher</name></author></entry></feed>`));
+  const { bridge } = fixture(undefined, undefined, { generation: 6, state: new OperationalBrowserState(store), adapterFetch });
+  for (let index = 0; index <= 512; index += 1) {
+    const id = `browser-learning-${index}`;
+    store.createSession({ ...descriptor, id, binding: { opaqueRef: `${id}.jsonl`, generation: 1 } });
+    const result = await bridge.callTool("browser", { action: "recipe", recipeId: "opencli:arxiv/search", inputs: { query: "attention" } },
+      undefined, browserBridgeContext("a", id, "target-a", 1, 6));
+    expect(result.structuredContent).toMatchObject({ ok: true });
+  }
+  expect(adapterFetch).toHaveBeenCalledTimes(513);
+});
+
 it("runs the selected arXiv adapter on the read-only recipe and limits its public request", async () => {
   const entry = `<feed><entry><id>http://arxiv.org/abs/1706.03762v7</id><title>Attention &amp; search</title>
     <author><name>A. Researcher</name></author><author><name>B. Researcher</name></author>
