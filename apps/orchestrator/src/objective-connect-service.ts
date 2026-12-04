@@ -43,25 +43,27 @@ export function createObjectiveConnectService(
     watchObjective: async function* (request, context) {
       const connection = authenticate(context);
       const currentOwner = owner();
+      const afterRevision = request.afterRevision === undefined
+        ? undefined
+        : fromProtoRevision(request.afterRevision, "after_revision");
       const revoked = new AbortController();
       const signal = onRevoked === undefined
         ? context.signal
         : AbortSignal.any([context.signal, revoked.signal]);
-      const stopRevocation = onRevoked?.(connection.connectionId, () => revoked.abort()) ?? (() => undefined);
       const queue = new ObjectiveProjectionQueue(signal);
-      const unsubscribe = currentOwner.subscribe(request.sessionId, (objective) => queue.push(objective));
-      const afterRevision = request.afterRevision === undefined
-        ? undefined
-        : fromProtoRevision(request.afterRevision, "after_revision");
+      let stopRevocation: (() => void) | undefined;
+      let unsubscribe: (() => void) | undefined;
       let lastRevision = afterRevision;
-      let lastPresent = afterRevision !== undefined;
+      let lastPresent: boolean | undefined = afterRevision === undefined ? undefined : true;
       try {
+        stopRevocation = onRevoked?.(connection.connectionId, () => revoked.abort());
+        unsubscribe = currentOwner.subscribe(request.sessionId, (objective) => queue.push(objective));
         queue.push(currentOwner.get(request.sessionId));
         currentOwner.resumeOnOpen(request.sessionId);
         while (!signal.aborted) {
           const objective = await queue.next();
           if (objective === undefined) {
-            if (lastPresent || lastRevision === undefined) {
+            if (lastPresent !== false) {
               yield create(contract.WatchObjectiveResponseSchema, { cleared: true });
               lastPresent = false;
             }
@@ -73,8 +75,8 @@ export function createObjectiveConnectService(
           yield create(contract.WatchObjectiveResponseSchema, { objective: toProtoObjective(objective) });
         }
       } finally {
-        unsubscribe();
-        stopRevocation();
+        unsubscribe?.();
+        stopRevocation?.();
         queue.close();
       }
     },

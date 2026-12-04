@@ -677,7 +677,7 @@ jobs:
           src/model-favorite-settings.test.ts src/credential-manager.test.ts src/pi-provider-auth-supervisor.test.ts src/provider-account-usage.test.ts
           src/partner-autonomy.test.ts src/partner-messaging.test.ts src/partner-network-plan-runtime.test.ts
           src/partner-manager.test.ts src/partner-group-runtime.test.ts src/partner-home-runtime.test.ts src/partner-routine-manager.test.ts src/partner-session-tasks.test.ts
-          src/personal-development-coordinator.test.ts
+          src/objective-manager.test.ts src/objective-connect-service.test.ts src/personal-development-coordinator.test.ts
           src/hosted-agent-guest-peer-workflow.test.ts src/provider-group-hosted-lifecycle.test.ts src/provider-group-session-host.test.ts src/provider-group-source-native.test.ts src/provider-sharing-service.test.ts
           src/remote-pi-broker-source.test.ts src/remote-pi-process.test.ts src/remote-workspace-service.test.ts src/workspace-service.git-review.test.ts src/scheduler.test.ts
           src/remote-skill-input-system.test.ts src/remote-terminal-runtime.test.ts src/skill-market-manager.test.ts

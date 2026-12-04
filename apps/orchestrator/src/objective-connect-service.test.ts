@@ -40,6 +40,25 @@ describe("ObjectiveService", () => {
     expect(listeners.size).toBe(0);
   });
 
+  it("releases revocation subscriptions when a watch has an invalid revision or missing task", async () => {
+    const removeRevocation = vi.fn();
+    const onRevoked = vi.fn(() => removeRevocation);
+    const subscribe = vi.fn(() => { throw new NotFoundError("Session", "missing"); });
+    const service = createObjectiveConnectService({ subscribe } as unknown as ObjectiveManager,
+      () => ({ connectionId: "connection-one" }), onRevoked);
+    const watch = (afterRevision?: contract.Revision) => service.watchObjective(create(contract.WatchObjectiveRequestSchema, {
+      sessionId: "missing", ...(afterRevision === undefined ? {} : { afterRevision })
+    }), context())[Symbol.asyncIterator]().next();
+
+    await expect(watch(revision(-1n))).rejects.toThrow();
+    expect(onRevoked).not.toHaveBeenCalled();
+    expect(subscribe).not.toHaveBeenCalled();
+
+    await expect(watch()).rejects.toThrow(NotFoundError);
+    expect(onRevoked).toHaveBeenCalledOnce();
+    expect(removeRevocation).toHaveBeenCalledOnce();
+  });
+
   it("maps exact update oneofs and projects the returned owner/version fences", async () => {
     const current = objective();
     const update = vi.fn(async () => current);
