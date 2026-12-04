@@ -24,23 +24,136 @@ const PACKAGE_SELECTION = Object.entries({
   return `  ${machine}) url='${codexPackageDownloadUrl(asset)}'; size=${asset.size}; digest='${asset.sha256}' ;;`;
 }).join("\n");
 
-const PACKAGE_LAYOUT_CHECK = `has_complete_package() {
-  for entry in bin/codex bin/codex-code-mode-host codex-path/rg; do
-    [ -f "$1/$entry" ] && [ ! -L "$1/$entry" ] && [ -x "$1/$entry" ] || return 1
+const PROFILE_CHECK = `home=\${HOME-}
+case "$home" in /*) ;; *) exit 20 ;; esac
+home=$(cd "$home" 2>/dev/null && pwd -P) || exit 20
+joko="\${home%/}/.joko"
+profile="$joko/runtime/v1/codex-home"
+binary="$profile/${PACKAGE_PATH}/bin/codex"
+sentinel="$profile/.joko-runtime-ready-v1"
+owner_uid=$(id -u)
+owner_mode() { stat -c '%u %a' "$1" 2>/dev/null || stat -f '%u %Lp' "$1" 2>/dev/null; }
+owned_path() {
+  [ ! -L "$1" ] || return 1
+  path_mode=$(owner_mode "$1") || return 1
+  case "$path_mode" in "$owner_uid "[0-7][0145][0145]) return 0 ;; esac
+  return 1
+}
+owned_directory() {
+  [ -d "$1" ] && owned_path "$1" && [ "$(cd "$1" 2>/dev/null && pwd -P)" = "$1" ]
+}
+owned_file() { [ -f "$1" ] && owned_path "$1"; }
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+check_profile() {
+  profile_exists=1
+  for directory in "$joko" "$joko/runtime" "$joko/runtime/v1" "$profile"; do
+    if ! exists "$directory"; then
+      if [ "$1" != create ]; then profile_exists=0; return; fi
+      mkdir "$directory" 2>/dev/null || true
+    fi
+    owned_directory "$directory" || exit 20
   done
-  [ -d "$1/codex-resources" ] && [ ! -L "$1/codex-resources" ] && [ -s "$1/codex-package.json" ]
+  if exists "$sentinel"; then owned_file "$sentinel" || exit 20; fi
+}`;
+
+const PACKAGE_LAYOUT_CHECK = `has_complete_package() {
+  for directory in "$1" "$1/bin" "$1/codex-path" "$1/codex-resources"; do
+    owned_directory "$directory" || return 1
+  done
+  for entry in bin/codex bin/codex-code-mode-host codex-path/rg; do
+    owned_file "$1/$entry" && [ -x "$1/$entry" ] || return 1
+  done
+  owned_file "$1/codex-package.json" && [ -s "$1/codex-package.json" ]
+}`;
+
+const PROFILE_LOCK = `lock="$profile/.joko-install-lock"
+guard="$profile/.joko-runtime-operation"
+owner_tmp=""
+owner_claim=""
+legacy_owned=0
+busy() { printf '%s\\n' JOKO_BUSY; exit 73; }
+process_birth() {
+  if [ -r "/proc/$1/stat" ] && [ -r /proc/sys/kernel/random/boot_id ]; then
+    started=$(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '$20 ~ /^[0-9]+$/ {print $20}')
+    [ -n "$started" ] || return 1
+    printf 'linux:%s:%s\\n' "$(cat /proc/sys/kernel/random/boot_id)" "$started"
+  else
+    LC_ALL=C ps -p "$1" -o lstart= -o comm= 2>/dev/null | sed 's/^[[:space:]]*/posix:/'
+  fi
+}
+process_retired() {
+  case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
+  [ "\${#1}" -le 10 ] || return 1
+  live_pid=$(LC_ALL=C ps -p "$1" -o pid= 2>/dev/null || true)
+  [ -n "$live_pid" ] || return 0
+  current_birth=$(process_birth "$1") || return 1
+  [ -n "$2" ] && [ -n "$current_birth" ] && [ "$current_birth" != "$2" ]
+}
+acquire_profile_lock() {
+  command -v ps >/dev/null 2>&1 || exit 20
+  self_birth=$(process_birth "$$") || exit 20
+  [ -n "$self_birth" ] || exit 20
+  owner_tmp=$(mktemp "$profile/.joko-writer.XXXXXX") || exit 20
+  printf '%s\\n%s\\n' "$$" "$self_birth" > "$owner_tmp"
+  if ! mkdir "$guard" 2>/dev/null; then
+    owned_directory "$guard" && [ "$(owner_mode "$guard")" = "$owner_uid 700" ] || exit 20
+    for holder in "$guard"/owner-*; do
+      exists "$holder" || continue
+      owned_file "$holder" || exit 20
+      holder_pid=$(sed -n '1p' "$holder" 2>/dev/null) || busy
+      holder_birth=$(sed -n '2p' "$holder" 2>/dev/null) || busy
+      [ -n "$holder_birth" ] && process_retired "$holder_pid" "$holder_birth" || busy
+      rm -f "$holder"
+    done
+    rmdir "$guard" 2>/dev/null || busy
+    mkdir "$guard" 2>/dev/null || busy
+  fi
+  claim="$guard/owner-\${owner_tmp##*.}"
+  ln "$owner_tmp" "$claim" 2>/dev/null || busy
+  owner_claim="$claim"
+  rm -f "$owner_tmp"
+  owner_tmp=""
+  for holder in "$guard"/owner-*; do
+    [ "$holder" = "$owner_claim" ] || busy
+  done
+  if exists "$lock"; then
+    owned_directory "$lock" && [ "$(owner_mode "$lock")" = "$owner_uid 700" ] || exit 20
+    owned_file "$lock/pid" || busy
+    old_pid=$(cat "$lock/pid") || busy
+    old_birth=""
+    if exists "$lock/birth"; then owned_file "$lock/birth" || exit 20; old_birth=$(cat "$lock/birth") || busy; fi
+    process_retired "$old_pid" "$old_birth" || busy
+    for entry in "$lock"/* "$lock"/.[!.]* "$lock"/..?*; do
+      exists "$entry" || continue
+      case "$entry" in "$lock/pid"|"$lock/birth") ;; *) busy ;; esac
+    done
+    rm -f "$lock/pid" "$lock/birth"
+    rmdir "$lock" 2>/dev/null || busy
+  fi
+  mkdir "$lock" 2>/dev/null || busy
+  legacy_owned=1
+  printf '%s\\n' "$$" > "$lock/pid"
+  printf '%s\\n' "$self_birth" > "$lock/birth"
+}
+release_profile_lock() {
+  if [ "$legacy_owned" -eq 1 ]; then
+    rm -f "$lock/pid" "$lock/birth"
+    rmdir "$lock" 2>/dev/null || true
+  fi
+  if [ -n "$owner_claim" ]; then
+    rm -f "$owner_claim"
+    rmdir "$guard" 2>/dev/null || true
+  fi
+  if [ -n "$owner_tmp" ]; then rm -f "$owner_tmp"; fi
 }`;
 
 const RUNTIME_PROBE_SCRIPT = `set -eu
+${PROFILE_CHECK}
 ${PACKAGE_LAYOUT_CHECK}
 workspace=$(pwd -P)
-home=\${HOME-}
-case "$home" in /*) ;; *) exit 20 ;; esac
-profile="$home/${REMOTE_CODEX_PROFILE_SUFFIX}"
-binary="$home/${REMOTE_CODEX_BINARY_SUFFIX}"
-sentinel="$home/${REMOTE_CODEX_SENTINEL_SUFFIX}"
+check_profile read
 version=""
-if has_complete_package "$profile/${PACKAGE_PATH}"; then
+if [ "$profile_exists" -eq 1 ] && [ "$(owner_mode "$profile")" = "$owner_uid 700" ] && has_complete_package "$profile/${PACKAGE_PATH}"; then
   version=$("$binary" --version 2>/dev/null || true)
 fi
 state=not_installed
@@ -51,42 +164,39 @@ printf '%s\\0%s\\0%s\\0%s\\0%s\\0' "$workspace" "$profile" "$binary" "$version" 
 
 const INSTALL_SCRIPT = `set -eu
 umask 077
+${PROFILE_CHECK}
 ${PACKAGE_LAYOUT_CHECK}
-home=\${HOME-}
-case "$home" in /*) ;; *) exit 20 ;; esac
-profile="$home/${REMOTE_CODEX_PROFILE_SUFFIX}"
-binary="$home/${REMOTE_CODEX_BINARY_SUFFIX}"
-sentinel="$home/${REMOTE_CODEX_SENTINEL_SUFFIX}"
-lock="$profile/.joko-install-lock"
+${PROFILE_LOCK}
 stage="$profile/.joko-install-stage"
 next="$profile/.joko-next-packages"
 previous="$profile/.joko-previous-packages"
 reinstall=\${1-0}
-mkdir -p "$profile"
-if ! mkdir "$lock" 2>/dev/null; then
-  lock_pid=$(cat "$lock/pid" 2>/dev/null || true)
-  case "$lock_pid" in ''|*[!0-9]*) lock_pid=0 ;; esac
-  if [ "$lock_pid" -gt 0 ] && kill -0 "$lock_pid" 2>/dev/null; then
-    printf '%s\\n' 'JOKO_BUSY'
-    exit 73
-  fi
-  rm -rf "$lock"
-  mkdir "$lock" || { printf '%s\\n' 'JOKO_BUSY'; exit 73; }
-fi
-printf '%s\\n' "$$" > "$lock/pid"
 old_moved=0
 new_moved=0
 success=0
+cleanup_package=0
+sentinel_tmp=""
 cleanup() {
-  if [ "$success" -ne 1 ]; then
-    if [ "$new_moved" -eq 1 ]; then rm -rf "$profile/packages"; fi
-    if [ "$old_moved" -eq 1 ] && [ -e "$previous" ]; then mv "$previous" "$profile/packages" 2>/dev/null || true; fi
+  if [ "$cleanup_package" -eq 1 ]; then
+    if [ "$success" -ne 1 ]; then
+      if [ "$new_moved" -eq 1 ]; then rm -rf "$profile/packages"; fi
+      if [ "$old_moved" -eq 1 ] && [ -e "$previous" ]; then mv "$previous" "$profile/packages" 2>/dev/null || true; fi
+    fi
+    rm -rf "$stage" "$next"
+    if [ "$success" -eq 1 ]; then rm -rf "$previous"; fi
+    if [ -n "$sentinel_tmp" ]; then rm -f "$sentinel_tmp"; fi
   fi
-  rm -rf "$stage" "$next"
-  if [ "$success" -eq 1 ]; then rm -rf "$previous"; fi
-  rm -rf "$lock"
+  release_profile_lock
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+check_profile create
+acquire_profile_lock
+chmod 700 "$profile"
+for path in "$stage" "$next" "$previous" "$profile/packages"; do
+  if exists "$path"; then owned_directory "$path" || exit 20; fi
+done
+cleanup_package=1
 printf '%s\\n' 'JOKO_PHASE probing'
 current_version=""
 if has_complete_package "$profile/${PACKAGE_PATH}"; then current_version=$("$binary" --version 2>/dev/null || true); fi
@@ -120,7 +230,7 @@ else
 fi
 case "$checksum" in "$digest"[[:space:]]*) ;; *) exit 42 ;; esac
 printf '%s\\n' 'JOKO_PHASE installing'
-if ! tar -xzf "$archive" -C "$staged_package" >/dev/null 2>&1; then
+if ! tar -xzf "$archive" --no-same-owner --no-same-permissions -C "$staged_package" >/dev/null 2>&1; then
   exit 43
 fi
 staged_binary="$staged_package/bin/codex"
@@ -136,17 +246,22 @@ new_moved=1
 printf '%s\\n' 'JOKO_PHASE validating'
 has_complete_package "$profile/${PACKAGE_PATH}" || exit 46
 [ "$("$binary" --version 2>/dev/null || true)" = "${REMOTE_CODEX_EXPECTED_VERSION_OUTPUT}" ] || exit 47
-printf '%s\\n' '${SENTINEL_VALUE}' > "$profile/.joko-runtime-ready-v1.tmp"
-mv "$profile/.joko-runtime-ready-v1.tmp" "$sentinel"
-printf '%s\\n' 'JOKO_PHASE complete'
-success=1`;
+sentinel_tmp=$(mktemp "$profile/.joko-runtime-ready-v1.tmp.XXXXXX")
+printf '%s\\n' '${SENTINEL_VALUE}' > "$sentinel_tmp"
+mv "$sentinel_tmp" "$sentinel"
+sentinel_tmp=""
+success=1
+printf '%s\\n' 'JOKO_PHASE complete'`;
 
 const UNINSTALL_SCRIPT = `set -eu
-home=\${HOME-}
-case "$home" in /*) ;; *) exit 20 ;; esac
-profile="$home/${REMOTE_CODEX_PROFILE_SUFFIX}"
-sentinel="$home/${REMOTE_CODEX_SENTINEL_SUFFIX}"
-[ ! -d "$profile/.joko-install-lock" ] || exit 73
+umask 077
+${PROFILE_CHECK}
+${PROFILE_LOCK}
+check_profile read
+[ "$profile_exists" -eq 1 ] || exit 0
+trap release_profile_lock EXIT
+trap 'exit 130' HUP INT TERM
+acquire_profile_lock
 rm -f "$sentinel"`;
 
 export type RemoteCodexInstallPhase = "probing" | "downloading" | "installing" | "validating" | "complete";
@@ -320,6 +435,8 @@ async function runRemoteCommand(
     const chunks: Buffer[] = [];
     let bytes = 0;
     let settled = false;
+    let exited = handle.exitCode !== null || handle.signalCode !== null;
+    let exitCode = handle.exitCode;
     const timer = setTimeout(() => fail(installationFault("The remote Codex command timed out.", true)), input.timeoutMs);
     timer.unref?.();
     const cleanup = (): void => {
@@ -327,6 +444,8 @@ async function runRemoteCommand(
       input.signal?.removeEventListener("abort", abort);
       input.signal?.removeEventListener("abort", onOpenAbort);
       handle.stdout.removeListener("data", onData);
+      handle.stdout.removeListener("end", complete);
+      handle.stderr.removeListener("end", complete);
       handle.stdout.removeListener("error", onStreamError);
       handle.stderr.removeListener("error", onStreamError);
       handle.stdin.removeListener("error", onStreamError);
@@ -341,6 +460,12 @@ async function runRemoteCommand(
     };
     const abort = (): void => fail(cancelledFault(true));
     const onStreamError = (): void => fail(installationFault("The remote Codex command stream failed.", true));
+    const complete = (): void => {
+      if (settled || !exited || !handle.stdout.readableEnded || !handle.stderr.readableEnded) return;
+      settled = true;
+      cleanup();
+      resolve(Object.freeze({ stdout: Buffer.concat(chunks, bytes), exitCode }));
+    };
     const onData = (chunk: Buffer | string): void => {
       const value = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
       bytes += value.byteLength;
@@ -357,16 +482,17 @@ async function runRemoteCommand(
     };
     input.signal?.addEventListener("abort", abort, { once: true });
     handle.stdout.on("data", onData);
+    handle.stdout.once("end", complete);
+    handle.stderr.once("end", complete);
     handle.stdout.once("error", onStreamError);
     handle.stderr.once("error", onStreamError);
     handle.stdin.once("error", onStreamError);
     handle.stderr.resume();
     handle.once("error", onStreamError);
-    handle.once("exit", (exitCode) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(Object.freeze({ stdout: Buffer.concat(chunks, bytes), exitCode }));
+    handle.once("exit", (code) => {
+      exited = true;
+      exitCode = code;
+      complete();
     });
     if (input.signal?.aborted) { abort(); return; }
     try { input.beforeInput?.(); }
@@ -377,11 +503,7 @@ async function runRemoteCommand(
       fail(installationFault("The remote Codex command stream failed.", true));
     }
     if (input.signal?.aborted) abort();
-    else if (handle.exitCode !== null) {
-      settled = true;
-      cleanup();
-      resolve(Object.freeze({ stdout: Buffer.concat(chunks, bytes), exitCode: handle.exitCode }));
-    }
+    else complete();
   });
 }
 
