@@ -47,6 +47,50 @@ describe("ObjectiveManager", () => {
     expect(inspect).not.toHaveBeenCalled(); expect(fixture.store.getObjective(fixture.sessionId).revision).toBe(current.revision);
   });
 
+  it("resumes a later quota wait when the first session cannot be inspected", async () => {
+    const { store, host, manager, sessionId } = createFixture();
+    const original = store.getSession(sessionId).descriptor;
+    const second = "second-objective";
+    store.createSession({ ...original, id: second, binding: { opaqueRef: "second-native", generation: 1 } });
+    for (const [id, updatedAt] of [[sessionId, 10], [second, 20]] as const) {
+      const saved = store.putObjective({ sessionId: id, text: "Continue the approved work" });
+      store.updateObjective({ sessionId: id, expectedRevision: saved.revision, expectedOwnerGeneration: saved.ownerGeneration,
+        status: "usage_limited", lastReason: "usage limit reached", usageResetAt: null, updatedAt });
+    }
+    const inspect = vi.fn(async (id: string, assertCurrent: () => void) => {
+      if (id === sessionId) throw new Error("Original task workspace is unavailable");
+      assertCurrent(); return true;
+    });
+    await manager.resumeRestoredQuota("a".repeat(64), inspect, () => {});
+    expect(inspect.mock.calls.map(([id]) => id)).toEqual([sessionId, second]);
+    expect(store.getObjective(sessionId).status).toBe("usage_limited");
+    expect(store.getObjective(second).status).toBe("active");
+    expect(host.admissions).toHaveLength(1);
+  });
+
+  it("checks the original caller after the quota query lock and resets rejections on a permitted update", async () => {
+    const { store, manager, sessionId } = createFixture();
+    const original = store.putObjective({ sessionId, text: "Original Objective" });
+    const limited = store.updateObjective({ sessionId, expectedRevision: original.revision, expectedOwnerGeneration: original.ownerGeneration,
+      status: "usage_limited", lastReason: "usage limit reached", dispatchRejections: 4 });
+    const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+    const checking = manager.resumeRestoredQuota("a".repeat(64), async () => {
+      entered.resolve(); await finish.promise; return false;
+    }, () => {});
+    await entered.promise;
+    let active = true;
+    const update = { sessionId, operationId: "replace-objective", text: "Updated Objective",
+      expectedRevision: limited.revision, expectedOwnerGeneration: limited.ownerGeneration,
+      assertCaller: () => { if (!active) throw new Error("Original caller retired"); } };
+    const denied = expect(manager.update(update)).rejects.toThrow("Original caller retired");
+    active = false; finish.resolve();
+    await checking; await denied;
+    expect(store.findOperation(update.operationId)).toBeUndefined();
+    expect(store.getObjective(sessionId).revision).toBe(limited.revision);
+    active = true;
+    await expect(manager.update(update)).resolves.toMatchObject({ status: "active", text: update.text, dispatchRejections: 0 });
+  });
+
   it("starts with default no-progress protection or explicitly unlimited turns without a second mutation", async () => {
     const fixture = createFixture();
     const defaults = await fixture.manager.set(setInput("default-limits", fixture));
@@ -202,6 +246,18 @@ describe("ObjectiveManager", () => {
       payload.type === "objective_lifecycle" && payload.action === "completed");
     expect(completions).toMatchObject([{ payload: { status: "complete", ownerGeneration: objective.ownerGeneration, turnsUsed: 1 } }]);
     expect(fixture.host.admissions).toHaveLength(1);
+  });
+
+  it("keeps the original Objective when an unanswered refinement appears on the first or a later turn", async () => {
+    const fixture = createFixture();
+    const original = await fixture.manager.set({ ...setInput("keep-original-objective", fixture), noProgressTurnLimit: null });
+    for (const index of [0, 1]) {
+      const pending = fixture.host.admissions[index]!;
+      makeRunning(fixture.store, pending);
+      settleRun(fixture.store, pending, "completed", verdict("continue", "Work remains", "A different Objective"));
+      await fixture.manager.onRunSettled({ sessionId: fixture.sessionId, runId: pending.runId, outcome: "completed" });
+      expect(fixture.store.getObjective(fixture.sessionId)).toMatchObject({ text: original.text, turnsUsed: index + 1 });
+    }
   });
 
   it("uses a new incarnation after clear so the old turn cannot replay or settle the rebuilt Objective", async () => {

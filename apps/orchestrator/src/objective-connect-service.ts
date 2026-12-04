@@ -20,6 +20,7 @@ import { fromProtoRevision, toProtoEntityVersion, toProtoTimestamp } from "./pro
 
 export interface ObjectiveRpcOwner {
   readonly connectionId: string;
+  readonly assertCurrent?: () => void;
 }
 
 export function createObjectiveConnectService(
@@ -30,6 +31,16 @@ export function createObjectiveConnectService(
   const owner = (): ObjectiveManager => {
     if (manager === undefined) throw new ConnectError("Objectives are unavailable.", Code.Unimplemented);
     return manager;
+  };
+  const captureCaller = (context: HandlerContext) => {
+    const original = authenticate(context);
+    return () => {
+      if (context.signal.aborted) throw new ConnectError("The Objective request was canceled.", Code.Canceled);
+      if (original.assertCurrent !== undefined) original.assertCurrent();
+      else if (authenticate(context).connectionId !== original.connectionId) {
+        throw new ConnectError("The original Objective connection changed.", Code.Unauthenticated);
+      }
+    };
   };
   return {
     getObjective: (request, context) => objectiveRpc(() => {
@@ -82,11 +93,12 @@ export function createObjectiveConnectService(
     },
 
     setObjective: async (request, context) => objectiveRpc(async () => {
-      authenticate(context);
+      const assertCaller = captureCaller(context);
       const limits = request.limits;
       const objective = await owner().set({
         operationId: request.requestId,
         sessionId: request.sessionId,
+        assertCaller,
         text: request.text,
         ...(limits?.tokenBudget === undefined ? {} : { tokenBudget: safeNumber(limits.tokenBudget, "limits.token_budget") }),
         ...(limits?.maximumTurns === undefined ? {} : { maximumTurns: limits.maximumTurns }),
@@ -99,10 +111,11 @@ export function createObjectiveConnectService(
     }),
 
     updateObjective: async (request, context) => objectiveRpc(async () => {
-      authenticate(context);
+      const assertCaller = captureCaller(context);
       const objective = await owner().update({
         operationId: request.requestId,
         sessionId: request.sessionId,
+        assertCaller,
         expectedRevision: fromProtoRevision(request.expectedRevision, "expected_revision"),
         expectedOwnerGeneration: safeNumber(request.expectedOwnerGeneration, "expected_owner_generation"),
         ...(request.text === undefined ? {} : { text: request.text }),
@@ -114,10 +127,11 @@ export function createObjectiveConnectService(
     }),
 
     pauseObjective: async (request, context) => objectiveRpc(async () => {
-      authenticate(context);
+      const assertCaller = captureCaller(context);
       const objective = await owner().pause({
         operationId: request.requestId,
         sessionId: request.sessionId,
+        assertCaller,
         expectedRevision: fromProtoRevision(request.expectedRevision, "expected_revision"),
         expectedOwnerGeneration: safeNumber(request.expectedOwnerGeneration, "expected_owner_generation"),
         ...(request.reason.trim() === "" ? {} : { reason: request.reason })
@@ -126,10 +140,11 @@ export function createObjectiveConnectService(
     }),
 
     resumeObjective: async (request, context) => objectiveRpc(async () => {
-      authenticate(context);
+      const assertCaller = captureCaller(context);
       const objective = await owner().resume({
         operationId: request.requestId,
         sessionId: request.sessionId,
+        assertCaller,
         expectedRevision: fromProtoRevision(request.expectedRevision, "expected_revision"),
         expectedOwnerGeneration: safeNumber(request.expectedOwnerGeneration, "expected_owner_generation")
       });
@@ -137,10 +152,11 @@ export function createObjectiveConnectService(
     }),
 
     clearObjective: async (request, context) => objectiveRpc(async () => {
-      authenticate(context);
+      const assertCaller = captureCaller(context);
       await owner().clear({
         operationId: request.requestId,
         sessionId: request.sessionId,
+        assertCaller,
         expectedRevision: fromProtoRevision(request.expectedRevision, "expected_revision"),
         expectedOwnerGeneration: safeNumber(request.expectedOwnerGeneration, "expected_owner_generation")
       });

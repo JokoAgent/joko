@@ -5,6 +5,7 @@ import {
   InvalidStateTransitionError,
   RevisionConflictError,
   StaleGenerationError,
+  StoreClosedError,
   StoreError,
   type ObjectiveLimits,
   type ObjectiveRecord,
@@ -56,13 +57,10 @@ export interface SetObjectiveInput extends Omit<ObjectiveLimits, "noProgressTurn
   readonly text: string;
   readonly expectedSessionGeneration?: number;
   readonly noProgressTurnLimit?: number | null;
+  readonly assertCaller?: () => void;
 }
 
-export interface UpdateObjectiveMutationInput {
-  readonly operationId: string;
-  readonly sessionId: string;
-  readonly expectedRevision: bigint;
-  readonly expectedOwnerGeneration: number;
+export interface UpdateObjectiveMutationInput extends ObjectiveFenceInput {
   readonly text?: string;
   readonly tokenBudget?: number | null;
   readonly maximumTurns?: number | null;
@@ -74,6 +72,7 @@ export interface ObjectiveFenceInput {
   readonly sessionId: string;
   readonly expectedRevision: bigint;
   readonly expectedOwnerGeneration: number;
+  readonly assertCaller?: () => void;
 }
 
 export interface PauseObjectiveInput extends ObjectiveFenceInput {
@@ -162,6 +161,7 @@ export class ObjectiveManager {
     let abortRunId: string | undefined;
     await this.#withLock(input.sessionId, async () => {
       this.#assertOpen();
+      input.assertCaller?.();
       const inherit = input.tokenBudget === undefined && input.maximumTurns === undefined && input.noProgressTurnLimit === undefined;
       const original = this.#store.findOperation(input.operationId);
       const legacy = original?.kind === "set_objective" && original.body !== null && typeof original.body === "object"
@@ -240,6 +240,7 @@ export class ObjectiveManager {
     let abortRunId: string | undefined;
     await this.#withLock(input.sessionId, async () => {
       this.#assertOpen();
+      input.assertCaller?.();
       const execution = this.#store.runOperation(
         {
           id: input.operationId,
@@ -285,6 +286,7 @@ export class ObjectiveManager {
                 : {}),
             ...(limitTransition.status === "usage_limited" ? {} : { usageResetAt: null }),
             ...(limitTransition.resetNoProgress ? { noProgressTurns: 0 } : {}),
+            ...(current.status !== "active" && limitTransition.status === "active" && !pending.unknown ? { dispatchRejections: 0 } : {}),
             advanceOwnerGeneration: true,
             ...(clearsAfterKnownCancellation(pending) ? { clearPending: true } : {}),
             updatedAt: this.#now()
@@ -308,6 +310,7 @@ export class ObjectiveManager {
   async pause(input: PauseObjectiveInput): Promise<ObjectiveRecord> {
     await this.#withLock(input.sessionId, async () => {
       this.#assertOpen();
+      input.assertCaller?.();
       this.#store.runOperation(
         {
           id: input.operationId,
@@ -351,6 +354,7 @@ export class ObjectiveManager {
   async resume(input: ObjectiveFenceInput): Promise<ObjectiveRecord> {
     await this.#withLock(input.sessionId, async () => {
       this.#assertOpen();
+      input.assertCaller?.();
       this.#store.runOperation(
         {
           id: input.operationId,
@@ -396,6 +400,10 @@ export class ObjectiveManager {
   /** Resume only an existing quota wait after its actual local account recovers. */
   async resumeRestoredQuota(accountKey: string,
     isRestored: (sessionId: string, assertCurrent: () => void) => Promise<boolean>, assertAccountCurrent: () => void): Promise<void> {
+    const skipChangedSession = (error: unknown) => {
+      this.#assertOpen(); assertAccountCurrent();
+      if (error instanceof StoreClosedError) throw error;
+    };
     for (const candidate of this.#store.listObjectives(["usage_limited"])) {
       let resumed = false;
       await this.#withLock(candidate.sessionId, async () => {
@@ -423,10 +431,11 @@ export class ObjectiveManager {
           appendObjectiveLifecycle(store, updated, "resumed", this.#now(), updated.lastReason); return { sessionId: current.sessionId };
         });
         resumed = true;
-      });
+      }).catch(skipChangedSession);
       if (resumed) {
         this.#cancelUsageTimer(candidate.sessionId); this.#publish(candidate.sessionId);
-        assertAccountCurrent(); await this.#kick(candidate.sessionId, true);
+        assertAccountCurrent();
+        await this.#kick(candidate.sessionId, true).catch(skipChangedSession);
       }
     }
   }
@@ -435,6 +444,7 @@ export class ObjectiveManager {
     let abortRunId: string | undefined;
     await this.#withLock(input.sessionId, async () => {
       this.#assertOpen();
+      input.assertCaller?.();
       const execution = this.#store.runOperation(
         {
           id: input.operationId,
@@ -679,8 +689,9 @@ export class ObjectiveManager {
     }
 
     const refinedObjective = safeRefinedObjective(verdict?.refinedObjective);
-    const clarifiedCompletion = status === "complete" && turnsUsed === 1 && refinedObjective !== undefined
-      && matchesCompletedClaudeClarification(this.#store, current, evidence.resolvedInteractionIds, refinedObjective);
+    const approvedRefinement = turnsUsed === 1 && refinedObjective !== undefined && (status === "active" || status === "complete")
+      && matchesObjectiveClarification(this.#store, current, evidence.resolvedInteractionIds, refinedObjective, status === "complete")
+      ? refinedObjective : undefined;
     let updated!: ObjectiveRecord;
     this.#store.transaction((store) => {
       updated = store.updateObjective({
@@ -694,9 +705,7 @@ export class ObjectiveManager {
         noProgressTurns,
         dispatchRejections,
         lastReason: reason === null ? null : safeObjectiveReason(reason, "objective turn settled"),
-        ...((status === "active" || clarifiedCompletion) && refinedObjective !== undefined
-          ? { text: refinedObjective }
-          : {}),
+        ...(approvedRefinement === undefined ? {} : { text: approvedRefinement }),
         clearPending: true,
         updatedAt: this.#now()
       });
@@ -1172,11 +1181,13 @@ function readTurnEvidence(store: OperationalStore, sessionId: string, run: Store
   };
 }
 
-function matchesCompletedClaudeClarification(store: OperationalStore, objective: ObjectiveRecord,
-  interactionIds: readonly string[], refinedObjective: string): boolean {
+function matchesObjectiveClarification(store: OperationalStore, objective: ObjectiveRecord,
+  interactionIds: readonly string[], refinedObjective: string, completing: boolean): boolean {
   if (interactionIds.length !== 1) return false;
-  const session = store.getSession(objective.sessionId).descriptor;
-  if (session.remoteWorkspace !== undefined || store.getBackend(session.backendId).descriptor.adapterKind !== "claude-agent-sdk-stdio") return false;
+  if (completing) {
+    const session = store.getSession(objective.sessionId).descriptor;
+    if (session.remoteWorkspace !== undefined || store.getBackend(session.backendId).descriptor.adapterKind !== "claude-agent-sdk-stdio") return false;
+  }
   const interaction = store.findInteraction(interactionIds[0]!);
   if (interaction?.status !== "resolved" || interaction.sessionId !== objective.sessionId || interaction.runId !== objective.pendingRunId
     || interaction.attemptId !== objective.pendingAttemptId || interaction.generation !== objective.sessionGeneration
