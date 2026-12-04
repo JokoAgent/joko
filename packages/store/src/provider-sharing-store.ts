@@ -128,13 +128,18 @@ export class ProviderSharingStore {
       if (action === "reject") return this.setRequest(request, "rejected");
       const previous = share.members.findLast(row => row.homeServerId === request.homeServerId);
       if (share.members.some(row => row.homeServerId === request.homeServerId && ["active", "paused"].includes(row.status))) throw new ProviderSharingStoreError("ALREADY_MEMBER");
+      const id = identity(memberId);
+      if (share.members.some(row => row.id === id)
+        || this.store.findSetting("service", SCOPE, `member-index:${request.credentialDigest}`)
+        || this.list().some(row => row.members.some(member => member.credentialDigest === request.credentialDigest))) {
+        throw new ProviderSharingStoreError("INVALID");
+      }
       // A new approval is a new membership. Its onward person key must never
       // adopt an original issuer's decision for a removed membership.
-      const member: ProviderSharingMemberRecord = { id: identity(memberId), generation: 1,
+      const member: ProviderSharingMemberRecord = { id, generation: 1,
         incarnation: (previous?.incarnation ?? 0) + 1, homeServerId: request.homeServerId, person: request.person, status: "active",
         credentialDigest: request.credentialDigest, devices: [request.deviceId], joinedAt: this.now() };
-      this.pruneReshares(share.id, member.id);
-      this.save({ ...share, members: [...share.members.filter(row => row.id !== member.id), member] });
+      this.save({ ...share, members: [...share.members, member] });
       this.put(`member-index:${member.credentialDigest}`, { format: 1, shareId: share.id, memberId: member.id });
       return this.setRequest({ ...request, memberId: member.id }, "approved");
     });
@@ -170,7 +175,12 @@ export class ProviderSharingStore {
       if (!member || member.generation !== generation) throw new ProviderSharingStoreError("STALE");
       if (member.status === status) return share;
       if (["removed", "left"].includes(member.status)) throw new ProviderSharingStoreError("DENIED");
-      if (["removed", "left"].includes(status)) this.pruneReshares(share.id, member.id);
+      if (["removed", "left"].includes(status)) {
+        this.pruneReshares(share.id, member.id);
+        const key = `member-index:${member.credentialDigest}`;
+        const index = this.store.findSetting<{ shareId: string; memberId: string }>("service", SCOPE, key)?.value;
+        if (index?.shareId === share.id && index.memberId === member.id) this.store.deleteSetting("service", SCOPE, key);
+      }
       return this.save({ ...share, members: share.members.map(row => row.id === member.id ? { ...row, generation: row.generation + 1, status } : row) });
     });
   }

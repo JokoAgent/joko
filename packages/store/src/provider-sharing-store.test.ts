@@ -7,10 +7,30 @@ function setup() {
   const database = new OperationalStore(":memory:"); let now = 1_000_000;
   const store = new ProviderSharingStore(database, () => now), person = { name: "Owner", avatarUrl: null };
   const issue = (key: string) => store.issue({ shareId: `share-${key}`, backendId: "native", providerId: "provider", providerName: "Provider", owner: person, linkDigest: hash(key) });
-  const apply = (key: string, home = "recipient-home") => store.apply({ id: `request-${key}`, linkDigest: hash(key), homeServerId: home, deviceId: "recipient-device",
-    person: { name: "Recipient", avatarUrl: null }, requestDigest: hash(`request-${key}`), credentialDigest: hash(`member-${key}`), pairingCode: "0123" }, "issuer-home");
+  const apply = (key: string, home = "recipient-home", credentialDigest = hash(`member-${key}`)) => store.apply({ id: `request-${key}`, linkDigest: hash(key), homeServerId: home, deviceId: "recipient-device",
+    person: { name: "Recipient", avatarUrl: null }, requestDigest: hash(`request-${key}`), credentialDigest, pairingCode: "0123" }, "issuer-home");
   return { database, store, issue, apply, advance: (ms: number) => { now += ms; } };
 }
+
+it("keeps credential and member indexes pinned through another approval and retirement", () => {
+  const s = setup();
+  try {
+    const { share } = s.issue("first"), original = s.apply("first");
+    s.store.decide(original.id, "approve", "member-first");
+    s.issue("next");
+    const next = s.apply("next", "second-home");
+    expect(() => s.store.decide(next.id, "approve", "member-first")).toThrow();
+    expect(s.store.request(next.id).status).toBe("pending");
+    s.issue("same-credential");
+    const repeated = s.apply("same-credential", "third-home", original.credentialDigest);
+    expect(() => s.store.decide(repeated.id, "approve", "member-third")).toThrow();
+    expect(s.store.lookupCredential(original.credentialDigest).member.id).toBe("member-first");
+    s.store.setMember(share.id, "member-first", 1, "removed");
+    expect(s.database.findSetting("service", "provider-sharing.host.v1", `member-index:${original.credentialDigest}`)).toBeUndefined();
+    expect(() => s.store.decide(repeated.id, "approve", "member-third")).toThrow();
+    expect(s.store.decide(next.id, "approve", "member-second").status).toBe("approved");
+  } finally { s.database.close(); }
+});
 it("persists member model selections without widening empty or malformed grants", () => {
   const s = setup(); try {
     const { share } = s.issue("models"), request = s.apply("models"); s.store.decide(request.id, "approve", "member");
