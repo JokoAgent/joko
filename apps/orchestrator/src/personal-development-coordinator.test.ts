@@ -163,8 +163,15 @@ describe("personal development Session authority", () => {
     const directory = join(f.root, "worktrees", "source-uses", lease.leaseId), ownFile = join(directory, `${retained.receipt.id}.json`);
     await expect(lstat(ownFile)).resolves.toBeDefined();
     expect(JSON.parse(await readFile(ownFile, "utf8"))).toEqual(retained.receipt);
+    const backend = f.store.getBackend(f.adapter.id).descriptor;
+    const reservation = f.store.reserveBackendInstanceGeneration({ backendId: backend.id, adapterKind: backend.adapterKind });
+    f.store.publishBackendInstanceDescriptor({ descriptor: { ...backend, instanceGeneration: reservation.generation },
+      expectedCurrentGeneration: backend.instanceGeneration });
+    expect(f.store.getBackend(backend.id).descriptor.instanceGeneration).toBeGreaterThan(backend.instanceGeneration);
     const restarted = createPersonalDevelopmentWorktreeAuthority({ store: f.store, worktrees: f.worktrees,
       ownerId: personalDevelopmentOwnerIdentity(join(f.root, "personal")), sourceRoot: join(f.root, "personal", "source") });
+    await expect(restarted.assertCurrent(lease)).rejects.toMatchObject({ code: "OWNER_CHANGED" });
+    expect(await restarted.reconcileRetiredUses({ operationId: "unknown-source-command", commandIds: [] })).toBe("unknown");
     expect(await restarted.reconcileRetiredUses({ operationId: "another-command", commandIds: ["known-command"] })).toBe("retired");
     await expect(lstat(ownFile)).resolves.toBeDefined();
     await expect(releaseRetiredWorktreeSourceUse({ ...foreign.receipt!, ownerId: retained.receipt.ownerId })).rejects.toMatchObject({ code: "SESSION_CONFLICT" });
