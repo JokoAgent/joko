@@ -435,7 +435,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-model-discovery.test.ts src/credential-manager.test.ts -t 'Anthropic|reviews only models observed' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/catalog-pages.log"
-      - name: Check group image saves, routine edits, Telegram offsets and Claude output tails
+      - name: Check group images, routine edits, Telegram offsets and Claude account and output recovery
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
@@ -444,7 +444,7 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnerRoutineDialog.test.tsx 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/routine-dialog.log"
           pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/telegram/transport.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/telegram-offsets.log"
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/messaging.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/telegram-restart.log"
-          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/background-task-output.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/claude-output.log"
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/background-task-output.test.ts src/oauth-account.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/claude-output.log"
       - name: Check Discord session expiry, buffered messages and interaction receipts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

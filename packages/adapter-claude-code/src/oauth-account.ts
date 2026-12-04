@@ -166,17 +166,12 @@ export class ClaudeCodeOAuthAccount {
   }
 
   async readAccount(refreshToken = false): Promise<ClaudeCodeAccountSnapshot> {
+    const generation = this.#generation;
     const serialized = await this.#credentials.readSerialized();
-    if (this.#revoking || this.#disposed) {
-      return {
-        authenticated: false,
-        authenticationState: this.#disposed ? "signed_out" : "pending",
-        ownsCredential: serialized !== undefined
-      };
-    }
-    if (this.#activeLogin !== undefined) {
-      return { authenticated: false, authenticationState: "pending", ownsCredential: serialized !== undefined };
-    }
+    const inactive = (ownsCredential = generation === this.#generation && serialized !== undefined): ClaudeCodeAccountSnapshot => ({ authenticated: false,
+      authenticationState: !this.#disposed && (this.#revoking || this.#activeLogin !== undefined) ? "pending" : "signed_out",
+      ownsCredential });
+    if (!this.#isCurrentCredentialOwner(generation)) return inactive();
     if (serialized === undefined) {
       return {
         authenticated: false,
@@ -195,15 +190,10 @@ export class ClaudeCodeOAuthAccount {
     if (shouldRefresh) {
       try {
         const refreshed = await this.#refresh(serialized, credential);
-        if (refreshed !== undefined) credential = refreshed;
-      } catch {
-        const authenticated = credential.expiresAt > this.#now();
-        return {
-          authenticated,
-          authenticationState: authenticated ? "authenticated" : "expired",
-          ownsCredential: true
-        };
-      }
+        if (refreshed === undefined) return inactive(false);
+        credential = refreshed;
+      } catch { /* The same credential remains usable until its actual expiry. */ }
+      if (!this.#isCurrentCredentialOwner(generation)) return inactive();
     }
     const authenticated = credential.expiresAt > this.#now();
     return {
@@ -304,9 +294,9 @@ export class ClaudeCodeOAuthAccount {
   /** Private cache owner; never projects an account identifier or credential digest. */
   async readUsageIdentity(): Promise<string | undefined> {
     const generation = this.#generation;
-    if (this.#revoking || this.#disposed || this.#activeLogin !== undefined) return undefined;
+    if (!this.#isCurrentCredentialOwner(generation)) return undefined;
     const serialized = await this.#credentials.readSerialized();
-    if (serialized === undefined || generation !== this.#generation || this.#revoking || this.#disposed) return undefined;
+    if (serialized === undefined || !this.#isCurrentCredentialOwner(generation)) return undefined;
     const credential = parseCredential(serialized);
     if (credential.expiresAt <= this.#now()) return undefined;
     if (this.#usageIdentity?.serialized !== serialized || this.#usageIdentity.generation !== generation) {
@@ -348,6 +338,7 @@ export class ClaudeCodeOAuthAccount {
         const committed = revisionOf();
         if (!committed || await this.#credentials.readSerialized() !== value || revisionOf() !== committed) throw new Error("The native subscription changed.");
         revision = committed; observe();
+        this.#retainUsageIdentity(generation, original, value);
       });
     }
     observe();
@@ -674,8 +665,8 @@ export class ClaudeCodeOAuthAccount {
     credential: OAuthCredential,
     signal?: AbortSignal
   ): Promise<OAuthCredential | undefined> {
-    if (this.#revoking || this.#disposed) return undefined;
     const generation = this.#generation;
+    if (!this.#isCurrentCredentialOwner(generation)) return undefined;
     const key = createHash("sha256")
       .update(`${generation}\0${credential.refreshToken}`, "utf8")
       .digest("base64url");
@@ -696,6 +687,17 @@ export class ClaudeCodeOAuthAccount {
     credential: OAuthCredential,
     generation: number
   ): Promise<OAuthCredential | undefined> {
+    const initial = await this.#readRefreshCredential(generation);
+    if (initial === undefined || !this.#isCurrentCredentialOwner(generation)) return undefined;
+    if (!sameTokenIdentity(initial.credential, credential)) {
+      if (credential.subscriptionPrincipal && initial.credential.subscriptionPrincipal === credential.subscriptionPrincipal) {
+        this.#retainUsageIdentity(generation, serialized, initial.serialized);
+      }
+      return initial.credential;
+    }
+    if (compatiblePrincipals(credential, initial.credential)) this.#retainUsageIdentity(generation, serialized, initial.serialized);
+    serialized = initial.serialized;
+    credential = { ...initial.credential, subscriptionPrincipal: initial.credential.subscriptionPrincipal ?? credential.subscriptionPrincipal };
     const bounded = boundedAbort(undefined, this.#refreshTimeoutMs);
     let token: TokenResponse;
     try {
@@ -712,7 +714,17 @@ export class ClaudeCodeOAuthAccount {
         }),
         signal: bounded.signal
       });
-      if (!response.ok) throw new Error("The OAuth credential could not be refreshed.");
+      if (!response.ok) {
+        const latest = await this.#readRefreshCredential(generation);
+        if (latest === undefined || !this.#isCurrentCredentialOwner(generation)) return undefined;
+        if (!sameTokenIdentity(latest.credential, credential)) {
+          if (credential.subscriptionPrincipal && latest.credential.subscriptionPrincipal === credential.subscriptionPrincipal) {
+            this.#retainUsageIdentity(generation, serialized, latest.serialized);
+          }
+          return latest.credential;
+        }
+        throw new Error("The OAuth credential could not be refreshed.");
+      }
       token = parseTokenResponse(await readJsonResponse(response), this.#now());
     } finally {
       bounded.dispose();
@@ -724,6 +736,7 @@ export class ClaudeCodeOAuthAccount {
       refreshToken: token.refreshToken ?? credential.refreshToken,
       expiresAt: token.expiresAt,
       scopes: token.scopes ?? credential.scopes,
+      subscriptionPrincipal: credential.subscriptionPrincipal,
       subscriptionType: credential.subscriptionType,
       rateLimitTier: credential.rateLimitTier
     };
@@ -734,16 +747,22 @@ export class ClaudeCodeOAuthAccount {
     } | undefined> => {
       let expected = serialized;
       let candidate = refreshed;
-      while (generation === this.#generation && !this.#revoking && !this.#disposed) {
-        const current = await this.#credentials.readSerialized();
-        if (current === undefined) return undefined;
-        if (current !== expected) {
-          const latest = parseCredential(current);
-          this.#rememberCredentialSecrets(latest);
-          if (!sameTokenIdentity(latest, credential)) return { credential: latest };
-          expected = current;
+      while (this.#isCurrentCredentialOwner(generation)) {
+        const current = await this.#readRefreshCredential(generation);
+        if (current === undefined || !this.#isCurrentCredentialOwner(generation)) return undefined;
+        if (current.serialized !== expected) {
+          const latest = current.credential;
+          if (!sameTokenIdentity(latest, credential)) {
+            if (credential.subscriptionPrincipal && latest.subscriptionPrincipal === credential.subscriptionPrincipal) {
+              this.#retainUsageIdentity(generation, expected, current.serialized);
+            }
+            return { credential: latest };
+          }
+          if (compatiblePrincipals(candidate, latest)) this.#retainUsageIdentity(generation, expected, current.serialized);
+          expected = current.serialized;
           candidate = {
             ...refreshed,
+            subscriptionPrincipal: latest.subscriptionPrincipal ?? credential.subscriptionPrincipal,
             subscriptionType: latest.subscriptionType,
             rateLimitTier: latest.rateLimitTier
           };
@@ -754,7 +773,8 @@ export class ClaudeCodeOAuthAccount {
           value: candidateSerialized,
           expiresAt: candidate.expiresAt
         });
-        if (written && generation === this.#generation && !this.#revoking && !this.#disposed) {
+        if (written && this.#isCurrentCredentialOwner(generation)) {
+          this.#retainUsageIdentity(generation, expected, candidateSerialized);
           return { credential: candidate, committedSerialized: candidateSerialized };
         }
       }
@@ -771,31 +791,55 @@ export class ClaudeCodeOAuthAccount {
     return result?.credential;
   }
 
+  #isCurrentCredentialOwner(generation: number): boolean {
+    return generation === this.#generation && !this.#revoking && !this.#disposed && this.#activeLogin === undefined;
+  }
+
+  async #readRefreshCredential(generation: number): Promise<{ serialized: string; credential: OAuthCredential } | undefined> {
+    const serialized = await this.#credentials.readSerialized();
+    if (serialized === undefined || !this.#isCurrentCredentialOwner(generation)) return undefined;
+    try {
+      const credential = parseCredential(serialized);
+      this.#rememberCredentialSecrets(credential);
+      return { serialized, credential };
+    } catch { return undefined; }
+  }
+
+  #retainUsageIdentity(generation: number, before: string, after: string): void {
+    const usage = this.#usageIdentity;
+    if (usage?.generation === generation && usage.serialized === before) this.#usageIdentity = { ...usage, serialized: after };
+  }
+
   async #backfillSubscriptionProfile(
     serialized: string,
     credential: OAuthCredential,
     generation: number
   ): Promise<void> {
+    const ownsProfile = () => generation === this.#generation && !this.#revoking && !this.#disposed
+      && (this.#activeLogin === undefined || this.#activeLogin.terminal === "completed");
     const profile = await this.#readSubscriptionProfile(credential.accessToken);
-    if (profile === undefined || generation !== this.#generation || this.#revoking || this.#disposed) return;
+    if (profile === undefined || !ownsProfile()) return;
     const updated: OAuthCredential = {
       ...credential,
       subscriptionType: profile.subscriptionType ?? credential.subscriptionType,
       rateLimitTier: profile.rateLimitTier ?? credential.rateLimitTier,
-      subscriptionPrincipal: profile.subscriptionPrincipal
+      subscriptionPrincipal: profile.subscriptionPrincipal ?? credential.subscriptionPrincipal
     };
     if (updated.subscriptionType === credential.subscriptionType
       && updated.rateLimitTier === credential.rateLimitTier && updated.subscriptionPrincipal === credential.subscriptionPrincipal) return;
     const nextSerialized = serializeCredential(updated);
     await this.#mutate(async () => {
-      if (generation !== this.#generation || this.#revoking || this.#disposed) return;
+      if (!ownsProfile()) return;
       const current = await this.#credentials.readSerialized();
-      if (current !== serialized) return;
-      await this.#credentials.compareAndSet({
+      if (current !== serialized || !ownsProfile()) return;
+      const written = await this.#credentials.compareAndSet({
         expected: serialized,
         value: nextSerialized,
         expiresAt: updated.expiresAt
       });
+      if (written && ownsProfile() && compatiblePrincipals(credential, updated)) {
+        this.#retainUsageIdentity(generation, serialized, nextSerialized);
+      }
     });
   }
 
@@ -1059,6 +1103,10 @@ function serializeCredential(credential: OAuthCredential): string {
 
 function sameTokenIdentity(left: OAuthCredential, right: OAuthCredential): boolean {
   return left.accessToken === right.accessToken && left.refreshToken === right.refreshToken;
+}
+
+function compatiblePrincipals(left: OAuthCredential, right: OAuthCredential): boolean {
+  return left.subscriptionPrincipal === undefined || right.subscriptionPrincipal === undefined || left.subscriptionPrincipal === right.subscriptionPrincipal;
 }
 
 function parseTokenResponse(value: unknown, now: number): TokenResponse {
