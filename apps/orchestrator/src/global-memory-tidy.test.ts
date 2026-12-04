@@ -84,3 +84,21 @@ it("fences an in-flight manual request when the original paired connection is re
   await expect(s.runtime.manual("original-grant", s.owner, {})).rejects.toThrow();
   expect(apply).not.toHaveBeenCalled(); expect(s.store.getOperation("original-grant").status).toBe("failed");
 });
+
+it("keeps committed Partner attribution and its watermark when a later Partner fails", async () => {
+  const s = setup();
+  s.inputs.push(s.home("a", { prepare: async () => ({ input: {}, apply: async () => {
+    s.store.setSetting("service", "test-memory", "a", { applied: true }); return 1;
+  } }) }), s.home("b", { prepare: async () => ({ input: {}, apply: async () => { throw new Error("Second Home changed"); } }) }));
+  s.infer.mockResolvedValueOnce(JSON.stringify({ summary: "Review both Homes", partners: ["a", "b"].map(id => ({ id,
+    memories: [{ action: "remove", id: "entry", reason: "Duplicate" }], skills: [] })) }));
+  const result = await s.runtime.manual("partial-tidy", s.owner, {});
+  expect(result.value.globalMemoryTidy).toMatchObject({ outcome: "error", touchedPartners: ["a"] });
+  expect(s.store.findSetting("service", "test-memory", "a")?.value).toEqual({ applied: true });
+  expect(s.runtime.status().lastResult).toEqual(result.value.globalMemoryTidy);
+  expect((await s.runtime.manual("partial-tidy", s.owner, {})).value).toEqual(result.value);
+  s.infer.mockResolvedValueOnce("invalid plan");
+  const next = await s.runtime.manual("failed-before-any-home", s.owner, {});
+  expect(next.value.globalMemoryTidy).toMatchObject({ outcome: "error", touchedPartners: [] });
+  expect(s.homes.mock.calls.at(-1)?.[1]).toEqual({ a: { targetId: "home-a", reviewedAt: s.now(), filesSince: s.now() } });
+});
