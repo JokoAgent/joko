@@ -71,12 +71,13 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
   } | undefined>(undefined);
   const queueItemsId = useId();
   const ordered = [...items].sort((left, right) => left.ordinal - right.ordinal || left.createdAt - right.createdAt);
-  const latest = useRef({ ordered, runAction });
-  latest.current = { ordered, runAction };
+  const sessionAccess = controller.state.sessionAccess;
+  const latest = useRef({ ordered, runAction, attachmentPolicy, supportedDispositions, sessionAccess });
+  latest.current = { ordered, runAction, attachmentPolicy, supportedDispositions, sessionAccess };
   const queueWindow = composerQueueWindow(ordered, expanded);
   const unknown = ordered.some((item) => item.state === "dispatchUnknown");
   const paused = control?.state === "paused";
-  const guest = controller.state.sessionAccess?.role === "guest";
+  const guest = sessionAccess?.role === "guest";
   const interactionLocked = control?.interactionLocked === true && dragLockRef.current === undefined;
   useLayoutEffect(() => {
     const target = restoreEditorFocusRef.current;
@@ -156,14 +157,21 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
     if (promise === undefined) return;
     void promise.then(() => {
       if (!owner.active || ownerRef.current !== owner || editLockRef.current !== lock) { void releaseLease(lease).catch(() => undefined); return; }
-      setEditingId(item.id);
+      const current = latest.current;
+      const queued = current.ordered.find(candidate => candidate.id === item.id);
+      if (queued === undefined || queued.sessionId !== sessionId || queued.source !== "user" || queued.state !== "accepted"
+        || !current.supportedDispositions.includes(queued.mode) || !canEditSharedQueueItem(current.sessionAccess, queued)) {
+        void releaseEditLock(lock).catch(() => undefined);
+        return;
+      }
+      setEditingId(queued.id);
       editTransactionRef.current = undefined;
-      setEditingDraft(queueItemEditProjection(item));
-      if (!guest && attachmentPolicy !== undefined) {
-        const original = item.attachments ?? [];
+      setEditingDraft(queueItemEditProjection(queued));
+      if (current.sessionAccess?.role !== "guest" && current.attachmentPolicy !== undefined) {
+        const original = queued.attachments ?? [];
         setEditingAttachments({
-          revision: item.revision,
-          generation: item.generation,
+          revision: queued.revision,
+          generation: queued.generation,
           original,
           retainedIndices: original.map((_file, index) => index),
           added: [],

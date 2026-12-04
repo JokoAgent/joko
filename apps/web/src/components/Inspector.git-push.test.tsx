@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
-import type { SessionView, WorkspaceChangeSetView, WorkspaceDiffImageView, WorkspaceDiffView, WorkspaceFilePreviewView, WorkspaceGitPushResultView, WorkspaceView } from "../model.js";
+import type { SessionView, WorkspaceChangeSetView, WorkspaceDiffImageView, WorkspaceDiffView, WorkspaceFilePreviewView, WorkspaceGitPushResultView, WorkspaceRewindPreviewView, WorkspaceView } from "../model.js";
 import { ChangesPanel } from "./Inspector.js";
 
 const roots: Root[] = [];
@@ -153,6 +153,66 @@ describe("Inspector Git push destinations", () => {
     expect(view.api.pushWorkspaceBranch).not.toHaveBeenCalled();
   });
 
+  it("does not paint an earlier reload after changing the Review source", async () => {
+    const view = await mount();
+    const file = (path: string, source: "staged" | "unstaged") =>
+      ({ path, source, status: "modified" as const, binary: false, text: "", hunks: [] });
+    let oldReload!: (value: WorkspaceDiffView) => void;
+    view.api.getWorkspaceDiff.mockClear();
+    view.api.getWorkspaceDiff.mockResolvedValueOnce(diff)
+      .mockReturnValueOnce(new Promise(resolve => { oldReload = resolve; }))
+      .mockResolvedValue({ ...diff, source: "staged", files: [file("current-stage.txt", "staged")] });
+    await act(async () => button(view.host, "workspace.reviewPush").click());
+    await vi.waitFor(() => expect(view.api.getWorkspaceDiff).toHaveBeenCalledTimes(2));
+    await act(async () => view.host.querySelector<HTMLButtonElement>('[aria-label="workspace.reviewSource"]')!.click());
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find(option => option.textContent === "workspace.reviewSourceStaged")!.click());
+    await act(async () => oldReload({ ...diff, files: [file("retired-unstaged.txt", "unstaged")] }));
+    await view.flush();
+    expect(view.host.textContent).toContain("current-stage.txt");
+    expect(view.host.textContent).not.toContain("retired-unstaged.txt");
+  });
+
+  it("preserves the next commit message typed while the current commit is pending", async () => {
+    const view = await mount(diff, true);
+    const field = view.host.querySelector("textarea")!;
+    const type = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    let finish!: () => void;
+    view.api.commitWorkspaceDiff.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(undefined); }));
+    await type("First commit");
+    await act(async () => button(view.host, "workspace.reviewCommit").click());
+    await vi.waitFor(() => expect(view.api.commitWorkspaceDiff).toHaveBeenCalledOnce());
+    await type("Draft for the next commit");
+    await act(async () => finish());
+    await view.flush();
+    expect(field.value).toBe("Draft for the next commit");
+    expect(view.api.commitWorkspaceDiff).toHaveBeenCalledWith("workspace", expect.objectContaining({ message: "First commit" }));
+  });
+
+  it.each([false, true])("discards a late restore preview (latest preview dismissed=%s)", async dismissed => {
+    const changeSet = (id: string, capturedAt: number): WorkspaceChangeSetView =>
+      ({ id, runId: id, turnId: id, changeCount: 1, changes: [], completeBaseline: true, gaps: [], capturedAt });
+    const view = await mount(diff, false, false, [changeSet("first", 2), changeSet("second", 1)], true);
+    const preview = (id: string): WorkspaceRewindPreviewView => ({ id: `preview-${id}`, changeSetId: id, safety: "requiresConfirmation",
+      inversePaths: [`${id}.txt`], gaps: [], conflicts: [`${id}-review`], dialogueOnlyAvailable: false });
+    let finishOld!: (value: WorkspaceRewindPreviewView) => void;
+    view.api.previewWorkspaceRewind.mockReturnValueOnce(new Promise(resolve => { finishOld = resolve; }))
+      .mockResolvedValueOnce(preview("second"));
+    const choices = [...view.host.querySelectorAll<HTMLButtonElement>(".change-set-list button")];
+    await act(async () => choices[0]!.click());
+    await act(async () => choices[1]!.click());
+    expect(document.querySelector(".rewind-preview")?.textContent).toContain("second-review");
+    if (dismissed) await act(async () => button(document.body, "common.cancel").click());
+    await act(async () => finishOld(preview("first")));
+    const visible = document.querySelector(".rewind-preview");
+    if (dismissed) expect(visible).toBeNull();
+    else expect(visible?.textContent).toContain("second-review");
+    expect(visible?.textContent ?? "").not.toContain("first-review");
+  });
+
   it("pushes to the displayed upstream even when a fresh repository read reports a different default", async () => {
     const view = await mount();
     expect(view.inputs().map((input) => input.value)).toEqual(["team/upstream", "refs/heads/published/topic"]);
@@ -217,10 +277,12 @@ describe("Inspector Git push destinations", () => {
   });
 });
 
-async function mount(initial = diff, canCommitDiff = false, canDiffImagePreview = false, changeSets: readonly WorkspaceChangeSetView[] = []) {
+async function mount(initial = diff, canCommitDiff = false, canDiffImagePreview = false, changeSets: readonly WorkspaceChangeSetView[] = [], canRewind = false) {
   const api = {
+    state: { effectiveLocale: "en", connectionGeneration: 1 },
     getWorkspaceDiff: vi.fn<AppController["getWorkspaceDiff"]>(async () => initial),
     listWorkspaceChangeSets: vi.fn(async () => changeSets),
+    previewWorkspaceRewind: vi.fn<AppController["previewWorkspaceRewind"]>(),
     readWorkspaceDiffFile: vi.fn<AppController["readWorkspaceDiffFile"]>(),
     readWorkspaceDiffImage: vi.fn<AppController["readWorkspaceDiffImage"]>(),
     acquireArtifactUrl: vi.fn<AppController["acquireArtifactUrl"]>((blobId) => ({ url: Promise.resolve(`blob:${blobId}`), release: vi.fn() })),
@@ -232,7 +294,7 @@ async function mount(initial = diff, canCommitDiff = false, canDiffImagePreview 
   const root = createRoot(host); roots.push(root);
   const pending: Promise<void>[] = [];
   const render = (selectedWorkspace = workspace) => act(async () => root.render(<ChangesPanel controller={api as unknown as AppController} session={session} workspace={selectedWorkspace}
-    canDiff canPushDiff canCommitDiff={canCommitDiff} canDiffImagePreview={canDiffImagePreview} canStageDiff={false} canUnstageDiff={false} canRevertDiff={false} canRewind={false}
+    canDiff canPushDiff canCommitDiff={canCommitDiff} canDiffImagePreview={canDiffImagePreview} canStageDiff={false} canUnstageDiff={false} canRevertDiff={false} canRewind={canRewind}
     t={(key) => key} runAction={(_key, action) => { pending.push(action().catch(() => undefined)); }} />));
   await render();
   const flush = () => act(async () => { await Promise.all(pending); });

@@ -2005,11 +2005,15 @@ interface ChangesPanelProps {
 }
 
 export function ChangesPanel(props: ChangesPanelProps): JSX.Element {
-  const { workspace } = props;
-  const sourceKey = JSON.stringify([workspace?.id, workspace?.targetId, workspace?.serverPath, workspace?.remoteWorkspace, workspace?.trusted]);
+  const { controller, session, workspace } = props;
+  const sourceKey = JSON.stringify([controller.state.activeProfile?.id, controller.state.connectionGeneration,
+    session.id, session.generation.toString(), workspace?.id, workspace?.targetId, workspace?.serverPath, workspace?.remoteWorkspace, workspace?.trusted]);
   const source = useMemo(() => ({ key: sourceKey }), [sourceKey]);
-  const currentSource = useRef(source);
-  useLayoutEffect(() => { currentSource.current = source; }, [source]);
+  const currentSource = useRef<typeof source | undefined>(source);
+  useLayoutEffect(() => {
+    currentSource.current = source;
+    return () => { currentSource.current = undefined; };
+  }, [source]);
   return <WorkspaceChangesPanel key={source.key} {...props} isCurrentSource={() => currentSource.current === source} />;
 }
 
@@ -2025,6 +2029,8 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
   const [diff, setDiff] = useState<WorkspaceDiffView>();
   const [changeSets, setChangeSets] = useState<readonly WorkspaceChangeSetView[]>([]);
   const [preview, setPreview] = useState<WorkspaceRewindPreviewView>();
+  const previewSequence = useRef(0);
+  const diffSequence = useRef(0);
   const [dialogueOnly, setDialogueOnly] = useState(false);
   const [loading, setLoading] = useState(false);
   const [diffLoading, setDiffLoading] = useState(false);
@@ -2077,6 +2083,10 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
     return { kind: sourceKind };
   }, [branchRef, commitRef, session.id, sourceKind, turnSetId]);
   const sourceCapabilities = reviewSourceCapabilities(sourceDescriptor);
+  const review = useMemo(() => ({ sourceDescriptor, hideWhitespace }), [sourceDescriptor, hideWhitespace]);
+  const latestReview = useRef(review);
+  latestReview.current = review;
+  const isCurrentReview = () => isCurrentSource() && latestReview.current === review;
 
   useEffect(() => {
     if (focusRequest?.sessionId !== session.id) return;
@@ -2105,26 +2115,36 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
   }, [workspace?.branch, workspace?.id]);
 
   useEffect(() => {
+    const request = ++diffSequence.current;
+    const current = () => isCurrentReview() && request === diffSequence.current;
     setDiff(undefined);
+    setDiffLoading(false);
     if (!canDiff || workspace === undefined) return;
     if (sourceKind === "commit" && commitRef.trim() === "") return;
     if ((sourceKind === "last-turn" || sourceKind === "turn-set") && !changeSetsLoaded) return;
     if (sourceKind === "turn-set" && turnSetId === "") return;
-    let current = true;
     setDiffLoading(true);
     setError(undefined);
     void loadReviewSourceDiff(controllerRef.current, workspace.id, sourceDescriptor, changeSets, hideWhitespace).then((next) => {
-      if (!current) return;
+      if (!current()) return;
       setDiff(next);
       setSelectedFileKey((selected) => next.files.some((file) => reviewFileKey(file) === selected) ? selected : reviewFileKey(next.files[0] ?? { source: "unspecified", path: "" }));
-    }).catch((cause: unknown) => { if (current) setError(messageOf(cause)); }).finally(() => { if (current) setDiffLoading(false); });
-    return () => { current = false; };
+    }).catch((cause: unknown) => { if (current()) setError(messageOf(cause)); }).finally(() => { if (current()) setDiffLoading(false); });
+    return () => { if (diffSequence.current === request) diffSequence.current += 1; };
   }, [canDiff, changeSets, changeSetsLoaded, commitRef, branchRef, hideWhitespace, sourceDescriptor, sourceKind, turnSetId, workspace?.id]);
 
   useLayoutEffect(() => {
     setMarkdownPreview(undefined);
     setImagePreview(undefined);
   }, [diff?.repositoryRevision, hideWhitespace, sourceDescriptor]);
+  useLayoutEffect(() => {
+    previewSequence.current += 1;
+    setPreview(undefined);
+    setLoading(false);
+    setRevertConfirmation(undefined);
+    setForceConfirmation(undefined);
+    setOperationNotice(undefined);
+  }, [review]);
 
   useEffect(() => {
     setChangeSets([]);
@@ -2178,23 +2198,39 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
     setDiffsExpandedState(nextExpanded);
     setReviewDiffsExpanded(session.id, nextExpanded);
   };
+  const closePreview = (): void => {
+    previewSequence.current += 1;
+    setPreview(undefined);
+    setLoading(false);
+  };
   const openPreview = (changeSet: WorkspaceChangeSetView): void => {
+    if (!isCurrentReview()) return;
+    const request = ++previewSequence.current;
+    const current = () => isCurrentReview() && previewSequence.current === request;
+    setPreview(undefined);
     setLoading(true);
     setError(undefined);
     void controller.previewWorkspaceRewind(workspace.id, changeSet.id).then((next) => {
+      if (!current()) return;
+      if (next.changeSetId !== changeSet.id) throw new Error(t("workspace.reviewTurnUnavailable"));
       setPreview(next);
       setDialogueOnly(next.safety === "blocked" && next.dialogueOnlyAvailable);
-    }).catch((cause: unknown) => setError(messageOf(cause))).finally(() => setLoading(false));
+    }).catch((cause: unknown) => { if (current()) setError(messageOf(cause)); }).finally(() => { if (current()) setLoading(false); });
   };
   const canExecute = preview !== undefined && (preview.safety !== "blocked" || (preview.dialogueOnlyAvailable && dialogueOnly));
   const reloadCurrentDiff = async (): Promise<void> => {
-    if (!isCurrentSource()) return;
-    const next = await loadReviewSourceDiff(controller, workspace.id, sourceDescriptor, changeSets, hideWhitespace);
-    setDiff(next);
-    setSelectedFileKey((selected) => next.files.some((file) => reviewFileKey(file) === selected) ? selected : reviewFileKey(next.files[0] ?? { source: "unspecified", path: "" }));
+    if (!isCurrentReview()) return;
+    const request = ++diffSequence.current;
+    const current = () => isCurrentReview() && diffSequence.current === request;
+    try {
+      const next = await loadReviewSourceDiff(controller, workspace.id, sourceDescriptor, changeSets, hideWhitespace);
+      if (!current()) return;
+      setDiff(next);
+      setSelectedFileKey((selected) => next.files.some((file) => reviewFileKey(file) === selected) ? selected : reviewFileKey(next.files[0] ?? { source: "unspecified", path: "" }));
+    } finally { if (current()) setDiffLoading(false); }
   };
   const mutateDiff = (file: WorkspaceFileDiffView, target: "file" | "hunk", hunkIndex: number | undefined, action: "stage" | "unstage" | "revert", confirmed = false): void => {
-    if (gitWriteDisabledReason !== undefined) return;
+    if (!isCurrentReview() || gitWriteDisabledReason !== undefined) return;
     const source = file.source;
     if (diff === undefined || (source !== "staged" && source !== "unstaged")) return;
     if (action === "revert" && !confirmed) {
@@ -2207,6 +2243,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
     setOperationNotice(undefined);
     runAction(`review:${key}`, async () => {
       try {
+        if (!isCurrentReview()) return;
         await controller.applyWorkspaceDiffHunk(workspace.id, {
           action,
           source,
@@ -2219,12 +2256,12 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
           confirmRevert: action === "revert" && confirmed
         });
         await reloadCurrentDiff();
-        setOperationNotice(t("workspace.reviewMutationComplete"));
+        if (isCurrentReview()) setOperationNotice(t("workspace.reviewMutationComplete"));
       } catch (cause) {
-        setError(messageOf(cause));
+        if (isCurrentReview()) setError(messageOf(cause));
         throw cause;
       } finally {
-        setPendingHunkKey((current) => current === key ? undefined : current);
+        if (isCurrentSource()) setPendingHunkKey((current) => current === key ? undefined : current);
       }
     });
   };
@@ -2259,7 +2296,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
     fence: Pick<WorkspaceDiffView, "headRevision" | "repositoryRevision">,
     expectedRemoteOid?: string
   ): Promise<void> => {
-    if (!isCurrentSource()) return;
+    if (!isCurrentReview()) return;
     const selectedRemote = destination.remote.trim();
     const selectedRemoteRef = destination.remoteRef.trim();
     if (selectedRemote === "" || selectedRemoteRef === "") throw new Error(t("workspace.reviewPushTargetRequired"));
@@ -2272,6 +2309,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
       confirmForceWithLease: expectedRemoteOid !== undefined,
       ...(expectedRemoteOid === undefined ? {} : { expectedRemoteOid })
     });
+    if (!isCurrentReview()) return;
     if (result.outcome === "needsForce") {
       setForceConfirmation(result);
       return;
@@ -2281,7 +2319,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
     await reloadCurrentDiff();
   };
   const requestPush = (confirmation?: WorkspaceGitPushResultView): void => {
-    if (gitWriteDisabledReason !== undefined) return;
+    if (!isCurrentReview() || gitWriteDisabledReason !== undefined || pendingGitWrite !== undefined) return;
     setPendingGitWrite("push");
     setError(undefined);
     setOperationNotice(undefined);
@@ -2290,15 +2328,16 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
         if (confirmation !== undefined && !confirmation.remoteOid) throw new Error(t("workspace.reviewPushLeaseExpired"));
         await executePush(confirmation ?? displayedPushTarget, confirmation ?? await currentMutationFence(), confirmation?.remoteOid);
       } catch (cause) {
-        setError(isLeaseExpiredReviewError(cause) ? t("workspace.reviewPushLeaseExpired") : messageOf(cause));
+        if (isCurrentReview()) setError(isLeaseExpiredReviewError(cause) ? t("workspace.reviewPushLeaseExpired") : messageOf(cause));
         throw cause;
       } finally {
-        setPendingGitWrite(undefined);
+        if (isCurrentSource()) setPendingGitWrite(undefined);
       }
     });
   };
   const requestCommit = (pushAfterCommit: boolean): void => {
-    if (gitWriteDisabledReason !== undefined) return;
+    if (!isCurrentReview() || gitWriteDisabledReason !== undefined || pendingGitWrite !== undefined) return;
+    const submittedMessage = commitMessage;
     const message = commitMessage.trim();
     if (message === "") return;
     setPendingGitWrite(pushAfterCommit ? "commitPush" : "commit");
@@ -2308,25 +2347,26 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
       let committed = false;
       try {
         const fence = await currentMutationFence();
-        if (!isCurrentSource()) return;
+        if (!isCurrentReview()) return;
         const committedFence = await controller.commitWorkspaceDiff(workspace.id, {
           message,
           includeUnstaged,
           expectedRepositoryRevision: fence.repositoryRevision
         });
         committed = true;
-        setCommitMessage("");
+        if (!isCurrentReview()) return;
+        setCommitMessage((current) => current === submittedMessage ? "" : current);
         setOperationNotice(t("workspace.reviewCommitComplete"));
         await reloadCurrentDiff();
-        if (pushAfterCommit) {
+        if (pushAfterCommit && isCurrentReview()) {
           if (committedFence === undefined) throw new Error(t("workspace.reviewCommitReceiptMissing"));
           await executePush(displayedPushTarget, committedFence);
         }
       } catch (cause) {
-        setError(committed ? `${t("workspace.reviewCommitComplete")} ${messageOf(cause)}` : messageOf(cause));
+        if (isCurrentReview()) setError(committed ? `${t("workspace.reviewCommitComplete")} ${messageOf(cause)}` : messageOf(cause));
         throw cause;
       } finally {
-        setPendingGitWrite(undefined);
+        if (isCurrentSource()) setPendingGitWrite(undefined);
       }
     });
   };
@@ -2413,7 +2453,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
           {changeSets.length === 0 ? <p className="muted">{t("workspace.noChangeSets")}</p> : <ul className="change-set-list">{[...changeSets].sort((left, right) => right.capturedAt - left.capturedAt).map((changeSet) => <li key={changeSet.id}><div><strong>{t("workspace.changeCount", { count: changeSet.changeCount })}</strong><span>{formatRelativeTime(changeSet.capturedAt, controller.state.effectiveLocale)} · {shortValue(changeSet.runId)}</span></div><Button onClick={() => openPreview(changeSet)}>{t("workspace.previewAction")}</Button></li>)}</ul>}
         </section>}
       </div>
-      <Modal open={preview !== undefined} title={t("workspace.previewTitle")} description={t("workspace.previewDescription")} closeLabel={t("common.close")} size="large" onClose={() => setPreview(undefined)}>
+      <Modal open={preview !== undefined} title={t("workspace.previewTitle")} description={t("workspace.previewDescription")} closeLabel={t("common.close")} size="large" onClose={closePreview}>
         {preview !== undefined && <div className="rewind-preview">
           <Pill tone={preview.safety === "safe" ? "success" : preview.safety === "requiresConfirmation" ? "warning" : "danger"}>{preview.safety}</Pill>
           <p>{t("workspace.restoreCount", { count: preview.inversePaths.length })}</p>
@@ -2421,9 +2461,10 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
           {preview.gaps.length > 0 && <section><strong>{t("workspace.captureGaps")}</strong><ul>{preview.gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul></section>}
           {preview.diff !== undefined && <WorkspaceDiffPreview diff={preview.diff} fallback={[]} t={t} expandedFileKeys={getExpandedReviewFileKeys(preview.diff.files.map(reviewFileKey), diffsExpanded, diffExpansionOverrides)} onFileExpandedChange={setFileExpanded} />}
           {preview.dialogueOnlyAvailable && <label className="rewind-dialogue-only"><CheckboxControl checked={dialogueOnly} onChange={(event) => setDialogueOnly(event.target.checked)} /><span>{t("workspace.dialogueOnly")}</span></label>}
-          <div className="modal__actions"><Button onClick={() => setPreview(undefined)}>{t("common.cancel")}</Button><Button tone={dialogueOnly ? "secondary" : "danger"} disabled={!canExecute} onClick={() => {
+          <div className="modal__actions"><Button onClick={closePreview}>{t("common.cancel")}</Button><Button tone={dialogueOnly ? "secondary" : "danger"} disabled={!canExecute} onClick={() => {
+            if (!isCurrentReview()) return;
             const selectedPreview = preview;
-            setPreview(undefined);
+            closePreview();
             runAction(`rewind:${selectedPreview.changeSetId}`, () => controller.executeWorkspaceRewind(workspace.id, selectedPreview.id, selectedPreview.changeSetId, dialogueOnly));
           }}>{dialogueOnly ? t("workspace.rewindDialogue") : t("workspace.restoreFiles")}</Button></div>
         </div>}
