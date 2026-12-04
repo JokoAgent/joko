@@ -2771,6 +2771,10 @@ export class PiBackendAdapter implements
           let confirmNativeReady!: (started: boolean) => void;
           const nativeReady = new Promise<boolean>(resolve => { confirmNativeReady = resolve; });
           operation.nativeReady = { promise: nativeReady, resolve: confirmNativeReady };
+          const finishNativeCompaction = () => {
+            confirmNativeReady(false);
+            if (operation.nativeState !== "aborted") operation.nativeState = "finished";
+          };
           operation.nativeState = "starting";
           try {
             return await runtime.transport.request(
@@ -2788,8 +2792,7 @@ export class PiBackendAdapter implements
             }
             throw error;
           } finally {
-            confirmNativeReady(false);
-            if (operation.nativeState !== "aborted") operation.nativeState = "finished";
+            finishNativeCompaction();
             await operation.stop?.catch(() => undefined);
           }
         }
