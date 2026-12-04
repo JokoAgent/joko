@@ -702,20 +702,28 @@ export class MessagingManager {
     const requests = listAllMessagingInboundRequests(this.#store, { statuses: ["queued"] });
     for (const request of requests) {
       if (request.runId === undefined || request.queueItemId === undefined || request.conversationId === undefined) continue;
-      const run = this.#store.findRun(request.runId)?.descriptor;
-      if (run === undefined || (run.state !== "completed" && run.state !== "aborted" && run.state !== "failed")) continue;
-      const conversation = this.#store.findMessagingConversation(request.conversationId);
-      const connection = this.#store.findMessagingConnection(request.connectionId);
-      const queue = this.#store.getQueueItem(request.queueItemId);
-      if (conversation?.status !== "active" || conversation.partnerId !== undefined
-        || !connection?.enabled || connection.generation !== request.channelGeneration
-        || conversation.connectionId !== connection.id || conversation.channelGeneration !== connection.generation
-        || conversation.sessionId !== run.sessionId || queue.sessionId !== run.sessionId
-        || queue.runId !== run.id || queue.operationId !== request.operationId || queue.body.messagingOrigin !== undefined) continue;
-      await this.onRunSettled({ sessionId: run.sessionId, runId: run.id, outcome: run.state });
+      try {
+        const run = this.#store.findRun(request.runId)?.descriptor;
+        if (run === undefined || (run.state !== "completed" && run.state !== "aborted" && run.state !== "failed")) continue;
+        const conversation = this.#store.findMessagingConversation(request.conversationId);
+        const connection = this.#store.findMessagingConnection(request.connectionId);
+        const queue = this.#store.getQueueItem(request.queueItemId);
+        if (conversation?.status !== "active" || conversation.partnerId !== undefined
+          || !connection?.enabled || connection.generation !== request.channelGeneration
+          || conversation.connectionId !== connection.id || conversation.channelGeneration !== connection.generation
+          || conversation.sessionId !== run.sessionId || queue.sessionId !== run.sessionId
+          || queue.runId !== run.id || queue.operationId !== request.operationId || queue.body.messagingOrigin !== undefined) continue;
+        await this.onRunSettled({ sessionId: run.sessionId, runId: run.id, outcome: run.state });
+      } catch (error) {
+        this.#recordFailure("STARTUP_RUN_RECEIPT_FAILED", request.connectionId, error);
+      }
     }
     for (const interaction of listAllInteractions(this.#store, { status: "open" })) {
-      this.onInteractionOpened({ sessionId: interaction.sessionId, interactionId: interaction.id });
+      try {
+        this.onInteractionOpened({ sessionId: interaction.sessionId, interactionId: interaction.id });
+      } catch (error) {
+        this.#recordFailure("STARTUP_INTERACTION_RECEIPT_FAILED", undefined, error);
+      }
     }
   }
 
@@ -4137,8 +4145,7 @@ export class MessagingManager {
     const { request, connection, conversation } = source;
     let retry = false;
     try {
-      const body = redactSecrets([...state.blocks.values()].join("\n\n"))
-        .replace(/!?\[([^\]\r\n]*)\]\((?:file:|artifact:|blob:|joko-[\w-]+:)[^\r\n)]*\)/giu, "$1");
+      const body = safeMessagingProgressText([...state.blocks.values()].join("\n\n"));
       if (body.trim() && "NO_REPLY".startsWith(body.trim())) return;
       const text = [body, ...[...state.tools.values()].map(name => `Using ${name}…`)].filter(Boolean).join("\n\n");
       if (!text.trim() || text === state.flushed || text.length > (connection.channel === "telegram" ? 3800 : 1900)) return;
@@ -4270,16 +4277,19 @@ export class MessagingManager {
     if (conversation.status !== 'active' || conversation.channelGeneration !== connection.generation) { this.#stopFeishuProgress(requestId); return; }
     // Local/private media coordinates must not be exposed in intermediate
     // Markdown. The independently durable final resolves only owned blobs.
-    const text = [...state.blocks.values()].join('\n\n').slice(0, MAXIMUM_OUTBOUND_CHARACTERS)
-      .replace(/!?\[([^\]\r\n]*)\]\((?:file:|artifact:|blob:|joko-[\w-]+:)[^\r\n)]*\)/giu, '$1');
-    if (!text.trim() || text === state.flushed) return;
+    const snapshot = [...state.blocks.values()].join("\n\n");
+    const text = safeMessagingProgressText(snapshot).slice(0, MAXIMUM_OUTBOUND_CHARACTERS);
+    if ("NO_REPLY".startsWith(text.trim()) || text === state.flushed) return;
     state.inFlight = true;
     try {
       const signal = AbortSignal.any([state.controller.signal, worker.controller.signal]); signal.throwIfAborted();
       await worker.transport.updateReplyProgress({ address: addressFor(connection, conversation), messageId: progress.providerMessageId, text, signal });
       signal.throwIfAborted(); state.flushed = text;
     } catch (error) { if (!state.controller.signal.aborted) this.#recordFailure('FEISHU_PROGRESS_PATCH_FAILED', connection.id, error); }
-    finally { state.inFlight = false; if (this.#feishuProgress.get(requestId) === state && [...state.blocks.values()].join('\n\n') !== state.flushed) retry(); }
+    finally {
+      state.inFlight = false;
+      if (this.#feishuProgress.get(requestId) === state && (text !== state.flushed || [...state.blocks.values()].join("\n\n") !== snapshot)) retry();
+    }
   }
 
   #stopFeishuProgress(requestId: string): void {
@@ -5022,7 +5032,7 @@ export class MessagingManager {
     return result;
   }
 
-  #recordFailure(code: string, connectionId: string, _error: unknown): void {
+  #recordFailure(code: string, connectionId: string | undefined, _error: unknown): void {
     if (this.#closed) return;
     try {
       this.#store.appendDiagnostic({
@@ -5030,7 +5040,7 @@ export class MessagingManager {
         component: "messaging",
         code,
         message: "A Messaging runtime operation failed and will follow its durable recovery policy.",
-        details: { connectionId }
+        ...(connectionId === undefined ? {} : { details: { connectionId } })
       });
     } catch {
       // Diagnostics never control transport recovery or shutdown.
@@ -5687,6 +5697,10 @@ function enqueueReaction(
     availableAt: input.availableAt,
     createdAt: input.availableAt
   });
+}
+
+function safeMessagingProgressText(body: string): string {
+  return redactSecrets(body).replace(/!?\[([^\]\r\n]*)\]\((?:file:|artifact:|blob:|joko-[\w-]+:)[^\r\n)]*\)/giu, "$1");
 }
 
 function addressFor(

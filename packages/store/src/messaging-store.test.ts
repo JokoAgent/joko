@@ -760,7 +760,7 @@ describe("OperationalStore messaging", () => {
 
   it("claims outbound and interaction effects once and recovers uncertain effects without replay", () => {
     const fixture = createActiveFixture();
-    const payload = { text: "answer" };
+    const payload = { text: "answer [REDACTED]" };
     const delivery = fixture.store.enqueueMessagingDelivery({
       id: "delivery-1",
       connectionId: fixture.connectionId,
@@ -790,7 +790,8 @@ describe("OperationalStore messaging", () => {
     expect(fixture.store.recoverClaimedMessagingDeliveries(52)).toBe(1);
     expect(fixture.store.getMessagingDelivery(delivery.id)).toMatchObject({
       status: "unknown",
-      errorCode: "recovery_unknown"
+      errorCode: "recovery_unknown",
+      payload
     });
     expect(fixture.store.claimNextMessagingDelivery({
       connectionId: fixture.connectionId,
@@ -854,7 +855,7 @@ describe("OperationalStore messaging", () => {
       dedupeKey: "run-2:final"
     })).toMatchObject({ id: retryable.id, status: "sent" });
 
-    const interactionPayload = { decision: "approve" };
+    const interactionPayload = { decision: "approve", text: "permission details [REDACTED]" };
     const interaction = fixture.store.createMessagingInteraction({
       id: "interaction-1",
       connectionId: fixture.connectionId,
@@ -878,7 +879,8 @@ describe("OperationalStore messaging", () => {
     expect(fixture.store.recoverClaimedMessagingInteractions(72)).toBe(1);
     expect(fixture.store.getMessagingInteraction(interaction.id)).toMatchObject({
       status: "unknown",
-      outcomeCode: "recovery_unknown"
+      outcomeCode: "recovery_unknown",
+      payload: interactionPayload
     });
     expect(fixture.store.listMessagingInteractions({
       connectionId: fixture.connectionId,
