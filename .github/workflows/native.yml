@@ -86,7 +86,7 @@ jobs:
           cache: false
 
       - name: Prepare Linkspan from remote main
-        run: node scripts/prepare-linkspan.mjs
+        run: node scripts/prepare-linkspan.mjs --lockfile-only
       - name: Install locked JavaScript dependencies without product build hooks
         id: dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/pnpm-install.log"
