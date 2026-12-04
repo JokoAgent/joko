@@ -211,6 +211,7 @@ export class ImageGenerationBridgeToolProvider implements BridgeToolProvider {
           beforeDispatch: () => {
             signal?.throwIfAborted();
             context.assertCurrent?.();
+            if (!this.#credentialSurfaces.modelEnabled(route.owner, route.modelId)) throw new Error("The selected image model is unavailable.");
             assertDispatched();
             context.acceptDispatchedImageResult?.(assertDispatched);
             const claim = this.#claimImageEffect(route, context, references?.images);

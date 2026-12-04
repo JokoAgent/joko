@@ -3196,8 +3196,8 @@ describe("McpRouter", () => {
     const { root, store, router, credentials, artifacts } = await fixture();
     const providers = reuseGeminiKey ? new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" }) : undefined;
     providers?.initialize();
-    const { modelId, setKey, credentialSurfaces } = configureImageTestRoute(store, credentials, executionApi, providers);
-    const proxyEntered = deferred<void>(), releaseProxy = deferred<void>();
+    const { identity, modelId, setKey, credentialSurfaces } = configureImageTestRoute(store, credentials, executionApi, providers);
+    let proxyEntered = deferred<void>(), releaseProxy = deferred<void>();
     const requests: Request[] = [];
     let holdProxy = false;
     try {
@@ -3308,6 +3308,16 @@ describe("McpRouter", () => {
       expect(requests).toHaveLength(1);
 
       holdProxy = true;
+      const disabled = edit(["input:1"]);
+      await proxyEntered.promise;
+      const access = { providerId: identity.providerId, modelId };
+      writeBackendModelAccess(store, identity.backendId, create(BackendModelAccessUpdateSchema, { ...access, enabled: false }));
+      expect(credentialSurfaces.listConfigured({ capability: "image_generation", executionApi })).toEqual([]);
+      releaseProxy.resolve();
+      await expect(disabled).resolves.toMatchObject({ isError: true });
+      expect(requests).toHaveLength(1);
+      writeBackendModelAccess(store, identity.backendId, create(BackendModelAccessUpdateSchema, { ...access, enabled: true }));
+      proxyEntered = deferred<void>(); releaseProxy = deferred<void>();
       const denied = edit(["input:1"]);
       await proxyEntered.promise;
       store.revokeConnection(connection.id);
