@@ -161,6 +161,29 @@ describe("Ssh2ResolvedAgentAuthConnector", () => {
     }
   });
 
+  it("cancels a pending SSH process and closes its late accepted channel", async () => {
+    let acceptProcess: (() => ServerChannel) | undefined;
+    const server = await startSshServer({ holdProcess: accept => { acceptProcess = accept; } });
+    const connector = new Ssh2ResolvedAgentAuthConnector({ readyTimeoutMs: 2_000, keepaliveIntervalMs: 0 });
+    const connection = await connector.connect({
+      hostname: "127.0.0.1", port: server.port, user: "maker",
+      authentication: { kind: "private_key", privateKey: Buffer.from(userPrivateKey) },
+      signal: new AbortController().signal, verifyHostKey: async () => undefined, onAuthenticating: () => undefined
+    });
+    try {
+      const abort = new AbortController();
+      const opening = connection.processes!.open({ executable: "/opt/bin/worker", cwd: "/workspace", args: [], signal: abort.signal });
+      await vi.waitFor(() => expect(acceptProcess).toBeDefined());
+      const refused = expect(opening).rejects.toMatchObject({ code: "ABORTED" });
+      abort.abort();
+      await refused;
+      const channel = acceptProcess!();
+      const closed = once(channel, "close");
+      channel.resume();
+      await closed;
+    } finally { await connection.close(); }
+  });
+
   it("fails authentication without retry and never exposes key material", async () => {
     const server = await startSshServer();
     const connector = new Ssh2ResolvedAgentAuthConnector({ readyTimeoutMs: 1_000 });
@@ -694,6 +717,7 @@ async function connect(port: number, options: Ssh2ResolvedAgentAuthConnectorOpti
 async function startSshServer(options: {
   deferTerminal?: boolean;
   confirmTerminalStop?: boolean;
+  holdProcess?: (accept: () => ServerChannel) => void;
   holdSftpLstat?: (path: string) => boolean;
   onSftpRemove?: (path: string) => void;
 } = {}): Promise<TestSshServer> {
@@ -771,6 +795,10 @@ async function startSshServer(options: {
             };
             if (options.deferTerminal) pendingTerminals.push(open);
             else open();
+            return;
+          }
+          if (options.holdProcess !== undefined) {
+            options.holdProcess(acceptExec);
             return;
           }
           const stream = acceptExec();
