@@ -31,6 +31,28 @@ const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
 
 describe("ProjectAutomationConfigController", () => {
+  it("reconciles checked-in schedules only while the project is trusted", async () => {
+    const fixture = createFixture();
+    const target = fixture.store.getTarget("target");
+    await fixture.controller.upsert("target", "daily-review", scheduleInput("Daily review", "Review open work"));
+    const trust = (trusted: boolean) => fixture.store.upsertTarget({ ...target.descriptor, trusted }, target.metadata);
+
+    trust(false);
+    expect(await fixture.controller.reconcileAll(materialize)).toEqual([
+      { targetId: "target", inserted: 0, updated: 0, deleted: 0, skipped: "untrusted" }
+    ]);
+    expect(fixture.store.listSchedules({ targetId: "target" })).toEqual([]);
+
+    trust(true);
+    expect(await fixture.controller.reconcileTarget("target", materialize)).toMatchObject({ inserted: 1 });
+    const id = projectScheduleId("target", "daily-review");
+    const original = fixture.store.getSchedule(id);
+    await fixture.controller.upsert("target", "daily-review", scheduleInput("Changed text", "Review updated work"));
+    trust(false);
+    expect(await fixture.controller.reconcileTarget("target", materialize)).toMatchObject({ skipped: "untrusted", updated: 0 });
+    expect(fixture.store.getSchedule(id)).toEqual(original);
+  });
+
   it("writes a project-owned config, reconciles its source, and preserves a local pause", async () => {
     const fixture = createFixture();
     await fixture.controller.upsert("target", "daily-review", scheduleInput("Daily review", "Review open work"));

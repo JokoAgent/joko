@@ -47,7 +47,7 @@ export interface ProjectAutomationReconcileResult {
   readonly inserted: number;
   readonly updated: number;
   readonly deleted: number;
-  readonly skipped: "missing" | "invalid" | null;
+  readonly skipped: "missing" | "invalid" | "untrusted" | null;
 }
 
 export type ProjectScheduleMaterializer = (
@@ -94,7 +94,12 @@ export class ProjectAutomationConfigController {
     materialize: ProjectScheduleMaterializer
   ): Promise<ProjectAutomationReconcileResult> {
     const target = this.#projectTarget(targetId);
+    const skipped = { targetId, inserted: 0, updated: 0, deleted: 0, skipped: "untrusted" as const };
+    if (!target.descriptor.trusted) return skipped;
     const read = await this.#read(target.descriptor.workspaceRoot);
+    const currentTarget = this.#projectTarget(targetId);
+    if (!currentTarget.descriptor.trusted) return skipped;
+    if (currentTarget.revision !== target.revision) throw new Error("The project changed while its automation configuration was read.");
     const current = this.#projectSchedules(targetId);
     if (read.kind !== "loaded") {
       for (const schedule of current) this.#store.deleteSchedule(schedule.id, schedule.revision);
