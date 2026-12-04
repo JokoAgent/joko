@@ -1194,7 +1194,7 @@ describe("remote Pi broker source", () => {
     expect(expected).not.toContain("opaque-runtime-value");
   });
 
-  it("relays bounded home model requests with current authority and rejects stale native generations", async () => {
+  it.each(process.platform === "linux" ? ["127.0.0.1", "::1"] : ["127.0.0.1"])("relays bounded home model requests through %s with current authority", async (host) => {
     const root = await mkdtemp(join(tmpdir(), "joko-home-relay-")), source = join(root, "relay.mjs");
     const harness = REMOTE_PI_BROKER_SOURCE.replace("main().catch(() => process.exit(1));", String.raw`
 const path = "/internal/partner-home-inference/session/provider/responses";
@@ -1213,10 +1213,17 @@ const target = createServer({allowHalfOpen:true}, socket => {
   const chunks=[]; socket.on("data",chunk=>chunks.push(Buffer.from(chunk)));
   socket.on("end",()=>{forwarded=Buffer.concat(chunks).toString("utf8");socket.end("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 11\r\nconnection: close\r\n\r\ndata: done\n");});
 });
-await new Promise(resolve=>target.listen(0,"127.0.0.1",resolve));
-const live = {...session,authorityEpoch:1,authority:{runtimeGeneration:9},currentBearer:authority.bearer,relayTargetPort:target.address().port,rotating:false,terminal:false};
+const host = process.argv[2];
+await new Promise((resolve,reject)=>target.listen(0,host,resolve).once("error",reject));
+const live = {...session,authorityEpoch:1,authority:{runtimeGeneration:9},currentBearer:authority.bearer,rotating:false,terminal:false};
 const connections=new Set(), relay=createServer(socket=>relayConnection(live,socket,connections));
 await new Promise(resolve=>relay.listen(0,"127.0.0.1",resolve));
+live.relayPort=relay.address().port;
+const targetPort=target.address().port, hostForUrl=host==="::1"?"[::1]":host;
+const forwardedBase="http://"+hostForUrl+":"+targetPort;
+live.relayTarget=await prepareRelay(live,{port:targetPort,descriptorPath:join(dirname(process.argv[1]),"descriptor.json"),descriptor:{
+  endpoint:forwardedBase+"/internal/mcp",nativeAuthLease:{endpoint:forwardedBase+"/internal/pi-native-auth"}
+}});
 const http=await import("node:http");
 const streamed=await new Promise((resolve,reject)=>{
   const outgoing=http.request({host:"127.0.0.1",port:relay.address().port,path,method:"POST",headers:{"content-type":"application/json",authorization:"Bearer runtime-capability","x-joko-pi-generation":"2","content-length":body.length}},incoming=>{
@@ -1228,7 +1235,7 @@ process.stdout.write(JSON.stringify({stale,route,reservation,headers:request.sli
 `);
     await writeFile(source, harness);
     try {
-      const result = spawnSync(process.execPath, [source], { encoding: "utf8", timeout: 10_000, windowsHide: true, maxBuffer: 16 * 1024 });
+      const result = spawnSync(process.execPath, [source, host], { encoding: "utf8", timeout: 10_000, windowsHide: true, maxBuffer: 16 * 1024 });
       expect(result.error).toBeUndefined(); expect(result.status, result.stderr).toBe(0);
       const value = JSON.parse(result.stdout); expect(value).toMatchObject({ stale: true, route: true, reservation: true });
       expect(value.headers).toContain("authorization: Bearer current-authority"); expect(value.headers).toContain("x-joko-pi-generation: 9");

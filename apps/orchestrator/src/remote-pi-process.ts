@@ -256,8 +256,6 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
   readonly #localFactory: PiProcessFactory;
   readonly #authorityStore: RemotePiAuthorityStore;
   readonly #navigationRoot: string;
-  readonly #managedStoreScopes = new Map<string, RemoteManagedStoreScope>();
-  readonly #managedStores = new Map<string, PiManagedDurableStore>();
 
   constructor(options: RemotePiProcessFactoryOptions) {
     this.#remoteExecution = options.remoteExecution;
@@ -378,7 +376,8 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
       if (shadow.deletion === undefined && shadow.authority.trustedRunnerScriptSha256 !== "0".repeat(64)) {
         const durable = new RemotePiManagedDurableStore({ scope: { targetId: record.targetId, routeIdentity, recoveryIdentity,
           sessionId: record.shadowSessionId, binding: record.remoteWorkspace, identity }, remoteExecution: this.#remoteExecution,
-          authorityStore: this.#authorityStore });
+          authorityStore: this.#authorityStore, generation: shadow.authority.runtimeGeneration,
+          assertTargetCurrent: () => { signal.throwIfAborted(); this.#assertNavigationTarget(record.targetId, record.remoteWorkspace); } });
         const removed = await durable.stopAndRemoveSession({ sessionId: record.shadowSessionId, sessionKey: managedSessionKey(record.shadowSessionId), timeoutMs: BROKER_KILL_TIMEOUT_MS });
         if (!removed.removed) throw new Error("Remote Pi navigation shadow lineage did not retire.");
         await durable.finalizeDeletion({ sessionId: record.shadowSessionId, sessionKey: managedSessionKey(record.shadowSessionId), deletionReceipt: removed.deletionReceipt });
@@ -415,8 +414,10 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
   }
 
   #assertNavigationTarget(targetId: string, binding: RemoteWorkspaceBinding): void {
-    const current = this.#store.getTarget(targetId).descriptor.remoteWorkspace;
-    if (current === undefined || !sameRemoteBinding(current, binding)) throw new Error("Remote Pi navigation Target authority changed.");
+    const current = this.#store.getTarget(targetId).descriptor;
+    if (!current.trusted || current.remoteWorkspace === undefined || !sameRemoteBinding(current.remoteWorkspace, binding)) {
+      throw new Error("Remote Pi navigation Target authority changed.");
+    }
   }
 
   async #navigationPath(operationId: string): Promise<string> {
@@ -477,39 +478,29 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
     const targetId = exactBoundedText(input.targetId, 512, "managed Target identity");
     exactBoundedText(input.bindingOpaqueRef, 4_096, "managed binding identity");
     nonnegativeSafeInteger(input.generation, "managed runtime generation");
-    const key = managedStoreKey(sessionId, targetId);
-    let scope = this.#managedStoreScopes.get(key);
-    const binding = this.#store.getTarget(targetId).descriptor.remoteWorkspace;
-    if (scope !== undefined && (binding === undefined || !sameRemoteBinding(scope.binding, binding))) {
-      this.#managedStoreScopes.delete(key);
-      this.#managedStores.delete(key);
-      scope = undefined;
-    }
-    if (scope === undefined) {
-      if (binding === undefined) return undefined;
-      const routeIdentity = remoteRouteIdentity(binding);
-      const recoveryIdentity = remoteRecoveryIdentity(sessionId, targetId, binding);
-      const identity = stableIdentity(targetId, routeIdentity, recoveryIdentity);
-      const authority = await this.#authorityStore.read(identity, { targetId, routeIdentity, recoveryIdentity });
-      if (authority === undefined || authority.authority.trustedRunnerScriptSha256 === "0".repeat(64)) return undefined;
-      scope = { sessionId, targetId, binding, routeIdentity, recoveryIdentity, identity };
-      this.#managedStoreScopes.set(key, scope);
-    }
-    const currentAuthority = await this.#authorityStore.read(scope.identity, scope);
-    if (currentAuthority === undefined) return undefined;
+    const target = this.#store.getTarget(targetId);
+    const binding = target.descriptor.remoteWorkspace;
+    if (binding === undefined || !target.descriptor.trusted) return undefined;
+    const assertTargetCurrent = (): void => {
+      const current = this.#store.getTarget(targetId);
+      if (!current.descriptor.trusted || current.descriptor.backendId !== target.descriptor.backendId
+          || current.createdAt !== target.createdAt || current.descriptor.remoteWorkspace === undefined
+          || !sameRemoteBinding(current.descriptor.remoteWorkspace, binding)) {
+        throw new Error("Remote managed durable store Target authority changed.");
+      }
+    };
+    const routeIdentity = remoteRouteIdentity(binding);
+    const recoveryIdentity = remoteRecoveryIdentity(sessionId, targetId, binding);
+    const identity = stableIdentity(targetId, routeIdentity, recoveryIdentity);
+    const scope = { sessionId, targetId, binding, routeIdentity, recoveryIdentity, identity };
+    const currentAuthority = await this.#authorityStore.read(identity, scope);
+    assertTargetCurrent();
+    if (currentAuthority === undefined || currentAuthority.authority.trustedRunnerScriptSha256 === "0".repeat(64)) return undefined;
     if (input.generation < currentAuthority.authority.runtimeGeneration) {
       throw new Error("Remote managed durable store crossed its runtime generation fence.");
     }
-    let store = this.#managedStores.get(key);
-    if (store === undefined) {
-      store = new RemotePiManagedDurableStore({
-        scope,
-        remoteExecution: this.#remoteExecution,
-        authorityStore: this.#authorityStore
-      });
-      this.#managedStores.set(key, store);
-    }
-    return store;
+    return new RemotePiManagedDurableStore({ scope, remoteExecution: this.#remoteExecution, authorityStore: this.#authorityStore,
+      assertTargetCurrent, generation: input.generation });
   }
 
   async validate(binding: RemoteWorkspaceBinding, signal?: AbortSignal): Promise<void> {
@@ -574,14 +565,6 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
       if (remoteRecoveryIdentity(productSessionId, targetId, binding) !== recoveryIdentity) {
         throw new Error("Remote managed durable store crossed its recovery identity fence.");
       }
-      this.#managedStoreScopes.set(managedStoreKey(productSessionId, targetId), {
-        sessionId: productSessionId,
-        targetId,
-        binding,
-        routeIdentity,
-        recoveryIdentity,
-        identity
-      });
     }
 
     const localSessionRoot = requiredEnvironment(spec.env, "PI_CODING_AGENT_SESSION_DIR");
@@ -926,15 +909,23 @@ class RemotePiManagedDurableStore implements PiManagedDurableStore {
   readonly #scope: RemoteManagedStoreScope;
   readonly #remoteExecution: Pick<RemoteExecutionRouter, "workspace">;
   readonly #authorityStore: RemotePiAuthorityStore;
+  readonly #assertTargetCurrent: () => void;
+  readonly #generation: number;
+  readonly #lifetime = new AbortController();
+  readonly #requests = new Set<Promise<unknown>>();
 
   constructor(options: {
     readonly scope: RemoteManagedStoreScope;
     readonly remoteExecution: Pick<RemoteExecutionRouter, "workspace">;
     readonly authorityStore: RemotePiAuthorityStore;
+    readonly assertTargetCurrent: () => void;
+    readonly generation: number;
   }) {
     this.#scope = options.scope;
     this.#remoteExecution = options.remoteExecution;
     this.#authorityStore = options.authorityStore;
+    this.#assertTargetCurrent = options.assertTargetCurrent;
+    this.#generation = options.generation;
   }
 
   async scan(input: Parameters<PiManagedDurableStore["scan"]>[0]) {
@@ -1170,30 +1161,17 @@ class RemotePiManagedDurableStore implements PiManagedDurableStore {
   }): Promise<void> {
     this.#assertSession(input.sessionId, input.sessionKey);
     const deletionReceipt = exactDigest(input.deletionReceipt, "managed deletion receipt");
-    const retained = await this.#authorityStore.read(this.#scope.identity, this.#scope);
-    if (retained?.deletion !== undefined && retained.deletion.receipt !== deletionReceipt) {
-      throw new Error("Remote managed durable store deletion receipt crossed its local fence.");
-    }
-    const response = await this.#request({
+    await this.#request({
       operation: "finalize-deletion",
       sessionId: input.sessionId,
       sessionKey: input.sessionKey,
       deletionReceipt
     });
-    assertExactKeys(response, [
-      "ok", "authorityVerified", "finalized", "deletionReceipt"
-    ]);
-    if (
-      response["ok"] !== true || response["authorityVerified"] !== true ||
-      response["finalized"] !== true ||
-      exactDigest(response["deletionReceipt"], "managed finalized deletion receipt") !== deletionReceipt
-    ) throw new Error("Remote managed durable store deletion finalization was rejected.");
-    await this.#authorityStore.markDeletion(this.#scope.identity, deletionReceipt);
   }
 
   async dispose(): Promise<void> {
-    // Each operation owns a short-lived SSH control request. No runner or
-    // broker authority is attached to this service-side view.
+    this.#lifetime.abort(new Error("Remote managed durable store is retired."));
+    await Promise.allSettled([...this.#requests]);
   }
 
   #assertSession(sessionId: string, sessionKey?: string): void {
@@ -1206,35 +1184,45 @@ class RemotePiManagedDurableStore implements PiManagedDurableStore {
   }
 
   async #request(operation: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
-    const executionAuthority = await this.#remoteExecution.workspace(this.#scope.binding);
+    const request = this.#performRequest(operation);
+    this.#requests.add(request);
+    try { return await request; }
+    finally { this.#requests.delete(request); }
+  }
+
+  async #performRequest(operation: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    const signal = this.#lifetime.signal;
+    const assertTargetCurrent = (): void => { signal.throwIfAborted(); this.#assertTargetCurrent(); };
+    assertTargetCurrent();
+    const executionAuthority = fencePiStartup(await this.#remoteExecution.workspace(this.#scope.binding, signal), assertTargetCurrent);
+    executionAuthority.assertCurrent();
     const targetPaths = remotePlatformPaths(executionAuthority.pathStyle);
     const files = executionAuthority.files;
     const processes = executionAuthority.processes;
-    const home = await files.realpath(".");
-    const canonicalWorkspace = await files.realpath(this.#scope.binding.workspaceRoot);
+    const home = await files.realpath(".", signal);
+    const canonicalWorkspace = await files.realpath(this.#scope.binding.workspaceRoot, signal);
     if (canonicalWorkspace !== this.#scope.binding.workspaceRoot) {
       throw new Error("Remote managed durable store workspace root is not canonical.");
     }
-    if ((await files.stat(canonicalWorkspace)).kind !== "directory") {
+    if ((await files.stat(canonicalWorkspace, signal)).kind !== "directory") {
       throw new Error("Remote managed durable store workspace root is not a directory.");
     }
     const controlCwd = this.#scope.binding.kind === "device_peer" ? canonicalWorkspace : home;
     const managedRoot = targetPaths.join(home, ".joko", "pi-broker");
-    await provisionRemoteBroker(files, managedRoot, executionAuthority.pathStyle);
     const authority = await this.#authorityStore.read(this.#scope.identity, this.#scope);
-    if (authority === undefined) {
+    if (authority === undefined || authority.authority.trustedRunnerScriptSha256 === "0".repeat(64)) {
       throw new Error("Remote managed durable store authority is unavailable.");
+    }
+    if (authority.authority.runtimeGeneration > this.#generation) {
+      throw new Error("Remote managed durable store crossed its runtime generation fence.");
     }
     if (authority.deletion !== undefined && operation["operation"] !== "finalize-deletion") {
       throw new Error("Remote managed durable store is finalized for deletion.");
     }
+    if (authority.deletion !== undefined && authority.deletion.receipt !== operation["deletionReceipt"]) {
+      throw new Error("Remote managed durable store deletion receipt crossed its local fence.");
+    }
     const sourcePath = targetPaths.join(managedRoot, `broker-${REMOTE_PI_BROKER_SOURCE_SHA256}.mjs`);
-    const request = await processes.open({
-      executable: remoteNodeExecutableFor(this.#scope.binding),
-      args: [sourcePath, "store", managedRoot],
-      cwd: controlCwd,
-      env: { JOKO_REMOTE_BROKER_SOURCE_HASH: REMOTE_PI_BROKER_SOURCE_SHA256 }
-    });
     const body = Buffer.from(`${JSON.stringify({
       action: "managed-store",
       version: REMOTE_PI_BROKER_PROTOCOL_VERSION,
@@ -1244,23 +1232,54 @@ class RemotePiManagedDurableStore implements PiManagedDurableStore {
       ...operation
     })}\n`, "utf8");
     if (body.byteLength > MAXIMUM_BROKER_BOOTSTRAP_BYTES) {
-      request.kill("SIGKILL");
       throw new Error("Remote managed durable store request exceeded its safety limit.");
     }
-    const exitPromise = waitForRemoteProcessExit(request, BROKER_KILL_TIMEOUT_MS);
-    const outputPromise = readBoundedRemoteControlOutput(request, BROKER_KILL_TIMEOUT_MS);
+    executionAuthority.assertCurrent();
+    await provisionRemoteBroker(files, managedRoot, executionAuthority.pathStyle);
+    const request = await processes.open({
+      executable: remoteNodeExecutableFor(this.#scope.binding),
+      args: [sourcePath, "store", managedRoot],
+      cwd: controlCwd,
+      env: { JOKO_REMOTE_BROKER_SOURCE_HASH: REMOTE_PI_BROKER_SOURCE_SHA256 },
+      signal
+    });
+    const exited = waitForRemoteProcessExit(request, BROKER_KILL_TIMEOUT_MS);
+    const responseLifetime = new AbortController();
+    const completion = Promise.all([exited, readBoundedRemoteControlOutput(request, BROKER_KILL_TIMEOUT_MS, responseLifetime.signal)]);
+    const stopRequest = (): void => {
+      responseLifetime.abort();
+      if (request.exitCode !== null || request.signalCode !== null) return;
+      try { request.kill("SIGKILL"); } catch { /* The same process may already be closing. */ }
+    };
     request.stderr.resume();
-    request.stdin.end(body);
-    const [exit, output] = await Promise.all([exitPromise, outputPromise]);
-    if (exit.code !== 0) throw new Error("Remote managed durable store control request was rejected.");
-    let value: unknown;
+    signal.addEventListener("abort", stopRequest, { once: true });
     try {
-      value = JSON.parse(output.toString("utf8")) as unknown;
-    } catch {
-      throw new Error("Remote managed durable store response is malformed.");
+      executionAuthority.assertCurrent();
+      request.stdin.end(body);
+      const [exit, output] = await completion;
+      executionAuthority.assertCurrent();
+      if (exit.code !== 0) throw new Error("Remote managed durable store control request was rejected.");
+      let value: unknown;
+      try { value = JSON.parse(output.toString("utf8")) as unknown; }
+      catch { throw new Error("Remote managed durable store response is malformed."); }
+      if (!isPlainRecord(value)) throw new Error("Remote managed durable store response failed its schema fence.");
+      if (operation["operation"] === "finalize-deletion") {
+        const deletionReceipt = exactDigest(operation["deletionReceipt"], "managed deletion receipt");
+        assertExactKeys(value, ["ok", "authorityVerified", "finalized", "deletionReceipt"]);
+        if (value["ok"] !== true || value["authorityVerified"] !== true || value["finalized"] !== true
+            || exactDigest(value["deletionReceipt"], "managed finalized deletion receipt") !== deletionReceipt) {
+          throw new Error("Remote managed durable store deletion finalization was rejected.");
+        }
+        await this.#authorityStore.markDeletion(this.#scope.identity, deletionReceipt, authority.authority.attestation, executionAuthority.assertCurrent);
+      }
+      return value;
+    } catch (error) {
+      stopRequest();
+      await Promise.allSettled([exited, completion]);
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", stopRequest);
     }
-    if (!isPlainRecord(value)) throw new Error("Remote managed durable store response failed its schema fence.");
-    return value;
   }
 }
 
@@ -1770,7 +1789,7 @@ async function waitForRemoteProcessExit(
   processHandle: RemoteProcessHandle,
   timeoutMs: number
 ): Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }> {
-  if (processHandle.exitCode !== null) return { code: processHandle.exitCode, signal: processHandle.signalCode };
+  if (processHandle.exitCode !== null || processHandle.signalCode !== null) return { code: processHandle.exitCode, signal: processHandle.signalCode };
   return new Promise((resolveExit, rejectExit) => {
     const timer = setTimeout(() => {
       cleanup();
@@ -1819,7 +1838,8 @@ async function resolveRemotePathPi(authority: RemoteWorkspaceAuthority, cwd: str
 
 async function readBoundedRemoteControlOutput(
   processHandle: RemoteProcessHandle,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): Promise<Buffer> {
   return new Promise<Buffer>((resolveOutput, rejectOutput) => {
     const chunks: Buffer[] = [];
@@ -1835,6 +1855,7 @@ async function readBoundedRemoteControlOutput(
       processHandle.stdout.off("data", onData);
       processHandle.stdout.off("end", onEnd);
       processHandle.stdout.off("error", onError);
+      signal?.removeEventListener("abort", onAbort);
     };
     const finish = (error?: Error): void => {
       if (settled) return;
@@ -1855,9 +1876,12 @@ async function readBoundedRemoteControlOutput(
     };
     const onEnd = (): void => finish();
     const onError = (): void => finish(new Error("Remote managed durable store response stream failed."));
+    const onAbort = (): void => finish(new Error("Remote managed durable store response retired."));
     processHandle.stdout.on("data", onData);
     processHandle.stdout.once("end", onEnd);
     processHandle.stdout.once("error", onError);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
 }
 
@@ -1912,14 +1936,16 @@ class RemotePiAuthorityStore {
     });
   }
 
-  async markDeletion(identity: string, receipt: string): Promise<void> {
+  async markDeletion(identity: string, receipt: string, attestation: string, assertCurrent: () => void): Promise<void> {
     const acceptedReceipt = exactDigest(receipt, "managed deletion receipt");
     await this.#exclusive(identity, async () => {
       const current = await this.#readUnlocked(identity);
       if (current === undefined) {
         throw new Error("Remote Pi authority metadata disappeared while finalizing deletion.");
       }
-      if (current.deletion !== undefined && current.deletion.receipt !== acceptedReceipt) {
+      assertCurrent();
+      if (current.authority.attestation !== attestation
+          || (current.deletion !== undefined && current.deletion.receipt !== acceptedReceipt)) {
         throw new Error("Remote Pi authority deletion receipt crossed its local fence.");
       }
       if (current.deletion !== undefined) return;
@@ -2274,10 +2300,6 @@ function safeSequence(value: unknown): number {
 
 function sameLocalPath(left: string, right: string): boolean {
   return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
-}
-
-function managedStoreKey(sessionId: string, targetId: string): string {
-  return `${sessionId}\0${targetId}`;
 }
 
 function managedSessionKey(sessionId: string): string {

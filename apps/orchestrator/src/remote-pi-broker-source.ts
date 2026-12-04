@@ -3235,14 +3235,15 @@ function relayConnection(session, incoming, connections) {
         generation: session.authority.runtimeGeneration,
         bearer: session.currentBearer,
         nativeAuthReservationToken: session.currentNativeAuthReservationToken,
-        targetPort: session.relayTargetPort
+        target: session.relayTarget
       };
+      if (relayAuthority.target === undefined) fail();
       const rewritten = await rewrittenRelayRequest(parsed, pending, session, relayAuthority);
       if (
         incoming.destroyed || session.rotating || session.terminal && rewritten.durableRequest !== true
         || session.authorityEpoch !== relayAuthority.epoch
         || session.authority.runtimeGeneration !== relayAuthority.generation
-        || session.relayTargetPort !== relayAuthority.targetPort
+        || session.relayTarget?.host !== relayAuthority.target.host || session.relayTarget?.port !== relayAuthority.target.port
         || !exactSecret(session.currentBearer, relayAuthority.bearer)
         || (session.currentNativeAuthReservationToken === undefined)
           !== (relayAuthority.nativeAuthReservationToken === undefined)
@@ -3265,7 +3266,7 @@ function relayConnection(session, incoming, connections) {
         if (fence === undefined) fail();
         fence.lastSeen = performance.now();
       }
-      upstream = createConnection({ host: "127.0.0.1", port: relayAuthority.targetPort });
+      upstream = createConnection(relayAuthority.target);
       upstream.setTimeout(RELAY_IDLE_TIMEOUT_MS, () => upstream.destroy());
       upstream.once("connect", () => upstream.end(rewritten.request));
       upstream.once("error", reject);
@@ -3331,10 +3332,11 @@ async function prepareRelay(session, relay) {
   const descriptor = structuredClone(relay.descriptor);
   const endpoint = new URL(String(descriptor.endpoint || ""));
   if (
-    endpoint.protocol !== "http:" || !["127.0.0.1", "::1", "localhost"].includes(endpoint.hostname)
+    endpoint.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(endpoint.hostname)
     || endpoint.username || endpoint.password || endpoint.pathname !== "/internal/mcp" || endpoint.search || endpoint.hash
     || Number(endpoint.port || 80) !== relay.port
   ) fail();
+  const host = endpoint.hostname === "[::1]" ? "::1" : "127.0.0.1";
   endpoint.hostname = "127.0.0.1";
   endpoint.port = String(session.relayPort);
   descriptor.endpoint = endpoint.toString();
@@ -3358,7 +3360,8 @@ async function prepareRelay(session, relay) {
     if (!descriptor.nativeAuthLease || typeof descriptor.nativeAuthLease !== "object" || Array.isArray(descriptor.nativeAuthLease)) fail();
     const nativeEndpoint = new URL(String(descriptor.nativeAuthLease.endpoint || ""));
     if (
-      nativeEndpoint.protocol !== "http:" || !["127.0.0.1", "::1", "localhost"].includes(nativeEndpoint.hostname)
+      nativeEndpoint.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(nativeEndpoint.hostname)
+      || (nativeEndpoint.hostname === "[::1]") !== (host === "::1")
       || nativeEndpoint.username || nativeEndpoint.password || nativeEndpoint.pathname !== "/internal/pi-native-auth"
       || nativeEndpoint.search || nativeEndpoint.hash
       || Number(nativeEndpoint.port || 80) !== relay.port
@@ -3370,7 +3373,7 @@ async function prepareRelay(session, relay) {
   await mkdir(dirname(relay.descriptorPath), { recursive: true, mode: 0o700 });
   await privateDirectory(dirname(relay.descriptorPath));
   await atomicJson(relay.descriptorPath, descriptor);
-  return relay.port;
+  return { host, port: relay.port };
 }
 function appendOutput(session, type, content) {
   const sequence = ++session.outputSequence;
@@ -3652,7 +3655,7 @@ async function runSessionOwner(root, request, ownerIdentity) {
       committedAuthority: undefined,
       relayServer,
       relayPort: relayAddress.port,
-      relayTargetPort: undefined,
+      relayTarget: undefined,
       socketServer,
       controlServer,
       attached: undefined,
@@ -3771,8 +3774,8 @@ async function runSessionOwner(root, request, ownerIdentity) {
       child: session.childFingerprint
     });
     await spawnSessionJanitor(session, root);
-    session.relayTargetPort = await prepareRelay(session, request.relay);
-    if (!Number.isSafeInteger(session.relayTargetPort)) fail();
+    session.relayTarget = await prepareRelay(session, request.relay);
+    if (session.relayTarget === undefined) fail();
     await atomicJson(paths.metadataPath, ownerMetadata(session));
     await stopExactProcess(bootstrapSentinelFingerprint, "SIGTERM");
     bootstrapSentinelFingerprint = undefined;
@@ -3969,8 +3972,8 @@ async function runSessionOwner(root, request, ownerIdentity) {
         startedAt: issuedAt
       };
       await spawnSessionJanitor(candidateSession, root);
-      candidateSession.relayTargetPort = await prepareRelay(candidateSession, replacement.relay);
-      if (!Number.isSafeInteger(candidateSession.relayTargetPort)) fail();
+      candidateSession.relayTarget = await prepareRelay(candidateSession, replacement.relay);
+      if (candidateSession.relayTarget === undefined) fail();
       const nextEnvelope = currentAuthority(candidateSession);
       await atomicJson(
         paths.metadataPath,
@@ -4150,7 +4153,7 @@ async function runSessionOwner(root, request, ownerIdentity) {
             await session.inputTail;
             recoveryOutputHighWater = session.outputSequence;
             session.discardStdoutUntilLf = !session.stdoutAtLineBoundary;
-            const relayTargetPort = await prepareRelay(session, normalizeRelay(value.relay, session.runtimeRoot));
+            const relayTarget = await prepareRelay(session, normalizeRelay(value.relay, session.runtimeRoot));
             const issuedAt = Date.now();
             const values = {
               targetId: nextAuthority.targetId,
@@ -4169,7 +4172,7 @@ async function runSessionOwner(root, request, ownerIdentity) {
             await atomicJson(paths.metadataPath, ownerMetadata(session, nextEnvelope, nextCommittedAuthority));
             session.currentBearer = nextBearer;
             session.currentNativeAuthReservationToken = nextNativeAuthReservationToken;
-            session.relayTargetPort = relayTargetPort;
+            session.relayTarget = relayTarget;
             session.authority = { ...nextAuthority, recovery: undefined };
             session.authorityEpoch = values.epoch;
             session.authorityIssuedAt = values.issuedAt;
@@ -4177,8 +4180,8 @@ async function runSessionOwner(root, request, ownerIdentity) {
             session.rotating = false;
             }
           } else {
-            const relayTargetPort = await prepareRelay(session, normalizeRelay(value.relay, session.runtimeRoot));
-            session.relayTargetPort = relayTargetPort;
+            const relayTarget = await prepareRelay(session, normalizeRelay(value.relay, session.runtimeRoot));
+            session.relayTarget = relayTarget;
             await session.inputTail;
           }
           if (nextCursor > session.outputAcknowledged) acknowledgeOutput(session, nextCursor);

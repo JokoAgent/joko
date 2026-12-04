@@ -369,7 +369,8 @@ describe("RemotePiProcessFactory", () => {
       }
     } as unknown as RemoteHostRegistry;
     const authorityRoot = join(fixture, "authority");
-    const factory = remoteFactory(registry, authorityRoot);
+    const managedAuthority = { targetTrusted: true, executionCurrent: true };
+    const factory = remoteFactory(registry, authorityRoot, managedAuthority);
     const secret = "runtime-only-provider-secret";
     const nativeAuthReservationToken = "r".repeat(43);
     const productSessionId = "11111111-1111-4111-8111-111111111111";
@@ -513,7 +514,17 @@ describe("RemotePiProcessFactory", () => {
       generation: 1
     });
     expect(store).toBeDefined();
-    const scan = await store!.scan({ sessionId: productSessionId, sessionKey, limitBytes: 256 * 1024 });
+    const scanInput = { sessionId: productSessionId, sessionKey, limitBytes: 256 * 1024 };
+    const captures = scopes.length;
+    managedAuthority.targetTrusted = false;
+    await expect(store!.scan(scanInput)).rejects.toThrow("Target authority changed");
+    expect(scopes).toHaveLength(captures);
+    managedAuthority.targetTrusted = true;
+    managedAuthority.executionCurrent = false;
+    await expect(store!.scan(scanInput)).rejects.toThrow("Remote execution authority changed");
+    expect(managedStoreOperations).toEqual([]);
+    managedAuthority.executionCurrent = true;
+    const scan = await store!.scan(scanInput);
     expect(scan).toMatchObject({ unchanged: false, retryAfterMs: 1_000 });
     expect(scan.runs).toHaveLength(1);
     expect(scan.runs[0]).toMatchObject({ resumeSafe: true, controlSafe: true });
@@ -553,6 +564,7 @@ describe("RemotePiProcessFactory", () => {
     await expect(store!.writeControl({ ...controlScope, kind: "control", value: approvalValue }))
       .rejects.toThrow("control value is invalid");
     await store!.dispose();
+    await expect(store!.scan(scanInput)).rejects.toThrow("store is retired");
 
     const restartedFactory = remoteFactory(registry, authorityRoot);
     const rediscovered = await restartedFactory.storeFor({
@@ -568,7 +580,6 @@ describe("RemotePiProcessFactory", () => {
       afterRevision: scan.revision,
       limitBytes: 256 * 1024
     })).toMatchObject({ revision: scan.revision, unchanged: true, runs: [] });
-    const scanInput = { sessionId: productSessionId, sessionKey, limitBytes: 256 * 1024 };
     pagination = { wrongRevision: false };
     expect((await rediscovered!.scan(scanInput)).runs.map((run) => run.runId))
       .toEqual([MANAGED_STORE_RUN_ID, MANAGED_STORE_SECOND_RUN_ID]);
@@ -2061,11 +2072,14 @@ class SignalOnlyRemoteProcess extends ManualRemoteProcess {
   }
 }
 
-function remoteFactory(registry: Pick<RemoteHostRegistry, "transports">, authorityRoot: string): RemotePiProcessFactory {
+function remoteFactory(registry: Pick<RemoteHostRegistry, "transports">, authorityRoot: string, authority = {
+  targetTrusted: true, executionCurrent: true
+}): RemotePiProcessFactory {
   const store = {
     getTarget: (targetId: string) => ({
       descriptor: {
         id: targetId,
+        trusted: authority.targetTrusted,
         remoteWorkspace: TEST_REMOTE_WORKSPACE
       }
     })
@@ -2095,7 +2109,7 @@ function remoteFactory(registry: Pick<RemoteHostRegistry, "transports">, authori
           ...(lease.capabilities.tcpForwarding && lease.forwarding !== undefined
             ? { forwarding: lease.forwarding }
             : {}),
-          assertCurrent: () => undefined,
+          assertCurrent: () => { if (!authority.executionCurrent) throw new Error("Remote execution authority changed."); },
           assertFilesCurrent: () => undefined,
           assertForwardingCurrent: () => undefined
         } satisfies RemoteWorkspaceAuthority;
