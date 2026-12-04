@@ -137,6 +137,7 @@ export class ScheduleRunNotificationController {
       || !("scheduleId" in value) || value.scheduleId !== scheduleId || !("notice" in value)) return undefined;
     if (value.notice === "notify") return "notify";
     if (value.notice === "silent" && "lifetime" in value && value.lifetime === this.#lifetime) return "silent";
+    return undefined;
   }
 
   #findScheduleForRun(runId: string, targetId?: string, sessionId?: string): ScheduleRecord | undefined {
