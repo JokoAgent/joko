@@ -364,6 +364,17 @@ export class PartnerManager {
     return { profile, operationId: link.topicOperationId };
   }
 
+  isRetiredIndependentTaskTopic(profile: PartnerProfileRecord, sessionId: string, operationId: string): boolean {
+    const link = this.#store.getSessionLink(sessionId);
+    if (link?.partnerId !== profile.id) return false;
+    const creation = this.#operationalStore.findOperation<{ readonly sessionId: string }>(operationId);
+    if (creation?.kind !== "create_partner_session" || creation.status !== "completed" || creation.response?.sessionId !== sessionId) return false;
+    if (link.role === "history") return link.profileVersion < profile.profileVersion;
+    if (link.role !== "topic" || link.topicOperationId !== operationId) return false;
+    const session = this.#operationalStore.findSession(sessionId)?.descriptor;
+    return session?.archived === true || session?.deletedAt !== undefined;
+  }
+
   resolveTaskModel(sessionId: string, explicit?: PartnerModelRouteRecord, topicOperationId?: string): { readonly route: PartnerModelRouteRecord; readonly assertCurrent: () => void } {
     const caller = () => {
       if (topicOperationId === undefined) return this.runtimeCaller(sessionId);

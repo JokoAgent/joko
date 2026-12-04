@@ -793,12 +793,12 @@ describe("Partner independent Session tasks", () => {
     expect(deletion.phase).toBe("completed"); expect(f.store.getSession(task.sessionId!).descriptor.archived).toBe(true);
     expect(f.tasks.list(f.partner.id)).toEqual([]);
   });
-  it.each(["canonical", "topic"] as const)("authenticates HTTP controls for an independent task from a %s Session", async origin => {
-    const f = await fixture(30_000, undefined, origin === "topic" ? "pi" : undefined);
+  it.each(["canonical", "topic", "retired topic"] as const)("authenticates HTTP controls for an independent task from a %s Session", async origin => {
+    const f = await fixture(30_000, undefined, origin === "canonical" ? undefined : "pi");
     const connections = new ConnectionManager(f.store), challenge = connections.issuePairing("Task observer");
     const paired = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Task observer" });
     let parentId = f.parent;
-    if (origin === "topic") {
+    if (origin !== "canonical") {
       const parent = f.store.getSession(f.parent).descriptor;
       const event = f.store.appendEvent({ backendId: parent.backendId, targetId: parent.targetId, sessionId: parent.id,
         generation: parent.binding.generation, traceId: "task-topic-root", payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Project summary" }] } });
@@ -828,13 +828,40 @@ describe("Partner independent Session tasks", () => {
         expect(f.primary.inputs.filter(input => input.context.sessionId === task.sessionId)).toHaveLength(2);
         expect(f.tasks.list(f.partner.id).find(row => row.id === task.id)?.status).toBe("running");
       });
+      if (origin === "retired topic") {
+        const operationId = "archive-original-topic";
+        f.store.prepareSessionLifecycleCleanup({ operationId, sessionId: parentId, disposition: "archive" });
+        const pending = await client.listPartnerSessions({ partnerId: f.partner.id });
+        await expect(client.controlPartnerSessionTask({ requestId: "pending-topic-cancel", partnerId: f.partner.id, taskId: task.id,
+          expectedPartnerRevision: { value: f.partner.revision }, expectedTaskRevision: pending.tasks.find(row => row.id === task.id)!.revision,
+          action: contract.PartnerSessionTaskAction.CANCEL })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+        expect(f.store.findOperation("partner-task-client:pending-topic-cancel")).toBeUndefined();
+        await f.host.prepareSessionLifecycleClose(parentId, "archive");
+        await f.host.closeIfActive(parentId);
+        f.store.advanceSessionLifecycleCleanup({ operationId, phase: "close" });
+        f.store.finalizeSessionLifecycleCleanup({ operationId });
+        expect(f.store.getSession(parentId).descriptor.archived).toBe(true);
+      }
       const running = await client.listPartnerSessions({ partnerId: f.partner.id });
-      const cancelled = await client.controlPartnerSessionTask({ requestId: "human-cancel", partnerId: f.partner.id, taskId: task.id,
-        expectedPartnerRevision: { value: f.partner.revision }, expectedTaskRevision: running.tasks.find(row => row.id === task.id)!.revision,
-        action: contract.PartnerSessionTaskAction.CANCEL });
+      const currentTask = { partnerId: f.partner.id, taskId: task.id, expectedPartnerRevision: { value: f.partner.revision },
+        expectedTaskRevision: running.tasks.find(row => row.id === task.id)!.revision };
+      if (origin === "retired topic") {
+        await expect(client.controlPartnerSessionTask({ ...currentTask, requestId: "retired-topic-pause", action: contract.PartnerSessionTaskAction.PAUSE }))
+          .rejects.toMatchObject({ code: Code.FailedPrecondition });
+        await expect(client.controlPartnerSessionTask({ ...currentTask, requestId: "retired-topic-resume", action: contract.PartnerSessionTaskAction.RESUME }))
+          .rejects.toMatchObject({ code: Code.FailedPrecondition });
+        expect(() => f.tasks.stop(f.parent, task.id, "canonical-tool-cancel", "cancel", () => undefined)).toThrow("authorized conversation");
+      }
+      const cancelled = await client.controlPartnerSessionTask({ ...currentTask, requestId: "human-cancel", action: contract.PartnerSessionTaskAction.CANCEL });
       expect(cancelled.task?.status).toBe(contract.PartnerSessionTaskStatus.CANCELLED);
       const unauthenticated = createClient(contract.PartnerService, createConnectTransport({ baseUrl, httpVersion: "1.1" }));
       await expect(unauthenticated.listPartnerSessions({ partnerId: f.partner.id })).rejects.toMatchObject({ code: Code.Unauthenticated });
+      if (origin === "retired topic") {
+        const execution = f.tasks.list(f.partner.id).find(row => row.id === task.id)!.execution;
+        expect(f.store.findOperation(`${task.id}:result:${execution}`)).toBeUndefined();
+        expect(f.primary.inputs.filter(input => input.context.sessionId === f.parent)).toHaveLength(0);
+        expect(f.store.getOperation("partner-task-client:human-cancel")).toMatchObject({ status: "completed", response: { taskId: task.id, sessionId: task.sessionId } });
+      }
     } finally { await server.close(); }
   });
   it("hands off a canonical Partner after a generated authenticated HTTP profile change and publishes the durable boundary", async () => {
