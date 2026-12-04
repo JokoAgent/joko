@@ -13,6 +13,7 @@ export interface CommandRetirement {
   readonly pid: number; readonly identity: string; readonly helperPid: number; readonly helperBirth: string;
   readonly exitCode: number; readonly cancelled: boolean; readonly forcedDescendants: boolean;
 }
+export interface UnstartedCommand { readonly helperPid: number; readonly helperBirth: string }
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const same = (value: Record<string, unknown>, expected: CommandJournal) => value.format === 1 && value.commandId === expected.commandId && value.nonce === expected.nonce
   && value.operationId === expected.operationId && value.platform === expected.platform && value.helperSha256 === expected.helperSha256 && value.helperSourceDigest === expected.helperSourceDigest;
@@ -41,6 +42,17 @@ export async function readCommandRetirement(journal: CommandJournal): Promise<Co
   } catch { return; }
 }
 
+export async function readUnstartedCommand(journal: CommandJournal): Promise<UnstartedCommand | undefined> {
+  if (journal.platform === "win32") return;
+  try {
+    const value = await readJson(join(journal.directory, "unstarted.json"));
+    if (!record(value) || Object.keys(value).length !== 11 || !same(value, journal) || value.directory !== journal.directory
+      || value.state !== "unstarted" || !Number.isSafeInteger(value.helperPid) || Number(value.helperPid) < 1
+      || typeof value.helperBirth !== "string" || !value.helperBirth || value.helperBirth.length > 256) return;
+    return { helperPid: Number(value.helperPid), helperBirth: value.helperBirth };
+  } catch { return; }
+}
+
 export async function recoverCommandJournals(input: { readonly operationId: string; readonly journalDirectory: string }): Promise<{ readonly status: "retired" | "unknown"; readonly commandIds: readonly string[] }> {
   const commandIds: string[] = []; identity(input.operationId);
   try {
@@ -58,7 +70,9 @@ export async function recoverCommandJournals(input: { readonly operationId: stri
         return { status: "unknown", commandIds };
       }
       if (value.operationId !== input.operationId) continue;
-      commandIds.push(name); if (!await readCommandRetirement(value as unknown as CommandJournal)) unknown = true;
+      const journal = value as unknown as CommandJournal;
+      commandIds.push(name);
+      if (!await readCommandRetirement(journal) && !await readUnstartedCommand(journal)) unknown = true;
     }
     return { status: commandIds.length > 0 && !unknown ? "retired" : "unknown", commandIds };
   } catch { return { status: "unknown", commandIds }; }

@@ -1,5 +1,5 @@
-import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rename, stat } from "node:fs/promises";
+import { constants, createReadStream, createWriteStream } from "node:fs";
+import { access, chmod, mkdir, mkdtemp, readFile, realpath, rename, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -164,7 +164,12 @@ export class DevelopmentTools {
     for (const directory of (env.PATH ?? env.Path ?? "").split(windows ? ";" : ":")) {
       const path = directory.replace(/^"|"$/gu, ""); if (!isAbsolute(path)) continue;
       for (const name of names) for (const extension of windows ? [".exe", ".com"] : [""]) {
-        try { const candidate = await realpath(join(path, name + extension)); if ((await stat(candidate)).isFile()) found.push(candidate); }
+        try {
+          const candidate = await realpath(join(path, name + extension));
+          if (!(await stat(candidate)).isFile()) continue;
+          if (!windows) await access(candidate, constants.X_OK);
+          found.push(candidate);
+        }
         catch { /* Continue through the fixed executable names in the selected system PATH. */ }
       }
     }
