@@ -1,8 +1,9 @@
 import type { JSX } from "react";
 import { defaultVoiceInputSaucSettings, voiceInputSaucEndpoint, voiceInputRecognitionContextFromTexts,
   voiceInputRecognitionLocale, type VoiceInputSaucSettingsView } from "@joko/contracts";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AppController } from "../controller.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import { DesktopSpeakerSettings } from "./DesktopSpeakerSettings.js";
 import { composerVoiceShortcutsConflict } from "../composer-voice-shortcut-conflict.js";
 import { setDesktopGlobalVoiceShortcut } from "../desktop-global-voice-shortcut.js";
@@ -92,6 +93,9 @@ export function VoiceInputSettings({ controller, t }: {
   readonly t: Translator;
 }): JSX.Element {
   const service = controller.state.snapshot.settings.voiceInput;
+  const connection = authenticatedConnectionKey(controller.state);
+  const latest = useRef({ controller, t });
+  latest.current = { controller, t };
   const [preferences, setPreferences] = useState(readVoiceInputPreferences);
   const [capability, setCapability] = useState<CapabilityState>({ kind: "loading" });
   const [devices, setDevices] = useState<readonly MediaDeviceInfo[]>([]);
@@ -180,7 +184,7 @@ export function VoiceInputSettings({ controller, t }: {
     setRecognitionTexts(preferences.contextData);
     setRecognitionError(false);
   }, [recognitionPreferenceKey]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const renew = (): void => { serviceLease.current?.abort(); serviceLease.current = new AbortController(); };
     const retire = (): void => {
       serviceLease.current?.abort(); invalidateConnectionTest();
@@ -192,7 +196,7 @@ export function VoiceInputSettings({ controller, t }: {
     window.addEventListener("pageshow", visibility);
     document.addEventListener("visibilitychange", visibility);
     return () => { retire(); window.removeEventListener("pagehide", retire); window.removeEventListener("pageshow", visibility); document.removeEventListener("visibilitychange", visibility); };
-  }, [controller.updateVoiceInputServiceSettings, controller.testVoiceInputConnection, invalidateConnectionTest]);
+  }, [connection, invalidateConnectionTest]);
   useEffect(() => subscribeVoiceInputUsage(setUsage), []);
   useEffect(() => () => { connectionTestRequestRef.current += 1; }, []);
   useEffect(() => {
@@ -270,11 +274,11 @@ export function VoiceInputSettings({ controller, t }: {
   const saveShortcutPreference = useCallback((shortcut: VoiceInputShortcutCombo | "disabled"): void => {
     setShortcutError(undefined);
     if (composerVoiceShortcutsConflict(
-      controller.state.preferences.composerSendShortcut,
+      latest.current.controller.state.preferences.composerSendShortcut,
       shortcut,
       currentAppShortcutPlatform()
     )) {
-      setShortcutError(t("settings.composerVoiceShortcutConflict"));
+      setShortcutError(latest.current.t("settings.composerVoiceShortcutConflict"));
       return;
     }
     const persist = (): void => {
@@ -290,7 +294,7 @@ export function VoiceInputSettings({ controller, t }: {
     }).catch(() => {
       publishGlobalVoiceShortcutRegistration({ accepted: false, reason: "unsupported" });
     });
-  }, [controller.state.preferences.composerSendShortcut, desktopGlobalVoice, t]);
+  }, [desktopGlobalVoice]);
 
   useEffect(() => {
     if (desktopGlobalVoice === undefined) return;
@@ -335,16 +339,16 @@ export function VoiceInputSettings({ controller, t }: {
     const save = (combo: VoiceInputShortcutCombo, nativeShortcut = false): void => {
       if (committed) return;
       if (!nativeShortcut && (!isAppShortcutComboBindable(combo) || isSystemReservedShortcut(combo, platform))) {
-        setShortcutError(t("settings.voiceInputShortcutInvalid"));
+        setShortcutError(latest.current.t("settings.voiceInputShortcutInvalid"));
         stop();
         return;
       }
       if (!nativeShortcut) {
-        const conflict = voiceShortcutConflict(combo, controller.state.preferences.appShortcutOverrides, platform);
+        const conflict = voiceShortcutConflict(combo, latest.current.controller.state.preferences.appShortcutOverrides, platform);
         if (conflict !== null) {
           const definition = APP_SHORTCUT_DEFINITION_LIST.find((candidate) => candidate.id === conflict);
-          setShortcutError(t("settings.voiceInputShortcutConflict", {
-            name: definition === undefined ? conflict : t(definition.labelKey)
+          setShortcutError(latest.current.t("settings.voiceInputShortcutConflict", {
+            name: definition === undefined ? conflict : latest.current.t(definition.labelKey)
           }));
           stop();
           return;
@@ -420,10 +424,10 @@ export function VoiceInputSettings({ controller, t }: {
       shortcutBindingSuspended = true;
       if (unsubscribeNativeCapture === undefined) return;
       const started = await nativeCapture?.startShortcutCapture();
-      if (active && !started) setShortcutError(t("settings.voiceInputShortcutCapturePermission"));
+      if (active && !started) setShortcutError(latest.current.t("settings.voiceInputShortcutCapturePermission"));
     }).catch(() => {
       if (active) {
-        setShortcutError(t("settings.voiceInputShortcutCapturePermission"));
+        setShortcutError(latest.current.t("settings.voiceInputShortcutCapturePermission"));
         stop();
       }
     });
@@ -440,20 +444,20 @@ export function VoiceInputSettings({ controller, t }: {
       window.removeEventListener("keyup", keyup, true);
       window.removeEventListener("blur", stop);
     };
-  }, [controller, desktopGlobalVoice, recordingShortcut, saveShortcutPreference, t]);
+  }, [desktopGlobalVoice, recordingShortcut, saveShortcutPreference]);
 
   useEffect(() => {
     const request = new AbortController();
     setCapability({ kind: "loading" });
-    void controller.getVoiceInputCapabilities(request.signal).then((value) => {
+    void latest.current.controller.getVoiceInputCapabilities(request.signal).then((value) => {
       if (!request.signal.aborted) setCapability({ kind: "ready", value });
     }).catch(() => {
       if (!request.signal.aborted) setCapability({ kind: "error" });
     });
     return () => request.abort();
-  }, [controller, service.revision]);
+  }, [connection, service.revision]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setServiceEnabled(service.enabled);
     setServiceProtocol(service.protocol);
     setServiceEndpoint(service.endpoint);
@@ -477,7 +481,7 @@ export function VoiceInputSettings({ controller, t }: {
     setRefinerFallbackModel(service.refinerFallbackModel);
     setServiceSaveError(undefined);
     invalidateConnectionTest();
-  }, [controller, invalidateConnectionTest, service.enabled, service.endpoint, service.fallbackEnabled, service.fallbackEndpoint, service.fallbackKeyless, service.fallbackModel, service.fallbackResourceId, service.fallbackProtocol, service.keyless, service.model, service.resourceId, service.protocol, service.sauc, service.fallbackSauc, service.refinementEnabled, service.refinerFallbackModel, service.refinerModel, service.revision]);
+  }, [connection, invalidateConnectionTest, service.revision]);
 
   useEffect(() => {
     const mediaDevices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;

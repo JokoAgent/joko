@@ -791,7 +791,7 @@ describe("Messaging settings", () => {
     expect(container.textContent).toContain("Scan a QR code to connect WeChat");
 
     await act(async () => button(dialog, "Cancel").click());
-    expect(cancel).toHaveBeenCalledWith(waiting);
+    expect(cancel).toHaveBeenCalledWith(waiting, expect.any(AbortSignal));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
@@ -838,6 +838,36 @@ describe("Messaging settings", () => {
     await act(async () => button(dialog, "Close").click());
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
+
+  it("keeps its WeChat authorization timer and in-flight read across refreshes of the same connection", async () => {
+    vi.useFakeTimers();
+    try {
+      const current = snapshot();
+      const connection = wechatConnection();
+      const attempt = wechatAttempt();
+      let finish!: (value: WeChatAuthorizationAttemptView) => void;
+      const poll = vi.fn<AppController["getWeChatAuthorization"]>(() => new Promise(resolve => { finish = resolve; }));
+      const controller = controllerFixture(messagingSettings([connection], true), {
+        beginWeChatAuthorization: vi.fn(async () => attempt), getWeChatAuthorization: poll
+      });
+      const container = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(container);
+      roots.push(root);
+      const render = (value: AppController) => act(async () => root.render(<MessagingSettings controller={value} snapshot={current} t={(key, values) => translate("en", key, values)} />));
+      await render(controller);
+      await act(async () => button(container, "Authorize with WeChat").click());
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      const refreshed = { ...controller, state: { ...controller.state } };
+      await render(refreshed);
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(poll).toHaveBeenCalledOnce();
+      const signal = poll.mock.calls[0]![1]!;
+      await render({ ...refreshed, state: { ...refreshed.state } });
+      expect(signal.aborted).toBe(false);
+      await act(async () => finish(wechatAttempt({ status: "verificationRequired" })));
+      expect(document.querySelector('[role="dialog"] input[type="password"]')).not.toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
 });
 
 async function renderSettings(controller: AppController, currentSnapshot: AppSnapshot): Promise<HTMLElement> {
@@ -857,6 +887,9 @@ function controllerFixture(settings: MessagingSettingsView, overrides: Partial<A
   const unchanged = async () => telegramConnection();
   return {
     state: {
+      connectionState: "connected",
+      connectionGeneration: 1,
+      snapshot: emptySnapshot(),
       activeProfile: { id: "profile", deviceId: "device", serverId: "server", name: "Node", origin: "https://service.example" },
       preferences: { locale: "en" }
     },

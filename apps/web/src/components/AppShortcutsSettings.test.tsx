@@ -77,6 +77,26 @@ describe("application shortcut settings", () => {
     }), {}, "darwin")).toEqual({ kind: "reject", issue: { kind: "menu-inexpressible" } });
   });
 
+  it("keeps native shortcut suspension active across unrelated controller refreshes", async () => {
+    const configure = vi.fn(async () => undefined);
+    vi.stubGlobal("jokoDesktop", { applicationMenu: { configure } });
+    try {
+      const save = vi.fn(async () => undefined);
+      const controller = { setAppShortcutOverride: save } as unknown as AppController;
+      const container = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(container);
+      roots.push(root);
+      const render = (value: AppController) => act(async () => root.render(<AppShortcutsSettings controller={value} overrides={{}} platform="win32" t={(name, params) => translate("en", name, params)} />));
+      await render(controller);
+      await act(async () => required(container.querySelector<HTMLButtonElement>('[aria-label="Edit shortcut for Find in page"]')).click());
+      await render({ ...controller });
+      expect(configure.mock.calls).toEqual([[{ shortcutRecording: true }]]);
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", key({ code: "KeyG", key: "g" }))); });
+      expect(save).toHaveBeenCalledExactlyOnceWith("find-in-page", expect.objectContaining({ code: "KeyG", ctrl: true }));
+      expect(configure).toHaveBeenLastCalledWith({ shortcutRecording: false });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("restores keyboard focus after per-item and whole-page defaults remove their action buttons", async () => {
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
       callback(0);

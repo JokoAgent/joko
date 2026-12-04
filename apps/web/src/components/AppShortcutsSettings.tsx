@@ -52,6 +52,8 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
   const [globalError, setGlobalError] = useState<string | null>(null);
   const mutationRequestIdRef = useRef(0);
   const editButtonsRef = useRef(new Map<AppShortcutId, HTMLButtonElement>());
+  const latest = useRef({ controller, overrides, t });
+  latest.current = { controller, overrides, t };
 
   const beginShortcutAction = useCallback((): number => {
     const requestId = ++mutationRequestIdRef.current;
@@ -74,16 +76,16 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
   const persistOverride = useCallback((id: AppShortcutId, value: AppShortcutOverrideValue | undefined): void => {
     const requestId = beginShortcutAction();
     setSavingId(id);
-    void controller.setAppShortcutOverride(id, value).then(() => {
+    void latest.current.controller.setAppShortcutOverride(id, value).then(() => {
       if (requestId === mutationRequestIdRef.current) focusEditButton(id);
     }).catch(() => {
       if (requestId === mutationRequestIdRef.current) {
-        setError({ id, message: t("settings.shortcuts.errors.saveFailed") });
+        setError({ id, message: latest.current.t("settings.shortcuts.errors.saveFailed") });
       }
     }).finally(() => {
       if (requestId === mutationRequestIdRef.current) setSavingId(null);
     });
-  }, [beginShortcutAction, controller, focusEditButton, t]);
+  }, [beginShortcutAction, focusEditButton]);
 
   useEffect(() => {
     if (recordingId === null) return;
@@ -104,7 +106,7 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
       const decision = appShortcutRecordingDecision(
         recordingId,
         event,
-        overrides,
+        latest.current.overrides,
         platform,
         readVoiceInputPreferences().shortcut
       );
@@ -115,7 +117,7 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
       }
       if (decision.kind === "reject") {
         beginShortcutAction();
-        setError({ id: recordingId, message: appShortcutValidationMessage(decision.issue, t) });
+        setError({ id: recordingId, message: appShortcutValidationMessage(decision.issue, latest.current.t) });
         stopRecording(true);
         return;
       }
@@ -126,7 +128,7 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
       if (active) shortcutBindingSuspended = true;
     }).catch(() => {
       if (!active) return;
-      setGlobalError(t("settings.shortcuts.errors.saveFailed"));
+      setGlobalError(latest.current.t("settings.shortcuts.errors.saveFailed"));
       stopRecording(true);
     });
     window.addEventListener("keydown", handleKeyDown, true);
@@ -138,7 +140,7 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
       window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("blur", cancelForBlur);
     };
-  }, [beginShortcutAction, overrides, persistOverride, platform, recordingId, stopRecording, t]);
+  }, [beginShortcutAction, persistOverride, platform, recordingId, stopRecording]);
 
   const resetAll = (): void => {
     const requestId = beginShortcutAction();

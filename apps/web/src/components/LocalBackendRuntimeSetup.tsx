@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, type JSX } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import type { AppController } from "../controller.js";
 import type { BackendView, LocalBackendRuntimeView } from "../model.js";
+import { randomUuid } from "../web-crypto.js";
 import type { Translator } from "./types.js";
 import { Button } from "./ui.js";
 
@@ -16,41 +18,51 @@ export function LocalBackendRuntimeSetup({ backend, controller, t }: {
   const [observing, setObserving] = useState(false);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const activeRequest = useRef<string | undefined>(undefined);
-  useEffect(() => {
+  const connection = authenticatedConnectionKey(controller.state);
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
+  useLayoutEffect(() => {
     const abort = new AbortController();
     lifetime.current = abort;
+    activeRequest.current = undefined;
     setRuntime(undefined);
     setFailed(false);
     setObserving(false);
     void (async () => {
       try {
-        const next = await controller.probeLocalBackendRuntime(backend.id, abort.signal);
+        const next = await controllerRef.current.probeLocalBackendRuntime(backend.id, abort.signal);
         if (!abort.signal.aborted) setRuntime(next);
       } catch { if (!abort.signal.aborted) setFailed(true); }
     })();
     return () => { abort.abort(); if (lifetime.current === abort) lifetime.current = undefined; };
-  }, [backend.id, backend.instanceGeneration, controller]);
+  }, [backend.id, backend.instanceGeneration, connection]);
 
   const busy = runtime !== undefined && ACTIVE_STATES.has(runtime.state);
   useEffect(() => {
     if (!busy || observing) return;
-    const signal = lifetime.current?.signal;
+    const lifetimeSignal = lifetime.current?.signal;
+    if (lifetimeSignal === undefined) return;
+    const poll = new AbortController();
+    const signal = AbortSignal.any([lifetimeSignal, poll.signal]);
+    let inFlight = false;
     const timer = setInterval(() => {
-      void controller.probeLocalBackendRuntime(backend.id, signal).then(async next => {
-        if (signal?.aborted) return;
+      if (inFlight || signal.aborted) return;
+      inFlight = true;
+      void controllerRef.current.probeLocalBackendRuntime(backend.id, signal).then(async next => {
+        if (signal.aborted) return;
         setRuntime(next);
-        if (!ACTIVE_STATES.has(next.state)) await controller.refresh();
-      }).catch(() => { if (!signal?.aborted) setFailed(true); });
+        if (!ACTIVE_STATES.has(next.state)) await controllerRef.current.refresh();
+      }).catch(() => { if (!signal.aborted) setFailed(true); }).finally(() => { inFlight = false; });
     }, 2_000);
-    return () => clearInterval(timer);
-  }, [backend.id, busy, observing, controller]);
+    return () => { clearInterval(timer); poll.abort(); };
+  }, [backend.id, backend.instanceGeneration, busy, connection, observing]);
 
   if (runtime === undefined || runtime.state === "not_supported" || (!runtime.canInstall && !runtime.canRepair)) return null;
 
   const install = async (repair: boolean) => {
     const signal = lifetime.current?.signal;
     if (signal === undefined || signal.aborted || activeRequest.current !== undefined) return;
-    const requestId = crypto.randomUUID();
+    const requestId = randomUuid();
     activeRequest.current = requestId;
     setObserving(true);
     setFailed(false);
@@ -68,9 +80,10 @@ export function LocalBackendRuntimeSetup({ backend, controller, t }: {
   };
   const cancel = async () => {
     const requestId = runtime.requestId ?? activeRequest.current;
-    if (requestId === undefined) return;
+    const signal = lifetime.current?.signal;
+    if (requestId === undefined || signal === undefined || signal.aborted) return;
     try { await controller.cancelLocalBackendRuntimeInstall(backend.id, requestId); }
-    catch { setFailed(true); }
+    catch { if (!signal.aborted) setFailed(true); }
   };
   const stateLabels: Record<LocalBackendRuntimeView["state"], Parameters<Translator>[0]> = {
     not_supported: "common.unavailable", not_installed: "settings.localRuntimeMissing", ready: "settings.localRuntimeReady",

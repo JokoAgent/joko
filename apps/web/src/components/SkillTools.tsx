@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { JSX, RefObject } from "react";
 import {
   AlertTriangle,
@@ -572,18 +572,20 @@ function SkillResourceSummary({ controller, resource, backends, targets, t, onCh
 }): JSX.Element {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const owner = useRef<object | undefined>(undefined);
+  const owner = useRef<{ pending: boolean } | undefined>(undefined);
+  const connection = controller.state === undefined ? undefined : authenticatedConnectionKey(controller.state);
   const allowed = resourceKindsForBackend(backends.find((backend) => backend.id === resource.backendId)).includes("skill");
-  useEffect(() => {
-    const current = {};
+  useLayoutEffect(() => {
+    const current = { pending: false };
     owner.current = current;
     setBusy(false);
     setError(undefined);
     return () => { if (owner.current === current) owner.current = undefined; };
-  }, [controller, controller.state?.activeProfile, controller.state?.connectionState, resource.id, resource.backendId, resource.targetId, resource.sourceIdentity, resource.discoveredRevision, resource.state, allowed]);
+  }, [connection, resource.id, resource.backendId, resource.targetId, resource.sourceIdentity, resource.discoveredRevision, allowed]);
   const approve = async (): Promise<void> => {
     const current = owner.current;
-    if (current === undefined || busy || !allowed) return;
+    if (current === undefined || current.pending || !allowed) return;
+    current.pending = true;
     setBusy(true);
     setError(undefined);
     try {
@@ -592,6 +594,7 @@ function SkillResourceSummary({ controller, resource, backends, targets, t, onCh
     } catch (failure: unknown) {
       if (owner.current === current) setError(errorMessage(failure, t));
     } finally {
+      current.pending = false;
       if (owner.current === current) setBusy(false);
     }
   };
