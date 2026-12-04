@@ -265,17 +265,22 @@ describe("mounted Partner collaboration product chain", () => {
         expect(await copy.evaluate(node => node === document.activeElement)).toBe(true);
 
         if (lock === "Web Locks") {
-          const touch = await browser!.newContext({ storageState: await context.storageState({ indexedDB: true }), locale: "en-US", hasTouch: true });
+          const page = await context.newPage();
           try {
-            const page = await touch.newPage();
             await connectSavedPartnerBrowser(page, node, device);
             await openRoom(page);
+            const touch = await context.newCDPSession(page);
+            await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
             await page.setViewportSize({ width: 390, height: 900 });
             expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
             expect(await actions(page).evaluate(node => getComputedStyle(node).opacity)).toBe("1");
-            await actions(page).getByRole("button", { name: "Create thread", exact: true }).tap();
+            const createThread = actions(page).getByRole("button", { name: "Create thread", exact: true });
+            await createThread.scrollIntoViewIfNeeded();
+            const box = required(await createThread.boundingBox(), "touch thread button");
+            await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }] });
+            await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
             await page.locator(".partner-network-thread textarea").waitFor();
-          } finally { await touch.close(); }
+          } finally { await page.close(); }
         }
       } finally { release(); }
     });
