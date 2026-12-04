@@ -54,6 +54,8 @@ export class PartnerRoutineManager {
   }) {
     this.engine = new RoutineEngine({
       load: () => options.storage.load(), save: state => options.storage.save(state),
+      history: (routineId, offset, limit) => options.storage.history(routineId, offset, limit),
+      findRunOwner: runId => options.storage.findRunOwner(runId),
       commitEvent: (state, writeSchedules) => options.storage.commitEvent(state, writeSchedules),
       execute: (routine, run, signal, canDispatch) => this.#execute(routine, run, signal, canDispatch),
       now: () => this.#now(), id: randomUUID, changed: () => undefined,
@@ -150,7 +152,7 @@ export class PartnerRoutineManager {
       const current = runtime.read(partnerId, owner.targetId);
       const existing = this.#nightlyRoutine(partnerId);
       const requestId = action.kind === "run" ? this.creationId(partnerId, `nightly:${action.requestId}`) : undefined;
-      if (requestId && existing && this.engine.history(existing.id).some(run => run.id === requestId)) return;
+      if (requestId && existing && this.engine.findRunOwner(requestId) === existing.id) return;
       if (current.revision !== stateRevision) throw new PartnerRoutineError("changed", "Nightly learning changed. Refresh before retrying.");
       if (BigInt(existing?.revision ?? 0) !== scheduleRevision) throw new PartnerRoutineError("changed", "The Nightly learning schedule changed.");
       const routine = await this.ensureNightlyLearning(partnerId, check);
@@ -195,8 +197,8 @@ export class PartnerRoutineManager {
   }
   history(partnerId: string, routineId: string, offset = 0): { readonly runs: readonly RoutineRun[]; readonly nextOffset?: number } {
     this.#owner(partnerId, false); this.#routine(partnerId, routineId);
-    const runs = this.engine.history(routineId);
-    return { runs: runs.slice(offset, offset + 20), ...(offset + 20 < runs.length ? { nextOffset: offset + 20 } : {}) };
+    const runs = this.engine.history(routineId, offset, 21);
+    return { runs: runs.slice(0, 20), ...(runs.length > 20 ? { nextOffset: offset + 20 } : {}) };
   }
   async save(input: { readonly partnerId: string; readonly partnerRevision: bigint; readonly definition: RoutineInput;
     readonly requestId?: string; readonly routineId?: string; readonly revision?: number; readonly assertCaller?: () => void }): Promise<Routine> {
@@ -283,7 +285,7 @@ export class PartnerRoutineManager {
     return this.engine.list(partnerId).find(item => item.builtin === "nightly-learning");
   }
   #nightlyRunPending(routineId: string): boolean {
-    return this.engine.history(routineId).some(run => run.status === "running" || run.status === "queued");
+    return this.engine.hasActiveRun(routineId);
   }
   #nightlyOwner(partnerId: string, writable: boolean, expectedRevision?: bigint, assertCaller?: () => void): NightlyLearningOwner {
     const { partner, session } = this.#owner(partnerId, writable, expectedRevision);

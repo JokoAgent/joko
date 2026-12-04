@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { RoutineState } from "@joko/core";
+import type { RoutineRun, RoutineState } from "@joko/core";
 import { serializeJson } from "./serialization.js";
 import { SensitiveDataError } from "./errors.js";
 import type { OperationalStore } from "./operational-store.js";
@@ -10,6 +10,16 @@ import type { OperationalStore } from "./operational-store.js";
 const snapshotScope = "partner-routines";
 const snapshotKey = "state.v1";
 const snapshotBudget = 64 * 1024 * 1024;
+const runIndex = "partner-routine-run-index";
+const runSequences = "partner-routine-run-sequences";
+const runHistoryScope = (routineId: string) => `partner-routine-runs:${routineId}`;
+const runIdentityKey = (id: string) => `${id}.id`;
+const isActiveRun = (run: RoutineRun) => run.status === "queued" || run.status === "running";
+
+interface RoutineRunLocation {
+  readonly routineId: string;
+  readonly ordinal: string;
+}
 
 /** One node-owned current-v1 snapshot, with a legacy file reader for existing installations. */
 export class PartnerRoutineStore {
@@ -18,16 +28,27 @@ export class PartnerRoutineStore {
   async load(): Promise<RoutineState | null> {
     const owner = this.owner;
     const durable = owner === undefined ? undefined : this.#readSnapshot(owner);
-    if (durable !== undefined) return durable;
+    if (durable !== undefined) {
+      if (durable.runs.every(run => isActiveRun(run) && this.findRunOwner(run.id) === run.routineId)) return durable;
+      return owner!.transaction(store => this.#saveOwned(store, durable, durable));
+    }
     const legacy = await this.#loadFile();
     if (owner === undefined) return legacy;
     if (legacy === null) return this.#readSnapshot(owner) ?? null;
     return owner.transaction(store => {
       const current = this.#readSnapshot(store);
       if (current !== undefined) return current;
-      store.setSetting("service", snapshotScope, snapshotKey, legacy);
-      return legacy;
+      return this.#saveOwned(store, legacy);
     });
+  }
+
+  history(routineId: string, offset: number, limit: number): RoutineRun[] | undefined {
+    return this.owner?.listSettingsPage<RoutineRun>("service", runHistoryScope(routineId), offset, limit)
+      .map(row => row.value);
+  }
+
+  findRunOwner(runId: string): string | undefined {
+    return this.owner?.findSetting<RoutineRunLocation>("service", runIndex, runIdentityKey(runId))?.value.routineId;
   }
 
   #readSnapshot(owner: OperationalStore): RoutineState | undefined {
@@ -51,11 +72,10 @@ export class PartnerRoutineStore {
     }
   }
 
-  async save(state: RoutineState): Promise<void> {
+  async save(state: RoutineState): Promise<RoutineState> {
     const serialized = validatedSnapshot(state);
     if (this.owner !== undefined) {
-      this.owner.setSetting("service", snapshotScope, snapshotKey, JSON.parse(serialized) as RoutineState);
-      return;
+      return this.owner.transaction(store => this.#saveOwned(store, JSON.parse(serialized) as RoutineState, this.#readSnapshot(store)));
     }
     await mkdir(this.root, { recursive: true });
     const temporary = join(this.root, `${randomUUID()}.tmp`);
@@ -65,6 +85,7 @@ export class PartnerRoutineStore {
     } finally {
       await rm(temporary, { force: true });
     }
+    return state;
   }
 
   async commitEvent<T>(state: RoutineState | undefined, writeSchedules: (owner: OperationalStore) => T): Promise<T> {
@@ -72,9 +93,47 @@ export class PartnerRoutineStore {
     const snapshot = state === undefined ? undefined : JSON.parse(validatedSnapshot(state)) as RoutineState;
     return this.owner.transaction(store => {
       const result = writeSchedules(store);
-      if (snapshot !== undefined) store.setSetting("service", snapshotScope, snapshotKey, snapshot);
+      if (snapshot !== undefined) this.#saveOwned(store, snapshot, this.#readSnapshot(store));
       return result;
     });
+  }
+
+  #saveOwned(store: OperationalStore, state: RoutineState, previous?: RoutineState): RoutineState {
+    const retained = new Set(state.routines.map(routine => routine.id));
+    const runs = state.runs.filter(run => retained.has(run.routineId));
+    const sequences = new Map<string, number>();
+    for (const run of runs) {
+      const { id, routineId } = run;
+      const key = runIdentityKey(id);
+      let location = store.findSetting<RoutineRunLocation>("service", runIndex, key)?.value;
+      if (location === undefined) {
+        const sequenceKey = runIdentityKey(routineId);
+        const previousSequence = sequences.get(routineId) ?? store.findSetting<number>("service", runSequences, sequenceKey)?.value ?? 0;
+        const sequence = previousSequence + 1;
+        if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error("Routine run history sequence is invalid.");
+        sequences.set(routineId, sequence);
+        location = { routineId, ordinal: String(sequence).padStart(16, "0") };
+        store.setSetting("service", runIndex, key, location);
+      }
+      if (location.routineId !== routineId) throw new Error("The run request belongs to another routine");
+      store.setSetting("service", runHistoryScope(routineId), location.ordinal, run);
+    }
+    for (const [id, sequence] of sequences) store.setSetting("service", runSequences, runIdentityKey(id), sequence);
+    for (const routine of previous?.routines ?? []) {
+      if (retained.has(routine.id)) continue;
+      const scope = runHistoryScope(routine.id);
+      for (let rows = store.listSettingsPage<RoutineRun>("service", scope, 0, 8); rows.length > 0;
+        rows = store.listSettingsPage<RoutineRun>("service", scope, 0, 8)) {
+        for (const row of rows) {
+          store.deleteSetting("service", runIndex, runIdentityKey(row.value.id));
+          store.deleteSetting("service", scope, row.key);
+        }
+      }
+      store.deleteSetting("service", runSequences, runIdentityKey(routine.id));
+    }
+    const active = { ...state, runs: runs.filter(isActiveRun) };
+    store.setSetting("service", snapshotScope, snapshotKey, active);
+    return active;
   }
 }
 
