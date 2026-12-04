@@ -127,8 +127,8 @@ export class CodeHostProviderRetryableError extends Error {
 
 /** The provider has no usable owner-scoped credential; coordinators may try the next provider. */
 export class CodeHostProviderUnavailableError extends Error {
-  constructor() {
-    super("The code-host provider is unavailable for this owner.");
+  constructor(message = "The code-host provider is unavailable for this owner.") {
+    super(message);
     this.name = "CodeHostProviderUnavailableError";
   }
 }

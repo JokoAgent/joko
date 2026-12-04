@@ -77,6 +77,7 @@ export interface CodeHostSessionAuthorizationPort {
 export interface CodeHostCredentialSource {
   readCredential(): Promise<GhCliCredentialLease | undefined>;
   isCurrent(credential: GhCliCredentialLease): boolean;
+  invalidateCredential?(credential: GhCliCredentialLease): void;
 }
 
 export interface AuthenticatedCodeHostProviderOptions {
@@ -143,16 +144,22 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
     this.#assertFences(authorization, credential, reference);
 
     const follow = options.purpose === "follow";
-    const graphQl = this.#readReview(reference, credential, options.signal, follow)
+    const calls = new AbortController();
+    const signal = AbortSignal.any([options.signal, calls.signal]);
+    const graphQl = this.#readReview(reference, credential, signal, follow)
       .catch((error: unknown) => {
         if (options.signal.aborted) throw options.signal.reason ?? error;
+        if (error instanceof CodeHostProviderUnavailableError) throw error;
         return undefined;
       });
-    const rest = this.#readPullRequest(reference, credential, options.signal).catch((error: unknown) => {
+    const rest = this.#readPullRequest(reference, credential, signal).catch((error: unknown) => {
       if (error instanceof CodeHostPullRequestNotFoundError) this.#assertFences(authorization, credential, reference);
       throw error;
     });
-    const [raw, review] = await Promise.all([rest, graphQl]);
+    const [raw, review] = await Promise.all([rest, graphQl]).catch((error: unknown) => {
+      if (error instanceof CodeHostProviderUnavailableError) this.#assertReferenceOwner(authorization, reference);
+      throw error;
+    }).finally(() => calls.abort());
     this.#assertFences(authorization, credential, reference);
     const result = parsePullRequest(raw);
     const unresolvedReviewThreadCount = review === undefined ? undefined : parseUnresolvedReviewThreadCount(review);
@@ -192,6 +199,7 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
         if (request.signal.aborted) throw request.signal.reason ?? new Error("The authenticated code-host REST request was aborted.");
         throw new Error("The authenticated code-host REST request failed.");
       }
+      this.#rejectInvalidCredential(response, credential);
       if (response.status === 404) throw new CodeHostPullRequestNotFoundError();
       if (response.status === 403 || response.status === 429 || response.status >= 500) {
         throw new CodeHostProviderRetryableError(retryAfterMs(response.headers, this.#now()));
@@ -237,6 +245,7 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
         if (request.signal.aborted) throw request.signal.reason ?? new Error("The authenticated code-host GraphQL request was aborted.");
         throw new Error("The authenticated code-host GraphQL request failed.");
       }
+      this.#rejectInvalidCredential(response, credential);
       if (!response.ok) throw new Error("The authenticated code-host GraphQL request failed.");
       assertJsonResponse(response);
       const root = objectValue(await readBoundedJson(response, this.#maximumGraphQlBodyBytes));
@@ -247,15 +256,30 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
     }
   }
 
+  #rejectInvalidCredential(response: Response, credential: GhCliCredentialLease): void {
+    if (response.status !== 401) return;
+    void response.body?.cancel().catch(() => undefined);
+    try { this.#credentialSource.invalidateCredential?.(credential); }
+    catch { /* An unusable credential still permits the anonymous provider. */ }
+    throw new CodeHostProviderUnavailableError();
+  }
+
   #assertFences(
     authorization: CodeHostSessionAuthorization,
     credential: GhCliCredentialLease,
     reference: CodeHostPullRequestReference
   ): void {
+    this.#assertReferenceOwner(authorization, reference);
+    let current: boolean;
+    try { current = this.#credentialSource.isCurrent(credential); }
+    catch { throw new Error("The code-host authorization changed during the request."); }
+    if (!current) throw new CodeHostProviderUnavailableError("The code-host authorization changed during the request.");
+  }
+
+  #assertReferenceOwner(authorization: CodeHostSessionAuthorization, reference: CodeHostPullRequestReference): void {
     let current = false;
     try {
-      current = this.#credentialSource.isCurrent(credential)
-        && this.#authorization.isCurrent(authorization, reference);
+      current = this.#authorization.isCurrent(authorization, reference);
     } catch {
       current = false;
     }
