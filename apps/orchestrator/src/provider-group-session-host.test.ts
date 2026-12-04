@@ -1081,6 +1081,29 @@ it("keeps unreported peer picks charged, releases a replaced selection, and acce
   expect(await pick(other, "after-new-release")).toBe(b);
 });
 
+it("retains authorized lease reports when another group is disabled or a member is removed", async () => {
+  const f = await fixture();
+  const [first, second] = f.members;
+  const disabled = { backendId: f.second.id, providerId: f.key.providerId };
+  const config = { strategy: "ordered" as const, autoSwitch: true, members: [first!, second!] };
+  f.groups.store.update(f.key, config, 0n);
+  f.groups.store.update(disabled, config, 0n);
+  const options = f.groups.connectOptions(() => ({ id: "reporting-peer", management: false, trust: "owner", assertCurrent() {} }));
+  const peer = createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(contract.ProviderGroupService,
+    createProviderGroupConnectService({ ...options, assertRemoteAllowed: group => {
+      if (group.backendId === disabled.backendId) throw new Error("This group is disabled.");
+    } }))));
+  const leases = [first!, second!].map(member => ({ sessionId: `task-${member.backendId}`, memberKey: member.key,
+    backendId: member.nativeBackendId, providerId: member.providerId }));
+  expect((await peer.reportProviderGroupLeases({ sequence: 1n, leases })).accepted).toBe(true);
+  expect(f.groups.leases.count(first!.key)).toBe(1);
+  expect(f.groups.leases.count(second!.key)).toBe(1);
+  f.groups.store.update(f.key, { ...config, members: [second!] }, 1n);
+  expect((await peer.reportProviderGroupLeases({ sequence: 2n, leases })).accepted).toBe(true);
+  expect(f.groups.leases.count(first!.key)).toBe(0);
+  expect(f.groups.leases.count(second!.key)).toBe(1);
+});
+
 it("keeps precise computer group policies on owner edits, peer summaries and original native selection", async () => {
   const f = await fixture(), strategy = contract.ProviderGroupStrategy;
   const client = (management: boolean) => createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(contract.ProviderGroupService,

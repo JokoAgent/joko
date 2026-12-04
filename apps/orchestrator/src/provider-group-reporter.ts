@@ -13,22 +13,30 @@ export class ProviderGroupReporter {
   readonly #heartbeat: ReturnType<typeof setInterval>;
   #leaseTimer?: ReturnType<typeof setTimeout>; #usageTimer?: ReturnType<typeof setTimeout>;
   #leaseFlight?: Promise<void>; #usageFlight?: Promise<void>; #usageFailures = 0;
+  #closing?: Promise<void>;
+  #leasesChangedDuringSend = false;
   #usageChangedDuringSend = false;
   constructor(readonly options: { readonly groups: ProviderGroupStore; readonly remote: ProviderGroupRemoteRouter; readonly leases: ProviderGroupLeases; readonly usage: ProviderGroupUsage;
     readonly now?: () => number }) {
     this.#heartbeat = setInterval(() => { this.leasesChanged(); }, 60_000); this.#heartbeat.unref();
     this.leasesChanged(); this.#scheduleUsage(20_000);
   }
-  leasesChanged(): void { if (!this.#lifetime.signal.aborted && !this.#leaseTimer) { this.#leaseTimer = setTimeout(() => { this.#leaseTimer = undefined; void this.#sendLeases().catch(() => this.#scheduleLeasesRetry()); }, 1000); this.#leaseTimer.unref(); } }
+  leasesChanged(): void {
+    if (this.#closing) return;
+    if (this.#leaseFlight) this.#leasesChangedDuringSend = true;
+    else this.#scheduleLeases(1000);
+  }
   usageChanged(): void {
     if (this.#usageFlight) this.#usageChangedDuringSend = true;
     else this.#scheduleUsage(5000);
   }
-  async close(): Promise<void> {
-    clearInterval(this.#heartbeat); clearTimeout(this.#leaseTimer); clearTimeout(this.#usageTimer);
-    // Send the terminal full empty snapshot before closing its captured owner.
-    await this.#leaseFlight?.catch(() => {}); await this.#sendLeases(true).catch(() => {});
-    this.#lifetime.abort(); await this.#usageFlight?.catch(() => {});
+  close(): Promise<void> {
+    return this.#closing ??= (async () => {
+      clearInterval(this.#heartbeat); clearTimeout(this.#leaseTimer); clearTimeout(this.#usageTimer);
+      // Send the terminal full empty snapshot before closing its captured owner.
+      await this.#leaseFlight?.catch(() => {}); await this.#sendLeases(true).catch(() => {});
+      this.#lifetime.abort(); await this.#usageFlight?.catch(() => {});
+    })();
   }
   #owners() { return [...new Map(this.options.groups.remoteSnapshots().flatMap(group => group.ownerNodeId ? [[group.ownerNodeId, { backendId: group.backendId, providerId: group.providerId }] as const] : [])).entries()]; }
   async #reportToOwners(send: (nodeId: string, group: ProviderGroupKey) => Promise<void>): Promise<void> {
@@ -46,9 +54,22 @@ export class ProviderGroupReporter {
         await owner.client.reportProviderGroupLeases({ sequence, leases }, { signal: AbortSignal.any([this.#lifetime.signal, AbortSignal.timeout(5000)]) }); owner.assertCurrent();
     }).finally(() => { this.#leaseFlight = undefined; });
   }
-  #scheduleLeasesRetry(): void { if (!this.#lifetime.signal.aborted && !this.#leaseTimer) { this.#leaseTimer = setTimeout(() => { this.#leaseTimer = undefined; void this.#sendLeases().catch(() => this.#scheduleLeasesRetry()); }, 15_000); this.#leaseTimer.unref(); } }
+  #scheduleLeases(delay: number): void {
+    if (this.#closing || this.#leaseTimer) return;
+    this.#leaseTimer = setTimeout(() => {
+      this.#leaseTimer = undefined;
+      void this.#sendLeases().then(() => this.#finishLeaseReport(false), () => this.#finishLeaseReport(true));
+    }, delay);
+    this.#leaseTimer.unref();
+  }
+  #finishLeaseReport(failed: boolean): void {
+    if (this.#leasesChangedDuringSend) {
+      this.#leasesChangedDuringSend = false;
+      this.#scheduleLeases(0);
+    } else if (failed) this.#scheduleLeases(15_000);
+  }
   #scheduleUsage(delay: number): void {
-    if (this.#usageTimer || this.#lifetime.signal.aborted) return;
+    if (this.#usageTimer || this.#closing) return;
     this.#usageTimer = setTimeout(() => {
       this.#usageTimer = undefined;
       this.#usageChangedDuringSend = false;
