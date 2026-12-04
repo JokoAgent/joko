@@ -6,7 +6,7 @@ import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve,
 import type { ProjectSkillCandidate } from "@joko/adapter-pi";
 import { CODEX_PROJECT_SKILL_ROOTS } from "@joko/adapter-codex";
 import { redactSecrets, type AdapterContext, type ApprovedSkillSeed, type NativeSkillPolicy, type RuntimeResource } from "@joko/core";
-import { SessionRuntimeHandoffStore, type OperationalStore } from "@joko/store";
+import { operationBodyHash, SessionRuntimeHandoffStore, type OperationalStore } from "@joko/store";
 import { readSkillFile } from "./skill-file.js";
 import { resolvePiSkillRoots } from "./project-skill-roots.js";
 import type { BuiltinSkillCatalog } from "./builtin-skills.js";
@@ -178,6 +178,7 @@ interface StoredResourceCatalog {
 
 interface ProjectSkillTransactionBase {
   readonly format: 1;
+  readonly commitReceipt?: true;
   readonly transactionId: string;
   readonly backendId: string;
   readonly targetId: string;
@@ -196,6 +197,7 @@ type ProjectSkillTransactionJournal = ProjectSkillTransactionBase & (
 
 interface ProjectMarketSkillTransactionJournal {
   readonly format: 1;
+  readonly commitReceipt?: true;
   readonly kind: "market_install";
   readonly transactionId: string;
   readonly backendId: string;
@@ -212,6 +214,8 @@ interface ProjectMarketSkillTransactionJournal {
   readonly entryId: string;
   readonly entryContentRevision: string;
 }
+
+type ProjectSkillJournal = ProjectSkillTransactionJournal | ProjectMarketSkillTransactionJournal;
 
 export interface PiResourceManagerOptions {
   readonly store: OperationalStore;
@@ -504,6 +508,7 @@ interface PreparedCatalogMutation<T> {
   readonly entries: readonly PreparedCatalogEntry[];
   readonly value: T;
   readonly assertCurrent?: () => void;
+  readonly projectSkillJournal?: ProjectSkillJournal;
   readonly rollbackFilesystem?: () => Promise<void>;
   readonly cleanupAfterCommit?: () => Promise<void>;
   completed: boolean;
@@ -637,6 +642,10 @@ const PROJECT_SKILL_TRANSACTION_TEMP_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-
 const PROJECT_MARKET_SKILL_TRANSACTION_JOURNAL_PATTERN = /^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.json$/u;
 const PROJECT_MARKET_SKILL_TRANSACTION_TEMP_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/u;
 const MAXIMUM_PROJECT_SKILL_TRANSACTION_JOURNAL_BYTES = 32 * 1024;
+
+function projectSkillCommitReceiptKey(transactionId: string): string {
+  return `pi_project_skill_transaction:${transactionId}`;
+}
 const MISSING_INSTALLED_RESOURCE_ERROR = "Installed resource payload is missing.";
 
 export interface PiResourceLoadObservation {
@@ -982,7 +991,7 @@ export class PiResourceManager {
     await mkdir(transactionRoot, { recursive: true, mode: 0o700 });
     await assertContainedRegularDirectory(workspaceRoot, transactionRoot, "Personal Skill transaction directory");
     const transactionId = randomUUID(), stage = join(transactionRoot, `${transactionId}.stage`);
-    const journal: ProjectSkillTransactionJournal = { format: 1, kind: "create", transactionId,
+    const journal: ProjectSkillTransactionJournal = { format: 1, commitReceipt: true, kind: "create", transactionId,
       backendId: input.backendId, targetId: input.targetId, workspaceRoot, sourcePath: destination, destinationPath: destination,
       expectedResourceId: id, expectedVersionNumber: null, expectedRevision: null, committedResourceId: id,
       committedVersionNumber: "1", committedRevision: inspection.revision };
@@ -998,6 +1007,7 @@ export class PiResourceManager {
       if ((await inspectSkillPackage(destination, 524_288, this.#maximumBytes)).revision !== inspection.revision) throw new Error("Personal Skill publication changed.");
       return this.#prepareMutation([{ id, expected: undefined, next }], publicResource(next),
         () => this.#assertTrustedProjectTarget(input.backendId, input.targetId, workspaceRoot), {
+          journal,
           rollback: () => this.#recoverProjectSkillTransaction(journalPath!, journal),
           cleanupAfterCommit: () => this.#recoverProjectSkillTransaction(journalPath!, journal)
         });
@@ -1110,6 +1120,7 @@ export class PiResourceManager {
     const transactionId = randomUUID();
     const journal: ProjectSkillTransactionJournal = {
       format: 1,
+      commitReceipt: true,
       kind: "remove",
       transactionId,
       backendId: current.backendId,
@@ -1136,6 +1147,7 @@ export class PiResourceManager {
         publicResource(removed),
         () => this.#assertTrustedProjectTarget(current.backendId, current.targetId, workspaceRoot),
         {
+          journal,
           rollback: async () => {
             await this.#recoverProjectSkillTransaction(journalPath!, journal);
             await rm(recoveryDestination, { recursive: true, force: true });
@@ -1199,8 +1211,10 @@ export class PiResourceManager {
       const finalize = (store: OperationalStore): void => {
         if (store !== this.#store) throw new Error("Prepared resource mutation must use its owning OperationalStore.");
         if (adopted) throw new Error("Prepared resource mutation can only be adopted once.");
-        this.#adoptPreparedMutation(internal, store);
-        adopted = true;
+        store.transaction(transaction => {
+          this.#adoptPreparedMutation(internal, transaction);
+          adopted = true;
+        });
       };
       try {
         const result = completion(finalize);
@@ -1213,10 +1227,16 @@ export class PiResourceManager {
         await internal.cleanupAfterCommit?.().catch(() => undefined);
         return result;
       } catch (error) {
-        if (adopted) this.#restorePreparedMutation(internal);
-        if (internal.rollbackFilesystem !== undefined) {
+        const committed = internal.projectSkillJournal !== undefined && this.#hasProjectSkillCommitReceipt(internal.projectSkillJournal) === true;
+        if (adopted && !committed) this.#restorePreparedMutation(internal);
+        const settleFilesystem = committed ? internal.cleanupAfterCommit : internal.rollbackFilesystem;
+        if (settleFilesystem !== undefined) {
+          try {
+            await settleFilesystem();
+          } catch (cleanup) {
+            throw Object.assign(new AggregateError([error, cleanup], "Resource mutation failed and its filesystem settlement is pending."), { stateMayHaveChanged: true });
+          }
           internal.completed = true;
-          await internal.rollbackFilesystem().catch(() => undefined);
         }
         throw error;
       }
@@ -1230,8 +1250,8 @@ export class PiResourceManager {
       const internal = this.#preparedMutations.get(prepared as object) as PreparedCatalogMutation<T> | undefined;
       if (internal === undefined) throw new Error("Prepared resource mutation does not belong to this manager.");
       if (internal.completed) return;
-      internal.completed = true;
       await internal.rollbackFilesystem?.();
+      internal.completed = true;
     });
   }
 
@@ -1978,6 +1998,7 @@ export class PiResourceManager {
     const backup = join(transactionRoot, `${transactionId}.backup`);
     const journal: ProjectMarketSkillTransactionJournal = {
       format: 1,
+      commitReceipt: true,
       kind: "market_install",
       transactionId,
       backendId: updated.backendId,
@@ -2029,6 +2050,7 @@ export class PiResourceManager {
         publicResource(updated),
         () => this.#assertTrustedProjectTarget(updated.backendId, updated.targetId, workspaceRoot),
         {
+          journal,
           rollback: () => this.#recoverProjectMarketSkillTransaction(journalPath!, journal),
           cleanupAfterCommit: () => this.#recoverProjectMarketSkillTransaction(journalPath!, journal)
         }
@@ -2871,6 +2893,8 @@ export class PiResourceManager {
       "sourcePath", "destinationPath", "expectedResourceId", "expectedVersionNumber",
       "expectedRevision", "committedResourceId", "committedVersionNumber", "committedRevision"
     ];
+    const usesReceipt = record["commitReceipt"] === true;
+    if (usesReceipt) keys.push("commitReceipt");
     if (Object.keys(record).length !== keys.length || keys.some((key) => !(key in record))) {
       throw new Error("Project Skill transaction journal has unsupported fields.");
     }
@@ -2901,7 +2925,7 @@ export class PiResourceManager {
       const current = this.#records.get(committedResourceId);
       if (current && (!current.partnerSkill || current.targetId !== targetId || current.backendId !== backendId
         || !isDirectProjectResource(current) || !samePath(current.canonicalPath, destinationPath))) throw new Error("Personal Skill creation owner changed.");
-      return { format: 1, kind, transactionId, backendId, targetId, workspaceRoot, sourcePath, destinationPath,
+      return { format: 1, ...(usesReceipt ? { commitReceipt: true } : {}), kind, transactionId, backendId, targetId, workspaceRoot, sourcePath, destinationPath,
         expectedResourceId, expectedVersionNumber: null, expectedRevision: null, committedResourceId, committedVersionNumber, committedRevision };
     }
     const expectedVersionNumber = journalVersion(record, "expectedVersionNumber");
@@ -2939,6 +2963,7 @@ export class PiResourceManager {
     }
     return {
       format: 1,
+      ...(usesReceipt ? { commitReceipt: true } : {}),
       kind,
       transactionId,
       backendId,
@@ -2955,37 +2980,44 @@ export class PiResourceManager {
     };
   }
 
+  #hasProjectSkillCommitReceipt(journal: ProjectSkillJournal): boolean | undefined {
+    if (journal.commitReceipt !== true) return undefined;
+    const saved = this.#store.findSetting("service", this.#scopeId, projectSkillCommitReceiptKey(journal.transactionId));
+    if (saved === undefined) return false;
+    if (saved.value !== operationBodyHash(journal)) throw new Error("Project Skill commit receipt does not match its journal.");
+    return true;
+  }
+
   async #recoverProjectSkillTransaction(journalPath: string, raw: ProjectSkillTransactionJournal): Promise<void> {
     const journalsRoot = join(this.#managedRoot, PROJECT_SKILL_TRANSACTION_JOURNALS_DIRECTORY);
     const expectedJournalPath = join(journalsRoot, `${raw.transactionId}.json`);
     if (!samePath(journalPath, expectedJournalPath)) throw new Error("Project Skill transaction journal path is invalid.");
     const journal = this.#validateProjectSkillTransactionJournal(raw, raw.transactionId);
+    const receipt = this.#hasProjectSkillCommitReceipt(journal);
     if (journal.kind === "create") {
       const transactionRoot = join(dirname(journal.destinationPath), PROJECT_SKILL_TRANSACTION_DIRECTORY);
       const current = this.#records.get(journal.committedResourceId);
-      if (current === undefined) {
-        if (await optionalLstat(journal.destinationPath) !== undefined) {
+      const stage = join(transactionRoot, `${journal.transactionId}.stage`);
+      if (receipt === false || receipt === undefined && current === undefined) {
+        if (await optionalLstat(stage) === undefined && await optionalLstat(journal.destinationPath) !== undefined) {
           await assertContainedRegularDirectory(journal.workspaceRoot, journal.destinationPath, "Personal Skill rollback destination");
           if ((await inspectSkillPackage(journal.destinationPath, 524_288, this.#maximumBytes)).revision !== journal.committedRevision) {
             throw new Error("Personal Skill rollback destination changed.");
           }
           await removeOwnedPath(journal.workspaceRoot, journal.destinationPath, "Uncommitted personal Skill");
         }
-      } else if (current.discoveredRevision !== journal.committedRevision || BigInt(current.versionNumber) < 1n) {
+      } else if (receipt === undefined && (current === undefined || current.discoveredRevision !== journal.committedRevision || BigInt(current.versionNumber) < 1n)) {
         throw new Error("Personal Skill creation cannot be matched to its durable catalog.");
       }
       if (await optionalLstat(transactionRoot) !== undefined) {
         await assertContainedRegularDirectory(journal.workspaceRoot, transactionRoot, "Personal Skill transaction directory");
-        await removeOwnedPath(transactionRoot, join(transactionRoot, `${journal.transactionId}.stage`), "Personal Skill creation stage");
+        await removeOwnedPath(transactionRoot, stage, "Personal Skill creation stage");
       }
-      await removeOwnedPath(journalsRoot, journalPath, "Completed personal Skill journal");
       if (await directoryIsEmpty(transactionRoot)) await rm(transactionRoot, { recursive: true, force: true });
+      await this.#clearProjectSkillJournal(journalsRoot, journalPath, journal, receipt);
       return;
     }
     const expected = this.#records.get(journal.expectedResourceId)!;
-    const expectedCurrent = expected.versionNumber === journal.expectedVersionNumber
-      && isDirectProjectResource(expected)
-      && samePath(expected.canonicalPath, journal.sourcePath);
     const committed = this.#records.get(journal.committedResourceId);
     const committedCurrent = committed !== undefined
       && isDirectProjectResource(committed)
@@ -2994,8 +3026,13 @@ export class PiResourceManager {
       && committed.targetId === journal.targetId
       && samePath(committed.canonicalPath, journal.destinationPath)
       && BigInt(committed.versionNumber) >= BigInt(journal.committedVersionNumber)
+      && committed.discoveredRevision === journal.committedRevision
       && (journal.kind !== "remove" || committed.state === "removed");
-    if (expectedCurrent === committedCurrent) {
+    const expectedCurrent = isDirectProjectResource(expected) && samePath(expected.canonicalPath, journal.sourcePath)
+      && (expected.versionNumber === journal.expectedVersionNumber
+        || !committedCurrent && BigInt(expected.versionNumber) > BigInt(journal.expectedVersionNumber)
+          && expected.discoveredRevision === journal.expectedRevision);
+    if (receipt === undefined && expectedCurrent === committedCurrent) {
       throw new Error("Project Skill transaction cannot be matched to exactly one durable catalog state.");
     }
     const transactionRoot = join(dirname(journal.sourcePath), PROJECT_SKILL_TRANSACTION_DIRECTORY);
@@ -3006,10 +3043,15 @@ export class PiResourceManager {
       }
       await assertContainedRegularDirectory(journal.workspaceRoot, transactionRoot, "Project Skill transaction directory");
     }
-    if (committedCurrent) await this.#finalizeProjectSkillTransaction(transactionRoot, journal);
+    if (receipt ?? committedCurrent) await this.#finalizeProjectSkillTransaction(transactionRoot, journal);
     else await this.#rollbackProjectSkillTransaction(transactionRoot, journal);
-    await removeOwnedPath(journalsRoot, journalPath, "Completed project Skill transaction journal");
     if (await directoryIsEmpty(transactionRoot)) await rm(transactionRoot, { recursive: true, force: true });
+    await this.#clearProjectSkillJournal(journalsRoot, journalPath, journal, receipt);
+  }
+
+  async #clearProjectSkillJournal(root: string, path: string, journal: ProjectSkillJournal, receipt: boolean | undefined): Promise<void> {
+    await removeOwnedPath(root, path, "Completed project Skill transaction journal");
+    if (receipt === true) this.#store.deleteSetting("service", this.#scopeId, projectSkillCommitReceiptKey(journal.transactionId));
   }
 
   async #finalizeProjectSkillTransaction(transactionRoot: string, journal: ProjectSkillTransactionJournal): Promise<void> {
@@ -3158,6 +3200,8 @@ export class PiResourceManager {
       "expectedResourceVersion", "expectedResourceRevision", "expectedDestinationRevision", "committedResourceVersion",
       "committedRevision", "sourceId", "entryId", "entryContentRevision"
     ];
+    const usesReceipt = record["commitReceipt"] === true;
+    if (usesReceipt) keys.push("commitReceipt");
     if (Object.keys(record).length !== keys.length || keys.some((key) => !(key in record))) {
       throw new Error("Project market Skill transaction journal has unsupported fields.");
     }
@@ -3192,6 +3236,7 @@ export class PiResourceManager {
     const entryContentRevision = normalizedContentRevision(requiredJournalString(record, "entryContentRevision"), "Project market Skill entry revision");
     return {
       format: 1,
+      ...(usesReceipt ? { commitReceipt: true } : {}),
       kind: "market_install",
       transactionId,
       backendId,
@@ -3215,18 +3260,14 @@ export class PiResourceManager {
     const expectedPath = join(journalsRoot, `${raw.transactionId}.json`);
     if (!samePath(journalPath, expectedPath)) throw new Error("Project market Skill transaction journal path is invalid.");
     const journal = this.#validateProjectMarketSkillTransactionJournal(raw, raw.transactionId);
+    const receipt = this.#hasProjectSkillCommitReceipt(journal);
     const resource = this.#records.get(journal.resourceId);
-    const expectedCurrent = journal.expectedResourceVersion === null
-      ? resource === undefined
-      : resource !== undefined
-        && resource.versionNumber === journal.expectedResourceVersion
-        && resource.discoveredRevision === journal.expectedResourceRevision;
     const committedCurrent = resource !== undefined
       && resource.kind === "skill"
       && resource.scope === "project"
       && resource.backendId === journal.backendId
       && resource.targetId === journal.targetId
-      && resource.versionNumber === journal.committedResourceVersion
+      && BigInt(resource.versionNumber) >= BigInt(journal.committedResourceVersion)
       && resource.discoveredRevision === journal.committedRevision
       && isDirectProjectResource(resource)
       && samePath(resource.canonicalPath, journal.destinationPath)
@@ -3234,7 +3275,12 @@ export class PiResourceManager {
       && resource.source.sourceId === journal.sourceId
       && resource.source.entryId === journal.entryId
       && resource.source.entryContentRevision === journal.entryContentRevision;
-    if (expectedCurrent === committedCurrent) {
+    const expectedCurrent = journal.expectedResourceVersion === null
+      ? resource === undefined
+      : resource !== undefined && resource.discoveredRevision === journal.expectedResourceRevision
+        && (resource.versionNumber === journal.expectedResourceVersion
+          || !committedCurrent && BigInt(resource.versionNumber) > BigInt(journal.expectedResourceVersion));
+    if (receipt === undefined && expectedCurrent === committedCurrent) {
       throw new Error("Project market Skill transaction cannot be matched to exactly one durable catalog state.");
     }
     const transactionRoot = join(dirname(journal.destinationPath), PROJECT_SKILL_TRANSACTION_DIRECTORY);
@@ -3243,10 +3289,10 @@ export class PiResourceManager {
       if (!transactionInfo.isDirectory() || transactionInfo.isSymbolicLink()) throw new Error("Project market Skill transaction directory is unsafe.");
       await assertContainedRegularDirectory(journal.workspaceRoot, transactionRoot, "Project market Skill transaction directory");
     }
-    if (committedCurrent) await this.#finalizeProjectMarketSkillTransaction(transactionRoot, journal);
+    if (receipt ?? committedCurrent) await this.#finalizeProjectMarketSkillTransaction(transactionRoot, journal);
     else await this.#rollbackProjectMarketSkillTransaction(transactionRoot, journal);
-    await removeOwnedPath(journalsRoot, journalPath, "Completed project market Skill transaction journal");
     if (await directoryIsEmpty(transactionRoot)) await rm(transactionRoot, { recursive: true, force: true });
+    await this.#clearProjectSkillJournal(journalsRoot, journalPath, journal, receipt);
   }
 
   async #finalizeProjectMarketSkillTransaction(
@@ -3892,6 +3938,7 @@ export class PiResourceManager {
     const backup = join(transactionRoot, `${transactionId}.backup`);
     const journal: ProjectSkillTransactionJournal = {
       format: 1,
+      commitReceipt: true,
       kind: "replace",
       transactionId,
       backendId: current.backendId,
@@ -3938,6 +3985,7 @@ export class PiResourceManager {
         result,
         () => this.#assertTrustedProjectTarget(current.backendId, current.targetId, workspaceRoot),
         {
+          journal,
           rollback: () => this.#recoverProjectSkillTransaction(journalPath!, journal),
           cleanupAfterCommit: () => this.#recoverProjectSkillTransaction(journalPath!, journal)
         }
@@ -4112,6 +4160,7 @@ export class PiResourceManager {
     value: T,
     assertCurrent?: () => void,
     filesystem?: {
+      readonly journal?: ProjectSkillJournal;
       readonly rollback: () => Promise<void>;
       readonly cleanupAfterCommit?: () => Promise<void>;
     }
@@ -4146,6 +4195,7 @@ export class PiResourceManager {
       entries: [...entries],
       value,
       ...(assertCurrent === undefined ? {} : { assertCurrent }),
+      ...(filesystem?.journal === undefined ? {} : { projectSkillJournal: filesystem.journal }),
       ...(filesystem === undefined ? {} : { rollbackFilesystem: filesystem.rollback }),
       ...(filesystem?.cleanupAfterCommit === undefined ? {} : { cleanupAfterCommit: filesystem.cleanupAfterCommit }),
       completed: false
@@ -4171,6 +4221,10 @@ export class PiResourceManager {
     for (const entry of changed) this.#records.set(entry.id, entry.next);
     try {
       if (changed.length > 0) this.#persist(store);
+      if (prepared.projectSkillJournal !== undefined) {
+        const journal = prepared.projectSkillJournal;
+        store.setSetting("service", this.#scopeId, projectSkillCommitReceiptKey(journal.transactionId), operationBodyHash(journal));
+      }
     } catch (error) {
       this.#restorePreparedMutation(prepared);
       throw error;

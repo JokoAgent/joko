@@ -150,6 +150,7 @@ describe("PiResourceManager Skill market adoption", () => {
     const v1 = marketSource(await createSkill(fixture.root, "restart-v1", "One.\n"), "1.0.0", "a", "b");
     const firstPreview = await fixture.manager.previewMarketSkill({ ...v1, ...target });
     const first = await adopt(fixture, await prepare(fixture.manager, v1, target, firstPreview));
+    const enabled = await fixture.manager.setEnabled(first.id, true);
     const destination = join(workspace, "tools", "team-skills", "writer");
     expect(await readFile(join(destination, "SKILL.md"), "utf8")).toBe("One.\n");
 
@@ -157,13 +158,15 @@ describe("PiResourceManager Skill market adoption", () => {
     const updatePreview = await fixture.manager.previewMarketSkill({ ...v2, ...target });
     await prepare(fixture.manager, v2, target, updatePreview);
     expect(await readFile(join(destination, "SKILL.md"), "utf8")).toBe("Two.\n");
+    const disabled = await fixture.manager.setEnabled(first.id, false);
+    expect(disabled.versionNumber).toBeGreaterThan(enabled.versionNumber);
 
     fixture.store.close();
     const reopenedStore = new OperationalStore(fixture.databasePath);
     stores.push(reopenedStore);
     const recovered = new PiResourceManager({ store: reopenedStore, managedRoot: fixture.managedRoot });
     await recovered.initialize();
-    expect(recovered.get(first.id)).toMatchObject({ version: "1.0.0", versionNumber: first.versionNumber });
+    expect(recovered.get(first.id)).toMatchObject({ version: "1.0.0", versionNumber: disabled.versionNumber, enabled: false });
     expect(await readFile(join(destination, "SKILL.md"), "utf8")).toBe("One.\n");
     expect((await readdirSafe(join(fixture.managedRoot, ".skill-market-transactions"))).length).toBe(0);
   });

@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-import { OperationalStore } from "@joko/store";
+import { operationBodyHash, OperationalStore } from "@joko/store";
 import { snapshotNativeSkills } from "@joko/core";
 import { describe, expect, it } from "vitest";
 
@@ -1436,6 +1436,37 @@ describe("PiResourceManager", () => {
     store.close();
   });
 
+  it.each(["replace", "remove"] as const)("rolls back a project Skill %s after its catalog changes concurrently", async kind => {
+    const { root, store, manager } = await fixture();
+    const workspace = join(root, "workspace-concurrent-skill");
+    const source = join(workspace, ".agents", "skills", "concurrent-skill");
+    const candidateRoot = join(root, "edited-skill");
+    const recoveryDestination = join(root, "uncommitted-removal-recovery");
+    await mkdir(source, { recursive: true }); await mkdir(candidateRoot); await mkdir(recoveryDestination);
+    const original = "---\nname: concurrent-skill\n---\noriginal\n";
+    await writeFile(join(source, "SKILL.md"), original);
+    await writeFile(join(candidateRoot, "SKILL.md"), "---\nname: concurrent-skill\n---\nchanged\n");
+    registerTarget(store, { id: "target-concurrent-skill", root: workspace, trusted: true });
+    const [discovered] = await manager.discoverProjectResources({ backendId: "pi", targetId: "target-concurrent-skill", kinds: ["skill"] });
+    const approved = await manager.approve(discovered!.id, discovered!.discoveredRevision, "connection-project");
+    const lease = await manager.acquireSkillContent({ resourceId: approved.id, expectedResourceVersion: approved.versionNumber });
+    const preparedInput = { resourceId: approved.id, expectedResourceVersion: approved.versionNumber, expectedObservedRevision: lease.observedRevision };
+    try {
+      const prepared = kind === "replace"
+        ? await manager.prepareReplaceSkillContent({ ...preparedInput, candidateRoot, changedByConnectionId: "connection-project" })
+        : await manager.prepareRemoveSkillContent({ ...preparedInput, recoveryDestination });
+      const changed = kind === "replace" ? await manager.setEnabled(approved.id, false) : await manager.remove(approved.id);
+      await expect(manager.completePreparedMutation<unknown, void>(prepared, finalize => store.transaction(finalize))).rejects.toThrow("mutation is stale");
+      expect(await readFile(join(source, "SKILL.md"), "utf8")).toBe(original);
+      expect(await readdir(join(root, "managed", ".skill-transactions"))).toEqual([]);
+      expect(await directoryMissingOrEmpty(join(dirname(source), ".joko-skill-transactions"))).toBe(true);
+      if (kind === "remove") expect(await pathExists(recoveryDestination)).toBe(false);
+      const reopened = new PiResourceManager({ store, managedRoot: join(root, "managed") });
+      await reopened.initialize();
+      expect(reopened.get(approved.id)).toMatchObject({ state: changed.state, versionNumber: changed.versionNumber });
+    } finally { await lease.release(); store.close(); }
+  });
+
   it("recovers project Skill transactions after restart on both sides of the Store commit boundary", async () => {
     const { root, store, manager } = await fixture();
     const workspace = join(root, "workspace-skill-restart");
@@ -1488,13 +1519,20 @@ describe("PiResourceManager", () => {
       changedByConnectionId: "connection-restart"
     });
     await currentLease.release();
-    persistPreparedSkillRecord(store, committedPlan.value.resource);
+    const journals = join(root, "managed", ".skill-transactions");
+    const [file] = await readdir(journals);
+    const journal = JSON.parse(await readFile(join(journals, file!), "utf8")) as { readonly transactionId: string };
+    store.transaction(transaction => {
+      persistPreparedSkillRecord(transaction, committedPlan.value.resource);
+      transaction.setSetting("service", "orchestrator", `pi_project_skill_transaction:${journal.transactionId}`, operationBodyHash(journal));
+    });
 
     const finalized = new PiResourceManager({ store, managedRoot: join(root, "managed") });
     await finalized.initialize();
     expect(finalized.get(approved.id).versionNumber).toBe(committedPlan.value.resource.versionNumber);
     expect(await readFile(join(source, "SKILL.md"), "utf8")).toContain("committed");
     expect(await readdir(join(root, "managed", ".skill-transactions"))).toEqual([]);
+    expect(store.findSetting("service", "orchestrator", `pi_project_skill_transaction:${journal.transactionId}`)).toBeUndefined();
     expect(await directoryMissingOrEmpty(join(skillsRoot, ".joko-skill-transactions"))).toBe(true);
 
     const committedLease = await finalized.acquireSkillContent({
