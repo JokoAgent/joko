@@ -136,11 +136,15 @@ it("captures peer mentions and revalidates their original version at the durable
 });
 it("collects the task Device instructions and approved resources without collecting local or credential files", async () => {
   const f = fixture(); await f.peer.initialize();
-  f.put("/peer/project/AGENTS.md", "PEER_GUIDANCE @guide.md @.env"); f.put("/peer/project/guide.md", "PEER_IMPORTED_GUIDE"); f.put("/peer/project/.env", "TOKEN=private");
+  f.put("/peer/project/AGENTS.md", "PEER_GUIDANCE @guide.md @.env @~/notes.md @linked-guide.md");
+  f.put("/peer/project/guide.md", "PEER_IMPORTED_GUIDE"); f.put("/peer/project/.env", "TOKEN=private");
+  f.put("/peer/home/notes.md", "PRIVATE_NOTES");
+  f.aliases.set("/peer/project/linked-guide.md", "/peer/home/notes.md");
   f.put("/peer/home/.codex"); f.put("/peer/home/.codex/AGENTS.md", "PEER_HOME_GUIDANCE");
   const files = await snapshotPeerSourceProject(f.context, f.peer, "codex");
   expect(files.map(value => value.content).join("\n")).toContain("PEER_GUIDANCE"); expect(files.map(value => value.content).join("\n")).toContain("PEER_IMPORTED_GUIDE");
   expect(files.map(value => value.content).join("\n")).toContain("PEER_HOME_GUIDANCE"); expect(files.map(value => value.content).join("\n")).not.toContain("TOKEN=private");
+  expect(f.files.read).not.toHaveBeenCalledWith(expect.objectContaining({ path: "/peer/home/notes.md" }));
   expect(files.find(value => value.path === "AGENTS.md")?.content).toContain("`@.env`");
 });
 it.each([undefined, " \n", "PEER_OVERRIDE_GUIDANCE"])("selects the first nonempty personal instruction on the task Device (%j)", async override => {
