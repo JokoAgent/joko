@@ -5808,6 +5808,9 @@ export class OperationalStore {
       if (selectedIndexes.some((index, position) => index !== firstIndex + position)) {
         throw new StoreError("A collaboration Queue merge must be one contiguous pending segment in Queue order.");
       }
+      if (dispatches.slice(1).some(({ queueItem }) => queueItem.body.images.length > 0)) {
+        throw new StoreError("A collaboration Queue merge cannot discard images attached to a later dispatch.");
+      }
       const mergedMessage = collaborationText(
         dispatches.map(({ dispatch }) => dispatch.message).join("\n\n"),
         "merged dispatch message"
