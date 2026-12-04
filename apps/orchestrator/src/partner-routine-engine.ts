@@ -205,6 +205,10 @@ export class RoutineEngine {
     return this.state.runs.some(run => run.routineId === routineId && (run.status === "running" || run.status === "queued"));
   }
 
+  isRunActive(routineId: string, runId: string): boolean {
+    return this.state.runs.some(run => run.routineId === routineId && run.id === runId && (run.status === "running" || run.status === "queued"));
+  }
+
   listSources(): RoutineSource[] {
     return structuredClone([...this.sources.values()]);
   }
@@ -462,7 +466,7 @@ export class RoutineEngine {
     }
   }
 
-  async setPartnerPaused(partnerId: string, paused: boolean): Promise<void> {
+  async setPartnerPaused(partnerId: string, paused: boolean, assertRemoteHome?: () => void): Promise<void> {
     const ids = this.state.routines.filter((routine) => routine.partnerId === partnerId).map((routine) => routine.id);
     if (paused) {
       // Block immediately, including when the durable pause write itself fails.
@@ -470,7 +474,18 @@ export class RoutineEngine {
       for (const id of ids) this.active.get(id)?.abort();
     }
     try {
-      await this.change((state) => this.applyPartnerState(state, partnerId, paused ? "paused" : "active"));
+      await this.change((state) => {
+        if (assertRemoteHome) {
+          assertRemoteHome();
+          const routine = state.routines.find(item => item.partnerId === partnerId && item.builtin === "nightly-learning");
+          if (routine?.enabled) {
+            routine.enabled = false; routine.revision++; routine.updatedAt = this.deps.now();
+            this.cancelQueued(state, routine.id);
+            for (const key of Object.keys(state.next)) if (key.startsWith(`${routine.id}:`)) delete state.next[key];
+          }
+        }
+        this.applyPartnerState(state, partnerId, paused ? "paused" : "active");
+      });
       if (!paused && this.blockedPartners.delete(partnerId)) this.notifyChanged();
     } finally {
       if (paused) await Promise.all(ids.map((id) => this.activeTasks.get(id)));

@@ -77,6 +77,43 @@ async function toolsFixture(f: Awaited<ReturnType<typeof fixture>>) {
   return { tools, router, caller, notifications };
 }
 describe("Partner routine authority and independent execution", () => {
+  it("preserves a successful fresh run while recovering its pending close and older unmarked tasks", async () => {
+    const f = await fixture();
+    const routine = await f.routines.save({ partnerId: f.partner.id, partnerRevision: f.partner.revision, requestId: "fresh-recovery-create",
+      definition: { name: "Fresh recovery", prompt: "Check the current home.", triggers: [], enabled: false, silentWhenIdle: true, sessionMode: "fresh" } });
+    const close = vi.spyOn(f.host, "retirePartnerSession").mockRejectedValueOnce(new Error("Original close pending"));
+    await f.routines.run({ partnerId: f.partner.id, partnerRevision: f.partner.revision, routineId: routine.id,
+      revision: routine.revision, requestId: "fresh-recovery-intent" });
+    await vi.waitFor(() => expect(f.routines.history(f.partner.id, routine.id).runs[0]?.status).toBe("success"), routineSettlementWait);
+    const completed = f.routines.history(f.partner.id, routine.id).runs[0]!;
+    expect(close).toHaveBeenCalledOnce();
+    expect(f.store.findSetting("service", "partner-routine-close", completed.sessionId!)?.value).toMatchObject({ state: "pending" });
+    const orphan = await f.partners.ensureRoutineSession({ partnerId: f.partner.id, key: `routine:${routine.id}:lost-run`, title: "Older interrupted run", assertCurrent: () => {} });
+    expect(f.store.findSetting("service", "partner-routine-close", orphan.id)).toBeUndefined();
+    close.mockRestore();
+    await f.routines.stop(); await f.routines.start();
+    expect(f.store.getSession(completed.sessionId!).descriptor.archived).toBe(true);
+    expect(f.store.getSession(orphan.id).descriptor.archived).toBe(true);
+    expect(f.routines.history(f.partner.id, routine.id).runs[0]?.status).toBe("success");
+    expect(f.store.getSession(f.partner.canonicalSessionId!).descriptor.archived).toBe(false);
+  });
+
+  it("disables local nightly learning before rearming a Partner on a remote home", async () => {
+    const f = await fixture(), partnerId = f.partner.id;
+    const nightly = (await f.routines.engine.ensureBuiltin(partnerId, { enabled: true, name: "Nightly learning", prompt: "Review memories.", silentWhenIdle: true,
+      triggers: [{ id: "nightly", kind: "cron", timezone: "UTC", expression: "30 3 * * *" }] }, "builtin-nightly-local-home", 1, "nightly-learning"))!;
+    expect(f.routines.engine.nextRunAt(nightly.id)).toBeDefined();
+    await f.routines.suspendPartner(partnerId);
+    const target = f.store.getTarget(f.partner.homeTargetId);
+    f.store.upsertTarget({ ...target.descriptor, remoteWorkspace: { kind: "device_peer", controllerDeviceId: "controller",
+      targetDeviceId: "remote-device", workspaceRoot: "/remote/home" } }, target.metadata);
+    await f.routines.resumePartner(partnerId);
+    expect(f.routines.engine.list(partnerId).find(row => row.id === nightly.id)?.enabled).toBe(false);
+    expect(f.routines.engine.nextRunAt(nightly.id)).toBeUndefined();
+    await f.routines.engine.tick();
+    expect(f.routines.engine.history(nightly.id)).toEqual([]);
+  });
+
   it.each(['persistent', 'fresh'] as const)('runs %s routines with their own model, history and Partner identity', { timeout: 20_000 }, async sessionMode => {
     const startedAt = performance.now();
     const f = await fixture(), canonical = f.store.getSession(f.partner.canonicalSessionId!).descriptor;
