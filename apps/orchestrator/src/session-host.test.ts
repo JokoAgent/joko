@@ -16161,6 +16161,35 @@ describe("SessionHost", () => {
     )).toHaveLength(1);
   });
 
+  it.each(["resolve", "dismiss"] as const)("keeps the original Backend waiter when an outer transaction rolls back interaction %s", async action => {
+    const id = "transactional-permission";
+    const adapter = new InteractionFakeAdapter({ id, kind: "permission", title: "Run command?",
+      toolName: "bash", summary: "Write output", risk: "high", choices: ["allow_once"] });
+    const fixture = await createFixture(adapter);
+    const sessionId = (await fixture.host.createSession({ operationId: "create-transaction-interaction", connection: fixture.connection,
+      targetId: "target-one", title: "Interaction commit", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    const input = fixture.host.enqueueInput({ operationId: "send-transaction-interaction", connection: fixture.connection,
+      sessionId, prompt: { text: "Ask first", images: [], files: [], mentions: [], disposition: "prompt" } });
+    await eventually(() => fixture.store.listInteractions({ sessionId, status: "open" }).length === 1);
+    const { generation } = fixture.store.getInteraction(id);
+    const settle = () => action === "resolve"
+      ? fixture.host.resolveInteraction(id, generation, { kind: "permission", decision: "allow_once" }, "test:interaction-commit")
+      : fixture.host.dismissInteraction(id, generation, "Closed by owner", "test:interaction-commit");
+
+    expect(() => fixture.store.transaction(() => {
+      settle();
+      throw new Error("Operation rolled back");
+    })).toThrow("Operation rolled back");
+    await Promise.resolve();
+    expect(adapter.decision).toBeUndefined();
+    expect(fixture.store.getInteraction(id).status).toBe("open");
+
+    fixture.store.transaction(settle);
+    expect(fixture.store.getInteraction(id).status).toBe(action === "resolve" ? "resolved" : "dismissed");
+    await eventually(() => fixture.store.getRun(input.value.runId).descriptor.state === "completed");
+    expect(adapter.decision).toEqual(action === "resolve" ? { kind: "permission", decision: "allow_once" } : { kind: "cancelled" });
+  });
+
   it("rejects mismatched and unadvertised permission decisions before every interaction side effect", async () => {
     const adapter = new InteractionFakeAdapter({
       id: "permission-decision-authority",

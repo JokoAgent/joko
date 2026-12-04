@@ -12481,10 +12481,10 @@ export class SessionHost {
         traceId,
         operationId
       );
-      this.notifyServiceInteractionSettled(interaction.sessionId, interaction.id);
-      this.#pendingInteractions.delete(id);
-      clearPendingInteractionExpiry(pending);
-      pending.resolve({ kind: "cancelled" });
+      this.#store.afterCommit(() => {
+        this.notifyServiceInteractionSettled(interaction.sessionId, interaction.id);
+        this.#settleInteractionWaiter(id, pending, { kind: "cancelled" });
+      });
       throw new JokoError({
         code: "BACKEND_INSTANCE_STALE",
         message: "The interaction belongs to a retired Backend instance.",
@@ -12501,21 +12501,19 @@ export class SessionHost {
       }
       return this.commitPostTurnPlanReviewContinuation(store, interaction, decision);
     });
-    this.notifyServiceInteractionSettled(interaction.sessionId, interaction.id);
-    if (pending?.generation === generation) {
-      this.#pendingInteractions.delete(id);
-      clearPendingInteractionExpiry(pending);
-      pending.resolve(decision);
-    }
-    this.refreshRunSilenceWatchdog(interaction.sessionId);
-    if (decision.kind === "plan_review" && decision.decision === "execute") {
-      this.#dismissPendingInteractions(
-        new Set([interaction.sessionId]),
-        "Plan mode ended after the approved plan was scheduled for execution."
-      );
-    }
-    if (this.isLocalCodexPlanReview(interaction)) this.wakeQueueAfterPlanReview(interaction.sessionId);
-    else if (continuation !== undefined) queueMicrotask(() => void this.drain(continuation.sessionId));
+    this.#store.afterCommit(() => {
+      this.notifyServiceInteractionSettled(interaction.sessionId, interaction.id);
+      if (pending?.generation === generation) this.#settleInteractionWaiter(id, pending, decision);
+      this.refreshRunSilenceWatchdog(interaction.sessionId);
+      if (decision.kind === "plan_review" && decision.decision === "execute") {
+        this.#dismissPendingInteractions(
+          new Set([interaction.sessionId]),
+          "Plan mode ended after the approved plan was scheduled for execution."
+        );
+      }
+      if (this.isLocalCodexPlanReview(interaction)) this.wakeQueueAfterPlanReview(interaction.sessionId);
+      else if (continuation !== undefined) queueMicrotask(() => void this.drain(continuation.sessionId));
+    });
   }
 
   /**
@@ -12616,16 +12614,21 @@ export class SessionHost {
     if (interaction.status !== "open") {
       throw new InvalidStateTransitionError("interaction", interaction.status, "dismissed");
     }
-    this.#store.dismissInteraction(id, generation, reason, traceId, operationId);
-    this.notifyServiceInteractionSettled(interaction.sessionId, interaction.id);
     const pending = this.#pendingInteractions.get(id);
-    if (pending?.generation === generation) {
-      this.#pendingInteractions.delete(id);
-      clearPendingInteractionExpiry(pending);
-      pending.resolve({ kind: "cancelled" });
-    }
-    this.refreshRunSilenceWatchdog(interaction.sessionId);
-    if (this.isLocalCodexPlanReview(interaction)) this.wakeQueueAfterPlanReview(interaction.sessionId);
+    this.#store.dismissInteraction(id, generation, reason, traceId, operationId);
+    this.#store.afterCommit(() => {
+      this.notifyServiceInteractionSettled(interaction.sessionId, interaction.id);
+      if (pending?.generation === generation) this.#settleInteractionWaiter(id, pending, { kind: "cancelled" });
+      this.refreshRunSilenceWatchdog(interaction.sessionId);
+      if (this.isLocalCodexPlanReview(interaction)) this.wakeQueueAfterPlanReview(interaction.sessionId);
+    });
+  }
+
+  #settleInteractionWaiter(id: string, pending: PendingInteraction, decision: InteractionDecision): void {
+    if (this.#pendingInteractions.get(id) !== pending) return;
+    this.#pendingInteractions.delete(id);
+    clearPendingInteractionExpiry(pending);
+    pending.resolve(decision);
   }
 
   private wakeQueueAfterPlanReview(sessionId: string): void {
