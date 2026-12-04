@@ -91,6 +91,7 @@ describe("mounted Timeline Markdown documents", () => {
       finally { await input.evaluate((element) => element.remove()); }
     };
 
+    await message.locator(".message-user__bubble").hover();
     await message.getByRole("button", { name: "Copy", exact: true }).click();
     await message.getByRole("status").filter({ hasText: "Copied" }).waitFor();
     expect(await clipboardValue()).toBe(text);

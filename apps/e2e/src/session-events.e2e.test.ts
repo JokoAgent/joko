@@ -825,6 +825,7 @@ describe("session host, durable events, and reconnect semantics", () => {
       await page.waitForURL(url => url.hash.includes(expectedFirst));
       await page.locator(`.timeline[data-timeline-session-id="${survivor}"]`).waitFor({ state: "visible" });
     }
+    await project.locator(".project-group__heading").hover();
     await project.getByRole("button", { name: "More", exact: true }).click();
     await page.getByRole("menuitem", { name: "Archive all tasks", exact: true }).click();
     await firstClosing.promise;
@@ -1258,6 +1259,7 @@ describe("session host, durable events, and reconnect semantics", () => {
     await waitFor(readAttention, attention => attention?.unread === false, "the original task acknowledgement");
 
     const project = page.locator(".sidebar .project-group").filter({ has: page.getByText(projectName, { exact: true }) });
+    await project.locator(".project-group__heading").hover();
     await project.getByRole("button", { name: "More", exact: true }).click();
     await page.getByRole("menuitem", { name: `Browse files in ${projectName}`, exact: true }).click();
     await page.getByRole("button", { name: "Collapse task panel", exact: true }).click();
