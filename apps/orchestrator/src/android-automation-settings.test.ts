@@ -131,6 +131,7 @@ describe("AndroidAutomationSettingsController", () => {
     const failed = await fixture.controller.setAdbPath(missing);
     expect(failed).toMatchObject({ enabled: true, support: CapabilitySupport.TEMPORARILY_UNAVAILABLE,
       issue: AndroidAutomationIssue.DRIVER_ERROR, adbPathOverride: missing, adbAvailable: false,
+      adbPath: "", adbPathSource: AndroidAdbPathSource.UNSPECIFIED, adbVersion: "", devices: [], defaultDeviceSerial: "",
       runtimeState: AndroidAutomationRuntimeState.ERROR, preparationError: "The configured ADB executable was not found." });
     expect(fixture.store.getSetting("service", "orchestrator", "settings.automation.android").value)
       .toEqual({ format: 1, enabled: true, adbPathOverride: missing });

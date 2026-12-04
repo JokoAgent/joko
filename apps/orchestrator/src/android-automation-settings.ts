@@ -183,8 +183,8 @@ export class AndroidAutomationSettingsController {
       support: toProtoSupport(status.support),
       supportReason: boundedPublicText(status.supportReason),
       adbAvailable: status.adbAvailable,
-      adbPath: adbPathOverride || boundedServerPath(status.adbPath),
-      adbPathSource: toProtoPathSource(adbPathOverride === "" ? status.adbPathSource : "custom"),
+      adbPath: status.adbAvailable && adbPathOverride !== "" ? adbPathOverride : boundedServerPath(status.adbPath),
+      adbPathSource: toProtoPathSource(status.adbAvailable && adbPathOverride !== "" ? "custom" : status.adbPathSource),
       preparationSupported: status.preparationSupported,
       preparationReady: status.preparationReady,
       preparationError: boundedPublicText(status.preparationError),
@@ -364,14 +364,15 @@ export class AndroidAutomationSettingsController {
   }
 
   #recordFailure(error: unknown): void {
+    const reason = publicError(error);
     this.#status = {
-      ...this.#status,
+      ...unavailableProbe(reason),
       support: this.#status.support === "platformLimited" ? "platformLimited" : "temporarilyUnavailable",
-      adbAvailable: false,
-      preparationReady: false,
-      preparationError: publicError(error),
+      platform: this.#status.platform,
+      preparationSupported: this.#status.preparationSupported,
+      preparationError: reason,
       issue: "driverError",
-      failureReason: publicError(error)
+      failureReason: reason
     };
     this.#statusObserved = true;
     this.#projectionGeneration += 1;
