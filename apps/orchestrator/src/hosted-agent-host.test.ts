@@ -140,7 +140,7 @@ it("keeps image reads and MCP calls with their original hosted inputs during a q
             }
             read.set(context.operationId!, Buffer.from(await readBlob(input.images[0]!.blob)).toString());
           }, dispose: async () => { lease.release(); }
-        } satisfies Partial<BackendAdapter> as BackendAdapter;
+        } satisfies Partial<BackendAdapter> as unknown as BackendAdapter;
       } });
     const send = (id: string, disposition: "prompt" | "follow_up") => run!.call(id, { kind: "send", durableFence: false,
       input: { text: id, images: [{ blob: { id, sha256: createHash("sha256").update(id).digest("hex"), byteLength: Buffer.byteLength(id), mimeType: "image/png" } }],
