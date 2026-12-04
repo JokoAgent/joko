@@ -4,22 +4,7 @@ import { File, RefreshCcw } from "lucide-react";
 import type { Theme } from "../model.js";
 import viewerUrl from "../vendor/drawio/viewer-static.min.js?url";
 import { Button, Spinner } from "./ui.js";
-
-interface DrawioGraphInstance {
-  destroy?(): void;
-}
-
-interface DrawioGraphViewer {
-  createViewerForElement(element: HTMLElement, callback?: (viewer: DrawioGraphInstance) => void): unknown;
-}
-
-declare global {
-  interface Window {
-    GraphViewer?: DrawioGraphViewer;
-  }
-}
-
-let viewerLoadPromise: Promise<DrawioGraphViewer> | undefined;
+import frameUrl from "./workspace-drawio-frame.js?url&no-inline";
 
 export interface WorkspaceDrawioPreviewProps {
   readonly workspaceId: string;
@@ -37,9 +22,11 @@ export interface WorkspaceDrawioPreviewProps {
 
 type DrawioRenderState = "loading" | "rendered" | "error";
 
-/** Offline GraphViewer integration, isolated behind a lazy vendor chunk. */
-export function WorkspaceDrawioPreview({
-  workspaceId,
+export function WorkspaceDrawioPreview(props: WorkspaceDrawioPreviewProps): JSX.Element {
+  return <DrawioPreviewForFile key={JSON.stringify([props.workspaceId, props.path])} {...props} />;
+}
+
+function DrawioPreviewForFile({
   path,
   name,
   theme,
@@ -51,9 +38,6 @@ export function WorkspaceDrawioPreview({
   onRetry
 }: WorkspaceDrawioPreviewProps): JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null);
-  const sourceKey = `${workspaceId}\u0000${path}`;
-  const currentSourceKeyRef = useRef(sourceKey);
-  currentSourceKeyRef.current = sourceKey;
   const retryingRef = useRef(false);
   const retrySequenceRef = useRef(0);
   const [renderAttempt, setRenderAttempt] = useState(0);
@@ -61,96 +45,76 @@ export function WorkspaceDrawioPreview({
 
   useEffect(() => () => {
     retrySequenceRef.current += 1;
+    retryingRef.current = false;
   }, []);
 
   useEffect(() => {
     const container = containerRef.current;
     if (container === null) return;
-    let cancelled = false;
-    let instance: DrawioGraphInstance | undefined;
-    const destroyInstance = (candidate: DrawioGraphInstance | undefined): void => {
-      try { candidate?.destroy?.(); } catch { /* Best-effort viewer teardown. */ }
-    };
-    const blockDiagramLinks = (event: MouseEvent): void => {
-      const target = event.target instanceof Element ? event.target.closest("a[href], [xlink\\:href]") : null;
-      if (target !== null) {
-        event.preventDefault();
-        event.stopPropagation();
+    const frame = document.createElement("iframe");
+    frame.title = name;
+    frame.sandbox.add("allow-scripts");
+    frame.referrerPolicy = "no-referrer";
+    const onMessage = (event: MessageEvent): void => {
+      if (event.source !== frame.contentWindow || event.origin !== "null") return;
+      if (event.data === "joko-drawio-rendered") {
+        stopListening();
+        setState("rendered");
+      } else if (event.data === "joko-drawio-error") {
+        fail();
       }
     };
-    container.addEventListener("click", blockDiagramLinks, true);
-    container.replaceChildren();
+    const stopListening = (): void => {
+      window.removeEventListener("message", onMessage);
+      window.clearTimeout(timeout);
+    };
+    const fail = (): void => {
+      stopListening();
+      frame.remove();
+      setState("error");
+    };
+    const timeout = window.setTimeout(fail, 15_000);
+    window.addEventListener("message", onMessage);
+    frame.addEventListener("load", () => {
+      // The one-use frame has an opaque origin, so it cannot accept an exact targetOrigin.
+      frame.contentWindow?.postMessage({ type: "joko-drawio-render", xml, theme }, "*");
+    }, { once: true });
     setState("loading");
-    void loadDrawioViewer().then((viewer) => {
-      if (cancelled) return;
-      const host = document.createElement("div");
-      host.className = "mxgraph";
-      host.style.maxWidth = "100%";
-      host.setAttribute("data-mxgraph", JSON.stringify({
-        xml,
-        highlight: "#ff9800",
-        lightbox: false,
-        editable: false,
-        nav: true,
-        resize: true,
-        "dark-mode": theme === "system" ? "auto" : theme,
-        "check-visible-state": false
-      }));
-      container.append(host);
-      const returned = viewer.createViewerForElement(host, (created) => {
-        if (cancelled) {
-          destroyInstance(created);
-          return;
-        }
-        instance = created;
-      });
-      if (instance === undefined && returned !== null && typeof returned === "object" && "destroy" in returned) {
-        instance = returned as DrawioGraphInstance;
-        if (cancelled) destroyInstance(instance);
-      }
-      if (!cancelled) setState("rendered");
-    }).catch(() => {
-      if (!cancelled) setState("error");
-    });
+    frame.srcdoc = drawioFrameDocument(window.location.href);
+    container.append(frame);
     return () => {
-      cancelled = true;
-      container.removeEventListener("click", blockDiagramLinks, true);
-      destroyInstance(instance);
-      instance = undefined;
-      container.replaceChildren();
+      stopListening();
+      frame.remove();
     };
-  }, [renderAttempt, sourceKey, theme, xml]);
+  }, [name, renderAttempt, theme, xml]);
 
   const retry = async (): Promise<void> => {
     if (retryingRef.current) return;
-    const requestedSourceKey = sourceKey;
     const sequence = retrySequenceRef.current + 1;
     retrySequenceRef.current = sequence;
     retryingRef.current = true;
     setState("loading");
     try {
       await onRetry();
-      if (currentSourceKeyRef.current !== requestedSourceKey || retrySequenceRef.current !== sequence) return;
+      if (retrySequenceRef.current !== sequence) return;
       setRenderAttempt((current) => current + 1);
     } catch {
-      if (currentSourceKeyRef.current === requestedSourceKey && retrySequenceRef.current === sequence) setState("error");
+      if (retrySequenceRef.current === sequence) setState("error");
     } finally {
       if (retrySequenceRef.current === sequence) retryingRef.current = false;
     }
   };
 
-  if (state === "error") {
-    return <WorkspaceDrawioUnavailable
+  return <div className="workspace-drawio-preview" data-drawio-path={path}>
+    <div className="workspace-drawio-preview__stage" hidden={state === "error"} ref={containerRef} />
+    {state === "loading" && <div className="workspace-drawio-preview__loading" role="status"><Spinner label={loadingLabel} /><span>{loadingLabel}</span></div>}
+    {state === "error" && <WorkspaceDrawioUnavailable
       name={name}
       metadata={metadata}
       unavailableLabel={unavailableLabel}
       retryLabel={retryLabel}
       onRetry={() => { void retry(); }}
-    />;
-  }
-  return <div className="workspace-drawio-preview" data-drawio-path={path}>
-    <div className="workspace-drawio-preview__stage"><div ref={containerRef} /></div>
-    {state === "loading" && <div className="workspace-drawio-preview__loading" role="status"><Spinner label={loadingLabel} /><span>{loadingLabel}</span></div>}
+    />}
   </div>;
 }
 
@@ -174,26 +138,16 @@ export function WorkspaceDrawioUnavailable({ name, metadata, unavailableLabel, r
   </div>;
 }
 
-function loadDrawioViewer(): Promise<DrawioGraphViewer> {
-  if (window.GraphViewer !== undefined) return Promise.resolve(window.GraphViewer);
-  if (viewerLoadPromise !== undefined) return viewerLoadPromise;
-  viewerLoadPromise = new Promise<DrawioGraphViewer>((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = viewerUrl;
-    script.async = true;
-    script.dataset.jokoDrawioViewer = "";
-    script.addEventListener("load", () => {
-      if (window.GraphViewer !== undefined) resolve(window.GraphViewer);
-      else {
-        viewerLoadPromise = undefined;
-        reject(new Error("The diagrams.net viewer loaded without GraphViewer."));
-      }
-    }, { once: true });
-    script.addEventListener("error", () => {
-      viewerLoadPromise = undefined;
-      reject(new Error("The diagrams.net viewer could not be loaded."));
-    }, { once: true });
-    document.head.append(script);
-  });
-  return viewerLoadPromise;
+function drawioFrameDocument(baseUrl: string): string {
+  const scripts = [viewerUrl, frameUrl].map(asset => new URL(asset, baseUrl));
+  const scriptPaths = scripts.map(url => `${url.protocol}//${url.host}${url.pathname}`).join(" ");
+  const policy = `default-src 'none'; script-src ${scriptPaths}; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'`;
+  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${htmlAttribute(policy)}">
+<style>html,body{margin:0}body{box-sizing:border-box;min-height:100vh;display:grid;place-items:center;padding:24px}#diagram{max-width:100%;min-width:0}</style>
+<div id="diagram" class="mxgraph"></div>
+${scripts.map(url => `<script src="${htmlAttribute(url.href)}"></script>`).join("\n")}`;
+}
+
+function htmlAttribute(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 }
