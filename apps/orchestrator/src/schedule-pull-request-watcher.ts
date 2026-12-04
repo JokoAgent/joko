@@ -181,7 +181,7 @@ export class SchedulePullRequestWatcher {
         const previous: Observation | undefined = state?.baseline;
         const baseline = { ...previous, ...current };
         const followsGitLabState = watched.rule.change === "any" && watched.reference.webUrl.includes("/-/merge_requests/");
-        const terminalAt = current.state === "merged" && (watched.rule.change === "merged" || followsGitLabState)
+        const terminalAt = current.state === "merged" && (watched.rule.change === "merged" || watched.rule.change === "any")
           ? read.result.activity?.mergedAt
           : current.state === "closed" && followsGitLabState ? read.result.activity?.closedAt : undefined;
         const changed = previous === undefined

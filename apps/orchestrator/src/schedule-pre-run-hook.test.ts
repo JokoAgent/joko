@@ -159,6 +159,8 @@ describe("pre-run hook projections", () => {
     expect(resolveSchedulePreRunHookTimeout(0)).toBeUndefined();
     expect(resolveSchedulePreRunHookTimeout(-1)).toBeUndefined();
     expect(resolveSchedulePreRunHookTimeout(400.9)).toBe(400);
+    expect(resolveSchedulePreRunHookTimeout(0.9)).toBe(1);
+    expect(resolveSchedulePreRunHookTimeout(2_147_483_648)).toBe(2_147_483_647);
   });
 
   it("builds bounded summaries and strips raw command output at persistence boundaries", () => {

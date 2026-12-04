@@ -6,6 +6,8 @@ import { safeComputerEnvironment } from "@joko/tool-computer";
 
 const OUTPUT_CAP_BYTES = 8 * 1024;
 const FORCE_SETTLE_MS = 1_000;
+const KILLER_TIMEOUT_MS = 500;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const POSIX_SHELL = "/bin/sh";
 const SYNTAX_CHECK_TIMEOUT_MS = 5_000;
 const NODE_ALIAS = /^joko-node\s+/u;
@@ -52,7 +54,7 @@ export interface SchedulePreRunHookResult {
 
 export function resolveSchedulePreRunHookTimeout(timeoutMs: number | undefined): number | undefined {
   if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return undefined;
-  return Math.floor(timeoutMs);
+  return Math.max(1, Math.min(MAX_TIMEOUT_MS, Math.floor(timeoutMs)));
 }
 
 /** Resolve a stable runtime alias without persisting the installation-specific executable path. */
@@ -139,17 +141,18 @@ export async function executeSchedulePreRunHook(
       });
     };
 
-    const terminate = (): void => {
+    const terminate = (cause: "timeout" | "abort"): void => {
+      if (settled || timedOut || aborted) return;
+      timedOut = cause === "timeout";
+      aborted = cause === "abort";
+      if (timer !== undefined) clearTimeout(timer);
       stopProcessTree(child, () => {
         if (settled) return;
         forceTimer = setTimeout(() => finish(null), FORCE_SETTLE_MS);
         forceTimer.unref?.();
       });
     };
-    const onAbort = (): void => {
-      aborted = true;
-      terminate();
-    };
+    const onAbort = (): void => terminate("abort");
 
     const launch = async (): Promise<void> => {
       let remainingTimeoutMs = timeoutMs;
@@ -205,10 +208,7 @@ export async function executeSchedulePreRunHook(
       }
 
       if (remainingTimeoutMs !== undefined) {
-        timer = setTimeout(() => {
-          timedOut = true;
-          terminate();
-        }, remainingTimeoutMs);
+        timer = setTimeout(() => terminate("timeout"), remainingTimeoutMs);
         timer.unref?.();
       }
       input.signal?.addEventListener("abort", onAbort, { once: true });
@@ -313,14 +313,21 @@ function stopProcessTree(child: ChildProcess | undefined, complete: () => void):
       complete();
       return;
     }
-    killer.once("error", () => {
-      stopDirect();
+    let finished = false;
+    const finish = (killed: boolean) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(deadline);
+      if (!killed) stopDirect();
       complete();
-    });
-    killer.once("close", (code) => {
-      if (code !== 0) stopDirect();
-      complete();
-    });
+    };
+    const deadline = setTimeout(() => {
+      try { killer.kill("SIGKILL"); } catch { /* The helper may already have exited. */ }
+      finish(false);
+    }, KILLER_TIMEOUT_MS);
+    deadline.unref();
+    killer.once("error", () => finish(false));
+    killer.once("close", code => finish(code === 0));
     killer.unref();
     return;
   }

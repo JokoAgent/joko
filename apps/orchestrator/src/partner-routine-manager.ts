@@ -2,12 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { PARTNER_TODO_CHECK_CREATION_REQUEST_ID } from "@joko/contracts";
 import { redactSecrets, type Routine, type RoutineInput, type RoutineRun, type RoutineSource } from "@joko/core";
-import { PartnerRoutineStore, type OperationalStore } from "@joko/store";
+import { isTargetDeleted, PartnerRoutineStore, type OperationalStore } from "@joko/store";
 import type { PartnerManager } from "./partner-manager.js";
 import { RoutineEngine } from "./partner-routine-engine.js";
 import type { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { defaultScheduleExtensionSnapshot, withScheduleExtensionSnapshot } from "./schedule-extensions.js";
-import { executeSchedulePreRunHook, schedulePreRunFailureSummary } from "./schedule-pre-run-hook.js";
+import { executeSchedulePreRunHook, resolveSchedulePreRunHookTimeout, schedulePreRunFailureSummary } from "./schedule-pre-run-hook.js";
 import type { NightlyLearningOwner, PartnerNightlyLearning } from "./partner-nightly-learning.js";
 
 export class PartnerRoutineError extends Error {
@@ -392,13 +392,21 @@ export class PartnerRoutineManager {
       || this.options.store.getQueueControl(session.id).paused) return { deferred: true };
     let checkSummary = "";
     if (routine.preRunHook) {
-      const target = this.options.store.getTarget(session.targetId).descriptor;
+      const originalTarget = this.options.store.getTarget(session.targetId), target = originalTarget.descriptor;
       if (target.remoteWorkspace !== undefined) throw new PartnerRoutineError("unavailable", "Configure this check on its execution computer before enabling it.");
-      if (!target.trusted) throw new PartnerRoutineError("unavailable", "Routine checks require a trusted workspace.");
-      const checked = await executeSchedulePreRunHook({ ...routine.preRunHook, cwd: target.workspaceRoot, signal,
+      if (!target.trusted || isTargetDeleted(originalTarget)) throw new PartnerRoutineError("unavailable", "Routine checks require a trusted workspace.");
+      const assertHook = () => {
+        assertCurrent();
+        if (this.options.store.getTarget(target.id).revision !== originalTarget.revision) {
+          throw new PartnerRoutineError("changed", "The routine check's workspace changed.");
+        }
+      };
+      const checked = await executeSchedulePreRunHook({ ...routine.preRunHook,
+        timeoutMs: resolveSchedulePreRunHookTimeout(routine.preRunHook.timeoutMs) ?? 30_000,
+        cwd: target.workspaceRoot, signal, assertCurrent: assertHook,
         stdinPayload: { event: "schedule-pre-run", scheduleId: `partner-routine-${routine.id}`, scheduleName: routine.name,
           runId: run.id, firedAt: run.createdAt, workingDir: target.workspaceRoot } });
-      assertCurrent();
+      assertHook();
       if (checked.decision === "skip") return { skipped: true, sessionId: session.id, resultText: "Pre-run check found no work." };
       if (checked.decision === "block") return { sessionId: session.id, error: redactSecrets(schedulePreRunFailureSummary(checked)).slice(0, 1000) };
       checkSummary = redactSecrets(checked.stdout).slice(0, 8000);
