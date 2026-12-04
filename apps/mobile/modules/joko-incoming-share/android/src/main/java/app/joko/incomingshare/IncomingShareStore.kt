@@ -4,9 +4,11 @@ import android.content.ClipData
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Parcelable
+import android.os.Process
 import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
@@ -381,7 +383,8 @@ internal object IncomingShareStore {
       if (!extraKeys.add(key)) {
         entries.add(IncomingIntentItem.Rejected("The same Android content URI was shared more than once."))
       } else if (!clipUriKeys.contains(key)) {
-        entries.add(IncomingIntentItem.Stream(uri))
+        if (clipData == null) entries.add(IncomingIntentItem.Stream(uri))
+        else entries.add(IncomingIntentItem.Rejected("The shared Android file was not included in the granted stream list."))
       }
     }
     val rawText = intent.extras?.get(Intent.EXTRA_TEXT)
@@ -422,6 +425,19 @@ internal object IncomingShareStore {
       require(hasReadGrant) { "The shared Android content did not include read permission." }
       require(uri.scheme == ContentResolver.SCHEME_CONTENT) {
         "Only granted Android content streams can enter the Joko inbox."
+      }
+      val authority = uri.authority
+      require(!authority.isNullOrBlank() && '@' !in authority) { "The shared Android content provider is invalid." }
+      val uid = Process.myUid()
+      require(context.checkUriPermission(uri, Process.myPid(), uid, Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED) {
+        "The shared Android file was not granted to Joko."
+      }
+      val provider = requireNotNull(context.packageManager.resolveContentProvider(authority, 0)) {
+        "The shared Android content provider is unavailable."
+      }
+      val providerUid = provider.applicationInfo?.uid
+      require(providerUid != null && providerUid != uid && provider.packageName != context.packageName) {
+        "Only files from an external Android content provider can be shared here."
       }
       val metadata = queryMetadata(context.contentResolver, uri)
       safeName = metadata.first?.let(::safeFileName)

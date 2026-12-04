@@ -83,6 +83,18 @@ describe("Android incoming-share native boundary", () => {
     expect(store).not.toContain("cacheDir");
   });
 
+  it("verifies the file's individual grant and external provider before resolving metadata", () => {
+    expect(store).toContain("if (clipData == null) entries.add(IncomingIntentItem.Stream(uri))");
+    expect(store).toContain("'@' !in authority");
+    const grant = store.indexOf("context.checkUriPermission(uri, Process.myPid(), uid, Intent.FLAG_GRANT_READ_URI_PERMISSION)");
+    const provider = store.indexOf("provider.packageName != context.packageName");
+    const metadata = store.indexOf("queryMetadata(context.contentResolver, uri)");
+    expect(grant).toBeGreaterThan(-1);
+    expect(provider).toBeGreaterThan(grant);
+    expect(provider).toBeLessThan(metadata);
+    expect(store).toContain("providerUid != uid");
+  });
+
   it("keeps text-only shares independent of URI grants and verifies bounded private text and URL payloads", () => {
     expect(store).toContain("Intent.EXTRA_TEXT");
     expect(store).toContain("item.text?.toString()");
