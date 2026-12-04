@@ -168,6 +168,50 @@ describe("PiResourceManager Skill market adoption", () => {
     expect((await readdirSafe(join(fixture.managedRoot, ".skill-market-transactions"))).length).toBe(0);
   });
 
+  it("reloads a project Market Skill renamed to a local Skill, including an older source kind receipt", async () => {
+    const f = await createFixture();
+    const workspace = join(f.root, "workspace-rename-market");
+    await mkdir(workspace);
+    registerTarget(f.store, "target-renamed-market", workspace, true);
+    const target: PiMarketSkillTargetInput = { backendId: "pi", scope: "project", targetId: "target-renamed-market" };
+    const source = marketSource(await createSkill(f.root, "market-source", "Market skill.\n"), "1.0.0", "a", "b");
+    const installed = await adopt(f, await prepare(f.manager, source, target, await f.manager.previewMarketSkill({ ...source, ...target })));
+    const candidateRoot = await createSkill(f.root, "renamed-source", "Locally renamed.\n");
+    const lease = await f.manager.acquireSkillContent({ resourceId: installed.id, expectedResourceVersion: installed.versionNumber });
+    const observed = lease.observedRevision;
+    await lease.release();
+    const mutation = await f.manager.prepareReplaceSkillContent({ resourceId: installed.id, expectedResourceVersion: installed.versionNumber,
+      expectedObservedRevision: observed, candidateRoot, changedByConnectionId: "connection-rename", name: "renamed-writer" });
+    await f.manager.completePreparedMutation(mutation, finalize => f.store.transaction(finalize));
+    const renamed = mutation.value.resource;
+    expect(renamed).toMatchObject({ name: "renamed-writer", sourceKind: "local" });
+    const scope = ["service", "orchestrator", "pi_resource_catalog"] as const;
+    const catalog = f.store.getSetting<{ format: 1; records: { id: string; sourceKind: string }[] }>(...scope).value;
+    f.store.setSetting(...scope, { ...catalog, records: catalog.records.map(record => record.id === renamed.id ? { ...record, sourceKind: "skill_market" } : record) });
+    const reopened = new PiResourceManager({ store: f.store, managedRoot: f.managedRoot });
+    await reopened.initialize();
+    expect(reopened.get(renamed.id)).toMatchObject({ targetId: "target-renamed-market", sourceKind: "local" });
+    expect(reopened.get(installed.id)).toMatchObject({ state: "removed", sourceKind: "skill_market" });
+    expect(f.store.getSetting<typeof catalog>(...scope).value.records.find(record => record.id === renamed.id)?.sourceKind).toBe("local");
+    expect(await readFile(join(workspace, ".agents", "skills", "renamed-writer", "SKILL.md"), "utf8")).toBe("Locally renamed.\n");
+  });
+
+  it("reloads the provenance of a removed learned Skill after its installed payload is released", async () => {
+    const f = await createFixture();
+    const input = { runId: "skill_learning_" + "a".repeat(32), backendId: "pi", name: "learned-skill",
+      candidateRoot: await createSkill(f.root, "learning-source", "Learned skill.\n") };
+    const preview = await f.manager.previewLearnedSkill(input);
+    const { mutation } = await f.manager.prepareLearnedSkill({ ...input, expectedCandidateRevision: preview.candidateRevision,
+      expectedResourceId: preview.resourceId, allowReplacement: false, approvedByConnectionId: "connection-learning" });
+    await f.manager.completePreparedMutation(mutation, finalize => f.store.transaction(finalize));
+    expect(await f.manager.remove(preview.resourceId)).toMatchObject({ state: "removed", sourceKind: "learned" });
+
+    const reopened = new PiResourceManager({ store: f.store, managedRoot: f.managedRoot });
+    await reopened.initialize();
+    expect(reopened.get(preview.resourceId)).toMatchObject({ scope: "global", state: "removed", sourceKind: "learned" });
+    expect((await reopened.runtimeSnapshot("pi")).skills).toEqual([]);
+  });
+
   it("rejects untrusted Targets and source replacement without exact confirmation", async () => {
     const fixture = await createFixture();
     const workspace = join(fixture.root, "workspace-untrusted");
