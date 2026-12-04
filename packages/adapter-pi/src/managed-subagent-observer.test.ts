@@ -36,6 +36,33 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 describe("managed Subagent public observation", () => {
+  it("reads a retired launch reservation as a failed run without granting runner control", async () => {
+    const root = join(await mkdtemp(join(tmpdir(), "joko-orphaned-launch-")), "subagent-runs");
+    const productSessionId = "retired-reservation", taskId = "original-parent:step-1";
+    const run = await physicalRun(root, productSessionId, taskId, 1, 1, [], undefined, "running");
+    const directory = join(root, managedSubagentSessionKey(productSessionId), run.runId);
+    const config = JSON.parse(await readFile(join(directory, "config.json"), "utf8"));
+    const owner = JSON.parse(await readFile(join(directory, "owner.json"), "utf8"));
+    const status = JSON.parse(await readFile(join(directory, "status.json"), "utf8"));
+    await writeFile(join(directory, "owner.json"), JSON.stringify({ ...owner, state: "reserved", runnerPid: undefined, runnerInstanceId: undefined }));
+    await writeFile(join(directory, "status.json"), JSON.stringify({ ...status, state: "failed", runnerPid: 0 }));
+    await writeFile(join(directory, "runner.claim.json"), JSON.stringify({
+      format: 1, runId: run.runId, launchToken: config.launchToken, runnerScriptSha256: config.runnerScriptSha256,
+      runnerPid: 0, runnerInstanceId: `orphan-gc-${run.runId}`
+    }));
+    const events: EventPayload[] = [];
+    const observer = new ManagedSubagentObserver({ root, context: context(productSessionId, 1, events), intervalMs: 60_000 });
+    try {
+      await observer.refresh();
+      expect(events.find(event => event.type === "subagent_run")).toMatchObject({
+        run: { id: taskId, state: "failed", capabilities: { stop: false, steer: false } }
+      });
+      await expect(assertManagedSubagentHostedToolScope({ root, productSessionId, productGeneration: 1,
+        scope: { taskId, runId: run.runId, launchToken: config.launchToken, runnerInstanceId: config.runnerInstanceId, nativeSessionId: config.nativeSessionId }
+      })).rejects.toThrow("no longer current");
+    } finally { observer.stop(); }
+  });
+
   it("fences hosted child tools to the exact live claimed runner and separates reserved registration from effects", async () => {
     const root = join(await mkdtemp(join(tmpdir(), "joko-hosted-child-scope-")), "subagent-runs"), sessionId = "hosted-child-session", taskId = "original-parent:step-1";
     const run = await physicalRun(root, sessionId, taskId, 1, 1, [], undefined, "running");
