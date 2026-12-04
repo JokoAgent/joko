@@ -879,8 +879,11 @@ export class PartnerStore {
         completed_at = ?, updated_at = ?, error_text = NULL, result_summary = NULL
         WHERE (requester_partner_id = ? OR target_partner_id = ?) AND status NOT IN ('completed', 'failed', 'cancelled')`)
         .run(at, at, partnerId, partnerId);
-      this.#database.prepare(`UPDATE partner_private_messages SET delivery_status = 'failed', error_text = 'Partner deletion is pending.'
-        WHERE (sender_partner_id = ? OR recipient_partner_id = ?) AND delivery_status = 'pending'`).run(partnerId, partnerId);
+      const privateMessages = this.#database.prepare(`SELECT id FROM partner_private_messages
+        WHERE (sender_partner_id = ? OR recipient_partner_id = ?) AND delivery_status = 'pending'`).all(partnerId, partnerId) as Row[];
+      for (const row of privateMessages) {
+        this.markPrivateMessageFailed(entityId(row["id"], "Partner private message ID"), "Partner deletion is pending.");
+      }
       this.#bumpDirectory(at);
       return this.getPartnerDeletion(requestId)!;
     });
