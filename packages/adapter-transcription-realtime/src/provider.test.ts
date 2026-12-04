@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
@@ -113,6 +113,45 @@ describe("RealtimeTranscriptionProvider", () => {
     expect(inbound.map((message) => message["type"])).not.toContain("input_audio_buffer.commit");
     expect(inbound.map((message) => message["type"])).toContain("session.finish");
     expect(events).toContainEqual({ type: "partial", text: "hello there" });
+  });
+
+  it("retains both utterances when the replacement realtime connection reuses its native item ID", async () => {
+    const server = await testServer();
+    let activeSocket: WebSocket | undefined;
+    let connections = 0;
+    let now = 0;
+    server.on("connection", socket => {
+      activeSocket = socket;
+      const generation = ++connections;
+      socket.on("message", raw => {
+        const { type } = JSON.parse(raw.toString()) as { type: string };
+        if (type === "session.update") socket.send(JSON.stringify({ type: "session.updated" }));
+        if (type === "input_audio_buffer.append" && generation === 2) socket.send(JSON.stringify({
+          type: "conversation.item.input_audio_transcription.delta", item_id: "reused-item", delta: "Later"
+        }));
+        if (type === "input_audio_buffer.commit") socket.send(JSON.stringify({
+          type: "conversation.item.input_audio_transcription.completed", item_id: "reused-item", transcript: generation === 1 ? "Earlier. " : "Later."
+        }));
+      });
+    });
+    const events: AsrEvent[] = [];
+    const provider = new RealtimeTranscriptionProvider({ protocol: "openaiRealtime", endpoint: endpoint(server), model: "model", now: () => now });
+    provider.onEvent(event => events.push(event));
+    try {
+      await provider.start({ runId: "realtime-replacement", mimeType: "audio/pcm" });
+      const chunk = { data: pcmArrayBuffer(1_600), durationMs: 100, voiced: true };
+      provider.appendAudio(chunk);
+      now += 2_000;
+      await provider.flushAudio();
+      expect(events).toContainEqual({ type: "stable", text: "Earlier." });
+      activeSocket!.terminate();
+      await vi.waitFor(() => expect(events.some(event => event.type === "disconnected")).toBe(true));
+      await provider.recover();
+      provider.appendAudio(chunk);
+      await provider.flushAudio();
+      expect(events).toContainEqual({ type: "partial", text: "Earlier. Later" });
+      expect(events).toContainEqual({ type: "stable", text: "Earlier. Later." });
+    } finally { await provider.stop(); }
   });
 
   it("classifies a rejected handshake without exposing response text", async () => {

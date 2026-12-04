@@ -112,6 +112,7 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
   readonly #listeners = new Set<(event: AsrEvent) => void>();
   readonly #intentionalSockets = new WeakSet<WebSocket>();
   #socket: WebSocket | undefined;
+  #socketGeneration = 0;
   #startRequest: AsrStartRequest | undefined;
   #state: "idle" | "starting" | "started" | "stopped" = "idle";
   #itemOrder: string[] = [];
@@ -238,6 +239,11 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
 
   async #performRecovery(): Promise<void> {
     this.#socketReady = false;
+    this.#bufferedDurationMs = 0;
+    this.#audioStreamed = false;
+    this.#pendingCommits = 0;
+    this.#pendingItems.clear();
+    this.#resolveFlushWaiters();
     for (const [itemId, value] of this.#partials) {
       if (value !== "" && !this.#finals.has(itemId)) this.#finals.set(itemId, value);
     }
@@ -250,8 +256,6 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
     if (socket === undefined || socket.readyState !== WebSocket.OPEN) {
       throw new RealtimeTranscriptionError("network");
     }
-    this.#bufferedDurationMs = 0;
-    this.#pendingItems.clear();
     for (const chunk of this.#replay) {
       this.#send(socket, buildAppendAudioMessage(chunk.pcm.toString("base64"), this.#protocol));
       this.#bufferedDurationMs += chunk.durationMs;
@@ -284,6 +288,7 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
       handshakeTimeout: this.#connectTimeoutMs
     });
     this.#socket = socket;
+    this.#socketGeneration += 1;
     this.#attachSocket(socket);
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -374,29 +379,33 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
     try { event = JSON.parse(bytes.toString("utf8")); }
     catch { return; }
     if (!isRecord(event) || typeof event["type"] !== "string") return;
+    const nativeItemId = event["item_id"];
+    const itemId = typeof nativeItemId === "string" && nativeItemId.length > 0 && nativeItemId.length <= 512
+      ? `${this.#socketGeneration}:${nativeItemId}` : undefined;
     switch (event["type"]) {
       case "session.updated":
         this.#handshakeReady.get(socket)?.();
         this.#handshakeReady.delete(socket);
         return;
       case "input_audio_buffer.committed":
-        if (typeof event["item_id"] === "string") {
-          this.#registerItem(event["item_id"]);
-          this.#pendingItems.add(event["item_id"]);
+        if (itemId !== undefined) {
+          this.#registerItem(itemId);
+          this.#pendingItems.add(itemId);
         }
         if (this.#protocol === "qwenRealtime") this.#bufferedDurationMs = 0;
         return;
       case "conversation.item.input_audio_transcription.delta":
-        this.#acceptDelta(event);
+        this.#acceptDelta(itemId, event["delta"]);
         return;
       case "conversation.item.input_audio_transcription.text":
-        this.#acceptText(event);
+        this.#acceptText(itemId, event["text"], event["stash"]);
         return;
       case "conversation.item.input_audio_transcription.completed":
-        this.#acceptCompleted(event);
+        this.#acceptCompleted(itemId, typeof event["transcript"] === "string" ? event["transcript"] : event["text"]);
         return;
       case "conversation.item.input_audio_transcription.failed":
-        if (typeof event["item_id"] === "string") this.#pendingItems.delete(event["item_id"]);
+        if (itemId !== undefined) this.#pendingItems.delete(itemId);
+        if (this.#pendingCommits > 0) this.#pendingCommits -= 1;
         this.#emit({ type: "error", category: categoryForEvent(event), recoverable: false });
         this.#resolveFlushWaiters();
         return;
@@ -421,10 +430,8 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
     }
   }
 
-  #acceptDelta(event: Readonly<Record<string, unknown>>): void {
-    const itemId = event["item_id"];
-    const delta = event["delta"];
-    if (typeof itemId !== "string" || typeof delta !== "string") return;
+  #acceptDelta(itemId: string | undefined, delta: unknown): void {
+    if (itemId === undefined || typeof delta !== "string") return;
     const next = `${this.#partials.get(itemId) ?? ""}${delta}`;
     if (!this.#acceptTranscriptSize(next)) return;
     this.#registerItem(itemId);
@@ -433,11 +440,9 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
     this.#publishPartial();
   }
 
-  #acceptText(event: Readonly<Record<string, unknown>>): void {
-    const itemId = event["item_id"];
-    const text = event["text"];
-    if (typeof itemId !== "string" || typeof text !== "string") return;
-    const preview = `${text}${typeof event["stash"] === "string" ? event["stash"] : ""}`;
+  #acceptText(itemId: string | undefined, text: unknown, stash: unknown): void {
+    if (itemId === undefined || typeof text !== "string") return;
+    const preview = `${text}${typeof stash === "string" ? stash : ""}`;
     if (!this.#acceptTranscriptSize(preview)) return;
     this.#registerItem(itemId);
     this.#partials.set(itemId, preview);
@@ -445,10 +450,8 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
     this.#publishPartial();
   }
 
-  #acceptCompleted(event: Readonly<Record<string, unknown>>): void {
-    const itemId = event["item_id"];
-    const text = typeof event["transcript"] === "string" ? event["transcript"] : event["text"];
-    if (typeof itemId !== "string" || typeof text !== "string" || !this.#acceptTranscriptSize(text)) return;
+  #acceptCompleted(itemId: string | undefined, text: unknown): void {
+    if (itemId === undefined || typeof text !== "string" || !this.#acceptTranscriptSize(text)) return;
     this.#registerItem(itemId);
     this.#pendingItems.delete(itemId);
     this.#finals.set(itemId, text);
@@ -474,7 +477,7 @@ export class RealtimeTranscriptionProvider implements AsrProvider {
   }
 
   #registerItem(itemId: string): void {
-    if (itemId.length === 0 || itemId.length > 512 || this.#itemOrder.includes(itemId)) return;
+    if (this.#itemOrder.includes(itemId)) return;
     this.#itemOrder.push(itemId);
   }
 
