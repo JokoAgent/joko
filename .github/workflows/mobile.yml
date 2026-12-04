@@ -121,6 +121,9 @@ jobs:
       - name: Audit actual Hermes module and selected resource delivery
         run: node apps/mobile/scripts/check-http-connect-export.mjs
 
+      - name: Verify the CarPlay configuration preserves the phone scene
+        run: node --test apps/mobile/scripts/partner-carplay-config.test.cjs
+
       - name: Check only the selected native CONNECT assets and bindings
         if: inputs.sdk_runtime == 'http-connect-native'
         run: |

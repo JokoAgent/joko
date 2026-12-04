@@ -84,6 +84,7 @@ packagedIt("keeps a pending permission owned by the service while Desktop is hid
   if (pairingTabBounds === null) throw new Error("Desktop pairing tab has no visible bounds.");
   await page.mouse.click(pairingTabBounds.x + pairingTabBounds.width / 2,
     pairingTabBounds.y + pairingTabBounds.height / 2);
+  await page.locator("details.device-authorization__manual > summary").click();
   await page.getByLabel("Joko node address").fill(fixture.baseUrl);
   await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challenge.challengeId));
   await page.getByLabel("Device name").fill("Permission Desktop");
