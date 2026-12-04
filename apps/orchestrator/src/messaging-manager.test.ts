@@ -955,6 +955,7 @@ describe("MessagingManager", () => {
   it("admits a pure Telegram group summon with context and does not run for a bare display name", async () => {
     const from = { id: 99, first_name: "Guest", is_bot: false };
     const chat = { id: -100555, type: "supergroup" as const };
+    const groupActivation = { [String(chat.id)]: "mention" } as const;
     const date = Math.floor(Date.now() / 1_000), mention = "@joko_test_bot";
     const batch: TelegramUpdate[] = [
       { update_id: 9, message: { message_id: 77, from, chat, date, text: "Joko has a schedule today" } },
@@ -962,10 +963,10 @@ describe("MessagingManager", () => {
         entities: [{ type: "mention", offset: 0, length: mention.length }] } }
     ];
     const transport = new FakeTelegramTransport(normalizeTelegramUpdates(batch, { connectionId: "placeholder", ownerUserId: "42",
-      bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" } }));
+      bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" }, groupActivation }));
     const adapter = new ControlledReplyAdapter();
     const fixture = await createFixture(() => transport, () => adapter);
-    const connection = await enableTelegramReply(fixture, "telegram-summon");
+    const connection = await enableTelegramReply(fixture, "telegram-summon", groupActivation);
     await vi.waitFor(() => expect(adapter.context?.inputQueueItemId).toBeDefined());
     const requests = fixture.store.listMessagingInboundRequests({ connectionId: connection.id });
     expect(requests).toMatchObject([{ providerMessageId: "78", status: "queued" }]);
@@ -2280,6 +2281,7 @@ describe("MessagingManager", () => {
 
   it.each(["completed", "failed"] as const)("sends only the selected Telegram topic media when the first dispatch is %s", async firstOutcome => {
     const chat = { id: -100123, type: "supergroup" as const, title: "Design" };
+    const groupActivation = { [String(chat.id)]: "mention" } as const;
     const date = Math.floor(Date.now() / 1_000);
     const sender = { id: 53, first_name: "Participant", is_bot: false };
     const topic = { chat, date, is_topic_message: true, message_thread_id: 7, from: sender };
@@ -2309,7 +2311,7 @@ describe("MessagingManager", () => {
       });
     cleanups.push(next.release);
     vi.spyOn(transport, "normalize").mockImplementation(updates => normalizeTelegramUpdates(updates, {
-      connectionId: transport.connectionId, ownerUserId: "42", bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" }
+      connectionId: transport.connectionId, ownerUserId: "42", bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" }, groupActivation
     }));
     const adapter = new AttachmentFakeAdapter(true);
     const fixture = await createFixture(() => transport, () => adapter);
@@ -2341,7 +2343,7 @@ describe("MessagingManager", () => {
       ] });
       return nativeSend(prompt, context);
     });
-    const connection = await enableTelegramReply(fixture, "telegram-group-media");
+    const connection = await enableTelegramReply(fixture, "telegram-group-media", groupActivation);
     const requests = () => fixture.store.listMessagingInboundRequests({ connectionId: connection.id });
     await vi.waitFor(() => expect(requests()).toMatchObject([{ status: firstOutcome, providerMessageId: "30" }]), { timeout: 5_000 });
     const firstPrompt = send.mock.calls[0]![0];
@@ -2393,6 +2395,7 @@ describe("MessagingManager", () => {
   it.each(["connection retirement", "owner stop"] as const)("releases Telegram group bytes before dispatch on %s", async cause => {
     const sender = { chat: { id: -100124, type: "supergroup" as const }, date: Math.floor(Date.now() / 1_000),
       is_topic_message: true, message_thread_id: 7, from: { id: 53, first_name: "Participant", is_bot: false } };
+    const groupActivation = { [String(sender.chat.id)]: "mention" } as const;
     const updates: TelegramUpdate[] = [1, 2].map(id => ({ update_id: id, message: { ...sender, message_id: id,
       caption: `Background photo ${id}`, photo: [{ file_id: `photo-${id}`, file_unique_id: `unique-${id}`, width: 1, height: 1 }] } }));
     updates.push({ update_id: 3, message: { ...sender, message_id: 3,
@@ -2414,7 +2417,7 @@ describe("MessagingManager", () => {
       });
     }
     vi.spyOn(transport, "normalize").mockImplementation(messages => normalizeTelegramUpdates(messages, {
-      connectionId: transport.connectionId, ownerUserId: "42", bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" }
+      connectionId: transport.connectionId, ownerUserId: "42", bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" }, groupActivation
     }));
     const held = deliveryGate();
     const jpeg = Buffer.from("ffd8ffe000104a46494600010100000100010000ffd9", "hex");
@@ -2427,7 +2430,7 @@ describe("MessagingManager", () => {
     const abort = vi.spyOn(adapter, "abort");
     const fixture = await createFixture(() => transport, () => adapter);
     cleanups.push(held.release, otherTopic.release, ownTopic.release);
-    const connection = await enableTelegramReply(fixture, "telegram-retired-group-media");
+    const connection = await enableTelegramReply(fixture, "telegram-retired-group-media", groupActivation);
     await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(2), { timeout: 5_000 });
     const incoming = join(fixture.root, "artifacts", "incoming");
     const staged = (await readdir(incoming)).filter(name => name.startsWith("dispatch-input-"));
@@ -5373,10 +5376,11 @@ function generatedImageResult(blob: BlobRef): Extract<EventPayload, { readonly t
     parts: [{ kind: "image", blob }], isError: false };
 }
 
-async function enableTelegramReply(fixture: Awaited<ReturnType<typeof createFixture>>, suffix: string) {
+async function enableTelegramReply(fixture: Awaited<ReturnType<typeof createFixture>>, suffix: string,
+  groupActivation = DEFAULT_TELEGRAM_MESSAGING_CONFIGURATION.groupActivation) {
   fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
   const created = fixture.manager.createTelegramConnection({ ownerProviderUserId: "42", configuration: {
-    ...DEFAULT_TELEGRAM_MESSAGING_CONFIGURATION, emojiReactions: "off"
+    ...DEFAULT_TELEGRAM_MESSAGING_CONFIGURATION, emojiReactions: "off", groupActivation
   } });
   return replaceCredential(fixture, created, suffix, true);
 }

@@ -73,18 +73,16 @@ async function connectSocks5Target(
   } as TcpNetConnectOpts & { autoSelectFamilyAttemptTimeout: number });
   socket.setNoDelay(true);
   const reader = socketReader(socket, proxy.safeUrl);
-  const abort = (): void => {
-    const error = abortedHandshake();
-    reader.fail(error);
-    socket.destroy(error);
+  let stopping: Error | undefined;
+  const retire = (error: Error): void => {
+    stopping ??= error;
+    reader.fail(stopping);
+    socket.destroy();
   };
+  const abort = (): void => retire(abortedHandshake());
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
-  const timeout = setTimeout(() => {
-    const error = new Error(`SOCKS5 proxy ${proxy.safeUrl} handshake timed out.`);
-    reader.fail(error);
-    socket.destroy(error);
-  }, HANDSHAKE_TIMEOUT_MS);
+  const timeout = setTimeout(() => retire(new Error(`SOCKS5 proxy ${proxy.safeUrl} handshake timed out.`)), HANDSHAKE_TIMEOUT_MS);
   timeout.unref?.();
   try {
     await waitForConnect(socket, proxy.safeUrl);
@@ -141,7 +139,7 @@ async function connectSocks5Target(
     return socket;
   } catch (error) {
     socket.destroy();
-    if (signal?.aborted) throw abortedHandshake();
+    if (stopping !== undefined) throw stopping;
     throw error instanceof Error ? error : new Error(`SOCKS5 proxy ${proxy.safeUrl} failed.`);
   } finally {
     clearTimeout(timeout);

@@ -342,7 +342,7 @@ describe("AndroidAutomationRuntime devices and actions", () => {
       deviceSerial: READY_DEVICE.serial,
       point: { x: 60, y: 120 }
     });
-    expect(adb.tap).toHaveBeenCalledWith(READY_DEVICE.serial, { x: 60, y: 120 }, undefined);
+    expect(adb.tap).toHaveBeenCalledWith(READY_DEVICE.serial, { x: 60, y: 120 }, expect.any(AbortSignal));
     await expect(runtime.tap({ sessionId: "session-a", elementIndex: 1 }))
       .rejects.toMatchObject({ code: "invalid_node" });
   });

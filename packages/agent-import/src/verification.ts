@@ -6,7 +6,7 @@ import type { ImportedEnvironment } from './environment.js';
 import { importedMonitorHash, importedMonitorUrl, readImportedMonitor, resolveImportedMonitor, type ImportedMonitorApproval } from './automation-monitor.js';
 import { importedScriptName, importedScriptInterpreter, isImportedScriptDependency } from './scripts.js';
 import { IMPORTED_TOOL_LIMIT, listImportedTools, withImportedConnection } from './connections.js';
-import { object, string, type ImportItem, type ImportedMcpServer } from './types.js';
+import { AgentImportError, object, string, type ImportItem, type ImportedMcpServer } from './types.js';
 import { connectionRedactions, importedContentRedactions, publicConnectionName, redactImportedTool, restoreImportedArguments } from './connectionCatalog.js';
 import { fingerprint, writeImportFiles } from './files.js';
 import { importedProcessEnvironment, isPublicImportSetting, redactEnvironmentValues, redactEnvironmentData, runImportedProcess } from './process.js';
