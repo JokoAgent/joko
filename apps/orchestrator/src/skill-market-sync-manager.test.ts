@@ -308,7 +308,7 @@ describe("SkillMarketSyncManager", () => {
     }))).rejects.toThrow(/reject combined removal/u);
     expect(fixture.resources.get(installed.id).state).toBe("installed");
     expect(fixture.sync.getPolicy(installed.id)).toMatchObject({ enabled: true });
-    expect(fixture.sync.getJob(lateJob.id).state).toBe("queued");
+    expect(fixture.sync.getJob(lateJob.id)).toEqual(lateJob);
     await fixture.sync.cancel(lateJob.id, lateJob.revision);
 
     const accepted = await skills.prepareDelete({
@@ -322,11 +322,11 @@ describe("SkillMarketSyncManager", () => {
     expect(fixture.resources.get(installed.id).state).toBe("removed");
     expect(fixture.sync.getPolicy(installed.id)).toMatchObject({ enabled: false, disabledReason: "resource_removed" });
     expect(fixture.sync.getJob(lateCancellation.id).state).toBe("cancelled");
-    expect(fixture.sync.getJob(unrelated.id).state).toBe("queued");
+    expect(fixture.sync.getJob(unrelated.id)).toEqual(unrelated);
     expect(fixture.store.getSetting("service", "orchestrator", "skill_market_sync").value).toMatchObject({
       policies: expect.arrayContaining([expect.objectContaining({ resourceId: reviewer.id, enabled: true })]),
       jobs: expect.arrayContaining([expect.objectContaining({ id: lateCancellation.id, state: "cancelled" }),
-        expect.objectContaining({ id: unrelated.id, state: "queued" })])
+        expect.objectContaining({ id: unrelated.id, state: unrelated.state })])
     });
     await skills.close();
   });
