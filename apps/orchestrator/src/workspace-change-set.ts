@@ -154,6 +154,8 @@ export class WorkspaceChangeSetService {
   readonly #previewTtlMs: number;
   readonly #now: () => number;
   readonly #locks = new Map<string, Promise<void>>();
+  readonly #snapshotPublications = new Set<Promise<unknown>>();
+  #blobCollectionTail: Promise<void> = Promise.resolve();
   #snapshotRoot: string | undefined;
 
   constructor(options: WorkspaceChangeSetOptions) {
@@ -177,7 +179,7 @@ export class WorkspaceChangeSetService {
   async captureBaseline(workspaceId: string, workspaceRoot: string, dialogueAnchor?: NativeNavigationAnchor): Promise<WorkspaceBaseline> {
     if (dialogueAnchor !== undefined && (!isNativeNavigationTarget(dialogueAnchor.target)
       || !Number.isSafeInteger(dialogueAnchor.generation) || dialogueAnchor.generation < 1)) throw new Error("Invalid dialogue navigation anchor.");
-    return this.withLock(workspaceId, async () => {
+    return this.#publishSnapshot(() => this.withLock(workspaceId, async () => {
       const root = await validateRoot(workspaceRoot);
       const snapshot = await this.scan(root);
       const baseline: WorkspaceBaseline = {
@@ -192,40 +194,42 @@ export class WorkspaceChangeSetService {
       };
       await this.#options.repository.putBaseline(baseline);
       return baseline;
-    });
+    }));
   }
 
   async captureChangeSet(baselineId: string, sessionId: string, runId: string, changeSetId: string = randomUUID()): Promise<WorkspaceChangeSetRecord> {
-    const baseline = await this.#options.repository.getBaseline(baselineId);
-    if (baseline === undefined) throw new Error("Workspace baseline does not exist.");
-    return this.withLock(baseline.workspaceId, async () => {
-      const current = await this.scan(await validateRoot(baseline.workspaceRoot));
-      const paths = new Set([...Object.keys(baseline.files), ...Object.keys(current.files)]);
-      const changes: WorkspaceChange[] = [];
-      for (const path of [...paths].sort()) {
-        const before = baseline.files[path];
-        const after = current.files[path];
-        if (before?.sha256 === after?.sha256) continue;
-        if (before === undefined && after !== undefined) changes.push({ path, kind: "created", after });
-        else if (before !== undefined && after === undefined) changes.push({ path, kind: "deleted", before });
-        else if (before !== undefined && after !== undefined) changes.push({ path, kind: "updated", before, after });
-      }
-      const gaps = [...baseline.gaps, ...current.gaps];
-      const changeSet: WorkspaceChangeSetRecord = {
-        id: changeSetId,
-        baselineId,
-        workspaceId: baseline.workspaceId,
-        workspaceRoot: baseline.workspaceRoot,
-        sessionId,
-        runId,
-        changes,
-        complete: baseline.complete && gaps.length === 0,
-        gaps,
-        capturedAt: this.#now(),
-        ...(baseline.dialogueAnchor === undefined ? {} : { dialogueAnchor: baseline.dialogueAnchor })
-      };
-      await this.#options.repository.putChangeSet(changeSet);
-      return changeSet;
+    return this.#publishSnapshot(async () => {
+      const baseline = await this.#options.repository.getBaseline(baselineId);
+      if (baseline === undefined) throw new Error("Workspace baseline does not exist.");
+      return this.withLock(baseline.workspaceId, async () => {
+        const current = await this.scan(await validateRoot(baseline.workspaceRoot));
+        const paths = new Set([...Object.keys(baseline.files), ...Object.keys(current.files)]);
+        const changes: WorkspaceChange[] = [];
+        for (const path of [...paths].sort()) {
+          const before = baseline.files[path];
+          const after = current.files[path];
+          if (before?.sha256 === after?.sha256) continue;
+          if (before === undefined && after !== undefined) changes.push({ path, kind: "created", after });
+          else if (before !== undefined && after === undefined) changes.push({ path, kind: "deleted", before });
+          else if (before !== undefined && after !== undefined) changes.push({ path, kind: "updated", before, after });
+        }
+        const gaps = [...baseline.gaps, ...current.gaps];
+        const changeSet: WorkspaceChangeSetRecord = {
+          id: changeSetId,
+          baselineId,
+          workspaceId: baseline.workspaceId,
+          workspaceRoot: baseline.workspaceRoot,
+          sessionId,
+          runId,
+          changes,
+          complete: baseline.complete && gaps.length === 0,
+          gaps,
+          capturedAt: this.#now(),
+          ...(baseline.dialogueAnchor === undefined ? {} : { dialogueAnchor: baseline.dialogueAnchor })
+        };
+        await this.#options.repository.putChangeSet(changeSet);
+        return changeSet;
+      });
     });
   }
 
@@ -260,6 +264,25 @@ export class WorkspaceChangeSetService {
   async removeSessionHistory(_sessionIds: readonly string[]): Promise<void> {
     const listBaselines = this.#options.repository.listBaselines;
     if (listBaselines === undefined) return;
+    const publications = [...this.#snapshotPublications];
+    const collection = this.#blobCollectionTail.then(async () => {
+      await Promise.allSettled(publications);
+      await this.#collectUnreferencedBlobs(listBaselines);
+    });
+    this.#blobCollectionTail = collection.then(() => undefined, () => undefined);
+    await collection;
+  }
+
+  async #publishSnapshot<T>(publish: () => Promise<T>): Promise<T> {
+    // Independent workspaces can capture together. A collection waits for the
+    // current publishers and blocks new scans until the reference sweep ends.
+    const publication = this.#blobCollectionTail.then(publish);
+    this.#snapshotPublications.add(publication);
+    try { return await publication; }
+    finally { this.#snapshotPublications.delete(publication); }
+  }
+
+  async #collectUnreferencedBlobs(listBaselines: NonNullable<WorkspaceSnapshotRepository["listBaselines"]>): Promise<void> {
     const [baselines, changeSets] = await Promise.all([
       listBaselines.call(this.#options.repository),
       this.#options.repository.listChangeSets()
@@ -281,7 +304,7 @@ export class WorkspaceChangeSetService {
       if (!prefix.isDirectory() || !/^[a-f0-9]{2}$/u.test(prefix.name)) continue;
       const prefixPath = join(blobRoot, prefix.name);
       for (const entry of await readdir(prefixPath, { withFileTypes: true })) {
-        if (!entry.isFile() || !/^[a-f0-9]{64}$/u.test(entry.name) || retained.has(entry.name)) continue;
+        if (!entry.isFile() || !/^[a-f0-9]{64}(?:\.tmp-[a-f0-9-]{36})?$/u.test(entry.name) || retained.has(entry.name)) continue;
         await unlink(join(prefixPath, entry.name)).catch(() => undefined);
       }
     }
@@ -963,10 +986,24 @@ export class WorkspaceChangeSetService {
         const sha256 = createHash("sha256").update(content).digest("hex");
         const blobPath = join(this.snapshotRoot(), "blobs", sha256.slice(0, 2), sha256);
         await ensureDirectChildDirectory(join(this.snapshotRoot(), "blobs"), sha256.slice(0, 2));
-        try {
-          await writeFile(blobPath, content, { flag: "wx", mode: 0o600 });
-        } catch (error) {
-          if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+        const existing = await lstat(blobPath).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+          return undefined;
+        });
+        if (existing !== undefined && !existing.isFile()) throw new Error("Workspace snapshot blob path is not a regular file.");
+        if (existing?.size !== content.byteLength) {
+          const temporary = `${blobPath}.tmp-${randomUUID()}`;
+          try {
+            await writeFile(temporary, content, { flag: "wx", mode: 0o600 });
+            try { await rename(temporary, blobPath); }
+            catch (error) {
+              // A different workspace may have published this digest while the file was staged.
+              const published = await lstat(blobPath).catch(() => undefined);
+              if (!published?.isFile() || published.size !== content.byteLength) throw error;
+              const bytes = await readStableFile(blobPath, published.size, published.mtimeMs);
+              if (createHash("sha256").update(bytes).digest("hex") !== sha256) throw error;
+            }
+          } finally { await unlink(temporary).catch(() => undefined); }
         }
         totalBytes += content.byteLength;
         files[path] = { path, sha256, byteLength: content.byteLength, modifiedAt: before.mtimeMs, blobPath };

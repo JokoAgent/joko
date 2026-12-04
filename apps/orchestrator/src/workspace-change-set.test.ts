@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   WorkspaceChangeSetService,
   type RewindPreviewRecord,
@@ -20,6 +20,7 @@ class MemoryRepository implements WorkspaceSnapshotRepository {
   onConsume: (() => Promise<void>) | undefined;
   async putBaseline(value: WorkspaceBaseline): Promise<void> { this.baselines.set(value.id, value); }
   async getBaseline(id: string): Promise<WorkspaceBaseline | undefined> { return this.baselines.get(id); }
+  async listBaselines(): Promise<readonly WorkspaceBaseline[]> { return [...this.baselines.values()]; }
   async putChangeSet(value: WorkspaceChangeSetRecord): Promise<void> { this.changes.set(value.id, value); }
   async getChangeSet(id: string): Promise<WorkspaceChangeSetRecord | undefined> { return this.changes.get(id); }
   async listChangeSets(): Promise<readonly WorkspaceChangeSetRecord[]> { return [...this.changes.values()]; }
@@ -40,6 +41,37 @@ function rewindJournalPath(snapshotDirectory: string, previewId: string): string
 }
 
 describe("WorkspaceChangeSetService", () => {
+  it("keeps another workspace's captured blob alive while its baseline receipt is still committing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-workspace-capture-"));
+    const snapshots = await mkdtemp(join(tmpdir(), "joko-snapshot-collection-"));
+    const repository = new MemoryRepository();
+    const service = new WorkspaceChangeSetService({ snapshotDirectory: snapshots, repository });
+    let beginCommit!: () => void;
+    let finishCommit!: () => void;
+    const committed = new Promise<void>(resolve => { finishCommit = resolve; });
+    const inCommit = new Promise<void>(resolve => { beginCommit = resolve; });
+    const keep = repository.putBaseline.bind(repository);
+    vi.spyOn(repository, "putBaseline").mockImplementation(async baseline => {
+      beginCommit();
+      await committed;
+      await keep(baseline);
+    });
+    const enumerated = vi.spyOn(repository, "listBaselines");
+    try {
+      await service.initialize();
+      await writeFile(join(root, "file.txt"), "an unrelated task's original file");
+      const capture = service.captureBaseline("live-workspace", root);
+      await inCommit;
+      const collection = service.removeSessionHistory(["archived-task"]);
+      try {
+        await Promise.resolve();
+        expect(enumerated).not.toHaveBeenCalled();
+      } finally { finishCommit(); await Promise.all([capture, collection]); }
+      const baseline = await capture;
+      expect((await service.readChangeSetFile(baseline.files["file.txt"]!, 512)).toString()).toBe("an unrelated task's original file");
+    } finally { await Promise.all([root, snapshots].map(path => rm(path, { recursive: true, force: true }))); }
+  });
+
   it("previews and explicitly rewinds a stable turn change", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-rewind-workspace-"));
     const snapshots = await mkdtemp(join(tmpdir(), "joko-rewind-snapshots-"));
