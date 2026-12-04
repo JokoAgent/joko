@@ -1678,6 +1678,144 @@ describe("PiBackendAdapter", () => {
     } finally { await adapter.dispose(); await rm(root, { recursive: true, force: true }); }
   });
 
+  it("removes Pi staging after prelaunch authority fails and permits the same Session to retry", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-pi-create-staging-"));
+    const workspace = join(root, "workspace"), agentHome = join(root, "agent-home");
+    await mkdir(workspace); await mkdir(agentHome);
+    let refuseBridge = true;
+    const startProcess = vi.fn((spec: PiProcessSpec) => new ScriptedPiProcess(spec) as unknown as PiProcessHandle);
+    const adapter = createPiAdapter({ agentHome, sessionRoot: agentHome, versionProbe: async () => "pi 99.1.0",
+      processFactory: startProcess, resolveMcpBridge: async () => {
+        if (refuseBridge) throw new Error("Unavailable fixture bridge");
+        return undefined;
+      } });
+    const target: TargetDescriptor = { id: "create-target", backendId: "pi", displayName: "Create task", workspaceRoot: workspace, managed: true, trusted: true };
+    const context = makeContext(target, []);
+    const input = { target, fastMode: false, permissionMode: "ask" } as const;
+    try {
+      await expect(adapter.createSession(input, context)).rejects.toThrow("Unavailable fixture bridge");
+      expect(startProcess).not.toHaveBeenCalled();
+      expect(await readdir(join(agentHome, "runtime"))).toEqual([]);
+      refuseBridge = false;
+      const binding = await adapter.createSession(input, context);
+      expect(startProcess).toHaveBeenCalledOnce();
+      await adapter.closeSession(binding, { ...context, binding });
+    } finally { await adapter.dispose(); await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.each(["transport construction", "process identity"])("keeps failed Pi startup fenced at %s until the original process exits", async failure => {
+    const root = await mkdtemp(join(tmpdir(), "joko-pi-startup-fence-"));
+    const workspace = join(root, "workspace"), agentHome = join(root, "agent-home");
+    await mkdir(workspace); await mkdir(agentHome);
+    const processes: ScriptedPiProcess[] = [];
+    let permitExit = false;
+    let identityAvailable = false;
+    const releaseManagedGeneration = vi.fn();
+    const adapter = createPiAdapter({
+      agentHome, sessionRoot: agentHome, versionProbe: async () => "pi 99.1.0", shutdownTimeoutMs: 5,
+      ...(failure === "transport construction" ? { maxRecordBytes: 0 } : {}),
+      catalogGeneration: 1,
+      nativeAuthProviderIds: ["native-oauth"],
+      loadNativeAuth: () => ({ catalogGeneration: 1, credentials: {
+        "native-oauth": { type: "oauth", access: "fixture-access", refresh: "fixture-refresh", expires: 10_000 }
+      } }),
+      releaseManagedGeneration,
+      processSupervisor: {
+        capture: async () => identityAvailable ? "a".repeat(64) : undefined,
+        captureSync: () => identityAvailable ? "a".repeat(64) : undefined,
+        terminate: async () => "unconfirmed"
+      },
+      processFactory: spec => {
+        const child = new ScriptedPiProcess(spec);
+        const kill = child.kill.bind(child);
+        child.kill = signal => permitExit && kill(signal);
+        processes.push(child);
+        return child as unknown as PiProcessHandle;
+      }
+    });
+    const target: TargetDescriptor = { id: "create-target", backendId: "pi", displayName: "Startup", workspaceRoot: workspace, managed: true, trusted: true };
+    const context = makeContext(target, []);
+    const input = { target, fastMode: false, permissionMode: "ask" } as const;
+    const incomplete = { publicError: { code: "PI_RUNTIME_START_CLEANUP_FAILED" } };
+    try {
+      await expect(adapter.createSession(input, context)).rejects.toMatchObject(incomplete);
+      const originalProcess = processes[0]!;
+      const runtimeHome = originalProcess.spec.env.PI_CODING_AGENT_DIR!;
+      const marker = join(runtimeHome, "startup-owner-marker");
+      await writeFile(marker, "original startup", { mode: 0o600 });
+      await expect(adapter.createSession(input, context)).rejects.toMatchObject(incomplete);
+      expect(processes).toHaveLength(1);
+      expect(originalProcess.exitCode).toBeNull();
+      await expect(access(join(runtimeHome, "auth.json"))).resolves.toBeUndefined();
+      await expect(readFile(marker, "utf8")).resolves.toBe("original startup");
+
+      if (failure === "transport construction") {
+        await expect(adapter.revokeProviderAuthentication("native-oauth")).rejects.toMatchObject({
+          publicError: { code: "PI_AUTH_RUNTIME_RETIREMENT_UNKNOWN" }
+        });
+        await expect(adapter.dispose()).rejects.toMatchObject({ publicError: { code: "PI_DISPOSE_INCOMPLETE" } });
+        expect(releaseManagedGeneration).not.toHaveBeenCalled();
+        await expect(access(join(runtimeHome, "auth.json"))).resolves.toBeUndefined();
+        permitExit = true;
+        await adapter.dispose();
+        expect(releaseManagedGeneration).toHaveBeenCalledOnce();
+      } else {
+        permitExit = true;
+        identityAvailable = true;
+        const binding = await adapter.createSession(input, context);
+        expect(processes).toHaveLength(2);
+        await expect(access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+        await adapter.closeSession(binding, { ...context, binding });
+      }
+      expect(originalProcess.signalCode).toBe("SIGTERM");
+      expect(await readdir(join(agentHome, "runtime"))).toEqual([]);
+    } finally { permitExit = true; await adapter.dispose(); await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("retries a failed Pi startup attachment after cleaning the stopped generation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-pi-failed-attachment-"));
+    const workspace = join(root, "workspace"), agentHome = join(root, "agent-home");
+    await mkdir(workspace); await mkdir(agentHome);
+    const processes: ScriptedPiProcess[] = [];
+    let permitStoreDisposal = false;
+    const disposeStore = vi.fn(async () => {
+      if (!permitStoreDisposal) throw new Error("Unavailable startup attachment");
+    });
+    const store: PiManagedDurableStore = {
+      scan: async () => ({ revision: "fixture-revision", unchanged: false, retryAfterMs: 500, runs: [] }),
+      readTail: async () => { throw new Error("No remote run"); },
+      writeControl: async () => { throw new Error("No remote run"); },
+      writeRuntimeControl: async () => { throw new Error("No remote run"); },
+      stopAndRemoveSession: async () => { throw new Error("No remote run"); },
+      finalizeDeletion: async () => undefined,
+      dispose: disposeStore
+    };
+    const adapter = createPiAdapter({
+      agentHome, sessionRoot: agentHome, versionProbe: async () => "pi 99.1.0",
+      validateRemoteWorkspace: async () => undefined, managedDurableStoreRegistry: { storeFor: async () => store },
+      processFactory: spec => {
+        const child = new ScriptedPiProcess(spec, processes.length === 0 ? { failResponsesFor: ["get_state"] } : {});
+        processes.push(child);
+        return child as unknown as PiProcessHandle;
+      }
+    });
+    const target: TargetDescriptor = { id: "remote-target", backendId: "pi", displayName: "Remote startup", workspaceRoot: workspace, managed: true, trusted: true,
+      remoteWorkspace: { kind: "ssh", hostTargetId: "remote-target", hostId: "fixture-host", workspaceRoot: "/workspace" } };
+    const context = makeContext(target, []);
+    const input = { target, fastMode: false, permissionMode: "ask" } as const;
+    try {
+      await expect(adapter.createSession(input, context)).rejects.toMatchObject({ publicError: { code: "PI_RUNTIME_START_CLEANUP_FAILED" } });
+      expect(processes[0]?.signalCode).toBe("SIGTERM");
+      expect(await readdir(join(agentHome, "runtime"))).toEqual([]);
+      expect(disposeStore).toHaveBeenCalledOnce();
+      permitStoreDisposal = true;
+      const binding = await adapter.createSession(input, context);
+      expect(disposeStore).toHaveBeenCalledTimes(2);
+      expect(processes).toHaveLength(2);
+      await adapter.closeSession(binding, { ...context, binding });
+    } finally { permitStoreDisposal = true; await adapter.dispose(); await rm(root, { recursive: true, force: true }); }
+  });
+
   it("captures compaction memory for the runtime and keeps compaction best-effort", async () => {
     const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-memory-compaction-"));
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-memory-compaction-workspace-"));

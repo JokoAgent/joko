@@ -187,7 +187,7 @@ import {
   type PiRuntimeToolCatalog,
   type PiRuntimeToolDescriptor
 } from "./runtime-tool-catalog.js";
-import { PiRpcTransport, spawnPiProcess, type PiProcessFactory, type PiProcessSpec } from "./transport.js";
+import { PiRpcTransport, retireUnboundPiProcess, spawnPiProcess, type PiProcessFactory, type PiProcessSpec } from "./transport.js";
 import { PiEventTranslator, readCompactionNativeIdentity } from "./translator.js";
 import {
   handlePiCacheCompatibilityRequest,
@@ -771,6 +771,15 @@ interface PiManagedGenerationLease {
   released: boolean;
 }
 
+interface PiStartupRetirement {
+  readonly generation: number;
+  readonly generationLease: PiManagedGenerationLease;
+  readonly observer?: ManagedSubagentObserver;
+  readonly usesProvider: (providerId: string) => boolean;
+  readonly retire: () => Promise<void>;
+  inFlight?: Promise<void>;
+}
+
 interface PiRuntimeOwnerManifest {
   readonly format: 1;
   readonly spawnIdentity: string;
@@ -851,6 +860,7 @@ export class PiBackendAdapter implements
   readonly #nativePreviewCatalog: PiNativePreviewCatalog;
   readonly #runtimes = new Map<string, PiRuntime>();
   readonly #runtimeStarts = new Map<string, Promise<PiRuntime>>();
+  readonly #startupRetirements = new Map<string, PiStartupRetirement>();
   readonly #sessionCreations = new Set<string>();
   readonly #terminalPublication = new AsyncLocalStorage<{ readonly runtime: PiRuntime; pending: boolean }>();
   readonly #spawnProfiles = new Map<string, SessionSpawnProfile>();
@@ -1169,7 +1179,8 @@ export class PiBackendAdapter implements
           else this.#spawnProfiles.set(sessionId, previousProfile);
           if (previousArtifacts === undefined) this.#artifactRefsBySession.delete(sessionId);
           const observer = this.#subagentObservers.get(sessionId);
-          if (observer !== undefined && observer !== previousObserver && observer.generation === context.generation) {
+          if (observer !== undefined && observer !== previousObserver && observer.generation === context.generation
+            && this.#startupRetirements.get(sessionId)?.observer !== observer) {
             await observer.stopAndDrain();
             await observer.durableStore?.dispose();
             if (this.#subagentObservers.get(sessionId) === observer) this.#subagentObservers.delete(sessionId);
@@ -3943,7 +3954,8 @@ export class PiBackendAdapter implements
     const update = (async () => {
       const inUseSamePath = (
         samePath(this.#managedGeneration.agentHome, nextAgentHome) && this.#managedGeneration.references > 0
-      ) || [...this.#runtimes.values()].some((runtime) => samePath(runtime.generationLease.generation.agentHome, nextAgentHome));
+      ) || [...this.#runtimes.values(), ...this.#startupRetirements.values()]
+        .some((owner) => samePath(owner.generationLease.generation.agentHome, nextAgentHome));
       if (inUseSamePath) {
         throw piError("PI_GENERATION_PATH_IN_USE", "A new immutable Pi generation cannot replace files used by an active runtime", "provision", {
           retryable: true,
@@ -4134,20 +4146,22 @@ export class PiBackendAdapter implements
         || (runtime.context.modelSelection?.providerId === providerId
           && providerRequiresAuthentication(runtime.generationLease.generation.options, providerId))
         || runtime.nativeAuth?.providerIds.includes(providerId) === true);
-      if (runtimes.length === 0 && this.#runtimeStarts.size === 0) {
+      const retirements = [...this.#startupRetirements.entries()].filter(([, retirement]) => retirement.usesProvider(providerId));
+      if (runtimes.length === 0 && retirements.length === 0 && this.#runtimeStarts.size === 0) {
         // Require one stable, post-settlement observation before returning.
         await stopCredentialedChildren();
         await Promise.allSettled([...this.#runtimeStarts.values()]);
         if (this.#runtimeStarts.size === 0) return;
         continue;
       }
-      const results = await Promise.allSettled(runtimes.map(async (runtime) => {
-        // A logout must not commit a credential refresh observed while the
-        // revoked generation was shutting down; that could advance the vault
-        // generation before the host deletes the credential authority.
-        runtime.nativeAuthPersistenceRevoked = true;
-        await this.#stopRuntime(runtime.key, runtime.transport.generation);
-      }));
+      const results = await Promise.allSettled([
+        ...runtimes.map(async (runtime) => {
+          // A logout must not advance the vault generation during shutdown.
+          runtime.nativeAuthPersistenceRevoked = true;
+          await this.#stopRuntime(runtime.key, runtime.transport.generation);
+        }),
+        ...retirements.map(([key, retirement]) => this.#retireStartup(key, retirement))
+      ]);
       const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
       if (failure !== undefined) {
         throw piError(
@@ -4206,17 +4220,22 @@ export class PiBackendAdapter implements
 
   async dispose(): Promise<void> {
     for (const flight of this.#nativeTextFlights) flight.abort();
-    if (this.#disposed && this.#runtimes.size === 0 && this.#runtimeStarts.size === 0 && this.#subagentObservers.size === 0) return;
+    if (this.#disposed && this.#runtimes.size === 0 && this.#runtimeStarts.size === 0
+      && this.#startupRetirements.size === 0 && this.#subagentObservers.size === 0) return;
     this.#disposed = true;
-    const observerResults = await Promise.allSettled([...this.#subagentObservers.values()].map(async (observer) => {
+    await Promise.allSettled([...this.#runtimeStarts.values()]);
+    const startupResults = await Promise.allSettled([...this.#startupRetirements.entries()]
+      .map(([key, retirement]) => this.#retireStartup(key, retirement)));
+    const observers = [...this.#subagentObservers.entries()]
+      .filter(([key, observer]) => this.#startupRetirements.get(key)?.observer !== observer);
+    const observerResults = await Promise.allSettled(observers.map(async ([key, observer]) => {
+      if (this.#subagentObservers.get(key) === observer) this.#subagentObservers.delete(key);
       try {
         await observer.stopAndDrain();
       } finally {
         await observer.durableStore?.dispose();
       }
     }));
-    this.#subagentObservers.clear();
-    await Promise.allSettled([...this.#runtimeStarts.values()]);
     const runtimes = [...this.#runtimes.values()];
     const results = await Promise.allSettled(
       runtimes.map(async (runtime) => {
@@ -4230,7 +4249,7 @@ export class PiBackendAdapter implements
     this.#artifactRefsBySession.clear();
     this.#managedGeneration.retired = true;
     this.#releaseManagedGenerationIfUnused(this.#managedGeneration);
-    const failures = [...observerResults, ...results]
+    const failures = [...startupResults, ...observerResults, ...results]
       .filter((result): result is PromiseRejectedResult => result.status === "rejected");
     if (failures.length > 0) {
       throw piError("PI_DISPOSE_INCOMPLETE", `Failed to confirm ${failures.length} Pi shutdown or attachment cleanup operation(s)`, "shutdown", {
@@ -5174,7 +5193,7 @@ export class PiBackendAdapter implements
       throw piError("PI_RUNTIME_NOT_READY", "Pi session creation has not yet confirmed its binding", "dispatch", { retryable: true });
     }
     const active = this.#runtimes.get(context.sessionId);
-    if (active) {
+    if (active?.ready) {
       this.#touchRuntime(active, context);
       if (!samePath(active.binding.opaqueRef, binding.opaqueRef)) {
         throw piError("PI_SESSION_BINDING_MISMATCH", "Active Pi runtime is bound to a different native session", "session");
@@ -5195,15 +5214,31 @@ export class PiBackendAdapter implements
       }
       return runtime;
     }
-    const reconfiguration = this.#reconfiguration;
-    if (reconfiguration) await reconfiguration;
-    this.#assertNotDisposed();
-    await this.#requireCompatibility();
-    const managedGeneration = this.#managedGeneration;
-    const start = this.#spawnRuntime(binding, profile, context, managedGeneration, assertStartupCurrent)
-      .finally(() => this.#runtimeStarts.delete(context.sessionId));
+    const start = Promise.resolve().then(async () => {
+      await this.#reconfiguration;
+      this.#assertNotDisposed();
+      const retirement = this.#startupRetirements.get(context.sessionId);
+      if (retirement !== undefined) {
+        if (context.generation < retirement.generation) {
+          throw piError("PI_STALE_GENERATION", "Refusing to retire a newer Pi startup generation", "shutdown");
+        }
+        await this.#retireStartup(context.sessionId, retirement);
+      }
+      await this.#requireCompatibility();
+      this.#assertNotDisposed();
+      context.signal.throwIfAborted();
+      return this.#spawnRuntime(binding, profile, context, this.#managedGeneration, assertStartupCurrent);
+    }).finally(() => this.#runtimeStarts.delete(context.sessionId));
     this.#runtimeStarts.set(context.sessionId, start);
     return start;
+  }
+
+  #retireStartup(sessionId: string, retirement: PiStartupRetirement): Promise<void> {
+    retirement.inFlight ??= Promise.resolve().then(retirement.retire).then(() => {
+      if (this.#startupRetirements.get(sessionId) === retirement) this.#startupRetirements.delete(sessionId);
+      this.#releaseManagedGenerationLease(retirement.generationLease);
+    }).finally(() => { retirement.inFlight = undefined; });
+    return retirement.inFlight;
   }
 
   async #spawnRuntime(
@@ -5217,12 +5252,17 @@ export class PiBackendAdapter implements
     const options = managedGeneration.options;
     const agentHome = managedGeneration.agentHome;
     const generationLease: PiManagedGenerationLease = { generation: managedGeneration, released: false };
-    const releaseUnpublished = (): void => {
-      this.#releaseManagedGenerationLease(generationLease);
-    };
+    let cleanupPreparation: (() => Promise<void>) | undefined;
+    let stopProcess: (() => Promise<unknown>) | undefined;
+    let provisionalRuntime: PiRuntime | undefined;
+    let startupObserver: ManagedSubagentObserver | undefined;
+    let preparedAgentHome: PreparedRuntimeAgentHome | undefined;
+    let acquiredManagedDurableStore: PiManagedDurableStore | undefined;
+    let preparingProcess = false;
+    let redactValues: string[] = [];
     const { catalog, bridgePath: generationBridgePath, subagentPath: generationSubagentPath, silentEncryptedRetryPath,
       requestOptionRecoveryPath, managedResources } = await this.#initialize(managedGeneration).catch((error) => {
-      releaseUnpublished();
+      this.#releaseManagedGenerationLease(generationLease);
       throw error;
     });
     try {
@@ -5263,15 +5303,27 @@ export class PiBackendAdapter implements
     const runtimeDirectory = join(agentHome, "runtime", `${stableSessionKey(context.sessionId)}-g${context.generation}`);
     const runtimeRoot = join(agentHome, "runtime");
     const runtimeAgentHomePath = join(runtimeDirectory, "agent-home");
+    const stagedWrites: Promise<unknown>[] = [];
+    let releaseStagedSkills: (() => Promise<void>) | undefined;
+    cleanupPreparation = async () => {
+      await Promise.allSettled(stagedWrites);
+      try {
+        await releaseStagedSkills?.();
+        releaseStagedSkills = undefined;
+      }
+      finally { await this.#removeRuntimeDirectory(runtimeRoot, runtimeDirectory); }
+    };
     await this.#prepareRuntimeDirectory(agentHome, runtimeDirectory);
     const sshLaunch = context.target.remoteWorkspace?.kind === "ssh";
     const configuredBundle = sshLaunch && this.#command !== process.execPath
       ? await resolvePublishedPiBundleRoot(this.#command) : undefined;
     // The SSH runtime owns its policy bridge and relative support files as one tree.
-    const [bridgePath, subagentPath] = await Promise.all([
-      sshLaunch ? provisionManagedBridge(runtimeDirectory) : generationBridgePath,
-      sshLaunch && managedSubagentToolsEnabled ? provisionManagedSubagent(runtimeDirectory) : generationSubagentPath
-    ]);
+    const bridgeWrites = [
+      sshLaunch ? provisionManagedBridge(runtimeDirectory) : Promise.resolve(generationBridgePath),
+      sshLaunch && managedSubagentToolsEnabled ? provisionManagedSubagent(runtimeDirectory) : Promise.resolve(generationSubagentPath)
+    ] as const;
+    stagedWrites.push(...bridgeWrites);
+    const [bridgePath, subagentPath] = await Promise.all(bridgeWrites);
     const sessionKey = stableSessionKey(context.sessionId);
     const spawnIdentity = stableSpawnIdentity(agentHome, this.#sessionStore.sessionsRoot, sessionKey, context.generation);
     const ownerPath = join(runtimeDirectory, RUNTIME_OWNER_FILE);
@@ -5327,10 +5379,7 @@ export class PiBackendAdapter implements
       const excluded = await options.resolveProjectExtensionExclusions?.(context);
       if (excluded?.length) mergedResources = { ...mergedResources, excludedExtensions: [...(mergedResources.excludedExtensions ?? []), ...excluded] };
     }
-    const [managedResourceSnapshot, projectResourceSnapshot] = profile.runtimePolicy === "review_read_only" || hosted?.trust === "guest" ? [
-      { extensionPaths: [], skillPaths: [], promptTemplatePaths: [], resources: [] },
-      { skillPaths: [], resources: [] }
-    ] : await Promise.all([
+    const resourceWrites = profile.runtimePolicy === "review_read_only" || hosted?.trust === "guest" ? undefined : [
       snapshotManagedRuntimeResources({
         snapshot: nativeSkillsEnabled ? { ...mergedResources, skills: [], resources: mergedResources.resources.filter(resource => resource.kind !== "skill") } : mergedResources,
         destinationRoot: join(runtimeDirectory, "resources", "managed"),
@@ -5347,7 +5396,12 @@ export class PiBackendAdapter implements
             maxBytes: options.projectResourceMaxBytes
           })
         : Promise.resolve({ skillPaths: [], resources: [] })
-    ]).catch((error) => {
+    ] as const;
+    if (resourceWrites) stagedWrites.push(...resourceWrites);
+    const [managedResourceSnapshot, projectResourceSnapshot] = resourceWrites === undefined ? [
+      { extensionPaths: [], skillPaths: [], promptTemplatePaths: [], resources: [] },
+      { skillPaths: [], resources: [] }
+    ] : await Promise.all(resourceWrites).catch((error) => {
       throw asPiError(error, {
         code: "PI_RESOURCE_SNAPSHOT_FAILED",
         phase: "resource",
@@ -5363,6 +5417,7 @@ export class PiBackendAdapter implements
     const nativeSkills = nativeSkillSeeds === undefined ? undefined : await snapshotNativeSkills(
       explicitPeerSkills ? nativeSkillSeeds.map(({ resource, sourcePath, assertCurrent }) => ({ resource, sourcePath, assertCurrent })) : nativeSkillSeeds,
       context.signal, join(runtimeDirectory, "resources", "native"), nativeSkillPolicy);
+    if (nativeSkills) releaseStagedSkills = () => nativeSkills.dispose();
 
     const compactionMemoryEnabled = !hosted && options.isCompactionMemoryEnabled?.(context) === true;
     const mcpBridge = profile.runtimePolicy === "review_read_only"
@@ -5545,11 +5600,10 @@ export class PiBackendAdapter implements
       env.NO_PROXY = mergeNoProxy(env.NO_PROXY);
     }
     validateEnvironment(env);
-    let preparedAgentHome: PreparedRuntimeAgentHome | undefined;
-    let transport: PiRpcTransport | undefined;
-    let acquiredManagedDurableStore: PiManagedDurableStore | undefined;
-    let redactValues: string[] = [...proxySecrets.values, ...(hosted ? [hosted.channel.bearer] : [])];
-    try {
+    redactValues = [...proxySecrets.values, ...(hosted ? [hosted.channel.bearer] : [])];
+    preparingProcess = true;
+    {
+      let transport: PiRpcTransport;
       preparedAgentHome = await this.#prepareRuntimeAgentHome(
         runtimeDirectory,
         context.generation,
@@ -5581,10 +5635,6 @@ export class PiBackendAdapter implements
         ...preparedAgentHome.redactValues
       ];
       if (mcpBridge?.token) redactValues.push(mcpBridge.token);
-      // Recheck without an await before handing credential-bearing material to
-      // the process factory. A revocation that raced earlier provisioning must
-      // fence an unresolved native default before it can receive the snapshot.
-      this.#assertProviderAuthenticationNotRevoked(options, profile.providerId);
       await nativeSkills?.assertFilesCurrent(context.signal);
       const remoteHome = context.target.remoteWorkspace === undefined ? undefined : await options.prepareRemoteHomeRuntime?.({ context,
         agentHome: preparedAgentHome.path, environment: env });
@@ -5595,7 +5645,11 @@ export class PiBackendAdapter implements
         context.signal.throwIfAborted();
         nativeSkills!.assertCurrent();
       } : assertStartupCurrent;
+      this.#assertNotDisposed();
+      context.signal.throwIfAborted();
       assertLaunchCurrent?.();
+      // Recheck the route immediately before handing staged credentials to the launcher.
+      this.#assertProviderAuthenticationNotRevoked(options, profile.providerId);
       const process = await this.#processFactory({
         command: configuredBundle === undefined ? this.#command : globalThis.process.execPath,
         args,
@@ -5606,7 +5660,17 @@ export class PiBackendAdapter implements
           : { remoteWorkspace: context.target.remoteWorkspace }),
         ...(assertLaunchCurrent === undefined ? {} : { assertStartupCurrent: assertLaunchCurrent })
       });
-      if (context.target.remoteWorkspace === undefined && process.pid !== undefined) {
+      const shutdownTimeout = options.shutdownTimeoutMs ?? 5_000;
+      try {
+        transport = new PiRpcTransport({ process, generation: context.generation,
+          requestTimeoutMs: options.requestTimeoutMs, maxRecordBytes: options.maxRecordBytes, redactValues });
+      } catch (error) {
+        const stopUnbound = retireUnboundPiProcess(process, redactValues);
+        stopProcess = () => stopUnbound(shutdownTimeout);
+        throw error;
+      }
+      stopProcess = () => transport.terminate(shutdownTimeout);
+      if (!transport.closed && context.target.remoteWorkspace === undefined && process.pid !== undefined) {
         const result = await (options.applyProcessPriority ?? applyNewProcessPriority)(
           process.pid,
           agentResourceSettings.processPriority
@@ -5619,14 +5683,8 @@ export class PiBackendAdapter implements
         try { options.onProcessPriorityResult?.({ sessionId: context.sessionId, generation: context.generation, result }); }
         catch { /* The observer cannot change process ownership or startup. */ }
       }
-      transport = new PiRpcTransport({
-        process,
-        generation: context.generation,
-        requestTimeoutMs: options.requestTimeoutMs,
-        maxRecordBytes: options.maxRecordBytes,
-        redactValues
-      });
       await transport.recoverService();
+      transport.assertAcceptingRequests("Pi exited before its managed process identity could be recorded");
       let processIdentity: string | undefined;
       let processInstanceId: string | undefined;
       if (
@@ -5749,6 +5807,7 @@ export class PiBackendAdapter implements
         redactValues,
         artifactCache: this.#artifactRefsBySession.get(context.sessionId) ?? this.#createArtifactRefCache(context.sessionId)
       });
+      provisionalRuntime = runtime;
       this.#runtimes.set(context.sessionId, runtime);
       this.#wireRuntime(runtime);
 
@@ -5775,51 +5834,62 @@ export class PiBackendAdapter implements
       const safePath = await this.#sessionStore.assertManagedSessionReference(state.sessionFile!, { requireExists: binding !== undefined });
       runtime.binding = { opaqueRef: safePath, nativeSessionId: state.sessionId, generation: context.generation };
       await runtime.eventChain;
+      if (managedSubagentToolsEnabled) startupObserver = await this.#observeManagedSubagents(runtime);
+      this.#assertNotDisposed();
+      context.signal.throwIfAborted();
+      transport.assertAcceptingRequests("Pi exited before its startup could be published");
+      if (this.#runtimes.get(context.sessionId) !== runtime) {
+        throw piError("PI_RUNTIME_START_FAILED", "Pi exited before its startup could be published", "spawn", { retryable: true });
+      }
       runtime.ready = true;
-      if (managedSubagentToolsEnabled) await this.#observeManagedSubagents(runtime);
       return runtime;
+    }
     } catch (error) {
-      let shutdownError: unknown;
-      let storeDisposeError: unknown;
-      if (transport) {
-        try {
-          await transport.terminate(options.shutdownTimeoutMs ?? 5_000);
-        } catch (caught) {
-          shutdownError = caught;
-        }
-      }
-      if (acquiredManagedDurableStore !== undefined) {
-        try {
-          await acquiredManagedDurableStore.dispose();
-        } catch (caught) {
-          storeDisposeError = caught;
-        }
-      }
-      const current = this.#runtimes.get(context.sessionId);
-      if (shutdownError !== undefined || storeDisposeError !== undefined) {
-        const cleanupFailure = piError("PI_RUNTIME_START_CLEANUP_FAILED", "Pi startup failed and its process or remote attachment cleanup could not be confirmed", "shutdown", {
-          retryable: true,
-          stateMayHaveChanged: true,
-          recovery: "Keep this generation fenced, inspect the service-node process, and dispose it before retrying startup.",
-          cause: new AggregateError(
-            [error, shutdownError, storeDisposeError].filter((value) => value !== undefined),
-            "Pi startup and cleanup failures"
-          )
-        });
-        throw asPiError(cleanupFailure, {
-          code: "PI_RUNTIME_START_CLEANUP_FAILED",
-          phase: "shutdown",
-          retryable: true,
-          stateMayHaveChanged: true,
-          recovery: "Keep this generation fenced, inspect the service-node process, and dispose it before retrying startup."
-        }, redactValues);
-      }
-      if (current !== undefined && current.transport === transport) {
+      if (provisionalRuntime !== undefined && this.#runtimes.get(context.sessionId) === provisionalRuntime) {
         this.#runtimes.delete(context.sessionId);
-        await this.#finalizeRuntime(current);
-      } else {
-        await this.#removeRuntimeDirectory(runtimeRoot, runtimeDirectory);
       }
+      if (cleanupPreparation === undefined && stopProcess === undefined) {
+        this.#releaseManagedGenerationLease(generationLease);
+        throw error;
+      }
+      const retirement: PiStartupRetirement = {
+        generation: context.generation,
+        generationLease,
+        ...(startupObserver === undefined ? {} : { observer: startupObserver }),
+        usesProvider: (providerId) => ((profile.providerId === undefined || profile.providerId === providerId
+          || context.modelSelection?.providerId === providerId) && providerRequiresAuthentication(options, providerId))
+          || preparedAgentHome?.nativeAuth?.providerIds.includes(providerId) === true,
+        retire: async () => {
+          try {
+            // Staged credentials and the generation lease belong to this child until exit is proven.
+            await stopProcess?.();
+            stopProcess = undefined;
+            const results = await Promise.allSettled([
+              (async () => { await cleanupPreparation?.(); cleanupPreparation = undefined; })(),
+              (async () => {
+                if (startupObserver !== undefined) {
+                  await startupObserver.stopAndDrain();
+                  if (this.#subagentObservers.get(context.sessionId) === startupObserver) {
+                    this.#subagentObservers.delete(context.sessionId);
+                  }
+                  startupObserver = undefined;
+                }
+                if (acquiredManagedDurableStore !== this.#subagentObservers.get(context.sessionId)?.durableStore) {
+                  await acquiredManagedDurableStore?.dispose();
+                }
+                acquiredManagedDurableStore = undefined;
+              })()
+            ]);
+            const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
+            if (failures.length > 0) throw new AggregateError(failures.map((failure) => failure.reason), "Pi startup material cleanup failed");
+          } catch (cleanup) {
+            throw piStartupRetirementError(error, cleanup, redactValues);
+          }
+        }
+      };
+      this.#startupRetirements.set(context.sessionId, retirement);
+      await this.#retireStartup(context.sessionId, retirement);
+      if (!preparingProcess) throw error;
       throw asPiError(error, {
         code: "PI_RUNTIME_START_FAILED",
         phase: "handshake",
@@ -5827,12 +5897,6 @@ export class PiBackendAdapter implements
         stateMayHaveChanged: false,
         recovery: "Correct Pi configuration or credentials and resume the same native session; no fresh fallback was performed."
       }, redactValues);
-    }
-    } catch (error) {
-      if (![...this.#runtimes.values()].some((runtime) => runtime.generationLease === generationLease)) {
-        releaseUnpublished();
-      }
-      throw error;
     }
   }
 
@@ -6178,6 +6242,7 @@ export class PiBackendAdapter implements
         .catch((error: unknown) => reportEventFailure(failureContext, error));
     });
     runtime.transport.onExit((exit) => {
+      if (!runtime.ready) return;
       const lifecycle = runtime.lifecycle;
       if (runtime.lifecycle === lifecycle) runtime.lifecycle = undefined;
       runtime.eventChain = runtime.eventChain.then(async () => {
@@ -6411,7 +6476,7 @@ export class PiBackendAdapter implements
     return store;
   }
 
-  async #observeManagedSubagents(runtime: PiRuntime): Promise<void> {
+  async #observeManagedSubagents(runtime: PiRuntime): Promise<ManagedSubagentObserver | undefined> {
     if (!runtime.managedSubagentToolsEnabled) return;
     const existing = this.#subagentObservers.get(runtime.key);
     if (existing !== undefined && existing.generation === runtime.transport.generation) {
@@ -6438,6 +6503,7 @@ export class PiBackendAdapter implements
       this.#unresolvedRemoteSubagentOwners.delete(runtime.key);
     }
     observer.start();
+    return observer;
   }
 
   #retainDetachedManagedSubagentObserver(
@@ -6571,6 +6637,7 @@ export class PiBackendAdapter implements
     if (!runtime) return;
     if (runtime.transport.generation !== generation) throw piError("PI_STALE_GENERATION", "Refusing to stop a newer Pi runtime generation", "shutdown");
     await runtime.transport.terminate(runtime.generationLease.generation.options.shutdownTimeoutMs ?? 5_000);
+    if (!runtime.ready) return;
     if (this.#runtimes.get(sessionId) === runtime) this.#runtimes.delete(sessionId);
     const publication = this.#terminalPublication.getStore();
     // Restoring a per-turn model can recycle the process from its own settled
