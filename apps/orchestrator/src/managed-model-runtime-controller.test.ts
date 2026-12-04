@@ -188,6 +188,45 @@ describe("ManagedModelRuntimeController", () => {
     expect(managedModelRuntimeErrorMessage("DISK_SPACE_LOW")).toBe("There is not enough free disk space for this operation.");
   });
 
+  it("keeps shared startup owned by the controller and rechecks every waiting caller", async () => {
+    const manager = new FakeRuntimeManager(), ready = manager.currentStatus;
+    manager.currentStatus = { ...ready, state: "stopped" };
+    const started = deferred<LocalRuntimeStatus>();
+    const start = vi.spyOn(manager, "start").mockReturnValue(started.promise);
+    const controller = new ManagedModelRuntimeController({ manager, owner });
+    const departing = new AbortController(), admitted = new AbortController();
+    let authorized = true;
+    try {
+      const first = controller.ensureReadyForUse(departing.signal, () => {});
+      const cancelled = expect(first).rejects.toMatchObject({ code: "OPERATION_CANCELLED" });
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+      const revoked = expect(controller.ensureReadyForUse(admitted.signal, () => {
+        if (!authorized) throw new Error("This caller was revoked.");
+      })).rejects.toThrow("This caller was revoked.");
+      const healthy = controller.ensureReadyForUse(admitted.signal, () => {});
+      departing.abort();
+      await cancelled;
+      expect(start.mock.calls[0]?.[1]?.aborted).toBe(false);
+      authorized = false;
+      started.resolve(ready);
+      await revoked;
+      await expect(healthy).resolves.toEqual(ready);
+      expect(start).toHaveBeenCalledOnce();
+    } finally { started.resolve(ready); await controller.close(); }
+  });
+
+  it.each(["beginPull", "resumePull"] as const)("prevents %s from dispatching after shutdown during preflight", async method => {
+    const manager = new FakeRuntimeManager(), disk = deferred<number>();
+    const controller = new ManagedModelRuntimeController({ manager, owner, freeDiskBytes: () => disk.promise });
+    const pending = expect(controller[method]("recommended:a")).rejects.toMatchObject({ code: "OWNER_CHANGED" });
+    const closing = controller.close();
+    expect(controller.close()).toBe(closing);
+    await closing;
+    disk.resolve(50_000);
+    await pending;
+    expect(manager.pulls).not.toHaveBeenCalled();
+  });
+
   it("preserves active downloads as paused metadata during owner shutdown", async () => {
     const manager = new FakeRuntimeManager();
     const controller = new ManagedModelRuntimeController({ manager, owner });
