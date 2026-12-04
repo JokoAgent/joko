@@ -164,6 +164,8 @@ describe("personal development Session authority", () => {
     f.coordinator.mergeSource({ operationId: "merge-with-conflict", action: "start", targetId: "route-target" });
     await eventually(() => f.adapter.context !== undefined);
     const sessionId = f.adapter.context!.sessionId, operationId = `close-merge-${disposition}`;
+    f.adapter.finish("aborted");
+    await eventually(() => f.store.listRuns({ sessionId, activeOnly: true }).length === 0);
     let cleanup = f.store.prepareSessionLifecycleCleanup({ operationId, sessionId, disposition, deleteNativeSession: disposition === "delete" });
     await f.host.prepareSessionLifecycleClose(sessionId, disposition);
     await f.host.closeIfActive(sessionId);
