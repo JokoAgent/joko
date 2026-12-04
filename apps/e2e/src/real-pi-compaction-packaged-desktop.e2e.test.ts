@@ -1108,6 +1108,7 @@ describe("packaged Desktop Pi compaction", () => {
         generationBeforeResume: generationBeforeResume?.toString(),
         uiGenerationAfterResume: await uiGeneration().catch(() => undefined),
         generationAfterResume: session.session?.nativeBinding?.runtimeGeneration.toString(),
+        sessionReads: [...sessionReadReceipts.values()],
         failedExpectedGenerations: operations.operations.filter((operation) => operation.state === 5)
           .map((operation) => operation.mutation?.preconditions.map((precondition) =>
             precondition.expectedGeneration.toString())),

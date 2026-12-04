@@ -422,6 +422,9 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: pnpm --filter @joko/web --filter @joko/mobile -r --no-bail exec vitest run --reporter=verbose partner-network-outbox.test.ts partner-network-entry-journal.test.ts PartnerNetwork.test.tsx MobilePartnerNetworkScreen.test.tsx mobile-automation-authoring.test.ts DesktopVoiceConversation.lifecycle.test.tsx 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/conversation-and-schedule.log"
+      - name: Check input generation after a cold task catalog loads
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SessionPane.resource-input.test.tsx src/components/SessionPane.resource-catalog.test.tsx
       - name: Check Partner import file edits and deletion recovery
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

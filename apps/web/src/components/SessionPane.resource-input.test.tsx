@@ -50,6 +50,22 @@ beforeEach(() => { editorState.caret = 0; vi.stubGlobal("IS_REACT_ACT_ENVIRONMEN
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); for (const disconnect of disconnects.splice(0)) disconnect(); document.body.replaceChildren(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("SessionPane loaded Skill input composition", () => {
+  it("keeps a cold draft editable while catalog hydration changes the generation used for sending", async () => {
+    const view = await mount(true, { initial: { text: "Continue after restart", deliveryMode: "prompt", attachments: [], mentions: [] } });
+    await vi.waitFor(() => expect(view.catalogRequests).toHaveLength(1));
+    expect(view.send().disabled).toBe(true);
+    await edit(view, "Continue the original task", 26);
+    expect(view.text()).toBe("Continue the original task");
+    await view.render(session(2n));
+    await vi.waitFor(() => expect(view.catalogRequests).toHaveLength(2));
+    await act(async () => view.catalogRequests[0]?.finish(1n));
+    expect(view.send().disabled).toBe(true);
+    await act(async () => view.catalogRequests[1]?.finish(2n));
+    await vi.waitFor(() => expect(view.send().disabled).toBe(false));
+    await act(async () => { view.send().click(); await Promise.all(view.actions); });
+    expect(view.api.send).toHaveBeenCalledExactlyOnceWith("task", expect.objectContaining({ text: "Continue the original task" }), { expectedGeneration: 2n });
+  });
+
   it("sends a selected opening against the original task and completion event", async () => {
     const eventId = `import-message-${"a".repeat(64)}`;
     const partner: PartnerProfileView = { id: "partner", canonicalSessionId: "task", homeTargetId: "target", displayName: "Aster",
