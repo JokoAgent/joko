@@ -3199,7 +3199,7 @@ async function syncRemoteSessions(
     if (depth > 32) throw new Error("Remote session tree is too deep.");
     const entries = await files.list(remoteDirectory);
     for (const entry of entries) {
-      if (!/^[^/\\\0]+$/u.test(entry.name)) throw new Error("Remote session entry name is invalid.");
+      if (!canMirrorRemoteEntry(entry.name)) throw new Error("Remote session entry name is invalid.");
       const remote = remotePathsFor(remoteDirectory).join(remoteDirectory, entry.name);
       const local = resolve(localDirectory, entry.name);
       if (entry.kind === "directory") {
@@ -3230,7 +3230,7 @@ async function syncRemoteArtifacts(
     return;
   }
   for (const entry of entries) {
-    if (entry.kind !== "file" || !/^[^/\\\0]+$/u.test(entry.name)) continue;
+    if (entry.kind !== "file" || !canMirrorRemoteEntry(entry.name)) continue;
     const remote = remotePathsFor(remoteRoot).join(remoteRoot, entry.name);
     const local = resolve(localRoot, entry.name);
     const content = await files.read({ path: remote, maximumBytes: MAXIMUM_SYNC_FILE_BYTES });
@@ -3239,6 +3239,12 @@ async function syncRemoteArtifacts(
     await rename(temporary, local);
     await chmod(local, 0o600);
   }
+}
+
+function canMirrorRemoteEntry(name: string): boolean {
+  if (!name || name === "." || name === ".." || /[/\\\0]/u.test(name) || win32.parse(name).root) return false;
+  return process.platform !== "win32" || !(/[<>:"|?*\x01-\x1f]|[. ]$/u.test(name)
+    || /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]) *(?:\.|$)/iu.test(name));
 }
 
 function remoteCommand(

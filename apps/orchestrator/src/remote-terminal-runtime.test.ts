@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { DEVICE_PEER_RUNTIME_EXECUTABLES } from "@joko/device-peer";
 import { RemoteSshError, type RemoteProcessHandle, type RemoteSshTransportLease, type RemoteTerminalHandle } from "@joko/remote-ssh";
 import { describe, expect, it, vi } from "vitest";
 import { RemoteExecutionUnavailableError, type RemoteExecutionRouter } from "./remote-execution-router.js";
@@ -24,6 +25,22 @@ describe("remote terminal connection and workspace authority", () => {
     expect(f.openTerminal).toHaveBeenCalledExactlyOnceWith({ executable: "/usr/bin/zsh", args: ["-i"], cwd: "/work/project/src", cols: 90, rows: 30, signal });
     expect(f.openProcess.mock.calls[0]![0]).toMatchObject({ executable: "/bin/sh", cwd: "/work/project" });
     expect(f.openProcess.mock.calls[0]![0]).not.toHaveProperty("env");
+  });
+
+  it("probes Windows shells through the peer's installed runtime and opens only the absolute selected shell", async () => {
+    const f = fixture("win32");
+    const workspaceRoot = "C:\\work\\project";
+    const remoteWorkspace = { kind: "device_peer" as const, controllerDeviceId: "controller", targetDeviceId: "peer", workspaceRoot };
+    const executable = "C:\\Windows\\System32\\cmd.exe";
+    f.setOutput(executable + "\n");
+    const runtime = await f.resolver.resolve({ ...scope, workspaceRoot, remoteWorkspace });
+    const shells = await runtime.discoverShells();
+    expect(shells).toEqual([{ id: executable, label: "cmd.exe", executable, args: ["/Q"], isDefault: true }]);
+    expect(f.openProcess).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ executable: DEVICE_PEER_RUNTIME_EXECUTABLES.node,
+      args: ["-e", expect.any(String)], cwd: workspaceRoot, env: { NODE_OPTIONS: "" } }));
+    expect(f.openTerminal).not.toHaveBeenCalled();
+    await runtime.spawn(shells[0]!, { cwd: workspaceRoot, cols: 80, rows: 24 });
+    expect(f.openTerminal).toHaveBeenCalledExactlyOnceWith({ executable, args: ["/Q"], cwd: workspaceRoot, cols: 80, rows: 24 });
   });
 
   it("rejects missing capability, escaped directories and symlinked workspace roots before a PTY can start", async () => {
@@ -109,7 +126,7 @@ class Probe extends EventEmitter implements RemoteProcessHandle {
   }
 }
 
-function fixture() {
+function fixture(pathStyle: "posix" | "win32" = "posix") {
   let output: string | undefined = "/usr/bin/zsh\n/bin/sh\n/bin/sh\n";
   const probes: Probe[] = [];
   const pty: RemoteTerminalHandle = { onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }), async write() {}, async resize() {}, async kill() {}, pause() {}, resume() {} };
@@ -132,7 +149,7 @@ function fixture() {
     binding,
     executionIdentity: "ssh",
     authorityIdentity: "1",
-    pathStyle: "posix" as const,
+    pathStyle,
     terminals: lease.terminals!,
     processes: lease.processes!,
     files: lease.files!,
