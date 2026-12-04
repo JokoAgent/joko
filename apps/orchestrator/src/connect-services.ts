@@ -12189,11 +12189,10 @@ function rememberProviderLoginEvidence(dependencies: ConnectServiceDependencies,
   evidence: BackendProviderAuthenticationEvidence): void {
   const supervisor = dependencies.providerAuth;
   if (supervisor === undefined) return;
-  const retained = new Set(supervisor.listFlows().map(flow => flow.opaqueFlowId));
   for (const id of dependencies.providerLoginEvidence.keys()) {
-    if (!retained.has(id)) dependencies.providerLoginEvidence.delete(id);
+    if (supervisor.getFlow(id) === undefined) dependencies.providerLoginEvidence.delete(id);
   }
-  if (retained.has(flowId)) dependencies.providerLoginEvidence.set(flowId, evidence);
+  if (supervisor.getFlow(flowId) !== undefined) dependencies.providerLoginEvidence.set(flowId, evidence);
 }
 
 function requireProviderAuth(dependencies: ConnectServiceDependencies): PiProviderAuthSupervisor {

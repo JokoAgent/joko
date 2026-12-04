@@ -265,22 +265,18 @@ describe("mounted Partner collaboration product chain", () => {
         expect(await copy.evaluate(node => node === document.activeElement)).toBe(true);
 
         if (lock === "Web Locks") {
-          const page = await context.newPage();
-          try {
-            await connectSavedPartnerBrowser(page, node, device);
-            await openRoom(page);
-            const touch = await context.newCDPSession(page);
-            await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-            await page.setViewportSize({ width: 390, height: 900 });
-            expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
-            expect(await actions(page).evaluate(node => getComputedStyle(node).opacity)).toBe("1");
-            const createThread = actions(page).getByRole("button", { name: "Create thread", exact: true });
-            await createThread.scrollIntoViewIfNeeded();
-            const box = required(await createThread.boundingBox(), "touch thread button");
-            await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }] });
-            await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-            await page.locator(".partner-network-thread textarea").waitFor();
-          } finally { await page.close(); }
+          await copy.evaluate(node => (node as HTMLButtonElement).blur());
+          const touch = await context.newCDPSession(peer);
+          await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+          await peer.setViewportSize({ width: 390, height: 900 });
+          expect(await peer.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+          expect(await actions(peer).evaluate(node => getComputedStyle(node).opacity)).toBe("1");
+          const createThread = actions(peer).getByRole("button", { name: "Create thread", exact: true });
+          await createThread.scrollIntoViewIfNeeded();
+          const box = required(await createThread.boundingBox(), "touch thread button");
+          await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }] });
+          await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          await peer.locator(".partner-network-thread textarea").waitFor();
         }
       } finally { release(); }
     });
