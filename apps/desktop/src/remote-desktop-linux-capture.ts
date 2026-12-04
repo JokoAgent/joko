@@ -11,6 +11,7 @@ import {
   WAYLAND_REMOTE_DESKTOP_DISPLAY_ID, type DesktopRemoteDesktopLinuxMonitor
 } from "./remote-desktop-linux.js";
 import type { DesktopRemoteDesktopSessionState } from "./remote-desktop-input.js";
+import { stopRemoteDesktopCaptureHelper, waitForRemoteDesktopHelperRetirement } from "./remote-desktop-helper-retirement.js";
 
 const MAXIMUM_JPEG_BYTES = 8 * 1_024 * 1_024;
 const MAXIMUM_NATIVE_LINE_BYTES = 1_500_000;
@@ -34,6 +35,7 @@ export class DesktopRemoteDesktopLinuxCapture {
   #closing: Promise<void> = Promise.resolve();
   #cancel: (() => void) | undefined;
   #active: AbortController | undefined;
+  #activeCompletion: Promise<void> | undefined;
   #fallback = false;
   #generation = 0;
   constructor(runtime: DesktopRemoteDesktopLinuxCaptureRuntime = linuxCaptureRuntime()) { this.#runtime = runtime; }
@@ -43,6 +45,8 @@ export class DesktopRemoteDesktopLinuxCapture {
     if (this.#active !== undefined || !this.#runtime.supported()
       || (displayId !== WAYLAND_REMOTE_DESKTOP_DISPLAY_ID && !/^hyprland:[A-Za-z0-9_.-]{1,80}$/u.test(displayId))) return null;
     const active = new AbortController(); this.#active = active;
+    let activeFinished!: () => void;
+    this.#activeCompletion = new Promise(resolve => { activeFinished = resolve; });
     const generation = this.#generation;
     const cancel = (): void => active.abort();
     signal?.addEventListener("abort", cancel, { once: true });
@@ -102,13 +106,23 @@ export class DesktopRemoteDesktopLinuxCapture {
       await view();
       return current() ? this.#frame(jpeg, null, streaming, overlay, edge, maximumBytes, profile.jpegQuality, settings) : null;
     } catch { this.#closeNative(); await this.#closing; return null; }
-    finally { signal?.removeEventListener("abort", cancel); if (this.#active === active) this.#active = undefined; }
+    finally {
+      signal?.removeEventListener("abort", cancel);
+      if (this.#active === active) { this.#active = undefined; this.#activeCompletion = undefined; }
+      activeFinished();
+    }
   }
 
   stop(): void {
     this.#generation += 1; this.#active?.abort();
     // Retain the active slot until its actual native/grim receipt or close settles.
     this.#closeNative(); this.#fallback = false;
+  }
+
+  async release(): Promise<void> {
+    this.stop();
+    const stopped = Promise.all([this.#closing, this.#activeCompletion]).then(() => undefined);
+    await waitForRemoteDesktopHelperRetirement(stopped, "REMOTE_DESKTOP_VIDEO_UNAVAILABLE");
   }
   #frame(jpeg: Buffer, cursor: unknown, streaming: boolean, overlay: boolean, edge: number,
     maximumBytes: number, quality: number, settings?: DesktopRemoteDesktopVideoSettings): DesktopRemoteDesktopNativeFrame {
@@ -149,10 +163,7 @@ export class DesktopRemoteDesktopLinuxCapture {
     this.#cancel?.(); this.#cancel = undefined;
     if (child === undefined) return;
     const prior = this.#closing;
-    const closed = new Promise<void>((resolveClose) => {
-      child.once("close", () => resolveClose());
-      try { child.stdin.destroy(); child.kill(); } catch { /* Actual close still owns this slot. */ }
-    });
+    const closed = stopRemoteDesktopCaptureHelper(child);
     this.#closing = Promise.all([prior, closed]).then(() => undefined);
   }
 }

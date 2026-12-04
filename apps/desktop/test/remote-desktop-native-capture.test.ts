@@ -50,6 +50,9 @@ describe("Remote Desktop native capture boundary", () => {
     children[0]!.stdout.write(`${JSON.stringify({ jpeg: "AQ==", width: 1, height: 1, cursor: null })}\n`);
     expect(capture.privacyReady).toBe(false);
     const filtered = capture.frame("1", false, false);
+    await Promise.resolve();
+    expect(children).toHaveLength(1);
+    children[0]!.process.emit("close", 0, null);
     await vi.waitFor(() => expect(children).toHaveLength(2));
     expect(arguments_).toEqual([["1"], ["1", "10,20"]]);
     expect(capture.privacyReady).toBe(false);
@@ -58,7 +61,12 @@ describe("Remote Desktop native capture boundary", () => {
     expect(capture.privacyReady).toBe(true);
     capture.setExcludedWindows([]);
     expect(capture.privacyReady).toBe(false);
-    capture.stop();
+    let released = false;
+    const release = capture.release().then(() => { released = true; });
+    await Promise.resolve();
+    expect(released).toBe(false);
+    children[1]!.process.emit("close", 0, null);
+    await release;
   });
 
   it("keeps failed filtered streams unconfirmed and never dispatches an unfiltered fallback", async () => {

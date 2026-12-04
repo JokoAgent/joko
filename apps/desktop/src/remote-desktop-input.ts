@@ -14,6 +14,7 @@ import type {
 
 import type { DesktopRemoteDesktopInputPort, DesktopRemoteDesktopInputOwnership } from "./remote-desktop-host.js";
 import { verifyPackagedDesktopRemoteDesktopBinary } from "./remote-desktop-native-manifest.js";
+import { waitForRemoteDesktopHelperRetirement } from "./remote-desktop-helper-retirement.js";
 import {
   isDesktopRemoteDesktopX11, linuxRemoteDesktopInputMapping, linuxRemoteDesktopX11Layout, readDesktopRemoteDesktopLinuxInputSupport,
   readDesktopRemoteDesktopLinuxMonitors, readDesktopRemoteDesktopLinuxSessionState,
@@ -60,8 +61,7 @@ export class DesktopRemoteDesktopInput implements DesktopRemoteDesktopInputPort 
   #inputAbort: AbortController | undefined;
   #generation = 0;
   #heartbeat: ReturnType<typeof setInterval> | undefined;
-  #stopping: Promise<void> = Promise.resolve();
-  readonly #pendingInputReleases = new Set<ChildProcessWithoutNullStreams>();
+  #stopping: (() => Promise<void>) | undefined;
   #retired = false;
   #privacyPaused = false;
   #linuxMapping: ((x: number, y: number) => { x: number; y: number }) | undefined;
@@ -86,7 +86,7 @@ export class DesktopRemoteDesktopInput implements DesktopRemoteDesktopInputPort 
       throw new Error("REMOTE_DESKTOP_INPUT_UNSUPPORTED");
     }
     const generation = this.#generation;
-    await this.#stopping;
+    await this.#awaitStopping("REMOTE_DESKTOP_INPUT_UNAVAILABLE");
     throwIfAborted(signal);
     if (generation !== this.#generation) throw new Error("REMOTE_DESKTOP_LEASE_EXPIRED");
     const binary = await this.#runtime.resolveBinary();
@@ -270,53 +270,58 @@ export class DesktopRemoteDesktopInput implements DesktopRemoteDesktopInputPort 
     this.#linuxQueueBytes = 0;
     this.#linuxQueue = Promise.resolve();
     if (child === undefined) return;
-    this.#pendingInputReleases.add(child);
-    this.#stopping = new Promise<void>((resolveStopped) => {
-      let finished = false;
-      const finish = (): void => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(timer);
+    const exited = new Promise<void>((resolveStopped) => {
+      const terminate = (): void => { try { child.kill("SIGTERM"); } catch { /* Wait for exit. */ } };
+      const terminateTimer = setTimeout(terminate, HELPER_STOP_MS / 2);
+      const hardStop = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* Wait for exit. */ } }, HELPER_STOP_MS);
+      terminateTimer.unref?.();
+      hardStop.unref?.();
+      const confirmed = (): void => {
+        clearTimeout(terminateTimer);
+        clearTimeout(hardStop);
+        child.off("exit", confirmed);
+        child.off("close", confirmed);
         resolveStopped();
       };
-      const confirmed = (): void => {
-        this.#pendingInputReleases.delete(child);
-        child.off("exit", confirmed);
-        void ownership?.close().catch(() => undefined);
-      };
-      const closed = (): void => {
-        confirmed();
-        finish();
-      };
-      const timer = setTimeout(() => {
-        try { child.kill(); } catch { /* Process already retired. */ }
-        if (this.#runtime.platform !== "linux") finish();
-      }, HELPER_STOP_MS);
-      timer.unref?.();
       if (this.#runtime.platform !== "linux") child.once("exit", confirmed);
-      child.once("close", closed);
-      if (this.#runtime.platform !== "linux" && (!child.pid || child.exitCode !== null || child.signalCode !== null)) {
+      child.once("close", confirmed);
+      if (this.#runtime.platform !== "linux" && (typeof child.exitCode === "number" || child.signalCode != null)) {
         confirmed();
-        finish();
-      }
-      else {
+      } else {
         try { child.stdin.end('[{"kind":"release"}]\n'); }
-        catch { try { child.kill(); } catch { /* Actual close owns Linux settlement. */ } if (this.#runtime.platform !== "linux") finish(); }
+        catch { clearTimeout(terminateTimer); terminate(); }
       }
     });
+    let closing: Promise<void> | undefined;
+    const settle = (): Promise<void> => closing ??= exited.then(async () => {
+      await ownership?.close();
+      if (this.#stopping === settle) this.#stopping = undefined;
+    }).catch(error => {
+      closing = undefined;
+      throw error;
+    });
+    this.#stopping = settle;
+    void settle().catch(() => undefined);
+  }
+
+  async #awaitStopping(errorCode: string): Promise<void> {
+    const settle = this.#stopping;
+    if (settle === undefined) return;
+    try { await waitForRemoteDesktopHelperRetirement(settle(), errorCode); }
+    catch (error) { throw new Error(errorCode, { cause: error }); }
   }
 
   async retire(): Promise<void> {
-    if (this.#retired) { if (this.#runtime.platform === "linux") await this.#stopping; return; }
-    this.#retired = true;
-    this.stop();
-    await this.#stopping;
+    if (!this.#retired) {
+      this.#retired = true;
+      this.stop();
+    }
+    await this.#awaitStopping("REMOTE_DESKTOP_LOCK_FAILED");
   }
 
   async release(): Promise<void> {
     this.stop();
-    await this.#stopping;
-    if (this.#pendingInputReleases.size > 0) throw new Error("REMOTE_DESKTOP_LOCK_FAILED");
+    await this.#awaitStopping("REMOTE_DESKTOP_LOCK_FAILED");
   }
 
   async pauseForPrivacy(current: () => boolean, signal: AbortSignal): Promise<() => Promise<void>> {
@@ -325,8 +330,7 @@ export class DesktopRemoteDesktopInput implements DesktopRemoteDesktopInputPort 
     this.stop();
     this.#privacyPaused = true;
     const generation = this.#generation;
-    await this.#stopping;
-    if (this.#pendingInputReleases.size > 0) throw new Error("REMOTE_DESKTOP_PRIVACY_FAILED");
+    await this.#awaitStopping("REMOTE_DESKTOP_PRIVACY_FAILED");
     if (generation !== this.#generation || !current() || signal.aborted) throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED");
     return async () => {
       if (generation !== this.#generation || !current() || signal.aborted) return;
@@ -353,12 +357,13 @@ export class DesktopRemoteDesktopInput implements DesktopRemoteDesktopInputPort 
       }
     };
     check();
-    await this.#stopping;
-    check();
-    if (this.#pendingInputReleases.size > 0) {
+    try { await this.#awaitStopping("REMOTE_DESKTOP_PRIVACY_FAILED"); }
+    catch (error) {
+      check();
       this.#failed();
-      throw new Error("REMOTE_DESKTOP_PRIVACY_FAILED");
+      throw error;
     }
+    check();
     const restoring = generation + 1;
     try {
       // start joins actual helper retirement and clears the paused flag.
@@ -366,7 +371,7 @@ export class DesktopRemoteDesktopInput implements DesktopRemoteDesktopInputPort 
       if (restoring !== this.#generation || !current() || signal.aborted) {
         if (this.#generation === restoring) {
           this.stop();
-          await this.#stopping;
+          await this.#awaitStopping("REMOTE_DESKTOP_PRIVACY_FAILED");
         }
         throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED");
       }

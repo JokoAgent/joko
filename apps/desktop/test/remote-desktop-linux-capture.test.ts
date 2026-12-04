@@ -98,9 +98,14 @@ describe("Linux native and fallback capture ownership", () => {
     const deps = runtime(); vi.mocked(deps.resolveBinary).mockRejectedValue(new Error("unavailable"));
     let finish!: (bytes: Buffer) => void; vi.mocked(deps.grim).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
     const capture = new DesktopRemoteDesktopLinuxCapture(deps); const pending = capture.frame("wayland-portal", true, false);
-    await vi.waitFor(() => expect(deps.grim).toHaveBeenCalledOnce()); capture.stop();
+    await vi.waitFor(() => expect(deps.grim).toHaveBeenCalledOnce());
+    let released = false;
+    const release = capture.release().then(() => { released = true; });
     await expect(capture.frame("wayland-portal", true, false)).resolves.toBeNull();
-    finish(jpeg()); await expect(pending).resolves.toBeNull();
+    expect(released).toBe(false);
+    finish(jpeg());
+    await expect(pending).resolves.toBeNull();
+    await release;
   });
   it("bounds JPEG raster metadata before native decoding and rejects mismatched decoded dimensions", async () => {
     expect(desktopRemoteDesktopLinuxJpegSize(jpeg(8192, 8192))).toBeNull();

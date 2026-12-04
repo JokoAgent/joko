@@ -15,6 +15,7 @@ import {
 } from "./remote-desktop-quality.js";
 import { DesktopRemoteDesktopLinuxCapture } from "./remote-desktop-linux-capture.js";
 import { DesktopRemoteDesktopWindowsCapture } from "./remote-desktop-windows-capture.js";
+import { stopRemoteDesktopCaptureHelper, waitForRemoteDesktopHelperRetirement } from "./remote-desktop-helper-retirement.js";
 
 const exec = promisify(execFile);
 const CAPTURE_HELPER = "joko-macos-remote-desktop-capture";
@@ -56,6 +57,7 @@ export class DesktopRemoteDesktopNativeCapture {
   #generation = 0;
   #pending = false;
   #cancel: ((error?: Error) => void) | undefined;
+  #closing: Promise<void> | undefined;
   #excludedWindows = "";
   #confirmedExclusion = "";
   #onlyWindow = "";
@@ -97,7 +99,7 @@ export class DesktopRemoteDesktopNativeCapture {
     if (this.#onlyWindow && (this.#runtime.platform !== "darwin" || !streaming)) return null;
     if (this.#linux !== undefined) return this.#linux.frame(displayId, streaming, cursorOverlay, settings, signal);
     if (this.#windows !== undefined) return this.#windows.frame(displayId, streaming, cursorOverlay, settings, signal);
-    if (this.#runtime.platform !== "darwin" || !/^[0-9]{1,10}$/u.test(displayId)) return null;
+    if (this.#runtime.platform !== "darwin" || signal?.aborted || !/^[0-9]{1,10}$/u.test(displayId)) return null;
     const profile = desktopRemoteDesktopVideoProfile(settings);
     const fps = desktopRemoteDesktopVideoFramerate(settings);
     const configuration = streaming
@@ -110,7 +112,14 @@ export class DesktopRemoteDesktopNativeCapture {
     if (this.#pending) return null;
     this.#pending = true;
     const generation = this.#generation;
+    const abort = () => { if (generation === this.#generation) this.stop(); };
+    signal?.addEventListener("abort", abort, { once: true });
     try {
+      if (this.#closing !== undefined) {
+        try { await waitForRemoteDesktopHelperRetirement(this.#closing, "REMOTE_DESKTOP_VIDEO_UNAVAILABLE"); }
+        catch { return null; }
+        if (generation !== this.#generation) return null;
+      }
       const cold = this.#child === undefined;
       if (this.#child === undefined) {
         const binary = await this.#runtime.resolveBinary();
@@ -194,6 +203,7 @@ export class DesktopRemoteDesktopNativeCapture {
         catch { this.stop(); }
       });
     } finally {
+      signal?.removeEventListener("abort", abort);
       if (generation === this.#generation) this.#pending = false;
     }
   }
@@ -211,14 +221,17 @@ export class DesktopRemoteDesktopNativeCapture {
     this.#confirmedExclusion = "";
     this.#pending = false;
     if (child !== undefined) {
-      try { child.stdin.destroy(); } catch { /* The child already retired. */ }
-      try { child.kill(); } catch { /* The child already retired. */ }
+      const closing = stopRemoteDesktopCaptureHelper(child);
+      this.#closing = closing;
+      void closing.then(() => { if (this.#closing === closing) this.#closing = undefined; });
     }
   }
 
   async release(): Promise<void> {
     this.stop();
+    await this.#linux?.release();
     await this.#windows?.release();
+    if (this.#closing !== undefined) await waitForRemoteDesktopHelperRetirement(this.#closing, "REMOTE_DESKTOP_VIDEO_UNAVAILABLE");
   }
 }
 
