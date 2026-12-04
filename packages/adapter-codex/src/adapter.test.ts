@@ -33,6 +33,7 @@ import {
 } from "./adapter.js";
 import type { CodexSmartRoutingPreparation } from "./smart-subagent-routing.js";
 import { AppServerHost } from "./host.js";
+import { CodexHostedExecution, type CodexHostedExecServerLease } from "./hosted-execution.js";
 import { remoteRpcFault, RpcRemoteFault, TransportFault } from "./errors.js";
 import type { JsonObject } from "./protocol.js";
 import { FakeCodexAppServer } from "./testing.js";
@@ -44,6 +45,50 @@ afterEach(async () => {
 });
 
 describe("CodexBackendAdapter", () => {
+  it("waits for the original hosted execution lease acquired during close", async () => {
+    const setup = await createSetup();
+    let finish!: (lease: CodexHostedExecServerLease) => void;
+    const openExecServer = vi.fn(() => new Promise<CodexHostedExecServerLease>(resolve => { finish = resolve; }));
+    const close = vi.fn(async () => undefined);
+    const owner = new CodexHostedExecution({
+      execution: {
+        trust: "owner", workspace: { root: setup.target.workspaceRoot, additionalRoots: [], platform: "linux", shell: "bash", isGitRepository: false },
+        channel: { endpoint: "http://127.0.0.1:8123", bearer: "a".repeat(32) },
+        source: { sessionId: "original-session", targetId: setup.target.id, generation: 1 }, assertCurrent: () => undefined
+      },
+      openExecServer
+    });
+    const preparing = owner.prepare(setup.host, setup.target.workspaceRoot, new AbortController().signal);
+    const rejected = expect(preparing).rejects.toThrow("closed");
+    await vi.waitFor(() => expect(openExecServer).toHaveBeenCalledOnce());
+    let closed = false;
+    const closing = owner.close().then(() => { closed = true; });
+    await Promise.resolve();
+    expect(closed).toBe(false);
+    finish({ execServerUrl: "ws://127.0.0.1:9123/ws/exec-server", authBearerToken: "a".repeat(32), assertCurrent: () => undefined, close });
+    await rejected;
+    await closing;
+    expect(close).toHaveBeenCalledOnce();
+    expect(setup.fake.transport!.requests.some(request => request.method === "environment/add")).toBe(false);
+  });
+
+  it("releases the staged MCP lease when session configuration retires before dispatch", async () => {
+    const release = vi.fn(async () => undefined);
+    const prepare = vi.fn(async () => ({ routes: [], assertCurrent: () => undefined, release }));
+    const setup = await createSetup(7, { localMcpBridge: prepare, prepareLocalMcpBridge: prepare });
+    const source = context(setup.target, [], { backendInstanceGeneration: 7 });
+    await expect(setup.adapter.createSession(sessionInput(setup.target), {
+      ...source,
+      resolveModelWorkingContext: () => {
+        if (prepare.mock.calls.length > 0) throw new Error("The original configuration retired.");
+        return undefined;
+      }
+    })).rejects.toThrow("The original configuration retired.");
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(setup.fake.transport!.requests.some(request => request.method === "thread/start")).toBe(false);
+  });
+
   it("keeps ordered web Ask disabled until a real bounded owner permission and restores the profile after allowance", async () => {
     const setup = await createSetup(); setup.fake.reviewConfig["web_search"] = "cached";
     const policy = (effect: "ask" | "allow", generation = "1") => ({ generation, backendId: setup.adapter.id, targetId: setup.target.id, workspaceRoot: setup.target.workspaceRoot,
