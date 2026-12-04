@@ -155,6 +155,7 @@ describe("Desktop distribution", () => {
       .toEqual(expect.arrayContaining([
         expect.objectContaining({ from: "dist/orchestrator-runtime", filter: expect.arrayContaining([
           "!node_modules/**", "!**/*.test.*",
+          "!dist/linkspan-helper/**", "!dist/linkspan-runtime/**",
           expect.stringContaining("map,ts,tsx,cts,mts,proto,tsbuildinfo,c,cc,cpp")
         ]) }),
         expect.objectContaining({ from: "dist/orchestrator-runtime/node_modules",
@@ -162,6 +163,7 @@ describe("Desktop distribution", () => {
             "!**/{.env,.env.*,*.db,*.db-shm,*.db-wal,*.log}"]) })
       ]));
     expect(config.afterPack).toBe("scripts/audit-packaged.cjs");
+    expect(packagedAudit).toContain("await copyPreparedLinkspanRuntimes(context.packager.projectDir, runtimeRoot)");
     expect(config.afterSign).toBe("scripts/seal-windows-native-remote-desktop.cjs");
   });
 

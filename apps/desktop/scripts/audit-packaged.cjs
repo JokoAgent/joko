@@ -1,5 +1,5 @@
 const { createHash } = require("node:crypto");
-const { lstat, readFile, readdir, realpath } = require("node:fs/promises");
+const { cp, lstat, readFile, readdir, realpath } = require("node:fs/promises");
 const { createRequire } = require("node:module");
 const { basename, extname, isAbsolute, join, relative, resolve, sep } = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -95,6 +95,7 @@ module.exports = async function auditPackaged(context) {
     : resolve(context.appOutDir, "resources");
   const applicationRoot = resolve(resourcesRoot, "app");
   const runtimeRoot = resolve(resourcesRoot, "orchestrator-runtime");
+  await copyPreparedLinkspanRuntimes(context.packager.projectDir, runtimeRoot);
   const nativeVoiceShortcutRoot = resolve(resourcesRoot, "native-voice-shortcut");
   buildNativeGamepad({
     platform: context.electronPlatformName,
@@ -308,6 +309,23 @@ async function auditDedicatedHardwareSdkDirectory(
     directoryIntegrity: lock.directoryIntegrity,
     redistributionGrantId: lock.redistributionGrantId
   });
+}
+
+// electron-builder's Windows resource transformer signs every copied .exe by
+// default. Copy the prepared SDK and helpers after that pass so their provider
+// receipts continue to name the same bytes across packaging and startup.
+async function copyPreparedLinkspanRuntimes(projectDir, runtimeRoot) {
+  for (const name of ["linkspan-helper", "linkspan-runtime"]) {
+    const source = resolve(projectDir, "dist", "orchestrator-runtime", "dist", name);
+    try { await lstat(source); }
+    catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw error;
+    }
+    await auditRegularDistributionTree(source, "prepared Linkspan runtime", { forbidSourceDirectories: false });
+    const destination = join(runtimeRoot, "dist", name);
+    await cp(source, destination, { recursive: true, errorOnExist: true, force: false });
+  }
 }
 
 function isDedicatedHardwareSdkLock(value) {
