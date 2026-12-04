@@ -80,6 +80,8 @@ describe("FeishuApi", () => {
     const messageReply = vi.fn(async () => ({ code: 0, data: { message_id: "om_reply" } }));
     const fileCreate = vi.fn(async () => ({ file_key: "file_uploaded" }));
     const reactionCreate = vi.fn(async () => ({ code: 0 }));
+    const resourceGet = vi.fn(async () => ({ getReadableStream: () => Readable.from([new Uint8Array([1, 2, 3])]),
+      headers: { "content-type": "text/plain" } }));
     const client = {
       request: vi.fn(async () => ({
         code: 0,
@@ -94,10 +96,7 @@ describe("FeishuApi", () => {
           patch: vi.fn(async () => ({ code: 0 }))
         },
         messageResource: {
-          get: vi.fn(async () => ({
-            getReadableStream: () => Readable.from([new Uint8Array([1, 2, 3])]),
-            headers: { "content-type": "text/plain" }
-          }))
+          get: resourceGet
         },
         image: { create: vi.fn(async () => ({ image_key: "image_uploaded" })) },
         file: { create: fileCreate },
@@ -171,6 +170,8 @@ describe("FeishuApi", () => {
       fileName: "file_provider",
       mimeType: "text/plain"
     });
+    await expect(api.downloadAttachment({ messageId: "om_source", providerKey: "Evidence attachment", kind: "file", maximumBytes: 3 })).rejects.toBeDefined();
+    expect(resourceGet).toHaveBeenCalledExactlyOnceWith({ path: { message_id: "om_source", file_key: "file_provider" }, params: { type: "file" } });
     await api.addReaction("om_source", "DONE");
     expect(reactionCreate).toHaveBeenCalledWith({
       path: { message_id: "om_source" },

@@ -36,3 +36,14 @@ export function requiredFeishuIdentifier(value: string, label: string, maximum =
   }
   return normalized;
 }
+
+export function isFeishuPathSegment(value: string): boolean {
+  return value.length <= 512 && /^[A-Za-z0-9._-]+$/u.test(value) && value !== "." && value !== "..";
+}
+
+/** The SDK substitutes Path values into the URL template. Keep them to one segment. */
+export function feishuPathSegment(value: string, label: string): string {
+  const identifier = requiredFeishuIdentifier(value, label);
+  if (!isFeishuPathSegment(identifier)) throw new Error(`Feishu ${label} identifier is invalid.`);
+  return encodeURIComponent(identifier);
+}

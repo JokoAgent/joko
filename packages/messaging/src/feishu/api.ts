@@ -10,7 +10,7 @@ import {
   type MessagingReplyContext
 } from "../types.js";
 import { parseFeishuContent } from "./content.js";
-import { requiredFeishuIdentifier } from "./codec.js";
+import { feishuPathSegment, requiredFeishuIdentifier } from "./codec.js";
 import type { FeishuHistoryMessage, FeishuService } from "./model.js";
 import { buildFeishuMarkdownCard } from './cards.js';
 
@@ -100,8 +100,8 @@ export class FeishuApi implements FeishuApiPort {
       input.signal?.throwIfAborted();
       const response = await this.#client.im.v1.messageResource.get({
         path: {
-          message_id: requiredFeishuIdentifier(input.messageId, "message"),
-          file_key: requiredFeishuIdentifier(input.providerKey, "resource")
+          message_id: feishuPathSegment(input.messageId, "message"),
+          file_key: feishuPathSegment(input.providerKey, "resource")
         },
         params: { type: input.kind }
       });
@@ -122,7 +122,7 @@ export class FeishuApi implements FeishuApiPort {
     return this.#read(async () => {
       signal?.throwIfAborted();
       const response = await this.#client.im.v1.message.get({
-        path: { message_id: requiredFeishuIdentifier(messageId, "message") },
+        path: { message_id: feishuPathSegment(messageId, "message") },
         params: { user_id_type: "open_id", with_sender_name: true }
       });
       assertBusinessSuccess(response, "message lookup");
@@ -262,7 +262,7 @@ export class FeishuApi implements FeishuApiPort {
 
   async recallMessage(messageId: string, signal?: AbortSignal): Promise<void> {
     await this.#effect(async () => {
-      const result = await this.#client.im.v1.message.delete({ path: { message_id: requiredFeishuIdentifier(messageId, 'message') } });
+      const result = await this.#client.im.v1.message.delete({ path: { message_id: feishuPathSegment(messageId, 'message') } });
       assertBusinessSuccess(result, 'progress recall');
     }, signal);
   }
@@ -270,7 +270,7 @@ export class FeishuApi implements FeishuApiPort {
   async patchCard(messageId: string, card: unknown, signal?: AbortSignal): Promise<void> {
     await this.#effect(async () => {
       const response = await this.#client.im.v1.message.patch({
-        path: { message_id: requiredFeishuIdentifier(messageId, "message") },
+        path: { message_id: feishuPathSegment(messageId, "message") },
         data: { content: JSON.stringify(card) }
       });
       assertBusinessSuccess(response, "card update");
@@ -280,7 +280,7 @@ export class FeishuApi implements FeishuApiPort {
   async addReaction(messageId: string, emojiType: string, signal?: AbortSignal): Promise<void> {
     await this.#effect(async () => {
       const response = await this.#client.im.v1.messageReaction.create({
-        path: { message_id: requiredFeishuIdentifier(messageId, "message") },
+        path: { message_id: feishuPathSegment(messageId, "message") },
         data: { reaction_type: { emoji_type: requiredFeishuIdentifier(emojiType, "reaction", 64) } }
       });
       assertBusinessSuccess(response, "reaction");
@@ -305,7 +305,7 @@ export class FeishuApi implements FeishuApiPort {
           data: { receive_id: requiredFeishuIdentifier(address.providerConversationId, "conversation"), msg_type: messageType, content }
         })
         : await this.#client.im.v1.message.reply({
-          path: { message_id: requiredFeishuIdentifier(replyTarget, "reply message") },
+          path: { message_id: feishuPathSegment(replyTarget, "reply message") },
           data: { msg_type: messageType, content, reply_in_thread: address.providerThreadId !== null }
         });
       assertBusinessSuccess(response, "message delivery");
