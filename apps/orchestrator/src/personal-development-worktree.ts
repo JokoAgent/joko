@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
 
 import { PersonalDevelopmentError, type DevelopmentWorktreeAuthority, type DevelopmentWorktreeLease } from "@joko/personal-development";
 import type { OperationalStore } from "@joko/store";
 import { acquireWorktreeSourceUse, releaseRetiredWorktreeSourceUse, type WorktreeSourceUse, type WorktreeSourceUseReceipt } from "@joko/worktree";
 
-import { PERSONAL_DEVELOPMENT_SCOPE, readPersonalDevelopmentPurpose, samePersonalWorktree, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
+import { PERSONAL_DEVELOPMENT_SCOPE, readPersonalDevelopmentPurpose, samePersonalPath, samePersonalWorktree, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 
 interface PersonalSourceUse {
@@ -13,8 +12,6 @@ interface PersonalSourceUse {
   readonly receipt: WorktreeSourceUseReceipt; readonly status: "prepared" | "active" | "unknown";
 }
 const useKey = (ownerId: string, id: string) => `source-use:${ownerId}:${id}`;
-const samePath = (left: string, right: string) => process.platform === "win32"
-  ? resolve(left).toLowerCase() === resolve(right).toLowerCase() : resolve(left) === resolve(right);
 
 /** Adopts only the checkout already created by the durable visible Session.
  * Neither model arguments nor the package's managed source path grant access. */
@@ -37,7 +34,7 @@ export function createPersonalDevelopmentWorktreeAuthority(options: {
       || session.descriptor.deletedAt !== undefined || session.descriptor.archived
       || session.descriptor.remoteWorkspace !== undefined || purpose.targetId !== target.descriptor.id
       || purpose.targetRevision !== target.revision.toString() || !target.descriptor.trusted
-      || target.descriptor.remoteWorkspace !== undefined || resolve(target.descriptor.workspaceRoot) !== resolve(options.sourceRoot)
+      || target.descriptor.remoteWorkspace !== undefined || !samePersonalPath(target.descriptor.workspaceRoot, options.sourceRoot)
       || purpose.backendId !== session.descriptor.backendId
       || purpose.binding.opaqueRef !== session.descriptor.binding.opaqueRef
       || purpose.binding.nativeSessionId !== session.descriptor.binding.nativeSessionId
@@ -77,7 +74,7 @@ export function createPersonalDevelopmentWorktreeAuthority(options: {
       const value = setting.value as PersonalSourceUse;
       if (value?.format !== 1 || value.ownerId !== options.ownerId || typeof value.operationId !== "string"
         || value.lease === undefined || value.receipt === undefined || value.receipt.format !== 1
-        || value.receipt.entryId !== value.lease.leaseId || !samePath(value.receipt.projectRoot, value.lease.path)
+        || value.receipt.entryId !== value.lease.leaseId || !samePersonalPath(value.receipt.projectRoot, value.lease.path)
         || useKey(options.ownerId, value.receipt.id) !== setting.key || !["prepared", "active", "unknown"].includes(value.status)) {
         throw new PersonalDevelopmentError("STATE_INVALID");
       }
@@ -86,7 +83,7 @@ export function createPersonalDevelopmentWorktreeAuthority(options: {
   return {
     acquire: async input => {
       input.signal.throwIfAborted();
-      if (resolve(input.repositoryRoot) !== resolve(options.sourceRoot) || input.sourceRef !== "joko-personal") {
+      if (!samePersonalPath(input.repositoryRoot, options.sourceRoot) || input.sourceRef !== "joko-personal") {
         throw new PersonalDevelopmentError("OWNER_CHANGED");
       }
       const purpose = readPersonalDevelopmentPurpose(options.store, input.sessionId);
@@ -111,7 +108,7 @@ export function createPersonalDevelopmentWorktreeAuthority(options: {
       try {
         use = await acquireWorktreeSourceUse(lease.path, ownerId, controller, { id });
         if (use.receipt === undefined || use.receipt.id !== id || use.receipt.entryId !== lease.leaseId
-          || use.receipt.ownerId !== ownerId || !samePath(use.receipt.projectRoot, lease.path)) throw new PersonalDevelopmentError("OWNER_CHANGED");
+          || use.receipt.ownerId !== ownerId || !samePersonalPath(use.receipt.projectRoot, lease.path)) throw new PersonalDevelopmentError("OWNER_CHANGED");
         record = { ...record, receipt: use.receipt, status: "active" }; saveUse(record);
         await use.verify(); await assertCurrent(lease);
         const value = await run();
@@ -139,7 +136,7 @@ export function createPersonalDevelopmentWorktreeAuthority(options: {
           // The supervisor verified the original command's retirement. Its
           // source-use receipt still belongs to that checkout across a Backend restart.
           const { binding } = boundOwner(record.lease);
-          if (!samePath(binding.path, record.lease.path) || binding.branch !== record.lease.branch || binding.sourceCommit !== record.lease.baseCommit) {
+          if (!samePersonalPath(binding.path, record.lease.path) || binding.branch !== record.lease.branch || binding.sourceCommit !== record.lease.baseCommit) {
             throw new PersonalDevelopmentError("OWNER_CHANGED");
           }
           await releaseRetiredWorktreeSourceUse(record.receipt);

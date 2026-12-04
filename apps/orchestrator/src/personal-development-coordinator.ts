@@ -10,7 +10,7 @@ import type { DevelopmentDoctorEnvironment, DevelopmentDoctorRun } from "./perso
 import type { DevelopmentOperation } from "@joko/personal-development";
 import { PersonalDevelopmentMergeCoordinator, type PersonalMergeOperation, type PersonalMergeSession } from "./personal-development-merge.js";
 import { PERSONAL_DEVELOPMENT_PURPOSE_KEY, PERSONAL_DEVELOPMENT_SCOPE, readPersonalDevelopmentPurpose,
-  savePersonalDevelopmentPurpose, samePersonalWorktree, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
+  savePersonalDevelopmentPurpose, samePersonalPath, samePersonalWorktree, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import type { CreateServiceSessionInput, SessionHost } from "./session-host.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 
@@ -43,7 +43,6 @@ export interface PersonalDevelopmentView {
   readonly environmentOperations?: readonly DevelopmentOperation[];
 }
 
-const taskKey = (id: string) => `task:${id}`;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const operationKey = (kind: string, id: string) => `${kind}-${digest(id).slice(0, 40)}`;
 const invalid = () => new PersonalDevelopmentError("INVALID_ARGUMENT");
@@ -91,6 +90,7 @@ export class PersonalDevelopmentCoordinator {
 
   async initialize(): Promise<void> {
     await this.#owner.initialize();
+    this.#migrateTaskIntents();
     const sequence = this.#store.findSetting("service", PERSONAL_DEVELOPMENT_SCOPE, `sequence:${this.ownerId}`)?.value;
     if (sequence !== undefined && (!Number.isSafeInteger(sequence) || Number(sequence) < 0)) throw new PersonalDevelopmentError("STATE_INVALID");
     this.#generation = Number(sequence ?? 0);
@@ -157,21 +157,37 @@ export class PersonalDevelopmentCoordinator {
     const view = this.snapshot(); for (const listener of this.#listeners) listener(view);
   }
   #intents(): readonly PersonalTaskIntent[] {
-    return this.#store.listSettings("service", PERSONAL_DEVELOPMENT_SCOPE)
-      .filter(setting => setting.key.startsWith("task:"))
+    return this.#store.listSettingsByKeyPrefix("service", PERSONAL_DEVELOPMENT_SCOPE, `task:${this.ownerId}:`)
       .map(setting => {
         const value = setting.value as PersonalTaskIntent;
-        if (value?.format !== 1 || value.ownerId !== this.ownerId || taskKey(value.taskId) !== setting.key
+        if (value?.format !== 1 || value.ownerId !== this.ownerId || this.#taskKey(value.taskId) !== setting.key
           || !value.input || !["running", "succeeded", "failed", "unknown", "ended", "cancelled"].includes(value.status)) throw new PersonalDevelopmentError("STATE_INVALID");
         return value;
       });
+  }
+  #taskKey(taskId: string): string { return `task:${this.ownerId}:${taskId}`; }
+  #migrateTaskIntents(): void {
+    const legacy = this.#store.listSettingsByKeyPrefix("service", PERSONAL_DEVELOPMENT_SCOPE, "task:").filter(setting => {
+      const intent = setting.value as PersonalTaskIntent;
+      return intent?.ownerId === this.ownerId && setting.key === `task:${intent.taskId}`;
+    });
+    if (!legacy.length) return;
+    this.#store.transaction(store => {
+      for (const setting of legacy) {
+        const intent = setting.value as PersonalTaskIntent, key = this.#taskKey(intent.taskId);
+        const saved = store.findSetting<PersonalTaskIntent>("service", PERSONAL_DEVELOPMENT_SCOPE, key);
+        if (!saved) store.setSetting("service", PERSONAL_DEVELOPMENT_SCOPE, key, intent);
+        else if (saved.value.requestHash !== intent.requestHash) throw new PersonalDevelopmentError("STATE_INVALID");
+        store.deleteSetting("service", PERSONAL_DEVELOPMENT_SCOPE, setting.key);
+      }
+    });
   }
   #intent(taskId: string): PersonalTaskIntent {
     const value = this.#intents().find(intent => intent.taskId === personalDevelopmentIdentity(taskId));
     if (!value) throw invalid(); return value;
   }
   #saveIntent(intent: PersonalTaskIntent): void {
-    this.#store.setSetting("service", PERSONAL_DEVELOPMENT_SCOPE, taskKey(intent.taskId), JSON.parse(JSON.stringify(intent)) as PersonalTaskIntent); this.#publish();
+    this.#store.setSetting("service", PERSONAL_DEVELOPMENT_SCOPE, this.#taskKey(intent.taskId), JSON.parse(JSON.stringify(intent)) as PersonalTaskIntent); this.#publish();
   }
 
   /** Resolves once the Owner has published durable admission, never after the
@@ -192,7 +208,7 @@ export class PersonalDevelopmentCoordinator {
   cancel(operationId: string): boolean {
     if (this.#closed) throw new PersonalDevelopmentError("OWNER_CHANGED"); personalDevelopmentIdentity(operationId);
     if (this.#doctorReports?.cancelSettingsEnvironment?.(operationId)) return true;
-    const intent = this.#intents().find(task => task.operationId === operationId && task.status === "running");
+    const intent = this.#intents().find(task => (task.operationId === operationId || task.preparationOperationId === operationId) && task.status === "running");
     if (intent !== undefined) {
       this.#saveIntent({ ...intent, cancelRequested: true });
       if (intent.preparationOperationId !== undefined) this.#owner.cancel(intent.preparationOperationId);
@@ -205,7 +221,7 @@ export class PersonalDevelopmentCoordinator {
     this.#assertAvailable(); personalDevelopmentIdentity(input.operationId);
     if (!input.request.trim() || input.request.length > 4_000 || !input.title.trim() || input.title.length > 200) throw invalid();
     const selected = this.#store.getTarget(input.targetId);
-    if (!selected.descriptor.trusted || selected.descriptor.remoteWorkspace !== undefined) throw new PersonalDevelopmentError("OWNER_CHANGED");
+    if (!selected.descriptor.trusted || isTargetDeleted(selected) || selected.descriptor.remoteWorkspace !== undefined) throw new PersonalDevelopmentError("OWNER_CHANGED");
     const origin = input.originSessionId ? this.#store.getSession(input.originSessionId) : undefined;
     if (origin !== undefined && (origin.descriptor.archived || origin.descriptor.deletedAt !== undefined || origin.descriptor.remoteWorkspace !== undefined)) throw new PersonalDevelopmentError("OWNER_CHANGED");
     const route = origin === undefined ? undefined : this.#host.getSessionRuntimeControl(origin.descriptor.id).effective;
@@ -236,7 +252,8 @@ export class PersonalDevelopmentCoordinator {
   async #prepareTask(initial: PersonalTaskIntent, backendId: string, preparationOperationId = operationKey("personal-prepare", initial.operationId)): Promise<void> {
     const assertScope = () => {
       this.#assertAvailable(); const live = this.#intent(initial.taskId);
-      if (live.requestHash !== initial.requestHash || live.ownerId !== this.ownerId || live.status !== "running") throw new PersonalDevelopmentError("OWNER_CHANGED");
+      if (live.requestHash !== initial.requestHash || live.ownerId !== this.ownerId || live.status !== "running"
+        || live.preparationOperationId !== undefined && live.preparationOperationId !== preparationOperationId) throw new PersonalDevelopmentError("OWNER_CHANGED");
       if (live.cancelRequested === true) throw new PersonalDevelopmentError("CANCELLED");
       if (initial.input.originSessionId !== undefined) {
         const origin = this.#store.getSession(initial.input.originSessionId).descriptor;
@@ -249,7 +266,7 @@ export class PersonalDevelopmentCoordinator {
       { kind: "personal_development", ownerId: this.ownerId });
     else if (isTargetDeleted(existing) || metadata?.kind !== "personal_development" || metadata.ownerId !== this.ownerId
       || !existing.descriptor.trusted || !existing.descriptor.managed || existing.descriptor.remoteWorkspace !== undefined
-      || resolve(existing.descriptor.workspaceRoot) !== resolve(this.sourceRoot)) throw new PersonalDevelopmentError("OWNER_CHANGED");
+      || !samePersonalPath(existing.descriptor.workspaceRoot, this.sourceRoot)) throw new PersonalDevelopmentError("OWNER_CHANGED");
     assertScope(); const target = this.#store.getTarget(initial.sourceTargetId);
     const input = initial.input;
     const hooks: Pick<CreateServiceSessionInput, "onPreparing" | "onAdmitted"> = {
@@ -264,7 +281,7 @@ export class PersonalDevelopmentCoordinator {
         assertScope(); const purpose = readPersonalDevelopmentPurpose(store, session.descriptor.id);
         const binding = session.descriptor.worktree;
         if (purpose?.taskId !== initial.taskId || purpose.phase !== "creating" || binding === undefined || binding.remote !== undefined
-          || resolve(binding.repositoryRoot) !== resolve(this.sourceRoot) || binding.sourceRef !== "joko-personal"
+          || !samePersonalPath(binding.repositoryRoot, this.sourceRoot) || binding.sourceRef !== "joko-personal"
           || store.getTarget(target.descriptor.id).revision !== target.revision) throw new PersonalDevelopmentError("OWNER_CHANGED");
         savePersonalDevelopmentPurpose(store, { ...purpose, phase: "adopted", binding: session.descriptor.binding, worktree: binding });
       }
@@ -277,6 +294,7 @@ export class PersonalDevelopmentCoordinator {
       assertServiceScope: assertScope, ...hooks });
     const intent = { ...this.#intent(initial.taskId), sessionId: created.value.sessionId, stage: "preparing-dependencies", preparationOperationId };
     this.#saveIntent(intent);
+    assertScope();
     await this.#owner.prepareTask({ taskId: intent.taskId, sessionId: created.value.sessionId, request: input.request,
       title: input.title, operationId: preparationOperationId });
     assertScope(); const purpose = this.#purpose(intent.taskId);
@@ -445,7 +463,8 @@ export class PersonalDevelopmentCoordinator {
           await this.#prepareTask(this.#intent(input.taskId), purpose.backendId, input.operationId);
           return { operationId: input.operationId, value: input.taskId, replayed: false };
         } catch (error) {
-          this.#saveIntent({ ...this.#intent(input.taskId), status: error instanceof PersonalDevelopmentError && error.code !== "PROCESS_UNKNOWN" ? "failed" : "unknown",
+          this.#saveIntent({ ...this.#intent(input.taskId), status: error instanceof PersonalDevelopmentError && error.code === "CANCELLED" ? "cancelled"
+            : error instanceof PersonalDevelopmentError && error.code !== "PROCESS_UNKNOWN" ? "failed" : "unknown",
             stage: "preparation-failed", error: error instanceof PersonalDevelopmentError ? error.code : "PROCESS_UNKNOWN" });
           throw error;
         }
@@ -482,10 +501,12 @@ export class PersonalDevelopmentCoordinator {
       return admission;
     }
     const endingOperationId = operationKey("personal-end", input.taskId);
-    savePersonalDevelopmentPurpose(this.#store, { ...purpose, editing: "ending", completion: undefined, endingOperationId });
-    const cleanup = this.#store.findSessionLifecycleCleanup(endingOperationId)
-      ?? this.#store.prepareSessionLifecycleCleanup({ operationId: endingOperationId, sessionId: purpose.sessionId,
+    const cleanup = this.#store.transaction(store => {
+      const cleanup = store.prepareSessionLifecycleCleanup({ operationId: endingOperationId, sessionId: purpose.sessionId,
         disposition: "archive", releaseWorktree: true });
+      if (cleanup.state === "pending") savePersonalDevelopmentPurpose(store, { ...purpose, editing: "ending", completion: undefined, endingOperationId });
+      return cleanup;
+    });
     if (cleanup.state === "completed") return input.operationId;
     return this.admit(input.operationId, async () => {
       try {

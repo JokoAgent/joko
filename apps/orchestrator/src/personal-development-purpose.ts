@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import type { NativeSessionBinding, SessionWorktreeBinding } from "@joko/core";
 import { operationBodyHash, StoreError, type OperationalStore, type StoredTarget } from "@joko/store";
 
@@ -79,6 +80,11 @@ export function assertPersonalDevelopmentInput(store: OperationalStore, sessionI
   if (purpose.phase !== "adopted" || purpose.editing !== "editing") {
     throw new StoreError("Continue the personal task after its preparation, completion, test or build finishes.");
   }
+}
+
+export function samePersonalPath(left: string, right: string): boolean {
+  const a = resolve(left), b = resolve(right);
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 export function samePersonalWorktree(left: SessionWorktreeBinding, right: SessionWorktreeBinding): boolean {
