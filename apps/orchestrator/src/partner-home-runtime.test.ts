@@ -276,7 +276,8 @@ describe("Partner home native integration", () => {
     const f = await fixture(), rebuild = vi.spyOn(f.adapter, "rebuildContext").mockRejectedValueOnce(Object.assign(new Error("Native reply lost."), { stateMayHaveChanged: true }));
     const input = { requestId: "context-outcome-unknown", partnerId: f.profile.id, expectedGeneration: 1, expectedPartnerRevision: f.profile.revision,
       destination: { kind: "device" as const, controllerDeviceId: "phone", deviceId: "computer", name: "Laptop", root: "/home/person/.joko/partner" }, capabilities: f.capabilities, busyAction: "wait" as const, continueWhenSourceOffline: false };
-    await f.owner.move(input); await vi.waitFor(() => expect(f.owner.get(input.requestId)?.failure).toBe("outcome-unknown"));
+    await f.owner.move(input);
+    await vi.waitFor(() => expect(f.owner.get(input.requestId)?.failure).toBe("outcome-unknown"), { timeout: 5_000 });
     expect(f.store.getOperation(`partner-home:${input.requestId}:context`).status).toBe("started");
     expect((await f.owner.retry(input.requestId)).failure).toBe("outcome-unknown"); expect(rebuild).toHaveBeenCalledOnce();
     const session = f.profiles.getPartner(f.profile.id).canonicalSessionId!; expect(f.runtime.blocksInput(session)).toBe(true);

@@ -346,7 +346,7 @@ mounted("discovers a selected missing Git source, restores only its add-source r
     await preview(); const plugins = settings.getByRole("region", { name: "Global plugins" });
     await plugins.getByRole("button", { name: "Review plugin" }).click(); await plugins.getByRole("button", { name: "Install", exact: true }).waitFor();
     expect(requests).toHaveLength(1); await plugins.getByRole("button", { name: "Install", exact: true }).click();
-    await expect.poll(() => plugins.innerText()).toContain("The receiving node confirmed the requested setting");
+    await plugins.getByText(widget + " · The receiving node confirmed the requested setting.", { exact: true }).waitFor();
     expect(requests.map(op => op.mutation?.payload.case)).toEqual(["addExtensionSource", "adoptExtensionPackage"]);
     const receiving = destination.clients(to.authKey).extension;
     expect((await receiving.listSetupExtensionPackages({})).packages[0]).toMatchObject({ packageName: widget, enabled: false, gitMarketName: market });

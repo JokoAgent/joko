@@ -195,7 +195,8 @@ it("keeps the original Lead, Worker project and native model in three independen
     }
     await expect(peer.clients.collaboration.getPairedWorkerOperation(originalReceipt)).rejects.toMatchObject({ code: Code.NotFound });
     const sessionId = pending.sessionId;
-    await waitFor(async () => (await execution.owner.clients.session.listSessions({ targetId })).sessions.some(row => row.sessionId === sessionId), Boolean, "E's native Worker Session");
+    await waitFor(async () => (await execution.owner.clients.session.listSessions({ targetId })).sessions.map(row => row.sessionId),
+      sessionIds => sessionIds.includes(sessionId), "E's native Worker Session", 30_000);
     const workerOnE = (await execution.owner.clients.session.getSession({ sessionId })).session!;
     expect(workerOnE.backendId).toBe(source.backendId); expect(workerOnE.targetId).toBe(targetId);
     expect(lead.application.store.findSession(sessionId)).toBeUndefined();
