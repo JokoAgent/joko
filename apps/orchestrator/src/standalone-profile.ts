@@ -63,7 +63,7 @@ async function readProfileDocument(file: string): Promise<JsonValue> {
 
 async function resolveStandaloneProfileFile(file: string, model?: string, credentialReferenceId = "", backend?: string,
   bundleDirectory?: string, lockedFileSha256?: string) {
-  const raw = await readStandaloneInputBytes(file);
+  const raw = await readStandaloneInputBytes(file, dirname(file), { exactPath: true });
   const profileFileSha256 = createHash("sha256").update(raw).digest("hex");
   if (lockedFileSha256 !== undefined && lockedFileSha256 !== profileFileSha256) {
     throw new Error("The standalone profile file differs from profile.lock.json.");
@@ -77,8 +77,9 @@ async function resolveStandaloneProfileFile(file: string, model?: string, creden
 }
 
 export async function readStandaloneProfile(file: string, model?: string, credentialReferenceId = "", backend?: string, bundleDirectory?: string) {
-  const frozen = await readStandaloneProfileLock(file);
-  const selected = await resolveStandaloneProfileFile(file, model, credentialReferenceId, backend, bundleDirectory, frozen?.lock.profileFileSha256);
+  const canonicalProfile = await realpath(file);
+  const frozen = await readStandaloneProfileLock(canonicalProfile);
+  const selected = await resolveStandaloneProfileFile(canonicalProfile, model, credentialReferenceId, backend, bundleDirectory, frozen?.lock.profileFileSha256);
   if (!frozen) return { ...selected, profileLockDigest: undefined };
   const evidence = await profileLockEvidence(selected);
   assertStandaloneProfileLock(frozen.lock, evidence);
@@ -368,9 +369,10 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
     if (values.help) { process.stdout.write(freezeUsage + "\n"); return; }
     if (!values.profile) throw new Error(freezeUsage);
     requireStandalonePlatform();
-    const selected = await resolveStandaloneProfileFile(values.profile, undefined, "", values.backend, values["bundle-dir"]);
+    const canonicalProfile = await realpath(values.profile);
+    const selected = await resolveStandaloneProfileFile(canonicalProfile, undefined, "", values.backend, values["bundle-dir"]);
     const evidence = await profileLockEvidence(selected);
-    const profileLockDigest = await freezeStandaloneProfileLock(values.profile, evidence);
+    const profileLockDigest = await freezeStandaloneProfileLock(canonicalProfile, evidence);
     process.stdout.write(JSON.stringify({ ok: true, profileDigest: evidence.profileDigest, profileLockDigest, agentVersions: evidence.agentVersions }) + "\n");
     return;
   }
