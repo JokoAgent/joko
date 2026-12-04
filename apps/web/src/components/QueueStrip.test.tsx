@@ -58,6 +58,23 @@ it("reopens an accepted prompt for editing while immediate steer is unavailable"
   expect(f.button("queue.edit").disabled).toBe(false);
   expect(f.controller.steerQueueItemNow).not.toHaveBeenCalled();
 });
+it.each([false, true])("reads the live item after acquiring its edit lock (removed=%s)", async removed => {
+  const f = await fixture();
+  let grant!: () => void;
+  f.controller.setQueueItemEditLock.mockReturnValueOnce(new Promise<void>(resolve => { grant = resolve; }));
+  await act(async () => f.button("queue.edit").click());
+  const newer = { ...initial[0]!, text: "Current queued text", revision: 2n };
+  await f.render(removed ? [initial[1]!] : [newer, initial[1]!]);
+  await act(async () => grant());
+  const token = f.controller.setQueueItemEditLock.mock.calls[0]![1];
+  if (removed) {
+    expect(f.host.querySelector("textarea")).toBeNull();
+    expect(f.controller.setQueueItemEditLock).toHaveBeenLastCalledWith(newer.id, token, false);
+  } else {
+    expect(f.row().querySelector("textarea")?.value).toBe(newer.text);
+    expect(f.controller.setQueueItemEditLock).toHaveBeenCalledExactlyOnceWith(newer.id, token, true);
+  }
+});
 it("steers a sole eligible input with the row lock and declines ambiguous, foreign, edited, or pending input", async () => {
   const f = await fixture();
   expect(f.actions.current?.steerSole()).toBe(false);
