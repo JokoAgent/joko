@@ -217,7 +217,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-goal-manager.test.ts src/collaboration-peer-catalog.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-worker-workspace.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-sharing-host.test.ts
-          pnpm --filter @joko/store exec vitest run --reporter=verbose src/task-share-store.test.ts
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/task-share-store.test.ts src/partner-network-plans.test.ts src/partner-network-store.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-sharing.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/paired-worker.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/collaboration.e2e.test.ts -t 'uses the installed native (Worker|Lead)'
@@ -578,9 +578,13 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/transport.test.ts
-          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/remote-manager.test.ts
-          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'starts hosted subscription discovery'
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/remote-manager.test.ts src/sdk-runtime.process-owner.test.ts
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'starts hosted subscription discovery|settles a completed workflow|globally stops an awaiting workflow'
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/transport.test.ts src/runtime-process.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/provider-sharing-store.test.ts
+      - name: Verify managed Personal Development tasks and terminal authority
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/personal-development-coordinator.test.ts src/terminal-connect-service.test.ts src/worktree-branch-sync-service.test.ts
       - name: Verify document publication after a workspace or external grant changes
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts -t 'publishes only to the exact approved directory|preserves the workspace document'
@@ -929,6 +933,14 @@ jobs:
           test -n "$JOKO_CODEX_HOSTED_TEST_BINARY"
           pnpm --filter @joko/e2e exec vitest run src/partner-import.e2e.test.ts -t 'published Codex|bundled Claude SDK' 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/codex-partner-import.log"
 
+      - name: Verify original Codex task retention and native compaction
+        if: ${{ matrix.workload == 'product' && !cancelled() && runner.os == 'Linux' && steps.codex_native.outcome == 'success' && steps.codex_sandbox.outcome == 'success' }}
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          test -x "$JOKO_CODEX_HOSTED_TEST_BINARY"
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/portable-import-retention.e2e.test.ts src/model-compaction-native.e2e.test.ts
+
       - name: Upload the published Codex and bundled Claude Agent import results
         if: ${{ always() && (steps.codex_partner_import.outcome == 'success' || steps.codex_partner_import.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
@@ -1012,6 +1024,11 @@ jobs:
         env:
           XDG_SESSION_TYPE: x11
           WAYLAND_DISPLAY: ""
+
+      - name: Verify the native Personal Development command host
+        if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' }}
+        timeout-minutes: 5
+        run: pnpm --filter @joko/personal-development test:command-host
 
       - name: Run workspace package tests (Windows/macOS)
         id: workspace_packages_desktop
@@ -1109,12 +1126,20 @@ jobs:
           retention-days: 3
 
       - name: Verify the message catalog and prepare the pseudo locale for layout checks
-        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.browser.outcome == 'success' && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.chromium_sandbox.outcome == 'success' && (matrix.workload == 'browser-regressions' || matrix.workload == 'product') }}
         shell: bash
         run: |
           pnpm --filter @joko/web exec vitest run src/i18n/catalog.test.ts
           pnpm --filter @joko/web exec vite build --mode test --outDir "$RUNNER_TEMP/joko-web-test-locale" --sourcemap false
           echo "JOKO_TEST_LOCALE_WEB_DIR=$RUNNER_TEMP/joko-web-test-locale" >> "$GITHUB_ENV"
+
+      - name: Verify the expanded pseudo locale in the production pairing view
+        if: ${{ matrix.workload == 'product' && !cancelled() && runner.os == 'Linux' && steps.chromium_sandbox.outcome == 'success' }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          test -f "$JOKO_TEST_LOCALE_WEB_DIR/index.html"
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/connection-layout-mounted-browser.e2e.test.ts -t 'en-XA'
 
       - name: Check pairing layouts, theme changes and the docked input queue in Chromium
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.browser.outcome == 'success' }}
@@ -1355,6 +1380,9 @@ jobs:
         run: |
           pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/standalone-web-cli.e2e.test.ts \
             -t '^(?!.*pairs the production Web with an independent CLI)' 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/standalone-cli.log"
+          if [ "$RUNNER_OS" = Linux ]; then
+            pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/standalone-keyless.e2e.test.ts 2>&1 | tee -a "$RUNNER_TEMP/joko-ci-logs/standalone-cli.log"
+          fi
 
       - name: Upload a failed standalone check before Desktop packaging
         if: ${{ matrix.workload == 'product' && !cancelled() && (steps.standalone_web.outcome == 'failure' || steps.standalone_cli.outcome == 'failure') }}
@@ -1426,7 +1454,7 @@ jobs:
           export JOKO_PACKAGED_DESKTOP_EXECUTABLE="$packaged_executable"
           packaged_files=(src/real-pi-compaction-packaged-desktop.e2e.test.ts src/settings-packaged-desktop.e2e.test.ts)
           if [[ "$RUNNER_OS" == 'Windows' ]]; then
-            packaged_files+=(src/message-search-packaged-desktop.e2e.test.ts src/document-tools-packaged-desktop.e2e.test.ts)
+            packaged_files+=(src/message-search-packaged-desktop.e2e.test.ts src/document-tools-packaged-desktop.e2e.test.ts src/permission-packaged-desktop.e2e.test.ts)
           fi
           if [[ "$RUNNER_OS" == 'Linux' ]]; then
             export XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY='' JOKO_DESKTOP_SMOKE_NO_SANDBOX=1
