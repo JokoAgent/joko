@@ -24,6 +24,51 @@ afterEach(async () => {
 });
 
 describe("SkillMarketSyncManager", () => {
+  it("keeps both durable sync results when another Skill commits during the first installation", async () => {
+    const f = await createFixture();
+    const sourceRoot = await writeMarket(f.root, "parallel-sync", [
+      { slug: "writer", version: "1.0.0", content: "Writer one.\n" },
+      { slug: "reviewer", version: "1.0.0", content: "Reviewer one.\n" }
+    ]);
+    const source = await f.market.add({ kind: "local", path: sourceRoot }, 0n);
+    const writer = await installCurrent(f, source.id, "writer", GLOBAL_TARGET, "install-writer");
+    const reviewer = await installCurrent(f, source.id, "reviewer", GLOBAL_TARGET, "install-reviewer");
+    const writerPolicy = await f.sync.enable({ resourceId: writer.id, expectedResourceVersion: writer.versionNumber, target: GLOBAL_TARGET });
+    const reviewerPolicy = await f.sync.enable({ resourceId: reviewer.id, expectedResourceVersion: reviewer.versionNumber, target: GLOBAL_TARGET });
+    await writeMarket(f.root, "parallel-sync", [
+      { slug: "writer", version: "2.0.0", content: "Writer two.\n" },
+      { slug: "reviewer", version: "2.0.0", content: "Reviewer two.\n" }
+    ], sourceRoot);
+    await f.market.refresh(source.id, source.revision);
+    let markEntered!: () => void, allowCommit!: () => void;
+    const entered = new Promise<void>(resolve => { markEntered = resolve; });
+    const hold = new Promise<void>(resolve => { allowCommit = resolve; });
+    const prepare = f.market.prepareInstall.bind(f.market);
+    const gate = vi.spyOn(f.market, "prepareInstall").mockImplementation(async input => {
+      const prepared = await prepare(input);
+      if (prepared.mutation.value.id !== writer.id) return prepared;
+      return { ...prepared, complete: async <T>(completion: (finalize: (store: OperationalStore) => void) => T): Promise<T> => {
+        markEntered(); await hold; return prepared.complete(completion);
+      } };
+    });
+    const first = await f.sync.enqueue(writer.id, writerPolicy.revision);
+    f.sync.begin(first.id);
+    try {
+      await entered;
+      const second = await f.sync.enqueue(reviewer.id, reviewerPolicy.revision);
+      f.sync.begin(second.id);
+      await expect(f.sync.wait(second.id)).resolves.toMatchObject({ state: "succeeded", outcome: "UPDATED" });
+      allowCommit();
+      await expect(f.sync.wait(first.id)).resolves.toMatchObject({ state: "succeeded", outcome: "UPDATED" });
+      expect(f.sync.getPolicy(reviewer.id).baseline.installedVersion).toBe("2.0.0");
+      expect(f.store.getSetting("service", "orchestrator", "skill_market_sync").value).toMatchObject({
+        policies: expect.arrayContaining([writer, reviewer].map(resource => expect.objectContaining({ resourceId: resource.id,
+          baseline: expect.objectContaining({ installedVersion: "2.0.0" }) }))),
+        jobs: expect.arrayContaining([first, second].map(job => expect.objectContaining({ id: job.id, state: "succeeded" })))
+      });
+    } finally { allowCommit(); gate.mockRestore(); }
+  });
+
   it("adopts only a semantic upgrade, preserves a later enable choice, and blocks downgrade", async () => {
     const onResourceCommitted = vi.fn(async () => undefined);
     const fixture = await createFixture({ onResourceCommitted });
@@ -234,10 +279,13 @@ describe("SkillMarketSyncManager", () => {
 
   it("terminates sync in the same exact Local Skill removal transaction and rolls both back together", async () => {
     const fixture = await createFixture();
-    const sourceRoot = await writeMarket(fixture.root, "remove", [{ slug: "writer", version: "1.0.0", content: "One.\n" }]);
+    const sourceRoot = await writeMarket(fixture.root, "remove", [
+      { slug: "writer", version: "1.0.0", content: "One.\n" }, { slug: "reviewer", version: "1.0.0", content: "Review.\n" }
+    ]);
     const source = await fixture.market.add({ kind: "local", path: sourceRoot }, 0n);
     const installed = await installCurrent(fixture, source.id, "writer", GLOBAL_TARGET, "install-remove");
-    await fixture.sync.enable({ resourceId: installed.id, expectedResourceVersion: installed.versionNumber, target: GLOBAL_TARGET });
+    const reviewer = await installCurrent(fixture, source.id, "reviewer", GLOBAL_TARGET, "install-retained");
+    const policy = await fixture.sync.enable({ resourceId: installed.id, expectedResourceVersion: installed.versionNumber, target: GLOBAL_TARGET });
     const skills = new SkillManager({
       store: fixture.store,
       resources: fixture.resources,
@@ -252,21 +300,34 @@ describe("SkillMarketSyncManager", () => {
       sessionId: detail.sessionId,
       confirmation: "writer"
     });
+    const lateJob = await fixture.sync.enqueue(installed.id, policy.revision);
+    await fixture.sync.enable({ resourceId: reviewer.id, expectedResourceVersion: reviewer.versionNumber, target: GLOBAL_TARGET });
     await expect(skills.completePreparedMutation(rejected, (finalize) => fixture.store.transaction((store) => {
       finalize(store);
       throw new Error("reject combined removal");
     }))).rejects.toThrow(/reject combined removal/u);
     expect(fixture.resources.get(installed.id).state).toBe("installed");
     expect(fixture.sync.getPolicy(installed.id)).toMatchObject({ enabled: true });
+    expect(fixture.sync.getJob(lateJob.id).state).toBe("queued");
+    await fixture.sync.cancel(lateJob.id, lateJob.revision);
 
     const accepted = await skills.prepareDelete({
       connectionId: "connection-remove",
       sessionId: detail.sessionId,
       confirmation: "writer"
     });
+    const lateCancellation = await fixture.sync.enqueue(installed.id, policy.revision);
+    const unrelated = await fixture.sync.enqueue(reviewer.id, fixture.sync.getPolicy(reviewer.id).revision);
     await skills.completePreparedMutation(accepted, (finalize) => fixture.store.transaction((store) => finalize(store)));
     expect(fixture.resources.get(installed.id).state).toBe("removed");
     expect(fixture.sync.getPolicy(installed.id)).toMatchObject({ enabled: false, disabledReason: "resource_removed" });
+    expect(fixture.sync.getJob(lateCancellation.id).state).toBe("cancelled");
+    expect(fixture.sync.getJob(unrelated.id).state).toBe("queued");
+    expect(fixture.store.getSetting("service", "orchestrator", "skill_market_sync").value).toMatchObject({
+      policies: expect.arrayContaining([expect.objectContaining({ resourceId: reviewer.id, enabled: true })]),
+      jobs: expect.arrayContaining([expect.objectContaining({ id: lateCancellation.id, state: "cancelled" }),
+        expect.objectContaining({ id: unrelated.id, state: "queued" })])
+    });
     await skills.close();
   });
 });
