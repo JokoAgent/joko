@@ -1,4 +1,5 @@
 import { MAXIMUM_INBOUND_MESSAGE_ATTACHMENTS } from "../types.js";
+import { isFeishuPathSegment } from "./codec.js";
 import type { FeishuInboundContent, FeishuInboundPart } from "./model.js";
 
 const EMPTY: FeishuInboundContent = Object.freeze({ text: "", attachments: [], unsupported: [] });
@@ -16,7 +17,7 @@ export function parseFeishuContent(messageType: string, rawContent: string): Fei
   }
   if (messageType === "image") {
     const key = stringValue(value["image_key"]);
-    return key === "" ? EMPTY : {
+    return !isFeishuPathSegment(key) ? EMPTY : {
       text: "",
       attachments: [{ kind: "image", providerKey: key, fileName: `${key}.image`, mimeType: null, byteLength: null }],
       unsupported: []
@@ -24,7 +25,7 @@ export function parseFeishuContent(messageType: string, rawContent: string): Fei
   }
   if (messageType === "file") {
     const key = stringValue(value["file_key"]);
-    if (key === "") return EMPTY;
+    if (!isFeishuPathSegment(key)) return EMPTY;
     return {
       text: "",
       attachments: [{
@@ -76,7 +77,7 @@ function parsePost(value: Readonly<Record<string, unknown>>): FeishuInboundConte
         if (text !== "") parts.push(text);
       } else if (tag === "img") {
         const key = stringValue(rawNode["image_key"]);
-        if (key === "") continue;
+        if (!isFeishuPathSegment(key)) continue;
         if (attachments.length >= MAXIMUM_INBOUND_MESSAGE_ATTACHMENTS) {
           attachmentsLimited = true;
           continue;
