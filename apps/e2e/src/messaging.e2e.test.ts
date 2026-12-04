@@ -6,6 +6,7 @@ import {
   MessagingConnectionRuntimeStatus,
   PermissionMode,
   TelegramEmojiReactions,
+  TelegramGroupActivation,
   TelegramMessagingConfigurationSchema,
   TelegramReplyQuoteMode
 } from "@joko/contracts";
@@ -38,6 +39,7 @@ describe("Telegram Messaging production product chain", () => {
   });
 
   it("uses authenticated Connect, one-shot credentials, real HTTP, SQLite, attachments, and restart recovery", { timeout: 120_000 }, async () => {
+    const chatId = -100123;
     telegram = await TelegramSystemFixture.start();
     const attachmentBytes = new TextEncoder().encode("telegram attachment product-chain evidence\n");
     telegram.addFile({
@@ -68,7 +70,7 @@ describe("Telegram Messaging production product chain", () => {
         emojiReactions: TelegramEmojiReactions.OFF,
         replyQuoteDm: TelegramReplyQuoteMode.FIRST,
         replyQuoteGroup: TelegramReplyQuoteMode.FIRST,
-        groupActivationRules: []
+        groupActivationRules: [{ chatId: String(chatId), activation: TelegramGroupActivation.MENTION }]
       })
     })).connection, "created Telegram connection");
     const ticket = required((await paired.clients.messaging.beginMessagingCredentialUpload({
@@ -257,7 +259,6 @@ describe("Telegram Messaging production product chain", () => {
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"
     );
     telegram.addFile({ fileId: "group-photo-103", path: "photos/group-photo.png", bytes: photo, mimeType: "image/png" });
-    const chatId = -100123;
     const threadId = 7;
     const groupPrompt = "Describe the earlier group photo.";
     telegram.enqueueGroupMessage({ chatId, threadId, updateId: 202, messageId: 103, text: "Photo from the group", photoFileId: "group-photo-103" });
