@@ -1,5 +1,6 @@
 import AVFoundation
 import ExpoModulesCore
+import JokoPartnerAudio
 
 private let onAudioChunk = "onAudioChunk"
 private let onAudioError = "onAudioError"
@@ -17,6 +18,7 @@ public class JokoMobileRealtimeAudioModule: Module {
   private var interruptionObserver: NSObjectProtocol?
   private var routeChangeObserver: NSObjectProtocol?
   private var deactivateWorkItem: DispatchWorkItem?
+  private var audioLease: JokoAudioSession.Lease?
 
   public func definition() -> ModuleDefinition {
     Name("JokoMobileRealtimeAudio")
@@ -50,11 +52,9 @@ public class JokoMobileRealtimeAudioModule: Module {
       self.cancelScheduledDeactivateLocked()
       guard !self.isCurrentlyCapturing() else { return }
       defer { self.scheduleDeactivateLocked() }
-      let session = AVAudioSession.sharedInstance()
-      guard session.recordPermission != .denied else { return }
+      guard AVAudioSession.sharedInstance().recordPermission == .granted else { return }
       do {
-        try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker])
-        try session.setActive(true)
+        try self.activateAudioSessionLocked(idle: true)
       } catch {
         // Best effort only; start reports the actionable failure.
       }
@@ -70,17 +70,15 @@ public class JokoMobileRealtimeAudioModule: Module {
       }
       let requestedSampleRate = self.targetSampleRate
       let bufferSize = AVAudioFrameCount(integerOption(options, key: "bufferSize") ?? 2_048)
-      let session = AVAudioSession.sharedInstance()
-      guard session.recordPermission != .denied else {
+      guard AVAudioSession.sharedInstance().recordPermission != .denied else {
         self.scheduleDeactivateLocked()
         throw Exception(name: "ERR_MIC_PERMISSION_DENIED", description: "Microphone permission is required for voice input.")
       }
       do {
-        try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker])
-        try session.setActive(true)
+        try self.activateAudioSessionLocked(idle: false)
       } catch {
         self.scheduleDeactivateLocked()
-        throw Exception(name: "ERR_AUDIO_SESSION", description: "Failed to configure the voice audio session.")
+        throw Exception(name: "ERR_AUDIO_SESSION", description: "Failed to configure the voice audio session: \(error.localizedDescription)")
       }
 
       self.installAudioSessionObservers()
@@ -137,7 +135,7 @@ public class JokoMobileRealtimeAudioModule: Module {
       }
       if deactivateImmediately {
         self.cancelScheduledDeactivateLocked()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        self.releaseAudioSessionLocked()
       } else {
         self.scheduleDeactivateLocked()
       }
@@ -228,14 +226,29 @@ public class JokoMobileRealtimeAudioModule: Module {
 
   private func scheduleDeactivateLocked() {
     cancelScheduledDeactivateLocked()
+    guard audioLease != nil else { return }
+    JokoAudioSession.markIdle(audioLease)
     let workItem = DispatchWorkItem { [weak self] in
       guard let self else { return }
       self.deactivateWorkItem = nil
       guard !self.isCurrentlyCapturing() else { return }
-      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      self.releaseAudioSessionLocked()
     }
     deactivateWorkItem = workItem
     sessionStateQueue.asyncAfter(deadline: .now() + sessionKeepAliveSeconds, execute: workItem)
+  }
+
+  private func activateAudioSessionLocked(idle: Bool) throws {
+    audioLease = try JokoAudioSession.acquire(replacing: audioLease, idle: idle) { session, canReuse in
+      guard !canReuse else { return }
+      try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker])
+      try session.setActive(true)
+    }
+  }
+
+  private func releaseAudioSessionLocked() {
+    JokoAudioSession.release(audioLease)
+    audioLease = nil
   }
 
   private func cancelScheduledDeactivateLocked() {

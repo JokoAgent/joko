@@ -3,13 +3,10 @@ import UIKit
 import AVFoundation
 import UniformTypeIdentifiers
 import WebRTC
+import JokoPartnerAudio
 
 public class JokoRemotePresentationModule: Module {
-  private var previousAudio: (
-    AVAudioSession.Category,
-    AVAudioSession.Mode,
-    AVAudioSession.CategoryOptions
-  )?
+  private var audioLease: JokoAudioSession.Lease?
   private var previousRtcAudio: RTCAudioSessionConfiguration?
   private var installedRtcAudio: RTCAudioSessionConfiguration?
   private var installedRtcSnapshot: RTCAudioSessionConfiguration?
@@ -42,9 +39,19 @@ public class JokoRemotePresentationModule: Module {
     installedRtcSnapshot = nil
   }
 
+  private func releasePlayback() {
+    restoreRtcAudioIfOwned()
+    JokoAudioSession.release(audioLease)
+    audioLease = nil
+  }
+
   public func definition() -> ModuleDefinition {
     Name("JokoRemotePresentation")
     Constants(["nativeVideo": true, "windowLayoutAvailable": true])
+
+    OnDestroy {
+      DispatchQueue.main.async { self.releasePlayback() }
+    }
 
     View(RemoteDesktopVideoView.self) {
       Events("onMessage")
@@ -122,49 +129,28 @@ public class JokoRemotePresentationModule: Module {
     }.runOnQueue(.main)
 
     AsyncFunction("playback") { (enabled: Bool) in
-      let session = AVAudioSession.sharedInstance()
       if enabled {
-        if self.previousAudio == nil {
-          self.previousAudio = (session.category, session.mode, session.categoryOptions)
-          self.previousRtcAudio = self.copyAudio(RTCAudioSessionConfiguration.webRTC())
-        }
-        let configuration = self.copyAudio(RTCAudioSessionConfiguration.webRTC())
-        configuration.category = AVAudioSession.Category.playback.rawValue
-        configuration.mode = AVAudioSession.Mode.moviePlayback.rawValue
-        configuration.categoryOptions = [.mixWithOthers]
-        self.installedRtcAudio = configuration
-        self.installedRtcSnapshot = self.copyAudio(configuration)
-        RTCAudioSessionConfiguration.setWebRTC(configuration)
+        guard self.audioLease == nil else { return }
         do {
-          try session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
-          try session.setActive(true)
-        } catch {
-          // Enabling is one main-queue transaction. Roll back a partial native
-          // mutation before surfacing the optional-audio failure to JavaScript.
-          if let previous = self.previousAudio {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
-            try? session.setCategory(previous.0, mode: previous.1, options: previous.2)
+          self.audioLease = try JokoAudioSession.acquire(replacing: nil) { session, _ in
+            try session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
+            try session.setActive(true)
+            let previous = RTCAudioSessionConfiguration.webRTC()
+            let configuration = self.copyAudio(previous)
+            configuration.category = AVAudioSession.Category.playback.rawValue
+            configuration.mode = AVAudioSession.Mode.moviePlayback.rawValue
+            configuration.categoryOptions = [.mixWithOthers]
+            self.previousRtcAudio = self.copyAudio(previous)
+            self.installedRtcAudio = configuration
+            self.installedRtcSnapshot = self.copyAudio(configuration)
+            RTCAudioSessionConfiguration.setWebRTC(configuration)
           }
-          self.previousAudio = nil
-          self.restoreRtcAudioIfOwned()
-          throw NSError(domain: "JokoRemotePresentation", code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "REMOTE_DESKTOP_AUDIO_UNAVAILABLE"])
-        }
-      } else if let previous = self.previousAudio {
-        // A newer voice or media owner wins. Restore only the exact category
-        // installed by this Remote Desktop occurrence.
-        do {
-          if session.category == .playback && session.mode == .moviePlayback
-            && session.categoryOptions == [.mixWithOthers] {
-            try session.setActive(false, options: .notifyOthersOnDeactivation)
-            try session.setCategory(previous.0, mode: previous.1, options: previous.2)
-          }
-          self.restoreRtcAudioIfOwned()
-          self.previousAudio = nil
         } catch {
           throw NSError(domain: "JokoRemotePresentation", code: 1,
             userInfo: [NSLocalizedDescriptionKey: "REMOTE_DESKTOP_AUDIO_UNAVAILABLE"])
         }
+      } else {
+        self.releasePlayback()
       }
     }.runOnQueue(.main)
   }

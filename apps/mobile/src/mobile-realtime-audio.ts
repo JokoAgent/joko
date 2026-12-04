@@ -89,10 +89,13 @@ export function isMobileRealtimeAudioAvailable(): boolean {
 }
 
 export function prewarmMobileRealtimeAudio(): void {
-  if (partnerMicrophone) return;
+  if (partnerMicrophone || activeCaptureStop || pendingDictationStarts) return;
   const binding = getNativeBinding();
   if (!binding) return;
-  void binding.prewarm().catch(() => undefined);
+  captureTransition = captureTransition.then(async () => {
+    if (AppState.currentState !== "active" || partnerMicrophone || activeCaptureStop || pendingDictationStarts) return;
+    await binding.prewarm();
+  }).catch(() => undefined);
 }
 
 export async function ensureMobileMicrophonePermission(signal: AbortSignal, onPrompt?: () => void): Promise<MobileVoicePermission> {

@@ -296,7 +296,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run src/voice-conversation/mobile-service.test.ts src/voice-conversation/manager.test.ts
-          pnpm --filter @joko/mobile exec vitest run src/mobile-partner-voice.test.ts src/mobile-realtime-audio.test.ts
+          pnpm --filter @joko/mobile exec vitest run src/mobile-partner-voice.test.ts src/mobile-partner-audio.test.ts src/mobile-realtime-audio.test.ts
           pnpm --filter @joko/mobile exec vitest run src/mobile-client.test.ts -t 'fences paired Partner voice|locked cold CarPlay'
           node --test apps/mobile/scripts/partner-carplay-config.test.cjs
       - name: Verify dedicated task creation and the first run in the published Pi worktree
