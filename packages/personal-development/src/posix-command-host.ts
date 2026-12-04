@@ -12,12 +12,14 @@ import { waitForDevelopmentProcessGroupExit } from "./process.js";
 const control = createWriteStream("", { fd: 3 });
 let input = "", received = false, nonce = "", stopping = false, broken = false, cancelled = false;
 let sentinel: ChildProcessWithoutNullStreams | undefined, groupPid: number | undefined, groupBirth: string | undefined;
+let sentinelClosed: Promise<void> | undefined;
 let journal: CommandJournal | undefined, started: Record<string, unknown> | undefined;
 let rootExit: number | undefined, timeout: ReturnType<typeof setTimeout> | undefined;
+let verificationDeadline: ReturnType<typeof setTimeout> | undefined;
 const emit = (value: object) => { if (!broken) control.write(`${JSON.stringify({ protocol: 1, nonce, ...value })}\n`); };
 const fail = () => {
   broken = true;
-  if (!started) { stopping = true; clearTimeout(timeout); sentinel?.stdin.destroy(); process.stdin.destroy(); control.end(); process.exitCode = 2; }
+  if (!started) void retireUnstarted();
   else void retire(true);
 };
 control.on("error", fail); process.stdout.on("error", fail); process.stderr.on("error", fail);
@@ -40,18 +42,22 @@ process.stdin.on("data", (chunk: string) => {
 async function begin(value: Record<string, unknown>) {
   const fields = ["protocol", "nonce", "commandId", "journalDirectory", "operationId", "helperSha256", "helperSourceDigest", "executable", "args", "cwd", "environment", "timeoutMs"];
   if (Object.keys(value).length !== fields.length || fields.some(field => !Object.hasOwn(value, field)) || value.protocol !== 1 || typeof value.nonce !== "string" || typeof value.commandId !== "string" || typeof value.operationId !== "string"
-    || typeof value.journalDirectory !== "string" || typeof value.helperSha256 !== "string" || typeof value.helperSourceDigest !== "string") throw new Error();
+    || typeof value.journalDirectory !== "string" || typeof value.helperSha256 !== "string" || typeof value.helperSourceDigest !== "string"
+    || !Number.isSafeInteger(value.timeoutMs) || Number(value.timeoutMs) < 1 || Number(value.timeoutMs) > 3_600_000) throw new Error();
   nonce = value.nonce;
+  timeout = setTimeout(() => { void retire(true); }, Number(value.timeoutMs));
   const request = await readJson(join(value.journalDirectory, "request.json")) as CommandJournal;
   if (request.format !== 1 || request.nonce !== nonce || request.commandId !== value.commandId || request.operationId !== value.operationId || request.directory !== value.journalDirectory
     || request.helperSha256 !== value.helperSha256 || request.helperSourceDigest !== value.helperSourceDigest || request.platform !== process.platform) throw new Error();
   const script = fileURLToPath(import.meta.url), sentinelPath = join(dirname(script), "posix-command-sentinel.js");
   const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
   if (digest(await readFile(script)) !== request.helperSha256 || digest(await readFile(sentinelPath)) !== request.helperSourceDigest) throw new Error();
+  if (stopping) return;
   journal = request;
-  if (stopping) { process.exitCode = 2; return; }
+  if (cancelled) { await retireUnstarted(); return; }
   sentinel = spawn(process.execPath, [sentinelPath], { detached: true, stdio: ["pipe", "pipe", "pipe", "pipe"], env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } }) as ChildProcessWithoutNullStreams;
   const child = sentinel;
+  sentinelClosed = new Promise(resolve => { child.once("close", () => resolve()); });
   child.stdout.pipe(process.stdout, { end: false }); child.stderr.pipe(process.stderr, { end: false });
   let line = "", initializing = Promise.resolve();
   const channel = child.stdio[3]! as import("node:stream").Readable;
@@ -70,8 +76,7 @@ async function begin(value: Record<string, unknown>) {
           if (stopping) return;
           emit({ event: "started", pid: groupPid, identity: groupBirth });
           started = proof;
-          if (cancelled) void retire(true);
-          else child.stdin.write(`${JSON.stringify({ protocol: 1, nonce, action: "run" })}\n`);
+          child.stdin.write(`${JSON.stringify({ protocol: 1, nonce, action: "run" })}\n`);
         } else if (message.event === "root-exit" && started && Number.isSafeInteger(message.exitCode)) {
           rootExit = message.exitCode as number; void retire(false);
         } else throw new Error();
@@ -82,15 +87,37 @@ async function begin(value: Record<string, unknown>) {
   child.once("exit", () => { if (!stopping) fail(); });
   child.stdin.on("error", () => { if (!stopping) fail(); });
   child.stdin.write(`${JSON.stringify(value)}\n`);
-  timeout = setTimeout(() => { void retire(true); }, Number(value.timeoutMs));
+}
+
+async function retireUnstarted(): Promise<void> {
+  if (stopping) return;
+  stopping = true; clearTimeout(timeout); clearTimeout(verificationDeadline);
+  process.stdin.destroy();
+  try {
+    if (sentinel) {
+      // The monitor has not issued run. This exact child has no command descendants.
+      if (sentinel.pid !== undefined && sentinel.exitCode === null && sentinel.signalCode === null) sentinel.kill("SIGKILL");
+      sentinel.stdin.destroy();
+      await sentinelClosed;
+    }
+    if (journal) {
+      const helperPid = process.pid, helperBirth = await birth(helperPid);
+      await writeJson(join(journal.directory, "unstarted.json"), { ...journal, state: "unstarted", helperPid, helperBirth });
+      emit({ event: "unstarted", helperPid, helperBirth });
+    }
+    process.exitCode = journal && !broken ? 0 : 2;
+  } catch {
+    process.exitCode = 2;
+  } finally { control.end(); }
 }
 
 async function retire(cancel: boolean) {
   if (stopping) return;
   cancelled ||= cancel;
   if (!started || !journal || !sentinel || !groupPid || !groupBirth) {
-    if (!received) { process.exitCode = 2; return; }
-    cancelled = true; return;
+    if (!received || journal) await retireUnstarted();
+    else verificationDeadline ??= setTimeout(fail, 5000);
+    return;
   }
   stopping = true; clearTimeout(timeout);
   let stage = "leader";
@@ -103,7 +130,7 @@ async function retire(cancel: boolean) {
     stage = "quiescence";
     await waitForDevelopmentProcessGroupExit(groupPid);
     stage = "drain";
-    await new Promise<void>(resolve => { if (sentinel!.exitCode !== null || sentinel!.signalCode !== null) resolve(); else sentinel!.once("close", () => resolve()); });
+    await sentinelClosed;
     stage = "receipt";
     const receipt = { ...started, activeProcesses: 0, exitCode: rootExit ?? 1, cancelled, forcedDescendants: false };
     await writeJson(join(journal.directory, "retired.json"), receipt);

@@ -1,13 +1,15 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSupervisedDevelopmentProcessAuthority } from "./supervised-process.js";
 import { developmentEnvironment } from "./process.js";
-import { createCommandJournal } from "./command-journal.js";
+import { createCommandJournal, readUnstartedCommand } from "./command-journal.js";
+import { fileDigest } from "./storage.js";
+import type { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 
 const enabled = process.env.JOKO_TEST_PERSONAL_COMMAND_HOST === "1";
@@ -29,6 +31,47 @@ const runner = () => {
 };
 
 describe.skipIf(!enabled)("personal command writer retirement", { timeout: 20_000 }, () => {
+  it.skipIf(windows).each(["cancel", "EOF"])("keeps the POSIX command unstarted when the request is followed immediately by %s", async action => {
+    const cwd = await realpath(await root()), journalDirectory = join(cwd, "journal"), marker = join(cwd, "target-ran.txt");
+    const host = resolve("dist/posix-command-host.js");
+    const journal = await createCommandJournal(journalDirectory, { operationId: "early-cancel",
+      helperSha256: await fileDigest(host), helperSourceDigest: await fileDigest(resolve("dist/posix-command-sentinel.js")) });
+    const child = spawn(process.execPath, [host], { cwd, env: environment, stdio: ["pipe", "pipe", "pipe", "pipe"] });
+    const closed = new Promise<number | null>((resolveClosed, rejectClosed) => { child.once("error", rejectClosed); child.once("close", resolveClosed); });
+    child.stdout.resume(); child.stderr.resume(); child.stdin.on("error", () => undefined);
+    const protocol = child.stdio[3] as Readable;
+    let response = "";
+    protocol.setEncoding("utf8"); protocol.on("data", (value: string) => { response += value; });
+    const request = `${JSON.stringify({ protocol: 1, nonce: journal.nonce, commandId: journal.commandId, journalDirectory: journal.directory,
+      operationId: journal.operationId, helperSha256: journal.helperSha256, helperSourceDigest: journal.helperSourceDigest,
+      executable: process.execPath, args: ["-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)},'started')`], cwd, environment, timeoutMs: 5000 })}\n`;
+    if (action === "cancel") child.stdin.write(`${request}${JSON.stringify({ protocol: 1, nonce: journal.nonce, action })}\n`);
+    else child.stdin.end(request);
+    expect(await closed).toBe(0);
+    expect(response.trim().split("\n").map(line => JSON.parse(line).event)).toEqual(["unstarted"]);
+    expect(existsSync(marker)).toBe(false);
+    expect(await readUnstartedCommand(journal)).toMatchObject({ helperPid: child.pid });
+    expect(await createSupervisedDevelopmentProcessAuthority().recover!({ operationId: journal.operationId, journalDirectory }))
+      .toEqual({ status: "retired", commandIds: [journal.commandId] });
+  });
+
+  it.skipIf(windows)("retires the exact POSIX sentinel if its startup handshake stalls", async () => {
+    const cwd = await realpath(await root()), journalDirectory = join(cwd, "journal"), sentinelPid = join(cwd, "sentinel-pid");
+    await writeFile(join(cwd, "package.json"), '{"type":"module"}');
+    for (const name of ["posix-command-host.js", "storage.js", "process.js", "types.js", "command-progress.js"]) {
+      await copyFile(resolve("dist", name), join(cwd, name));
+    }
+    await writeFile(join(cwd, "posix-command-sentinel.js"), `import { writeFileSync } from 'node:fs';
+      writeFileSync(${JSON.stringify(sentinelPid)}, String(process.pid)); setInterval(() => {}, 1000);`);
+    const authority = createSupervisedDevelopmentProcessAuthority({ posixHelperPath: join(cwd, "posix-command-host.js"), journalDirectory });
+    const operationId = "startup-timeout";
+    await expect(authority.run({ executable: process.execPath, args: ["--version"], cwd, environment, timeoutMs: 2500,
+      operationId, signal: new AbortController().signal })).rejects.toMatchObject({ code: "CANCELLED" });
+    const pid = Number(await readFile(sentinelPid, "utf8"));
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    await expect(authority.recover!({ operationId, journalDirectory })).resolves.toMatchObject({ status: "retired", commandIds: [expect.any(String)] });
+  });
+
   it.skipIf(windows)("records a confirmed nonzero exit if the POSIX command never starts", async () => {
     const cwd = await root(), journalDirectory = join(cwd, "journal");
     const blockedExecutable = join(cwd, "git");

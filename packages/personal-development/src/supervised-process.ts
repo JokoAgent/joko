@@ -7,7 +7,7 @@ import type { DevelopmentProcessAuthority, DevelopmentProcessInput, DevelopmentP
 import { PersonalDevelopmentError } from "./types.js";
 import { developmentEnvironment } from "./process.js";
 import { developmentCommandProgress } from "./command-progress.js";
-import { createCommandJournal, readCommandRetirement, recoverCommandJournals, type CommandJournal } from "./command-journal.js";
+import { createCommandJournal, readCommandRetirement, readUnstartedCommand, recoverCommandJournals, type CommandJournal, type UnstartedCommand } from "./command-journal.js";
 import { DIGEST, fileDigest, readJson } from "./storage.js";
 
 export interface SupervisedDevelopmentProcessOptions {
@@ -56,7 +56,7 @@ export function createSupervisedDevelopmentProcessAuthority(options: SupervisedD
 function observeCommand(child: ChildProcessWithoutNullStreams, journal: CommandJournal, input: DevelopmentProcessInput, windows: boolean): Promise<DevelopmentProcessResult> {
   return new Promise((resolve, reject) => {
     const nonce = journal.nonce;
-    let proof: Proof | undefined; let retirement: Retirement | undefined;
+    let proof: Proof | undefined; let retirement: Retirement | undefined; let unstarted: UnstartedCommand | undefined;
     let failure: { readonly stage: string; readonly systemCode: string } | undefined;
     let line = ""; let stdout = Buffer.alloc(0); let stderrTail = ""; let stdoutTail = "";
     let uncertain = false; let cancelled = false; let overflow = false; let settled = false;
@@ -67,7 +67,11 @@ function observeCommand(child: ChildProcessWithoutNullStreams, journal: CommandJ
       child.stdin.destroy();
       void (async () => {
         const durable = retirement && await readCommandRetirement(journal);
+        const stoppedBeforeRun = unstarted && await readUnstartedCommand(journal);
         if (error) reject(error);
+        else if (!uncertain && unstarted && stoppedBeforeRun && stoppedBeforeRun.helperPid === unstarted.helperPid && stoppedBeforeRun.helperBirth === unstarted.helperBirth) {
+          reject(new PersonalDevelopmentError(overflow ? "COMMAND_FAILED" : "CANCELLED"));
+        }
         else if (uncertain || !retirement || !durable || durable.pid !== retirement.pid || durable.identity !== retirement.identity
           || durable.helperPid !== child.pid || durable.exitCode !== retirement.exitCode || durable.cancelled !== retirement.cancelled || durable.forcedDescendants !== retirement.forcedDescendants) {
           const unknown = new PersonalDevelopmentError("PROCESS_UNKNOWN");
@@ -75,7 +79,7 @@ function observeCommand(child: ChildProcessWithoutNullStreams, journal: CommandJ
           reject(unknown);
         }
         else if (overflow || retirement.forcedDescendants) reject(new PersonalDevelopmentError("COMMAND_FAILED"));
-        else if (cancelled || retirement.cancelled) reject(new PersonalDevelopmentError("CANCELLED"));
+        else if (retirement.cancelled || windows && cancelled) reject(new PersonalDevelopmentError("CANCELLED"));
         else resolve({ stdout: stdout.toString("utf8"), exitCode: retirement.exitCode });
       })().catch(() => reject(new PersonalDevelopmentError("PROCESS_UNKNOWN")));
     };
@@ -87,7 +91,7 @@ function observeCommand(child: ChildProcessWithoutNullStreams, journal: CommandJ
     const invalid = (): void => { uncertain = true; sendCancel(); };
     const timeout = setTimeout(cancel, input.timeoutMs + 1000);
     input.signal.addEventListener("abort", cancel, { once: true });
-    child.stdin.on("error", () => { if (!retirement) invalid(); });
+    child.stdin.on("error", () => { if (!retirement && !unstarted) invalid(); });
     const output = (bytes: Buffer): void => {
       if (input.outputMode !== "tail" && stdout.length + bytes.length > maximum) { overflow = true; sendCancel(); }
       stdout = Buffer.concat([stdout, bytes]).subarray(-maximum);
@@ -110,13 +114,17 @@ function observeCommand(child: ChildProcessWithoutNullStreams, journal: CommandJ
       while ((end = line.indexOf("\n")) >= 0) {
         const raw = line.slice(0, end); line = line.slice(end + 1); let value: Record<string, unknown>;
         try { value = JSON.parse(raw) as Record<string, unknown>; } catch { invalid(); return; }
-        if (!value || typeof value !== "object" || Array.isArray(value) || value.protocol !== 1 || value.nonce !== nonce || typeof value.event !== "string" || retirement) { invalid(); return; }
+        if (!value || typeof value !== "object" || Array.isArray(value) || value.protocol !== 1 || value.nonce !== nonce || typeof value.event !== "string" || retirement || unstarted) { invalid(); return; }
         if (!windows && value.event === "failed") {
           if (!proof || failure || !exact(value, ["protocol", "nonce", "event", "stage", "systemCode"])
             || typeof value.stage !== "string" || !["leader", "birth", "terminate", "quiescence", "drain", "receipt"].includes(value.stage)
             || typeof value.systemCode !== "string" || !["ESRCH", "EPERM", "EACCES", "EIO", "ENOENT", "ENOSPC", "unknown"].includes(value.systemCode)) { invalid(); return; }
           failure = { stage: String(value.stage), systemCode: String(value.systemCode) };
           uncertain = true;
+        } else if (!windows && value.event === "unstarted") {
+          if (proof || !exact(value, ["protocol", "nonce", "event", "helperPid", "helperBirth"]) || value.helperPid !== child.pid
+            || typeof value.helperBirth !== "string" || !value.helperBirth || value.helperBirth.length > 256) { invalid(); return; }
+          unstarted = { helperPid: child.pid!, helperBirth: value.helperBirth };
         } else if (value.event === "started") {
           const keys = ["protocol", "nonce", "event", "pid", "identity"];
           if (proof || !exact(value, keys) || !Number.isSafeInteger(value.pid) || (value.pid as number) < 1 || typeof value.identity !== "string"
@@ -136,7 +144,7 @@ function observeCommand(child: ChildProcessWithoutNullStreams, journal: CommandJ
     });
     child.once("error", () => { uncertain = true; finish(); });
     child.once("close", code => {
-      if (code !== 0 || line.length > 0 || !retirement) uncertain = true; finish();
+      if (code !== 0 || line.length > 0 || !retirement && !unstarted) uncertain = true; finish();
     });
     try {
       child.stdin.write(`${JSON.stringify({ protocol: 1, nonce, commandId: journal.commandId, journalDirectory: journal.directory, operationId: journal.operationId,
