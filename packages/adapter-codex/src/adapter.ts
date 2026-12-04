@@ -1288,6 +1288,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       });
     }
     const cwd = await realpath(input.target.workspaceRoot);
+    const forkThreadId = input.nativeStart?.kind === "new" && input.nativeStart.parentNativeReference !== undefined
+      ? nativeThreadId(input.nativeStart.parentNativeReference) : undefined;
     const reviewWorkingDirectory = runtimePolicy === "review_read_only"
       ? await createReviewWorkingDirectory()
       : undefined;
@@ -1306,11 +1308,11 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       if (reviewWorkingDirectory !== undefined) await removeReviewWorkingDirectory(reviewWorkingDirectory);
       throw error;
     }
-    const request = input.nativeStart?.kind === "new" && input.nativeStart.parentNativeReference !== undefined
+    const request = forkThreadId !== undefined
       ? {
           method: "thread/fork",
           params: {
-            threadId: nativeThreadId(input.nativeStart.parentNativeReference),
+            threadId: forkThreadId,
             cwd,
             excludeTurns: true,
             ...(input.modelId === undefined ? {} : { model: input.modelId }),
@@ -1380,27 +1382,28 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         nativeConfiguration = prepared.nativeConfiguration;
       } catch (error) { managedRoute?.dispose(); smartRoute?.dispose(); await initialMcp?.release(); throw error; }
     }
-    if (smartRoute !== undefined) (request.params as JsonObject)["modelProvider"] = scope.processProviderId ?? smartRoute.modelProviderId;
-    else if (managedRoute !== undefined) (request.params as JsonObject)["modelProvider"] = scope.processProviderId ?? nativeManagedProviderId(managedRoute);
-    const managedConfiguration = this.#nativeRouteConfiguration(managedRoute, smartRoute, scope.processProviderId);
-    nativeConfiguration = workingContextConfiguration({ ...(nativeConfiguration ?? {}), ...this.#taskShellConfiguration(context),
-      ...nativeWebPolicyConfiguration(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot) }, context, input.providerId, input.modelId);
-    const initialConfiguration: JsonObject = {
-      ...(managedConfiguration ?? {}),
-      ...(nativeConfiguration ?? {}),
-      ...(this.#hosted?.configuration() ?? {}),
-      // Product Objectives own continuation, budgets, and pause/resume. A
-      // native goal would create a second loop outside the durable Queue owner.
-      "features.goals": false
-    };
-    const previousConfig = (request.params as JsonObject)["config"];
-    Object.assign(request.params, {
-      config: { ...(isJsonObject(previousConfig) ? previousConfig : {}), ...initialConfiguration },
-      ...this.#executionEnvironments(context),
-      ...(this.#hosted === undefined ? {} : { developerInstructions: this.#hosted.instructions(input.appendSystemPrompt ?? context.appendSystemPrompt) })
-    });
     let response;
+    let requesting = false;
     try {
+      if (smartRoute !== undefined) (request.params as JsonObject)["modelProvider"] = scope.processProviderId ?? smartRoute.modelProviderId;
+      else if (managedRoute !== undefined) (request.params as JsonObject)["modelProvider"] = scope.processProviderId ?? nativeManagedProviderId(managedRoute);
+      const managedConfiguration = this.#nativeRouteConfiguration(managedRoute, smartRoute, scope.processProviderId);
+      nativeConfiguration = workingContextConfiguration({ ...(nativeConfiguration ?? {}), ...this.#taskShellConfiguration(context),
+        ...nativeWebPolicyConfiguration(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot) }, context, input.providerId, input.modelId);
+      const initialConfiguration: JsonObject = {
+        ...(managedConfiguration ?? {}),
+        ...(nativeConfiguration ?? {}),
+        ...(this.#hosted?.configuration() ?? {}),
+        // Product Objectives own continuation, budgets, and pause/resume.
+        "features.goals": false
+      };
+      const previousConfig = (request.params as JsonObject)["config"];
+      Object.assign(request.params, {
+        config: { ...(isJsonObject(previousConfig) ? previousConfig : {}), ...initialConfiguration },
+        ...this.#executionEnvironments(context),
+        ...(this.#hosted === undefined ? {} : { developerInstructions: this.#hosted.instructions(input.appendSystemPrompt ?? context.appendSystemPrompt) })
+      });
+      requesting = true;
       response = await scope.host.request(request.method, request.params, {
         mutation: true,
         signal: context.signal,
@@ -1412,11 +1415,14 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         }
       });
     } catch (error) {
-      if (reviewWorkingDirectory !== undefined) await removeReviewWorkingDirectory(reviewWorkingDirectory);
-      await nativeSkills?.dispose();
-      await initialMcp?.release();
-      managedRoute?.dispose();
-      smartRoute?.dispose();
+      await Promise.allSettled([
+        Promise.resolve().then(() => nativeSkills?.dispose()),
+        Promise.resolve().then(() => initialMcp?.release()),
+        Promise.resolve().then(() => managedRoute?.dispose()),
+        Promise.resolve().then(() => smartRoute?.dispose()),
+        Promise.resolve().then(() => reviewWorkingDirectory === undefined ? undefined : removeReviewWorkingDirectory(reviewWorkingDirectory))
+      ]);
+      if (!requesting) throw error;
       throw this.#requestFailure(error, "provision", "CODEX_SESSION_CREATE_FAILED", true);
     }
     let thread: NativeThread;
@@ -1576,12 +1582,20 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       smartRoute,
       nativeAuthenticationEpoch
     );
-    const workingContextWindow = resolveWorkingContext(context, context.modelSelection?.providerId, context.modelSelection?.modelId);
-    const mustReloadConfiguration = this.#hosted !== undefined || this.#nativeExecution !== undefined || nativeWebPolicy(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot) !== undefined
-      || workingContextWindow !== undefined || managedRoute !== undefined || smartRoute !== undefined
-      || (!inspection.scope.remote && (inspection.scope.openMcpBridge !== undefined || this.#resolveNativeSkills !== undefined))
-      || (inspection.scope.remote && current?.mcp !== undefined && inspection.scope.openMcpBridge !== undefined)
-      || (inspection.scope.prepareNativeSkills !== undefined && this.#resolveNativeSkills !== undefined);
+    let mustReloadConfiguration: boolean;
+    try {
+      const workingContextWindow = resolveWorkingContext(context, context.modelSelection?.providerId, context.modelSelection?.modelId);
+      mustReloadConfiguration = this.#hosted !== undefined || this.#nativeExecution !== undefined
+        || nativeWebPolicy(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot) !== undefined
+        || workingContextWindow !== undefined || managedRoute !== undefined || smartRoute !== undefined
+        || (!inspection.scope.remote && (inspection.scope.openMcpBridge !== undefined || this.#resolveNativeSkills !== undefined))
+        || (inspection.scope.remote && current?.mcp !== undefined && inspection.scope.openMcpBridge !== undefined)
+        || (inspection.scope.prepareNativeSkills !== undefined && this.#resolveNativeSkills !== undefined);
+    } catch (error) {
+      managedRoute?.dispose();
+      smartRoute?.dispose();
+      throw error;
+    }
     if (mustReloadConfiguration) {
       if (inspection.thread.status?.["type"] === "active") {
         managedRoute?.dispose(); smartRoute?.dispose();
@@ -1604,11 +1618,27 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     const preparedSkills = await this.#prepareSkills(inspection.scope, context, preparedMcp.nativeConfiguration).catch(async (error) => {
       managedRoute?.dispose(); smartRoute?.dispose(); await mcp?.release().catch(() => undefined); throw error;
     });
-    const nativeConfiguration = workingContextConfiguration({ ...preparedSkills.nativeConfiguration, ...this.#taskShellConfiguration(context),
-      ...(isJsonObject(readOnlyProfile?.["config"]) ? readOnlyProfile["config"] : {}),
-      ...nativeWebPolicyConfiguration(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot) }, context,
-      context.modelSelection?.providerId, context.modelSelection?.modelId);
     const nativeSkills = preparedSkills.nativeSkills;
+    const cleanupBeforeResume = async (): Promise<void> => {
+      await Promise.allSettled([
+        Promise.resolve().then(() => nativeSkills?.dispose()),
+        Promise.resolve().then(() => mcp?.release()),
+        Promise.resolve().then(() => managedRoute?.dispose()),
+        Promise.resolve().then(() => smartRoute?.dispose())
+      ]);
+    };
+    let nativeConfiguration: JsonObject;
+    let environments: JsonObject;
+    try {
+      nativeConfiguration = workingContextConfiguration({ ...preparedSkills.nativeConfiguration, ...this.#taskShellConfiguration(context),
+        ...(isJsonObject(readOnlyProfile?.["config"]) ? readOnlyProfile["config"] : {}),
+        ...nativeWebPolicyConfiguration(context.nativeToolAuthorization?.snapshot?.() ?? context.policySnapshot) }, context,
+        context.modelSelection?.providerId, context.modelSelection?.modelId);
+      environments = this.#executionEnvironments(context);
+    } catch (error) {
+      await cleanupBeforeResume();
+      throw error;
+    }
     if (mustReloadConfiguration) {
       try {
         if (current?.mcpPending === true && !inspection.scope.remote && current.host === inspection.scope.host
@@ -1629,9 +1659,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         if (current?.remote && current.nativeSkills !== undefined && current.host === inspection.scope.host
           && current.hostGeneration === inspection.hostGeneration) this.#releasedRemoteSkillSnapshots.add(current.nativeSkills);
       } catch {
-        managedRoute?.dispose(); smartRoute?.dispose();
-        await nativeSkills?.dispose();
-        await mcp?.release().catch(() => undefined);
+        await cleanupBeforeResume();
         throw smartRoute !== undefined ? smartRouteUnavailable(true)
           : managedRoute !== undefined ? managedRouteUnavailable(true)
           : mcpUnavailable(inspection.scope.remote, true);
@@ -1649,7 +1677,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       context.appendSystemPrompt,
       nativeAuthenticationAdmission,
       undefined,
-      this.#executionEnvironments(context),
+      environments,
       readOnlyProfile
     ).catch(async (error) => {
       managedRoute?.dispose();

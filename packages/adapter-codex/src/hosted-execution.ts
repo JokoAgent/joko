@@ -25,9 +25,11 @@ export interface CodexHostedExecutionOptions {
 export class CodexHostedExecution {
   readonly #options: CodexHostedExecutionOptions;
   readonly #environmentId = "joko-source-" + randomUUID();
+  readonly #lifetime = new AbortController();
   #lease?: CodexHostedExecServerLease;
   #prepared?: { host: AppServerHost; generation: number; configuration: JsonObject };
   #flight?: Promise<void>;
+  #closing?: Promise<void>;
   #closed = false;
   constructor(options: CodexHostedExecutionOptions) { assertHostedExecution(options.execution); this.#options = options; }
   get execution(): HostedExecution { return this.#options.execution; }
@@ -63,9 +65,11 @@ export class CodexHostedExecution {
   }
   async prepare(host: AppServerHost, profileDirectory: string, signal: AbortSignal): Promise<void> {
     this.assertCurrent(); const generation = await host.ensureStarted();
+    this.assertCurrent(); signal.throwIfAborted();
     if (this.#prepared?.host === host && this.#prepared.generation === generation) return;
     if (this.#flight) { await this.#flight; return this.prepare(host, profileDirectory, signal); }
-    const flight = this.#prepare(host, generation, profileDirectory, signal); this.#flight = flight;
+    const lifetime = AbortSignal.any([signal, this.#lifetime.signal]);
+    const flight = this.#prepare(host, generation, profileDirectory, lifetime); this.#flight = flight;
     try { await flight; } finally { if (this.#flight === flight) this.#flight = undefined; }
   }
   async #prepare(host: AppServerHost, generation: number, profileDirectory: string, signal: AbortSignal): Promise<void> {
@@ -105,5 +109,21 @@ export class CodexHostedExecution {
       execServerUrl: this.#lease.execServerUrl, authBearerToken: this.#lease.authBearerToken }, { signal, beforeDispatch: assert });
     assert(); this.#prepared = { host, generation, configuration };
   }
-  async close(): Promise<void> { this.#closed = true; await this.#lease?.close(); }
+  close(): Promise<void> {
+    this.#closed = true;
+    this.#prepared = undefined;
+    this.#lifetime.abort();
+    if (this.#closing !== undefined) return this.#closing;
+    const close = async (): Promise<void> => {
+      // The factory can still deliver a lease after its owner is closed.
+      await this.#flight?.catch(() => undefined);
+      await this.#lease?.close();
+      this.#lease = undefined;
+    };
+    const closing = close().finally(() => {
+      if (this.#closing === closing) this.#closing = undefined;
+    });
+    this.#closing = closing;
+    return closing;
+  }
 }
