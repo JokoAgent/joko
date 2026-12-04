@@ -1,8 +1,9 @@
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import JSZip from "jszip";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createXlsxBuffer, readSheet } from "./index.js";
 
 it("reads false and zero cached results and expands uncached shared formulas from XLSX", async () => {
@@ -18,6 +19,49 @@ it("reads false and zero cached results and expands uncached shared formulas fro
     ].join(""));
     await writeFile(join(root, "formulas.xlsx"), await zip.generateAsync({ type: "nodebuffer" }));
     expect((await readSheet({ path: "formulas.xlsx" }, root)).rows).toEqual([[0, false], ["=A1+1", "=B1+1"]]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 30_000);
+
+it("keeps a large delimited read cancellable after handing it to the parser", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-delimited-cancellation-"));
+  const controller = new AbortController();
+  const once = Worker.prototype.once;
+  const observeParser = vi.spyOn(Worker.prototype, "once").mockImplementation(function (this: Worker, event, listener) {
+    if (event === "message") queueMicrotask(() => controller.abort());
+    return once.call(this, event, listener);
+  });
+  try {
+    await writeFile(join(root, "large.csv"), Buffer.alloc(32 * 1024 * 1024, "a,b\n"));
+    await expect(readSheet({ path: "large.csv" }, root, controller.signal)).rejects.toMatchObject({ code: "SHEET_READ_FAILED", message: "Table read was cancelled." });
+  } finally {
+    observeParser.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("keeps empty cells sparse in a wide worksheet and preserves long quoted text fields", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-sparse-table-"));
+  try {
+    const generated = await createXlsxBuffer({ sheets: [{ name: "Sparse", rows: [[1]] }] });
+    const zip = await JSZip.loadAsync(generated.buffer);
+    zip.file("xl/worksheets/sheet1.xml", [
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>',
+      '<row r="1048576"><c r="XFD1048576"><v>7</v></c></row>',
+      '</sheetData></worksheet>'
+    ].join(""));
+    await writeFile(join(root, "sparse.xlsx"), await zip.generateAsync({ type: "nodebuffer" }));
+    const first = await readSheet({ path: "sparse.xlsx", maxRows: 5_000, maxColumns: 256 }, root);
+    expect(first).toMatchObject({ returnedRows: 5_000, totalRows: 1_048_576, totalColumns: 16_384, nextStartRow: 5_001, nextStartColumn: 257 });
+    expect(first.rows[4_999]).toEqual(Array(256).fill(null));
+    const last = await readSheet({ path: "sparse.xlsx", startRow: 1_048_576, startColumn: 16_384 }, root);
+    expect(last.rows).toEqual([[7]]);
+
+    const partLength = 8 * 1024 * 1024;
+    await writeFile(join(root, "long.csv"), `"prefix""${"x".repeat(partLength)}",end\r\n`);
+    const long = await readSheet({ path: "long.csv" }, root);
+    expect(long.rows[0]?.[0]).toHaveLength(partLength + 7);
+    expect((long.rows[0]?.[0] as string).slice(0, 7)).toBe('prefix"');
+    expect(long.rows[0]?.[1]).toBe("end");
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 30_000);
 
