@@ -22,6 +22,7 @@ import {
   type DedicatedHardwareSettingsStore
 } from "./dedicated-hardware/settings-store.js";
 import type { DedicatedHardwareHostClient } from "./dedicated-hardware/host-client.js";
+import type { DedicatedHardwareCancellationReason } from "./dedicated-hardware-action/router.js";
 
 export interface DedicatedHardwareProjectedTaskSlot {
   readonly slot: number;
@@ -78,6 +79,7 @@ export interface DedicatedHardwareMainController<Owner> {
   readonly retireOwner: (owner: Owner) => void;
   readonly probe: (model: DedicatedHardwareModelId) => boolean;
   readonly recoverKeymap: (model: "creator-micro-2") => Promise<DedicatedHardwareProjectedState>;
+  readonly cancelPhysicalInput: () => void;
   readonly dispose: () => Promise<void>;
 }
 
@@ -96,6 +98,7 @@ export function createDedicatedHardwareMainController<Owner>(options: {
   readonly store: DedicatedHardwareSettingsStore;
   readonly host: DedicatedHardwareHostClient;
   readonly input: DedicatedHardwarePhysicalInputController;
+  readonly cancelRoutedActions?: (model: DedicatedHardwareModelId, reason: DedicatedHardwareCancellationReason) => void;
   readonly ownersEqual?: (left: Owner, right: Owner) => boolean;
   readonly onStateChanged?: (state: DedicatedHardwareProjectedState) => void;
   readonly onPreviewInput?: (owner: Owner, input: DedicatedHardwarePreviewInput) => void;
@@ -203,8 +206,9 @@ export function createDedicatedHardwareMainController<Owner>(options: {
     });
   };
 
-  const cancelModelInput = (model: DedicatedHardwareModelId): void => {
+  const cancelModelInput = (model: DedicatedHardwareModelId, reason: DedicatedHardwareCancellationReason): void => {
     options.input.cancelModel(model);
+    options.cancelRoutedActions?.(model, reason);
   };
 
   const retireModelPreview = (model: DedicatedHardwareModelId): void => {
@@ -234,7 +238,7 @@ export function createDedicatedHardwareMainController<Owner>(options: {
       if (disposed) return;
       connections.set(model, { ...connection });
       if (connection.status !== "connected") {
-        cancelModelInput(model);
+        cancelModelInput(model, connection.reason === "host-crash" ? "host-crashed" : "disconnected");
         retireModelPreview(model);
       }
       publishState();
@@ -269,7 +273,9 @@ export function createDedicatedHardwareMainController<Owner>(options: {
       if (parsed === undefined) throw new TypeError("Invalid dedicated hardware settings.");
       const prior = reads.get(model)!;
       const next = await options.store.save(model, parsed);
-      if (requiresCancellation(prior.settings, next.settings)) cancelModelInput(model);
+      if (requiresCancellation(prior.settings, next.settings)) {
+        cancelModelInput(model, next.settings.enabled ? "layout-changed" : "disabled");
+      }
       if (!next.settings.enabled) retireModelPreview(model);
       applyRead(model, next);
       return publishState();
@@ -277,7 +283,7 @@ export function createDedicatedHardwareMainController<Owner>(options: {
     resetSettings: async (model, scope) => {
       assertReady();
       if (scope !== "layout" && scope !== "all") throw new TypeError("Invalid dedicated hardware reset scope.");
-      cancelModelInput(model);
+      cancelModelInput(model, "layout-changed");
       const next = await options.store.reset(model, scope);
       if (!next.settings.enabled) retireModelPreview(model);
       applyRead(model, next);
@@ -337,6 +343,7 @@ export function createDedicatedHardwareMainController<Owner>(options: {
           throw new Error("Dedicated hardware preview is already owned by another scope.");
         }
         if (current !== undefined) return;
+        cancelModelInput(model, "preview-entered");
         options.input.setPreview(model, true);
         preview = Object.freeze({ model, owner });
         options.host.setDesiredState(model, { settings: read.settings, preview: true });
@@ -386,6 +393,7 @@ export function createDedicatedHardwareMainController<Owner>(options: {
       connections.set("creator-micro-2", { ...recovered });
       return publishState();
     },
+    cancelPhysicalInput: () => options.input.cancelAll(),
     dispose: async () => {
       if (disposed) return;
       disposed = true;

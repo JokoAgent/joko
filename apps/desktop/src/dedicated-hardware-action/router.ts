@@ -158,10 +158,11 @@ export class DedicatedHardwareActionRouter<TWindow> {
 
   cancelHeld(
     reason: DedicatedHardwareCancellationReason,
-    ownerWindow?: TWindow
+    ownerWindow?: TWindow,
+    gesture?: DedicatedHardwareHeldCancellation<TWindow>["gesture"]
   ): readonly DedicatedHardwareHeldCancellation<TWindow>[] {
     const cancellations: DedicatedHardwareHeldCancellation<TWindow>[] = [];
-    if (this.#voiceOwner !== undefined && targetMatchesWindow(this.#voiceOwner.target, ownerWindow)) {
+    if (gesture !== "scroll" && this.#voiceOwner !== undefined && targetMatchesWindow(this.#voiceOwner.target, ownerWindow)) {
       const voiceOwner = this.#voiceOwner;
       const target = voiceOwner.target;
       this.#voiceOwner = undefined;
@@ -172,7 +173,7 @@ export class DedicatedHardwareActionRouter<TWindow> {
         event: voiceCancellationEvent(voiceOwner)
       }));
     }
-    if (this.#scrollTarget !== undefined && targetMatchesWindow(this.#scrollTarget, ownerWindow)) {
+    if (gesture !== "voice" && this.#scrollTarget !== undefined && targetMatchesWindow(this.#scrollTarget, ownerWindow)) {
       const target = this.#scrollTarget;
       this.#scrollTarget = undefined;
       cancellations.push(Object.freeze({

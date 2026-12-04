@@ -109,6 +109,31 @@ function harness(initialError?: "invalid" | "unavailable") {
 }
 
 describe("dedicated hardware main controller", () => {
+  it("retires routed gestures when a model disconnects, changes settings, or enters preview", async () => {
+    const owner = harness();
+    const cancelRoutedActions = vi.fn();
+    const controller = createDedicatedHardwareMainController({ store: owner.store, host: owner.host,
+      input: owner.input, cancelRoutedActions });
+    const model = "codex-micro";
+    const enabled = { ...createDefaultDedicatedHardwareSettings(model), enabled: true };
+    await controller.initialize();
+    await controller.setSettings(model, enabled);
+    owner.setConnection(model, "connected");
+    controller.setPreview(model, "window", true);
+    controller.setPreview(model, "window", false);
+    await controller.setSettings(model, { ...enabled, taskSource: "sidebar" });
+    await controller.resetSettings(model, "layout");
+    await controller.setSettings(model, { ...enabled, enabled: false });
+    owner.setConnection(model, "not-detected");
+    expect(cancelRoutedActions).toHaveBeenCalledWith(model, "preview-entered");
+    expect(cancelRoutedActions).toHaveBeenCalledWith(model, "layout-changed");
+    expect(cancelRoutedActions).toHaveBeenCalledWith(model, "disabled");
+    expect(cancelRoutedActions).toHaveBeenLastCalledWith(model, "disconnected");
+    controller.cancelPhysicalInput();
+    expect(owner.input.cancelAll).toHaveBeenCalledOnce();
+    await controller.dispose();
+  });
+
   it("projects unreadable settings without silently rewriting them", async () => {
     const owner = harness("invalid");
     const controller = createDedicatedHardwareMainController({
