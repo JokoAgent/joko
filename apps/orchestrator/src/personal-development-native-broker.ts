@@ -67,6 +67,7 @@ export class PersonalDevelopmentNativeBroker {
   readonly #commands = new Map<string, { readonly command: DesktopDevelopmentCommandValue; readonly generation: number;
     claimed: boolean; readonly finish: (result: DesktopDevelopmentResultValue) => void }>();
   #reconciler: Reconciler | undefined;
+  readonly #settlements = new Map<string, Promise<void>>();
   #closed = false;
   constructor(readonly options: { readonly directory: string; readonly connections: ConnectionManager }) {}
 
@@ -136,11 +137,8 @@ export class PersonalDevelopmentNativeBroker {
       this.options.connections.authenticateDesktopHost(connection, authorization);
     }
     if (launchTicket && launchOutcome && launchTicket.phase !== launchOutcome) {
-        const ticket = launchTicket, outcome = launchOutcome;
-        if (!this.#reconciler) throw new Error("Version reconciliation is not available.");
-        await this.#reconciler({ ticketId: ticket.id, outcome, current: current(info.current), operationId: outcome === "ready" ? ticket.id : `${ticket.id}-failed` });
-        this.options.connections.authenticateDesktopHost(connection, authorization);
-        this.#tickets[ticket.id] = { ...ticket, phase: outcome }; await this.#save();
+      await this.#settleTicket(launchTicket.id, launchOutcome, info.current, ["claimed", "prepared", "unknown"],
+        () => { this.options.connections.authenticateDesktopHost(connection, authorization); });
     }
     this.options.connections.authenticateDesktopHost(connection, authorization);
     this.#host = { connection, authorization, generation: same ? previous!.generation : this.#generation, info: structuredClone(info), touchedAt: Date.now() };
@@ -178,18 +176,20 @@ export class PersonalDevelopmentNativeBroker {
     const ticket = this.#tickets[commandId];
     if (ticket) {
       if (ticket.sourceHostInstanceId !== instanceId || ticket.connectionId !== connection.id || ticket.profileIdentity !== host.info.profileIdentity) throw new Error("Handoff receipt belongs to a different native host.");
-      if (result.status === "prepared" && ["claimed", "prepared"].includes(ticket.phase)) {
-        this.#tickets[ticket.id] = { ...ticket, phase: "prepared" }; await this.#save();
+      if (ticket.phase !== "claimed" && ticket.phase !== "prepared") return { accepted: false, executeHandoff: false };
+      const assertCurrent = () => { this.#assertHost(connection, authorization, instanceId, generation); };
+      if (result.status === "prepared") {
+        if (this.#settlements.has(ticket.id)) return { accepted: false, executeHandoff: false };
+        const prepared = { ...ticket, phase: "prepared" as const };
+        this.#tickets[ticket.id] = prepared; await this.#save();
         this.#assertHost(connection, authorization, instanceId, generation);
-        return { accepted: true, executeHandoff: true };
+        const executeHandoff = this.#tickets[ticket.id] === prepared && !this.#settlements.has(ticket.id);
+        return { accepted: executeHandoff, executeHandoff };
       }
       if (result.status === "failed" && result.observedCurrent && sameRuntime(ticket.previous, result.observedCurrent)) {
-        if (!this.#reconciler) throw new Error("Version reconciliation is not available.");
-        await this.#reconciler({ ticketId: ticket.id, outcome: "failed", current: current(result.observedCurrent), operationId: `${ticket.id}-failed` });
-        this.#tickets[ticket.id] = { ...ticket, phase: "failed" }; await this.#save();
-        return { accepted: true, executeHandoff: false };
-      }
-      this.#tickets[ticket.id] = { ...ticket, phase: "unknown" }; await this.#save();
+        await this.#settleTicket(ticket.id, "failed", result.observedCurrent, ["claimed", "prepared"], assertCurrent);
+      } else await this.#settleTicket(ticket.id, "unknown", ticket.previous, ["claimed", "prepared"], assertCurrent);
+      assertCurrent();
       return { accepted: true, executeHandoff: false };
     }
     const command = this.#commands.get(commandId);
@@ -214,9 +214,20 @@ export class PersonalDevelopmentNativeBroker {
       await this.#save(); this.#assertHost(host.connection, host.authorization, host.info.hostInstanceId, host.generation);
       return { status: "queued", ticketId };
     },
-    activateHandoff: async ticketId => { const ticket = this.#tickets[ticketId]; if (!ticket) throw new Error("Handoff ticket is unavailable.");
-      const host = this.#requireHost(); if (ticket.connectionId !== host.connection.id || ticket.sourceHostInstanceId !== host.info.hostInstanceId) throw new Error("Handoff host has retired.");
-      if (ticket.phase === "queued") { this.#tickets[ticketId] = { ...ticket, phase: "armed" }; await this.#save(); this.#wake(); } },
+    activateHandoff: async ticketId => {
+      const ticket = this.#tickets[ticketId];
+      if (!ticket) throw new Error("Handoff ticket is unavailable.");
+      if (ticket.phase !== "queued") return;
+      let host: HostRegistration | undefined;
+      try { host = this.#requireHost(); } catch { /* The unarmed ticket has never been dispatched. */ }
+      if (!host || ticket.connectionId !== host.connection.id || ticket.sourceHostInstanceId !== host.info.hostInstanceId
+        || ticket.profileIdentity !== host.info.profileIdentity) {
+        await this.#settleTicket(ticket.id, "failed", ticket.previous, ["queued"]);
+        return;
+      }
+      if (this.#settlements.has(ticket.id)) throw new Error("Handoff ticket is already settling.");
+      this.#tickets[ticketId] = { ...ticket, phase: "armed" }; await this.#save(); this.#wake();
+    },
     reveal: async path => { const result = await this.#call({ kind: "reveal", path }); if (result.status !== "revealed") throw new Error("Build reveal is unavailable."); },
     startTest: async (input, signal) => { const host = this.#requireHost(); const result = await this.#call({ kind: "testStart", taskId: input.taskId, sessionId: input.sessionId,
       completionId: input.completionId, target: { ...host.info.current, id: "personal", generation: input.completionId,
@@ -243,6 +254,21 @@ export class PersonalDevelopmentNativeBroker {
       this.#commands.set(commandId, { command: { commandId, ...input }, generation: host.generation, claimed: false, finish }); this.#wake();
     });
   }
+  async #settleTicket(id: string, outcome: "ready" | "failed" | "unknown", observed: DesktopDevelopmentRuntimeValue,
+    allowed: readonly HandoffTicket["phase"][], assertCurrent?: () => void): Promise<void> {
+    const previous = this.#settlements.get(id);
+    const flight = (previous?.catch(() => undefined) ?? Promise.resolve()).then(async () => {
+      assertCurrent?.();
+      const ticket = this.#tickets[id];
+      if (ticket?.phase === outcome) return;
+      if (!ticket || !allowed.includes(ticket.phase)) throw new Error("Handoff ticket has already changed.");
+      if (!this.#reconciler) throw new Error("Version reconciliation is not available.");
+      await this.#reconciler({ ticketId: id, outcome, current: current(observed), operationId: outcome === "ready" ? id : `${id}-${outcome}` });
+      this.#tickets[id] = { ...ticket, phase: outcome }; await this.#save();
+    });
+    this.#settlements.set(id, flight);
+    try { await flight; } finally { if (this.#settlements.get(id) === flight) this.#settlements.delete(id); }
+  }
   #save(): Promise<void> {
     const contents = JSON.stringify({ format: 1, generation: this.#generation, tickets: this.#tickets });
     const next = this.#write.then(async () => { const path = join(this.options.directory, "state.json"), temporary = `${path}.tmp-${randomUUID()}`;
@@ -252,5 +278,5 @@ export class PersonalDevelopmentNativeBroker {
   #wake(): void { for (const wake of this.#waiters) wake(); }
   #notify(): void { for (const listener of this.#listeners) listener(); }
   #retireHost(): void { for (const command of this.#commands.values()) command.finish({ status: "unknown", receipt: "" }); this.#host = undefined; this.#wake(); this.#notify(); }
-  async close(): Promise<void> { this.#closed = true; this.#retireHost(); await this.#write; }
+  async close(): Promise<void> { this.#closed = true; this.#retireHost(); await Promise.allSettled(this.#settlements.values()); await this.#write; }
 }

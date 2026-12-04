@@ -109,7 +109,25 @@ describe("local Desktop personal-development mailbox", () => {
     await expect(s.broker.complete(s.issued.connection, s.authorization, s.info.hostInstanceId, generation, ticket.ticketId,
       { status: "unknown", receipt: "" })).resolves.toEqual({ accepted: true, executeHandoff: false });
     await s.broker.register(s.issued.connection, s.authorization, { ...s.info, launchTicketId: ticket.ticketId });
+    expect(reconciler).toHaveBeenNthCalledWith(1, { ticketId: ticket.ticketId, outcome: "unknown", current: { id: "original" }, operationId: `${ticket.ticketId}-unknown` });
+    expect(reconciler).toHaveBeenNthCalledWith(2, { ticketId: ticket.ticketId, outcome: "failed", current: { id: "original" }, operationId: `${ticket.ticketId}-failed` });
+    await expect(s.broker.complete(s.issued.connection, s.authorization, s.info.hostInstanceId, generation, ticket.ticketId,
+      { status: "unknown", receipt: "late" })).resolves.toEqual({ accepted: false, executeHandoff: false });
+    expect(reconciler).toHaveBeenCalledTimes(2);
+    expect((await s.disk()).tickets[ticket.ticketId]?.phase).toBe("failed");
+  });
+
+  it("rejects an unclaimed receipt and settles a queued ticket whose source host retired", async () => {
+    const s = await setup(); s.commit(); const generation = await s.register();
+    const reconciler = vi.fn().mockResolvedValue(undefined); s.broker.setVersionReconciler(reconciler);
+    const ticket = await s.broker.nativeVersions.handoff({ ...s.target, operationId: randomUUID() }, new AbortController().signal);
+    if (ticket.status !== "queued") throw new Error("Missing handoff ticket.");
+    await expect(s.broker.complete(s.issued.connection, s.authorization, s.info.hostInstanceId, generation, ticket.ticketId,
+      { status: "prepared", receipt: "unclaimed" })).resolves.toEqual({ accepted: false, executeHandoff: false });
+    await s.broker.register(s.issued.connection, s.authorization, { ...s.info, hostInstanceId: randomUUID() });
+    await s.broker.nativeVersions.activateHandoff!(ticket.ticketId);
     expect(reconciler).toHaveBeenCalledExactlyOnceWith({ ticketId: ticket.ticketId, outcome: "failed", current: { id: "original" }, operationId: `${ticket.ticketId}-failed` });
     expect((await s.disk()).tickets[ticket.ticketId]?.phase).toBe("failed");
+    expect(await s.broker.nativeVersions.busy()).toBe(false);
   });
 });
