@@ -49,6 +49,7 @@ async function boundedJson(file: string, maximum = 16_384): Promise<unknown> {
 
 function record(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object" && !Array.isArray(value); }
 interface LockRecord { readonly format: 1; readonly pid: number; readonly nonce: string }
+function ownerFile(nonce: string): string { return `owner-${nonce}.json`; }
 function lockRecord(value: unknown): value is LockRecord {
   return record(value) && Object.keys(value).length === 3 && value["format"] === 1
     && Number.isSafeInteger(value["pid"]) && Number(value["pid"]) > 0
@@ -88,22 +89,23 @@ async function removeEmptyLockDirectory(directory: string): Promise<void> {
   }
 }
 async function releaseLock(directory: string, nonce: string): Promise<void> {
-  const owner = await boundedJson(join(directory, "owner.json"));
+  const file = join(directory, ownerFile(nonce));
+  const owner = await boundedJson(file);
   if (!lockRecord(owner) || owner.nonce !== nonce || owner.pid !== process.pid) throw busy();
-  // Unlinking our own marker releases the claim. A contender can already have published the next one.
-  await unlink(join(directory, "owner.json"));
+  await unlink(file);
   await removeEmptyLockDirectory(directory);
 }
 
-/** Publish the claim and its owner together, including for readers using the old directory protocol. */
+/** Publish the claim and its nonced owner together. Older readers cannot remove a nonempty lock directory. */
 async function publishLock(directory: string, nonce: string): Promise<boolean> {
   if (await lockDirectoryPresent(directory)) return false;
   const pending = `${directory}.pending-${nonce}`;
+  const file = join(pending, ownerFile(nonce));
   await mkdir(pending, { mode: 0o700 });
   let published = false;
   try {
     await validateOrdinaryDirectory(pending, "STORAGE_UNSAFE", "The worktree resource lock changed unsafely.");
-    await writeFile(join(pending, "owner.json"), JSON.stringify({ format: 1, pid: process.pid, nonce } satisfies LockRecord),
+    await writeFile(file, JSON.stringify({ format: 1, pid: process.pid, nonce } satisfies LockRecord),
       { flag: "wx", mode: 0o600, flush: true });
     try { await rename(pending, directory); }
     catch (error) {
@@ -115,20 +117,20 @@ async function publishLock(directory: string, nonce: string): Promise<boolean> {
     return true;
   } finally {
     if (!published) {
-      await unlink(join(pending, "owner.json")).catch(error => { if (!missing(error)) throw error; });
+      await unlink(file).catch(error => { if (!missing(error)) throw error; });
       await rmdir(pending);
     }
   }
 }
 
-async function clearEmptyLegacyLock(directory: string): Promise<void> {
+async function clearEmptyLockDirectory(directory: string): Promise<void> {
   try {
     const info = await lstat(directory);
     // A releasing contender can retire the directory between these probes.
     // Leave an unverified path alone and let acquisition retry within its deadline.
     if (!info.isDirectory() || info.isSymbolicLink() || !samePath(await realpath(directory), directory)
       || (typeof process.getuid === "function" && info.uid !== process.getuid())) return;
-    // An active or newly published claim contains owner.json. rmdir can only remove an empty directory.
+    // A published claim contains an owner marker. rmdir can only remove an empty directory.
     await removeEmptyLockDirectory(directory);
   } catch (error) {
     // On Windows a directory retired during realpath can report a closed handle.
@@ -139,6 +141,44 @@ async function clearEmptyLegacyLock(directory: string): Promise<void> {
   }
 }
 
+async function reclaimLegacyLock(directory: string, owner: LockRecord): Promise<void> {
+  // The legacy fixed filename needs the same gate as older processes that may still use it.
+  const gate = `${directory}.reclaim`;
+  let held = false;
+  try {
+    await mkdir(gate, { mode: 0o700 });
+    held = true;
+    const current = await boundedJson(join(directory, "owner.json"));
+    if (!lockRecord(current) || current.nonce !== owner.nonce || current.pid !== owner.pid || !processAbsent(current.pid)) return;
+    const retired = `${directory}.retired-${current.nonce}`;
+    await rename(directory, retired);
+    await unlink(join(retired, "owner.json"));
+    await rmdir(retired);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST" && !missing(error) && !windowsLockBusy(error)) throw error;
+  } finally { if (held) await removeEmptyLockDirectory(gate); }
+}
+
+async function reclaimSourceLock(directory: string): Promise<void> {
+  let files: string[];
+  try { files = await readdir(directory); }
+  catch (error) { if (missing(error) || windowsLockBusy(error)) return; throw error; }
+  if (files.length === 0) { await clearEmptyLockDirectory(directory); return; }
+  const [name] = files;
+  if (files.length !== 1 || name === undefined || !/^owner(?:-[0-9a-f-]{36})?\.json$/u.test(name)) return;
+  const file = join(directory, name);
+  let owner: unknown;
+  try { owner = await boundedJson(file); }
+  catch { return; }
+  if (!lockRecord(owner) || !processAbsent(owner.pid)) return;
+  if (name === "owner.json") { await reclaimLegacyLock(directory, owner); return; }
+  if (name !== ownerFile(owner.nonce)) return;
+  // A concurrent reclaimer may also retire this generation. Its successor has a different filename.
+  try { await unlink(file); }
+  catch (error) { if (!missing(error) && !windowsLockBusy(error)) throw error; }
+  await clearEmptyLockDirectory(directory);
+}
+
 /** A short deletion/selection lock. Its recovery never releases a source writer. */
 export async function withWorktreeSourceLock<T>(value: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   const key = await physicalKey(value);
@@ -146,41 +186,21 @@ export async function withWorktreeSourceLock<T>(value: string, task: () => Promi
   if (inherited?.get(key)?.active) { signal?.throwIfAborted(); return task(); }
   const user = typeof process.getuid === "function" ? process.getuid() : 0;
   const directory = join(await realpath(tmpdir()), `joko-worktree-${user}-${createHash("sha256").update(key).digest("hex")}.lock`);
-  const gate = `${directory}.reclaim`;
   const deadline = Date.now() + 10_000;
   let nonce: string | undefined;
   while (nonce === undefined) {
     signal?.throwIfAborted();
     if (Date.now() > deadline) throw busy();
-    if (await lockDirectoryPresent(gate)) { await pause(signal); continue; }
     const candidate = randomUUID();
-    if (await publishLock(directory, candidate)) {
-      if (await lockDirectoryPresent(gate)) { await releaseLock(directory, candidate); await pause(signal); continue; }
-      nonce = candidate;
-    } else {
-      let owner: unknown;
-      try { owner = await boundedJson(join(directory, "owner.json")); }
-      catch (error) {
-        if (missing(error)) await clearEmptyLegacyLock(directory);
-        await pause(signal); continue;
-      }
-      if (!lockRecord(owner) || !processAbsent(owner.pid)) { await pause(signal); continue; }
-      let heldGate = false;
-      try {
-        await mkdir(gate, { mode: 0o700 }); heldGate = true;
-        const current = await boundedJson(join(directory, "owner.json"));
-        if (!lockRecord(current) || current.nonce !== owner.nonce || current.pid !== owner.pid || !processAbsent(current.pid)) continue;
-        const retired = `${directory}.retired-${current.nonce}`;
-        await rename(directory, retired);
-        await unlink(join(retired, "owner.json"));
-        await rmdir(retired);
-      } catch (recoveryError) {
-        if ((recoveryError as NodeJS.ErrnoException).code !== "EEXIST" && !missing(recoveryError)) throw recoveryError;
-      } finally { if (heldGate) await rmdir(gate); }
-    }
+    if (await publishLock(directory, candidate)) { nonce = candidate; break; }
+    await reclaimSourceLock(directory);
+    await pause(signal);
   }
   const token = { active: true };
-  try { return await heldResources.run(new Map([...(inherited ?? []), [key, token]]), task); }
+  try {
+    signal?.throwIfAborted();
+    return await heldResources.run(new Map([...(inherited ?? []), [key, token]]), task);
+  }
   finally { token.active = false; await releaseLock(directory, nonce); }
 }
 
