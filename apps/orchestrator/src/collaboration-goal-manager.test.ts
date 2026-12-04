@@ -69,6 +69,7 @@ describe("CollaborationGoalManager", () => {
     let execution: PairedWorkerExecution;
     const attach = () => {
       execution = new PairedWorkerExecution(executionId, settings, b.host);
+      execution.recoverAfterBackendStartup();
       const port = withCollaborationWorkerCatalog({ invoke: async () => { throw Error("Unexpected native catalog call"); }, retire: async () => {} },
         executionId, settings, { owner: execution, controllerServerId: nodeId });
       const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(target.descriptor.workspaceRoot, "recent.json"), nativeAgents: port });
@@ -233,8 +234,20 @@ describe("CollaborationGoalManager", () => {
       expectedRevision: replacement.worker.revision, expectedSessionGeneration: replacement.worker.sessionGeneration });
     await a.manager.archiveWorker({ operationId: "archive-local-replacement", workerId: replacement.worker.id, callerLeadSessionId: a.leadSessionId,
       expectedRevision: stopped.worker.revision });
-    expect((await reopen("remote-reuses-retired-local-label")).worker).toMatchObject({ label: archiveWorker.label.toUpperCase(), state: "ready" });
+    const restoredWorker = (await reopen("remote-reuses-retired-local-label")).worker!;
+    expect(restoredWorker).toMatchObject({ label: archiveWorker.label.toUpperCase(), state: "ready" });
     expect(pairedWorkers(a.store, goal.id)).toHaveLength(3);
+
+    const restarting = new PairedWorkerExecution(executionId, settings, b.host);
+    const startupBackend = b.store.getBackend(backend.id).descriptor;
+    const replacementBackend = b.store.reserveBackendInstanceGeneration({ backendId: backend.id, adapterKind: backend.adapterKind });
+    expect(b.store.publishBackendInstanceDescriptor({ descriptor: { ...startupBackend, instanceGeneration: replacementBackend.generation },
+      expectedCurrentGeneration: startupBackend.instanceGeneration }).status).toBe("published");
+    const interruptTarget = { kind: "interrupt_target" as const, goalId: goal.id, leadSessionId: goal.leadSessionId,
+      executionServerId: executionId, workerId: restoredWorker.workerId, sessionId: restoredWorker.sessionId };
+    expect(() => restarting.interruptPlan(nodeId, controller.deviceId, interruptTarget)).toThrow("authority changed");
+    restarting.recoverAfterBackendStartup();
+    expect(restarting.interruptPlan(nodeId, controller.deviceId, interruptTarget)).toEqual({ target: null });
   });
 
   it("binds execution computer discovery to the active Lead and its trusted project revision", async () => {

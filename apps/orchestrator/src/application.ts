@@ -3622,6 +3622,7 @@ export async function createOrchestratorApplication(
     startupExtensionAcpEngines = extensionAcpEngines;
     await extensionAcpEngines.recoverProcesses();
     await extensionAcpEngines.reconcile();
+    pairedWorkerExecution.recoverAfterBackendStartup();
     await partnerRoutines.hydrate();
     await sessionHost.initialize();
     await taskSharingHome.initialize();
