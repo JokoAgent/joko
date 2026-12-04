@@ -248,22 +248,36 @@ export function cleanHistoryMaintenanceCopy(
         DELETE FROM events WHERE global_cursor IN (SELECT event_cursor FROM history_events);
         DELETE FROM interactions WHERE session_id IN (SELECT session_id FROM history_targets);
         DELETE FROM tool_leases WHERE session_id IN (SELECT session_id FROM history_targets);
-        -- The channel owns its admission receipt and the exact Queue lineage it references.
+        DELETE FROM session_objectives WHERE session_id IN (
+          SELECT session_id FROM history_targets WHERE status = 'active'
+        );
+        -- Surviving owners retain the exact admission lineage they reference.
+        CREATE TEMP TABLE history_retained_queue (id TEXT PRIMARY KEY) STRICT;
+        INSERT INTO history_retained_queue
+          SELECT queue_item_id FROM messaging_inbound_requests WHERE queue_item_id IS NOT NULL
+          UNION SELECT queue_item_id FROM collaboration_dispatches WHERE queue_item_id IS NOT NULL
+          UNION SELECT pending_queue_item_id FROM session_objectives WHERE pending_queue_item_id IS NOT NULL
+          UNION SELECT source_queue_item_id FROM session_context_rebuilds WHERE source_queue_item_id IS NOT NULL;
         DELETE FROM queue_items WHERE session_id IN (SELECT session_id FROM history_targets)
-          AND NOT EXISTS (SELECT 1 FROM messaging_inbound_requests WHERE queue_item_id = queue_items.id);
+          AND id NOT IN (SELECT id FROM history_retained_queue);
         UPDATE runs SET parent_run_id = NULL WHERE parent_run_id IN (
           SELECT run.id FROM runs AS run JOIN history_targets AS target ON target.session_id = run.session_id
         );
+        CREATE TEMP TABLE history_retained_runs (id TEXT PRIMARY KEY) STRICT;
+        INSERT INTO history_retained_runs
+          SELECT run_id FROM queue_items
+          UNION SELECT run_id FROM messaging_inbound_requests WHERE run_id IS NOT NULL
+          UNION SELECT pending_run_id FROM session_objectives WHERE pending_run_id IS NOT NULL
+          UNION SELECT source_run_id FROM session_context_rebuilds WHERE source_run_id IS NOT NULL
+          UNION SELECT attempts.run_id FROM attempts JOIN messaging_inbound_requests ON attempt_id = attempts.id
+          UNION SELECT attempts.run_id FROM attempts JOIN session_objectives ON pending_attempt_id = attempts.id;
         DELETE FROM runs WHERE session_id IN (SELECT session_id FROM history_targets)
-          AND NOT EXISTS (SELECT 1 FROM messaging_inbound_requests WHERE run_id = runs.id);
+          AND id NOT IN (SELECT id FROM history_retained_runs);
         DELETE FROM review_runs
           WHERE state <> 'running' AND (
             source_session_id IN (SELECT session_id FROM history_targets WHERE status = 'active')
             OR reviewer_session_id IN (SELECT session_id FROM history_targets WHERE status = 'active')
           );
-        DELETE FROM session_objectives WHERE session_id IN (
-          SELECT session_id FROM history_targets WHERE status = 'active'
-        );
         DELETE FROM settings
           WHERE scope_type = 'session'
             AND scope_id IN (SELECT session_id FROM history_targets WHERE status = 'active')
@@ -321,6 +335,10 @@ export function cleanHistoryMaintenanceCopy(
             AND NOT EXISTS (SELECT 1 FROM message_event_tombstones WHERE message_event_tombstones.deletion_operation_id = operations.id)
             AND NOT EXISTS (SELECT 1 FROM session_context_rebuilds WHERE session_context_rebuilds.latest_deletion_operation_id = operations.id)
             AND NOT EXISTS (SELECT 1 FROM session_objectives WHERE session_objectives.pending_operation_id = operations.id)
+            AND NOT EXISTS (SELECT 1 FROM messaging_inbound_requests WHERE messaging_inbound_requests.operation_id = operations.id)
+            AND NOT EXISTS (SELECT 1 FROM portable_replacement_cleanups WHERE portable_replacement_cleanups.operation_id = operations.id)
+            AND NOT EXISTS (SELECT 1 FROM native_catalog_adoptions
+              WHERE native_catalog_adoptions.operation_id = operations.id OR native_catalog_adoptions.request_operation_id = operations.id)
             AND NOT EXISTS (SELECT 1 FROM native_session_derivations WHERE native_session_derivations.operation_id = operations.id)
             AND NOT EXISTS (SELECT 1 FROM session_reset_boundaries WHERE session_reset_boundaries.reset_operation_id = operations.id);
       `);
