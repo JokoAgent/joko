@@ -16187,7 +16187,7 @@ describe("SessionHost", () => {
     fixture.store.transaction(settle);
     expect(fixture.store.getInteraction(id).status).toBe(action === "resolve" ? "resolved" : "dismissed");
     await eventually(() => fixture.store.getRun(input.value.runId).descriptor.state === "completed");
-    expect(adapter.decision).toEqual(action === "resolve" ? { kind: "permission", decision: "allow_once" } : { kind: "cancelled" });
+    expect(adapter.decision).toEqual(action === "resolve" ? { kind: "selected", value: "allow_once" } : { kind: "cancelled" });
   });
 
   it("rejects mismatched and unadvertised permission decisions before every interaction side effect", async () => {
