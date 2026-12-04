@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 
 import {
+  CONTACT_GROUP_LIMIT,
+  ContactNameIndex,
   ContactStore,
   ContactStoreError,
+  contactNameFacets,
   normalizeContactIdentityValue,
   normalizeContactPlatform,
   validateContactDraft,
@@ -27,6 +30,8 @@ import { parseContactVCards, serializeContactVCards, type ParsedContactVCard } f
 
 const MAX_VCARD_BYTES = 2 * 1024 * 1024;
 const MAX_IMPORT_ENTRIES = 2_000;
+const MAX_IMPORT_MATCH_PROBES = 500_000;
+const MAX_IMPORT_CANDIDATES = 32_000;
 const MAX_EXPORT_ENTRIES = 2_000;
 const MAX_PREVIEWS = 20;
 const PREVIEW_LIFETIME_MS = 10 * 60_000;
@@ -358,14 +363,8 @@ export class ContactManager {
 
   #previewImport(parsed: readonly ParsedContactVCard[], system?: StoredContactImportPreview["system"]): ContactVCardImportPreview {
     this.#prunePreviews();
-    if (this.#previews.size >= MAX_PREVIEWS) {
-      const oldest = [...this.#previews.values()].sort((left, right) => left.expiresAt - right.expiresAt)[0];
-      if (oldest !== undefined) this.#previews.delete(oldest.previewId);
-    }
-
-    const entries: ContactVCardImportPreviewEntry[] = [];
+    const accepted: Array<{ readonly entryId: string; readonly card: ParsedContactVCard }> = [];
     const rejectedEntries: ContactVCardImportRejectedEntry[] = [];
-    const stagedIdentities = new Map<string, string>();
     for (const [index, card] of parsed.entries()) {
       const entryId = `vcard-entry-${index + 1}`;
       try {
@@ -373,6 +372,7 @@ export class ContactManager {
           throw new ContactStoreError("CONTACT_INVALID", "The system card has no stable identifier.");
         }
         validateContactDraft(card.draft);
+        if (card.groups.length > CONTACT_GROUP_LIMIT) throw new ContactStoreError("CONTACT_INVALID", "The contact group limit was exceeded.");
         if (card.organizationName !== undefined) {
           validateContactDraft({ kind: "organization", displayName: card.organizationName, source: "import" });
           validateContactRelationText("works at", card.title ?? "");
@@ -384,7 +384,29 @@ export class ContactManager {
         rejectedEntries.push({ entryId, displayName: displayName || entryId, reason: error.message.slice(0, 120) });
         continue;
       }
-      const candidates = [...this.store.findSimilar(card.draft)];
+      accepted.push({ entryId, card });
+    }
+
+    const drafts = accepted.map(({ card }) => card.draft);
+    const organizations = new Map<string, number>();
+    for (const { card } of accepted) {
+      const name = card.organizationName;
+      if (name === undefined || organizations.has(name)) continue;
+      organizations.set(name, drafts.length);
+      drafts.push({ kind: "organization", displayName: name, source: "import" });
+    }
+    let remainingProbes = MAX_IMPORT_MATCH_PROBES;
+    const spend = (count: number) => {
+      remainingProbes -= count;
+      if (remainingProbes < 0) throw importInvalid("The import has too many possible contact matches. Split it into smaller batches.");
+    };
+    const directoryMatches = this.store.findSimilarForImport(drafts, spend);
+    const entries: ContactVCardImportPreviewEntry[] = [];
+    const stagedIdentities = new Map<string, string>();
+    const stagedNames = new ContactNameIndex<string>();
+    let candidateCount = 0;
+    for (const [index, { entryId, card }] of accepted.entries()) {
+      const candidates = [...directoryMatches[index]!];
       const anchoredId = system?.owners.get(entryId);
       if (anchoredId !== undefined && !candidates.some(candidate => candidate.contactId === anchoredId)) {
         const anchored = this.store.getContact(anchoredId);
@@ -398,14 +420,18 @@ export class ContactManager {
       const identityOwners = anchoredId === undefined
         ? [...existingIdentityIds.map((id) => ({ kind: "contact" as const, id })), ...stagedIdentityIds.map((id) => ({ kind: "entry" as const, id }))]
         : [{ kind: "contact" as const, id: anchoredId }];
-      const similarEntryIds = entries.filter((entry) => namesSimilar(card.draft, entry.contact)).map((entry) => entry.entryId);
+      const names = contactNameFacets(card.draft.displayName, card.draft.aliases ?? []);
+      const similarEntryIds = stagedNames.find(names, spend);
       const nameCandidates = candidates.filter((candidate) => candidate.matchType === "name");
       const disposition: ContactVCardImportDisposition = identityOwners.length === 1
         ? "auto_enrich"
         : identityOwners.length > 1 || nameCandidates.length > 0 || similarEntryIds.length > 0
           ? "needs_review"
           : "create";
-      const organization = this.#organizationPreview(card.organizationName);
+      const organization = this.#organizationPreview(card.organizationName, card.organizationName === undefined
+        ? [] : directoryMatches[organizations.get(card.organizationName)!]);
+      candidateCount += candidates.length + organization.candidates.length + similarEntryIds.length;
+      if (candidateCount > MAX_IMPORT_CANDIDATES) throw importInvalid("The import has too many contact matches to review. Split it into smaller batches.");
       const entry: ContactVCardImportPreviewEntry = {
         entryId,
         contact: card.draft,
@@ -421,8 +447,10 @@ export class ContactManager {
         organizationCandidates: organization.candidates
       };
       entries.push(entry);
+      stagedNames.add(entryId, names);
       for (const identity of card.draft.identities ?? []) {
-        if (!stagedIdentities.has(identityKey(identity))) stagedIdentities.set(identityKey(identity), entryId);
+        const key = identityKey(identity);
+        if (!stagedIdentities.has(key)) stagedIdentities.set(key, entryId);
       }
     }
     const now = this.#now();
@@ -433,6 +461,10 @@ export class ContactManager {
       ...(rejectedEntries.length === 0 ? {} : { rejectedEntries: Object.freeze(rejectedEntries) }),
       expiresAt: now + PREVIEW_LIFETIME_MS
     });
+    if (this.#previews.size >= MAX_PREVIEWS) {
+      const oldest = [...this.#previews.values()].sort((left, right) => left.expiresAt - right.expiresAt)[0];
+      if (oldest !== undefined) this.#previews.delete(oldest.previewId);
+    }
     this.#previews.set(preview.previewId, system === undefined ? preview : { ...preview, system });
     return preview;
   }
@@ -572,12 +604,12 @@ export class ContactManager {
     return { text: serializeContactVCards(profiles), count: profiles.length, suggestedFileName: `joko-contacts-${date}.vcf` };
   }
 
-  #organizationPreview(name: string | undefined): {
+  #organizationPreview(name: string | undefined, matches?: readonly ContactDuplicateCandidate[]): {
     readonly contactId?: string;
     readonly candidates: readonly ContactDuplicateCandidate[];
   } {
     if (name === undefined) return { candidates: [] };
-    const candidates = this.store.findSimilar({ kind: "organization", displayName: name, source: "import" })
+    const candidates = (matches ?? this.store.findSimilar({ kind: "organization", displayName: name, source: "import" }))
       .filter((candidate) => candidate.kind === "organization");
     const exact = candidates.find((candidate) => folded(candidate.displayName) === folded(name));
     return exact === undefined
@@ -765,30 +797,6 @@ function isPriorEntry(targetId: string, currentId: string, entries: readonly Con
 function identityKey(identity: ContactIdentityDraft): string {
   const platform = normalizeContactPlatform(identity.platform);
   return `${platform}\0${normalizeContactIdentityValue(identity.value, platform)}`;
-}
-
-function namesSimilar(left: ContactDraft, right: ContactDraft): boolean {
-  const leftFacets = [left.displayName, ...(left.aliases ?? [])].map(nameFacet);
-  const rightFacets = [right.displayName, ...(right.aliases ?? [])].map(nameFacet);
-  return leftFacets.some((a) => rightFacets.some((b) => {
-    if (a.normalized === "" || b.normalized === "") return false;
-    if (a.normalized === b.normalized) return true;
-    if (a.cjk || b.cjk) {
-      const [shorter, longer] = a.normalized.length <= b.normalized.length ? [a, b] : [b, a];
-      if (shorter.cjk && shorter.normalized.length >= 2 && longer.normalized.includes(shorter.normalized)) return true;
-    }
-    const [small, large] = a.tokens.size <= b.tokens.size ? [a.tokens, b.tokens] : [b.tokens, a.tokens];
-    return small.size > 0 && [...small].every((token) => large.has(token));
-  }));
-}
-
-function nameFacet(value: string): { readonly normalized: string; readonly cjk: boolean; readonly tokens: ReadonlySet<string> } {
-  const normalized = folded(value).replace(/[\s·.,_-]+/gu, "");
-  return {
-    normalized,
-    cjk: /[\u3400-\u9fff\uf900-\ufaff]/u.test(normalized),
-    tokens: new Set(folded(value).split(/[\s·.,_-]+/gu).filter(Boolean))
-  };
 }
 
 function uniqueNames(values: readonly string[], excluded: string): readonly string[] {
