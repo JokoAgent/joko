@@ -64,7 +64,7 @@ export class PartnerNetworkPlans {
     if (plan && directed && !force) return false;
     if (plan && (plan.status === "running" || plan.status === "waiting")) {
       if (force) throw new PartnerNetworkStoreError("changed", "Finish or stop the open plan first.");
-      if (plan.requesterId !== requester.id && !["owner", "admin"].includes(requester.role)) return false;
+      if (plan.requesterId !== requester.id) return true;
       if (plan.noteMessageIds.length >= 100) throw new PartnerNetworkStoreError("invalid", "Finish the current step before adding more notes.");
       plan.noteMessageIds.push(message.id);
       if (plan.status === "waiting") this.#begin(room, this.#put(plan), plan.currentStep, requester.id, false);
@@ -83,7 +83,7 @@ export class PartnerNetworkPlans {
   onTalkSend(room: NetworkRoom, requester: NetworkActor, message: NetworkMessage, responders: readonly NetworkActor[], explicit: boolean): boolean {
     const current = this.current(room.id);
     if (current?.kind === "talk" && current.status === "running") {
-      if (explicit || requester.id !== current.requesterId && !["owner", "admin"].includes(requester.role)) return false;
+      if (explicit || requester.id !== current.requesterId) return false;
       if (current.noteMessageIds.length >= 100) throw new PartnerNetworkStoreError("invalid", "Finish the current turn before adding more notes.");
       current.noteMessageIds.push(message.id); this.#put(current); return true;
     }
@@ -141,7 +141,8 @@ export class PartnerNetworkPlans {
       } else {
         const plan = this.get(room.id, input.planId);
         if (plan.revision !== input.expectedRevision || !open(plan)) throw new PartnerNetworkStoreError("changed", "Refresh the plan before changing it.");
-        if (plan.requesterId !== member.id && !["owner", "admin"].includes(member.role)) throw new PartnerNetworkStoreError("denied");
+        if (plan.requesterId !== member.id && (!(input.action === "stop" || input.action === "dismiss")
+          || !["owner", "admin"].includes(member.role))) throw new PartnerNetworkStoreError("denied");
         if (plan.kind === "talk" && !["continue", "retry", "stop"].includes(input.action)) throw new PartnerNetworkStoreError("denied");
         const step = plan.steps[input.position];
         switch (input.action) {

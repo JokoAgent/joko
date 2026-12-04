@@ -19,6 +19,23 @@ function fixture(singleSpeaker = false) {
   return { store, database, room, current, ownerId, guestId, manage, invite, accept, send, advance: (ms: number) => { now += ms; } };
 }
 describe("conversation authority and foreign membership", () => {
+  it("limits member stops to their own work and clears a departed organizer", () => {
+    const f = fixture();
+    f.invite("member"); f.accept("member");
+    const original = f.send("Owner request", f.ownerId, "owner-request");
+    f.manage("stop", f.guestId);
+    expect(f.store.executions(f.room.id).find(job => job.sourceMessageId === original.id)?.status).toBe("queued");
+    expect(() => f.manage("stop", f.guestId, "", "all")).toThrow();
+
+    f.store.manage({ operationId: "add-guest-organizer", roomId: f.room.id, actorId: f.guestId,
+      expectedRevision: f.current().revision, action: "add-partner", targetId: "", value: "", throughSequence: 0,
+      partner: { id: "moderator", name: "Organizer", description: "Coordinates work" } });
+    const organizer = networkPartnerId("home-b", "moderator");
+    expect(f.manage("organizer", f.ownerId, "", organizer).organizerId).toBe(organizer);
+    expect(f.manage("leave", f.guestId).organizerId).toBeUndefined();
+    expect(f.current().organizerId).toBeUndefined();
+  });
+
   it('allows one companion to work in separate topics concurrently while serializing each original topic', () => {
     const f = fixture(true), companion = networkPartnerId('home-a', 'helper');
     const rootA = f.send('Topic A', f.ownerId, 'root-a', []), rootB = f.send('Topic B', f.ownerId, 'root-b', []);

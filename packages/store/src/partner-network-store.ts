@@ -100,9 +100,19 @@ export class PartnerNetworkStore {
         && ["owner", "admin", "member"].includes(member.role) && ["none", "chat", "tools"].includes(member.guestAccess)
         && Number.isSafeInteger(member.readSequence) && member.readSequence >= 0 && Number.isSafeInteger(member.unreadSequence) && member.unreadSequence >= 0
         && Number.isSafeInteger(member.accessRevision) && member.accessRevision >= 1 && typeof member.credentialDigest === "string")) throw new PartnerNetworkStoreError("invalid", "Rebuild incompatible development conversation data.");
-    return clone(room);
+    const accepted = clone(room);
+    this.#clearDepartedOrganizer(accepted);
+    return accepted;
   }
-  #save(room: NetworkRoom): NetworkRoom { return this.#put("host", `room:${room.id}`, { ...room, revision: room.revision + 1, updatedAt: this.now() }); }
+  #clearDepartedOrganizer(room: NetworkRoom): void {
+    if (room.organizerId && !room.members.some(member => member.id === room.organizerId && member.kind === "partner" && member.state === "joined")) {
+      delete room.organizerId;
+    }
+  }
+  #save(room: NetworkRoom): NetworkRoom {
+    this.#clearDepartedOrganizer(room);
+    return this.#put("host", `room:${room.id}`, { ...room, revision: room.revision + 1, updatedAt: this.now() });
+  }
   member(room: NetworkRoom, actorId: string, joined = true): NetworkActor {
     const actor = room.members.find(item => item.id === actorId && item.kind === "human");
     if (!actor || actor.state === "removed" || joined && actor.state !== "joined") throw new PartnerNetworkStoreError("denied"); return actor;
@@ -215,7 +225,9 @@ export class PartnerNetworkStore {
           room.allowMentionAllPartners = input.value === "true"; break;
         case "organizer": if (room.singleSpeaker || input.value && !room.members.some(member => member.id === input.value && member.kind === "partner" && member.state === "joined")) throw new PartnerNetworkStoreError("denied"); room.organizerId = input.value; break;
         case "stop": {
-          if (!room.singleSpeaker) { this.plans.stop(room.id); this.#cancel(room.id); break; }
+          if (!room.singleSpeaker && (actor.role === "owner" || actor.role === "admin") && !input.threadRootId) {
+            this.plans.stop(room.id); this.#cancel(room.id); break;
+          }
           const all = input.value === "all"; if (all) this.#admin(actor);
           for (const job of this.executions(room.id)) if ((input.threadRootId === undefined || this.message(room.id, job.sourceMessageId).threadRootId === input.threadRootId)
             && (all || job.requesterId === actor.id || room.members.some(member => member.id === job.actorId && member.ownerId === actor.id))) this.#end(job, "cancelled");
