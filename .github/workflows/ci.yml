@@ -480,14 +480,14 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/server-security.test.ts src/service-lifecycle.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/listener-shutdown.log"
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts src/connect-services.audit.test.ts -t 'keeps the accepted run and its host resources|pages durable Pi history|extends the accepted watchdog on stream deltas' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/session-lifecycle.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/server-security.test.ts src/service-lifecycle.test.ts src/session-silent-stop.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/listener-shutdown.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts src/connect-services.audit.test.ts -t 'keeps the accepted run and its host resources|pages durable Pi history|extends the accepted watchdog on stream deltas|retains closed native usage through placeholder readings' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/session-lifecycle.log"
       - name: Check Provider reservations, reports and bound merge request schedules
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-reporter.test.ts src/provider-group-scheduler.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/provider-reports.log"
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'keeps precise computer group policies|shares smooth Provider group weights|keeps a bound OpenAI subscription|continues a settled local account'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'keeps precise computer group policies|shares smooth Provider group weights|keeps a bound OpenAI subscription|keeps private OpenAI pool accounts selectable|continues a settled local account|retains authorized lease reports'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ProviderGroupSettings.test.tsx
           pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/gitlab-provider.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/gitlab.log"
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/recovery-scheduler.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/scheduler.log"

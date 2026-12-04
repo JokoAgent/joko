@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { groupKey, RevisionConflictError, type ProviderGroupKey, type ProviderGroupUsageRow } from "@joko/store";
+import { groupKey, RevisionConflictError, type ProviderGroupKey, type ProviderGroupMember, type ProviderGroupUsageRow } from "@joko/store";
 import type { ProviderAccountUsageSnapshot } from "@joko/core";
 import type { ProviderGroupService } from "./provider-group-service.js";
 import type { ProviderGroupUsage } from "./provider-group-usage.js";
@@ -177,9 +177,31 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
       return create(contract.CoolProviderGroupMemberResponseSchema);
     }),
     reportProviderGroupLeases: (request, context) => invoke(context, false, async principal => {
-      const members = new Map(service.list().flatMap(group => group.config?.members.map(member => [member.key, { group, member }] as const) ?? []));
-      const leases = request.leases.map(lease => { const current = members.get(lease.memberKey); if (!current) throw new ConnectError("Unknown Provider group lease member.", Code.InvalidArgument);
-        options.assertRemoteAllowed(current.group); identity(lease.sessionId); return { sessionId: remoteSession(principal, lease.sessionId), memberKey: current.member.key, backendId: current.member.backendId, providerId: current.member.providerId }; });
+      if (request.leases.length > 4096) throw new ConnectError("Too many Provider group leases.", Code.InvalidArgument);
+      const members = new Map<string, ProviderGroupMember[]>();
+      for (const group of service.list()) {
+        if (group.config === undefined) continue;
+        try { options.assertRemoteAllowed(group); } catch { continue; }
+        for (const member of group.config.members) {
+          const entries = members.get(member.key);
+          if (entries === undefined) members.set(member.key, [member]);
+          else entries.push(member);
+        }
+      }
+      const reportedSessions = new Set<string>();
+      const leases = request.leases.flatMap(lease => {
+        identity(lease.sessionId); identity(lease.memberKey);
+        if (lease.backendId) identity(lease.backendId);
+        if (lease.providerId) identity(lease.providerId);
+        if (reportedSessions.has(lease.sessionId)) throw new ConnectError("Duplicate Provider group lease session.", Code.InvalidArgument);
+        reportedSessions.add(lease.sessionId);
+        const candidates = (members.get(lease.memberKey) ?? []).filter(member =>
+          (!lease.backendId || member.nativeBackendId === lease.backendId) && (!lease.providerId || member.providerId === lease.providerId));
+        const current = candidates[0];
+        if (current === undefined || candidates.some(member => member.backendId !== current.backendId
+          || member.nativeBackendId !== current.nativeBackendId || member.providerId !== current.providerId)) return [];
+        return [{ sessionId: remoteSession(principal, lease.sessionId), memberKey: current.key, backendId: current.backendId, providerId: current.providerId }];
+      });
       const accepted = service.router.leases.report(principal.id, request.sequence, leases);
       return create(contract.ReportProviderGroupLeasesResponseSchema, { accepted });
     }),

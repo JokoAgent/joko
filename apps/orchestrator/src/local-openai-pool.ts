@@ -86,6 +86,11 @@ export class LocalOpenAiPools {
     } else {
       next = members.filter(row => groupKey(row) !== groupKey(source));
       if (next.length === members.length) return this.get(target);
+      if (next.length > 1) {
+        const { rows } = this.#sources(target);
+        const remainingKinds = new Set(rows.filter(row => next.some(member => member.key === row.source.key)).map(row => row.type));
+        if (remainingKinds.size < 2) next = [];
+      }
     }
     const updated = this.store.update(key, next.length > 1 ? {
       strategy: group.config?.strategy ?? "least_busy", autoSwitch: group.config?.autoSwitch ?? true, members: next

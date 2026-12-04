@@ -27,7 +27,8 @@ import * as contract from "@joko/contracts";
 import { createProviderGroupConnectService } from "./provider-group-connect-service.js";
 import { isOfficialOpenAiKeyModel, localOpenAiPoolKey, type LocalOpenAiAccountIdentity } from "./local-openai-pool.js";
 import { ProviderGroupRemoteRouter } from "./provider-group-remote.js";
-import { toProtoQueueItem } from "./proto-mapper.js";
+import { toProtoModelDescriptor, toProtoQueueItem } from "./proto-mapper.js";
+import { modelSourceFavoriteUnavailableReason, projectModelSource } from "./model-source-catalog.js";
 import { taskProviderRoutes } from "./task-model-group-provider-routes.js";
 import { configuredPublicProviderFamily } from "./public-provider-family.js";
 import { mkdtemp } from "./test-paths.js";
@@ -177,6 +178,24 @@ it("keeps a bound OpenAI subscription on a full plan until another subscription 
   expect(firstSend).toHaveBeenCalledOnce(); expect(keySend).not.toHaveBeenCalled();
 });
 
+it("keeps private OpenAI pool accounts selectable and dissolves a pool without both account kinds", async () => {
+  const third = { backendId: "group-spare-subscription", providerId: "test" };
+  const f = await fixture(false, (backend, provider, model) => provider === "test" && model === "text"
+    ? { kind: backend === "group-second" ? "key" : "subscription", generation: backend } : undefined, third.backendId);
+  const keyConnection = { backendId: f.second.id, providerId: "test" };
+  const pair = f.groups.localOpenAiPools.set(f.key, keyConnection, true, 0n);
+  const mixed = f.groups.localOpenAiPools.set(f.key, third, true, pair.revision);
+  const dependencies = { store: f.store, providerGroups: f.groups };
+  for (const { backendId, providerId } of [f.key, keyConnection, third]) {
+    const model = f.store.getBackend(backendId).descriptor.models.find(row => row.providerId === providerId && row.modelId === "text")!;
+    const projected = projectModelSource(dependencies, { ...toProtoModelDescriptor(backendId, model), available: true });
+    expect(projected).toMatchObject({ available: true, source: { kind: contract.ModelSourceKind.LOCAL, grouped: false } });
+    expect(modelSourceFavoriteUnavailableReason(dependencies, backendId, providerId, model.modelId)).toBeUndefined();
+  }
+  f.groups.localOpenAiPools.set(f.key, keyConnection, false, mixed.revision);
+  expect(f.groups.store.snapshot(localOpenAiPoolKey(f.key)).config).toBeUndefined();
+});
+
 it("keeps account priority, settings and task bindings when the owner confirms the same local pool membership again", async () => {
   const third = { backendId: "group-third", providerId: "test" };
   const f = await fixture(false, (backend, provider, model) => provider === "test" && model === "text"
@@ -300,9 +319,24 @@ it("selects a live brand route directly or as one slot in a manual group and rec
   expect(route).toMatchObject({ providerRouteId: "provider-family/openai", backendId: "", providerId: "", modelId: "text" });
   expect((await owner.previewTaskModelGroup({ selection: { groupId: automatic.groupId, expectedRevision: 0n } })).selected?.source?.backendId).toBe(f.first.id);
   const concrete = (backendId: string) => list.sources.find(row => row.source?.backendId === backendId && row.source.providerId === "test" && row.source.modelId === "text")!.source!;
-  const saved = await owner.saveTaskModelGroups({ expectedRevision: 0n, groups: [{ groupId: "manual", name: "Manual", effortId: "catalog-extra", strategy: contract.TaskModelGroupStrategy.ROUND_ROBIN,
-    candidates: [{ source: route }, { source: concrete(f.first.id) }, { source: concrete("third-backend") }] }] });
+  const vision = list.sources.find(row => row.source?.backendId === f.second.id && row.source.providerId === "vision")!.source!;
+  const saved = await owner.saveTaskModelGroups({ expectedRevision: 0n, groups: [
+    { groupId: "manual", name: "Manual", effortId: "catalog-extra", strategy: contract.TaskModelGroupStrategy.ROUND_ROBIN,
+      candidates: [{ source: route }, { source: concrete(f.first.id) }, { source: concrete("third-backend") }] },
+    { groupId: "disabled-route", name: "Disabled route", strategy: contract.TaskModelGroupStrategy.ROUND_ROBIN,
+      candidates: [{ source: route, disabled: true }, { source: concrete(f.first.id) }] },
+    { groupId: "old-slot", name: "Original routing slot", strategy: contract.TaskModelGroupStrategy.ROUND_ROBIN,
+      candidates: [{ source: vision }, { source: route }, { source: concrete("third-backend") }] }
+  ] });
   const selection = message(contract.TaskModelGroupSelectionSchema, { groupId: "manual", expectedRevision: saved.config!.revision });
+  expect((await owner.previewTaskModelGroup({ selection: { ...selection, groupId: "disabled-route" } })).selected?.source?.backendId).toBe(f.first.id);
+  for (const lastSlot of [route, undefined]) {
+    const recovered = await f.groups.taskModels.resolve({ ...selection, groupId: "old-slot" }, {
+      signal: new AbortController().signal, lastPicked: concrete(f.first.id), ...(lastSlot === undefined ? {} : { lastSlot }),
+      accepts: source => source.providerId !== "test" || source.backendId === "third-backend"
+    });
+    expect(recovered?.source.backendId).toBe("third-backend");
+  }
   secondEffort = true;
   expect(await owner.previewTaskModelGroup({ selection })).toMatchObject({ effortId: "catalog-extra", selected: { source: { backendId: f.second.id } } });
   secondEffort = false;
@@ -1060,6 +1094,29 @@ it("keeps unreported peer picks charged, releases a replaced selection, and acce
   await expect(pick(other, "full-again")).rejects.toThrow(/are at capacity/i);
   expect((await original.reportProviderGroupLeases({ sequence: 7n, leases: [] })).accepted).toBe(true);
   expect(await pick(other, "after-new-release")).toBe(b);
+});
+
+it("retains authorized lease reports when another group is disabled or a member is removed", async () => {
+  const f = await fixture();
+  const [first, second] = f.members;
+  const disabled = { backendId: f.second.id, providerId: f.key.providerId };
+  const config = { strategy: "ordered" as const, autoSwitch: true, members: [first!, second!] };
+  f.groups.store.update(f.key, config, 0n);
+  f.groups.store.update(disabled, config, 0n);
+  const options = f.groups.connectOptions(() => ({ id: "reporting-peer", management: false, trust: "owner", assertCurrent() {} }));
+  const peer = createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(contract.ProviderGroupService,
+    createProviderGroupConnectService({ ...options, assertRemoteAllowed: group => {
+      if (group.backendId === disabled.backendId) throw new Error("This group is disabled.");
+    } }))));
+  const leases = [first!, second!].map(member => ({ sessionId: `task-${member.backendId}`, memberKey: member.key,
+    backendId: member.nativeBackendId, providerId: member.providerId }));
+  expect((await peer.reportProviderGroupLeases({ sequence: 1n, leases })).accepted).toBe(true);
+  expect(f.groups.leases.count(first!.key)).toBe(1);
+  expect(f.groups.leases.count(second!.key)).toBe(1);
+  f.groups.store.update(f.key, { ...config, members: [second!] }, 1n);
+  expect((await peer.reportProviderGroupLeases({ sequence: 2n, leases })).accepted).toBe(true);
+  expect(f.groups.leases.count(first!.key)).toBe(0);
+  expect(f.groups.leases.count(second!.key)).toBe(1);
 });
 
 it("keeps precise computer group policies on owner edits, peer summaries and original native selection", async () => {
