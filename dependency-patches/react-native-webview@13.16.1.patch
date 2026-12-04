@@ -22,7 +22,8 @@ diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
  }
  - (void)buildMenuWithBuilder:(id<UIMenuBuilder>)builder API_AVAILABLE(ios(13.0))  {
      if (@available(iOS 16.0, *)) {
-       if(self.menuItems){
+-      if(self.menuItems){
++      if (builder.system == UIMenuSystem.contextSystem && self.menuItems.count > 0) {
          [builder removeMenuForIdentifier:UIMenuLookup];
 +        NSMutableArray<UIMenuElement *> *customActions = [NSMutableArray new];
 +        __weak RNCWKWebView *weakSelf = self;
@@ -66,7 +67,25 @@ diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
      } else {
        // When a long press ends, bring up our custom UIMenu if defined
        if (self.menuItems.count == 0) {
-@@ -521,6 +544,10 @@ - (void)didMoveToWindow
+@@ -325,12 +348,15 @@ - (void)tappedMenuItem:(NSString *)eventType
+       RCTLogWarn(@"%@", [NSString stringWithFormat:@"Error evaluating injectedJavaScript: This is possibly due to an unsupported return type. Try adding true to the end of your injectedJavaScript string. %@", error]);
+     } else {
+       if (self.onCustomMenuSelection) {
+-        NSPredicate *filter = [NSPredicate predicateWithFormat:@"key contains[c] %@ ",eventType];
++        NSPredicate *filter = [NSPredicate predicateWithFormat:@"key == %@", eventType];
+         NSArray *filteredMenuItems = [self.menuItems filteredArrayUsingPredicate:filter];
+-        NSDictionary *selectedMenuItem = filteredMenuItems[0];
++        NSDictionary *selectedMenuItem = filteredMenuItems.firstObject;
+         NSString *label = [RCTConvert NSString:selectedMenuItem[@"label"]];
++        if (label.length == 0 || ![result isKindOfClass:[NSString class]]) {
++          return;
++        }
+         self.onCustomMenuSelection(@{
+           @"key": eventType,
+           @"label": label,
+           @"selectedText": result
+         });
+@@ -521,6 +547,10 @@ - (void)didMoveToWindow
  #if !TARGET_OS_OSX
      _webView.menuItems = _menuItems;
      _webView.suppressMenuItems = _suppressMenuItems;
