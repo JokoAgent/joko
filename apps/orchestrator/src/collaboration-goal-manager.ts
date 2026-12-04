@@ -1611,6 +1611,20 @@ export class CollaborationGoalManager {
     if (worker.status !== "stopping") return worker;
     try {
       if (worker.sessionId !== undefined) {
+        const sessionId = worker.sessionId;
+        const mustAbort = activeRunsFor(this.#store, sessionId).filter(({ descriptor }) => {
+          if (descriptor.state !== "queued") return true;
+          const queue = this.#store.findQueueItemByRunId(sessionId, descriptor.id);
+          return queue?.state === "dispatching" || queue?.state === "dispatch_unknown";
+        });
+        if (recovering && mustAbort.length > 0 && !this.#sessionHost.isSessionActive(sessionId)) {
+          throw new CollaborationGoalManagerError(
+            "COLLABORATION_WORKER_STOP_UNKNOWN",
+            "Worker stop was interrupted while native work remained active."
+          );
+        }
+        for (const run of mustAbort) await this.#sessionHost.abort(sessionId, run.descriptor.id);
+        await this.#sessionHost.closeIfActive(sessionId);
         for (const dispatch of this.#store.listCollaborationDispatches({
           workerId: worker.id,
           statuses: ["queued"]
@@ -1628,16 +1642,6 @@ export class CollaborationGoalManager {
             });
           }
         }
-        const activeRuns = activeRunsFor(this.#store, worker.sessionId);
-        const mustAbort = activeRuns.filter((run) => run.descriptor.state !== "queued");
-        if (recovering && mustAbort.length > 0 && !this.#sessionHost.isSessionActive(worker.sessionId)) {
-          throw new CollaborationGoalManagerError(
-            "COLLABORATION_WORKER_STOP_UNKNOWN",
-            "Worker stop was interrupted while native work remained active."
-          );
-        }
-        for (const run of mustAbort) await this.#sessionHost.abort(worker.sessionId, run.descriptor.id);
-        await this.#sessionHost.closeIfActive(worker.sessionId);
       }
       const operation = this.#store.getOperation(
         this.#findStartedWorkerOperation(worker.id, "stop_collaboration_worker")

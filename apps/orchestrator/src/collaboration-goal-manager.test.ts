@@ -1208,6 +1208,33 @@ describe("CollaborationGoalManager", () => {
     expect(fixture.store.getRun("run-stop-recovery").descriptor.state).toBe("running");
   });
 
+  it("keeps a dispatched run and its assignment intact if native stop is unconfirmed", async () => {
+    const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    const fixture = await createFixture(DEFAULT_COLLABORATION_SETTINGS, adapter);
+    const goal = fixture.manager.createGoal({ operationId: "goal-stop-order", leadSessionId: fixture.leadSessionId,
+      expectedSessionGeneration: fixture.leadGeneration, title: "Stop order", objective: "Verify the stop receipt." }).goal;
+    const { worker: created } = await fixture.manager.createWorker(workerInput(goal.id, goal.revision, fixture.leadSessionId,
+      { operationId: "worker-stop-order", label: "Worker", role: "reviewer", assignment: "Finish setup." }));
+    const sessionId = created.sessionId!;
+    await vi.waitFor(() => expect(fixture.store.listRuns({ sessionId, activeOnly: true })).toHaveLength(0));
+    vi.spyOn(adapter, "send").mockResolvedValueOnce(undefined);
+    const { dispatch } = await fixture.manager.sendMessage({ operationId: "worker-stop-order-input", goalId: goal.id,
+      workerId: created.id, callerLeadSessionId: fixture.leadSessionId, expectedSessionGeneration: created.sessionGeneration!, message: "Review the changes." });
+    await vi.waitFor(() => expect(fixture.store.getQueueItem(dispatch.queueItemId!).state).toBe("backend_accepted"));
+    const original = fixture.store.getQueueItem(dispatch.queueItemId!);
+    const stopRun = vi.spyOn(fixture.host, "abort");
+    const abort = vi.spyOn(adapter, "abort").mockRejectedValueOnce(new Error("Native stop could not be confirmed."));
+    const current = fixture.store.getCollaborationWorker(created.id);
+    await expect(fixture.manager.stopWorker({ operationId: "stop-worker-unconfirmed", workerId: current.id,
+      callerLeadSessionId: fixture.leadSessionId, expectedRevision: current.revision,
+      expectedSessionGeneration: current.sessionGeneration })).rejects.toThrow("Native stop could not be confirmed");
+    expect(stopRun).toHaveBeenCalledExactlyOnceWith(sessionId, original.runId);
+    expect(abort).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId }));
+    expect(fixture.store.getQueueItem(original.id).state).toBe("backend_accepted");
+    expect(fixture.store.getRun(original.runId).descriptor.state).toBe("running");
+    expect(fixture.store.getCollaborationWorker(created.id)).toMatchObject({ status: "dispatch_unknown", runtimeReleased: false });
+  });
+
   it("conservatively restores interrupted wake and release effects as capacity-occupying unknown workers", async () => {
     const settings = {
       ...DEFAULT_COLLABORATION_SETTINGS,
