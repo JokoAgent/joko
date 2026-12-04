@@ -1360,23 +1360,21 @@ describe("public computer automation surface", () => {
         structuredContent: {
           ok: true,
           windows: [
-            {
-              pid: 7,
-              title: "Editor - Project",
-              process_name: "Editor",
-              workspace_root: "D:/workspace/project"
-            },
-            {
-              pid: 8,
-              title: "Terminal",
-              process_name: "Terminal",
-              workspace_root: "D:/workspace/other"
-            }
+            { pid: 7, title: "Editor - Project" },
+            { pid: 8, title: "Editor - Other Project" }
           ]
         }
       })
     });
+    const runtime = new ComputerRuntime({ platform: "win32", runner: { run: async () => ({
+      stdout: JSON.stringify([
+        { ProcessId: 7, Name: "Editor.exe", CommandLine: 'Editor.exe "D:\\workspace\\project\\main.txt"' },
+        { ProcessId: 8, Name: "Editor.exe", CommandLine: 'Editor.exe "D:\\workspace\\project-backup\\main.txt"' }
+      ]),
+      stderr: "", stdoutTruncated: false, stderrTruncated: false, exitCode: 0, signal: null
+    }) } });
     const provider = new UndecoratedComputerToolProvider({
+      runtime,
       connectionFactory: connectionHarness([connection]).factory,
       idFactory: () => "fence"
     });
@@ -1390,7 +1388,7 @@ describe("public computer automation surface", () => {
 
     expect(connection.callRequests[0]?.arguments).toEqual({});
     expect(result.structuredContent?.["windows"]).toEqual([
-      expect.objectContaining({ pid: 7, process_name: "Editor" })
+      expect.objectContaining({ pid: 7, process: expect.objectContaining({ name: "Editor.exe" }) })
     ]);
   });
 });

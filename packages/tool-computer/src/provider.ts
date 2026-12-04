@@ -701,7 +701,7 @@ export class ComputerToolProvider {
       if (payload === undefined) return result;
       if (payload["source"] === "win32_fallback") return result;
       const enriched = await this.#runtime.enrichWindows(payload, arguments_, { signal });
-      return filterListWindowsResult(replaceJsonResultPayload(result, enriched), arguments_);
+      return replaceJsonResultPayload(result, enriched);
     }
     if (name !== "get_window_state") {
       const payload = driverResultPayload(result);
@@ -1936,53 +1936,6 @@ function stampSnapshotId(result: ComputerToolCallResult, snapshotId: string, sna
   return { ...result, content, structuredContent: stamped };
 }
 
-function filterListWindowsResult(
-  result: ComputerToolCallResult,
-  arguments_: Readonly<Record<string, unknown>>
-): ComputerToolCallResult {
-  const processName = normalizedWindowFilter(arguments_["process_name"]);
-  const query = normalizedWindowFilter(arguments_["query"]);
-  const workspaceRoot = typeof arguments_["workspace_root"] === "string"
-    ? arguments_["workspace_root"].replaceAll("\\", "/").replace(/\/$/u, "").toLowerCase()
-    : undefined;
-  if (processName === undefined && query === undefined && workspaceRoot === undefined) return result;
-  const payload = driverResultPayload(result);
-  if (payload === undefined) return result;
-  const directWindows = Array.isArray(payload["windows"]) ? payload["windows"] : undefined;
-  const data = isRecord(payload["data"]) ? payload["data"] : undefined;
-  const nestedWindows = Array.isArray(data?.["windows"]) ? data["windows"] : undefined;
-  const windows = directWindows ?? nestedWindows;
-  if (windows === undefined) return result;
-  const filtered = windows.filter((window) => {
-    if (!isRecord(window)) return false;
-    const processText = [
-      window["process_name"],
-      window["processName"],
-      window["app_name"],
-      window["application_name"]
-    ].filter((value): value is string => typeof value === "string").join(" ").toLowerCase();
-    if (processName !== undefined && !processText.includes(processName)) return false;
-    const searchable = JSON.stringify(window).toLowerCase();
-    if (query !== undefined && !searchable.includes(query)) return false;
-    if (workspaceRoot !== undefined) {
-      const workspaceValues = [
-        window["workspace_root"],
-        window["workspaceRoot"],
-        window["cwd"],
-        window["executable_path"],
-        window["executablePath"]
-      ].filter((value): value is string => typeof value === "string")
-        .map((value) => value.replaceAll("\\", "/").toLowerCase());
-      if (!workspaceValues.some((value) => value === workspaceRoot || value.startsWith(`${workspaceRoot}/`))) return false;
-    }
-    return true;
-  });
-  const filteredPayload = directWindows === undefined
-    ? { ...payload, data: { ...data, windows: filtered } }
-    : { ...payload, windows: filtered };
-  return replaceJsonResultPayload(result, filteredPayload);
-}
-
 function replaceJsonResultPayload(
   result: ComputerToolCallResult,
   payload: Readonly<Record<string, unknown>>
@@ -2002,10 +1955,6 @@ function replaceJsonResultPayload(
       })
     : [];
   return { ...result, content, structuredContent: payload };
-}
-
-function normalizedWindowFilter(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value.trim().toLowerCase() : undefined;
 }
 
 async function endDriverSessionQuietly(entry: SessionEntry, signal?: AbortSignal): Promise<void> {
