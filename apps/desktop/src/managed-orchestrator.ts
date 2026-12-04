@@ -336,8 +336,8 @@ export async function startManagedOrchestrator(options: StartManagedOrchestrator
         processControl.release();
       },
       stop: async () => {
-        desktopHostAuthKey = undefined;
         await processControl.stop();
+        desktopHostAuthKey = undefined;
       }
     };
   } catch {
