@@ -100,6 +100,46 @@ async function fixture() {
   return { root, store, credentials, catalog };
 }
 
+it("keeps the previous credential when setup is cancelled during the credential file replacement", async () => {
+  const { root, store, credentials, catalog } = await fixture();
+  try {
+    const secret = { key: "token", label: "Token", inject: { header: "X-Token", format: "{value}" } };
+    const network = { hosts: ["api.example.test"], secrets: [secret] };
+    const runtime = parseExtensionRuntime({ html: "ui/runtime/index.html", tools: [{ name: "read", description: "Read", inputSchema: { type: "object" }, readOnly: true }], network });
+    const installed = resource({ kind: "package", resourceDetails: [{ ...resource().resourceDetails[0]!, entryPath: "extension.ts", runtime }] });
+    const entry = catalog.reconcile([installed], []).entries[0]!;
+    const attempt = catalog.beginSetup(entry.id, entry.revision), attemptId = attempt.setup.attemptId!;
+    const args = { extensionId: entry.id, attemptId, fieldId: "network-secret:token", connectionId: "setup-connection" };
+    const upload = (value: string) => {
+      const { credentialUploadTicketId } = catalog.beginSetupCredentialUpload({ ...args, kind: "header_secret" });
+      credentials.upload(credentialUploadTicketId, value, args.connectionId);
+      return credentialUploadTicketId;
+    };
+    const saved = await catalog.commitSetupCredential({ ...args, expectedRevision: attempt.revision, credentialUploadTicketId: upload("fixture-original") });
+    const reference = extensionNetworkCredentialReference(entry.id, network, secret);
+    const original = credentials.find(reference);
+    expect(original?.generation).toBeDefined();
+
+    const commit = credentials.commitManagedUpload.bind(credentials);
+    vi.spyOn(credentials, "commitManagedUpload").mockImplementationOnce(async input => {
+      const adoption = input.adoption!;
+      let checks = 0;
+      return commit({ ...input, adoption: { ...adoption, assertCurrent: () => {
+        adoption.assertCurrent();
+        // The second Vault check runs immediately before the staged file replaces the old file.
+        if (++checks === 2) catalog.cancelSetup(entry.id, attemptId, saved.revision);
+      } } });
+    });
+    await expect(catalog.commitSetupCredential({ ...args, expectedRevision: saved.revision,
+      credentialUploadTicketId: upload("fixture-replacement") })).rejects.toThrow("changed concurrently");
+    expect(catalog.snapshot().entries[0]?.setup.state).toBe("cancelled");
+    expect(credentials.find(reference)?.generation).toBe(original?.generation);
+    const reopened = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath: join(root, "credentials.json"), now: () => NOW });
+    await reopened.initialize();
+    expect(reopened.find(reference)?.generation).toBe(original?.generation);
+  } finally { store.close(); }
+});
+
 it("requires a separate current grant for a packaged worker even when HTTPS is already approved", async () => {
   const { catalog, store } = await fixture();
   try {

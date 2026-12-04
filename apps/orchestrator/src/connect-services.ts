@@ -24756,7 +24756,8 @@ async function dispatchMutation(
           fieldId: nonBlankRequest(payload.value.fieldId, "field_id"),
           credentialUploadTicketId: nonBlankRequest(payload.value.credentialUploadTicketId, "credential_upload_ticket_id"),
           connectionId: connection.id,
-          expectedRevision
+          expectedRevision,
+          assertCurrent: () => { dependencies.connections.fence(connection); }
         });
       }));
     }
