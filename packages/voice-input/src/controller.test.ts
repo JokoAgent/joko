@@ -107,6 +107,46 @@ describe("VoiceInputController", () => {
     expect(submissions[0]).toMatchObject({ text: "latest partial", source: "partial", salvaged: false });
   });
 
+  it.each([false, true])("keeps a second sentence following an earlier stable flush result (final confirmation: %s)", async (confirmed) => {
+    vi.useFakeTimers();
+    const provider = new FakeAsrProvider();
+    const onSubmitted = vi.fn((_submission: VoiceSubmission) => range());
+    const controller = new VoiceInputController({ provider, callbacks: callbacks({ onSubmitted }), createId: sequenceIds() });
+    provider.flushImpl = async () => {
+      provider.emit({ type: "stable", text: "First sentence." });
+      provider.emit({ type: "partial", text: "First sentence. Second sentence" });
+    };
+    await controller.start({ mimeType: "audio/pcm" });
+    const stopping = controller.stop();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(onSubmitted).not.toHaveBeenCalled();
+    if (confirmed) provider.emit({ type: "stable", text: "First sentence. Second sentence." });
+    else await vi.advanceTimersByTimeAsync(450);
+    await stopping;
+    expect(onSubmitted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      text: confirmed ? "First sentence. Second sentence." : "First sentence. Second sentence",
+      source: confirmed ? "stable" : "partial"
+    }));
+  });
+
+  it("waits for the final stable result when audio arrived after the previous transcript", async () => {
+    vi.useFakeTimers();
+    const provider = new FakeAsrProvider();
+    const onSubmitted = vi.fn((_submission: VoiceSubmission) => range());
+    const controller = new VoiceInputController({ provider, callbacks: callbacks({ onSubmitted }), createId: sequenceIds() });
+    await controller.start({ mimeType: "audio/pcm" });
+    provider.emit({ type: "stable", text: "First sentence." });
+    controller.appendAudio(audioChunk(500, true));
+    const stopping = controller.stop();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(onSubmitted).not.toHaveBeenCalled();
+    provider.emit({ type: "stable", text: "First sentence. Second sentence." });
+    await stopping;
+    expect(onSubmitted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      text: "First sentence. Second sentence.", source: "stable"
+    }));
+  });
+
   it("clears withdrawn drafts and keeps an explicit empty confirmation from reviving an older partial", async () => {
     const provider = new FakeAsrProvider();
     const submissions: VoiceSubmission[] = [];
