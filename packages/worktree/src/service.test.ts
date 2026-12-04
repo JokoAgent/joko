@@ -1388,6 +1388,15 @@ describe("EphemeralWorktreeService", () => {
       "update-ref", "-d", `refs/joko/worktree-snapshots/${ownerKey("restored-ref-gap")}`, snapshotSha
     ]);
 
+    const laterFile = join(acquired.lease.path, "later.txt");
+    await writeFile(laterFile, "A later change holds the restored checkout.\n", "utf8");
+    const held = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    expect(unwrap(await held.initialize({ retainSessionIds: ["restored-ref-gap"] })).records)
+      .toContainEqual(expect.objectContaining({ status: "preserved", reason: "SESSION_CONFLICT" }));
+    expect((await persistedEntries(fixture.storageRoot))[0]?.["status"]).toBe("restored");
+    held.dispose();
+    await rm(laterFile);
+
     const restarted = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
     expect(unwrap(await restarted.initialize({ retainSessionIds: ["restored-ref-gap"] })))
       .toMatchObject({ removed: 0, preserved: 1 });
