@@ -41,7 +41,9 @@ export function createSupervisedDevelopmentProcessAuthority(options: SupervisedD
     } else {
       helperSourceDigest = await fileDigest(join(dirname(helper), "posix-command-sentinel.js"));
     }
+    input.signal.throwIfAborted();
     const journal = await createCommandJournal(journalDirectory, { operationId: input.operationId, helperSha256, helperSourceDigest });
+    input.signal.throwIfAborted();
     const child = spawn(windows ? helper : options.nodeExecutable ?? process.execPath, windows ? [] : [helper], {
       cwd: input.cwd, windowsHide: true, detached: true, stdio: windows ? ["pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "pipe"],
       // The helper receives the private command environment only through its stdin protocol.

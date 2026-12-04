@@ -65,11 +65,13 @@ async function begin(value: Record<string, unknown>) {
         if (message.nonce !== nonce || message.protocol !== 1 || Object.keys(message).length !== 4) throw new Error();
         if (message.event === "reserved" && groupPid === undefined && message.pid === child.pid) {
           groupPid = child.pid!; groupBirth = await birth(groupPid);
-          started = { ...request, pid: groupPid, identity: groupBirth, helperPid: process.pid, helperBirth: await birth(process.pid) };
-          await writeJson(join(request.directory, "started.json"), started);
+          const proof = { ...request, pid: groupPid, identity: groupBirth, helperPid: process.pid, helperBirth: await birth(process.pid) };
+          await writeJson(join(request.directory, "started.json"), proof);
+          if (stopping) return;
           emit({ event: "started", pid: groupPid, identity: groupBirth });
-          child.stdin.write(`${JSON.stringify({ protocol: 1, nonce, action: "run" })}\n`);
+          started = proof;
           if (cancelled) void retire(true);
+          else child.stdin.write(`${JSON.stringify({ protocol: 1, nonce, action: "run" })}\n`);
         } else if (message.event === "root-exit" && started && Number.isSafeInteger(message.exitCode)) {
           rootExit = message.exitCode as number; void retire(false);
         } else throw new Error();
@@ -84,12 +86,13 @@ async function begin(value: Record<string, unknown>) {
 }
 
 async function retire(cancel: boolean) {
+  if (stopping) return;
   cancelled ||= cancel;
   if (!started || !journal || !sentinel || !groupPid || !groupBirth) {
     if (!received) { process.exitCode = 2; return; }
     cancelled = true; return;
   }
-  if (stopping) return; stopping = true; clearTimeout(timeout);
+  stopping = true; clearTimeout(timeout);
   let stage = "leader";
   try {
     if (sentinel.exitCode !== null || sentinel.signalCode !== null) throw new Error();

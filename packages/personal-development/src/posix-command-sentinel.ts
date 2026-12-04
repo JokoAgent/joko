@@ -18,7 +18,11 @@ process.stdin.on("data", (chunk: string) => {
       running = true;
       const child = spawn(request.executable as string, request.args as string[], { cwd: request.cwd as string,
         env: request.environment as NodeJS.ProcessEnv, detached: false, stdio: ["ignore", "inherit", "inherit"] });
-      child.once("error", retire); child.once("exit", code => emit({ event: "root-exit", exitCode: code ?? 1 })); continue;
+      child.once("error", (error: NodeJS.ErrnoException) => {
+        if (child.pid !== undefined) retire();
+        emit({ event: "root-exit", exitCode: error.code === "ENOENT" ? 127 : 126 });
+      });
+      child.once("exit", code => emit({ event: "root-exit", exitCode: code ?? 1 })); continue;
     }
     if (value.protocol !== 1 || typeof value.nonce !== "string" || !/^[A-Za-z0-9-]{1,128}$/u.test(value.nonce)
       || typeof value.executable !== "string" || !isAbsolute(value.executable) || typeof value.cwd !== "string" || !isAbsolute(value.cwd)

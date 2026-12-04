@@ -29,6 +29,20 @@ const runner = () => {
 };
 
 describe.skipIf(!enabled)("personal command writer retirement", { timeout: 20_000 }, () => {
+  it.skipIf(windows)("records a confirmed nonzero exit if the POSIX command never starts", async () => {
+    const cwd = await root(), journalDirectory = join(cwd, "journal");
+    const blockedExecutable = join(cwd, "git");
+    await writeFile(blockedExecutable, "fixture", { mode: 0o644 });
+    const authority = createSupervisedDevelopmentProcessAuthority({ journalDirectory });
+    const operationId = "command-start-failure";
+    await expect(authority.run({ executable: blockedExecutable, args: ["--version"], cwd, environment,
+      timeoutMs: 5_000, operationId, signal: new AbortController().signal }))
+      .resolves.toMatchObject({ exitCode: 126 });
+    await expect(authority.recover!({ operationId, journalDirectory })).resolves.toMatchObject({
+      status: "retired", commandIds: [expect.any(String)]
+    });
+  });
+
   it("returns complete command bytes only after the exact command scope retires", async () => {
     const directory = await root(); const progress: number[] = [];
     const result = await runner().run({ executable: process.execPath, args: ["-e", "process.stdout.write('complete π 字'.repeat(2000));process.stderr.write('Receiving objects: 42%\\n')"],
