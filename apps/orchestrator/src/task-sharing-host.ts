@@ -70,24 +70,28 @@ export class TaskSharingHost {
       if (!member || BigInt(member.memberGeneration) !== input.memberGeneration) throw denied("The participant changed. Refresh before removing them.");
       return this.shares.remove(input.shareId, input.memberId).shareId;
     });
-    this.reconcile(); return this.get(result.value);
+    this.options.store.afterCommit(() => this.reconcile()); return this.get(result.value);
   }
   end(input: { readonly operationId: string; readonly shareId: string }): contract.TaskShare {
     const result = this.options.store.runOperation({ id: input.operationId, kind: "task_share_end", body: input }, () => this.shares.end(input.shareId).shareId);
-    this.reconcile(); return this.get(result.value);
+    this.options.store.afterCommit(() => this.reconcile()); return this.get(result.value);
   }
   endAll(input: { readonly operationId: string; readonly shareIds: readonly string[] }, assertCurrent: () => void): { endedShareIds: string[]; failedShareIds: string[] } {
     assertCurrent();
-    const result = this.options.store.runOperation({ id: input.operationId, kind: "task_share_end_all", body: input }, () => {
-      const endedShareIds: string[] = [], failedShareIds: string[] = [];
-      for (const shareId of [...new Set(input.shareIds)]) {
-        assertCurrent();
-        try { this.end({ operationId: `${input.operationId}:${hash(shareId)}`, shareId }); endedShareIds.push(shareId); }
-        catch { failedShareIds.push(shareId); }
-      }
-      return { endedShareIds, failedShareIds };
+    const result = this.options.store.transaction(() => {
+      const operation = this.options.store.runOperation({ id: input.operationId, kind: "task_share_end_all", body: input }, () => {
+        const endedShareIds: string[] = [], failedShareIds: string[] = [];
+        for (const shareId of [...new Set(input.shareIds)]) {
+          assertCurrent();
+          try { this.end({ operationId: `${input.operationId}:${hash(shareId)}`, shareId }); endedShareIds.push(shareId); }
+          catch { failedShareIds.push(shareId); }
+        }
+        return { endedShareIds, failedShareIds };
+      });
+      assertCurrent();
+      return operation.value;
     });
-    assertCurrent(); return result.value;
+    assertCurrent(); return result;
   }
   lookupAction(operationId: string): contract.TaskSharingActionReceipt {
     const operation = this.options.store.findOperation(operationId);
@@ -222,7 +226,7 @@ export class TaskSharingHost {
       return this.options.store.runOperation({ id: operationId, kind: "task_share_leave", body: lease.scope }, () =>
         this.shares.remove(lease.scope.shareId, lease.scope.memberId, "left"));
     });
-    this.reconcile();
+    this.options.store.afterCommit(() => this.reconcile());
     return { share: this.publicShare(result.value), member: publicMember(result.value.members.find(row => row.memberId === lease.scope.memberId)!) };
   }
   lookupLeave(authorization: string | undefined, input: { readonly scope: contract.TaskShareScope; readonly operationId: string }): boolean {
