@@ -77,9 +77,10 @@ export function createPiHostedExecutor(sdk: ToolSdk, config: PiHostedExecutorCon
     const executionId = "tool-" + globalThis.crypto.randomUUID();
     let started = false;
     const call = async (operation: string, payload: Readonly<Record<string, unknown>>, operationSignal = signal): Promise<Record<string, unknown>> => {
-      const activeSignal = signal && operationSignal && signal !== operationSignal ? AbortSignal.any([signal, operationSignal]) : operationSignal;
+      const activeSignal = operation !== "tool.end" && signal && operationSignal && signal !== operationSignal
+        ? AbortSignal.any([signal, operationSignal]) : operationSignal;
       activeSignal?.throwIfAborted();
-      if (++sequence > 1024) throw new Error("Hosted tool operation limit exceeded.");
+      if (++sequence > 1024 && operation !== "tool.end") throw new Error("Hosted tool operation limit exceeded.");
       const body = JSON.stringify({ format: 1, callId: executionId, requestId: `${executionId}:${sequence}`, operation, payload, origin,
         ...(config.backgroundScope === undefined ? {} : { backgroundScope: config.backgroundScope }) });
       if (Buffer.byteLength(body) > maximumBytes) throw new Error("Hosted tool request exceeds its limit.");
@@ -103,6 +104,7 @@ export function createPiHostedExecutor(sdk: ToolSdk, config: PiHostedExecutorCon
       if (!result.value || typeof result.value !== "object" || Array.isArray(result.value)) throw new Error("The task executor returned an invalid result.");
       return result.value as Record<string, unknown>;
     };
+    const release = async () => { await call("tool.end", {}, AbortSignal.timeout(5_000)).catch(() => undefined); };
     const read = async (path: string) => decode((await call("fs.read", { path })).data);
     const write = async (path: string, content: string) => { await call("fs.write", { path, data: Buffer.from(content).toString("base64") }); };
     const access = async (path: string, mode: "read" | "write") => { await call("fs.access", { path, mode }); };
@@ -116,17 +118,24 @@ export function createPiHostedExecutor(sdk: ToolSdk, config: PiHostedExecutorCon
       return result.entries as string[];
     };
     const bashOperations = { exec: async (command: string, cwd: string, options: { onData: (data: Buffer) => void; signal?: AbortSignal; timeout?: number }) => {
+      signal?.throwIfAborted();
       options.signal?.throwIfAborted();
       const direct = !started;
-      if (direct) { await call("tool.begin", { name: "bash", input: { command, cwd, timeout: options.timeout ?? 300 } }, options.signal); started = true; }
+      if (direct) started = true;
       try {
+        if (direct) await call("tool.begin", { name: "bash", input: { command, cwd, timeout: options.timeout ?? 300 } }, options.signal);
         const result = await call("exec.run", { command, cwd, ...(options.timeout === undefined ? {} : { timeout: options.timeout }) }, options.signal);
         if (result.output !== undefined) options.onData(decode(result.output));
         if (result.aborted === true) throw new Error("aborted");
         if (result.timedOut === true) throw new Error(`timeout:${options.timeout}`);
         if (result.exitCode !== null && !Number.isSafeInteger(result.exitCode)) throw new Error("The task executor returned an invalid exit code.");
         return { exitCode: result.exitCode as number | null };
-      } finally { if (direct) { started = false; await call("tool.end", {}).catch(() => undefined); } }
+      } finally {
+        if (direct) {
+          await release();
+          started = false;
+        }
+      }
     } };
     const grep = sdk.createGrepToolDefinition(config.root);
     const tools = {
@@ -150,9 +159,15 @@ export function createPiHostedExecutor(sdk: ToolSdk, config: PiHostedExecutorCon
       ...tool,
       execute: async (...args: Parameters<T["execute"]>) => {
         if (String(args[0]) !== callId || started) throw new Error("Hosted native tool occurrence is invalid.");
-        await call("tool.begin", { name: tool.name, input: args[1] }); started = true;
-        try { return await tool.execute(...args); }
-        finally { started = false; await call("tool.end", {}).catch(() => undefined); }
+        signal?.throwIfAborted();
+        started = true;
+        try {
+          await call("tool.begin", { name: tool.name, input: args[1] });
+          return await tool.execute(...args);
+        } finally {
+          await release();
+          started = false;
+        }
       }
     });
     return { ...tools, read: wrap(tools.read), write: wrap(tools.write), edit: wrap(tools.edit), ls: wrap(tools.ls),

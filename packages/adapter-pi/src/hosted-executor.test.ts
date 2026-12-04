@@ -106,6 +106,22 @@ it("cancels the original HTTP operation and never falls back to the Agent node's
   expect(f.requests).toHaveLength(count);
 });
 
+it("releases the original tool scope after its HTTP operation is cancelled", async () => {
+  const f = await fixture(), abort = new AbortController();
+  const requests: { callId: string; operation: string }[] = [];
+  const executor = createPiHostedExecutor(sdk, f.configuration, async (_url, init) => {
+    const request = JSON.parse(String(init?.body)) as typeof requests[number];
+    requests.push(request);
+    if (request.operation !== "tool.begin" && request.operation !== "tool.end") abort.abort();
+    init?.signal?.throwIfAborted();
+    return Response.json({ format: 1, ok: true, value: {} });
+  });
+  await expect(executor.createTools("interrupted-read", abort.signal).read.execute("interrupted-read", { path: "test.txt" },
+    abort.signal, undefined, context)).rejects.toMatchObject({ name: "AbortError" });
+  expect(requests.map(request => request.operation)).toMatchObject(["tool.begin", expect.stringMatching(/^fs\./u), "tool.end"]);
+  expect(new Set(requests.map(request => request.callId)).size).toBe(1);
+});
+
 it("loads the hosted bridge in an actual native Agent and keeps guest execution, credentials and model selection isolated", { timeout: 45_000 }, async () => {
   const f = await fixture(), home = join(f.root, "managed-home"), guestHome = f.root;
   await writeFile(join(f.origin, "same.txt"), "task-origin read\n");

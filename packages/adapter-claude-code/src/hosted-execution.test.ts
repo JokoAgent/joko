@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import type { HostedExecution } from "@joko/core";
 import { expect, it } from "vitest";
 import { claudeHostedSettings } from "./hosted-execution.js";
+import { createClaudeHostedTools } from "./hosted-tools.js";
 
 it("adopts only Source-owned native permission lists and retains the isolated host settings", () => {
   const root = join(tmpdir(), "joko-source-native-permissions"), hosted: HostedExecution = {
@@ -20,4 +21,26 @@ it("adopts only Source-owned native permission lists and retains the isolated ho
   expect(() => claudeHostedSettings({ ...hosted, assertCurrent: () => { throw new Error("Source revoked."); } })).toThrow(/revoked/u);
   expect(() => claudeHostedSettings({ ...hosted, workspace: { ...hosted.workspace, contextFiles: [{ path: join(root, ".claude", "settings.json"),
     content: JSON.stringify({ permissions: { deny: [42] } }) }] } })).toThrow(/permission snapshot/u);
+});
+
+it("releases the original Claude tool scope after its request is cancelled", async () => {
+  const hosted: HostedExecution = {
+    workspace: { root: join(tmpdir(), "joko-hosted-tool"), additionalRoots: [], platform: process.platform as "win32" | "darwin" | "linux",
+      shell: "bash", isGitRepository: false },
+    channel: { endpoint: "http://127.0.0.1:1234/source", bearer: "a".repeat(64) },
+    source: { sessionId: "task", targetId: "project", generation: 1 }, trust: "owner", assertCurrent: () => {}
+  };
+  const original = new AbortController();
+  const requests: { callId: string; operation: string }[] = [];
+  const read = createClaudeHostedTools(hosted, async (_url, init) => {
+    const request = JSON.parse(String(init?.body)) as typeof requests[number];
+    requests.push(request);
+    if (request.operation === "claude.call") original.abort();
+    init?.signal?.throwIfAborted();
+    return Response.json({ format: 1, ok: true, value: {} });
+  }).find(tool => tool.name === "Read")!;
+  await expect(read.call({ file_path: "test.txt" }, { toolUseId: "original-tool", signal: original.signal }))
+    .rejects.toMatchObject({ name: "AbortError" });
+  expect(requests.map(request => request.operation)).toEqual(["tool.begin", "claude.call", "tool.end"]);
+  expect(new Set(requests.map(request => request.callId)).size).toBe(1);
 });
