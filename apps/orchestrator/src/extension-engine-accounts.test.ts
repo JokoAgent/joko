@@ -1,9 +1,46 @@
+import { TransportFault, type RpcTransport, type RpcTransportHandlers } from "@joko/adapter-codex";
 import { OperationalStore } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import { EngineAccountUnavailable, ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
 import { ExtensionEngineAccountWorker } from "./extension-engine-account-worker.js";
 import { readSharedEngineQuota } from "./extension-engine-shared-quota.js";
 import { parseExtensionTaskEngines } from "./extension-surface-manifest.js";
+
+it.each(["request", "close"] as const)("retries the original account worker cleanup on the next %s", async action => {
+  const exits: RpcTransportHandlers["onExit"][] = [];
+  const stopped = vi.fn(async () => {});
+  const firstRelease = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error("The original worker snapshot is busy.")).mockResolvedValue(undefined);
+  const replacementRelease = vi.fn(async () => {});
+  const launch = vi.fn(async () => {
+    const release = exits.length === 0 ? firstRelease : replacementRelease;
+    const transport: RpcTransport = { running: true, start: async handlers => { exits.push(handlers.onExit); },
+      request: async (_method, _params, options) => { options?.beforeDispatch?.(); options?.onDispatch?.(); return { state: "signed-in" }; },
+      notify: async () => {}, respond: async () => {}, respondError: async () => {}, close: stopped };
+    return { transport, assertCurrent() {}, release };
+  });
+  const worker = new ExtensionEngineAccountWorker(launch);
+  const signal = new AbortController().signal;
+  const request = (expectedWorker?: symbol, dispatched?: (owner: symbol) => void) =>
+    worker.request("accountStatus", {}, signal, () => {}, dispatched, expectedWorker);
+  let original!: symbol;
+  try {
+    await request(undefined, owner => { original = owner; });
+    const exit = new TransportFault("process_exited", "Fixture account worker exited.");
+    await exits[0]!(exit);
+    await expect(request()).rejects.toThrow("snapshot is busy");
+    expect(launch).toHaveBeenCalledOnce();
+    if (action === "request") {
+      await expect(request(original)).rejects.toThrow("original account worker exited");
+      await expect(request()).resolves.toEqual({ state: "signed-in" });
+      await exits[0]!(exit);
+      await expect(request()).resolves.toEqual({ state: "signed-in" });
+      expect(launch).toHaveBeenCalledTimes(2);
+      expect(replacementRelease).not.toHaveBeenCalled();
+    } else await worker.close();
+    expect(firstRelease).toHaveBeenCalledTimes(2);
+    expect(stopped).toHaveBeenCalledOnce();
+  } finally { await worker.close(); }
+});
 
 it("preserves supported login methods in newer account manifests without granting an unknown kind", () => {
   const engine = { id: "fixture", name: "Fixture", protocol: "acp", entry: "lib/task.mjs" };
