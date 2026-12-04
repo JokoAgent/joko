@@ -1,3 +1,4 @@
+import { webcrypto } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { builtinSkillIntentForText, pluginCreatorDraft, resolveBuiltinSkillDraft, skillCreatorDraft } from "./builtin-skill-intent.js";
 import type { ComposerDraft, RuntimeCommandView, SessionResourceView } from "./model.js";
@@ -33,7 +34,8 @@ it("opens ordinary Skill authoring from a draft and invokes only the exact obser
   const input: ComposerDraft = { ...draft, mentions: [], attachments: [], deliveryMode: "prompt" };
   const api = { listCommands: async () => [command, { ...command, builtinSkill: { id: "skill_creator" as const, revision } }],
     listSessionResources: async () => [resource] };
-  const resolved = await resolveBuiltinSkillDraft(input, "task", 3n, api, new AbortController().signal);
+  vi.stubGlobal("crypto", { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) });
+  const resolved = await resolveBuiltinSkillDraft(input, "task", 3n, api, new AbortController().signal).finally(() => vi.unstubAllGlobals());
   expect(resolved.mentions[0]).toMatchObject({ token: "/joko-skill-creator", reference: resource.id, discoveredRevision: revision });
   expect(resolved.inlineMentionRanges?.[0]?.to).toBe(draft.text.length);
 });

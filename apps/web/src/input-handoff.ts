@@ -1,5 +1,6 @@
 import { InputHandoffStatePhase, inputHandoffPresentation, type InputHandoffDecision, type InputHandoffPicture,
   type InputHandoffSnapshot, type InputHandoffState, type InputHandoffSubmission } from "@joko/contracts";
+import { sha256Hex } from "./web-crypto.js";
 
 export interface InputHandoffApi {
   listInputHandoffs(sessionId: string, signal?: AbortSignal): Promise<readonly InputHandoffSnapshot[]>;
@@ -42,6 +43,6 @@ export function inputHandoffSnapshotFromProto(value: InputHandoffState): InputHa
 }
 /** Exact presentation digest; secrets and pixels do not participate. */
 export async function inputHandoffPresentationDigest(snapshot: InputHandoffSnapshot): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify(inputHandoffPresentation(snapshot))), hash = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(hash)].map(value => value.toString(16).padStart(2, "0")).join("");
+  const bytes = new TextEncoder().encode(JSON.stringify(inputHandoffPresentation(snapshot)));
+  return sha256Hex(bytes.buffer);
 }

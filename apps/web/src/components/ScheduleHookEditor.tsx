@@ -1,3 +1,4 @@
+import { randomUuid } from "../web-crypto.js";
 import { useEffect, useRef, useState, type JSX } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
 import type { AppController } from "../controller.js";
@@ -43,7 +44,7 @@ export function ScheduleHookEditor({ controller, scheduleId, draft, open, saving
     if (saving || busy || !online || pending && !recovering || request.current || kind && !receiptReady) return;
     const abort = new AbortController(); request.current = abort; setBusy(true); onBusyChange(true); setError(undefined);
     void Promise.resolve().then(async () => {
-      const id = kind ? crypto.randomUUID() : undefined;
+      const id = kind ? randomUuid() : undefined;
       if (kind && id) { window.localStorage.setItem(receiptKey, JSON.stringify({ id, kind })); setPending({ id, kind }); }
       await action(abort.signal, id);
       if (kind) { window.localStorage.removeItem(receiptKey); if (!abort.signal.aborted && current.current.owner === owner) setPending(undefined); }

@@ -1,3 +1,4 @@
+import { randomUuid } from "../web-crypto.js";
 import { useEffect, useRef, useState } from "react";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import * as wire from "@joko/contracts";
@@ -19,7 +20,7 @@ export function NetworkOwnerControls({ api, target, controller, t }: { api: Part
   const send = async (decision: NonNullable<MessageInitShape<typeof wire.InteractionResolutionSchema>["decision"]>) => {
     if (!active) return; const { control, interaction } = active;
     const body = JSON.stringify([control.executionId, control.lease.toString(), interaction.interactionId, interaction.generation.toString(), decision]);
-    if (request.current?.body !== body) request.current = { body, id: crypto.randomUUID() }; setFailed(false);
+    if (request.current?.body !== body) request.current = { body, id: randomUuid() }; setFailed(false);
     try { await api.respondPartnerNetworkOwnerInteraction({ ...target, executionId: control.executionId, lease: control.lease,
       interactionId: interaction.interactionId, generation: interaction.generation, resolution: create(wire.InteractionResolutionSchema, { decision }), operationId: request.current.id }, { signal: lifetime.current.signal });
       if (!lifetime.current.signal.aborted) { request.current = undefined; await read(); } }

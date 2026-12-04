@@ -1,3 +1,4 @@
+import { randomUuid } from "../web-crypto.js";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { partnerMessagingMessages } from '@joko/contracts';
 import { PartnerMessagingPanel } from './PartnerMessagingPanel.js';
@@ -560,7 +561,7 @@ function PartnerInviteDialog({ open, directory, snapshot, controller, ownerKey, 
     try {
       const pending = store.list();
       if (pending.length > 0) { setReceipts(pending); return; }
-      requestId = crypto.randomUUID();
+      requestId = randomUuid();
       store.claim(requestId);
       setReceipts([requestId]);
       const capturedDraft = draft;

@@ -1,3 +1,4 @@
+import { randomUuid } from "../web-crypto.js";
 import { useEffect, useRef, useState, type JSX } from "react";
 import type { PartnerDeletionResult, PartnerDeletionView } from "@joko/contracts";
 import type { AppController } from "../controller.js";
@@ -70,7 +71,7 @@ export function PartnerDeletionPanel({ controller, ownerKey, foreground, partner
   };
   const remove = (): void => {
     if (!partner || confirmation !== partner.displayName || records.size > 0) return;
-    const id = crypto.randomUUID(); const selected = partner; const name = confirmation;
+    const id = randomUuid(); const selected = partner; const name = confirmation;
     act(async (signal) => {
       receipts.current!.claim(id);
       setRecords((old) => new Map(old).set(id, undefined));

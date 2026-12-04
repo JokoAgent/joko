@@ -1,3 +1,4 @@
+import { randomUuid } from "../web-crypto.js";
 import { useEffect, useRef, useState, type JSX } from "react";
 import { partnerIdentityMessages, type PartnerIdentityGrant, type PartnerIdentityLink } from "@joko/contracts";
 import { Link2 } from "lucide-react";
@@ -46,21 +47,21 @@ export function PartnerIdentityDirectory({ controller, partners }: { controller:
       <Button disabled={busy || !(aliases[link.linkId]?.trim()) || aliases[link.linkId] === link.alias} onClick={() => void run(async signal => { await api.renamePartnerIdentity({ linkId: link.linkId, alias: aliases[link.linkId]! }, { signal }); })}>{m.save}</Button>
       <Button disabled={busy || !participant.trim()} onClick={() => void run(async signal => {
         const profileId = current.current.state.activeProfile?.id;
-        const response = await api.openPartnerIdentity({ operationId: crypto.randomUUID(), linkId: link.linkId, displayName: participant }, { signal });
+        const response = await api.openPartnerIdentity({ operationId: randomUuid(), linkId: link.linkId, displayName: participant }, { signal });
         if (signal.aborted || !profileId || current.current.state.activeProfile?.id !== profileId || current.current.partnerIdentity !== api) return;
         if (!response.joined || response.joined.status !== "active") { setError(m.unknown); return; }
         current.current.navigate({ kind: "sharedTask", joinId: response.joined.joinId, profileId });
       })}>{m.open}</Button>
-      <Button disabled={busy} onClick={() => void run(async signal => { await api.forgetPartnerIdentity({ operationId: crypto.randomUUID(), linkId: link.linkId }, { signal }); })}>{m.forget}</Button>
+      <Button disabled={busy} onClick={() => void run(async signal => { await api.forgetPartnerIdentity({ operationId: randomUuid(), linkId: link.linkId }, { signal }); })}>{m.forget}</Button>
     </div>)}
     {!!own.length && <div className="partner-group-inline-form"><label>{m.partner}<select aria-label={m.partner} value={partnerId} onChange={event => setPartnerId(event.target.value)}><option value="">—</option>{own.map(partner => <option key={partner.id} value={partner.id}>{partner.displayName}</option>)}</select></label>
       <Button disabled={busy || !own.some(partner => partner.id === partnerId)} onClick={() => void run(async signal => {
         const partner = own.find(partner => partner.id === partnerId); if (!partner) return;
-        const response = await api.issuePartnerIdentity({ operationId: crypto.randomUUID(), partnerId, expectedRevision: partner.revision }, { signal });
+        const response = await api.issuePartnerIdentity({ operationId: randomUuid(), partnerId, expectedRevision: partner.revision }, { signal });
         if (!signal.aborted) setIssued(response.invitation);
       })}>{m.issue}</Button></div>}
     {issued && <div><p>{m.copy}</p><textarea aria-label={m.invitation} readOnly value={issued} /><Button onClick={() => setIssued("")}>{m.close}</Button></div>}
-    {!!grants.length && <div><h3>{m.grants}</h3>{grants.map(grant => <div className="partner-group-directory-row" key={grant.grantId}><span>{grant.identity?.displayName} · {grant.grantId}</span><Button disabled={busy || grant.status !== "active"} onClick={() => void run(async signal => { await api.revokePartnerIdentity({ operationId: crypto.randomUUID(), grantId: grant.grantId }, { signal }); })}>{m.revoke}</Button></div>)}</div>}
+    {!!grants.length && <div><h3>{m.grants}</h3>{grants.map(grant => <div className="partner-group-directory-row" key={grant.grantId}><span>{grant.identity?.displayName} · {grant.grantId}</span><Button disabled={busy || grant.status !== "active"} onClick={() => void run(async signal => { await api.revokePartnerIdentity({ operationId: randomUuid(), grantId: grant.grantId }, { signal }); })}>{m.revoke}</Button></div>)}</div>}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

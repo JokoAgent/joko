@@ -1,3 +1,4 @@
+import { randomUuid } from "../web-crypto.js";
 import { ConnectError } from "@connectrpc/connect";
 import { ErrorInfoSchema, PAIRED_WORKER_SELECTION_CHANGED_CODE } from "@joko/contracts";
 import {
@@ -290,7 +291,7 @@ export function CollaborationGoalPanel({
         action.providerId, action.modelId, action.effort, action.fastMode, action.permissionMode, action.label, action.role, action.initialTask]
       : [action.kind, action.worker.id, action.message];
     const fingerprint = JSON.stringify([executionScope, selection], (_key, value) => typeof value === "bigint" ? value.toString() : value);
-    const saved = pairedOperations.current.get(fingerprint) ?? { id: crypto.randomUUID(), goal: tree.goal, original: action };
+    const saved = pairedOperations.current.get(fingerprint) ?? { id: randomUuid(), goal: tree.goal, original: action };
     pairedOperations.current.set(fingerprint, saved);
     let rejected = false;
     let notice: string | undefined;

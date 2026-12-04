@@ -1,3 +1,4 @@
+import { randomUuid } from "./web-crypto.js";
 import { PARTNER_NETWORK_HTML_LIMIT, partnerNetworkHtmlName, type PartnerNetworkAttachment, type PartnerNetworkHtmlPreview } from "@joko/contracts";
 import type { PartnerNetworkApi } from "./partner-network-api.js";
 
@@ -26,7 +27,7 @@ export async function showPartnerNetworkHtml(api: Pick<PartnerNetworkApi, "media
   const data = new Uint8Array(Number(file.sizeBytes));
   let offset = 0n;
   while (offset < file.sizeBytes) { const result = await read(offset); data.set(result.data, Number(offset)); offset = result.offset; }
-  const requestId = crypto.randomUUID();
+  const requestId = randomUuid();
   let closed = false;
   const close = () => {
     if (!closed) { closed = true; void viewer.close(requestId).catch(() => {}); }
