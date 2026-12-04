@@ -43,7 +43,7 @@ describe("FeishuStreamClient", () => {
         mentions: [{ key: "@_user_1", id: { open_id: "ou_bot" }, name: "Joko" }]
       }
     });
-    const toast = handlers["card.action.trigger"]!({
+    const card = {
       operator: { open_id: "ou_owner" },
       context: { open_message_id: "om_card", open_chat_id: "oc_group" },
       action: {
@@ -58,9 +58,12 @@ describe("FeishuStreamClient", () => {
           }
         }
       }
-    });
+    };
+    const toast = handlers["card.action.trigger"]!(card);
 
     failConnection(new Error("Disconnected after accepting callbacks."));
+    expect(close).toHaveBeenCalledExactlyOnceWith({ force: true });
+    expect(() => handlers["card.action.trigger"]!(card)).toThrow();
     const result = await client.poll({ cursor: null, timeoutSeconds: 0 });
     expect(result.updates).toEqual([
       expect.objectContaining({
@@ -88,7 +91,7 @@ describe("FeishuStreamClient", () => {
       options: { retryable: true, effect: "none" }
     });
     await client.close();
-    expect(close).toHaveBeenCalledWith({ force: true });
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it("classifies the provider connection limit as a terminal conflict", async () => {

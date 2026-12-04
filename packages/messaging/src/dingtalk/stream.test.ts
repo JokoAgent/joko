@@ -77,6 +77,30 @@ describe("DingTalkStreamClient", () => {
     });
     await client.close();
   });
+
+  it("drains acknowledged callbacks before surfacing a provider reconnect", async () => {
+    const server = await streamServer();
+    let disconnected!: () => void;
+    const closed = new Promise<void>(resolve => { disconnected = resolve; });
+    server.on("connection", socket => {
+      socket.once("close", disconnected);
+      let acknowledgements = 0;
+      socket.on("message", () => {
+        if (++acknowledgements === 2) socket.send(JSON.stringify({ type: "SYSTEM", headers: { messageId: "reconnect", topic: "disconnect" } }));
+      });
+      for (const id of ["first", "second"]) socket.send(JSON.stringify({ type: "CALLBACK",
+        headers: { messageId: id, topic: "/v1.0/im/bot/messages/get" }, data: JSON.stringify({ msgId: id }) }));
+    });
+    const client = new DingTalkStreamClient({ api: { openGateway: async () => ({ endpoint: serverUrl(server), ticket: "ticket-value" }) } });
+    try {
+      await client.connect();
+      await closed;
+      const { updates, nextCursor } = await client.poll({ timeoutSeconds: 0 });
+      expect(updates.map(update => update.callbackMessageId)).toEqual(["first", "second"]);
+      expect(decodeDingTalkStreamCursor(nextCursor).lastCallbackMessageId).toBe("second");
+      await expect(client.poll({ timeoutSeconds: 0 })).rejects.toThrow("DingTalk Stream requested a reconnect.");
+    } finally { await client.close(); }
+  });
 });
 
 async function streamServer(): Promise<WebSocketServer> {

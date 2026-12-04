@@ -81,6 +81,7 @@ export class FeishuStreamClient {
 
   async connect(signal?: AbortSignal): Promise<void> {
     if (this.#closed) throw cancelled("Feishu WebSocket client is closed.");
+    if (this.#terminalError !== undefined) throw this.#terminalError;
     if (this.#client !== undefined) return;
     signal?.throwIfAborted();
     let ready!: () => void;
@@ -138,8 +139,7 @@ export class FeishuStreamClient {
     try {
       await readiness;
     } catch (error) {
-      client.close({ force: true });
-      if (this.#client === client) this.#client = undefined;
+      if (this.#client === client) this.#disconnect();
       throw error;
     } finally {
       clearTimeout(timeout);
@@ -164,8 +164,7 @@ export class FeishuStreamClient {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
-    this.#client?.close({ force: true });
-    this.#client = undefined;
+    this.#disconnect();
     this.#updates.length = 0;
     this.#waiter?.();
     this.#waiter = undefined;
@@ -178,14 +177,16 @@ export class FeishuStreamClient {
   }
 
   #push(update: FeishuCallbackUpdate): void {
-    if (this.#closed || this.#terminalError !== undefined) return;
+    if (this.#closed) throw cancelled("Feishu WebSocket client is closed.");
+    if (this.#terminalError !== undefined) throw this.#terminalError;
     if (this.#updates.length >= MAXIMUM_BUFFERED_UPDATES) {
-      this.#publishError(new MessagingTransportError(
+      const error = new MessagingTransportError(
         "provider_unavailable",
         "Feishu inbound buffer is full.",
         { retryable: true, effect: "none" }
-      ));
-      return;
+      );
+      this.#publishError(error);
+      throw error;
     }
     this.#updates.push(update);
     this.#waiter?.();
@@ -195,8 +196,15 @@ export class FeishuStreamClient {
   #publishError(error: MessagingTransportError): void {
     if (this.#closed || this.#terminalError !== undefined) return;
     this.#terminalError = error;
+    this.#disconnect();
     this.#waiter?.();
     this.#waiter = undefined;
+  }
+
+  #disconnect(): void {
+    const client = this.#client;
+    this.#client = undefined;
+    client?.close({ force: true });
   }
 
   #wait(milliseconds: number, signal?: AbortSignal): Promise<void> {

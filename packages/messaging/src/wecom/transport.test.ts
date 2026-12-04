@@ -153,6 +153,8 @@ describe("WeCom transport", () => {
     const { client, transport } = await setup();
     client.emit("message", frame("before-disconnect", "before-request"));
     client.emit("disconnected", "network");
+    expect(client.isConnected).toBe(false);
+    client.emit("message", frame("after-disconnect", "after-request"));
     const buffered = await transport.poll({ cursor: null, timeoutSeconds: 0 });
     expect(buffered.updates).toHaveLength(1);
     await expect(transport.poll({ cursor: buffered.nextCursor, timeoutSeconds: 0 }))

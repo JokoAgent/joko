@@ -65,12 +65,14 @@ export class WeComStreamClient {
   }
 
   get client(): WeComSdkClient {
+    if (this.#terminalError !== undefined) throw this.#terminalError;
     if (this.#client === undefined || this.#closed) throw cancelled("WeCom WebSocket client is unavailable.");
     return this.#client;
   }
 
   async connect(signal?: AbortSignal): Promise<void> {
     if (this.#closed) throw cancelled("WeCom WebSocket client is closed.");
+    if (this.#terminalError !== undefined) throw this.#terminalError;
     if (this.#client !== undefined) return;
     signal?.throwIfAborted();
     let resolveReady!: () => void;
@@ -83,7 +85,7 @@ export class WeComStreamClient {
     const client = this.#createClient({
       botId: this.#botId,
       secret: this.#secret,
-      maxReconnectAttempts: -1,
+      maxReconnectAttempts: 0,
       maxAuthFailureAttempts: 3,
       logger: redactingLogger(this.#botId, this.#secret)
     });
@@ -157,8 +159,7 @@ export class WeComStreamClient {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
-    this.#client?.disconnect();
-    this.#client = undefined;
+    this.#disconnect();
     this.#updates.length = 0;
     this.#waiter?.();
     this.#waiter = undefined;
@@ -184,8 +185,15 @@ export class WeComStreamClient {
   #publishError(error: MessagingTransportError): void {
     if (this.#closed || this.#terminalError !== undefined) return;
     this.#terminalError = error;
+    this.#disconnect();
     this.#waiter?.();
     this.#waiter = undefined;
+  }
+
+  #disconnect(): void {
+    const client = this.#client;
+    this.#client = undefined;
+    client?.disconnect();
   }
 
   #wait(milliseconds: number, signal?: AbortSignal): Promise<void> {
