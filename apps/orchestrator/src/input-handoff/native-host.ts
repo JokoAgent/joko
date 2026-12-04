@@ -10,7 +10,7 @@ import type { ComputerSecureInputTarget } from "@joko/tool-computer";
 import type { ConnectionManager } from "../connection-manager.js";
 import type { InputHandoffNativePort } from "./coordinator.js";
 import type { LiveHandoffWindow } from "./session.js";
-import { NativeHandoffInputOwnership, nativeHandoffWindowIdentity } from "./native-input-ownership.js";
+import { NativeHandoffInputOwnership } from "./native-input-ownership.js";
 
 export interface NativeInputHandoffLivePort {
   liveWindow(requestId: string, controllerDeviceId: string): Promise<LiveHandoffWindow | null>;
@@ -56,9 +56,16 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
   readonly #input = new NativeHandoffInputOwnership();
   readonly #sweep: ReturnType<typeof setInterval>;
   constructor(readonly connections: ConnectionManager) {
-    this.#sweep = setInterval(() => { const host = this.#host; if (!host) return; try { this.#current(host); } catch { this.#retire(host); } }, 5_000); this.#sweep.unref();
+    this.#sweep = setInterval(() => {
+      const host = this.#host;
+      if (!host) return;
+      try { this.#current(host); } catch { this.#retire(host); return; }
+      this.#input.retireStale(host);
+    }, 5_000);
+    this.#sweep.unref();
   }
   setLiveHandoffPort(port: NativeInputHandoffLivePort): void { this.#live = port; }
+  retireLiveView(requestId: string, controllerDeviceId?: string): void { this.#input.retireRequest(requestId, controllerDeviceId); }
   currentDeviceId(): string | null { const host = this.#host; if (!host) return null; try { this.#current(host); return host.authority.connection.deviceId; } catch { return null; } }
   systemContacts(): NativeSystemContactsPort | undefined {
     const host = this.#host;
@@ -170,6 +177,7 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
       },
       endNativeInputHandoffWindow: (request, context) => {
         const host = this.#entry(auth(context), request.hostInstanceId, request.hostGeneration); host.seenAt = Date.now(); assertWindowRequest(request);
+        this.#input.retireWindow(host, request);
         if (this.#live?.isLiveViewCurrent(request.requestId, request.controllerDeviceId, request.windowId, request.processId)) this.#live.liveViewEnded(request.requestId, request.controllerDeviceId);
         return create(contract.EndNativeInputHandoffWindowResponseSchema);
       },
@@ -178,14 +186,14 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
         const host = this.#entry(auth(context), window.hostInstanceId, window.hostGeneration); host.seenAt = Date.now(); assertWindowRequest(window);
         const assertCurrent = () => { this.#current(host); if (!this.#live?.isLiveViewCurrent(window.requestId, window.controllerDeviceId, window.windowId, window.processId)) throw unavailable(); };
         const batch = await this.#input.begin({ instanceId: host.id, deviceId: host.authority.connection.deviceId, token: host }, request.inputOwnerId,
-          nativeHandoffWindowIdentity(window), request.gestureState, assertCurrent, context.signal);
+          window, request.gestureState, assertCurrent, context.signal);
         return create(contract.BeginNativeInputHandoffInputResponseSchema, { inputBatchId: batch });
       },
       finishNativeInputHandoffInput: (request, context) => {
         const window = request.window; if (!window) throw unavailable();
         const host = this.#entry(auth(context), window.hostInstanceId, window.hostGeneration); host.seenAt = Date.now(); assertWindowRequest(window);
         this.#input.finish({ instanceId: host.id, deviceId: host.authority.connection.deviceId }, request.inputOwnerId,
-          nativeHandoffWindowIdentity(window), request.inputBatchId, request.closed);
+          window, request.inputBatchId, request.closed);
         return create(contract.FinishNativeInputHandoffInputResponseSchema);
       },
       completeNativeInputHandoffCommand: (request, context) => {
