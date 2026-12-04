@@ -509,6 +509,7 @@ interface ActiveTurn {
 
 interface ExplicitClaudeCompaction {
   readonly completion: Deferred<"compacted" | "noop">;
+  readonly context: AdapterContext;
   consumed: boolean;
   initialized: boolean;
   boundaryObserved: boolean;
@@ -2076,7 +2077,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const instructions = customInstructions?.trim();
     const operationId = context.operationId ?? randomUUID();
     const token = Symbol();
-    const compaction: ExplicitClaudeCompaction = { completion: deferred(), consumed: false, initialized: false, boundaryObserved: false };
+    const compaction: ExplicitClaudeCompaction = { completion: deferred(), context, consumed: false, initialized: false, boundaryObserved: false };
     const cancellation = new AbortController();
     const signal = AbortSignal.any([context.signal, runtime.abortController.signal, cancellation.signal]);
     const assertCurrent = () => {
@@ -4753,6 +4754,14 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       return;
     }
     if (turn === undefined) {
+      if (explicit?.consumed && explicit.initialized && nativeSessionId === runtime.nativeSessionId) {
+        if (type === "stream_event") {
+          runtime.nativeUsage.observeStream(envelope, { fastMode: nativeRequestFastMode(runtime), requestedAt: () => this.#now() });
+        } else if (type === "assistant") {
+          runtime.nativeUsage.observeAssistant(envelope);
+          runtime.modelUsageObserver.observeAssistant(envelope["message"]);
+        }
+      }
       if (explicit?.consumed && type === "result") {
         if (nativeSessionId !== runtime.nativeSessionId || !explicit.initialized || subtype !== "success" || envelope["is_error"] === true) {
           explicit.completion.reject(nativeCompactionOutcomeUnknown());
@@ -4760,6 +4769,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         }
         const output = stringValue(envelope["result"])?.trim();
         if (explicit.boundaryObserved) {
+          await this.#emitExplicitCompactionUsage(runtime, explicit, envelope, false);
           explicit.completion.resolve("compacted");
         } else if (output === "Not enough messages to compact." || output === "No messages to compact") {
           if (runtime.compacting && runtime.nativeCompaction !== undefined) {
@@ -4768,6 +4778,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
             await this.#emitNativeSystem(runtime, undefined, { type: "compaction", compactionId: runtime.nativeCompaction.id,
               state: "no_op", reason: "manual" });
           }
+          await this.#emitExplicitCompactionUsage(runtime, explicit, envelope, true);
           explicit.completion.resolve("noop");
         } else {
           explicit.completion.reject(nativeCompactionOutcomeUnknown());
@@ -4929,14 +4940,27 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     await this.#emitNativeSystem(runtime, turn, { type: "status", key: "claude-code.lifecycle" });
   }
 
-  async #emitNativeSystem(runtime: NativeRuntime, turn: ActiveTurn | undefined, payload: EventPayload): Promise<void> {
+  async #emitExplicitCompactionUsage(runtime: NativeRuntime, explicit: ExplicitClaudeCompaction, envelope: Record<string, unknown>, noop: boolean): Promise<void> {
+    const accounted = runtime.nativeUsage.observeResult(envelope, noop);
+    if (!noop || accounted !== undefined) runtime.modelUsageObserver.observe(envelope["modelUsage"], undefined);
+    if (accounted === undefined) return;
+    const usage = this.#projection.result(envelope, accounted).usage;
+    if (usage === undefined || usage.totalTokens === runtime.lastUsage?.totalTokens && usage.cost === runtime.lastUsage?.cost) return;
+    const reported = runtime.contextTokens === undefined ? usage : { ...usage, contextTokens: runtime.contextTokens };
+    this.#assertCurrent(runtime, explicit.context, explicit.context.binding);
+    explicit.context.signal.throwIfAborted();
+    await this.#emitNativeSystem(runtime, undefined, { type: "usage", usage: reported }, explicit.context);
+    runtime.lastUsage = reported;
+  }
+
+  async #emitNativeSystem(runtime: NativeRuntime, turn: ActiveTurn | undefined, payload: EventPayload, context = runtime.baseContext): Promise<void> {
     if (turn !== undefined) {
       await this.#emit(runtime, turn, payload);
       return;
     }
     if (!this.#isRuntimeCurrent(runtime)) return;
     runtime.assertRuntimeCurrent();
-    await runtime.baseContext.emit(payload, { namespace: "claude-code", fields: {
+    await context.emit(payload, { namespace: "claude-code", fields: {
       backendInstanceGeneration: runtime.backendInstanceGeneration, queryGeneration: runtime.queryGeneration
     } });
   }

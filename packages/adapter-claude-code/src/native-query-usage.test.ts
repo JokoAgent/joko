@@ -32,7 +32,9 @@ describe("native Query accounting", () => {
     query.observeStream({ event: { type: "message_start", message: { id: "cached", model: "root",
       usage: { input_tokens: 10, output_tokens: 0, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200 }
     } } }, context);
-    query.observeStream({ event: { type: "message_delta", usage: { output_tokens: 5 } } }, context);
+    query.observeStream({ event: { type: "message_delta", usage: {
+      input_tokens: null, output_tokens: 5, cache_read_input_tokens: null, cache_creation_input_tokens: null
+    } } }, context);
     query.observeStream({ event: { type: "message_stop" } }, context);
     const result = query.observeResult({ modelUsage: { root: { ...model(10, 5, 0), cacheReadInputTokens: 1000, cacheCreationInputTokens: 200 } } })!;
     const counts = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 1000, cacheWriteTokens: 200, totalTokens: 1215 };
@@ -40,6 +42,38 @@ describe("native Query accounting", () => {
     const models = parseNativeModelUsage(result.nativeAccounting?.models, result);
     expect(models).toMatchObject([{ ...counts, modelId: "root" }]);
     expect(parseNativeUsageRequests(result.nativeAccounting?.requests, models!)).toMatchObject([{ ...counts, requestId: "cached" }]);
+  });
+
+  it.each([undefined, null, 0])("reports cache completeness and reference pricing only for observed counts (%s)", (cache) => {
+    const query = new NativeQueryUsage(true);
+    const context = { fastMode: false, requestedAt: () => 100 };
+    query.observeStream({ event: { type: "message_start", message: { id: "cache-counts", model: "root",
+      usage: { input_tokens: 10, output_tokens: 0, cache_read_input_tokens: cache, cache_creation_input_tokens: cache }
+    } } }, context);
+    query.observeStream({ event: { type: "message_delta", usage: { output_tokens: 5 } } }, context);
+    query.observeStream({ event: { type: "message_stop" } }, context);
+    const result = query.observeResult({ total_cost_usd: 0.02, modelUsage: { root: { ...model(10, 5, 0.02),
+      cacheReadInputTokens: cache, cacheCreationInputTokens: cache } } })!;
+    const complete = cache === 0;
+    expect(result).toMatchObject({ totalTokens: 15, cost: 0.02,
+      nativeAccounting: { tokensComplete: complete, costComplete: complete,
+        models: [{ modelId: "root", tokensComplete: complete, costComplete: complete }] } });
+    if (complete) expect(result.nativeAccounting?.requests).toMatchObject([{ requestId: "cache-counts", cacheWrite1hTokens: 0 }]);
+    else expect(result.nativeAccounting?.requests).toBeUndefined();
+  });
+
+  it("uses complete native model counters despite assistant frames that omit cache fields", () => {
+    const query = new NativeQueryUsage(true);
+    for (const turn of [1, 2, 3]) {
+      query.observeAssistant(assistant(`limited-${turn}`, "root", 10, 5));
+      const costs = turn / 50;
+      const result = query.observeResult({ total_cost_usd: costs, modelUsage: { root: {
+        ...model(10 * turn, 5 * turn, costs), cacheReadInputTokens: 100 * turn, cacheCreationInputTokens: 20 * turn
+      } } });
+      expect(result).toMatchObject({ totalTokens: 135 * turn, cacheReadTokens: 100 * turn, cacheWriteTokens: 20 * turn,
+        cost: costs, nativeAccounting: { tokensComplete: true, costComplete: true,
+          models: [{ modelId: "root", cost: costs, tokensComplete: true, costComplete: true }] } });
+    }
   });
 
   it("joins closed root and child requests to actual models, uses final streamed output, and deduplicates cumulative replays", () => {
