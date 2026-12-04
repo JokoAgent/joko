@@ -704,16 +704,18 @@
   align-items: center;
 }
 
-.session-row:not(:hover):not(:focus-within) .session-row__quick-archive {
-  width: 0;
-  overflow: hidden;
-  opacity: 0;
-  pointer-events: none;
-}
+@media (any-hover: hover) and (not (any-pointer: coarse)) {
+  .session-row:not(:hover):not(:focus-within) .session-row__quick-archive {
+    width: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
 
-.session-row:hover .session-row__right-slot,
-.session-row:focus-within .session-row__right-slot {
-  opacity: 0;
+  .session-row:hover .session-row__right-slot,
+  .session-row:focus-within .session-row__right-slot {
+    opacity: 0;
+  }
 }
 
 .session-row__archive-confirm {
