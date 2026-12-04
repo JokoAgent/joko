@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -128,6 +128,66 @@ describe("ExtensionLibraryManager", () => {
     const remaining = await manager.list(a.sessionId, "web-a", { limit: 1, cursor: restarted.nextCursor! });
     expect(remaining.entries.map(entry => entry.path)).toEqual(["c.txt"]);
     expect(remaining.nextCursor).toBeUndefined();
+  });
+
+  it("protects a SQLite file and its containing directory across authorized sessions", async () => {
+    const { manager } = await fixture();
+    const owner = { authority, assertAuthorityCurrent: currentAuthority() };
+    const open = (connectionId: string, digit: string) => manager.openSession({ ...owner, connectionId,
+      surfaceId: `extension_surface_${digit.repeat(32)}`, surfaceExpiresAt: 8_640_000_000_000_000 });
+    const sql = await open("sql", "1"), files = await open("files", "2");
+    const path = "mail/state.sqlite";
+    const database = await manager.databaseOpen(sql.sessionId, "sql", { path, create: true });
+    await manager.databaseExecute(sql.sessionId, "sql", database.handleId, "CREATE TABLE notes (body TEXT)");
+    await manager.databaseExecute(sql.sessionId, "sql", database.handleId, "INSERT INTO notes VALUES (?)", ["kept"]);
+    const location = (await manager.overview(owner)).location!;
+    await expect(lstat(join(location.path, `${path}-wal`))).resolves.toBeDefined();
+    const readonly = await manager.databaseOpen(files.sessionId, "files", { path, readonly: true });
+    await manager.databaseClose(files.sessionId, "files", readonly.handleId);
+
+    const conflict = { code: "CONFLICT", message: "Close the Library database before changing its files." };
+    await expect(manager.delete(files.sessionId, "files", path)).rejects.toMatchObject(conflict);
+    await expect(manager.delete(files.sessionId, "files", "mail", true)).rejects.toMatchObject(conflict);
+    await expect(manager.rename(files.sessionId, "files", { from: "mail", to: "other" })).rejects.toMatchObject(conflict);
+    await expect(manager.rename(files.sessionId, "files", { from: path, to: "mail/other.sqlite" })).rejects.toMatchObject(conflict);
+    await manager.write(files.sessionId, "files", { path: "replacement.bin", bytes: Buffer.from("new!") });
+    await expect(manager.rename(files.sessionId, "files", { from: "replacement.bin", to: path, overwrite: true }))
+      .rejects.toMatchObject(conflict);
+    await expect(manager.write(files.sessionId, "files", { path, bytes: Buffer.from("new!") })).rejects.toMatchObject(conflict);
+    const stream = await manager.writeBegin(files.sessionId, "files", { path, totalBytes: 4 });
+    await manager.writeChunk(files.sessionId, "files", { streamId: stream.streamId, sequence: 0, bytes: Buffer.from("new!") });
+    await expect(manager.writeCommit(files.sessionId, "files", stream.streamId)).rejects.toMatchObject(conflict);
+
+    await expect(manager.databaseExecute(sql.sessionId, "sql", database.handleId, "SELECT body FROM notes"))
+      .resolves.toMatchObject({ rows: [{ body: "kept" }] });
+    await manager.databaseClose(sql.sessionId, "sql", database.handleId);
+    const moved = "mail/moved.sqlite";
+    await expect(manager.rename(files.sessionId, "files", { from: path, to: moved })).resolves.toEqual({ from: path, to: moved });
+    const reopened = await manager.databaseOpen(files.sessionId, "files", { path: moved, readonly: true });
+    await expect(manager.databaseExecute(files.sessionId, "files", reopened.handleId, "SELECT body FROM notes"))
+      .resolves.toMatchObject({ rows: [{ body: "kept" }] });
+  });
+
+  it("preserves closed database files with existing SQLite sidecars", async () => {
+    const { manager } = await fixture();
+    const owner = { authority, assertAuthorityCurrent: currentAuthority() };
+    const files = await manager.openSession({ ...owner, connectionId: "files", surfaceId: `extension_surface_${"1".repeat(32)}`,
+      surfaceExpiresAt: 8_640_000_000_000_000 });
+    const path = "state.sqlite";
+    const bytes = Buffer.from("original");
+    await manager.write(files.sessionId, "files", { path, bytes });
+    const location = (await manager.overview(owner)).location!;
+    const sidecar = join(location.path, `${path}-JOURNAL`);
+    await writeFile(sidecar, "retained sidecar");
+    const conflict = { code: "CONFLICT", message: "The Library database still has SQLite sidecars." };
+
+    await expect(manager.delete(files.sessionId, "files", path)).rejects.toMatchObject(conflict);
+    await expect(manager.rename(files.sessionId, "files", { from: path, to: "other.sqlite" })).rejects.toMatchObject(conflict);
+    await expect(manager.write(files.sessionId, "files", { path, bytes: Buffer.from("changed") })).rejects.toMatchObject(conflict);
+    await expect(readFile(sidecar, "utf8")).resolves.toBe("retained sidecar");
+    const reopened = new ExtensionLibraryVault({ root: location.path, extensionId: authority.extensionId });
+    await expect(reopened.open({ create: false })).resolves.toMatchObject({ state: "ready" });
+    await expect(reopened.read({ path })).resolves.toMatchObject({ bytes });
   });
 
   it("bounds session expiry to its surface and retires only that surface's streams and database handles", async () => {
@@ -337,6 +397,35 @@ describe("ExtensionLibraryManager", () => {
       .resolves.toMatchObject({ rows: [{ count: 0n }] });
   });
 
+  it("validates future destinations without creating directories or entering another Library root", async () => {
+    const { temporaryPath, manager } = await fixture();
+    const rootDirectory = join(temporaryPath, "owner");
+    const candidate = join(temporaryPath, "prospective", "library");
+    await expect(manager.validateLocation({ authority, candidate, assertAuthorityCurrent: currentAuthority() }))
+      .resolves.toMatchObject({ libraryRoot: join(candidate, EXTENSION_ID) });
+    await expect(lstat(join(temporaryPath, "prospective"))).rejects.toMatchObject({ code: "ENOENT" });
+    for (const root of [join(rootDirectory, "data"), join(rootDirectory, "trash")]) {
+      const before = await readdir(root);
+      await expect(manager.validateLocation({ authority, candidate: join(root, "prospective"), assertAuthorityCurrent: currentAuthority() }))
+        .rejects.toMatchObject({ code: "PATH_INVALID" });
+      expect(await readdir(root)).toEqual(before);
+    }
+    const custom = await manager.relocate({ authority, destination: { kind: "custom", candidate: join(temporaryPath, "custom") },
+      assertAuthorityCurrent: currentAuthority() });
+    const other = { ...authority, extensionId: `extension_${"d".repeat(32)}`, name: "Other Library" };
+    const nested = join(custom.location.path, "nested-location");
+    await expect(manager.validateLocation({ authority: other, candidate: nested, assertAuthorityCurrent: currentAuthority(other) }))
+      .rejects.toMatchObject({ code: "PATH_INVALID" });
+    await expect(lstat(nested)).rejects.toMatchObject({ code: "ENOENT" });
+
+    await manager.close();
+    const reopened = new ExtensionLibraryManager({ rootDirectory, freeBytes: async () => 64 * 1024 * 1024 * 1024 });
+    cleanups.push(() => reopened.close().catch(() => undefined));
+    await reopened.initialize();
+    await expect(reopened.validateLocation({ authority, candidate, assertAuthorityCurrent: currentAuthority() }))
+      .resolves.toMatchObject({ libraryRoot: join(candidate, EXTENSION_ID) });
+  });
+
   it("relocates with verified copies and 14-day grace, rolls back, detects drift, and explicitly rebinds or unbinds", async () => {
     const { temporaryPath, manager } = await fixture();
     const opened = await manager.openSession({ surfaceId: `extension_surface_${"0".repeat(32)}`, surfaceExpiresAt: 8_640_000_000_000_000, authority, connectionId: "web-2", assertAuthorityCurrent: currentAuthority() });
@@ -419,7 +508,7 @@ describe("ExtensionLibraryManager", () => {
     expect(Buffer.from(source.bytes).toString()).toBe("Original note");
   });
 
-  it("replays a durable rollback after the active root moved but before the selected grace copy switched", async () => {
+  it.each([false, true])("recovers a rollback interrupted after the active root moved (occupied destination=%s)", async occupied => {
     const { temporaryPath, manager } = await fixture();
     const ownerRoot = join(temporaryPath, "owner");
     const control = join(ownerRoot, "library-state.json");
@@ -437,6 +526,17 @@ describe("ExtensionLibraryManager", () => {
     });
     await manager.write(currentSession.sessionId, "web-rollback-crash", { path: "after.txt", bytes: Buffer.from("after") });
     const currentOverview = await manager.overview({ authority, assertAuthorityCurrent: currentAuthority() });
+    const destination = join(ownerRoot, "data", EXTENSION_ID);
+    if (occupied) {
+      await mkdir(destination);
+      await writeFile(join(destination, "unrelated.txt"), "occupied");
+      const before = await readFile(control);
+      await expect(manager.rollbackRelocation({ authority, graceId: moved.graceId!, assertAuthorityCurrent: currentAuthority() }))
+        .rejects.toMatchObject({ code: "ALREADY_EXISTS" });
+      await expect(readFile(control)).resolves.toEqual(before);
+      await expect(manager.read(currentSession.sessionId, "web-rollback-crash", { path: "after.txt" }))
+        .resolves.toMatchObject({ bytes: Buffer.from("after") });
+    }
     await manager.close();
 
     const state = JSON.parse(await readFile(control, "utf8")) as {
@@ -477,7 +577,7 @@ describe("ExtensionLibraryManager", () => {
     cleanups.push(() => recovered.close().catch(() => undefined));
     await expect(recovered.overview({ authority, assertAuthorityCurrent: currentAuthority() })).resolves.toMatchObject({
       state: "ready",
-      location: { kind: "default", generation: BigInt(current["generation"] as string) + 1n }
+      location: { kind: occupied ? "custom" : "default", generation: BigInt(current["generation"] as string) + (occupied ? 0n : 1n) }
     });
     const restored = await recovered.openSession({ surfaceId: `extension_surface_${"0".repeat(32)}`, surfaceExpiresAt: 8_640_000_000_000_000,
       authority,
@@ -486,15 +586,56 @@ describe("ExtensionLibraryManager", () => {
     });
     await expect(recovered.read(restored.sessionId, "web-rollback-crash", { path: "before.txt" }))
       .resolves.toMatchObject({ bytes: Buffer.from("before") });
-    await expect(recovered.read(restored.sessionId, "web-rollback-crash", { path: "after.txt" }))
-      .rejects.toMatchObject({ code: "NOT_FOUND" });
     const recoveredState = JSON.parse(await readFile(control, "utf8")) as {
       rollbacks: unknown[];
       grace: Array<{ graceId: string; root: string }>;
     };
     expect(recoveredState.rollbacks).toEqual([]);
+    if (occupied) {
+      await expect(recovered.read(restored.sessionId, "web-rollback-crash", { path: "after.txt" }))
+        .resolves.toMatchObject({ bytes: Buffer.from("after") });
+      await expect(readFile(join(destination, "unrelated.txt"), "utf8")).resolves.toBe("occupied");
+      await expect(lstat(nextGraceRoot)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(recoveredState.grace).toContainEqual(selectedGrace);
+      return;
+    }
+    await expect(recovered.read(restored.sessionId, "web-rollback-crash", { path: "after.txt" }))
+      .rejects.toMatchObject({ code: "NOT_FOUND" });
     const retainedCurrent = recoveredState.grace.find((entry) => entry.graceId === nextGraceId)!;
     await expect(readFile(join(retainedCurrent.root, "after.txt"), "utf8")).resolves.toBe("after");
+  });
+
+  it("releases an empty default migration stage created before ownership was recorded", async () => {
+    const recorded: { crash?: { readonly stage: string; readonly control: string; readonly bytes: Buffer } } = {};
+    const { temporaryPath, manager } = await fixture({
+      copyLibrary: async (input) => {
+        const parent = dirname(input.targetRoot);
+        if (parent !== join(dirname(parent), "data")) return copyExtensionLibrary(input);
+        await mkdir(input.targetRoot);
+        const control = join(dirname(parent), "library-state.json");
+        recorded.crash = { stage: input.targetRoot, control, bytes: await readFile(control) };
+        throw new Error("Interrupted after creating migration stage");
+      }
+    });
+    const owner = { authority, assertAuthorityCurrent: currentAuthority(), connectionId: "migration-crash",
+      surfaceId: `extension_surface_${"1".repeat(32)}`, surfaceExpiresAt: 8_640_000_000_000_000 };
+    const session = await manager.openSession(owner);
+    await manager.write(session.sessionId, owner.connectionId, { path: "note.txt", bytes: Buffer.from("kept") });
+    const moved = await manager.relocate({ ...owner, destination: { kind: "custom", candidate: join(temporaryPath, "custom") } });
+    await expect(manager.relocate({ ...owner, destination: { kind: "default" } })).rejects.toThrow("Interrupted after creating migration stage");
+    await manager.close();
+    const crash = recorded.crash!;
+    await mkdir(crash.stage, { recursive: true });
+    await writeFile(crash.control, crash.bytes);
+
+    const recovered = new ExtensionLibraryManager({ rootDirectory: join(temporaryPath, "owner"), freeBytes: async () => undefined });
+    cleanups.push(() => recovered.close());
+    await recovered.initialize();
+    await expect(lstat(crash.stage)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(recovered.overview(owner)).resolves.toMatchObject({ state: "ready", location: { path: moved.location.path } });
+    const reopened = await recovered.openSession(owner);
+    await expect(recovered.read(reopened.sessionId, owner.connectionId, { path: "note.txt" }))
+      .resolves.toMatchObject({ bytes: Buffer.from("kept") });
   });
 
   it("keeps the old generation readable and rejects every write while a relocation copy is in progress", async () => {
@@ -810,6 +951,37 @@ describe("ExtensionLibraryManager", () => {
     expect(afterPurgeCrash.listTrash()).toEqual([]);
   });
 
+  it("recovers a default trash restore interrupted before recording the stage identity", async () => {
+    const { temporaryPath, manager } = await fixture();
+    const owner = { authority, assertAuthorityCurrent: currentAuthority(), connectionId: "restore-crash",
+      surfaceId: `extension_surface_${"1".repeat(32)}`, surfaceExpiresAt: 8_640_000_000_000_000 };
+    const opened = await manager.openSession(owner);
+    await manager.write(opened.sessionId, owner.connectionId, { path: "kept.txt", bytes: Buffer.from("kept") });
+    const trashed = await manager.trashLibrary({ ...owner, confirmation: authority.name });
+    await manager.close();
+    const rootDirectory = join(temporaryPath, "owner");
+    const manifest = join(rootDirectory, "trash", trashed.trashId, "trash.json");
+    const { record } = JSON.parse(await readFile(manifest, "utf8")) as { record: { source: { generation: string } } };
+    const targetRoot = join(rootDirectory, "data", EXTENSION_ID);
+    const stagingRoot = join(dirname(targetRoot), `.joko-library-restore-${EXTENSION_ID}-${trashed.trashId.slice(-32)}`);
+    await mkdir(stagingRoot);
+    await writeFile(manifest, JSON.stringify({
+      format: 1, phase: "restoring", record, destinationKind: "default", targetRoot, stagingRoot,
+      bindingGeneration: (BigInt(record.source.generation) + 1n).toString(10), updatedAt: 1_800_000_000_000
+    }));
+
+    const recovered = new ExtensionLibraryManager({ rootDirectory, freeBytes: async () => undefined });
+    cleanups.push(() => recovered.close());
+    await recovered.initialize();
+    await expect(lstat(stagingRoot)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(recovered.listTrash()).toEqual([trashed]);
+    await expect(recovered.restoreTrash({ trashId: trashed.trashId, confirmation: authority.name }))
+      .resolves.toMatchObject({ location: { kind: "default", path: targetRoot } });
+    const reopened = await recovered.openSession(owner);
+    await expect(recovered.read(reopened.sessionId, owner.connectionId, { path: "kept.txt" }))
+      .resolves.toMatchObject({ bytes: Buffer.from("kept") });
+  });
+
   it("finishes an interrupted grace-expiry purge without touching the active Library", async () => {
     const { temporaryPath, manager } = await fixture();
     const ownerRoot = join(temporaryPath, "owner");
@@ -870,6 +1042,34 @@ describe("ExtensionLibraryManager", () => {
       .find((name) => name.startsWith("library-state.corrupt."));
     expect(preserved).toEqual(expect.any(String));
     await expect(readFile(join(temporaryPath, "owner", preserved!), "utf8")).resolves.toBe("corrupt");
+  });
+
+  it("recovers a verified default grace copy after both control records are lost", async () => {
+    const { temporaryPath, manager } = await fixture();
+    const owner = { authority, assertAuthorityCurrent: currentAuthority(), connectionId: "repair-grace",
+      surfaceId: `extension_surface_${"1".repeat(32)}`, surfaceExpiresAt: 8_640_000_000_000_000 };
+    const original = await manager.openSession(owner);
+    await manager.write(original.sessionId, owner.connectionId, { path: "kept.txt", bytes: Buffer.from("kept") });
+    const candidate = join(temporaryPath, "custom");
+    const moved = await manager.relocate({ ...owner, destination: { kind: "custom", candidate } });
+    const current = await manager.openSession(owner);
+    await manager.write(current.sessionId, owner.connectionId, { path: "later.txt", bytes: Buffer.from("later") });
+    await manager.close();
+    const rootDirectory = join(temporaryPath, "owner");
+    await writeFile(join(rootDirectory, "library-state.json"), "corrupt");
+    await writeFile(join(rootDirectory, "library-state.previous.json"), "corrupt");
+
+    const recovered = new ExtensionLibraryManager({ rootDirectory, freeBytes: async () => undefined });
+    cleanups.push(() => recovered.close());
+    await recovered.initialize();
+    await expect(recovered.repairState()).resolves.toMatchObject({ recoveredFromPrevious: false });
+    expect(recovered.listGrace(EXTENSION_ID)).toMatchObject([{ graceId: moved.graceId, files: 1 }]);
+    await expect(recovered.rebind({ ...owner, candidate })).resolves.toMatchObject({ location: { path: moved.location.path } });
+    await expect(recovered.rollbackRelocation({ ...owner, graceId: moved.graceId! }))
+      .resolves.toMatchObject({ location: { kind: "default" } });
+    const reopened = await recovered.openSession(owner);
+    await expect(recovered.read(reopened.sessionId, owner.connectionId, { path: "kept.txt" }))
+      .resolves.toMatchObject({ bytes: Buffer.from("kept") });
   });
 });
 

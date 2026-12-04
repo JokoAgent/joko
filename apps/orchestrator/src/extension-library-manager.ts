@@ -1,6 +1,7 @@
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import {
+  access,
   lstat,
   mkdir,
   open,
@@ -8,6 +9,7 @@ import {
   realpath,
   rename,
   rm,
+  rmdir,
   statfs,
   unlink,
   type FileHandle
@@ -311,6 +313,8 @@ const TRASH_ID = /^library_trash_[a-f0-9]{32}$/u;
 const GRACE_ID = /^library_grace_[a-f0-9]{32}$/u;
 const MIGRATION_ID = /^library_migration_[a-f0-9]{32}$/u;
 const ROLLBACK_ID = /^library_rollback_[a-f0-9]{32}$/u;
+const DEFAULT_TRANSFER_STAGE = /^\.joko-library-(?:migrate|restore)-extension_[a-f0-9]{32}-[a-f0-9]{32}$/u;
+const DEFAULT_GRACE_DIRECTORY = /^(extension_[a-f0-9]{32})\.joko-grace-(\d+)-([a-f0-9]{32})$/u;
 const CONNECTION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 const REVISION = /^(?:0|[1-9][0-9]*)$/u;
 const HASH = /^[a-f0-9]{64}$/u;
@@ -867,7 +871,7 @@ export class ExtensionLibraryManager {
         : await this.#validateCandidate(input.destination.candidate, input.authority.extensionId, false);
       const targetKind = input.destination.kind;
       const targetRoot = validation.libraryRoot;
-      if (targetRoot === source.root) {
+      if (sameLocation(targetRoot, source.root)) {
         const currentVault = this.#createVault(source.root, source.extensionId);
         await currentVault.open({ create: false });
         const current = await currentVault.snapshot();
@@ -883,6 +887,7 @@ export class ExtensionLibraryManager {
         };
       }
       if (await exists(targetRoot)) throw new ExtensionLibraryError("ALREADY_EXISTS", "Extension Library destination already exists.");
+      await this.#createDestinationParent(targetRoot);
       const sourceVault = this.#createVault(source.root, source.extensionId);
       const sourceStatus = await sourceVault.open({ create: false });
       if (sourceStatus.state === "unavailable") throw new ExtensionLibraryError("CORRUPT", "Extension Library source metadata is unavailable.");
@@ -1244,6 +1249,7 @@ export class ExtensionLibraryManager {
         ? await this.#validateCandidate(this.#dataDirectory, record.extensionId, true)
         : await this.#validateCandidate(destination.candidate, record.extensionId, false);
       if (await exists(validation.libraryRoot)) throw new ExtensionLibraryError("ALREADY_EXISTS", "Extension Library restore destination already exists.");
+      await this.#createDestinationParent(validation.libraryRoot);
       const stagingRoot = restoreStagingRoot(validation.libraryRoot, record.trashId);
       if (await exists(stagingRoot)) throw new ExtensionLibraryError("ALREADY_EXISTS", "Extension Library restore staging destination already exists.");
       const vault = this.#createVault(record.root, record.extensionId);
@@ -1353,6 +1359,7 @@ export class ExtensionLibraryManager {
       const currentResolution = await this.#resolveBinding(current);
       if (!currentResolution.ok) throw unavailableBinding(currentResolution.reason);
       await assertExtensionLibraryRootIdentity(grace.root, grace.identity);
+      await this.#assertRollbackDestination(current, grace, false);
       await this.#revokeSessionsInternal(grace.extensionId);
       const currentVault = this.#createVault(current.root, current.extensionId);
       const currentStatus = await currentVault.open({ create: false });
@@ -1383,8 +1390,9 @@ export class ExtensionLibraryManager {
         files: currentSnapshot.files,
         bytes: currentSnapshot.bytes
       };
-      this.#state = reviseState(this.#state, { rollbacks: [...this.#state.rollbacks, rollback] });
-      await this.#persistState();
+      const nextState = reviseState(this.#state, { rollbacks: [...this.#state.rollbacks, rollback] });
+      await input.assertAuthorityCurrent();
+      await this.#persistState(nextState, () => { this.#state = nextState; });
       const completed = await this.#finishRollback(rollback);
       return {
         location: {
@@ -1584,44 +1592,55 @@ export class ExtensionLibraryManager {
   }
 
   async #validateCandidate(candidate: string, extensionId: string, allowManagedRoot: boolean): Promise<ExtensionLibraryLocationValidation> {
-    if (typeof candidate !== "string" || candidate.length === 0 || !isAbsolute(candidate) || candidate.startsWith("\\\\")) {
+    if (typeof candidate !== "string" || candidate.length === 0 || candidate.includes("\0") || !isAbsolute(candidate)
+      || candidate.startsWith("\\\\") || candidate.startsWith("//")) {
       throw new ExtensionLibraryError("PATH_INVALID", "Extension Library location must be a local absolute directory.");
     }
     const lexical = resolve(candidate);
-    await mkdir(lexical, { recursive: true, mode: 0o700 });
-    const info = await lstat(lexical);
-    if (!info.isDirectory() || info.isSymbolicLink()) throw new ExtensionLibraryError("PATH_INVALID", "Extension Library location is not a regular directory.");
-    const canonical = resolve(await realpath(lexical));
-    if (canonical !== lexical) throw new ExtensionLibraryError("PATH_INVALID", "Extension Library location resolves through an alias.");
-    const libraryRoot = join(canonical, extensionId);
+    if (lexical.startsWith("\\\\")) throw new ExtensionLibraryError("PATH_INVALID", "Extension Library location must be a local absolute directory.");
+    const libraryRoot = join(lexical, extensionId);
     if (!allowManagedRoot) {
       for (const managedRoot of this.#managedRoots) {
         const canonicalManaged = await canonicalIfPresent(managedRoot);
-        if (inside(canonicalManaged, libraryRoot)) {
-          throw new ExtensionLibraryError("PATH_INVALID", "Custom Extension Library location is inside a managed data root.");
+        if ([managedRoot, canonicalManaged].some(root => inside(root, lexical) || inside(libraryRoot, root))) {
+          throw new ExtensionLibraryError("PATH_INVALID", "Custom Extension Library location overlaps a managed data root.");
         }
       }
     }
-    const probe = join(canonical, `.joko-library-probe-${randomUUID()}`);
-    let handle: FileHandle | undefined;
+    const reserved = [
+      ...this.#state.bindings.filter(binding => binding.extensionId !== extensionId || !sameLocation(binding.root, libraryRoot)).map(binding => binding.root),
+      ...this.#state.grace.map(grace => grace.root),
+      ...this.#state.migrations.flatMap(migration => [migration.targetRoot, migration.stagingRoot]),
+      ...this.#state.rollbacks.flatMap(rollback => [rollback.selectedGrace.originalRoot, rollback.nextGraceRoot])
+    ];
+    if (reserved.some(root => inside(root, lexical) || inside(root, libraryRoot) || inside(libraryRoot, root))) {
+      throw new ExtensionLibraryError("PATH_INVALID", "Extension Library location overlaps a reserved Library root.");
+    }
+    const existing = await existingLibraryDirectory(libraryRoot);
+    const writable = sameLocation(existing, libraryRoot) ? lexical : existing;
     try {
-      handle = await open(probe, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
-      await handle.sync();
+      await access(writable, constants.W_OK);
     } catch (error) {
       throw new ExtensionLibraryError("UNAVAILABLE", "Extension Library location is not writable.", { cause: error });
-    } finally {
-      await handle?.close().catch(() => undefined);
-      await unlink(probe).catch(() => undefined);
     }
-    const diskFreeBytes = await this.#freeBytes(canonical).catch(() => undefined);
+    const diskFreeBytes = await this.#freeBytes(writable).catch(() => undefined);
     if (diskFreeBytes !== undefined && diskFreeBytes < LOCATION_MINIMUM_FREE_BYTES) {
       throw new ExtensionLibraryError("DISK_FULL", "Extension Library location has less than 256 MiB free.");
     }
-    const lower = canonical.toLowerCase();
+    const lower = lexical.toLowerCase();
     const warnings = CLOUD_MARKERS.some((marker) => lower.includes(marker))
       ? ["cloud_sync_location"]
       : [];
     return { libraryRoot, warnings, ...(diskFreeBytes === undefined ? {} : { diskFreeBytes }) };
+  }
+
+  async #createDestinationParent(libraryRoot: string): Promise<void> {
+    const parent = dirname(libraryRoot);
+    if (sameLocation(await existingLibraryDirectory(parent), parent)) return;
+    await mkdir(parent, { recursive: true, mode: 0o700 });
+    if (!sameLocation(await existingLibraryDirectory(parent), parent)) {
+      throw new ExtensionLibraryError("PATH_INVALID", "Extension Library destination parent changed.");
+    }
   }
 
   async #advanceMigration(migration: StoredMigration, phase: StoredMigration["phase"]): Promise<StoredMigration> {
@@ -1635,8 +1654,23 @@ export class ExtensionLibraryManager {
 
   async #removeStaging(migration: StoredMigration): Promise<void> {
     if (!validStagingPath(migration)) throw new ExtensionLibraryError("PATH_INVALID", "Extension Library migration staging path is invalid.");
-    if (migration.stagingIdentity === undefined || !(await exists(migration.stagingRoot))) return;
-    await removeExtensionLibraryRoot(migration.stagingRoot, migration.stagingIdentity);
+    if (migration.stagingIdentity === undefined) {
+      await this.#removeEmptyDefaultStage(migration.stagingRoot);
+    } else if (await exists(migration.stagingRoot)) {
+      await removeExtensionLibraryRoot(migration.stagingRoot, migration.stagingIdentity);
+    }
+  }
+
+  async #removeEmptyDefaultStage(root: string): Promise<void> {
+    if (dirname(root) !== this.#dataDirectory || !DEFAULT_TRANSFER_STAGE.test(basename(root))) return;
+    try {
+      await assertCanonicalDirectory(root);
+      await rmdir(root);
+    } catch (error) {
+      if (missing(error) || error instanceof ExtensionLibraryError && error.code === "UNAVAILABLE") return;
+      if (error instanceof Error && "code" in error && (error.code === "ENOTEMPTY" || error.code === "EEXIST")) return;
+      throw error;
+    }
   }
 
   async #placeMigrationTarget(migration: StoredMigration): Promise<ExtensionLibraryRootIdentity> {
@@ -1931,11 +1965,15 @@ export class ExtensionLibraryManager {
       if (targetExists) {
         throw new ExtensionLibraryError("CORRUPT", "Extension Library restore retained both its trash copy and final destination.");
       }
-      if (stagingExists && manifest.copy !== undefined) {
-        try { await removeExtensionLibraryRoot(manifest.stagingRoot, manifest.copy.identity); }
-        catch (error) {
-          if (!(error instanceof ExtensionLibraryError && error.code === "UNAVAILABLE")) throw error;
-          // Keep any directory whose ownership could not be established.
+      if (stagingExists) {
+        if (manifest.copy === undefined) {
+          await this.#removeEmptyDefaultStage(manifest.stagingRoot);
+        } else {
+          try { await removeExtensionLibraryRoot(manifest.stagingRoot, manifest.copy.identity); }
+          catch (error) {
+            if (!(error instanceof ExtensionLibraryError && error.code === "UNAVAILABLE")) throw error;
+            // Keep any directory whose ownership could not be established.
+          }
         }
       }
       const active = this.#binding(manifest.record.extensionId);
@@ -2066,7 +2104,19 @@ export class ExtensionLibraryManager {
         await assertExtensionLibraryRootIdentity(root, grace.identity);
         continue;
       }
-      if (!entry.isDirectory() || entry.isSymbolicLink() || !EXTENSION_ID.test(entry.name)) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) {
+        throw new ExtensionLibraryError("CORRUPT", "Extension Library data root contains an unknown entry.");
+      }
+      if (DEFAULT_TRANSFER_STAGE.test(entry.name)) {
+        await this.#removeEmptyDefaultStage(root);
+        continue;
+      }
+      const graceName = DEFAULT_GRACE_DIRECTORY.exec(entry.name);
+      if (graceName !== null) {
+        changed = await this.#recoverDefaultGrace(root, graceName[1]!, Number(graceName[2]), `library_grace_${graceName[3]}`) || changed;
+        continue;
+      }
+      if (!EXTENSION_ID.test(entry.name)) {
         throw new ExtensionLibraryError("CORRUPT", "Extension Library data root contains an unknown entry.");
       }
       if (this.#binding(entry.name) !== undefined) continue;
@@ -2089,6 +2139,32 @@ export class ExtensionLibraryManager {
       changed = true;
     }
     if (changed) await this.#persistState();
+  }
+
+  async #recoverDefaultGrace(root: string, extensionId: string, startedAt: number, graceId: string): Promise<boolean> {
+    if (!finiteTimestamp(startedAt) || this.#state.grace.some((entry) => entry.graceId === graceId)) return false;
+    const vault = this.#createVault(root, extensionId);
+    const status = await vault.open({ create: false });
+    if (status.state === "unavailable") return false;
+    const identity = await captureExtensionLibraryRootIdentity(root);
+    const snapshot = await vault.snapshot();
+    const originalRoot = join(this.#dataDirectory, extensionId);
+    const name = this.#binding(extensionId)?.name ?? extensionId;
+    const source: StoredBinding = {
+      extensionId, name, kind: "default", root: originalRoot, generation: "1",
+      identity: identityAt(identity, originalRoot), updatedAt: startedAt
+    };
+    const createdAt = this.#now();
+    const retained: StoredGrace = {
+      graceId, extensionId, name, phase: "ready", root, originalRoot, identity, source,
+      createdAt, expiresAt: createdAt + GRACE_RETENTION_MS, files: snapshot.files, bytes: snapshot.bytes
+    };
+    this.#state = reviseState(this.#state, {
+      generations: this.#state.generations.some((entry) => entry.extensionId === extensionId)
+        ? this.#state.generations : replaceGeneration(this.#state.generations, extensionId, source.generation),
+      grace: [...this.#state.grace, retained]
+    });
+    return true;
   }
 
   async #recoverGracePurges(): Promise<void> {
@@ -2191,7 +2267,54 @@ export class ExtensionLibraryManager {
   }
 
   async #recoverRollbacks(): Promise<void> {
-    for (const rollback of [...this.#state.rollbacks]) await this.#finishRollback(rollback);
+    for (const rollback of [...this.#state.rollbacks]) {
+      try { await this.#finishRollback(rollback); }
+      catch (error) {
+        if (this.#state.rollbacks.some((entry) => entry.rollbackId === rollback.rollbackId)) throw error;
+      }
+    }
+  }
+
+  async #assertRollbackDestination(current: StoredBinding, selected: StoredGrace, currentAtGrace: boolean): Promise<void> {
+    const target = selected.originalRoot;
+    if (target === selected.root) return;
+    try {
+      await assertCanonicalDirectory(dirname(target));
+    } catch (error) {
+      if (!missing(error) && !(error instanceof ExtensionLibraryError && error.code === "UNAVAILABLE")) throw error;
+      throw new ExtensionLibraryError("PATH_INVALID", "Extension Library rollback destination parent is unavailable.", { cause: error });
+    }
+    if (!(await exists(target))) return;
+    if (!currentAtGrace && target === current.root) {
+      await assertExtensionLibraryRootIdentity(target, current.identity);
+      return;
+    }
+    if (currentAtGrace && !(await exists(selected.root))) {
+      await assertExtensionLibraryRootIdentity(target, identityAt(selected.identity, target));
+      return;
+    }
+    throw new ExtensionLibraryError("ALREADY_EXISTS", "Extension Library rollback destination already exists.");
+  }
+
+  async #checkPendingRollbackDestination(rollback: StoredRollback, currentAtGrace: boolean): Promise<void> {
+    try {
+      await this.#assertRollbackDestination(rollback.current, rollback.selectedGrace, currentAtGrace);
+    } catch (error) {
+      if (!(error instanceof ExtensionLibraryError) || error.code !== "ALREADY_EXISTS" && error.code !== "PATH_INVALID") throw error;
+      await assertExtensionLibraryRootIdentity(rollback.selectedGrace.root, rollback.selectedGrace.identity);
+      if (currentAtGrace) {
+        await assertExtensionLibraryRootIdentity(rollback.nextGraceRoot, identityAt(rollback.current.identity, rollback.nextGraceRoot));
+        await assertCanonicalDirectory(dirname(rollback.current.root));
+        if (await exists(rollback.current.root)) throw error;
+        await this.#renameDirectory(rollback.nextGraceRoot, rollback.current.root);
+      }
+      await assertExtensionLibraryRootIdentity(rollback.current.root, rollback.current.identity);
+      const nextState = reviseState(this.#state, {
+        rollbacks: this.#state.rollbacks.filter((entry) => entry.rollbackId !== rollback.rollbackId)
+      });
+      await this.#persistState(nextState, () => { this.#state = nextState; });
+      throw error;
+    }
   }
 
   async #finishRollback(rollback: StoredRollback): Promise<{ readonly binding: StoredBinding; readonly grace: StoredGrace }> {
@@ -2207,6 +2330,7 @@ export class ExtensionLibraryManager {
     }
 
     const currentAtGrace = await exists(rollback.nextGraceRoot);
+    await this.#checkPendingRollbackDestination(rollback, currentAtGrace);
     if (currentAtGrace) {
       await assertExtensionLibraryRootIdentity(
         rollback.nextGraceRoot,
@@ -2219,6 +2343,7 @@ export class ExtensionLibraryManager {
         rollback.nextGraceRoot,
         identityAt(rollback.current.identity, rollback.nextGraceRoot)
       );
+      await this.#checkPendingRollbackDestination(rollback, true);
     }
 
     const targetRoot = rollback.selectedGrace.originalRoot;
@@ -2873,10 +2998,28 @@ async function canonicalIfPresent(path: string): Promise<string> {
   }
 }
 
+async function existingLibraryDirectory(path: string): Promise<string> {
+  for (let current = path; ; current = dirname(current)) {
+    try {
+      const info = await lstat(current);
+      if (!info.isDirectory() || info.isSymbolicLink() || resolve(await realpath(current)) !== current) {
+        throw new ExtensionLibraryError("PATH_INVALID", "Extension Library location must resolve through regular local directories.");
+      }
+      return current;
+    } catch (error) {
+      if (!missing(error) || dirname(current) === current) throw error;
+    }
+  }
+}
+
+function sameLocation(left: string, right: string): boolean {
+  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
 function inside(root: string, target: string): boolean {
   const base = process.platform === "win32" ? resolve(root).toLowerCase() : resolve(root);
   const value = process.platform === "win32" ? resolve(target).toLowerCase() : resolve(target);
-  return value === base || value.startsWith(`${base}${sep}`);
+  return value === base || value.startsWith(base.endsWith(sep) ? base : `${base}${sep}`);
 }
 
 function validateTrashManifest(value: unknown): TrashManifest {

@@ -151,6 +151,8 @@ const DECIMAL_REVISION = /^(?:0|[1-9][0-9]*)$/u;
 const PORTABLE_SEGMENT = /^[A-Za-z0-9_@][A-Za-z0-9_@.+ -]*$/u;
 const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
 const SQLITE_SIDECAR = /\.sqlite-(?:wal|shm|journal)$/iu;
+// SQL workers retain claims across vault instances until close or confirmed exit.
+const databaseClaims = new Map<string, Set<{ readonly path: string }>>();
 
 export type ExtensionLibraryRootStat = Pick<BigIntStats, "dev" | "ino" | "birthtimeNs">;
 
@@ -458,6 +460,7 @@ export class ExtensionLibraryVault {
       await this.#beforeFilesystemMutation("write");
       await this.#resolveForWrite(relativePath, true);
       await assertPathSnapshot(target, existingIdentity);
+      await this.#assertDatabaseFileMutation(relativePath, target);
       await placeStagedFile(temporary, target, stagedIdentity, existingIdentity !== undefined);
       await this.#resolveExisting(relativePath, "file");
       const after = await lstat(target, { bigint: true });
@@ -589,12 +592,14 @@ export class ExtensionLibraryVault {
       await this.#beforeFilesystemMutation("delete");
       await this.#resolveExisting(relativePath, "directory");
       await assertPathSnapshot(target, before);
+      await this.#assertDatabaseFileMutation(relativePath, target, true);
       if (recursive) await rm(target, { recursive: true, force: false });
       else await rmdir(target);
     } else if (kind === "file") {
       await this.#beforeFilesystemMutation("delete");
       await this.#resolveExisting(relativePath, "file");
       await assertPathSnapshot(target, before);
+      await this.#assertDatabaseFileMutation(relativePath, target);
       await unlink(target);
     } else {
       throw new ExtensionLibraryError("PATH_INVALID", "Library entry is not removable.");
@@ -643,6 +648,8 @@ export class ExtensionLibraryVault {
       assertPathSnapshot(source, sourceIdentity),
       assertPathSnapshot(target, targetIdentity)
     ]);
+    await this.#assertDatabaseFileMutation(from, source, sourceKind === "directory");
+    await this.#assertDatabaseFileMutation(to, target);
     if (sourceKind === "file" && input.overwrite !== true) await moveFileNoReplace(source, target, sourceIdentity);
     else await rename(source, target);
     const after = await supportedEntrySnapshot(await this.#resolveExisting(to, sourceKind));
@@ -700,6 +707,39 @@ export class ExtensionLibraryVault {
       throw new ExtensionLibraryError("FILE_LIMIT", "Extension Library file-count fuse was exceeded.");
     }
     return target;
+  }
+
+  holdDatabasePath(path: string): () => void {
+    const root = this.#databaseClaimRoot();
+    const claim = { path: validateExtensionLibraryPath(path, this.#limits).toLowerCase() };
+    const claims = databaseClaims.get(root) ?? new Set<typeof claim>();
+    claims.add(claim);
+    databaseClaims.set(root, claims);
+    return () => {
+      if (claims.delete(claim) && claims.size === 0) databaseClaims.delete(root);
+    };
+  }
+
+  #databaseClaimRoot(): string {
+    const { dev, ino, birthtimeNs } = this.rootStat;
+    return `${dev}:${ino}:${birthtimeNs}`;
+  }
+
+  async #assertDatabaseFileMutation(relativePath: string, absolutePath: string, directory = false): Promise<void> {
+    const key = relativePath.toLowerCase();
+    if (!directory && !key.endsWith(".sqlite")) return;
+    const claims = databaseClaims.get(this.#databaseClaimRoot());
+    if (claims && [...claims].some(({ path }) => path === key || directory && path.startsWith(`${key}/`))) {
+      throw new ExtensionLibraryError("CONFLICT", "Close the Library database before changing its files.");
+    }
+    if (!directory) {
+      const name = basename(absolutePath).toLowerCase();
+      const siblings = await readdir(dirname(absolutePath));
+      if (siblings.some((entry) => SQLITE_SIDECAR.test(entry)
+        && entry.toLowerCase().replace(/-(?:wal|shm|journal)$/u, "") === name)) {
+        throw new ExtensionLibraryError("CONFLICT", "The Library database still has SQLite sidecars.");
+      }
+    }
   }
 
   async assertWritable(incomingBytes = 0): Promise<void> {
@@ -813,6 +853,7 @@ export class ExtensionLibraryVault {
       assertPathSnapshot(input.temporary, input.before),
       assertPathSnapshot(target, existingIdentity)
     ]);
+    await this.#assertDatabaseFileMutation(relativePath, target);
     await placeStagedFile(input.temporary, target, input.before, existingIdentity !== undefined);
     await this.#resolveExisting(relativePath, "file");
     const after = await lstat(target, { bigint: true });
