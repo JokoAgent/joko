@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderCatalogManager } from "./credential-manager.js";
 import type { McpRouter } from "./mcp-router.js";
 import { PartnerHomeInference } from "./partner-home-inference.js";
+import type { OrchestratorApplication } from "./application.js";
+import { createInternalServer } from "./server.js";
 
 const directories: string[] = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
@@ -82,6 +84,23 @@ describe("Partner home private inference transport", () => {
       path: "/responses", body: { model: "different-model" }, headers: {}, signal: new AbortController().signal };
     await expect(f.inference.request(input)).rejects.toThrow("No current Partner turn");
     f.assertCurrent.mockImplementation(() => { throw new Error("Retired native generation"); });
-    await expect(f.inference.request({ ...input, body: { model: "model" } })).rejects.toThrow("Retired native generation"); expect(f.fetch).not.toHaveBeenCalled();
+    await expect(f.inference.request({ ...input, body: { model: "model" } })).rejects.toMatchObject({ status: 401 });
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps upstream failures retryable and invalid requests separate on the internal HTTP route", async () => {
+    const f = fixture();
+    const server = await createInternalServer({ partnerHomeInference: f.inference } as OrchestratorApplication);
+    try {
+      const request = (payload: object) => server.inject({ method: "POST", url: "/internal/partner-home-inference/partner-session/managed-provider/responses",
+        headers: { authorization: "Bearer runtime-capability", "x-joko-pi-generation": "2" }, payload });
+      expect((await request({})).statusCode).toBe(400);
+      f.fetch.mockRejectedValueOnce(new TypeError("provider connection closed"));
+      expect((await request({ model: "model" })).statusCode).toBe(502);
+      f.fetch.mockRejectedValueOnce(new DOMException("provider deadline", "TimeoutError"));
+      expect((await request({ model: "model" })).statusCode).toBe(504);
+      f.router.captureBridgeProductScope.mockImplementationOnce(() => { throw new Error("Retired native capability"); });
+      expect((await request({ model: "model" })).statusCode).toBe(401);
+    } finally { await server.close(); }
   });
 });

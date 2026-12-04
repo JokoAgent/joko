@@ -21,6 +21,7 @@ import { ExtensionMainViewError, surfaceHeaders } from "./extension-main-view-ma
 import { ISOLATED_EXTENSION_CSP } from "./extension-main-view-document.js";
 import { bindResponseLifetime } from "./http-response-lifetime.js";
 import { registerLinkspanWebRtcSignaling } from "./linkspan-webrtc-server.js";
+import { PartnerHomeInferenceError } from "./partner-home-inference.js";
 import type { NativeAuthRunnerProof, RemoteNativeAuthRunnerAttestation } from "./native-auth-recovery.js";
 
 export const JOKO_DESKTOP_APP_ORIGIN = "joko://app";
@@ -416,15 +417,26 @@ export async function createInternalServer(application: OrchestratorApplication,
       if (typeof generation !== "string" || !/^(0|[1-9][0-9]{0,15})$/u.test(generation)) return reply.code(401).send({ error: "Invalid runtime generation." });
       const controller = new AbortController();
       const cancel = () => controller.abort();
-      request.raw.once("aborted", cancel); reply.raw.once("close", cancel);
+      const cleanup = () => { request.raw.removeListener("aborted", cancel); reply.raw.removeListener("close", close); reply.raw.removeListener("finish", cleanup); };
+      const close = () => { if (!reply.raw.writableFinished) cancel(); cleanup(); };
+      request.raw.once("aborted", cancel); reply.raw.once("close", close); reply.raw.once("finish", cleanup);
+      if (request.raw.aborted || reply.raw.destroyed) cancel();
+      let streaming = false;
       try {
         const response = await application.partnerHomeInference.request({ authorization: request.headers.authorization,
           generation: Number(generation), sessionId: request.params.sessionId, providerId: request.params.providerId,
           path: `/${request.params["*"]}`, body: request.body, headers: request.headers, signal: controller.signal });
         reply.code(response.status); reply.header("cache-control", "no-store");
         reply.header("content-type", response.headers.get("content-type") ?? "application/json");
-        return response.body ? reply.send(Readable.fromWeb(response.body as import("node:stream/web").ReadableStream)) : reply.send();
-      } catch { return reply.code(401).send({ error: "Partner inference authorization or generation is invalid." }); }
+        if (!response.body) return reply.send();
+        const body = Readable.fromWeb(response.body as import("node:stream/web").ReadableStream);
+        const result = reply.send(body);
+        streaming = true;
+        return result;
+      } catch (error) {
+        if (error instanceof PartnerHomeInferenceError) return reply.code(error.status).send({ error: error.message });
+        return reply.code(502).send({ error: "The upstream model is unavailable." });
+      } finally { if (!streaming) cleanup(); }
     }
   );
   server.post<{ Body: unknown }>(
