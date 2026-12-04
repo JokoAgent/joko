@@ -12,8 +12,16 @@ export function createPersonalDevelopmentDoctorPrerequisites(options: { readonly
   const accessible = async (path: string) => { try { await access(path); return true; } catch { return false; } };
   const executable = async (name: string): Promise<string | undefined> => {
     const candidates = isAbsolute(name) ? [name] : (environment.PATH ?? environment.Path ?? "").split(platform === "win32" ? ";" : ":")
-      .filter(isAbsolute).map(path => join(path.replace(/^"|"$/gu, ""), `${name}${platform === "win32" ? ".exe" : ""}`));
-    for (const candidate of candidates) { try { const path = await realpath(candidate); if ((await stat(path)).isFile()) return path; } catch { /* Fixed PATH candidates only. */ } }
+      .map(path => platform === "win32" ? path.replace(/^"(.*)"$/u, "$1") : path)
+      .filter(isAbsolute).map(path => join(path, `${name}${platform === "win32" ? ".exe" : ""}`));
+    for (const candidate of candidates) {
+      try {
+        const path = await realpath(candidate);
+        if (!(await stat(path)).isFile()) continue;
+        if (platform !== "win32") await access(path, constants.X_OK);
+        return path;
+      } catch { /* Fixed PATH candidates only. */ }
+    }
     return undefined;
   };
   const probe = async (name: string, args: readonly string[], signal: AbortSignal) => {

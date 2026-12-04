@@ -82,6 +82,21 @@ describe("durable personal-development doctor workflow", () => {
     expect(f.startTask).toHaveBeenCalledOnce(); expect(f.startTask.mock.calls[0]?.[0]).toMatchObject({ originSessionId: "origin", providerId: "provider", modelId: "model", effort: "medium" });
     expect(f.createServiceSession).not.toHaveBeenCalled(); await expect(async () => f.doctor.start({ ...input, request: "different" })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
   });
+  it("retries the same choice after the route or task admission initially refuses it", async () => {
+    const f = fixture(); f.createSession("origin");
+    const report = await f.doctor.start({ ...start(), sessionId: "origin" });
+    await eventually(() => f.doctor.snapshot()[0]?.status === "completed");
+    const request = { operationId: "choose-personal-retry", runId: report.runId, action: "personal" as const };
+    f.store.updateSession("origin", { permissionMode: "auto" });
+    await expect(f.doctor.control(request)).rejects.toMatchObject({ code: "OWNER_CHANGED" });
+    expect(f.startTask).not.toHaveBeenCalled();
+    expect(f.doctor.snapshot()[0]?.decision).toBeUndefined();
+    f.store.updateSession("origin", { permissionMode: "ask" });
+    f.startTask.mockRejectedValueOnce(new PersonalDevelopmentError("SOURCE_MISSING"));
+    await expect(f.doctor.control(request)).rejects.toMatchObject({ code: "SOURCE_MISSING" });
+    expect(f.doctor.snapshot()[0]?.decision).toBeUndefined();
+    await expect(f.doctor.control(request)).resolves.toMatchObject({ decision: "personal", taskId: "personal-task" });
+  });
   it("cancels the exact Owner action and retries the same card only after it settles", async () => {
     const f = fixture(); f.blockSource(); const report = await f.doctor.start(start()); await eventually(() => f.prepareSource.mock.calls.length === 1);
     await f.doctor.control({ operationId: "cancel-doctor", runId: report.runId, action: "cancel" });
