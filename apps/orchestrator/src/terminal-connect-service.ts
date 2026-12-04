@@ -11,6 +11,7 @@ interface TerminalServiceDependencies {
   readonly store: OperationalStore;
   readonly effectiveTarget?: (session: StoredSession) => { readonly workspaceRoot: string };
   readonly authenticate: (context: HandlerContext) => { readonly id: string };
+  readonly authorizeSession?: (context: HandlerContext, sessionId: string, mutate: boolean) => void;
   readonly onRevoked: (connectionId: string, callback: () => void) => () => void;
   readonly isSessionMutationBlocked?: (sessionId: string) => boolean;
   readonly registerCleanup?: (callback: () => void) => unknown;
@@ -51,8 +52,9 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
     if (dependencies.terminals === undefined) throw new ConnectError("Interactive terminals are unavailable.", Code.Unimplemented);
     return dependencies.terminals;
   };
-  const scope = (sessionId: string, mutate = false): TerminalScope => {
+  const scope = (context: HandlerContext, sessionId: string, mutate = false): TerminalScope => {
     identity(sessionId, "session_id");
+    dependencies.authorizeSession?.(context, sessionId, mutate);
     const session = dependencies.store.getSession(sessionId);
     if (session.descriptor.archived || session.descriptor.deletedAt !== undefined
       || dependencies.store.findPendingSessionLifecycleCleanup(sessionId) !== undefined
@@ -86,8 +88,8 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
     }
     return { sessionId, targetId: session.descriptor.targetId, workspaceRoot: target.workspaceRoot };
   };
-  const reference = (request: { sessionId: string; terminalId: string; generation: bigint }, mutate = false, observe = false): TerminalReference => {
-    const current = scope(request.sessionId, mutate);
+  const reference = (context: HandlerContext, request: { sessionId: string; terminalId: string; generation: bigint }, mutate = false, observe = false): TerminalReference => {
+    const current = scope(context, request.sessionId, mutate);
     identity(request.terminalId, "terminal_id");
     const generation = safeInteger(request.generation, observe ? 0 : 1, "generation");
     if (generation > 0) return { ...current, id: request.terminalId, generation };
@@ -98,7 +100,7 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
   const fence = (context: HandlerContext, initial: TerminalScope, mutate = false): void => {
     dependencies.authenticate(context);
     if (context.signal.aborted) throw new ConnectError("Terminal request cancelled.", Code.Canceled);
-    const current = scope(initial.sessionId, mutate);
+    const current = scope(context, initial.sessionId, mutate);
     if (current.targetId !== initial.targetId || current.workspaceRoot !== initial.workspaceRoot
       || !sameRemoteWorkspace(current.remoteWorkspace, initial.remoteWorkspace)) {
       throw new ConnectError("The task workspace changed during the terminal request.", Code.Aborted);
@@ -165,7 +167,9 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
         maximumColumns: TERMINAL_LIMITS.maximumColumns, maximumRows: TERMINAL_LIMITS.maximumRows };
       let initial: TerminalScope | undefined;
       if (request.sessionId !== "") {
-        const session = dependencies.store.getSession(identity(request.sessionId, "session_id"));
+        const sessionId = identity(request.sessionId, "session_id");
+        dependencies.authorizeSession?.(context, sessionId, false);
+        const session = dependencies.store.getSession(sessionId);
         const reason = dependencies.store.findSessionRuntimePolicy(request.sessionId)?.policy === "review_read_only" ? "This task only permits review reads."
           : dependencies.isSessionMutationBlocked?.(request.sessionId) === true ? "This task is being replaced and cannot accept terminal changes."
           : session.descriptor.archived || session.descriptor.deletedAt !== undefined
@@ -173,7 +177,7 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
             || dependencies.store.findPendingScheduleDeletionCleanupForSession(request.sessionId) !== undefined
             ? "This task is closing or no longer active." : "";
         if (reason !== "") return create(contract.GetTerminalCapabilitiesResponseSchema, { ...limits, support: contract.CapabilitySupport.DISABLED_BY_POLICY, reason });
-        initial = scope(request.sessionId);
+        initial = scope(context, request.sessionId);
       }
       if (dependencies.terminals === undefined) return create(contract.GetTerminalCapabilitiesResponseSchema, { ...limits, support: contract.CapabilitySupport.PLATFORM_LIMITED, reason: "Interactive terminals are unavailable." });
       let shells;
@@ -197,12 +201,12 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
     }),
     listTerminals: async (request, context) => rpc(async () => {
       dependencies.authenticate(context);
-      return create(contract.ListTerminalsResponseSchema, { terminals: provider().list(scope(request.sessionId)).map(toTerminal) });
+      return create(contract.ListTerminalsResponseSchema, { terminals: provider().list(scope(context, request.sessionId)).map(toTerminal) });
     }),
     createTerminal: async (request, context) => rpc(async () => {
       dependencies.authenticate(context);
       identity(request.requestId, "request_id");
-      const initial = scope(request.sessionId, true);
+      const initial = scope(context, request.sessionId, true);
       const initialPalette = copyTerminalPalette(request.initialPalette!);
       const terminal = await mutation(JSON.stringify([request.sessionId, "create", request.requestId]), [initial, request.shellId, request.columns, request.rows, initialPalette],
         () => start(context, initial, (signal, beforeSpawn) => provider().create({ ...initial, initialPalette, id: randomUUID(), fallbackToDefaultShell: true,
@@ -213,7 +217,7 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
     }),
     getTerminal: async (request, context) => rpc(async () => {
       dependencies.authenticate(context);
-      const initial = reference(request, false, true);
+      const initial = reference(context, request, false, true);
       const snapshot = await provider().snapshot(initial);
       fence(context, initial);
       return create(contract.GetTerminalResponseSchema, { terminal: toTerminal(snapshot.terminal), sequence: BigInt(snapshot.sequence), serialized: snapshot.serialized, activeColorOverrides: snapshot.activeColorOverrides, appearanceRevision: BigInt(snapshot.appearanceRevision) });
@@ -223,7 +227,7 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
       let release: (() => void) | undefined;
       try {
         const connection = dependencies.authenticate(context);
-        const initial = reference(request);
+        const initial = reference(context, request);
         const appearance = viewAppearance(request.appearance);
         const key = JSON.stringify([connection.id, initial.sessionId, initial.id, initial.generation, appearance.viewId]);
         if (views.has(key)) throw new ConnectError("The terminal view is already watching.", Code.AlreadyExists);
@@ -260,7 +264,7 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
     },
     updateTerminalAppearance: async (request, context) => rpc(async () => {
       const connection = dependencies.authenticate(context);
-      const initial = reference(request, true);
+      const initial = reference(context, request, true);
       const appearance = viewAppearance(request.appearance);
       const key = JSON.stringify([connection.id, initial.sessionId, initial.id, initial.generation, appearance.viewId]);
       const view = views.get(key);
@@ -279,7 +283,7 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
     }),
     writeTerminal: async (request, context) => rpc(async () => {
       const connection = dependencies.authenticate(context);
-      const initial = reference(request, true);
+      const initial = reference(context, request, true);
       identity(request.writerId, "writer_id");
       safeInteger(request.inputSequence, 1, "input_sequence");
       const bytes = Buffer.byteLength(request.data);
@@ -332,7 +336,7 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
     }),
     resizeTerminal: async (request, context) => rpc(async () => {
       const connection = dependencies.authenticate(context);
-      const initial = reference(request, true);
+      const initial = reference(context, request, true);
       identity(request.viewId, "view_id");
       const key = JSON.stringify([connection.id, initial.sessionId, initial.id, initial.generation, request.viewId]);
       const view = views.get(key);
@@ -356,7 +360,7 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
     restartTerminal: async (request, context) => rpc(async () => {
       dependencies.authenticate(context);
       identity(request.requestId, "request_id");
-      const initial = reference(request, true);
+      const initial = reference(context, request, true);
       const terminal = await mutation(JSON.stringify([request.sessionId, "restart", request.requestId]), initial,
         () => start(context, initial, (signal, beforeSpawn) => provider().restart(initial, signal, beforeSpawn)));
       fence(context, initial, true);
@@ -364,7 +368,7 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
     }),
     closeTerminal: async (request, context) => rpc(async () => {
       dependencies.authenticate(context);
-      const initial = reference(request);
+      const initial = reference(context, request);
       fence(context, initial);
       await provider().close(initial);
       return create(contract.CloseTerminalResponseSchema);

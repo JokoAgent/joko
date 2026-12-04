@@ -4,6 +4,7 @@ import * as contract from "@joko/contracts";
 import { AuthorizationError, NotFoundError, StoreClosedError, operationBodyHash, type OperationalStore } from "@joko/store";
 import { WorktreeServiceError, type WorktreeBranchStatus, type WorktreeBranchSyncResult } from "@joko/worktree";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
+import { isPersonalDevelopmentTarget } from "./personal-development-purpose.js";
 
 interface Receipt {
   readonly operationId: string;
@@ -37,6 +38,7 @@ export function createWorktreeBranchSyncService(coordinator: SessionWorktreeCoor
       throw new ConnectError("Select a valid repository Target.", Code.InvalidArgument);
     }
     const target = store.getTarget(targetId);
+    if (isPersonalDevelopmentTarget(target)) throw new ConnectError("Manage this project through Personal Development.", Code.PermissionDenied);
     if (!coordinator || !target.descriptor.trusted || target.descriptor.remoteWorkspace) {
       throw new ConnectError("Select a trusted local repository Target.", Code.FailedPrecondition);
     }

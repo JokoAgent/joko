@@ -555,7 +555,7 @@ import { SessionCodeHostLogin } from "./session-code-host-login.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 import { recordSshWorktreeDisplayRename } from "./ssh-worktree-rename-authority.js";
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
-import { readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
+import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { RuntimeProcessControl } from "./runtime-process-control.js";
 import {
   DEFAULT_GIT_SAFETY_SETTINGS,
@@ -1458,8 +1458,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     personalDevelopment: () => application.personalDevelopmentCoordinator,
     assertPersonalDevelopmentLocalConnection: connection => {
-      if (application.personalDevelopmentNativeBroker === undefined) throw new ConnectError("Personal development is unavailable.", Code.Unavailable);
-      application.personalDevelopmentNativeBroker.assertLocalDesktopConnection(connection);
+      const broker = application.personalDevelopmentNativeBroker;
+      if (broker === undefined || !broker.availability().available) throw new ConnectError("Personal development is unavailable.", Code.Unavailable);
+      try { broker.assertLocalDesktopConnection(connection); }
+      catch { throw new ConnectError("A local Desktop connection is required.", Code.PermissionDenied); }
     },
     ...(application.runtimeActivity === undefined ? {} : { runtimeActivity: application.runtimeActivity }),
     ...(application.runtimeGovernance === undefined ? {} : { runtimeGovernance: application.runtimeGovernance }),
@@ -1686,6 +1688,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
     store: dependencies.store,
     ...(dependencies.sessionWorktrees === undefined ? {} : { effectiveTarget: (session) => dependencies.sessionWorktrees!.effectiveTarget(session) }),
     authenticate,
+    authorizeSession: (context, sessionId, mutate) => {
+      assertPersonalDevelopmentSessionAccess(dependencies, () => authenticate(context), sessionId, mutate);
+    },
     onRevoked: (connectionId, listener) => dependencies.connections.onRevoked(connectionId, listener),
     isSessionMutationBlocked: (sessionId) => dependencies.sessionHost.isSessionTerminalMutationBlocked(sessionId),
     ...(application.registerServiceCleanup === undefined ? {} : { registerCleanup: (cleanup) => application.registerServiceCleanup!(cleanup) })
@@ -2064,6 +2069,18 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const scope = request.scope ?? create(contract.SnapshotScopeSchema, {
         kind: { case: "owner", value: create(contract.OwnerSnapshotScopeSchema, {}) }
       });
+      const readPersonalTargets = canReadPersonalDevelopmentTargets(dependencies, authenticated);
+      if (!readPersonalTargets && scope.kind.case === "target"
+        && isPersonalDevelopmentTarget(dependencies.store.getTarget(scope.kind.value.targetId))) {
+        throw new ConnectError("Project not found.", Code.NotFound);
+      }
+      if (scope.kind.case === "session") {
+        assertPersonalDevelopmentSessionAccess(dependencies, () => authenticated, scope.kind.value.sessionId, false);
+      }
+      const personalTargetIds = new Set(readPersonalTargets ? [] : dependencies.store.listTargets()
+        .filter(isPersonalDevelopmentTarget).map(target => target.descriptor.id));
+      const personalSessionIds = personalTargetIds.size === 0 ? new Set<string>() : new Set(dependencies.store.listSessions({ includeArchived: true })
+        .filter(session => personalTargetIds.has(session.descriptor.targetId)).map(session => session.descriptor.id));
       const coldNativeCatalogRead = scope.kind.case === "session" && scope.kind.value.recentTimelineItems > 0
         && scope.kind.value.sessionId.trim() !== ""
         && await dependencies.sessionHost.hydrateBoundNativeCatalogHistory(scope.kind.value.sessionId, authenticated, signal);
@@ -2072,8 +2089,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
         now,
         idFactory: randomUUID,
         timelinePageSize: 200,
-        hideSessionFromCatalog: sessionId => dependencies.partnerGroupRuntime?.isGroupSession(sessionId) === true,
-        hideTargetFromCatalog: targetId => dependencies.partnerGroupRuntime?.isGroupTarget(targetId) === true,
+        hideSessionFromCatalog: sessionId => dependencies.partnerGroupRuntime?.isGroupSession(sessionId) === true || personalSessionIds.has(sessionId),
+        hideTargetFromCatalog: target => dependencies.partnerGroupRuntime?.isGroupTarget(target.descriptor.id) === true
+          || !readPersonalTargets && isPersonalDevelopmentTarget(target),
         canRetryFailedQueueInput: item => dependencies.sessionHost.canRetryFailedQueueInput?.(item) === true,
         resolveSessionContextDefaults: dependencies.resolveSessionContextDefaults,
         resolveSideChatSourceAllowed: sessionId => dependencies.sessionHost.sideChatSourceAllowed(sessionId),
@@ -2920,9 +2938,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
 
   const target = {
     listTargets: (request, context) => {
-      authenticate(context);
+      const connection = authenticate(context);
+      const readPersonalTargets = canReadPersonalDevelopmentTargets(dependencies, connection);
       let records = dependencies.store.listTargets(request.backendId === "" ? undefined : request.backendId)
-        .filter(target => !isTargetDeleted(target));
+        .filter(target => !isTargetDeleted(target) && (readPersonalTargets || !isPersonalDevelopmentTarget(target)));
       if (request.searchQuery !== "") {
         const query = request.searchQuery.toLocaleLowerCase();
         records = records.filter((item) => item.descriptor.displayName.toLocaleLowerCase().includes(query));
@@ -2933,8 +2952,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return { targets: result.values, page: result.page };
     },
     getTarget: (request, context) => {
-      authenticate(context);
-      return { target: toProtoTarget(requireUndeletedTarget(dependencies.store, request.targetId)) };
+      const connection = authenticate(context);
+      const target = requireUndeletedTarget(dependencies.store, request.targetId);
+      if (isPersonalDevelopmentTarget(target) && !canReadPersonalDevelopmentTargets(dependencies, connection)) {
+        throw new ConnectError("Project not found.", Code.NotFound);
+      }
+      return { target: toProtoTarget(target) };
     },
     getProjectArchivePreview: (request, context) => {
       authenticate(context);
@@ -2972,6 +2995,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return dependencies.targetWorkspaceRuntime.run(targetId, async () => {
         context.signal.throwIfAborted();
         const target = dependencies.store.getTarget(targetId);
+        assertOrdinaryProjectMutation(target);
         assertTargetWorkspacePreparationAuthority(target, expectedRevision);
         await registerTargetWorkspace(dependencies, target, { reuseExistingSsh: true });
         context.signal.throwIfAborted();
@@ -4032,6 +4056,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
         if (target === undefined) {
           throw new ConnectError("Workspace is not attached to a durable Target.", Code.FailedPrecondition);
         }
+        const assertWorkspaceCurrent = () => {
+          owner.assertCurrent();
+          assertPersonalDevelopmentWorkspaceWrite(dependencies, connection, request.workspaceId, target);
+        };
+        assertWorkspaceCurrent();
         const backend = dependencies.store.getBackend(target.descriptor.backendId).descriptor;
         if (backend.capabilities.get("workspace.files.write")?.supported !== true) {
           throw new ConnectError("Backend does not support workspace.files.write.", Code.FailedPrecondition);
@@ -4045,8 +4074,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
         try {
           const result = await dependencies.workspaceService.writeTextFile(request.workspaceId, {
             path: request.relativePath, text: request.utf8Text, expectedRevision: request.expectedRevision?.opaqueRevision ?? ""
-          }, owner);
-          owner.assertCurrent();
+          }, { ...owner, assertCurrent: assertWorkspaceCurrent });
+          assertWorkspaceCurrent();
           const response = create(contract.WriteWorkspaceTextFileResponseSchema, {
             operationId, entry: mapWorkspaceEntry(request.workspaceId, result.entry, result.mediaType),
             previousRevision: preserveFileRevision(request.expectedRevision, result.previousRevision), newRevision: fileRevision(result.entry)
@@ -4056,7 +4085,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
           return response;
         } catch (error) {
           let failure = workspaceTextFileConnectError(error);
-          try { owner.assertCurrent(); } catch (revoked) { failure = toConnectError(revoked); }
+          try { assertWorkspaceCurrent(); } catch (revoked) { failure = toConnectError(revoked); }
           dependencies.store.failEffectOperation(operationId, claim.operation.bodyHash, new JokoError({
             code: `WORKSPACE_TEXT_WRITE_${failure.code}`, phase: kind, message: failure.rawMessage,
             retryable: false, stateMayHaveChanged: failure.code === Code.Internal || owner.signal.aborted,
@@ -9330,6 +9359,59 @@ function targetForWorkspace(store: OperationalStore, workspaceId: string): Store
   return isolatedSession === undefined ? undefined : store.getTarget(isolatedSession.descriptor.targetId);
 }
 
+function assertPersonalDevelopmentSessionAccess(dependencies: ConnectServiceDependencies, connection: () => ConnectionRecord,
+  sessionId: string, mutate: boolean): void {
+  const { store } = dependencies;
+  const purpose = readPersonalDevelopmentPurpose(store, sessionId);
+  if (purpose === undefined) {
+    const session = store.findSession(sessionId);
+    if (session && isPersonalDevelopmentTarget(store.getTarget(session.descriptor.targetId))) {
+      throw new ConnectError("This Personal Development task has no durable owner.", Code.PermissionDenied);
+    }
+    return;
+  }
+  const authorize = dependencies.assertPersonalDevelopmentLocalConnection;
+  if (!authorize) throw new ConnectError("A local Desktop connection is required.", Code.PermissionDenied);
+  authorize(connection());
+  if (mutate) {
+    try { assertPersonalDevelopmentInput(store, sessionId); }
+    catch (error) {
+      if (!(error instanceof StoreError)) throw error;
+      throw new ConnectError(error.message, Code.FailedPrecondition);
+    }
+  }
+}
+
+function canReadPersonalDevelopmentTargets(dependencies: ConnectServiceDependencies, connection: ConnectionRecord): boolean {
+  if (!dependencies.assertPersonalDevelopmentLocalConnection) return false;
+  try { dependencies.assertPersonalDevelopmentLocalConnection(connection); return true; }
+  catch (error) {
+    if (error instanceof ConnectError && (error.code === Code.PermissionDenied || error.code === Code.Unavailable)) return false;
+    throw error;
+  }
+}
+
+function assertPersonalDevelopmentWorkspaceWrite(dependencies: ConnectServiceDependencies, connection: ConnectionRecord,
+  workspaceId: string, target: StoredTarget): void {
+  if (!isPersonalDevelopmentTarget(target)) return;
+  const { store } = dependencies;
+  const currentTarget = store.getTarget(target.descriptor.id);
+  const isolated = sessionForIsolatedWorkspace(store, workspaceId);
+  const session = isolated ?? store.listSessions({ targetId: target.descriptor.id }).find(item =>
+    readPersonalDevelopmentPurpose(store, item.descriptor.id)?.merge?.directory === target.descriptor.workspaceRoot);
+  const purpose = session && readPersonalDevelopmentPurpose(store, session.descriptor.id);
+  if (!session || session.descriptor.targetId !== target.descriptor.id || purpose?.targetId !== target.descriptor.id
+    || isTargetDeleted(currentTarget) || currentTarget.revision !== target.revision || purpose.targetRevision !== target.revision.toString()
+    || (isolated !== undefined && purpose.worktree?.workspaceId !== workspaceId)) {
+    throw new ConnectError("Edit the isolated Personal Development task workspace.", Code.PermissionDenied);
+  }
+  assertPersonalDevelopmentSessionAccess(dependencies, () => connection, session.descriptor.id, true);
+}
+
+function assertOrdinaryProjectMutation(target: StoredTarget): void {
+  if (isPersonalDevelopmentTarget(target)) throw new ConnectError("Manage this project through Personal Development.", Code.PermissionDenied);
+}
+
 function sessionForIsolatedWorkspace(store: OperationalStore, workspaceId: string): StoredSession | undefined {
   return store.listSessions({ includeArchived: true, includeDeleted: false })
     .find((session) => session.descriptor.worktree?.workspaceId === workspaceId
@@ -9361,6 +9443,7 @@ function assertSessionArchiveIdle(store: OperationalStore, sessionId: string): v
 
 function requireLocalProjectArchiveTarget(store: OperationalStore, targetId: string): StoredTarget {
   const target = requireUndeletedTarget(store, targetId);
+  assertOrdinaryProjectMutation(target);
   if (target.descriptor.remoteWorkspace !== undefined) throw new ConnectError("A local project is required.", Code.FailedPrecondition);
   const state = asRecord(target.metadata)["state"];
   if (state === "deleting" || state === "archived") throw new ConnectError("An active project is required.", Code.FailedPrecondition);
@@ -18493,6 +18576,7 @@ async function dispatchMutation(
       return dependencies.targetWorkspaceRuntime.run(payload.value.targetId, async () => {
         requireEntityVersionPrecondition(mutation, contract.EntityKind.TARGET, payload.value.targetId, "update_target");
         const existing = dependencies.store.getTarget(payload.value.targetId);
+        assertOrdinaryProjectMutation(existing);
         const metadata = asRecord(existing.metadata);
         const { remoteWorkspace: _previousRemoteWorkspace, ...serviceNodeDescriptor } = existing.descriptor;
         let descriptor: import("@joko/core").TargetDescriptor = existing.descriptor;
@@ -18574,6 +18658,7 @@ async function dispatchMutation(
           commit: (store) => {
             const existing = projectArchive === undefined ? requireUndeletedTarget(store, payload.value.targetId)
               : requireLocalProjectArchiveTarget(store, payload.value.targetId);
+            assertOrdinaryProjectMutation(existing);
             if (projectArchive !== undefined) {
               validatePreconditions(store, mutation);
               const skipped = new Set(projectArchive.reviewedSkippedSessionIds);
@@ -18596,6 +18681,7 @@ async function dispatchMutation(
     case "deleteTarget": {
       return dependencies.targetWorkspaceRuntime.run(payload.value.targetId, async () => {
         const existing = dependencies.store.getTarget(payload.value.targetId);
+        assertOrdinaryProjectMutation(existing);
         const metadata = asRecord(existing.metadata);
         const workspaceId = stringValue(metadata["workspaceId"]) ?? existing.descriptor.id;
         const sessions = dependencies.store.listSessions({
@@ -19825,6 +19911,8 @@ async function dispatchMutation(
       return presented(execution);
     }
     case "sendInput": {
+      const assertPersonalOwner = () => assertPersonalDevelopmentSessionAccess(dependencies, () => connection, payload.value.sessionId, true);
+      assertPersonalOwner();
       const generation = mutation.preconditions.find((item) => item.entity?.kind === contract.EntityKind.SESSION && item.entity.id === payload.value.sessionId)?.expectedGeneration;
       if (generation === undefined || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER)) {
         throw invalidArgument("send_input requires the source Session generation precondition");
@@ -19916,6 +20004,7 @@ async function dispatchMutation(
           }
         } : screen === undefined ? {} : { effect: screen }),
         commit: (store) => {
+          assertPersonalOwner();
           assertHookSourceCurrent?.();
           try { assertRewriteAuthorized?.(); } catch { effectivePrompt = prompt; }
           if (starterEventId !== undefined) {
@@ -21134,6 +21223,7 @@ async function dispatchMutation(
       if (target === undefined) {
         return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "Workspace is not attached to a durable Target.");
       }
+      assertPersonalDevelopmentWorkspaceWrite(dependencies, connection, payload.value.workspaceId, target);
       const backend = dependencies.store.getBackend(target.descriptor.backendId).descriptor;
       if (backend.capabilities.get(capability)?.supported !== true) {
         return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, `Backend does not support ${capability}.`);
@@ -21141,6 +21231,7 @@ async function dispatchMutation(
       assertWorkspaceGitWriteIdle(dependencies.store, payload.value.workspaceId, target.descriptor.id);
       return ackOperation(dependencies, operationId, connection, mutation, payload.case, async () => {
         try {
+          assertPersonalDevelopmentWorkspaceWrite(dependencies, connection, payload.value.workspaceId, target);
           assertWorkspaceGitWriteIdle(dependencies.store, payload.value.workspaceId, target.descriptor.id);
           await dependencies.workspaceService.applyGitDiff(payload.value.workspaceId, {
             action,
@@ -26181,6 +26272,7 @@ async function workspaceTrustOperation(
 ): Promise<PresentedOperation> {
   const original = targetForWorkspace(dependencies.store, workspaceId);
   if (original === undefined) return unsupportedOperation(dependencies, operationId, connection, mutation, kind, "Workspace is not attached to a durable Target.");
+  assertOrdinaryProjectMutation(original);
   const targetId = original.descriptor.id;
   return dependencies.targetWorkspaceRuntime.run(targetId, async () => {
     const assertCurrentTarget = (store: OperationalStore): void => {
@@ -26244,6 +26336,7 @@ async function workspaceEntryEffectOperation(
       "Workspace is not attached to a durable Target."
     );
   }
+  assertPersonalDevelopmentWorkspaceWrite(dependencies, connection, workspaceId, target);
   const backend = dependencies.store.getBackend(target.descriptor.backendId).descriptor;
   if (backend.capabilities.get("workspace.files.write")?.supported !== true) {
     return unsupportedOperation(
@@ -26257,7 +26350,10 @@ async function workspaceEntryEffectOperation(
   }
   // ackOperation delegates to SessionHost's deferred-effect path: the
   // Operation claim is durable before the first filesystem side effect.
-  return ackOperation(dependencies, operationId, connection, mutation, kind, effect);
+  return ackOperation(dependencies, operationId, connection, mutation, kind, () => {
+    assertPersonalDevelopmentWorkspaceWrite(dependencies, connection, workspaceId, target);
+    return effect();
+  });
 }
 
 async function settingOperation(

@@ -1,8 +1,13 @@
 import type { NativeSessionBinding, SessionWorktreeBinding } from "@joko/core";
-import { operationBodyHash, StoreError, type OperationalStore } from "@joko/store";
+import { operationBodyHash, StoreError, type OperationalStore, type StoredTarget } from "@joko/store";
 
 export const PERSONAL_DEVELOPMENT_PURPOSE_KEY = "personal-development.session-purpose";
 export const PERSONAL_DEVELOPMENT_SCOPE = "personal-development";
+
+export function isPersonalDevelopmentTarget(target: StoredTarget): boolean {
+  const { metadata } = target;
+  return metadata !== null && typeof metadata === "object" && "kind" in metadata && metadata.kind === "personal_development";
+}
 
 export interface PersonalDevelopmentPurpose {
   readonly format: 1;
@@ -64,7 +69,14 @@ export function savePersonalDevelopmentPurpose(store: OperationalStore, purpose:
  * checkout while its source, build, test or completion owner holds it. */
 export function assertPersonalDevelopmentInput(store: OperationalStore, sessionId: string): void {
   const purpose = readPersonalDevelopmentPurpose(store, sessionId);
-  if (purpose !== undefined && (purpose.phase !== "adopted" || purpose.editing !== "editing")) {
+  if (purpose === undefined) {
+    const session = store.findSession(sessionId);
+    if (session && isPersonalDevelopmentTarget(store.getTarget(session.descriptor.targetId))) {
+      throw new StoreError("This Personal Development task has no durable owner.");
+    }
+    return;
+  }
+  if (purpose.phase !== "adopted" || purpose.editing !== "editing") {
     throw new StoreError("Continue the personal task after its preparation, completion, test or build finishes.");
   }
 }
