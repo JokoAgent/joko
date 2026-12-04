@@ -370,59 +370,44 @@ export class SkillMarketSyncManager {
     this.#assertUsable();
     const resourceId = entityId(resource.id, "Resource ID");
     const expectedPolicy = this.#policies.get(resourceId);
-    if (expectedPolicy === undefined) {
-      return Object.freeze({
-        finalize: (store: OperationalStore) => {
-          if (store !== this.#store) throw new Error("Skill sync removal must use its owning OperationalStore.");
-        },
-        committed: () => undefined,
-        rolledBack: () => undefined
-      });
-    }
-    const now = this.#now();
-    const nextPolicy: StoredSyncPolicy = {
-      ...expectedPolicy,
-      revision: increment(expectedPolicy.revision),
-      enabled: false,
-      disabledReason: "resource_removed",
-      updatedAt: now
-    };
-    const expectedJobs = new Map<string, StoredSyncJob>();
-    const nextJobs = new Map(this.#jobs);
-    const abortIds: string[] = [];
-    for (const [id, job] of this.#jobs) {
-      if (job.policyResourceId !== resourceId || !ACTIVE_STATES.has(job.state)) continue;
-      expectedJobs.set(id, job);
-      nextJobs.set(id, cancelledOrCancelling(job, now));
-      abortIds.push(id);
-    }
-    const nextPolicies = new Map(this.#policies).set(resourceId, nextPolicy);
-    let finalized = false;
+    let adopted: {
+      readonly policy?: { readonly previous: StoredSyncPolicy; readonly next: StoredSyncPolicy };
+      readonly jobs: readonly { readonly previous: StoredSyncJob; readonly next: StoredSyncJob }[];
+    } | undefined;
     return Object.freeze({
       finalize: (store: OperationalStore): void => {
         if (store !== this.#store) throw new Error("Skill sync removal must use its owning OperationalStore.");
-        if (finalized || this.#policies.get(resourceId) !== expectedPolicy
-          || [...expectedJobs].some(([id, expected]) => this.#jobs.get(id) !== expected)) {
+        const previous = this.#policies.get(resourceId);
+        if (adopted !== undefined || expectedPolicy !== undefined && previous !== expectedPolicy) {
           throw new Error("Skill sync policy changed before Resource removal committed.");
         }
-        this.#persist(nextPolicies, nextJobs, store);
-        this.#policies.set(resourceId, nextPolicy);
-        for (const [id, next] of nextJobs) {
-          if (expectedJobs.has(id)) this.#jobs.set(id, next);
+        const now = this.#now();
+        const policy = previous === undefined ? undefined : { previous, next: {
+          ...previous, revision: increment(previous.revision), enabled: false, disabledReason: "resource_removed" as const, updatedAt: now
+        } };
+        const changedJobs = [...this.#jobs.values()].filter(job => job.policyResourceId === resourceId && ACTIVE_STATES.has(job.state))
+          .map(job => ({ previous: job, next: cancelledOrCancelling(job, now) }));
+        if (policy !== undefined || changedJobs.length > 0) {
+          const policies = new Map(this.#policies), jobs = new Map(this.#jobs);
+          if (policy !== undefined) policies.set(resourceId, policy.next);
+          for (const { next } of changedJobs) jobs.set(next.id, next);
+          this.#persist(policies, jobs, store);
+          if (policy !== undefined) this.#policies.set(resourceId, policy.next);
+          for (const { next } of changedJobs) this.#jobs.set(next.id, next);
         }
-        finalized = true;
+        adopted = { ...(policy === undefined ? {} : { policy }), jobs: changedJobs };
       },
       committed: (): void => {
-        if (!finalized) return;
-        for (const id of abortIds) this.#active.get(id)?.controller.abort();
+        for (const { next } of adopted?.jobs ?? []) this.#active.get(next.id)?.controller.abort();
       },
       rolledBack: (): void => {
-        if (!finalized) return;
-        if (this.#policies.get(resourceId) === nextPolicy) this.#policies.set(resourceId, expectedPolicy);
-        for (const [id, expected] of expectedJobs) {
-          if (this.#jobs.get(id) === nextJobs.get(id)) this.#jobs.set(id, expected);
+        if (adopted === undefined) return;
+        const { policy, jobs } = adopted;
+        if (policy !== undefined && this.#policies.get(resourceId) === policy.next) this.#policies.set(resourceId, policy.previous);
+        for (const { previous, next } of jobs) {
+          if (this.#jobs.get(next.id) === next) this.#jobs.set(previous.id, previous);
         }
-        finalized = false;
+        adopted = undefined;
       }
     });
   }
@@ -645,8 +630,6 @@ export class SkillMarketSyncManager {
       updatedAt: now,
       completedAt: now
     };
-    const policies = new Map(this.#policies).set(nextPolicy.resourceId, nextPolicy);
-    const jobs = new Map(this.#jobs).set(nextJob.id, nextJob);
     let adopted = false;
     try {
       await prepared.complete((finalizeResource) => this.#store.transaction((store) => {
@@ -655,15 +638,17 @@ export class SkillMarketSyncManager {
           throw new SyncAuthorityError("OWNER_CHANGED", "Skill synchronization authority changed before final switch.");
         }
         finalizeResource(store);
+        const policies = new Map(this.#policies).set(nextPolicy.resourceId, nextPolicy);
+        const jobs = new Map(this.#jobs).set(nextJob.id, nextJob);
         this.#persist(policies, jobs, store);
-        this.#replacePolicies(policies);
-        this.#replaceJobs(jobs);
+        this.#policies.set(nextPolicy.resourceId, nextPolicy);
+        this.#jobs.set(nextJob.id, nextJob);
         adopted = true;
       }));
     } catch (error) {
       if (adopted) {
-        this.#policies.set(currentPolicy.resourceId, currentPolicy);
-        this.#jobs.set(currentJob.id, currentJob);
+        if (this.#policies.get(currentPolicy.resourceId) === nextPolicy) this.#policies.set(currentPolicy.resourceId, currentPolicy);
+        if (this.#jobs.get(currentJob.id) === nextJob) this.#jobs.set(currentJob.id, currentJob);
       }
       throw error;
     }
