@@ -89,6 +89,7 @@ class PrimitivePage extends EventEmitter {
   screenshotBytes = Uint8Array.from([1, 2, 3, 4]);
   pdfBytes = Uint8Array.from([5, 6, 7, 8]);
   evaluateResult: unknown = { safe: true };
+  lastReadPlan: unknown;
   extractResult: unknown = { ok: true, count: 1, records: [{ title: "Example" }] };
   ariaSnapshotValue = "- button \"Continue\"";
   lastScreenshotOptions: unknown;
@@ -166,9 +167,11 @@ class PrimitivePage extends EventEmitter {
   async waitForLoadState(key: string): Promise<void> { this.operations.push({ kind: "waitForLoadState", key }); }
   getByText(text: string): PrimitiveLocator { return new PrimitiveLocator(this, `text=${text}`); }
 
-  async evaluate(source: unknown): Promise<unknown> {
-    this.operations.push({ kind: typeof source === "string" ? "evaluate" : "extract" });
-    return typeof source === "string" ? this.evaluateResult : this.extractResult;
+  async evaluate(source: unknown, argument?: unknown): Promise<unknown> {
+    const read = typeof argument === "object" && argument !== null && "kind" in argument;
+    if (read) this.lastReadPlan = argument;
+    this.operations.push({ kind: read || typeof source === "string" ? "evaluate" : "extract" });
+    return read || typeof source === "string" ? this.evaluateResult : this.extractResult;
   }
 
   async screenshot(options: unknown): Promise<Uint8Array> {
@@ -753,8 +756,15 @@ describe("BrowserProvider safe read primitives", () => {
         path: "D:\\private\\account\\note.txt"
       };
       const evaluated = await value.provider.evaluatePage(value.pageId, value.lease, "() => ({ title: document.title })");
+      expect(value.context.page.lastReadPlan).toEqual({ kind: "record", fields: [["title", { kind: "title" }]] });
       expect(JSON.stringify(evaluated)).not.toContain("must-not-publish");
       expect(JSON.stringify(evaluated)).not.toContain("D:\\private");
+      await value.provider.evaluatePage(value.pageId, value.lease,
+        "() => ({ ready: document.readyState === 'complete', heading: document.querySelector('main h1')?.innerText })");
+      expect(value.context.page.lastReadPlan).toEqual({ kind: "record", fields: [
+        ["ready", { kind: "equals", left: { kind: "readyState" }, right: { kind: "literal", value: "complete" } }],
+        ["heading", { kind: "text", selector: "main h1" }]
+      ] });
       value.context.page.evaluateResult = Array.from({ length: 1_001 }, (_, index) => index);
       await expect(value.provider.evaluatePage(value.pageId, value.lease, "() => []"))
         .resolves.toContain("[truncated 1 items]");
@@ -773,6 +783,9 @@ describe("BrowserProvider safe read primitives", () => {
         value.lease,
         "() => document.cookie"
       )).toThrow(/credential|storage/u);
+      expect(() => value.provider.evaluatePage(
+        value.pageId, value.lease, "() => document.title.toUpperCase()"
+      )).toThrow(/visible-page reads/u);
       await expect(value.provider.evaluateBundledRecipe(
         value.pageId,
         value.lease,

@@ -542,7 +542,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/remote-ssh exec vitest run src/ssh2-connector.test.ts -t 'performs a real private-key handshake' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
+          pnpm --filter @joko/remote-ssh exec vitest run src/ssh2-connector.test.ts -t 'performs a real private-key handshake|cancels a pending SSH process' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
           pnpm --filter @joko/remote-ssh exec vitest run src/remote-git-checkout.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-checkout.log"
       - name: Check the published Pi launcher, paired Skills, and creation retirement
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
@@ -598,7 +598,10 @@ jobs:
           pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'finishes an exact restored checkout'
       - name: Check captured Remote Desktop lease retirement on device revocation
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/device-peer-owner.test.ts src/remote-desktop-coordinator.test.ts
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/device-peer-owner.test.ts src/remote-desktop-coordinator.test.ts
+          pnpm --filter @joko/device-peer exec vitest run --reporter=verbose src/node-agent-executor.test.ts -t 'resource retirement|retirement deadline'
       - name: Verify native process and account authority
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -626,6 +629,12 @@ jobs:
       - name: Verify document publication after a workspace or external grant changes
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts -t 'publishes only to the exact approved directory|preserves the workspace document'
+      - name: Verify browser reads and bundled recipe dispatch
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/tool-browser exec vitest run --reporter=verbose src/provider-primitives.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-tool-bridge.test.ts
       - name: Check spreadsheet bounds, LSP detection and realtime transcripts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
