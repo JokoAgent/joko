@@ -96,6 +96,12 @@ describe("ADB parsers and validators", () => {
 });
 
 describe("AdbCliAdapter", () => {
+  it("rejects generic version output from an unavailable ADB candidate", async () => {
+    const runner = queuedRunner([result("Local tool version 2.0.0\n")]);
+    const adapter = new AdbCliAdapter({ executablePath: "adb", runner });
+    await expect(adapter.probe()).rejects.toMatchObject({ code: "adb_not_found" });
+  });
+
   it("probes, lists devices, and runs allowlisted direct actions", async () => {
     const runner = queuedRunner([
       result("Android Debug Bridge version 1.0.41\nVersion 35.0.2\n"),

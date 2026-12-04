@@ -127,10 +127,11 @@ export class AdbCliAdapter implements AndroidAdbAdapter {
 
   async probe(signal?: AbortSignal): Promise<string> {
     const result = await this.#run(["version"], this.#statusTimeoutMs, signal);
-    const line = result.stdout.split(/\r?\n/gu).find((value) => /Android Debug Bridge/iu.test(value));
-    const version = (line ?? result.stdout).trim();
-    if (version === "") throw new AndroidRuntimeError("adb_not_found", "ADB version output was empty.");
-    return version.slice(0, 512);
+    const version = result.stdout.split(/\r?\n/gu)[0]?.trim();
+    if (result.stdoutTruncated || version === undefined || !/^Android Debug Bridge version \d{1,5}\.\d{1,5}\.\d{1,5}$/u.test(version)) {
+      throw new AndroidRuntimeError("adb_not_found", "The executable did not report an Android Debug Bridge version.");
+    }
+    return version;
   }
 
   async listDevices(signal?: AbortSignal): Promise<readonly AndroidConnectedDevice[]> {
