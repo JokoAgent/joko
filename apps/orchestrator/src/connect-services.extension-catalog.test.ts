@@ -433,7 +433,8 @@ describe("Connect Extension catalog boundary", () => {
       fieldId: "token",
       credentialUploadTicketId: "credential-ticket-1",
       connectionId: connection.id,
-      expectedRevision: 7n
+      expectedRevision: 7n,
+      assertCurrent: expect.any(Function)
     });
   });
 

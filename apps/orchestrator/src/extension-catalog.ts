@@ -569,6 +569,7 @@ export class ExtensionCatalogManager {
     readonly credentialUploadTicketId: string;
     readonly connectionId: string;
     readonly expectedRevision: bigint;
+    readonly assertCurrent?: () => void;
   }): Promise<ExtensionCatalogDescriptor> {
     const definition = this.#requireDefinition(input.extensionId);
     const current = this.#requireRecord(input.extensionId, input.expectedRevision);
@@ -580,23 +581,38 @@ export class ExtensionCatalogManager {
       || ticket.credentialReferenceId !== requirement.credentialReferenceId) {
       throw new Error("Credential ticket does not belong to this setup field.");
     }
-    const credential = await this.#credentials.commitManagedUpload({
+    const assertSetupCurrent = () => {
+      input.assertCurrent?.();
+      const live = this.#requireDefinition(input.extensionId);
+      const record = this.#requireRecord(input.extensionId, input.expectedRevision);
+      if (live.authorityIdentity !== definition.authorityIdentity || record !== current || this.#tickets.get(input.credentialUploadTicketId) !== ticket) {
+        throw new Error("Extension setup changed concurrently.");
+      }
+      requireActiveAttempt(record, input.attemptId, live.authorityIdentity);
+    };
+    assertSetupCurrent();
+    await this.#credentials.commitManagedUpload({
       credentialUploadTicketId: input.credentialUploadTicketId,
       credentialReferenceId: ticket.credentialReferenceId,
       displayName: `${definition.name} · ${requirement.label}`,
       kind: ticket.kind,
-      connectionId: ticket.connectionId
-    });
-    this.#tickets.delete(input.credentialUploadTicketId);
-    this.#replaceRecord({
-      ...current,
-      revision: increment(current.revision),
-      updatedAt: this.#now(),
-      attempt: {
-        ...attempt,
-        credentialGenerations: { ...attempt.credentialGenerations, [requirement.id]: credential.generation },
-        revision: increment(attempt.revision),
-        updatedAt: this.#now()
+      connectionId: ticket.connectionId,
+      adoption: {
+        assertCurrent: assertSetupCurrent,
+        commit: credential => {
+          this.#replaceRecord({
+            ...current,
+            revision: increment(current.revision),
+            updatedAt: this.#now(),
+            attempt: {
+              ...attempt,
+              credentialGenerations: { ...attempt.credentialGenerations, [requirement.id]: credential.generation },
+              revision: increment(attempt.revision),
+              updatedAt: this.#now()
+            }
+          });
+          this.#tickets.delete(input.credentialUploadTicketId);
+        }
       }
     });
     return this.#descriptor(definition);

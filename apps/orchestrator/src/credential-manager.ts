@@ -512,6 +512,7 @@ export class CredentialManager {
     readonly providerId?: string;
     readonly connectionId?: string;
     readonly servicePurpose?: string;
+    readonly adoption?: { readonly assertCurrent: () => void; readonly commit: (credential: CredentialDescriptor) => void };
   }): Promise<CredentialDescriptor> {
     this.#assertInitialized();
     const ticket = this.#requireTicket(input.credentialUploadTicketId);
@@ -537,6 +538,8 @@ export class CredentialManager {
     try {
       const sealed = this.#vault.seal(secret, reference);
       const record = await this.#mutate(async () => {
+        input.adoption?.assertCurrent();
+        this.#assertManagedReservation(reference, input.kind, providerId);
         const previous = this.#records.get(reference);
         const next: StoredCredential = {
           credentialReferenceId: reference,
@@ -548,12 +551,18 @@ export class CredentialManager {
           updatedAt: now,
           sealed
         };
-        this.#records.set(reference, next);
+        const proposed = new Map(this.#records);
+        proposed.set(reference, next);
+        await this.#persist(proposed, input.adoption?.assertCurrent);
         try {
-          await this.#persist();
+          input.adoption?.assertCurrent();
+          this.#records.set(reference, next);
+          input.adoption?.commit(descriptor(next, now));
         } catch (error) {
           if (previous === undefined) this.#records.delete(reference);
           else this.#records.set(reference, previous);
+          try { await this.#persist(); }
+          catch (rollback) { throw new AggregateError([error, rollback], "The previous credential could not be restored on disk."); }
           throw error;
         }
         return next;
@@ -889,20 +898,22 @@ export class CredentialManager {
     for (const [id, ticket] of this.#tickets) if (ticket.expiresAt <= now || ticket.consumed) this.#tickets.delete(id);
   }
 
-  async #persist(): Promise<void> {
+  async #persist(records = this.#records, assertCurrent?: () => void): Promise<void> {
     const body = JSON.stringify({
       format: 1,
-      records: [...this.#records.values()].sort((left, right) => left.credentialReferenceId.localeCompare(right.credentialReferenceId, "en"))
+      records: [...records.values()].sort((left, right) => left.credentialReferenceId.localeCompare(right.credentialReferenceId, "en"))
     } satisfies CredentialFile, null, 2) + "\n";
     const temporary = join(dirname(this.#storagePath), `.${randomUUID()}.credential.tmp`);
+    const persistenceError = (cause: unknown): never => { throw new Error("Credential record persistence failed.", { cause }); };
     try {
-      await writeFile(temporary, body, { flag: "wx", mode: 0o600 });
+      await writeFile(temporary, body, { flag: "wx", mode: 0o600 }).catch(persistenceError);
       await chmod(temporary, 0o600).catch(() => undefined);
-      await rename(temporary, this.#storagePath);
+      assertCurrent?.();
+      await rename(temporary, this.#storagePath).catch(persistenceError);
       await chmod(this.#storagePath, 0o600).catch(() => undefined);
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => undefined);
-      throw new Error("Credential record persistence failed.", { cause: error });
+      throw error;
     }
   }
 
