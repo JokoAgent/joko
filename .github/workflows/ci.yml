@@ -147,6 +147,8 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/VoiceInputSettings.test.tsx src/components/MessagingSettings.test.tsx src/components/AppShortcutsSettings.test.tsx src/components/SchedulesPage.worktree.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SkillTools.test.tsx src/contacts-sync-settings.test.tsx
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/menu-bar.test.ts test/native-menu-bar-build.test.ts test/device-boolean-settings.test.ts test/keep-awake-settings-coordinator.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/mac-native-task-status-host.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/NativeTaskStatusBridge.test.tsx src/components/NativeTaskStatusBridge.remote.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-skill-migration.test.ts src/setup-extension-migration.test.ts src/setup-extension-git.test.ts src/components/SkillMarketTools.test.tsx src/gateway.skill.test.ts
       - name: Verify settings and configuration receipts on two paired nodes
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}

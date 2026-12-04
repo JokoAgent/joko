@@ -685,6 +685,7 @@ interface JokoDesktopApi {
     selectSoundFile(): Promise<{ readonly path: string | null; readonly name: string | null }>;
     publish(snapshot: JokoDesktopNativeTaskStatusSnapshot): Promise<void>;
     setVisibleSessions(sessionIds: readonly string[]): Promise<void>;
+    onProjectionRequested?(listener: (refresh: boolean) => void): () => void;
     acknowledgeFocus?(sessionId: string, entryToken: string): Promise<void>;
     finishCompletion?(sessionId: string, entryToken: string, accepted: boolean): Promise<void>;
     onAction(listener: (action: JokoDesktopNativeTaskStatusAction) => void): () => void;

@@ -44,6 +44,8 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
   const [nativeEnabled, setNativeEnabled] = useState<boolean>();
   const pendingFocus = useRef<{ readonly sessionId: string; readonly token: string; readonly route: NativeTaskStatusRoute; readonly initialRoute: string } | undefined>(undefined);
   const [focusReceiptRevision, setFocusReceiptRevision] = useState(0);
+  const [projectionRequest, setProjectionRequest] = useState(0);
+  const refreshAfterResume = useRef<{ readonly snapshot: typeof state.snapshot; pending: boolean } | undefined>(undefined);
   const [archivePrompt, setArchivePrompt] = useState<{ readonly session: SessionView;
     readonly summary: WorktreeRemovalPreflightSummary; readonly isCurrent: () => boolean;
     readonly resolve: (accepted: boolean) => void }>();
@@ -78,6 +80,27 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
 
   useEffect(() => {
     if (!supported || !desktop) return;
+    const unsubscribe = desktop.nativeTaskStatus.onProjectionRequested?.(refresh => {
+      pendingFocus.current = undefined;
+      archivePromptRef.current?.resolve(false);
+      archivePromptRef.current = undefined;
+      setArchivePrompt(undefined);
+      setProjectionRequest(value => value + 1);
+      const current = controllerRef.current;
+      if (!refresh || !ownsProjection || current.state.connectionState !== "connected") return;
+      const request = { snapshot: current.state.snapshot, pending: true };
+      refreshAfterResume.current = request;
+      void current.refresh().then(() => {
+        if (refreshAfterResume.current !== request) return;
+        refreshAfterResume.current = undefined;
+        setProjectionRequest(value => value + 1);
+      }, () => { request.pending = false; });
+    });
+    return () => { refreshAfterResume.current = undefined; unsubscribe?.(); };
+  }, [desktop, ownsProjection, supported]);
+
+  useEffect(() => {
+    if (!supported || !desktop) return;
     const profile = state.activeProfile;
     const keys = profile ? visibleSessionIds.flatMap(sessionId => {
       const session = state.snapshot.sessions.find(value => value.id === sessionId);
@@ -86,11 +109,14 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
         generation: session.generation, sourceGeneration: state.snapshot.generation })] : [];
     }) : [];
     void desktop.nativeTaskStatus.setVisibleSessions(keys).catch(() => undefined);
-  }, [desktop, supported, visibleSessionIds, state.activeProfile, state.snapshot.sessions, state.snapshot.generation, state.connectionGeneration]);
+  }, [desktop, supported, projectionRequest, visibleSessionIds, state.activeProfile, state.snapshot.sessions, state.snapshot.generation, state.connectionGeneration]);
   useEffect(() => () => { if (supported && desktop) void desktop.nativeTaskStatus.setVisibleSessions([]).catch(() => undefined); }, [desktop, supported]);
 
   useEffect(() => {
     if (!ownsProjection || !supported || !desktop) return;
+    const resume = refreshAfterResume.current;
+    if (resume?.pending || resume?.snapshot === state.snapshot) return;
+    refreshAfterResume.current = undefined;
     void desktop.nativeTaskStatus.publish(projection.snapshot).catch(() => undefined);
     const observed = notificationTracker.current.observe(projection.snapshot.sessions);
     for (const event of observed.events) {
@@ -114,7 +140,7 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
       void desktop.notify({ title: `${entry.title} · ${source.profile.name}`, body,
         navigation: { kind: "nativeTask", sessionId: entry.sessionId, entryToken: remoteEntryToken(entry) } }).catch(() => undefined);
     }
-  }, [desktop, supported, ownsProjection, projection, nativeEnabled, state.preferences.sessionNotificationsEnabled]);
+  }, [desktop, supported, ownsProjection, projection, projectionRequest, nativeEnabled, state.snapshot, state.preferences.sessionNotificationsEnabled]);
 
   useEffect(() => {
     if (!ownsProjection || !supported || !desktop) return;

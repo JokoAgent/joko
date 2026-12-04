@@ -18,6 +18,33 @@ afterEach(async () => {
   Reflect.deleteProperty(window, "jokoDesktop");
 });
 
+it("waits for the original connection refresh before publishing again on native resume", async () => {
+  const publish = vi.fn<JokoDesktopApi["nativeTaskStatus"]["publish"]>(async () => undefined);
+  let request!: (refresh: boolean) => void;
+  let finish!: () => void;
+  const refresh = vi.fn<AppController["refresh"]>(() => new Promise(resolve => { finish = resolve; }));
+  Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+    capabilities: ["native.taskStatus"], nativeTaskStatus: {
+      publish, setVisibleSessions: vi.fn(async () => undefined), onAction: () => () => undefined,
+      onSettingsChanged: () => () => undefined, getSettings: async () => ({ enabled: true }),
+      onProjectionRequested: (listener: (refresh: boolean) => void) => { request = listener; return () => undefined; }
+    }
+  } });
+  const base = controller("en");
+  const profile: ConnectionProfile = { id: "profile", serverId: "node", deviceId: "desktop", name: "Local", origin: "https://node.example" };
+  const current: AppController = { ...base, refresh, state: { ...base.state, activeProfile: profile, profiles: [profile], connectionState: "connected", connectionGeneration: 1 } };
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  const render = (value: AppController) => act(async () => root?.render(<NativeTaskStatusBridge controller={value} ownsProjection visibleSessionIds={[]} />));
+  await render(current);
+  publish.mockClear();
+  await act(async () => request(true));
+  expect(refresh).toHaveBeenCalledOnce();
+  await render({ ...current, state: { ...current.state, effectiveLocale: "zh-CN" } });
+  expect(publish).not.toHaveBeenCalled();
+  await act(async () => finish());
+  expect(publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ locale: "zh-CN" }));
+});
+
 it("publishes only the concrete effective locale, including the unmount tombstone", async () => {
   const publish = vi.fn(async () => undefined);
   Object.defineProperty(window, "jokoDesktop", {

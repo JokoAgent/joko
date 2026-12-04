@@ -1043,6 +1043,10 @@ let desktopNativeTaskStatusSettings: DesktopNativeTaskStatusSettingsStore | unde
 let desktopNativeTaskStatusLayoutSettings: DesktopNativeTaskStatusLayoutSettingsStore | undefined;
 let macNativeTaskStatusHost: MacNativeTaskStatusHost | undefined;
 let nativeTaskStatusDisplayRefresh: (() => void) | undefined;
+let removeNativeTaskStatusPowerListeners: (() => void) | undefined;
+let nativeTaskStatusProjectionRevision = 0;
+const nativeTaskStatusSuspensions = new Set<"sleep" | "lock">();
+const nativeTaskStatusRequestedRevision = new WeakMap<WebContents, number>();
 const NATIVE_TASK_STATUS_DOCUMENT_SCHEME = "joko-task-status-document";
 const nativeTaskStatusDocuments = new Map<string, string>();
 let desktopAttentionBadgeController: DesktopAttentionBadgeController | undefined;
@@ -1292,6 +1296,8 @@ if (!app.requestSingleInstanceLock()) {
     destroyExtensionWindows();
     destroySessionWindows();
     nativeTaskStatusVisibleSessionsByContents.clear();
+    removeNativeTaskStatusPowerListeners?.();
+    removeNativeTaskStatusPowerListeners = undefined;
     macNativeTaskStatusHost?.dispose();
     macNativeTaskStatusHost = undefined;
     void desktopMenuBar?.dispose().catch(() => undefined);
@@ -1458,6 +1464,7 @@ function createWindow(): void {
     clearDesktopNativeTaskStatusVisibility(contents);
     if (mainWindow === window) {
       retireMainWindowDocument(window, contents);
+      clearNativeTaskStatusProjection();
       unregisterGlobalVoiceShortcut();
       stopGlobalVoiceShortcutCapture(contents);
       resetGlobalVoicePresentation();
@@ -1545,6 +1552,7 @@ function createWindow(): void {
       // attempt; main-Document authority rotates only when the next preload
       // synchronously captures its occurrence.
       for (const entry of [...inspectorWindows.values()]) entry.lifecycle.ownerRetired(window);
+      retireNativeTaskStatusProjection();
     }
   });
   window.webContents.on("did-start-loading", () => {
@@ -1552,8 +1560,10 @@ function createWindow(): void {
     stopGlobalVoiceShortcutCapture(window.webContents);
     resetGlobalVoicePresentation();
     resetMainApplicationMenuState(window.webContents);
-    clearNativeTaskStatusProjection();
-    clearDesktopNativeTaskStatusVisibility(window.webContents);
+    desktopMenuBar?.clear();
+  });
+  windowContents.on("did-stop-loading", () => {
+    if (mainWindow === window && !windowContents.isDestroyed()) requestNativeTaskStatusProjection(false);
   });
   if (externalPackagedE2e && packagedSmokeResultPath !== undefined) {
     windowContents.once("did-start-loading", () => recordPackagedSmokeProgress("main_window_load_start_handlers_returned"));
@@ -7583,6 +7593,30 @@ async function initializeDesktopNativeTaskStatus(): Promise<void> {
   }
   macNativeTaskStatusHost.setSettings(settings);
   macNativeTaskStatusHost.setApplicationFocused(isDesktopApplicationForeground());
+  if (removeNativeTaskStatusPowerListeners === undefined) {
+    const suspend = (reason: "sleep" | "lock"): void => {
+      const active = nativeTaskStatusSuspensions.size === 0;
+      nativeTaskStatusSuspensions.add(reason);
+      if (active) retireNativeTaskStatusProjection();
+    };
+    const resume = (reason: "sleep" | "lock"): void => {
+      if (nativeTaskStatusSuspensions.delete(reason) && nativeTaskStatusSuspensions.size === 0) requestNativeTaskStatusProjection(true);
+    };
+    const onSuspend = () => suspend("sleep");
+    const onLock = () => suspend("lock");
+    const onResume = () => resume("sleep");
+    const onUnlock = () => resume("lock");
+    powerMonitor.on("suspend", onSuspend);
+    powerMonitor.on("lock-screen", onLock);
+    powerMonitor.on("resume", onResume);
+    powerMonitor.on("unlock-screen", onUnlock);
+    removeNativeTaskStatusPowerListeners = () => {
+      powerMonitor.removeListener("suspend", onSuspend);
+      powerMonitor.removeListener("lock-screen", onLock);
+      powerMonitor.removeListener("resume", onResume);
+      powerMonitor.removeListener("unlock-screen", onUnlock);
+    };
+  }
   if (nativeTaskStatusDisplayRefresh === undefined) {
     nativeTaskStatusDisplayRefresh = () => macNativeTaskStatusHost?.refreshDisplays();
     screen.on("display-added", nativeTaskStatusDisplayRefresh);
@@ -7817,12 +7851,36 @@ function dispatchNativeTaskStatusAction(action: DesktopNativeTaskStatusAction): 
 
 function clearNativeTaskStatusProjection(): void {
   desktopMenuBar?.clear();
-  macNativeTaskStatusHost?.publish({
-    ownerId: "desktop-renderer-unavailable",
-    revision: "0",
-    locale: isDesktopLocale(applicationMenuLocale) ? applicationMenuLocale : "en",
-    sessions: []
-  });
+  retireNativeTaskStatusProjection();
+}
+
+function retireNativeTaskStatusProjection(): void {
+  if (!nativeTaskStatusSupported) return;
+  nativeTaskStatusProjectionRevision += 1;
+  nativeTaskStatusVisibleSessionsByContents.clear();
+  macNativeTaskStatusHost?.clearProjection();
+}
+
+function requestNativeTaskStatusProjection(refresh: boolean): void {
+  if (!nativeTaskStatusSupported || nativeTaskStatusSuspensions.size !== 0 || quitting) return;
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (window.isDestroyed()) continue;
+    const contents = window.webContents;
+    if (contents.isDestroyed() || contents.isLoadingMainFrame() || (window !== mainWindow && !sessionWindows.hasContents(contents))
+      || !isTrustedApplicationContents(contents)) continue;
+    if (!refresh && nativeTaskStatusRequestedRevision.get(contents) === nativeTaskStatusProjectionRevision) continue;
+    try {
+      contents.send(DESKTOP_CHANNELS.nativeTaskStatusProjectionRequested, nativeTaskStatusProjectionRevision, refresh);
+      nativeTaskStatusRequestedRevision.set(contents, nativeTaskStatusProjectionRevision);
+    } catch { /* A retiring document cannot publish native task status. */ }
+  }
+}
+
+function assertNativeTaskStatusProjectionRevision(revision: unknown): void {
+  if (!nativeTaskStatusSupported || macNativeTaskStatusHost === undefined || nativeTaskStatusSuspensions.size !== 0
+    || revision !== nativeTaskStatusProjectionRevision) {
+    throw new Error("Native task status requires a current active projection.");
+  }
 }
 
 function requireDesktopNativeTaskStatusSettings(): DesktopNativeTaskStatusSettingsStore {
@@ -9812,7 +9870,10 @@ function registerIpc(): void {
     return dedicatedHardwarePermissionRecovery.openSettings();
   });
   ipcMain.on(DESKTOP_CHANNELS.nativeTaskStatusGetAvailability, (event) => {
-    event.returnValue = isTrustedDesktopIpcSender(event) ? nativeTaskStatusSupported : false;
+    if (nativeTaskStatusSupported && isTrustedDesktopIpcSender(event)) {
+      nativeTaskStatusRequestedRevision.set(event.sender, nativeTaskStatusProjectionRevision);
+      event.returnValue = nativeTaskStatusProjectionRevision;
+    } else event.returnValue = null;
   });
   ipcMain.handle(DESKTOP_CHANNELS.nativeTaskStatusGetSettings, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
@@ -9854,15 +9915,10 @@ function registerIpc(): void {
     return Object.freeze({ path, name: path === null ? null : basename(path) });
   });
   ipcMain.handle(DESKTOP_CHANNELS.nativeTaskStatusPublish, (event, ...parameters: unknown[]) => {
-    assertTrustedIpcSender(event);
-    if (event.sender !== mainWindow?.webContents) {
-      throw new Error("Native task-status publication is restricted to the owner window.");
-    }
-    if (parameters.length !== 1) throw new TypeError("Native task-status publication requires one snapshot.");
-    if (!nativeTaskStatusSupported || macNativeTaskStatusHost === undefined) {
-      throw new Error("Native task status is not supported on this system.");
-    }
-    macNativeTaskStatusHost.publish(parseDesktopNativeTaskStatusSnapshot(parameters[0]));
+    assertCurrentMainApplicationDocumentSender(event, parameters[0]);
+    if (parameters.length !== 3) throw new TypeError("Native task-status publication requires the current occurrence, projection and snapshot.");
+    assertNativeTaskStatusProjectionRevision(parameters[1]);
+    macNativeTaskStatusHost?.publish(parseDesktopNativeTaskStatusSnapshot(parameters[2]));
   });
   ipcMain.handle(DESKTOP_CHANNELS.nativeTaskStatusAcknowledgeFocus, (event, ...parameters: unknown[]) => {
     assertCurrentMainApplicationDocumentSender(event, parameters[0]);
@@ -9880,18 +9936,16 @@ function registerIpc(): void {
   });
   ipcMain.handle(DESKTOP_CHANNELS.nativeTaskStatusSetVisibleSessions, (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
-    if (event.sender !== mainWindow?.webContents && !sessionWindows.hasContents(event.sender)) {
+    if (event.sender === mainWindow?.webContents) {
+      assertCurrentMainApplicationDocumentSender(event, parameters[0]);
+    } else if (parameters[0] !== undefined || !sessionWindows.hasContents(event.sender)) {
       throw new Error("Native task-status visibility is restricted to application task windows.");
     }
-    if (parameters.length !== 1) {
-      throw new TypeError("Native task-status visibility requires one task-identity list.");
-    }
-    if (!nativeTaskStatusSupported || macNativeTaskStatusHost === undefined) {
-      throw new Error("Native task status is not supported on this system.");
-    }
+    if (parameters.length !== 3) throw new TypeError("Native task-status visibility requires the current projection and task list.");
+    assertNativeTaskStatusProjectionRevision(parameters[1]);
     setDesktopNativeTaskStatusVisibility(
       event.sender,
-      parseDesktopNativeTaskStatusVisibleSessionIds(parameters[0])
+      parseDesktopNativeTaskStatusVisibleSessionIds(parameters[2])
     );
   });
   ipcMain.handle(DESKTOP_CHANNELS.keepAwakeGet, async (event, ...parameters: unknown[]) => {

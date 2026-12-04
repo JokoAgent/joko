@@ -75,6 +75,7 @@ export const DESKTOP_CHANNELS = {
   nativeTaskStatusGetSettings: "joko:native-task-status:settings:get",
   nativeTaskStatusSetSettings: "joko:native-task-status:settings:set",
   nativeTaskStatusSettingsChanged: "joko:native-task-status:settings:changed",
+  nativeTaskStatusProjectionRequested: "joko:native-task-status:projection:requested",
   nativeTaskStatusGetDisplays: "joko:native-task-status:displays:get",
   nativeTaskStatusPreviewSound: "joko:native-task-status:sound:preview",
   nativeTaskStatusSelectSoundFile: "joko:native-task-status:sound:select-file",
