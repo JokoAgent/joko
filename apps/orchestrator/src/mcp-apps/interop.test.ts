@@ -86,9 +86,20 @@ async function fixture(shared = false) {
   });
   let allowed = true;
   let record: McpAppRecord;
-  const host = new McpAppsHost({ owner: () => owner, config: () => config,
-    readCard: async sessionId => { if (!allowed || sessionId !== "task") throw new Error("MCP_APP_CARD_UNAVAILABLE"); return record; },
-    writeCard: async (_sessionId, _cardId, next) => { if (!allowed) throw new Error("MCP_APP_CARD_UNAVAILABLE"); record = next; },
+  const unavailable = new Set<string>();
+  const configurations = new Map([[config.id, config]]);
+  const cards = new Map<string, McpAppRecord>();
+  const host = new McpAppsHost({ owner: () => owner, config: serverId => {
+    if (unavailable.has(serverId)) throw new Error("MCP header credential is unavailable");
+    return configurations.get(serverId);
+  }, readCard: async (sessionId, cardId) => {
+    const found = cardId === "card" ? record : cards.get(cardId);
+    if (!allowed || sessionId !== "task" || !found) throw new Error("MCP_APP_CARD_UNAVAILABLE");
+    return found;
+  }, writeCard: async (_sessionId, cardId, next) => {
+    if (!allowed) throw new Error("MCP_APP_CARD_UNAVAILABLE");
+    if (cardId === "card") record = next; else cards.set(cardId, next);
+  },
     authorizeTool, sendMessage });
   const owner = {};
   record = { version: 1, serverId: config.id, serverRevision: host.serverRevision(config), tool: tools[0]!,
@@ -104,8 +115,25 @@ async function fixture(shared = false) {
   return { app, host, inputs, results, document, authorizeTool, called, sendMessage, model,
     complete: async () => host.updateResult("task", "card", { ...record, result: {
       content: [{ type: "text", text: "Public result" }], structuredContent: { value: 7 }, _meta: { privateView: true } } }),
-    revoke: () => { allowed = false; }, messageGuard: () => messageGuard };
+    revoke: () => { allowed = false; }, messageGuard: () => messageGuard,
+    configurationUnavailable: (serverId: string) => unavailable.add(serverId),
+    addServer: (id: string) => {
+      const next = { ...config, id };
+      configurations.set(id, next);
+      cards.set(id, { ...record, serverId: id, serverRevision: host.serverRevision(next), connectionId: host.registerConnection(new AppConnection(next)) });
+    } };
 }
+
+it("keeps healthy Apps available when a different server loses its configured credentials", async () => {
+  const f = await fixture();
+  f.addServer("healthy");
+  f.configurationUnavailable("server");
+  const healthy = await f.host.open("viewer", "task", "healthy", {});
+  expect(healthy.viewId).not.toBe(f.document.viewId);
+  await expect(f.host.poll("viewer", "task", f.document.viewId, 0)).rejects.toThrow("MCP_APP_VIEW_UNAVAILABLE");
+  f.configurationUnavailable("healthy");
+  await expect(f.host.teardown("viewer", "task", healthy.viewId)).resolves.toBeUndefined();
+});
 
 it("keeps the model tool and App resource on the same upstream MCP session", async () => {
   const f = await fixture(true);
