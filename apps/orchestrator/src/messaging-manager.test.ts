@@ -1818,20 +1818,24 @@ describe("MessagingManager", () => {
     await revocation;
   });
 
-  it("runs WeChat commands through one peer's durable task and resets that task on /new", async () => {
-    const commands = ["/new", "/permission auto", "/permission AcCePtEdItS", "/permission bypassPermissions", "/status", "/stop all"];
+  it.each([true, false])("runs WeChat commands on the original task with connection ownership: %s", async (isOwner) => {
+    const peerId = isOwner ? "wx-account" : "wx-peer-a";
+    const confirmation = isOwner ? "/permission bypassPermissions" : "/permission bypassPermissions confirm";
+    const commands = ["/new", "/permission auto", "/permission AcCePtEdItS", confirmation, "/status", "/stop all"];
     const batch = weChatDirectBatch();
     const transport = new FakeWeChatTransport({
       ...batch,
       events: commands.map((command, index) => ({
         ...batch.events[0]!,
+        address: { ...batch.events[0]!.address, providerConversationId: peerId },
+        speaker: { ...batch.events[0]!.speaker, providerUserId: peerId, isOwner },
         providerRequestIds: [`wechat:command-${index}`],
         messageId: `command-${index}`,
         text: command
       })),
       privateContexts: commands.map((_, index) => ({
         messageId: `command-${index}`,
-        providerConversationId: "wx-peer-a",
+        providerConversationId: peerId,
         contextToken: `private-command-${index}`
       }))
     });
@@ -1884,7 +1888,7 @@ describe("MessagingManager", () => {
     const taskIds = fixture.store.listSessions().map((session) => session.descriptor.id);
     expect(taskIds).toContain(conversation.sessionId);
     expect(taskIds).toHaveLength(1);
-    expect(fixture.store.getSession(conversation.sessionId!).descriptor.permissionMode).toBe("acceptEdits");
+    expect(fixture.store.getSession(conversation.sessionId!).descriptor.permissionMode).toBe(isOwner ? "acceptEdits" : "ask");
     expect(restarted).toHaveBeenCalledOnce();
     expect(resetResult!.descriptor).toMatchObject({ archived: false, binding: { generation: resetSource!.descriptor.binding.generation + 1 } });
     expect(resetResult!.descriptor.binding.nativeSessionId).not.toBe(resetSource!.descriptor.binding.nativeSessionId);
@@ -1892,11 +1896,17 @@ describe("MessagingManager", () => {
     const laterResumes = resumed.mock.calls.filter(([, context]) => context.generation > resetResult!.descriptor.binding.generation);
     expect(current).toMatchObject({ archived: false, binding: { nativeSessionId: resetResult!.descriptor.binding.nativeSessionId,
       generation: laterResumes.at(-1)?.[1].generation ?? resetResult!.descriptor.binding.generation } });
-    expect(transport.sentText.map((entry) => entry.text)).toEqual([
+    const denied = "Only the connected account can change this conversation's permissions.";
+    expect(transport.sentText.map((entry) => entry.text)).toEqual(isOwner ? [
       expect.stringContaining("new conversation is ready"),
       expect.stringContaining("Permission changed to auto"),
       "Permission changed to acceptEdits.",
       expect.stringContaining("Current permission: acceptEdits. Available: ask, acceptEdits, auto, bypassPermissions."),
+      expect.stringContaining("pending task"),
+      "No active task needed stopping."
+    ] : [
+      expect.stringContaining("new conversation is ready"),
+      denied, denied, denied,
       expect.stringContaining("pending task"),
       expect.stringContaining("Only the connected account")
     ]);

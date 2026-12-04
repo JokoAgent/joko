@@ -597,20 +597,20 @@ function matchesChannelKey(key: string | undefined, base: string): key is string
 }
 
 const READ_ONLY_MESSAGE_TOOLS = new Set(['read', 'glob', 'grep', 'ls', 'notebookread', 'list_tools']);
+const MESSAGE_TOOL_WRAPPERS = new Set(['call_tool', 'tool_call', 'joko_call']);
 /** A wrapper must not hide a write from a remote-channel confirmation. */
 export function messageToolNeedsConfirmation(name: string, input: unknown, depth = 0): boolean {
   if (depth > 3) return true;
-  const leaf = name.toLowerCase().split(/__|::|[:/]/u).at(-1) ?? '';
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return !READ_ONLY_MESSAGE_TOOLS.has(leaf);
+  const tool = name.toLowerCase();
+  if (READ_ONLY_MESSAGE_TOOLS.has(tool)) return false;
+  if (!MESSAGE_TOOL_WRAPPERS.has(tool) || !input || typeof input !== 'object' || Array.isArray(input)) return true;
   const record = input as Record<string, unknown>, inner: Array<{ name: string; input: unknown }> = [];
   const params = record['toolParams'];
   if (params && typeof params === 'object' && !Array.isArray(params)) {
     const value = params as Record<string, unknown>;
     if (typeof value['name'] === 'string') inner.push({ name: value['name'], input: value['args'] ?? value });
   }
-  if (['call_tool', 'tool_call', 'joko_call'].includes(leaf)) {
-    const wrapped = typeof record['name'] === 'string' ? record['name'] : record['tool'];
-    if (typeof wrapped === 'string') inner.push({ name: wrapped, input: record['args'] ?? record });
-  }
-  return inner.length ? inner.some(value => messageToolNeedsConfirmation(value.name, value.input, depth + 1)) : !READ_ONLY_MESSAGE_TOOLS.has(leaf);
+  const wrapped = typeof record['name'] === 'string' ? record['name'] : record['tool'];
+  if (typeof wrapped === 'string') inner.push({ name: wrapped, input: record['args'] ?? record });
+  return inner.length === 0 || inner.some(value => messageToolNeedsConfirmation(value.name, value.input, depth + 1));
 }
