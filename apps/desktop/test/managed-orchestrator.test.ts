@@ -176,6 +176,7 @@ describe("managed local Orchestrator", () => {
       spawnChild: () => fake.spawned
     });
     if (commit) await runtime.commit();
+    const hostKey = commit ? runtime.readDesktopHostAuthKey() : undefined;
     vi.useFakeTimers();
     const stopping = runtime.stop();
     const stopped = expect(stopping).rejects.toThrow(/did not stop/u);
@@ -183,6 +184,7 @@ describe("managed local Orchestrator", () => {
     else expect(fake.child.kill).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(15_001);
     await stopped;
+    if (commit) expect(runtime.readDesktopHostAuthKey()).toBe(hostKey);
     expect(fake.child.kill).toHaveBeenNthCalledWith(1, "SIGTERM");
     expect(fake.child.kill).toHaveBeenNthCalledWith(2, "SIGKILL");
     const retry = runtime.stop();
@@ -190,6 +192,7 @@ describe("managed local Orchestrator", () => {
     expect(fake.child.kill).toHaveBeenNthCalledWith(3, "SIGTERM");
     fake.exit(0, null);
     await expect(retry).resolves.toBeUndefined();
+    expect(() => runtime.readDesktopHostAuthKey()).toThrow(/unavailable/u);
   });
 
   it("releases a successful daemon without killing it when the Desktop UI exits", async () => {
