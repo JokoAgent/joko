@@ -62,19 +62,46 @@ describe("personal development Session authority", () => {
     expect(await bridge.callTool("report_complete", {}, undefined, caller)).toMatchObject({ isError: false });
     expect(readPersonalDevelopmentPurpose(f.store, sessionId)?.completion?.state).toBe("requested");
     expect(f.owner.completions).toBe(0);
+    const complete = vi.spyOn(f.owner, "completeTask").mockRejectedValueOnce(new PersonalDevelopmentError("BUSY"));
     f.adapter.finish();
     await eventually(() => f.owner.completions === 1);
     await eventually(() => readPersonalDevelopmentPurpose(f.store, sessionId)?.editing === "completed");
     expect(f.adapter.closed).toContain(sessionId); expect(f.terminalClosures).toContain(sessionId);
     expect(f.host.isSessionActive(sessionId)).toBe(false);
     expect(f.owner.completedWithRetiredWriter).toBe(true);
+    expect(complete.mock.calls).toEqual([[complete.mock.calls[0]![0]], [complete.mock.calls[0]![0]]]);
     expect(() => f.host.enqueueServiceInput({ operationId: "completed-input", sessionId, source: "system", prompt: prompt("edit without continue") }))
       .toThrow(/Continue the personal task/iu);
+    f.owner.testFailure = new PersonalDevelopmentError("COMMAND_FAILED");
+    await f.coordinator.controlTask({ operationId: "failed-task-test", taskId: admitted.taskId, action: "start_test" });
+    await eventually(() => f.owner.state.operations["failed-task-test"]?.status === "failed"
+      && readPersonalDevelopmentPurpose(f.store, sessionId)?.editing === "completed");
     await f.coordinator.controlTask({ operationId: "end-personal-task", taskId: admitted.taskId, action: "end" });
     await eventually(() => f.store.getSession(sessionId).descriptor.archived);
     const binding = f.store.getSession(sessionId).descriptor.worktree!;
     await expect(lstat(binding.path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(readPersonalDevelopmentPurpose(f.store, sessionId)?.editing).toBe("ended");
+  });
+
+  it("releases a completion request for an interrupted turn after restarting the service owner", { timeout: 35_000 }, async () => {
+    const f = await fixture(); f.owner.allowPreparation();
+    await f.coordinator.startTask(start());
+    await eventually(() => f.adapter.context !== undefined);
+    const context = f.adapter.context!;
+    const bridge = new PersonalDevelopmentReportTools(() => f.coordinator);
+    const result = await bridge.callTool("report_complete", {}, undefined, { sessionId: context.sessionId,
+      targetId: context.target.id, generation: context.generation, providerGeneration: 1, requestIdentity: "interrupted-completion" });
+    expect(result.isError).toBe(false);
+    const requested = readPersonalDevelopmentPurpose(f.store, context.sessionId)!;
+    await f.coordinator.dispose();
+    f.adapter.finish("aborted");
+    await eventually(() => f.store.getRun(requested.completion!.runId).descriptor.state === "aborted");
+    const binding = f.store.getSession(context.sessionId).descriptor.binding;
+    const { adapter } = await restartFixture(f);
+    vi.spyOn(adapter, "resolveNativeSessionReference").mockResolvedValueOnce(binding);
+    await eventually(() => readPersonalDevelopmentPurpose(f.store, context.sessionId)?.editing === "editing");
+    expect(readPersonalDevelopmentPurpose(f.store, context.sessionId)?.completion).toBeUndefined();
+    expect(f.owner.completions).toBe(0);
   });
 
   it("retains an unadopted exact checkout when native creation has an unknown result", { timeout: 30_000 }, async () => {
@@ -137,6 +164,11 @@ describe("personal development Session authority", () => {
     f.coordinator.mergeSource({ operationId: "merge-with-conflict", action: "start", targetId: "route-target" });
     await eventually(() => f.adapter.context !== undefined);
     const sessionId = f.adapter.context!.sessionId, operationId = `close-merge-${disposition}`;
+    f.adapter.finish("aborted");
+    await eventually(() => {
+      try { f.host.assertSessionLifecycleIdle(sessionId); return true; }
+      catch { return false; }
+    });
     let cleanup = f.store.prepareSessionLifecycleCleanup({ operationId, sessionId, disposition, deleteNativeSession: disposition === "delete" });
     await f.host.prepareSessionLifecycleClose(sessionId, disposition);
     await f.host.closeIfActive(sessionId);
@@ -358,7 +390,7 @@ class ControlledAdapter extends FakeBackendAdapter {
   context: AdapterContext | undefined;
   observedPurpose: unknown;
   readonly closed: string[] = [];
-  #finish: (() => void) | undefined;
+  #finish: ((outcome: "completed" | "aborted") => void) | undefined;
   constructor(readonly store: OperationalStore, readonly unknownCreation: boolean) { super({ ...PI_LIKE_PROFILE, id: "personal-backend" }); }
   override async createSession(input: CreateNativeSessionInput, context: AdapterContext): Promise<NativeSessionBinding> {
     this.observedPurpose = readPersonalDevelopmentPurpose(this.store, context.sessionId);
@@ -367,10 +399,11 @@ class ControlledAdapter extends FakeBackendAdapter {
   }
   override async send(input: PromptInput, context: AdapterContext): Promise<void> {
     this.context = context;
-    await new Promise<void>(resolveFinish => { this.#finish = resolveFinish; });
-    await super.send(input, context);
+    const outcome = await new Promise<"completed" | "aborted">(resolveFinish => { this.#finish = resolveFinish; });
+    if (outcome === "aborted") await context.emit({ type: "done", outcome });
+    else await super.send(input, context);
   }
-  finish(): void { this.#finish?.(); }
+  finish(outcome: "completed" | "aborted" = "completed"): void { this.#finish?.(outcome); }
   override async closeSession(_binding: NativeSessionBinding, context: AdapterContext): Promise<void> { this.closed.push(context.sessionId); this.finish(); }
 }
 
@@ -384,6 +417,7 @@ class FixtureOwner {
   mergeAdoptedWithRetiredWriter = false;
   loseReleaseReply = false;
   preparationError: PersonalDevelopmentError | undefined;
+  testFailure: PersonalDevelopmentError | undefined;
   #mergeLease = 0;
   authority!: DevelopmentWorktreeAuthority;
   host!: SessionHost;
@@ -422,6 +456,12 @@ class FixtureOwner {
       if (!this.completedWithRetiredWriter) throw new Error("Completion observed a live writer.");
       this.state = { ...this.state, tasks: { ...this.state.tasks, [task.taskId]: { ...task, status: "completed", completionId: input.completionId } } };
       this.completions += 1; this.publish(); return input.completionId;
+    });
+  }
+  testTask(input: { taskId: string; operationId: string }) {
+    return this.#operate(input.operationId, async () => {
+      if (this.testFailure !== undefined) throw this.testFailure;
+      return this.state.tests?.[input.taskId] ?? null;
     });
   }
   endTask(input: { taskId: string; operationId: string }) {

@@ -66,12 +66,14 @@ export class PersonalDevelopmentCoordinator {
   readonly #sourceTarget: () => Promise<{ readonly channel: DevelopmentChannel; readonly version: string }>;
   readonly #listeners = new Set<(view: PersonalDevelopmentView) => void>();
   readonly #flights = new Map<string, Promise<unknown>>();
+  readonly #testControls = new Map<string, { readonly operationId: string; readonly action: "start_test" | "stop_test"; readonly admission: Promise<string> }>();
   readonly #merges: PersonalDevelopmentMergeCoordinator;
   #unsubscribe: (() => void) | undefined;
   #doctorReports: { snapshot(): readonly DevelopmentDoctorRun[]; subscribe(listener: () => void): () => void;
     settingsEnvironment?(): DevelopmentDoctorEnvironment | undefined; settingsEnvironmentOperations?(): readonly DevelopmentOperation[];
     cancelSettingsEnvironment?(operationId: string): boolean } | undefined;
   #unsubscribeDoctor: (() => void) | undefined;
+  #completionRecovery: ReturnType<typeof setTimeout> | undefined;
   #generation = 0;
   #closed = false;
 
@@ -93,8 +95,9 @@ export class PersonalDevelopmentCoordinator {
     if (sequence !== undefined && (!Number.isSafeInteger(sequence) || Number(sequence) < 0)) throw new PersonalDevelopmentError("STATE_INVALID");
     this.#generation = Number(sequence ?? 0);
     this.#merges.initialize();
-    for (const intent of this.#intents()) if (intent.status === "running") {
-      this.#saveIntent({ ...intent, status: "unknown", stage: "recovery-required", error: "PROCESS_UNKNOWN" });
+    for (const intent of this.#intents()) {
+      if (intent.status === "running") this.#saveIntent({ ...intent, status: "unknown", stage: "recovery-required", error: "PROCESS_UNKNOWN" });
+      if (intent.sessionId !== undefined) this.#reconcileTestPurpose(intent.sessionId, this.#owner.snapshot());
     }
     this.#unsubscribe = this.#owner.subscribe(state => {
       for (const intent of this.#intents()) {
@@ -103,7 +106,9 @@ export class PersonalDevelopmentCoordinator {
           && preparation.stage === "writer-retirement-verified" && preparation.error === "COMMAND_FAILED") {
           this.#saveIntent({ ...intent, status: "failed", stage: "preparation-failed", error: "COMMAND_FAILED" });
         }
+        if (intent.sessionId !== undefined && !this.#testControls.has(intent.taskId)) this.#reconcileTestPurpose(intent.sessionId, state);
       }
+      if (!Object.values(state.operations).some(operation => operation.status === "running")) this.#scheduleCompletionRecovery();
       this.#publish();
     });
   }
@@ -334,33 +339,96 @@ export class PersonalDevelopmentCoordinator {
     this.#publish(); return { completionId, state: "requested" };
   }
   onRunSettled(input: { readonly sessionId: string; readonly runId: string; readonly outcome: "completed" | "aborted" | "failed" }): void {
+    if (this.#closed) return;
     this.#merges.onRunSettled(input);
     const purpose = readPersonalDevelopmentPurpose(this.#store, input.sessionId);
-    if (purpose?.ownerId !== this.ownerId || purpose.completion?.runId !== input.runId || purpose.completion.state !== "requested") return;
-    const job = this.#completeSettled(purpose, input.outcome).catch(() => {
-      const latest = readPersonalDevelopmentPurpose(this.#store, input.sessionId);
-      if (latest !== undefined && latest.completion !== undefined && latest.completion.id === purpose.completion?.id) savePersonalDevelopmentPurpose(this.#store,
-        { ...latest, editing: "unknown", completion: { ...latest.completion, state: "unknown" } });
+    if (purpose?.ownerId !== this.ownerId || purpose.editing !== "completing" || purpose.completion?.runId !== input.runId
+      || (purpose.completion.state !== "requested" && purpose.completion.state !== "retired")) return;
+    this.#settleCompletion(purpose, input.outcome);
+  }
+  #settleCompletion(purpose: PersonalDevelopmentPurpose, outcome: "completed" | "aborted" | "failed"): void {
+    const completion = purpose.completion;
+    if (completion === undefined || this.#flights.has(completion.id)) return;
+    const operationId = operationKey("personal-complete", completion.id);
+    const job = this.#completeSettled(purpose, outcome, operationId).catch(error => {
+      const latest = readPersonalDevelopmentPurpose(this.#store, purpose.sessionId);
+      if (latest?.editing !== "completing" || latest.completion?.id !== completion.id) return;
+      const ownerState = this.#owner.snapshot();
+      const operation = ownerState.operations[operationId];
+      if (error instanceof PersonalDevelopmentError && error.code === "BUSY" && operation === undefined) {
+        if (!Object.values(ownerState.operations).some(operation => operation.status === "running")) this.#scheduleCompletionRecovery();
+        return;
+      }
+      if (latest.completion.state === "retired" && error instanceof PersonalDevelopmentError
+        && !["PROCESS_UNKNOWN", "OWNER_CHANGED", "BUSY"].includes(error.code)
+        && (operation?.status === "failed" || operation?.status === "cancelled") && ownerState.tasks[purpose.taskId]?.status === "editing") {
+        savePersonalDevelopmentPurpose(this.#store, { ...latest, editing: "editing", completion: undefined });
+        this.#publish(); return;
+      }
+      savePersonalDevelopmentPurpose(this.#store, { ...latest, editing: "unknown", completion: { ...latest.completion, state: "unknown" } });
       this.#publish();
     });
-    this.#flights.set(purpose.completion.id, job);
-    void job.finally(() => this.#flights.delete(purpose.completion!.id)).catch(() => undefined);
+    this.#flights.set(completion.id, job);
+    void job.finally(() => this.#flights.delete(completion.id)).catch(() => undefined);
   }
-  async #completeSettled(purpose: PersonalDevelopmentPurpose, outcome: "completed" | "aborted" | "failed"): Promise<void> {
-    if (outcome !== "completed" || purpose.completion === undefined) throw new PersonalDevelopmentError("PROCESS_UNKNOWN");
-    if (this.#store.getSession(purpose.sessionId).descriptor.binding.generation !== purpose.completion.generation
-      || this.#purpose(purpose.taskId).editing !== "completing") throw new PersonalDevelopmentError("OWNER_CHANGED");
-    await this.#host.preparePersonalDevelopmentCompletion(purpose.sessionId, purpose.completion.id); await this.#closeTerminals(purpose.sessionId);
-    const current = this.#purpose(purpose.taskId);
-    if (current.completion?.id !== purpose.completion.id || this.#host.isSessionActive(purpose.sessionId)
-      || this.#store.getSession(purpose.sessionId).descriptor.binding.generation !== purpose.completion.generation
-      || this.#store.getRun(purpose.completion.runId).descriptor.state !== "completed") throw new PersonalDevelopmentError("PROCESS_UNKNOWN");
-    savePersonalDevelopmentPurpose(this.#store, { ...current, completion: { ...current.completion, state: "retired" } });
-    await this.#owner.completeTask({ taskId: purpose.taskId, completionId: purpose.completion.id,
-      operationId: operationKey("personal-complete", purpose.completion.id) });
+  #scheduleCompletionRecovery(): void {
+    if (this.#closed || this.#completionRecovery !== undefined) return;
+    this.#completionRecovery = setTimeout(() => {
+      this.#completionRecovery = undefined;
+      if (this.#closed || Object.values(this.#owner.snapshot().operations).some(operation => operation.status === "running")) return;
+      try {
+        for (const intent of this.#intents()) {
+          if (intent.sessionId === undefined) continue;
+          const purpose = readPersonalDevelopmentPurpose(this.#store, intent.sessionId);
+          const completion = purpose?.completion;
+          if (purpose?.editing !== "completing" || completion === undefined || (completion.state !== "requested" && completion.state !== "retired")) continue;
+          const run = this.#store.findRun(completion.runId)?.descriptor;
+          if (run?.sessionId === purpose.sessionId && (run.state === "completed" || run.state === "aborted" || run.state === "failed")) {
+            this.#settleCompletion(purpose, run.state);
+          }
+        }
+      } catch {
+        try { this.#store.appendDiagnostic({ severity: "warning", component: "personal-development",
+          code: "COMPLETION_RECOVERY", message: "A Personal Development completion receipt could not be read." }); }
+        catch { /* Diagnostics do not control completion recovery. */ }
+      }
+    }, 100);
+    this.#completionRecovery.unref?.();
+  }
+  async #completeSettled(purpose: PersonalDevelopmentPurpose, outcome: "completed" | "aborted" | "failed", operationId: string): Promise<void> {
+    const current = await this.#recoverPurpose(purpose.taskId), completion = current.completion;
+    if (completion === undefined || completion.id !== purpose.completion?.id
+      || (completion.state !== "requested" && completion.state !== "retired")) throw new PersonalDevelopmentError("OWNER_CHANGED");
+    const readSettlement = () => {
+      const latest = this.#purpose(purpose.taskId), run = this.#store.findRun(completion.runId)?.descriptor;
+      if (latest.editing !== "completing" || latest.completion?.id !== completion.id || latest.completion.state !== completion.state
+        || this.#store.getSession(purpose.sessionId).descriptor.binding.generation !== completion.generation
+        || run?.sessionId !== purpose.sessionId || run.state !== outcome) throw new PersonalDevelopmentError("OWNER_CHANGED");
+      return latest;
+    };
+    const settled = readSettlement();
+    if (completion.state === "requested" && outcome !== "completed") {
+      savePersonalDevelopmentPurpose(this.#store, { ...settled, editing: "editing", completion: undefined });
+      this.#publish(); return;
+    }
+    if (outcome !== "completed") throw new PersonalDevelopmentError("PROCESS_UNKNOWN");
+    if (completion.state === "requested") {
+      await this.#host.preparePersonalDevelopmentCompletion(purpose.sessionId, completion.id); await this.#closeTerminals(purpose.sessionId);
+    }
+    const retired = readSettlement();
+    if (this.#host.isSessionActive(purpose.sessionId)) throw new PersonalDevelopmentError("PROCESS_UNKNOWN");
+    if (completion.state === "requested") savePersonalDevelopmentPurpose(this.#store, { ...retired, completion: { ...completion, state: "retired" } });
+    await this.#owner.completeTask({ taskId: purpose.taskId, completionId: completion.id, operationId });
     const completed = this.#purpose(purpose.taskId);
-    savePersonalDevelopmentPurpose(this.#store, { ...completed, editing: "completed", completion: { ...current.completion, state: "completed" } });
+    if (completed.editing !== "completing" || completed.completion?.id !== completion.id) throw new PersonalDevelopmentError("OWNER_CHANGED");
+    savePersonalDevelopmentPurpose(this.#store, { ...completed, editing: "completed", completion: { ...completion, state: "completed" } });
     this.#publish();
+  }
+  #reconcileTestPurpose(sessionId: string, state: DevelopmentState): void {
+    const purpose = readPersonalDevelopmentPurpose(this.#store, sessionId);
+    if (purpose?.ownerId !== this.ownerId || purpose.editing !== "busy" || state.tasks[purpose.taskId]?.status !== "completed") return;
+    const test = state.tests?.[purpose.taskId];
+    if (test === undefined || test.status === "stopped") savePersonalDevelopmentPurpose(this.#store, { ...purpose, editing: "completed" });
   }
   async controlTask(input: { readonly operationId: string; readonly taskId: string; readonly action: "continue" | "end" | "start_test" | "stop_test" | "retry_preparation"; readonly message?: string }): Promise<string> {
     this.#assertAvailable(); personalDevelopmentIdentity(input.operationId);
@@ -395,12 +463,23 @@ export class PersonalDevelopmentCoordinator {
     }
     if (input.action === "start_test" || input.action === "stop_test") {
       if (purpose.editing !== "completed" && purpose.editing !== "busy") throw new PersonalDevelopmentError("BUSY");
-      return this.admit(input.operationId, async () => {
-        savePersonalDevelopmentPurpose(this.#store, { ...this.#purpose(input.taskId), editing: "busy" });
-        const result = await this.#owner.testTask({ taskId: input.taskId, action: input.action === "start_test" ? "start" : "stop", operationId: input.operationId });
-        savePersonalDevelopmentPurpose(this.#store, { ...this.#purpose(input.taskId), editing: input.action === "start_test" ? "busy" : "completed" });
-        this.#publish(); return result;
-      });
+      const active = this.#testControls.get(input.taskId), action = input.action;
+      if (active !== undefined) {
+        if (active.operationId === input.operationId && active.action === action) return active.admission;
+        throw new PersonalDevelopmentError("BUSY");
+      }
+      const release = () => { if (this.#testControls.get(input.taskId)?.admission === admission) this.#testControls.delete(input.taskId); };
+      const admission: Promise<string> = Promise.resolve().then(() => this.admit(input.operationId, async () => {
+        const current = this.#purpose(input.taskId);
+        if (current.editing !== "completed" && current.editing !== "busy") throw new PersonalDevelopmentError("BUSY");
+        savePersonalDevelopmentPurpose(this.#store, { ...current, editing: "busy" });
+        try { return await this.#owner.testTask({ taskId: input.taskId, action: action === "start_test" ? "start" : "stop", operationId: input.operationId }); }
+        finally {
+          release(); this.#reconcileTestPurpose(current.sessionId, this.#owner.snapshot()); this.#publish();
+        }
+      })).catch(error => { release(); throw error; });
+      this.#testControls.set(input.taskId, { operationId: input.operationId, action, admission });
+      return admission;
     }
     const endingOperationId = operationKey("personal-end", input.taskId);
     savePersonalDevelopmentPurpose(this.#store, { ...purpose, editing: "ending", completion: undefined, endingOperationId });
@@ -462,7 +541,7 @@ export class PersonalDevelopmentCoordinator {
     return this.#store.getSessionLifecycleCleanup(cleanup.operationId);
   }
   async dispose(): Promise<void> {
-    this.#closed = true; this.#unsubscribe?.(); this.#unsubscribeDoctor?.(); this.#listeners.clear();
+    this.#closed = true; clearTimeout(this.#completionRecovery); this.#unsubscribe?.(); this.#unsubscribeDoctor?.(); this.#listeners.clear();
     for (const operation of Object.values(this.#owner.snapshot().operations)) if (operation.status === "running") this.#owner.cancel(operation.id);
     await this.#merges.dispose();
     await Promise.allSettled([...this.#flights.values()]);
