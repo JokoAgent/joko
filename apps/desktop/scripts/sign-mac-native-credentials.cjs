@@ -1,9 +1,11 @@
 const { createHash } = require("node:crypto");
-const { lstat, readFile, realpath, writeFile } = require("node:fs/promises");
+const { readFileSync, writeFileSync } = require("node:fs");
+const { lstat, readFile } = require("node:fs/promises");
 const { createRequire } = require("node:module");
-const { join, resolve, sep } = require("node:path");
+const { join, resolve } = require("node:path");
 const { auditNativeRemoteDesktop, auditNativeGamepad, auditNativeMenuBar, auditNativeSystemFrontmostInput, auditNativeTrackpad } = require("./audit-packaged.cjs");
-const { SIMPLE_NATIVE_ARTIFACTS, REMOTE_NATIVE_DIGEST_ARTIFACTS, boundedRegularFile, refreshSimpleNativeManifest } = require("./native-helper-artifacts.cjs");
+const { SIMPLE_NATIVE_ARTIFACTS, REMOTE_NATIVE_DIGEST_ARTIFACTS, boundedRegularFile, boundedRegularFileSync,
+  refreshSimpleNativeManifestSync } = require("./native-helper-artifacts.cjs");
 const simpleAudits = { gamepad: auditNativeGamepad, menuBar: auditNativeMenuBar,
   frontmost: auditNativeSystemFrontmostInput, trackpad: auditNativeTrackpad };
 
@@ -21,33 +23,37 @@ function createSignHook(sign, audit = auditNativeRemoteDesktop) {
     await boundedRegularFile(root, join(root, "manifest.json"), 4096);
     const { architecture } = JSON.parse(await readFile(join(root, "manifest.json"), "utf8"));
     if (!["x64", "arm64"].includes(architecture)) throw new Error("The native helper architecture is invalid.");
-    await audit(root, "darwin", architecture);
-    for (const [kind, auditSimple] of Object.entries(simpleAudits)) {
-      await auditSimple(join(resourcesRoot, SIMPLE_NATIVE_ARTIFACTS[kind].directory), "darwin", architecture);
-    }
+    const auditAll = async () => {
+      await audit(root, "darwin", architecture);
+      for (const [kind, auditSimple] of Object.entries(simpleAudits)) {
+        await auditSimple(join(resourcesRoot, SIMPLE_NATIVE_ARTIFACTS[kind].directory), "darwin", architecture);
+      }
+    };
+    await auditAll();
     const preservedInputs = await selectedPinggySigningInputs(resourcesRoot, architecture);
     const original = options.optionsForFile;
     let sealed = false;
     await sign({
       ...options,
       ...(preservedInputs.size === 0 ? {} : { ignore: file => preservedInputs.has(resolve(file)) || ignoredBy(options.ignore, file) }),
-      optionsForFile: async file => {
-        const defaults = await original?.(file);
+      optionsForFile: file => {
+        const defaults = original?.(file);
+        if (typeof defaults?.then === "function") throw new Error("The signer requires synchronous per-file options.");
         if (resolve(file) === credentialHelper) {
           return { ...defaults, hardenedRuntime: true,
             entitlements: resolve(__dirname, "..", "native", "remote-desktop", "credentials.entitlements.plist") };
         }
         if (resolve(file) === appPath) {
           for (const [path, expected] of preservedInputs) {
-            await boundedRegularFile(resourcesRoot, path, 268_435_456);
-            if (createHash("sha256").update(await readFile(path)).digest("hex") !== expected) {
+            boundedRegularFileSync(resourcesRoot, path, 268_435_456);
+            if (createHash("sha256").update(readFileSync(path)).digest("hex") !== expected) {
               throw new Error("The selected Pinggy runtime changed before the outer App seal.");
             }
           }
-          await refreshManifest(root, audit);
-          for (const [kind, auditSimple] of Object.entries(simpleAudits)) {
+          refreshManifest(root);
+          for (const kind of Object.keys(simpleAudits)) {
             const artifact = SIMPLE_NATIVE_ARTIFACTS[kind];
-            await refreshSimpleNativeManifest(join(resourcesRoot, artifact.directory), artifact, "darwin", architecture, auditSimple);
+            refreshSimpleNativeManifestSync(join(resourcesRoot, artifact.directory), artifact, "darwin", architecture);
           }
           sealed = true;
         }
@@ -55,6 +61,7 @@ function createSignHook(sign, audit = auditNativeRemoteDesktop) {
       }
     });
     if (!sealed) throw new Error("The native credential manifest was not included in the outer App seal.");
+    await auditAll();
   };
 }
 
@@ -107,12 +114,10 @@ async function selectedPinggySigningInputs(resourcesRoot, architecture) {
   return preserved;
 }
 
-async function refreshManifest(root, audit) {
+function refreshManifest(root) {
   const path = join(root, "manifest.json");
-  const canonicalRoot = await realpath(root);
-  const metadata = await lstat(path);
-  if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 4096) throw new Error("The native credential manifest is unsafe.");
-  const manifest = JSON.parse(await readFile(path, "utf8"));
+  boundedRegularFileSync(root, path, 4096);
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
   if (manifest.platform !== "darwin" || !["x64", "arm64"].includes(manifest.architecture)
     || Object.keys(manifest).sort().join(",") !== ["architecture", "captureHelper", "captureSha256",
       "credentialBundle", "credentialBundleSha256", "credentialHelper", "credentialSha256",
@@ -130,13 +135,12 @@ async function refreshManifest(root, audit) {
   for (const { field, name, digest } of REMOTE_NATIVE_DIGEST_ARTIFACTS.darwin) {
     if (manifest[field] !== name) throw new Error("The native credential helper identity is invalid.");
     const binary = join(root, name);
-    const [info, canonical] = await Promise.all([lstat(binary), realpath(binary)]);
-    if (!info.isFile() || info.isSymbolicLink() || info.size < 64 || info.size > 16 * 1024 * 1024
-      || !canonical.startsWith(`${canonicalRoot}${sep}`)) throw new Error("The native credential helper is unsafe.");
-    manifest[digest] = createHash("sha256").update(await readFile(binary)).digest("hex");
+    boundedRegularFileSync(root, binary, 16 * 1024 * 1024);
+    const bytes = readFileSync(binary);
+    if (bytes.length < 64) throw new Error("The native credential helper is unsafe.");
+    manifest[digest] = createHash("sha256").update(bytes).digest("hex");
   }
-  await writeFile(path, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  await audit(root, "darwin", manifest.architecture);
+  writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 }
 
 module.exports = createSignHook(async options => {

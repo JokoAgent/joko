@@ -1,4 +1,5 @@
 const { createHash } = require("node:crypto");
+const { lstatSync, readFileSync, realpathSync, writeFileSync } = require("node:fs");
 const { lstat, readFile, realpath, writeFile } = require("node:fs/promises");
 const { join, resolve } = require("node:path");
 
@@ -31,7 +32,11 @@ const REMOTE_NATIVE_DIGEST_ARTIFACTS = Object.freeze({
 async function readSimpleNativeManifest(root, artifact, platform, architecture) {
   const path = join(root, "manifest.json");
   await boundedRegularFile(root, path, 4096);
-  const manifest = JSON.parse(await readFile(path, "utf8"));
+  return parseSimpleNativeManifest(await readFile(path, "utf8"), artifact, platform, architecture);
+}
+
+function parseSimpleNativeManifest(content, artifact, platform, architecture) {
+  const manifest = JSON.parse(content);
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest) ||
     Object.keys(manifest).sort().join(",") !== "architecture,helper,platform,protocolVersion,sha256" ||
     manifest.platform !== platform || manifest.architecture !== architecture || manifest.protocolVersion !== 1 ||
@@ -43,6 +48,14 @@ async function readSimpleNativeManifest(root, artifact, platform, architecture) 
 
 async function boundedRegularFile(root, path, maximumBytes) {
   const [directory, info, canonicalRoot, canonical] = await Promise.all([lstat(root), lstat(path), realpath(root), realpath(path)]);
+  assertBoundedRegularFile(root, path, maximumBytes, directory, info, canonicalRoot, canonical);
+}
+
+function boundedRegularFileSync(root, path, maximumBytes) {
+  assertBoundedRegularFile(root, path, maximumBytes, lstatSync(root), lstatSync(path), realpathSync(root), realpathSync(path));
+}
+
+function assertBoundedRegularFile(root, path, maximumBytes, directory, info, canonicalRoot, canonical) {
   if (!directory.isDirectory() || directory.isSymbolicLink() || canonicalRoot !== resolve(root) ||
     !info.isFile() || info.isSymbolicLink() || canonical !== resolve(path) ||
     info.size < 1 || info.size > maximumBytes) throw new Error("The native helper package file is unsafe.");
@@ -57,6 +70,16 @@ async function refreshSimpleNativeManifest(root, artifact, platform, architectur
   await audit(root, platform, architecture);
 }
 
+function refreshSimpleNativeManifestSync(root, artifact, platform, architecture) {
+  const manifestPath = join(root, "manifest.json");
+  boundedRegularFileSync(root, manifestPath, 4096);
+  const manifest = parseSimpleNativeManifest(readFileSync(manifestPath, "utf8"), artifact, platform, architecture);
+  const path = join(root, manifest.helper);
+  boundedRegularFileSync(root, path, artifact.maximumBytes);
+  manifest.sha256 = digest(readFileSync(path));
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+}
+
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 module.exports = { SIMPLE_NATIVE_ARTIFACTS, REMOTE_NATIVE_DIGEST_ARTIFACTS, readSimpleNativeManifest,
-  refreshSimpleNativeManifest, boundedRegularFile, digest };
+  refreshSimpleNativeManifest, refreshSimpleNativeManifestSync, boundedRegularFile, boundedRegularFileSync, digest };
