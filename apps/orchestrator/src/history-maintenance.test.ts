@@ -271,8 +271,9 @@ describe("HistoryMaintenance", () => {
     store.putObjective({ sessionId: "objective", text: "Retain the original objective", updatedAt: OLD });
     addTerminalTurn(store, "objective", () => bindObjectiveToAcceptedTurn(store, "objective"));
     store.updateSession("objective", { archived: true }, store.getSession("objective").revision, OLD);
-    const pending = store.getObjective("objective").pending;
-    expect(pending).toBeDefined();
+    const admission = { pendingOperationId: "operation-objective", pendingRunId: "run-objective",
+      pendingAttemptId: "attempt-objective", pendingQueueItemId: "queue-objective" };
+    expect(store.getObjective("objective")).toMatchObject(admission);
 
     const operationId = "imported-replacement";
     store.runOperation({ id: operationId, kind: "import_portable_session", body: { sessionId: "imported" } }, owner => {
@@ -290,8 +291,10 @@ describe("HistoryMaintenance", () => {
     for (const id of ["objective", "imported", "replaced"]) {
       expect(store.listEvents({ sessionId: id }).map(event => event.payload.type)).toEqual(["history_pruned"]);
     }
-    expect(store.getObjective("objective").pending).toEqual(pending);
-    expect(store.getQueueItem(pending!.queueItemId)).toMatchObject({ state: "completed", runId: pending!.runId, attemptId: pending!.attemptId });
+    expect(store.getObjective("objective")).toMatchObject(admission);
+    expect(store.getQueueItem(admission.pendingQueueItemId)).toMatchObject({
+      state: "completed", runId: admission.pendingRunId, attemptId: admission.pendingAttemptId
+    });
     expect(store.getPortableReplacementCleanup(operationId)).toMatchObject({ importedSessionId: "imported", replacedSessionId: "replaced" });
     expect(store.getOperation(operationId).status).toBe("completed");
   });
