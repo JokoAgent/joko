@@ -73,6 +73,11 @@ interface SourceEntry { readonly id: string; record: SourceRecord; catalog: cont
 type SubscriptionRoute = Pick<contract.ModelSourceRoute, "backendId" | "providerId" | "modelId">;
 interface SubscriptionModelCoverage { readonly duplicateSubscriptionSource?: SubscriptionRoute; readonly coveredSubscriptionSource?: SubscriptionRoute; }
 interface Pool { readonly client: HostedAgentConnectClient; readonly poller: HostedAgentPoller; readonly assertCurrent: () => void; }
+interface WorkspaceRetirement {
+  mcp?: HostedAgentSourceMcp;
+  peer?: HostedAgentPeerWorkspace;
+  flight?: Promise<void>;
+}
 export interface HostedAgentSourcesOptions {
   readonly modelEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
   readonly subscriptionProviderIds?: (backendId: string) => readonly string[] | undefined;
@@ -110,7 +115,8 @@ export class HostedAgentSources {
   readonly #refreshing = new Map<string, Promise<void>>();
   readonly #workerRefreshes = new Set<Promise<boolean>>();
   #sharedRefresh: Promise<void> | undefined;
-  readonly #pools = new Map<string, Pool>();
+  readonly #pools = new Map<string, { readonly generation: string; readonly pool: Pool }>();
+  readonly #retiringPollers = new Set<Promise<void>>();
   readonly #connectionPools = new Map<string, HostedAgentConnectionPool>();
   #groupSwitch?: ProviderGroupGuestSwitch;
   #groupStore?: ProviderGroupStore;
@@ -399,7 +405,8 @@ export class HostedAgentSources {
   }
   async close(): Promise<void> {
     await this.stopDiscovery(); this.#closed = true;
-    await Promise.all([...this.#pools.values()].map(pool => pool.poller.close())); this.#pools.clear();
+    await Promise.allSettled([...this.#pools.values()].map(({ pool }) => pool.poller.close()).concat([...this.#retiringPollers]));
+    this.#pools.clear();
     for (const pool of this.#connectionPools.values()) pool.close(); this.#connectionPools.clear();
   }
   /** Existing Source leases must send CLOSE over the captured transport while its Device is still connected. */
@@ -458,6 +465,7 @@ export class HostedAgentSources {
     const resources = new HostedAgentSourceResources();
     const peerWorkspaces = new Map<string, HostedAgentPeerWorkspace>();
     const mcps = new Map<string, HostedAgentSourceMcp>(), mcpKey = (context: AdapterContext) => JSON.stringify([context.sessionId, context.generation, context.backendInstanceGeneration]);
+    const workspaceRetirements = new WeakMap<AdapterContext, WorkspaceRetirement>();
     const snapshot = await this.#options.registry.add({ instanceId: entry.id, adapterKind: "hosted", displayName: entry.catalog.displayName,
       create: ({ generation }) => new HostedAgentSourceAdapter({ id: entry.id, source: entry.record.source, describe: () => this.#descriptor(entry),
         nativeHistory: entry.catalog.nativeAdapterKind !== ACP_ENGINE_KIND,
@@ -558,10 +566,34 @@ export class HostedAgentSources {
           const bound = authority.pathStyle === "win32" ? target.remoteWorkspace.workspaceRoot.toLowerCase() === target.workspaceRoot.toLowerCase() : target.remoteWorkspace.workspaceRoot === target.workspaceRoot;
           if (!same || !bound || (await authority.files.stat(canonical)).kind !== "directory") throw new Error("The Source Device workspace changed."); authority.assertCurrent();
         } } : {}),
-        releaseWorkspace: async context => { const key = mcpKey(context), mcp = mcps.get(key), peer = peerWorkspaces.get(key); await mcp?.close();
-          if (peer) { try { await peer.dispose(); } catch (error) { if (!this.#options.remoteExecution || !context.target.remoteWorkspace) throw error;
-            const fresh = await this.#options.remoteExecution.workspace(context.target.remoteWorkspace); await peer.dispose(fresh); } }
-          mcps.delete(key); peerWorkspaces.delete(key); await this.#attachments?.release(context); await resources.release(context); },
+        releaseWorkspace: context => {
+          let retirement = workspaceRetirements.get(context);
+          if (retirement === undefined) {
+            const key = mcpKey(context);
+            retirement = { mcp: mcps.get(key), peer: peerWorkspaces.get(key) };
+            workspaceRetirements.set(context, retirement);
+            mcps.delete(key);
+            peerWorkspaces.delete(key);
+          }
+          const owner = retirement;
+          return owner.flight ??= (async () => {
+            const [mcp, peer] = await Promise.allSettled([owner.mcp?.close(), (async () => {
+              if (!owner.peer) return;
+              try { await owner.peer.dispose(); }
+              catch (error) {
+                if (!this.#options.remoteExecution || !context.target.remoteWorkspace) throw error;
+                const fresh = await this.#options.remoteExecution.workspace(context.target.remoteWorkspace);
+                await owner.peer.dispose(fresh);
+              }
+            })()]);
+            if (mcp.status === "fulfilled") delete owner.mcp;
+            if (peer.status === "fulfilled") delete owner.peer;
+            const local = await Promise.allSettled([this.#attachments?.release(context), resources.release(context)]);
+            const failures = [mcp, peer, ...local].flatMap(result => result.status === "rejected" ? [result.reason] : []);
+            if (failures.length > 0) throw new AggregateError(failures, "The original hosted workspace cleanup could not be confirmed.");
+            workspaceRetirements.delete(context);
+          })().finally(() => { delete owner.flight; });
+        },
         deleteWorkspace: async context => { this.#assertContext(context); await this.#attachments?.forget(context.sessionId); },
         prepareInput: (input, context, shadow) => {
           this.#assertContext(context);
@@ -656,11 +688,27 @@ export class HostedAgentSources {
   }
   #pool(source: Pick<HostedAgentDeviceSource, "controllerDeviceId" | "targetDeviceId">): Pool {
     const authority = this.#options.peers.captureBinding(source.controllerDeviceId, source.targetDeviceId, ["native_agents"]);
-    const key = JSON.stringify([source.controllerDeviceId, source.targetDeviceId, authority.identity.relationRevision.toString(), authority.identity.routeGeneration]);
-    const prior = this.#pools.get(key); if (prior) { prior.assertCurrent(); return prior; }
-    const assertCurrent = () => { if (this.#closed) throw new Error("Native sources are closed."); authority.assertCurrent(["native_agents"]); };
-    const client = new HostedAgentConnectClient(createClient(contract.HostedAgentService, createHostedAgentPeerTransport({ owner: this.#options.peers, authority })), assertCurrent);
-    const pool = { client, assertCurrent, poller: new HostedAgentPoller(client) }; this.#pools.set(key, pool); return pool;
+    const key = JSON.stringify([source.controllerDeviceId, source.targetDeviceId]);
+    const identity = authority.identity;
+    const generation = JSON.stringify([identity.relationId, identity.relationRevision.toString(), identity.targetDeviceRevision.toString(), identity.routeGeneration]);
+    return this.#replacePool(key, generation, () => {
+      const assertCurrent = () => { if (this.#closed) throw new Error("Native sources are closed."); authority.assertCurrent(["native_agents"]); };
+      const client = new HostedAgentConnectClient(createClient(contract.HostedAgentService, createHostedAgentPeerTransport({ owner: this.#options.peers, authority })), assertCurrent);
+      return { client, assertCurrent, poller: new HostedAgentPoller(client) };
+    });
+  }
+  #replacePool(key: string, generation: string, create: () => Pool): Pool {
+    if (this.#closed) throw new Error("Native sources are closed.");
+    const previous = this.#pools.get(key);
+    if (previous?.generation === generation) { previous.pool.assertCurrent(); return previous.pool; }
+    const pool = create();
+    pool.assertCurrent();
+    this.#pools.set(key, { generation, pool });
+    if (previous !== undefined) {
+      const retiring = previous.pool.poller.close().catch(() => undefined).finally(() => { this.#retiringPollers.delete(retiring); });
+      this.#retiringPollers.add(retiring);
+    }
+    return pool;
   }
   #connectionPool(entry: SourceEntry): HostedAgentConnectionPool {
     const key = entry.catalog.nodeId || JSON.stringify([entry.record.source.controllerDeviceId, entry.record.source.targetDeviceId]);
@@ -679,10 +727,9 @@ export class HostedAgentSources {
     if (received) {
       const sharing = this.#options.sharing; if (!sharing || !this.#options.sourceDeviceId) throw new Error("Provider share authority is unavailable.");
       sharing.assertReceived(received); const captured = sharing.captureNative(received, this.#options.sourceDeviceId);
-      const key = JSON.stringify(["share", received.joinId, received.nativeBackendId, received.generation, this.#options.sourceDeviceId]);
-      let pool = this.#pools.get(key);
-      if (!pool) { pool = { client: captured.client, assertCurrent: captured.assertCurrent, poller: new HostedAgentPoller(captured.client) }; this.#pools.set(key, pool); }
-      pool.assertCurrent(); return { pool, client: pool.client, assertCurrent: pool.assertCurrent, close: (signal = AbortSignal.timeout(15_000)) => captured.close(runId, signal) };
+      const key = JSON.stringify(["share", received.joinId, received.nativeBackendId, this.#options.sourceDeviceId]);
+      const pool = this.#replacePool(key, String(received.generation), () => ({ client: captured.client, assertCurrent: captured.assertCurrent, poller: new HostedAgentPoller(captured.client) }));
+      return { pool, client: pool.client, assertCurrent: pool.assertCurrent, close: (signal = AbortSignal.timeout(15_000)) => captured.close(runId, signal) };
     }
     const pool = this.#pool(entry.record.source);
     const authority = this.#options.peers.captureBinding(entry.record.source.controllerDeviceId, entry.record.source.targetDeviceId, ["native_agents"]);
