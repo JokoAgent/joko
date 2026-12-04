@@ -1004,8 +1004,15 @@ describe("public computer automation surface", () => {
   });
 
   it("owns the default screenshot path while preserving explicit and accessibility-only reads", async () => {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==", "base64");
+    let path: string | undefined;
     const connection = new FakeConnection({
-      callTool: async () => ({ structuredContent: { ok: true } })
+      callTool: async (name, args) => {
+        if (name !== "get_window_state" || path !== undefined) return { structuredContent: { ok: true } };
+        path = args["screenshot_out_file"] as string;
+        writeFileSync(path, png);
+        return { structuredContent: { ok: true, screenshot_file_path: path, screenshot_frame_valid: true } };
+      }
     });
     const provider = new UndecoratedComputerToolProvider({
       connectionFactory: connectionHarness([connection]).factory,
@@ -1013,7 +1020,7 @@ describe("public computer automation surface", () => {
     });
     const fence = await provider.openSession("session");
 
-    await provider.callTool(fence, "get_window_state", {
+    const captured = await provider.callTool(fence, "get_window_state", {
       pid: 7,
       window_id: 2,
       include_screenshot: true
@@ -1031,9 +1038,39 @@ describe("public computer automation surface", () => {
     });
 
     expect(connection.callRequests[0]?.arguments["screenshot_out_file"])
-      .toMatch(/joko-computer-automation[/\\]get_window_state-2-\d+-[a-f0-9]{8}\.png$/u);
+      .toMatch(/joko-computer-observation-[^/\\]+[/\\]window\.png$/u);
+    expect(captured.observationImage).toEqual(png);
+    expect(captured.structuredContent).not.toHaveProperty("screenshot_file_path");
+    expect(existsSync(dirname(path!))).toBe(false);
     expect(connection.callRequests[1]?.arguments).not.toHaveProperty("screenshot_out_file");
     expect(connection.callRequests[2]?.arguments["screenshot_out_file"]).toBe("D:\\workspace\\explicit.png");
+    await provider.closeAll();
+  });
+
+  it("discards a stale transport's capture before observing the window again", async () => {
+    const paths: string[] = [];
+    const first = new FakeConnection({ callTool: async (name, args) => {
+      if (name !== "get_window_state") return { structuredContent: { ok: true } };
+      const path = args["screenshot_out_file"] as string;
+      paths.push(path);
+      writeFileSync(path, "partial capture");
+      return { isError: true, content: [{ type: "text", text: "connection is closed" }] };
+    } });
+    const replacement = new FakeConnection({ callTool: async (name, args) => {
+      if (name === "get_window_state") paths.push(args["screenshot_out_file"] as string);
+      return { structuredContent: { ok: true } };
+    } });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([first, replacement]).factory });
+    try {
+      const fence = await provider.openSession("retried-window");
+      const result = await provider.callTool(fence, "get_window_state", { pid: 7, window_id: 2 });
+      expect(result.structuredContent).toMatchObject({ ok: true, snapshot_id: expect.any(String) });
+      expect(result.observationImage).toBeUndefined();
+      expect(new Set(paths).size).toBe(2);
+      expect(paths.map(path => existsSync(dirname(path)))).toEqual([false, false]);
+    } finally {
+      await provider.closeAll();
+    }
   });
 
   it("yields before sending another text chunk when the product input owner changes", async () => {

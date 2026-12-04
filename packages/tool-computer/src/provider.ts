@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants as fileConstants, mkdirSync, promises as fileSystem, type Stats } from "node:fs";
+import { constants as fileConstants, promises as fileSystem, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -524,7 +524,7 @@ export class ComputerToolProvider {
     context: ComputerToolCallContext = {},
     followup?: FollowupObservation
   ): Promise<ComputerToolCallResult> {
-    const { workspaceRoot, assertInputCurrent, prepareObservationImage } = context;
+    const { workspaceRoot, assertInputCurrent } = context;
     if (name === "status" || name === "check_permissions") {
       const status = await this.#runtime.status({ signal });
       const payload = name === "status"
@@ -585,12 +585,15 @@ export class ComputerToolProvider {
     let inserted = 0;
     let refusedSecureInput = false;
     let dispatched = false;
+    const managedScreenshot = name === "get_window_state" && arguments_["include_screenshot"] !== false
+      && typeof arguments_["screenshot_out_file"] !== "string";
 
     let result: ComputerToolCallResult;
     try {
       result = await this.#withReconnect<ComputerToolCallResult>(entry, signal, async (connection, operationSignal) => {
         entry.driverTools ??= await this.#readToolCatalog(connection, operationSignal);
         if (this.#decorateCursor) await initializeCursorDecoration(entry, connection, name, operationSignal);
+        if (managedScreenshot) return this.#callManagedWindowScreenshot(entry, connection, arguments_, operationSignal, context);
         const dispatch = async (prepared: Record<string, unknown>): Promise<ComputerToolCallResult> => {
           if (observationArgs !== undefined || followup !== undefined && followup !== "automatic") {
             operationSignal.throwIfAborted();
@@ -659,6 +662,11 @@ export class ComputerToolProvider {
             : { handled: true, value: fallback };
         }
       });
+      if (managedScreenshot) {
+        signal?.throwIfAborted();
+        this.#assertCurrent(entry);
+        assertInputCurrent?.();
+      }
     } catch (error) {
       invalidateWindowObservation(entry, name, arguments_);
       if (observationArgs !== undefined && dispatched) invalidateWindowObservation(entry, "get_window_state", observationArgs);
@@ -713,19 +721,7 @@ export class ComputerToolProvider {
         entry.snapshots.invalidate(processId, windowId);
         return errorToolResult("OBSERVATION_UNAVAILABLE", {});
       }
-      const assertCurrent = () => {
-        signal?.throwIfAborted();
-        this.#assertCurrent(entry);
-        assertInputCurrent?.();
-      };
-      assertCurrent();
-      if (screenshot === undefined) return result;
-      const png = await readManagedWindowScreenshot(screenshot);
-      assertCurrent();
-      if (prepareObservationImage === undefined) return { ...result, observationImage: png };
-      await prepareObservationImage(png, assertCurrent);
-      assertCurrent();
-      return result;
+      return this.#attachWindowScreenshot(entry, result, screenshot, signal, context);
     }
     if (payload !== undefined && (payload["degraded"] === true || payload["frame_valid"] === false ||
         failedScreenshotObservation(payload, arguments_["include_screenshot"] !== false))) {
@@ -737,6 +733,51 @@ export class ComputerToolProvider {
       return result;
     }
     return this.#registerWindowObservation(entry, result, { ...arguments_, pid: processId, window_id: windowId });
+  }
+
+  async #callManagedWindowScreenshot(entry: SessionEntry, connection: ComputerMcpConnection, arguments_: Record<string, unknown>,
+    signal: AbortSignal, context: ComputerToolCallContext): Promise<ComputerToolCallResult> {
+    const screenshot = await createManagedWindowScreenshot();
+    try {
+      const prepared = prepareDriverArguments(entry, "get_window_state", { ...arguments_, screenshot_out_file: screenshot.path });
+      signal.throwIfAborted();
+      this.#assertCurrent(entry);
+      context.assertInputCurrent?.();
+      const original = await callDriverTool(connection, "get_window_state", prepared, signal);
+      const stale = staleToolResult(original);
+      if (stale !== undefined) throw new StaleTransportError(stale);
+      const payload = driverResultPayload(original);
+      if (payload === undefined) return original;
+      const { screenshot_file_path: reportedScreenshot, ...safePayload } = payload;
+      const result = Object.hasOwn(payload, "screenshot_file_path") ? replaceJsonResultPayload(original, safePayload) : original;
+      if (driverResultFailed(result) || payload["degraded"] === true || payload["frame_valid"] === false
+        || failedScreenshotObservation(payload, true)) return result;
+      const { pid, window_id: windowId } = arguments_;
+      if (typeof pid === "number" && typeof windowId === "number" && failedActionObservation(payload, pid, windowId, true)) {
+        return errorToolResult("OBSERVATION_UNAVAILABLE", {});
+      }
+      return await this.#attachWindowScreenshot(entry, result, screenshot, signal, context, typeof reportedScreenshot !== "string");
+    } finally {
+      await removeManagedWindowScreenshot(screenshot);
+    }
+  }
+
+  async #attachWindowScreenshot(entry: SessionEntry, result: ComputerToolCallResult, screenshot: ManagedWindowScreenshot | undefined,
+    signal: AbortSignal | undefined, context: ComputerToolCallContext, allowMissing = false): Promise<ComputerToolCallResult> {
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      this.#assertCurrent(entry);
+      context.assertInputCurrent?.();
+    };
+    assertCurrent();
+    if (screenshot === undefined) return result;
+    const png = await readManagedWindowScreenshot(screenshot, allowMissing);
+    assertCurrent();
+    if (png === undefined) return result;
+    if (context.prepareObservationImage === undefined) return { ...result, observationImage: png };
+    await context.prepareObservationImage(png, assertCurrent);
+    assertCurrent();
+    return result;
   }
 
   #registerWindowObservation(entry: SessionEntry, result: ComputerToolCallResult, args: WindowObservationArguments): ComputerToolCallResult {
@@ -1559,13 +1600,6 @@ function driverDispatchArguments(
 ): Record<string, unknown> {
   const prepared = { ...arguments_ };
   delete prepared["snapshot_id"];
-  if (
-    name === "get_window_state"
-    && prepared["include_screenshot"] !== false
-    && typeof prepared["screenshot_out_file"] !== "string"
-  ) {
-    prepared["screenshot_out_file"] = defaultScreenshotOutputPath(prepared["window_id"]);
-  }
   if (name === "list_windows") {
     delete prepared["query"];
     delete prepared["workspace_root"];
@@ -1630,25 +1664,22 @@ function prepareDriverArguments(entry: SessionEntry, name: ComputerPublicToolNam
   return prepared;
 }
 
-function defaultScreenshotOutputPath(windowId: unknown): string {
-  const directory = join(tmpdir(), "joko-computer-automation");
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const target = typeof windowId === "number" ? String(windowId) : "window";
-  return join(directory, `get_window_state-${target}-${Date.now()}-${randomUUID().slice(0, 8)}.png`);
-}
-
 async function createManagedWindowScreenshot(): Promise<ManagedWindowScreenshot> {
   const directory = await fileSystem.mkdtemp(join(await fileSystem.realpath(tmpdir()), "joko-computer-observation-"));
   const directoryInfo = await fileSystem.lstat(directory);
   return { directory, directoryInfo, path: join(directory, "window.png") };
 }
 
-async function readManagedWindowScreenshot(output: ManagedWindowScreenshot): Promise<Uint8Array> {
+async function readManagedWindowScreenshot(output: ManagedWindowScreenshot, allowMissing: boolean): Promise<Uint8Array | undefined> {
   const maximumBytes = 32 * 1024 * 1024;
   const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const unavailable = () => new Error("The requested window screenshot is unavailable.");
   if (!await isManagedScreenshotDirectory(output)) throw unavailable();
-  const before = await fileSystem.lstat(output.path);
+  const before = await fileSystem.lstat(output.path).catch((error: NodeJS.ErrnoException) => {
+    if (allowMissing && error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (before === undefined) return undefined;
   if (!before.isFile() || before.nlink !== 1 || before.size <= pngSignature.length || before.size > maximumBytes
     || await fileSystem.realpath(output.path) !== output.path) throw unavailable();
   const flags = fileConstants.O_RDONLY | (process.platform === "win32" ? 0 : fileConstants.O_NOFOLLOW | fileConstants.O_NONBLOCK);
