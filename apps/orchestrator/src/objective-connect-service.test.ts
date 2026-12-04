@@ -79,6 +79,7 @@ describe("ObjectiveService", () => {
     expect(update).toHaveBeenCalledWith({
       operationId: "objective-update-one",
       sessionId: current.sessionId,
+      assertCaller: expect.any(Function),
       expectedRevision: current.revision,
       expectedOwnerGeneration: current.ownerGeneration,
       text: "Updated objective",

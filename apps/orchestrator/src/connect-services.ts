@@ -1627,6 +1627,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
   const extensionSurfaceRevocations = new Map<string, () => void>();
 
   const authenticate = (context: HandlerContext): ConnectionRecord => requireAuthentication(dependencies, context);
+  const fenceConnection = (connection: ConnectionRecord): void => {
+    try { dependencies.connections.fence(connection); }
+    catch (error) { throw toConnectError(error); }
+  };
   const engineAccounts = (backendId: string): ExtensionEngineAccountPool => {
     const adapter = dependencies.adapters().find(item => item.id === backendId) as (BackendAdapter & { engineAccountPool?: ExtensionEngineAccountPool }) | undefined;
     const pool = adapter?.engineAccountPool;
@@ -1800,7 +1804,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
   );
   const objective = createObjectiveConnectService(
     application.objectives,
-    (context) => ({ connectionId: authenticate(context).id }),
+    context => {
+      const connection = authenticate(context);
+      return { connectionId: connection.id, assertCurrent: () => fenceConnection(connection) };
+    },
     (connectionId, listener) => dependencies.connections.onRevoked(connectionId, listener)
   );
   const worktree = createWorktreeConnectService(
