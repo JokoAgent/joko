@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, open, opendir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { claudeProjectDirectoryName } from "./claude-project-directory.js";
 
 const DEFAULT_MAXIMUM_ENTRIES = 1_000;
 const DEFAULT_SESSION_TITLE = "Claude Code Session";
@@ -109,7 +110,7 @@ export async function scanClaudeSessionCatalog(
     seen.add(nativeSessionId);
     const fallbackRoot = file.projectStorageName === undefined
       ? undefined
-      : projectRoots.get(file.projectStorageName.toLocaleLowerCase("en-US"));
+      : projectRoots.get(projectStorageLookupKey(file.projectStorageName));
     const workingDirectory = normalizeWorkingDirectory(outcome.summary.workingDirectory)
       ?? fallbackRoot
       ?? normalizeWorkingDirectory(homedir());
@@ -400,29 +401,33 @@ function sourcePathIdentity(path: string): string {
   return process.platform === "win32" ? normalized.toLocaleLowerCase("en-US") : normalized;
 }
 
-async function readProjectRootMap(configDirectory: string): Promise<ReadonlyMap<string, string>> {
-  const roots = new Map<string, string>();
+async function readProjectRootMap(configDirectory: string): Promise<ReadonlyMap<string, string | undefined>> {
+  const roots = new Map<string, string | undefined>();
+  const addRoot = (path: string): void => {
+    const normalized = normalizeWorkingDirectory(path);
+    if (normalized === undefined) return;
+    const nativePath = process.platform === "win32" ? normalized.replaceAll("/", "\\") : path.trim();
+    const key = projectStorageLookupKey(claudeProjectDirectoryName(nativePath));
+    if (!roots.has(key)) roots.set(key, normalized);
+    else if (roots.get(key) !== normalized) roots.set(key, undefined);
+  };
   const statePath = join(dirname(configDirectory), ".claude.json");
   try {
     const info = await stat(statePath);
     if (info.isFile() && info.size <= MAXIMUM_PROFILE_STATE_BYTES) {
       const parsed = objectRecord(JSON.parse(await readFile(statePath, "utf8")) as unknown);
       const projects = objectRecord(parsed?.["projects"]);
-      for (const value of Object.keys(projects ?? {})) {
-        const normalized = normalizeWorkingDirectory(value);
-        if (normalized !== undefined) roots.set(projectStorageName(normalized), normalized);
-      }
+      for (const value of Object.keys(projects ?? {})) addRoot(value);
     }
   } catch {
     // The home fallback is independent from optional profile metadata.
   }
-  const home = normalizeWorkingDirectory(homedir());
-  if (home !== undefined) roots.set(projectStorageName(home), home);
+  addRoot(homedir());
   return roots;
 }
 
-function projectStorageName(path: string): string {
-  return path.replace(/[\\/:]/g, "-").toLocaleLowerCase("en-US");
+function projectStorageLookupKey(key: string): string {
+  return process.platform === "win32" ? key.toLocaleLowerCase("en-US") : key;
 }
 
 function jsonRecord(line: string): Record<string, unknown> | undefined {
