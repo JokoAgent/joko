@@ -473,7 +473,8 @@ function normalizeGatewayUrl(source: string, allowLoopback: boolean): string {
   } catch {
     throw invalidInput("Invalid Discord Gateway URL.");
   }
-  const official = url.protocol === "wss:" && url.hostname === "gateway.discord.gg";
+  const official = url.protocol === "wss:" && url.port === ""
+    && (url.hostname === "gateway.discord.gg" || /^gateway(?:-[a-z0-9]+)+\.discord\.gg$/u.test(url.hostname));
   const loopback = allowLoopback && url.protocol === "ws:" && isLoopback(url);
   if (!official && !loopback) throw invalidInput("Discord Gateway URL is not an approved origin.");
   if (url.username !== "" || url.password !== "" || url.hash !== "") {

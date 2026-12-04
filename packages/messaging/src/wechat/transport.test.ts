@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { MessagingAddress } from "../types.js";
 import type { WeChatFetch } from "./api.js";
+import { splitWeChatText, WECHAT_MAXIMUM_TEXT_POINTS } from "./text.js";
 import { WeChatTransport } from "./transport.js";
 
 const credentials = { token: "credential-secret", botId: "bot-1", userId: "connected-owner", baseUrl: "https://ilinkai.weixin.qq.com/" };
@@ -14,6 +15,28 @@ function encrypt(bytes: Uint8Array, key: Uint8Array): Uint8Array {
 }
 
 describe("WeChat transport effects and recovery", () => {
+  it("accepts fenced parts and interaction cards at the full Unicode limit", async () => {
+    const sent: string[] = [];
+    const transport = new WeChatTransport({ connectionId: "conn-1", generation: 1, credentials,
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { msg: { item_list: { text_item: { text: string } }[] } };
+        sent.push(body.msg.item_list[0]!.text_item.text);
+        return new Response(JSON.stringify({ ret: 0 }));
+      } });
+    const context = { contextToken: "fixture-context", clientId: "full-text" };
+    const single = "🟢".repeat(WECHAT_MAXIMUM_TEXT_POINTS);
+    expect(splitWeChatText(single)).toEqual([single]);
+    const parts = splitWeChatText(`\`\`\`text\n${"🟢".repeat(10_000)}\n\`\`\``);
+    for (const [index, text] of [single, ...parts].entries()) {
+      await transport.sendTextPart({ address, text, context: { ...context, clientId: `full-part-${index}` } });
+    }
+    await transport.sendInteractionCard({ address, context, text: "🟢".repeat(4096), buttons: [{ label: "Allow", actionValue: "allow" }] });
+    expect(sent.slice(0, -1)).toEqual([single, ...parts]);
+    expect(Array.from(sent.at(-1)!).length).toBe(WECHAT_MAXIMUM_TEXT_POINTS);
+    expect(sent.at(-1)).toContain("1. Allow");
+    await expect(transport.sendTextPart({ address, context, text: `${single}🟢` })).rejects.toMatchObject({ code: "invalid_input" });
+  });
+
   it("caches probe poll, keeps private context out of events, decrypts an adopted image, and sends each effect once", async () => {
     const key = Buffer.alloc(16, 4);
     const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 1, 2, 3]);

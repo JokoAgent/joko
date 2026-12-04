@@ -148,7 +148,7 @@ export class SlackApi {
       channel: slackId(channelId, "Slack channel identifier"),
       timestamp: slackTimestamp(timestamp),
       name: reactionName(name)
-    }, "unknown", signal, "already_reacted");
+    }, "unknown", signal, { acceptedError: "already_reacted" });
   }
 
   async removeReaction(channelId: string, timestamp: string, name: string, signal?: AbortSignal): Promise<void> {
@@ -156,11 +156,12 @@ export class SlackApi {
       channel: slackId(channelId, "Slack channel identifier"),
       timestamp: slackTimestamp(timestamp),
       name: reactionName(name)
-    }, "unknown", signal, "no_reaction");
+    }, "unknown", signal, { acceptedError: "no_reaction" });
   }
 
   async fileInfo(fileId: string, signal?: AbortSignal): Promise<SlackFileInfo> {
-    const body = await this.#request("files.info", this.#botToken, { file: slackId(fileId, "Slack file identifier") }, "none", signal);
+    const query = new URLSearchParams({ file: slackId(fileId, "Slack file identifier") });
+    const body = await this.#request("files.info", this.#botToken, undefined, "none", signal, { query });
     const file = object(body.file);
     const id = slackId(asString(file.id), "Slack file identifier");
     if (id !== fileId) throw malformed("Slack returned a different file.", "none");
@@ -225,14 +226,17 @@ export class SlackApi {
     payload: unknown,
     effect: MessagingEffectCertainty,
     signal?: AbortSignal,
-    acceptedError?: string
+    options?: { readonly acceptedError?: string; readonly query?: URLSearchParams }
   ): Promise<SlackResponse> {
-    const response = await requestWithTimeout(this.#fetch, new URL(method, this.#base), {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify(payload ?? {}),
-      redirect: "manual"
-    }, effect, signal);
+    const url = new URL(method, this.#base), headers = new Headers({ authorization: `Bearer ${token}` });
+    const request: RequestInit = { method: "GET", headers, redirect: "manual" };
+    if (options?.query !== undefined) url.search = options.query.toString();
+    else {
+      request.method = "POST";
+      headers.set("content-type", "application/json");
+      request.body = JSON.stringify(payload ?? {});
+    }
+    const response = await requestWithTimeout(this.#fetch, url, request, effect, signal);
     if (response.status === 429) throw httpError(429, "none", response.headers);
     if (!response.ok) throw httpError(response.status, effect, response.headers);
     const bytes = await readBounded(response, MAXIMUM_API_RESPONSE_BYTES, effect);
@@ -242,7 +246,7 @@ export class SlackApi {
     if (body === null || typeof body !== "object" || Array.isArray(body)) throw malformed("Slack API returned invalid data.", effect);
     if (body.ok === true) return body;
     const code = typeof body.error === "string" ? body.error : "unknown_error";
-    if (code === acceptedError) return body;
+    if (code === options?.acceptedError) return body;
     throw slackFailure(code, response.status, effect);
   }
 

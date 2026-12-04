@@ -38,11 +38,12 @@ describe("Slack Web API", () => {
   });
 
   it("posts a safe threaded message, uploads one file through the v2 sequence, and downloads only a bounded authorized private file", async () => {
-    const calls: Array<{ path: string; authorization: string | null; body: unknown }> = [];
+    const calls: Array<{ path: string; search: string; method: string | undefined; authorization: string | null; contentType: string | null; body: unknown }> = [];
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       const body = typeof init?.body === "string" ? JSON.parse(init.body) as unknown : init?.body;
-      calls.push({ path: url.pathname, authorization: new Headers(init?.headers).get("authorization"), body });
+      const headers = new Headers(init?.headers);
+      calls.push({ path: url.pathname, search: url.search, method: init?.method, authorization: headers.get("authorization"), contentType: headers.get("content-type"), body });
       if (url.pathname.endsWith("chat.postMessage")) return json({ ok: true, channel: CHANNEL, ts: "1770000001.000001" });
       if (url.pathname.endsWith("files.getUploadURLExternal")) return json({ ok: true, upload_url: "http://127.0.0.1:7777/upload/one", file_id: "F12345678" });
       if (url.pathname === "/upload/one") return new Response("OK", { status: 200 });
@@ -62,6 +63,10 @@ describe("Slack Web API", () => {
     expect(calls.find((call) => call.path.endsWith("files.completeUploadExternal"))?.body).toMatchObject({
       files: [{ id: "F12345678", title: "a.txt" }], channel_id: CHANNEL, thread_ts: ROOT
     });
+    expect(calls.find(call => call.path.endsWith("files.info"))).toMatchObject({ method: "GET", search: "?file=F12345678",
+      contentType: null, body: undefined, authorization: `Bearer ${BOT_TOKEN}` });
+    expect(calls.find(call => call.path.endsWith("files.getUploadURLExternal"))).toMatchObject({ method: "POST",
+      contentType: "application/json", body: { filename: "a.txt", length: 5 } });
     expect(calls.find((call) => call.path === "/upload/one")?.authorization).toBeNull();
     expect(calls.find((call) => call.path === "/files/a.txt")?.authorization).toBe(`Bearer ${BOT_TOKEN}`);
   });

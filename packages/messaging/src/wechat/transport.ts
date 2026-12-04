@@ -21,7 +21,7 @@ import type {
 } from "./model.js";
 import { normalizeWeChatUpdates } from "./normalize.js";
 import { decodeWeChatSilk, type WeChatVoiceDecoderOptions } from "./silk.js";
-import { filterWeChatMarkdown, splitWeChatText, WECHAT_MAXIMUM_TEXT_POINTS } from "./text.js";
+import { filterWeChatMarkdown, WECHAT_MAXIMUM_TEXT_POINTS } from "./text.js";
 
 const TRANSIENT_MEDIA_TTL_MS = 5 * 60_000;
 const TRANSIENT_MEDIA_LIMIT = 2_048;
@@ -178,7 +178,7 @@ export class WeChatTransport {
     this.#assertAddress(input.address);
     const context = requiredContext(input.context);
     const visible = filterWeChatMarkdown(input.text).trim() || EMPTY_TEXT;
-    if (splitWeChatText(visible).length !== 1) throw weChatInvalid("WeChat text delivery must contain one 3500-character part.");
+    if (Array.from(visible).length > WECHAT_MAXIMUM_TEXT_POINTS) throw weChatInvalid("WeChat text delivery must contain one 3500-character part.");
     input.assertCurrent?.();
     await this.#api.sendText({ peerId: input.address.providerConversationId, text: visible, context, signal: input.signal ?? new AbortController().signal });
     this.#assertOpen();
