@@ -64,8 +64,7 @@ export function requestDesktopQuitHandoff(
       try {
         options.onWillQuit?.();
       } catch {
-        // The global will-quit disposer is held back while this handoff is
-        // pending, so cancelling here leaves the main process recoverable.
+        // The committed quit owns process-wide teardown after this handoff.
         event.preventDefault();
         settle(false);
         return;

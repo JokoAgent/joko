@@ -1190,7 +1190,6 @@ if (!app.requestSingleInstanceLock()) {
     mainWindowCloseController?.cancelPending();
     quitting = true;
     desktopRemoteDesktopViewerPrewarm.cancel();
-    desktopRemoteDesktopViewers.dispose();
     // Route authority ends at quit admission, before renderer beforeunload can
     // delay or cancel the later managed-runtime handoff.
     desktopDevicePeerAgentLifecycle?.setConnection(undefined);
@@ -1246,7 +1245,10 @@ if (!app.requestSingleInstanceLock()) {
       if (observe) recordPackagedSmokeLateNativePhase("late_native_blur_returned");
     });
   });
-  app.on("will-quit", () => {
+  // The renderer and an update handoff may both cancel quit. Keep reusable
+  // Desktop hosts and window ownership alive through those attempts.
+  app.once("quit", () => {
+    desktopRemoteDesktopViewers.dispose();
     dedicatedHardwareTaskFocusFence.clear();
     dedicatedHardwareActions?.cancelAll("suspended");
     dedicatedHardwareActions = undefined;
@@ -1302,15 +1304,12 @@ if (!app.requestSingleInstanceLock()) {
     desktopAttentionBadgeController?.dispose();
     desktopAttentionBadgeController = undefined;
     desktopNotifications.dispose();
-    // Channel relaunch and native install listeners must observe the actual
-    // quit handoff before updater disposal can revoke their listeners.
+    // Let a channel relaunch or native install complete its own exit handoff.
     if (!desktopUpdateChannelQuitHandoffPending && !desktopUpdateNativeInstallQuitHandoffPending) {
       disposeDesktopUpdateLifecycle();
     }
+    desktopLinkspan.dispose();
   });
-  // Both a renderer and the update handoff can prevent quit. Keep the native
-  // connection host usable if either leaves this process running.
-  app.once("quit", () => desktopLinkspan.dispose());
 
   // Do not top-level await Electron readiness from the ESM entry module. On
   // some packaged hosts Electron waits for entry-module evaluation before it
@@ -8740,7 +8739,7 @@ function installMicrophoneLifecycle(): void {
   const onLockScreen = (): void => broadcast("screen-lock");
   powerMonitor.on("suspend", onSuspend);
   powerMonitor.on("lock-screen", onLockScreen);
-  app.once("will-quit", () => {
+  app.once("quit", () => {
     powerMonitor.removeListener("suspend", onSuspend);
     powerMonitor.removeListener("lock-screen", onLockScreen);
     microphoneLifecycleInstalled = false;
@@ -8754,7 +8753,7 @@ function installProviderModelPowerLifecycle(): void {
   const onUnlock = (): void => providerModelRefreshHostLifecycle.screenUnlocked();
   powerMonitor.on("resume", onResume);
   powerMonitor.on("unlock-screen", onUnlock);
-  app.once("will-quit", () => {
+  app.once("quit", () => {
     powerMonitor.removeListener("resume", onResume);
     powerMonitor.removeListener("unlock-screen", onUnlock);
     providerModelPowerLifecycleInstalled = false;
