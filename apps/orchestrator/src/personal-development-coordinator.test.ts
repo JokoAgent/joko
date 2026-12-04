@@ -107,13 +107,57 @@ describe("personal development Session authority", () => {
     expect(f.adapter.observedPurpose).toMatchObject({ phase: "creating", merge: { id: "merge-source", leaseId: "merge-lease-1" } });
     expect(f.coordinator.snapshot().mergeSessions).toMatchObject([{ sessionId, status: "editing" }]);
     expect(f.coordinator.busy()).toBe(true); expect(f.owner.mergeAdoptedWithRetiredWriter).toBe(false);
+    let releaseAdoption!: () => void;
+    const adoption = new Promise<void>(resolve => { releaseAdoption = resolve; });
+    const originalMerge = f.owner.mergeSource.bind(f.owner);
+    const merge = vi.spyOn(f.owner, "mergeSource").mockImplementation(async input => {
+      if (input.action === "adopt") await adoption;
+      return originalMerge(input);
+    });
     f.adapter.finish();
+    try {
+      await eventually(() => merge.mock.calls.some(([input]) => input.action === "adopt"));
+      expect(() => f.coordinator.mergeSource({ operationId: "overlapping-cancel", action: "cancel" })).toThrow(expect.objectContaining({ code: "BUSY" }));
+      expect(f.coordinator.snapshot().mergeSessions?.[0]?.status).toBe("retired");
+    } finally { releaseAdoption(); }
     await eventually(() => f.owner.mergeAdoptedWithRetiredWriter);
     await eventually(() => f.store.getSession(sessionId).descriptor.archived);
     expect(f.adapter.closed).toContain(sessionId); expect(f.terminalClosures).toContain(sessionId);
     expect(readPersonalDevelopmentPurpose(f.store, sessionId)?.editing).toBe("ended");
     expect(f.owner.state.merge?.status).toBe("adopted");
     expect(f.coordinator.mergeSource({ operationId: "merge-source", action: "start", targetId: "route-target" })).toBe("merge-source");
+  });
+
+  it.each(["archive", "delete"] as const)("keeps a %s merge editor retired when adoption conflicts", { timeout: 35_000 }, async disposition => {
+    const f = await fixture();
+    const candidate = join(f.root, "personal", "merge-candidate");
+    await git(join(f.root, "personal", "source"), ["worktree", "add", "--detach", candidate, "HEAD"]);
+    f.owner.mergeCandidate = candidate;
+    f.coordinator.mergeSource({ operationId: "merge-with-conflict", action: "start", targetId: "route-target" });
+    await eventually(() => f.adapter.context !== undefined);
+    const sessionId = f.adapter.context!.sessionId, operationId = `close-merge-${disposition}`;
+    let cleanup = f.store.prepareSessionLifecycleCleanup({ operationId, sessionId, disposition, deleteNativeSession: disposition === "delete" });
+    await f.host.prepareSessionLifecycleClose(sessionId, disposition);
+    await f.host.closeIfActive(sessionId);
+    cleanup = f.store.advanceSessionLifecycleCleanup({ operationId, phase: "close" });
+    if (!cleanup.nativeCompleted) {
+      await f.host.deleteNativeSession(sessionId, operationId);
+      cleanup = f.store.advanceSessionLifecycleCleanup({ operationId, phase: "native" });
+    }
+    await f.coordinator.settleSessionLifecycle(cleanup);
+    f.store.finalizeSessionLifecycleCleanup({ operationId });
+    const retired = f.owner.state.merge?.resolution;
+    const originalMerge = f.owner.mergeSource.bind(f.owner);
+    vi.spyOn(f.owner, "mergeSource").mockImplementation(async input => {
+      if (input.action === "adopt") throw new PersonalDevelopmentError("CONFLICT");
+      return originalMerge(input);
+    });
+    f.coordinator.mergeSource({ operationId: "conflicting-adoption", action: "adopt" });
+    await eventually(() => f.coordinator.snapshot().mergeOperations?.find(operation => operation.id === "conflicting-adoption")?.status === "failed");
+    expect(f.owner.state.merge?.resolution).toEqual({ ...retired, status: "retired" });
+    expect(f.coordinator.snapshot().mergeSessions?.[0]).toMatchObject({ sessionId, status: "retired" });
+    expect(readPersonalDevelopmentPurpose(f.store, sessionId)?.editing).toBe("ended");
+    expect(f.coordinator.busy()).toBe(false);
   });
 
   it("ends an adopted task whose dependency preparation failed before the package published a task", { timeout: 30_000 }, async () => {
