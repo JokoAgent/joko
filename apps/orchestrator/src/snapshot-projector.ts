@@ -119,7 +119,7 @@ export interface SnapshotProjectorOptions {
   readonly timelinePageSize?: number;
   /** Private service lanes are opened explicitly by their owning product surface. */
   readonly hideSessionFromCatalog?: (sessionId: string) => boolean;
-  readonly hideTargetFromCatalog?: (targetId: string) => boolean;
+  readonly hideTargetFromCatalog?: (target: StoredTarget) => boolean;
   /** Optional live Provider/auth projection. Built-in models remain durable Backend inventory. */
   readonly providerCatalog?: () => readonly SnapshotProviderCatalogEntry[];
   /** Adapter-composition defaults used only when a current native observation omits them. */
@@ -309,7 +309,7 @@ export class SnapshotProjector {
 
   private catalogBase(base: OperationalSnapshot): OperationalSnapshot {
     return { ...base, sessions: base.sessions.filter(session => session.descriptor.hidden !== true && this.options.hideSessionFromCatalog?.(session.descriptor.id) !== true),
-      targets: base.targets.filter(target => !isTargetDeleted(target) && this.options.hideTargetFromCatalog?.(target.descriptor.id) !== true) };
+      targets: base.targets.filter(target => !isTargetDeleted(target) && this.options.hideTargetFromCatalog?.(target) !== true) };
   }
 
   projectOwnerSnapshot(): Snapshot {
@@ -320,7 +320,7 @@ export class SnapshotProjector {
       const base = this.catalogBase(store.getSnapshot(createdAt));
       const hiddenReferences = new Set([
         ...store.listSessions({ includeArchived: true }).filter(session => session.descriptor.hidden === true || this.options.hideSessionFromCatalog?.(session.descriptor.id) === true).map(session => session.descriptor.id),
-        ...store.listTargets().filter(target => this.options.hideTargetFromCatalog?.(target.descriptor.id) === true).map(target => target.descriptor.id)
+        ...store.listTargets().filter(target => this.options.hideTargetFromCatalog?.(target) === true).map(target => target.descriptor.id)
       ]);
       const visibleSessionIds = new Set(base.sessions.map((session) => session.descriptor.id));
       const runs = scanStorePages((offset, limit) => store.listRuns({ limit, offset }))

@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 
 import type { PermissionMode } from "@joko/core";
 import { PersonalDevelopmentError, type DevelopmentChannel, type DevelopmentOperationResult, type DevelopmentState, type PersonalDevelopmentOwner } from "@joko/personal-development";
-import { operationBodyHash, type OperationalStore, type SessionLifecycleCleanupRecord } from "@joko/store";
+import { isTargetDeleted, operationBodyHash, type OperationalStore, type SessionLifecycleCleanupRecord } from "@joko/store";
 
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import type { DevelopmentDoctorEnvironment, DevelopmentDoctorRun } from "./personal-development-doctor-types.js";
@@ -239,9 +239,11 @@ export class PersonalDevelopmentCoordinator {
       }
     };
     const existing = this.#store.listTargets(backendId).find(target => target.descriptor.id === initial.sourceTargetId);
+    const metadata = existing?.metadata as { kind?: string; ownerId?: string } | null | undefined;
     if (existing === undefined) await this.#host.registerTarget({ id: initial.sourceTargetId, backendId, displayName: "Personal source", workspaceRoot: this.sourceRoot, managed: true, trusted: true },
       { kind: "personal_development", ownerId: this.ownerId });
-    else if (!existing.descriptor.trusted || !existing.descriptor.managed || existing.descriptor.remoteWorkspace !== undefined
+    else if (isTargetDeleted(existing) || metadata?.kind !== "personal_development" || metadata.ownerId !== this.ownerId
+      || !existing.descriptor.trusted || !existing.descriptor.managed || existing.descriptor.remoteWorkspace !== undefined
       || resolve(existing.descriptor.workspaceRoot) !== resolve(this.sourceRoot)) throw new PersonalDevelopmentError("OWNER_CHANGED");
     assertScope(); const target = this.#store.getTarget(initial.sourceTargetId);
     const input = initial.input;

@@ -54,12 +54,23 @@ export class PersonalDevelopmentMergeCoordinator {
     for (const operation of this.operations()) if (operation.status === "running") this.#save("merge-operation", operation.id,
       { ...operation, status: "unknown", stage: "recovery-required", error: "PROCESS_UNKNOWN" });
     for (const session of this.sessions()) if (session.status !== "ended" && session.status !== "retired") {
+      if (this.#neverStartedCreation(session)) {
+        this.#save("merge", session.mergeId, { ...session, status: "retired" });
+        continue;
+      }
       if (session.sessionId !== undefined) {
         const purpose = readPersonalDevelopmentPurpose(this.options.store, session.sessionId);
         if (purpose?.merge?.id === session.mergeId) savePersonalDevelopmentPurpose(this.options.store, { ...purpose, editing: "unknown" });
       }
       this.#save("merge", session.mergeId, { ...session, status: "unknown" });
     }
+  }
+  #neverStartedCreation(session: PersonalMergeSession): boolean {
+    const merge = this.options.owner.snapshot().merge;
+    const resolution = merge?.id === session.mergeId ? merge.resolution : undefined;
+    return session.sessionId === undefined && session.leaseId === undefined
+      && this.options.store.findOperation(session.creationOperationId) === undefined
+      && (resolution === undefined || resolution.status === "retired");
   }
   busy(): boolean { return this.sessions().some(item => ["creating", "editing", "ending", "unknown"].includes(item.status)); }
   run(input: { readonly action: "start" | "resolve" | "adopt" | "cancel"; readonly targetId?: string; readonly operationId: string }): string {
@@ -188,6 +199,10 @@ export class PersonalDevelopmentMergeCoordinator {
         prompt: { text: "Resolve the existing source merge conflicts, preserve the personal changes and upstream fixes, verify the resolution, and explain the result. Do not restart the merge or create a commit.", images: [], files: [], mentions: [], disposition: "prompt" } });
       this.#save("merge", mergeId, { ...intent, sessionId: result.value.sessionId, status: "editing" });
     } catch (error) {
+      if (this.#neverStartedCreation(intent)) {
+        this.#save("merge", mergeId, { ...intent, status: "retired" });
+        throw error instanceof PersonalDevelopmentError ? error : new PersonalDevelopmentError("COMMAND_FAILED");
+      }
       if (intent.sessionId !== undefined && this.options.host.isPrivateSessionCreationClosed(creationOperationId, intent.sessionId)) {
         const resolution = this.options.owner.snapshot().merge?.resolution;
         const leaseId = intent.leaseId ?? (resolution?.sessionId === intent.sessionId ? resolution.leaseId : undefined);

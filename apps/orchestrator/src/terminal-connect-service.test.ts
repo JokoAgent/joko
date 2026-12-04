@@ -14,6 +14,19 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
 describe("TerminalService authority and volatile transport", () => {
+  it("checks task read and mutation authority before accessing the terminal provider", async () => {
+    const authorizeSession = vi.fn((_context: HandlerContext, _sessionId: string, mutate: boolean) => {
+      throw new ConnectError("Task is private.", mutate ? Code.FailedPrecondition : Code.PermissionDenied);
+    });
+    const f = await fixture({ authorizeSession });
+    await expect(f.service.getTerminalCapabilities(create(contract.GetTerminalCapabilitiesRequestSchema, { sessionId: "task" }), f.context))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(f.service.createTerminal(create(contract.CreateTerminalRequestSchema, { sessionId: "task", requestId: "private", initialPalette: palette }), f.context))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(authorizeSession.mock.calls.map(([, id, mutate]) => [id, mutate])).toEqual([["task", false], ["task", true]]);
+    expect(f.spawn).not.toHaveBeenCalled();
+  });
+
   it("rechecks task policy after remote preparation and before launching the interactive shell", async () => {
     let ready!: (path: string) => void;
     const directory = vi.fn(async (root: string) => root).mockImplementationOnce(async () => new Promise<string>((resolve) => { ready = resolve; }));
@@ -414,6 +427,7 @@ async function claimControlView(
 }
 
 async function fixture(options: Pick<TerminalProviderOptions, "resolveRemoteRuntime"> & {
+  readonly authorizeSession?: (context: HandlerContext, sessionId: string, mutate: boolean) => void;
   readonly isSessionMutationBlocked?: (sessionId: string) => boolean;
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), "joko-terminal-service-"));
@@ -425,7 +439,7 @@ async function fixture(options: Pick<TerminalProviderOptions, "resolveRemoteRunt
     pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
   const ptys: FakePty[] = [];
   const spawn = vi.fn<NonNullable<ConstructorParameters<typeof TerminalProvider>[0]>["spawn"] & {}>(() => { const pty = new FakePty(); ptys.push(pty); return pty; });
-  const { isSessionMutationBlocked, ...providerOptions } = options;
+  const { authorizeSession, isSessionMutationBlocked, ...providerOptions } = options;
   const provider = new TerminalProvider({ ...providerOptions, spawn, shells: async () => [{ id: "test-shell", label: "Test shell", executable: process.execPath, args: [], isDefault: true }] });
   const listeners = new Set<() => void>();
   let authorized = true;
@@ -433,6 +447,7 @@ async function fixture(options: Pick<TerminalProviderOptions, "resolveRemoteRunt
   const service = createTerminalConnectService({ terminals: provider, store, effectiveTarget: () => ({ workspaceRoot: effectiveRoot }),
     authenticate: (context) => { if (!authorized) throw new ConnectError("Connection revoked.", Code.Unauthenticated); return { id: (context as HandlerContext & { connectionId?: string }).connectionId ?? "connection" }; },
     onRevoked: (_id, listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    ...(authorizeSession === undefined ? {} : { authorizeSession }),
     ...(isSessionMutationBlocked === undefined ? {} : { isSessionMutationBlocked }) });
   cleanups.push(async () => { await provider.dispose(); store.close(); await rm(root, { recursive: true, force: true }); });
   return { root, store, ptys, spawn, provider, service, listeners, scope: { sessionId: "task", targetId: "target", workspaceRoot: root },

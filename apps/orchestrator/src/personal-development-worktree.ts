@@ -24,7 +24,8 @@ export function createPersonalDevelopmentWorktreeAuthority(options: {
   readonly ownerId: string;
   readonly sourceRoot: string;
 }): DevelopmentWorktreeAuthority {
-  const current = (lease: Pick<DevelopmentWorktreeLease, "taskId" | "sessionId" | "leaseId">, requireActive = true) => {
+  type WorktreeIdentity = Pick<DevelopmentWorktreeLease, "taskId" | "sessionId" | "leaseId">;
+  const boundOwner = (lease: WorktreeIdentity) => {
     const purpose = readPersonalDevelopmentPurpose(options.store, lease.sessionId);
     const session = options.store.getSession(lease.sessionId);
     const binding = session.descriptor.worktree;
@@ -37,14 +38,20 @@ export function createPersonalDevelopmentWorktreeAuthority(options: {
       || purpose.targetRevision !== target.revision.toString() || !target.descriptor.trusted
       || target.descriptor.remoteWorkspace !== undefined || resolve(target.descriptor.workspaceRoot) !== resolve(options.sourceRoot)
       || purpose.backendId !== session.descriptor.backendId
-      || options.store.getBackend(purpose.backendId).descriptor.instanceGeneration !== purpose.backendGeneration
       || purpose.binding.opaqueRef !== session.descriptor.binding.opaqueRef
       || purpose.binding.nativeSessionId !== session.descriptor.binding.nativeSessionId
-      || session.descriptor.binding.generation < purpose.binding.generation
-      || requireActive && options.worktrees.activeWorkspacePath(lease.sessionId, binding) === undefined) {
+      || session.descriptor.binding.generation < purpose.binding.generation) {
       throw new PersonalDevelopmentError("OWNER_CHANGED");
     }
-    return { purpose, session, binding };
+    return { purpose, binding };
+  };
+  const current = (lease: WorktreeIdentity, requireActive = true) => {
+    const owner = boundOwner(lease);
+    if (options.store.getBackend(owner.purpose.backendId).descriptor.instanceGeneration !== owner.purpose.backendGeneration
+      || requireActive && options.worktrees.activeWorkspacePath(lease.sessionId, owner.binding) === undefined) {
+      throw new PersonalDevelopmentError("OWNER_CHANGED");
+    }
+    return owner;
   };
   const assertCurrent = async (lease: DevelopmentWorktreeLease): Promise<void> => {
     const { binding } = current(lease);
@@ -118,7 +125,10 @@ export function createPersonalDevelopmentWorktreeAuthority(options: {
       let unknown = false;
       for (const record of sourceUses().filter(value => value.operationId === input.operationId)) {
         try {
-          const { binding } = current(record.lease, false);
+          if (input.commandIds.length === 0) return "unknown";
+          // The supervisor verified the original command's retirement. Its
+          // source-use receipt still belongs to that checkout across a Backend restart.
+          const { binding } = boundOwner(record.lease);
           if (!samePath(binding.path, record.lease.path) || binding.branch !== record.lease.branch || binding.sourceCommit !== record.lease.baseCommit) {
             throw new PersonalDevelopmentError("OWNER_CHANGED");
           }

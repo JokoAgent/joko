@@ -116,7 +116,7 @@ import type {
 } from "@joko/store";
 import type { PendingRuntimeHandoff, RuntimeHandoffSource } from "@joko/store";
 import type { ImportProbeAction } from "@joko/agent-import";
-import { assertPersonalDevelopmentInput, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
+import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { buildSessionHandoffText, sessionHandoffMessages } from "./session-handoff-text.js";
 import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
 import { boundOneShotScheduleProvider, scheduleNativeSubscriptionKey } from "./schedule-extensions.js";
@@ -2247,8 +2247,9 @@ export class SessionHost {
       || input.catalogImport !== undefined || input.nativeStart !== undefined && (input.nativeStart.kind !== "new" || input.nativeStart.parentNativeReference !== undefined))) {
       throw new StoreError("A model group can only be used for a fresh ordinary task.");
     }
-    if (input.reuseProvisionalSessionId !== undefined) return this.adoptProvisionalSession(input);
     const target = this.#store.getTarget(input.targetId);
+    if (isPersonalDevelopmentTarget(target)) throw new AuthorizationError("Create this task through Personal Development.");
+    if (input.reuseProvisionalSessionId !== undefined) return this.adoptProvisionalSession(input);
     if (input.nativeStart?.kind !== "attach" && input.taskModelGroup === undefined) {
       this.validateFastSelection(
         input.historyFork?.backendId ?? target.descriptor.backendId,

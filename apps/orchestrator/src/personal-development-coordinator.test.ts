@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 
 import type { AdapterContext, CreateNativeSessionInput, NativeSessionBinding, PromptInput } from "@joko/core";
 import { PersonalDevelopmentError, type DevelopmentOperationResult, type DevelopmentState, type DevelopmentTask, type DevelopmentWorktreeAuthority, type PersonalDevelopmentOwner } from "@joko/personal-development";
-import { OperationalStore } from "@joko/store";
+import { AuthorizationError, OperationalStore } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { acquireWorktreeSourceUse, releaseRetiredWorktreeSourceUse, type WorktreeSourceUseReceipt } from "@joko/worktree";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
@@ -25,6 +25,18 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
 describe("personal development Session authority", () => {
+  it("reserves managed source targets for the Personal Development owner", async () => {
+    const f = await fixture();
+    const ordinary = f.store.getTarget("route-target").descriptor;
+    await f.host.registerTarget({ ...ordinary, id: "personal-source", managed: true }, {
+      kind: "personal_development", ownerId: personalDevelopmentOwnerIdentity(join(f.root, "personal"))
+    });
+    const connection = f.store.createConnection({ id: "paired-owner", name: "Paired owner", authKeyDigest: "paired-owner-digest" });
+    await expect(f.host.createSession({ operationId: "ordinary-create", connection, targetId: "personal-source",
+      title: "Ordinary task", permissionMode: "ask", fastMode: false, planMode: false })).rejects.toBeInstanceOf(AuthorizationError);
+    expect(f.store.listSessions({ targetId: "personal-source" })).toEqual([]);
+  });
+
   it("persists purpose before native creation, queues only after preparation, and captures only after exact writer retirement", { timeout: 40_000 }, async () => {
     const f = await fixture();
     const admitted = await f.coordinator.startTask(start());
@@ -151,8 +163,15 @@ describe("personal development Session authority", () => {
     const directory = join(f.root, "worktrees", "source-uses", lease.leaseId), ownFile = join(directory, `${retained.receipt.id}.json`);
     await expect(lstat(ownFile)).resolves.toBeDefined();
     expect(JSON.parse(await readFile(ownFile, "utf8"))).toEqual(retained.receipt);
+    const backend = f.store.getBackend(f.adapter.id).descriptor;
+    const reservation = f.store.reserveBackendInstanceGeneration({ backendId: backend.id, adapterKind: backend.adapterKind });
+    f.store.publishBackendInstanceDescriptor({ descriptor: { ...backend, instanceGeneration: reservation.generation },
+      expectedCurrentGeneration: backend.instanceGeneration });
+    expect(f.store.getBackend(backend.id).descriptor.instanceGeneration).toBeGreaterThan(backend.instanceGeneration);
     const restarted = createPersonalDevelopmentWorktreeAuthority({ store: f.store, worktrees: f.worktrees,
       ownerId: personalDevelopmentOwnerIdentity(join(f.root, "personal")), sourceRoot: join(f.root, "personal", "source") });
+    await expect(restarted.assertCurrent(lease)).rejects.toMatchObject({ code: "OWNER_CHANGED" });
+    expect(await restarted.reconcileRetiredUses({ operationId: "unknown-source-command", commandIds: [] })).toBe("unknown");
     expect(await restarted.reconcileRetiredUses({ operationId: "another-command", commandIds: ["known-command"] })).toBe("retired");
     await expect(lstat(ownFile)).resolves.toBeDefined();
     await expect(releaseRetiredWorktreeSourceUse({ ...foreign.receipt!, ownerId: retained.receipt.ownerId })).rejects.toMatchObject({ code: "SESSION_CONFLICT" });
@@ -193,6 +212,26 @@ describe("personal development Session authority", () => {
     f.coordinator.mergeSource({ operationId: "cancel-unknown-merge", action: "cancel" });
     await eventually(() => f.coordinator.snapshot().mergeOperations?.some(operation => operation.id === "cancel-unknown-merge" && operation.status === "unknown") ?? false);
     expect(f.owner.state.merge?.status).toBe("conflict"); expect(f.adapter.closed).toEqual([]);
+  });
+
+  it("keeps a failed pre-creation merge available for a fresh resolution", { timeout: 30_000 }, async () => {
+    const f = await fixture();
+    const candidate = join(f.root, "personal", "merge-candidate");
+    await git(join(f.root, "personal", "source"), ["worktree", "add", "--detach", candidate, "HEAD"]);
+    f.owner.mergeCandidate = candidate;
+    vi.spyOn(f.host, "registerTarget").mockRejectedValueOnce(new PersonalDevelopmentError("OWNER_CHANGED"));
+    f.coordinator.mergeSource({ operationId: "before-merge-session", action: "start", targetId: "route-target" });
+    await eventually(() => f.coordinator.snapshot().mergeOperations?.find(operation => operation.id === "before-merge-session")?.status === "failed");
+    const intent = f.coordinator.snapshot().mergeSessions?.[0];
+    expect(intent).toMatchObject({ status: "retired" });
+    expect(intent?.sessionId).toBeUndefined();
+    expect(f.owner.state.merge?.resolution).toBeUndefined();
+    expect(f.coordinator.busy()).toBe(false);
+
+    f.coordinator.mergeSource({ operationId: "resolve-original-candidate", action: "resolve", targetId: "route-target" });
+    await eventually(() => f.coordinator.snapshot().mergeSessions?.[0]?.status === "editing");
+    expect(f.owner.state.merge?.candidate).toBe(candidate);
+    expect(f.owner.state.merge?.resolution?.status).toBe("active");
   });
 
   it.each(["archive", "delete"] as const)("preserves the original %s lifecycle while ending the exact personal task", { timeout: 30_000 }, async disposition => {
