@@ -422,10 +422,12 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: pnpm --filter @joko/web --filter @joko/mobile -r --no-bail exec vitest run --reporter=verbose partner-network-outbox.test.ts partner-network-entry-journal.test.ts PartnerNetwork.test.tsx MobilePartnerNetworkScreen.test.tsx mobile-automation-authoring.test.ts DesktopVoiceConversation.lifecycle.test.tsx 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/conversation-and-schedule.log"
-      - name: Check Partner import files while a source editor is saving
+      - name: Check Partner import file edits and deletion recovery
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/agent-import exec vitest run --reporter=verbose src/files.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/import-files.log"
+        run: |
+          pnpm --filter @joko/agent-import exec vitest run --reporter=verbose src/files.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/import-files.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-import-manager.test.ts -t 'serializes import deletion|keeps imported tools on the local home'
       - name: Check model catalog pagination and withdrawal reviews
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
