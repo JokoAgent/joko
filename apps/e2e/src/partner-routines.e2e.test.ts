@@ -53,8 +53,8 @@ it("runs a durable Partner timer without a UI, hides its backing automation and 
   const snapshot = await clients.event.getSnapshot({ scope: create(SnapshotScopeSchema, { kind: { case: "owner", value: {} } }) });
   expect(snapshot.snapshot?.schedules.some(schedule => schedule.scheduleId === backingId)).toBe(false);
   await expect(fixture.anonymous.partnerRoutine.listPartnerRoutines({ partnerId: partner.partnerId })).rejects.toMatchObject({ code: Code.Unauthenticated });
-  const persisted = new PartnerRoutineStore(join(root, "data", "partner-routines"), fixture.application.store);
-  expect(JSON.stringify([await persisted.load(), persisted.history(routine.id, 0, 100)])).not.toContain(paired.authKey);
+  const persistedStore = new PartnerRoutineStore(join(root, "data", "partner-routines"), fixture.application.store);
+  expect(JSON.stringify([await persistedStore.load(), persistedStore.history(routine.id, 0, 100)])).not.toContain(paired.authKey);
   const disabled = (await clients.partnerRoutine.savePartnerRoutine({ ...save, intent: { case: "routineId", value: routine.id }, expectedRevision: routine.revision, definition: { ...save.definition, enabled: false } })).routine!;
   const requestId = "routine-product-retired";
   expect((await clients.partnerRoutine.retirePartnerRoutineCreation({ partnerId: partner.partnerId, requestId })).retired).toBe(true);
