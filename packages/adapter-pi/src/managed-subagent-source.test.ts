@@ -378,6 +378,41 @@ describe("managed Pi subagent extension", () => {
     expect(MANAGED_SUBAGENT_ACTIVITY_MARKER).toBe("__jokoSubagentActivity");
   });
 
+  it("hydrates a requested durable job before the startup scan and retains it during pruning", async () => {
+    const jobs = new Map<string, { id: string; status: string; durable?: { runDirectory: string; createdAt: number } }>();
+    jobs.set("active-visible-job", { id: "active-visible-job", status: "running" });
+    const taskId = "original:worker", sessionId = "original-session", generation = 2;
+    const runDirectory = join(process.cwd(), randomUUID());
+    const snapshot = { config: { productGeneration: generation }, status: { taskId, state: "completed", createdAt: 1 } };
+    const resume = async (_pi: unknown, job: { id: string }, message: string) => {
+      expect(job.id).toBe(taskId);
+      expect(message).toBe("Continue the saved job");
+    };
+    const helpers = ["discoverDurableJobs", "pruneJobs"].map(name => {
+      const start = MANAGED_SUBAGENT_SOURCE.indexOf(`function ${name}(`);
+      return MANAGED_SUBAGENT_SOURCE.slice(start, MANAGED_SUBAGENT_SOURCE.indexOf("\n\nfunction ", start));
+    }).join("\n");
+    const start = MANAGED_SUBAGENT_SOURCE.indexOf("  pi.registerCommand(CONTROL_COMMAND_NAME,");
+    const register = MANAGED_SUBAGENT_SOURCE.slice(start, MANAGED_SUBAGENT_SOURCE.indexOf("\n  });", start) + "\n  });".length);
+    const locals = {
+      pi: { registerCommand: (_name: string, command: { handler: (args: string, context: unknown) => Promise<void> }) => command.handler },
+      CONTROL_COMMAND_NAME: MANAGED_SUBAGENT_CONTROL_COMMAND_NAME, jobs, productSessionId: sessionId, productGeneration: generation,
+      ensureDurableRoot: () => dirname(runDirectory), readdirSync: () => [{ name: basename(runDirectory), isDirectory: () => true, isSymbolicLink: () => false }],
+      join, isContained: () => true, durableStatusOf: () => snapshot,
+      durableJobFromSnapshot: () => ({ id: taskId, status: "completed", durable: { runDirectory, createdAt: 1 } }),
+      reconcileDurableStatus: () => snapshot, applyDurableSnapshot: () => undefined, publishActivity: () => undefined,
+      MAX_RECENT_JOBS: 1, stopDurableObserver: () => undefined, controlText: (value: string) => value, resumeJob: resume
+    };
+    // Keep the actual captured command, discovery, and pruning code, with only disk reads replaced.
+    const run = Function(...Object.keys(locals), helpers + "\nreturn " + register.trim())(...Object.values(locals)) as
+      (args: string, context: unknown) => Promise<void>;
+    const payload = Buffer.from(JSON.stringify({ sessionId, generation, taskId, action: "resume", message: "Continue the saved job" })).toString("base64url");
+    const responses: string[] = [];
+    await run(payload, { ui: { notify: (message: string) => responses.push(message) } });
+    expect([...jobs.keys()]).toEqual(["active-visible-job", taskId]);
+    expect(responses).toEqual([`joko:background-control-complete:resume:${taskId}`]);
+  });
+
   it("loads the managed child extension without exposing another child-launch tool at its enforced depth", () => {
     const entryStart = MANAGED_SUBAGENT_SOURCE.indexOf("export default function jokoManagedSubagent(pi) {");
     const depthStart = MANAGED_SUBAGENT_SOURCE.indexOf("function readDepth()");

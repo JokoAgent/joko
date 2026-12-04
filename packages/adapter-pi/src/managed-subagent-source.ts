@@ -1166,7 +1166,7 @@ function durableJobFromSnapshot(runDirectory, snapshot) {
   return job;
 }
 
-function discoverDurableJobs(pi) {
+function discoverDurableJobs(pi, taskId) {
   let sessionDirectory;
   try { sessionDirectory = ensureDurableRoot(); }
   catch { return; }
@@ -1177,6 +1177,7 @@ function discoverDurableJobs(pi) {
     if (!isContained(sessionDirectory, runDirectory)) continue;
     let snapshot;
     try { snapshot = durableStatusOf(runDirectory); } catch { continue; }
+    if (taskId !== undefined && snapshot.status.taskId !== taskId) continue;
     const current = jobs.get(snapshot.status.taskId);
     if (current && Number(current.durable && current.durable.createdAt || current.startedAt || 0) >= Number(snapshot.status.createdAt || 0)) continue;
     if (current) stopDurableObserver(current);
@@ -1186,7 +1187,7 @@ function discoverDurableJobs(pi) {
     publishActivity(pi, job, job.status, job.summary);
     if (!["completed", "failed", "aborted"].includes(job.status)) startDurableObserver(pi, job, undefined);
   }
-  pruneJobs();
+  pruneJobs(taskId);
 }
 
 function durableActiveRunCount() {
@@ -2542,13 +2543,15 @@ async function runOne(pi, job, onProgress, signal, ctx) {
   }
 }
 
-function pruneJobs() {
+function pruneJobs(preserveTaskId) {
   if (jobs.size <= MAX_RECENT_JOBS) return;
   for (const entry of jobs.entries()) {
     if (jobs.size <= MAX_RECENT_JOBS) return;
-    if (entry[1].status !== "queued" && entry[1].status !== "running") {
-      if (entry[1].controller) void closeController(entry[1].controller, "managed job history pruned");
-      jobs.delete(entry[0]);
+    const [taskId, job] = entry;
+    if (taskId !== preserveTaskId && ["completed", "failed", "aborted"].includes(job.status)) {
+      stopDurableObserver(job);
+      if (job.controller) void closeController(job.controller, "managed job history pruned");
+      jobs.delete(taskId);
     }
   }
 }
@@ -3040,6 +3043,7 @@ export default function jokoManagedSubagent(pi) {
   pi.registerCommand(COMMAND_NAME, {
     description: "Show managed background subagent activity",
     handler: async function (_args, ctx) {
+      discoverDurableJobs(pi);
       const active = Array.from(jobs.values()).filter(function (job) { return job.status === "queued" || job.status === "running"; });
       const text = active.length
         ? active.map(function (job) { return job.id + "  " + job.agent + "  " + job.status; }).join("\n")
@@ -3068,6 +3072,7 @@ export default function jokoManagedSubagent(pi) {
       if (payload.childId !== undefined && payload.childId !== taskId + ":child") {
         throw new Error("[MANAGED_TASK_OWNERSHIP] Managed child identity mismatch");
       }
+      if (!jobs.has(taskId)) discoverDurableJobs(pi, taskId);
       const job = jobs.get(taskId);
       if (!job) throw new Error("[MANAGED_TASK_UNKNOWN] Managed task does not exist in this session");
       if (job.durable) {
