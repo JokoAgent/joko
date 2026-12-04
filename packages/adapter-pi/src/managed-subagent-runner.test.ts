@@ -481,6 +481,7 @@ describe("managed detached subagent runner", () => {
   it("stops the child after transient auth failures exhaust the original relative lifetime", { timeout: 20_000 }, async () => {
     const fixture = await createRunnerFixture({
       settleDelayMs: 30_000,
+      settleOnAbort: false,
       nativeAuthRequired: true,
       refreshNativeAuth: false
     });
@@ -510,9 +511,22 @@ describe("managed detached subagent runner", () => {
         summary: "native credential lease was revoked"
       });
       await expect(readFile(join(fixture.childHome, "auth.json"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readdir(join(dirname(fixture.runDirectory), "slots"))).toEqual([]);
     } finally {
       await closeServer(server);
     }
+  });
+
+  it("releases a timed-out child that acknowledges abort but never settles", { timeout: 15_000 }, async () => {
+    const fixture = await createRunnerFixture({ settleDelayMs: 30_000, settleOnAbort: false });
+    const config = JSON.parse(await readFile(fixture.configPath, "utf8")) as Record<string, unknown>;
+    config["timeoutMs"] = 4_000;
+    await writeFile(fixture.configPath, JSON.stringify(config), { mode: 0o600 });
+    await runFixtureRunner(fixture);
+    await expect(waitForTerminalStatus(fixture.statusPath, 1_000)).resolves.toMatchObject({ state: "aborted", summary: "subagent timed out" });
+    const trace = (await readFile(fixture.childTracePath, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>);
+    expect(trace.filter(entry => entry["type"] === "command" && entry["command"] === "abort")).toHaveLength(1);
+    expect(await readdir(join(dirname(fixture.runDirectory), "slots"))).toEqual([]);
   });
 
   it("fails explicitly when a changed credential cannot be released before expiry", { timeout: 15_000 }, async () => {
