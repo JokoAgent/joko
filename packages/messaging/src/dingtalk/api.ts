@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { MessagingTransportError } from "../types.js";
+import { MessagingTransportError, type MessagingEffectCertainty } from "../types.js";
 
 const DEFAULT_API_BASE_URL = "https://api.dingtalk.com";
 const DEFAULT_OAPI_BASE_URL = "https://oapi.dingtalk.com";
@@ -114,7 +114,7 @@ export class DingTalkApi {
         }, { signal, effect: "unknown" });
         return providerMessageId(payload) ?? `dingtalk:${this.#idFactory()}`;
       } catch (error) {
-        if (!(error instanceof MessagingTransportError) || error.options.effect !== "none") throw error;
+        if (!(error instanceof MessagingTransportError) || error.code === "cancelled" || error.options.effect !== "none") throw error;
       }
     }
     const payload = await this.#sendProactive(target, "sampleText", { content: text }, signal);
@@ -327,8 +327,7 @@ export class DingTalkApi {
     signal: AbortSignal | undefined,
     effect: "none" | "unknown"
   ): Promise<Response> {
-    if (this.#closed) throw cancelled();
-    signal?.throwIfAborted();
+    if (this.#closed || signal?.aborted) throw cancelled();
     const controller = new AbortController();
     this.#active.add(controller);
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -337,7 +336,7 @@ export class DingTalkApi {
     try {
       return await this.#fetch(input, { ...init, signal: combined });
     } catch (error) {
-      if (signal?.aborted === true || this.#closed) throw cancelled();
+      if (signal?.aborted || this.#closed) throw cancelled(effect);
       throw new MessagingTransportError("network", "DingTalk network request failed.", {
         retryable: true,
         effect
@@ -600,6 +599,6 @@ function tooLarge(message: string): MessagingTransportError {
   return new MessagingTransportError("payload_too_large", message, { retryable: false, effect: "none" });
 }
 
-function cancelled(): MessagingTransportError {
-  return new MessagingTransportError("cancelled", "DingTalk request was cancelled.", { retryable: false, effect: "none" });
+function cancelled(effect: MessagingEffectCertainty = "none"): MessagingTransportError {
+  return new MessagingTransportError("cancelled", "DingTalk request was cancelled.", { retryable: false, effect });
 }

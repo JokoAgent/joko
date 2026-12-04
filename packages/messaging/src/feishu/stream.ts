@@ -260,7 +260,7 @@ function parseMessage(value: unknown, now: number): FeishuMessageEnvelope | null
     content: stringValue(message["content"]),
     senderOpenId,
     senderName: boundedText(stringValue(sender?.["sender_name"]), 128) || senderOpenId,
-    senderIsBot: sender?.["sender_type"] === "app",
+    senderIsBot: sender?.["sender_type"] !== "user",
     threadId: cleanId(message["thread_id"]) ?? null,
     parentId: cleanId(message["parent_id"]) ?? null,
     rootId: cleanId(message["root_id"]) ?? null,

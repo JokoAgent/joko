@@ -17,6 +17,8 @@ import { safeSlackText, SLACK_TEXT_LIMIT } from "./text.js";
 
 const SLACK_MAXIMUM_OUTBOUND_FILE_BYTES = 50 * 1024 * 1024;
 const SLACK_MAXIMUM_CARD_BUTTONS = 25;
+const SLACK_MAXIMUM_CARD_TEXT = 4_096;
+const SLACK_MAXIMUM_SECTION_TEXT = 3_000;
 const ACK_REACTION = "👀";
 
 export interface SlackTransportOptions extends SlackApiOptions {
@@ -210,8 +212,7 @@ export class SlackTransport {
   }): Promise<MessagingSendReceipt> {
     const { channelId, threadTs } = this.#assertAddress(input.address);
     const cardText = input.text.trim();
-    const text = safeSlackText(cardText);
-    if (text.length < 1 || text.length > SLACK_TEXT_LIMIT) throw invalid("Slack interaction text is invalid.");
+    if (cardText.length < 1 || cardText.length > SLACK_MAXIMUM_CARD_TEXT) throw invalid("Slack interaction text is invalid.");
     if (input.buttons.length < 1 || input.buttons.length > SLACK_MAXIMUM_CARD_BUTTONS) throw invalid("Slack interaction button count is invalid.");
     const buttons = input.buttons.map((button) => {
       const label = button.label.trim();
@@ -220,10 +221,20 @@ export class SlackTransport {
       if (actionValue.length < 1 || actionValue.length > 255 || /[\u0000-\u001f\u007f]/u.test(actionValue)) throw invalid("Slack interaction action is invalid.");
       return { type: "button", text: { type: "plain_text", text: label }, action_id: actionValue, value: actionValue };
     });
-    const blocks: unknown[] = [{ type: "section", text: { type: "plain_text", text: cardText } }];
+    const blocks: unknown[] = [];
+    let section = "";
+    for (const character of cardText) {
+      if (section.length + character.length > SLACK_MAXIMUM_SECTION_TEXT) {
+        blocks.push({ type: "section", text: { type: "plain_text", text: section } });
+        section = "";
+      }
+      section += character;
+    }
+    if (section !== "") blocks.push({ type: "section", text: { type: "plain_text", text: section } });
     for (let index = 0; index < buttons.length; index += 5) blocks.push({ type: "actions", elements: buttons.slice(index, index + 5) });
+    const text = safeSlackText(cardText);
     const providerMessageId = await this.#api.postMessage({
-      channelId, text, threadTs, blocks,
+      channelId, threadTs, blocks, ...(text.length <= SLACK_TEXT_LIMIT ? { text } : {}),
       ...(input.signal === undefined ? {} : { signal: input.signal })
     });
     return { providerMessageId, address: input.address };

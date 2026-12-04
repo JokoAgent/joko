@@ -1,3 +1,4 @@
+import { MAXIMUM_INBOUND_MESSAGE_ATTACHMENTS } from "../types.js";
 import type { FeishuInboundContent, FeishuInboundPart } from "./model.js";
 
 const EMPTY: FeishuInboundContent = Object.freeze({ text: "", attachments: [], unsupported: [] });
@@ -62,6 +63,7 @@ function parsePost(value: Readonly<Record<string, unknown>>): FeishuInboundConte
   if (title !== "") lines.push(title);
   const attachments: FeishuInboundPart[] = [];
   const unsupported: Array<{ readonly code: string; readonly label: string }> = [];
+  let attachmentsLimited = false;
   const content = Array.isArray(value["content"]) ? value["content"] : [];
   for (const paragraph of content) {
     if (!Array.isArray(paragraph)) continue;
@@ -74,7 +76,12 @@ function parsePost(value: Readonly<Record<string, unknown>>): FeishuInboundConte
         if (text !== "") parts.push(text);
       } else if (tag === "img") {
         const key = stringValue(rawNode["image_key"]);
-        if (key !== "") attachments.push({
+        if (key === "") continue;
+        if (attachments.length >= MAXIMUM_INBOUND_MESSAGE_ATTACHMENTS) {
+          attachmentsLimited = true;
+          continue;
+        }
+        attachments.push({
           kind: "image",
           providerKey: key,
           fileName: `${key}.image`,
@@ -87,6 +94,7 @@ function parsePost(value: Readonly<Record<string, unknown>>): FeishuInboundConte
     }
     if (parts.length > 0) lines.push(parts.join(""));
   }
+  if (attachmentsLimited) unsupported.push({ code: "attachment_limit", label: "Some Feishu attachments exceeded the per-message limit." });
   return { text: lines.join("\n").trim(), attachments, unsupported };
 }
 

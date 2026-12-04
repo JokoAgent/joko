@@ -647,6 +647,8 @@ jobs:
           pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/xlsx.test.ts
           pnpm --filter @joko/tool-lsp exec vitest run --reporter=verbose src/detection.test.ts
           pnpm --filter @joko/adapter-transcription-realtime exec vitest run --reporter=verbose src/provider.test.ts
+          pnpm --filter @joko/adapter-transcription-sauc exec vitest run --reporter=verbose src/provider.test.ts -t 'allocates PCM|fences late provider results'
+          pnpm --filter @joko/adapter-transcription-scribe exec vitest run --reporter=verbose src/provider.test.ts -t 'allocates replay storage|bounds recovery'
           pnpm --filter @joko/voice-input exec vitest run --reporter=verbose src/controller.test.ts
       - name: Recover terminal messaging progress from original delivery receipts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
@@ -655,7 +657,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/messaging-manager.test.ts
       - name: Drain accepted DingTalk, Feishu and WeCom callbacks before terminal disconnects
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/dingtalk/stream.test.ts src/feishu/api.test.ts src/feishu/stream.test.ts src/wecom/transport.test.ts
+        run: pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/dingtalk/api.test.ts src/dingtalk/stream.test.ts src/feishu/api.test.ts src/feishu/stream.test.ts src/feishu/transport.test.ts src/normalization-limits.test.ts src/slack/transport.test.ts src/telegram/normalize.test.ts src/wechat/media.test.ts src/wechat/transport.test.ts src/wecom/transport.test.ts
       - name: Check native output limits, empty replies and owner continuations
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

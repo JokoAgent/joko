@@ -27,6 +27,22 @@ const topicAddress: MessagingAddress = {
 };
 
 describe("FeishuApi", () => {
+  it("keeps cancellation before dispatch separate from in-flight and confirmed delivery", async () => {
+    const address: MessagingAddress = { ...topicAddress, providerConversationId: "ou_owner", providerThreadId: null, conversationKind: "direct" };
+    const accepted = new AbortController();
+    const create = vi.fn()
+      .mockRejectedValueOnce(new DOMException("Request cancelled", "AbortError"))
+      .mockImplementationOnce(async () => { accepted.abort(); return { code: 0, data: { message_id: "om_sent" } }; });
+    const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service: "feishu",
+      client: { im: { v1: { message: { create } } } } as unknown as Lark.Client });
+    await expect(api.sendText(address, "message", undefined, AbortSignal.abort())).rejects.toMatchObject({
+      code: "cancelled", options: { effect: "none" }
+    });
+    expect(create).not.toHaveBeenCalled();
+    await expect(api.sendText(address, "message")).rejects.toMatchObject({ code: "cancelled", options: { effect: "unknown" } });
+    await expect(api.sendText(address, "message", undefined, accepted.signal)).resolves.toBe("om_sent");
+  });
+
   it("keeps diagnostics from the default SDK client off the console", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);

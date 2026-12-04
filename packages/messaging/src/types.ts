@@ -113,6 +113,8 @@ export type MessagingIgnoredReason =
   | "service_message"
   | "invalid";
 
+export const MAXIMUM_INBOUND_MESSAGE_ATTACHMENTS = 100;
+
 /** Contains coordinates and reason only; ignored message bodies are deliberately absent. */
 export interface MessagingIgnoredInbound {
   readonly providerRequestId: string;

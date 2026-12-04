@@ -99,18 +99,21 @@ export function normalizeTelegramUpdates(
   for (const group of groups) {
     const primaryMessage = group.primary.message;
     if (primaryMessage !== undefined) {
-      const messages = group.updates.flatMap((update) => update.message === undefined ? [] : [update.message]);
-      const protectedGroup = messages.some(message => message.has_protected_content === true);
-      for (const message of messages) {
-        const observation = groupObservationOf(message, options);
-        if (observation === null) continue;
-        observations.push(observation);
-        if (!protectedGroup && options.groupActivation?.[observation.address.providerConversationId] !== "disabled") {
-          const media = groupMediaOf(message, observation);
-          if (media !== undefined) groupMedia.push(media);
+      const result = normalizeMessage(group, primaryMessage, options, now, maximumAge);
+      const activation = options.groupActivation?.[String(primaryMessage.chat.id)];
+      if (activation === "always" || activation === "mention" || result.event !== null) {
+        const messages = group.updates.flatMap((update) => update.message === undefined ? [] : [update.message]);
+        const protectedGroup = messages.some(message => message.has_protected_content === true);
+        for (const message of messages) {
+          const observation = groupObservationOf(message, options);
+          if (observation === null) continue;
+          observations.push(observation);
+          if (!protectedGroup) {
+            const media = groupMediaOf(message, observation);
+            if (media !== undefined) groupMedia.push(media);
+          }
         }
       }
-      const result = normalizeMessage(group, primaryMessage, options, now, maximumAge);
       if (result.event !== null) events.push(result.event);
       if (result.ignored !== null) ignored.push(result.ignored);
       continue;
