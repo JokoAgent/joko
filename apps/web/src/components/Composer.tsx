@@ -128,13 +128,14 @@ export interface ComposerSelectionQuoteInsertion {
   readonly onApplied?: () => void;
 }
 
-export function Composer({ controller, session, backend, sessionUsage, readOnly: taskReadOnly = false, autoFocus = true, focusRequest, queue, queueControl, workspace, extraDirectories, resources, artifacts, sessions, commands, messageHistory, controls, runningStatus, messageMentionInsertion, selectionQuoteInsertion, attachmentInsertion, rewindDraftRef, rewindDraftContinuation, objectiveDialogHandoff, t, runAction, onLocalSend, onDraftMutation, onOpenObjective, onObjectiveDialogHandoffRejected, onStop, stopInFlight = false, onCompact }: {
+export function Composer({ controller, session, backend, sessionUsage, readOnly: taskReadOnly = false, runtimeCatalogPending = false, autoFocus = true, focusRequest, queue, queueControl, workspace, extraDirectories, resources, artifacts, sessions, commands, messageHistory, controls, runningStatus, messageMentionInsertion, selectionQuoteInsertion, attachmentInsertion, rewindDraftRef, rewindDraftContinuation, objectiveDialogHandoff, t, runAction, onLocalSend, onDraftMutation, onOpenObjective, onObjectiveDialogHandoffRejected, onStop, stopInFlight = false, onCompact }: {
   readonly controller: AppController;
   readonly session: SessionView;
   readonly backend?: BackendView;
   readonly sessionUsage?: UsageTokensView;
   /** Reviewer tasks keep the composer visible but freeze every mutation. */
   readonly readOnly?: boolean;
+  readonly runtimeCatalogPending?: boolean;
   readonly autoFocus?: boolean;
   /** Monotonic request used by adjacent controls to return focus to the editor. */
   readonly focusRequest?: () => boolean;
@@ -1451,7 +1452,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     pinnedController?: AppController,
     quotaChoice?: { readonly suggestionKey: string; readonly remember: boolean } | null
   ): void => {
-    if (readOnly) return;
+    if (readOnly || runtimeCatalogPending) return;
     const sourceController = pinnedController ?? controllerRef.current;
     const sourceControllerRef = { current: sourceController };
     const sourceGuard = operationGuardRef.current;
@@ -2744,7 +2745,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     && directoryReferencesAllowed && composerMentionsAllowed(composerMentionsFromRanges(mentions, inlineMentionRanges), mentionPolicy, resources);
   const mainSlotIsStop = canStop && !voiceActive && (!draftCanSend || submissionKind === "send");
   const showSecondaryStop = canStop && draftCanSend && submissionKind !== "send";
-  const showRunningDelivery = turnRunning && enterOptions.alternateOnModifier && draftCanSend && !personalDraft && !composerLocked && !effectiveBashMode
+  const showRunningDelivery = turnRunning && enterOptions.alternateOnModifier && draftCanSend && !personalDraft && !composerLocked && !effectiveBashMode && !runtimeCatalogPending
     && !mainSlotIsStop && controller.state.connectionState === "connected" && canSend(text, draftMedia, mentions, selectionQuotes, supportedModes, deliveryMode);
 
   useEffect(() => {
@@ -3175,8 +3176,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
               tooltipOpen={heldVoice.sendTargetActive ? true : undefined}
               label={voiceActive ? t(heldVoice.sendTargetActive ? "voice.releaseToSend" : "voice.finishAndSend") : effectiveBashMode ? t("composer.shellEnter") : deliveryLabel(deliveryMode, t)}
               tip={voiceActive ? t(heldVoice.sendTargetActive ? "voice.releaseToSend" : "voice.finishAndSend") : effectiveBashMode ? `${t("composer.shellEnter")} (${shortcutLabel})` : `${deliveryLabel(deliveryMode, t)} (${shortcutLabel})`}
-              disabled={voiceActive ? !canFinishVoiceSend : composerLocked || (effectiveBashMode ? !bashPermitted || (shellDraft?.command.length ?? 0) === 0 || attachments.length > 0 : !draftCanSend)}
-              disabledReason={composerLocked || !directoryReferencesAllowed || !composerMentionsAllowed(composerMentionsFromRanges(mentions, inlineMentionRanges), mentionPolicy, resources)
+              disabled={voiceActive ? !canFinishVoiceSend : composerLocked || runtimeCatalogPending || (effectiveBashMode ? !bashPermitted || (shellDraft?.command.length ?? 0) === 0 || attachments.length > 0 : !draftCanSend)}
+              disabledReason={runtimeCatalogPending ? t("common.loading") : composerLocked || !directoryReferencesAllowed || !composerMentionsAllowed(composerMentionsFromRanges(mentions, inlineMentionRanges), mentionPolicy, resources)
                 ? t("composer.inputUnavailable")
                 : effectiveBashMode && !bashPermitted
                   ? t("composer.shellUnavailable")

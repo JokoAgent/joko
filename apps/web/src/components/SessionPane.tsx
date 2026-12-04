@@ -752,6 +752,13 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     && backend?.capabilities.get("runtime.resources")?.supported === true
     && backend.capabilities.get("input.mention")?.supported === true
     && backend.capabilities.get("input.mention")?.options.includes("resource") === true;
+  const composerRuntimeOwner = useMemo(() => ({}), [session.id, backend?.instanceGeneration, controller.state.activeProfile?.id,
+    controller.state.activeProfile?.serverId, controller.state.connectionGeneration, canListRuntimeCommands, canListSessionResources]);
+  const [composerCommandsObserved, setComposerCommandsObserved] = useState<object>();
+  const [composerResourcesObserved, setComposerResourcesObserved] = useState<object>();
+  const [composerRuntimeReady, setComposerRuntimeReady] = useState<object>();
+  const composerRuntimePending = controller.state.connectionState === "connected" && (canListRuntimeCommands || canListSessionResources)
+    && composerRuntimeReady !== composerRuntimeOwner;
   const canListSessionArtifacts = !reviewReadOnly
     && controller.state.connectionState === "connected"
     && backend?.capabilities.get("input.mention")?.supported === true
@@ -1119,15 +1126,18 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
 
   useEffect(() => {
     let current = true;
+    const request = new AbortController();
     setLiveCommands(durableCommands);
     if (!canListRuntimeCommands) return () => { current = false; };
-    void controllerRef.current.listCommands(session.id).then((commands) => {
+    void controllerRef.current.listCommands(session.id, request.signal).then((commands) => {
       if (current) setLiveCommands(commands);
     }).catch(() => {
       // Keep the generation-fenced durable snapshot when a live refresh fails.
+    }).finally(() => {
+      if (current) setComposerCommandsObserved(composerRuntimeOwner);
     });
-    return () => { current = false; };
-  }, [canListRuntimeCommands, durableCommands, session.id]);
+    return () => { current = false; request.abort(); };
+  }, [canListRuntimeCommands, composerRuntimeOwner, durableCommands, session.id]);
 
   useEffect(() => {
     const request = new AbortController();
@@ -1147,12 +1157,25 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       });
     }).catch(() => {
       if (current && !request.signal.aborted) setLiveResourceCatalog({ owner: resourceCatalogOwner, resources: [] });
+    }).finally(() => {
+      if (current) setComposerResourcesObserved(composerRuntimeOwner);
     });
     return () => {
       current = false;
       request.abort();
     };
-  }, [canListSessionResources, resourceCatalogOwner, session.generation, session.id]);
+  }, [canListSessionResources, composerRuntimeOwner, resourceCatalogOwner, session.generation, session.id]);
+
+  useEffect(() => {
+    if (!composerRuntimePending || canListRuntimeCommands && composerCommandsObserved !== composerRuntimeOwner
+      || canListSessionResources && composerResourcesObserved !== composerRuntimeOwner) return;
+    let current = true;
+    // The catalog reads may have attached a cold task and published its next generation.
+    void Promise.resolve().then(() => controllerRef.current.refresh?.()).catch(() => undefined).finally(() => {
+      if (current) setComposerRuntimeReady(composerRuntimeOwner);
+    });
+    return () => { current = false; };
+  }, [canListRuntimeCommands, canListSessionResources, composerCommandsObserved, composerResourcesObserved, composerRuntimeOwner, composerRuntimePending]);
 
   useEffect(() => {
     const request = new AbortController();
@@ -2956,7 +2979,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           }}
           t={t}
         />}
-<Composer artifacts={canListSessionArtifacts ? liveArtifacts : []} sessions={historicalSessionMentionCandidates} controller={controller} session={session} backend={backend} sessionUsage={effectiveSessionUsage} readOnly={reviewReadOnly} autoFocus={composerAutoFocus && presentation === "standard" && currentShareSelection === undefined} focusRequest={composerFocusRequest} queue={queue} queueControl={queueControl} workspace={workspace} extraDirectories={extraDirectories} resources={canListSessionResources ? liveResources : []} commands={canListRuntimeCommands ? liveCommands : []} messageHistory={messageHistory} controls={composerControls} runningStatus={partnerConversation !== undefined && partnerConversation.kind !== "task" ? <PartnerWorkingStatus controller={controller} session={session} backgroundTaskIds={backgroundTaskIds} suppressed={reviewReadOnly || currentShareSelection !== undefined} t={t} /> : <SessionRunningStatusBar session={session} items={recoveryPresentationTimeline} backgroundTaskIds={backgroundTaskIds} canStopBackgroundTasks={canStopBackgroundTasks} backgroundStopping={backgroundStopping} backgroundStopError={backgroundStopError} suppressed={reviewReadOnly} t={t} onStopBackgroundTasks={stopAllBackgroundTasks} />} messageMentionInsertion={composerMessageMentionInsertion} selectionQuoteInsertion={composerSelectionQuoteInsertion} attachmentInsertion={composerAttachmentInsertion} rewindDraftRef={rewindDraftRef} rewindDraftContinuation={rewindDraftContinuation} objectiveDialogHandoff={objectiveDialogHandoff} onObjectiveDialogHandoffRejected={onObjectiveDialogHandoffHandled} onDraftMutation={noteComposerDraftMutation} t={t} runAction={runAction} onLocalSend={(sourceSessionId) => { if (activeSessionIdRef.current === sourceSessionId) setFollowLatestSignal((current) => current + 1); }} onOpenObjective={objectiveSupported ? (onSaved, handoff) => {
+<Composer runtimeCatalogPending={composerRuntimePending} artifacts={canListSessionArtifacts ? liveArtifacts : []} sessions={historicalSessionMentionCandidates} controller={controller} session={session} backend={backend} sessionUsage={effectiveSessionUsage} readOnly={reviewReadOnly} autoFocus={composerAutoFocus && presentation === "standard" && currentShareSelection === undefined} focusRequest={composerFocusRequest} queue={queue} queueControl={queueControl} workspace={workspace} extraDirectories={extraDirectories} resources={canListSessionResources ? liveResources : []} commands={canListRuntimeCommands ? liveCommands : []} messageHistory={messageHistory} controls={composerControls} runningStatus={partnerConversation !== undefined && partnerConversation.kind !== "task" ? <PartnerWorkingStatus controller={controller} session={session} backgroundTaskIds={backgroundTaskIds} suppressed={reviewReadOnly || currentShareSelection !== undefined} t={t} /> : <SessionRunningStatusBar session={session} items={recoveryPresentationTimeline} backgroundTaskIds={backgroundTaskIds} canStopBackgroundTasks={canStopBackgroundTasks} backgroundStopping={backgroundStopping} backgroundStopError={backgroundStopError} suppressed={reviewReadOnly} t={t} onStopBackgroundTasks={stopAllBackgroundTasks} />} messageMentionInsertion={composerMessageMentionInsertion} selectionQuoteInsertion={composerSelectionQuoteInsertion} attachmentInsertion={composerAttachmentInsertion} rewindDraftRef={rewindDraftRef} rewindDraftContinuation={rewindDraftContinuation} objectiveDialogHandoff={objectiveDialogHandoff} onObjectiveDialogHandoffRejected={onObjectiveDialogHandoffHandled} onDraftMutation={noteComposerDraftMutation} t={t} runAction={runAction} onLocalSend={(sourceSessionId) => { if (activeSessionIdRef.current === sourceSessionId) setFollowLatestSignal((current) => current + 1); }} onOpenObjective={objectiveSupported ? (onSaved, handoff) => {
           if (handoff !== undefined) {
             if (!objectiveDialogRequestMatchesOwner(handoff, controller, session)) {
               onObjectiveDialogHandoffHandled?.(handoff.id);
