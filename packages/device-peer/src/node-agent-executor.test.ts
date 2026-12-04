@@ -1,6 +1,7 @@
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
+import { createConnection, type Socket } from "node:net";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 
@@ -20,6 +21,8 @@ import {
   DevicePeerGetRemoteDesktopPermissionsActionSchema,
   DevicePeerHeartbeatRemoteDesktopActionSchema,
   DevicePeerListRecentDirectoriesActionSchema,
+  DevicePeerListenLoopbackForwardActionSchema,
+  DevicePeerLoopbackHost,
   DevicePeerListRemoteDesktopDisplayModesActionSchema,
   DevicePeerOpenTerminalActionSchema,
   DevicePeerRealpathActionSchema,
@@ -196,6 +199,54 @@ describe("Node Device peer recent project ownership", () => {
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(stages).not.toContain("executor_resource_deadline_fired");
+  });
+
+  it("preserves early data and keeps the loopback listener available after a client closes", async () => {
+    const root = await testRoot();
+    const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(root, "recent.json") });
+    const stop = new AbortController();
+    const peers: Socket[] = [];
+    const frames: NodeDevicePeerAgentEmission[] = [];
+    let acknowledgeFirst!: () => void;
+    const firstOpening = new Promise<void>(resolve => { acknowledgeFirst = resolve; });
+    const action = create(DevicePeerListenLoopbackForwardActionSchema, {
+      peerListenHost: DevicePeerLoopbackHost.IPV4, peerListenPort: 0,
+      serviceDestinationHost: DevicePeerLoopbackHost.IPV4, serviceDestinationPort: 8080
+    });
+    const listening = executor.execute(create(DevicePeerCommandSchema, {
+      capability: DevicePeerCapabilityKind.FORWARDING, effect: DevicePeerEffectKind.SIDE_EFFECT,
+      action: { case: "listenLoopbackForward", value: action }
+    }), stop.signal, async frame => {
+      frames.push(frame);
+      if (frame.payload?.case === "reverseForwardConnectionOpened") await firstOpening;
+    });
+    const frameOf = (kind: string) => frames.find(frame => frame.payload?.case === kind)?.payload;
+    try {
+      await vi.waitFor(() => expect(frameOf("loopbackListenerOpened")).toBeDefined());
+      const opened = frameOf("loopbackListenerOpened");
+      if (opened?.case !== "loopbackListenerOpened") throw new Error("Missing loopback listener receipt.");
+      const write = async (data: string) => {
+        const peer = createConnection({ host: "127.0.0.1", port: opened.value.peerListenPort });
+        peers.push(peer);
+        peer.on("error", () => {});
+        await once(peer, "connect");
+        peer.end(data);
+      };
+      await write("first");
+      acknowledgeFirst();
+      await vi.waitFor(() => expect(frameOf("reverseForwardConnectionClosed")).toBeDefined());
+      await write("second");
+      await vi.waitFor(() => {
+        const data = frames.flatMap(({ payload }) => payload?.case === "reverseForwardData" ? [Buffer.from(payload.value.data).toString()] : []);
+        expect(data.join("")).toBe("firstsecond");
+      });
+    } finally {
+      acknowledgeFirst();
+      for (const peer of peers) peer.destroy();
+      stop.abort();
+      await listening;
+      await executor.retire();
+    }
   });
 
   it("credentials admit authenticated controller and preserve the signal without a media lease", async () => {

@@ -601,7 +601,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/device-peer-owner.test.ts src/remote-desktop-coordinator.test.ts
-          pnpm --filter @joko/device-peer exec vitest run --reporter=verbose src/node-agent-executor.test.ts -t 'resource retirement|retirement deadline'
+          pnpm --filter @joko/device-peer exec vitest run --reporter=verbose src/node-agent-executor.test.ts -t 'resource retirement|retirement deadline|keeps the loopback listener'
       - name: Verify native process and account authority
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

@@ -1482,7 +1482,10 @@ export class NodeDevicePeerAgentExecutor {
       listener.connections.add(key);
       this.#reverseConnections.set(key, socket);
       const pump = this.#pumpReverseConnection(listenerId, connectionId, socket, output)
-        .catch(() => { server.close(); })
+        .catch(() => {
+          for (const owned of listener.connections) this.#reverseConnections.get(owned)?.destroy();
+          server.close();
+        })
         .finally(() => {
           listener.connections.delete(key);
           this.#reverseConnections.delete(key);
@@ -1490,7 +1493,6 @@ export class NodeDevicePeerAgentExecutor {
         });
       listener.pumps.add(pump);
       void pump;
-      socket.resume();
     });
     const abort = (): void => {
       for (const key of listener.connections) this.#reverseConnections.get(key)?.destroy();
@@ -1520,13 +1522,21 @@ export class NodeDevicePeerAgentExecutor {
     socket: Socket,
     output: AgentOutput
   ): Promise<void> {
-    await output.emit(DevicePeerResponsePhase.STARTED, {
-      case: "reverseForwardConnectionOpened",
-      value: create(DevicePeerReverseForwardConnectionOpenedResultSchema, { listenerId, connectionId })
-    });
+    const absorbSocketError = (): void => {};
+    socket.on("error", absorbSocketError);
+    socket.once("close", () => { socket.off("error", absorbSocketError); });
+    const chunks = socket[Symbol.asyncIterator]();
+    let opened = false;
     try {
-      for await (const chunk of socket) {
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      await output.emit(DevicePeerResponsePhase.STARTED, {
+        case: "reverseForwardConnectionOpened",
+        value: create(DevicePeerReverseForwardConnectionOpenedResultSchema, { listenerId, connectionId })
+      });
+      opened = true;
+      while (true) {
+        const next = await chunks.next().catch(() => undefined);
+        if (next === undefined || next.done === true) break;
+        const bytes = Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value);
         for (const frame of splitBytes(bytes, MAXIMUM_STREAM_FRAME_BYTES)) {
           await output.emit(DevicePeerResponsePhase.STARTED, {
             case: "reverseForwardData",
@@ -1536,10 +1546,13 @@ export class NodeDevicePeerAgentExecutor {
       }
     } finally {
       socket.destroy();
-      await output.emit(DevicePeerResponsePhase.STARTED, {
-        case: "reverseForwardConnectionClosed",
-        value: create(DevicePeerReverseForwardConnectionClosedResultSchema, { listenerId, connectionId })
-      });
+      await chunks.return?.().catch(() => undefined);
+      if (opened) {
+        await output.emit(DevicePeerResponsePhase.STARTED, {
+          case: "reverseForwardConnectionClosed",
+          value: create(DevicePeerReverseForwardConnectionClosedResultSchema, { listenerId, connectionId })
+        });
+      }
     }
   }
 
