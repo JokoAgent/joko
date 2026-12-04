@@ -329,6 +329,26 @@ describe("StdioJsonRpcTransport", () => {
     }
   });
 
+  it("settles the undelivered descendant notifications after the first handler rejects", async () => {
+    const host = new AppServerHost({ transport: { command: process.execPath, args: [fixture], requestTimeoutMs: 1_500 } });
+    const notification = { method: "thread/started", params: { thread: { id: "failed-child", parentThreadId: "original-root" } } };
+    const start = vi.fn(() => { throw new Error("Cannot accept the descendant start."); });
+    try {
+      const generation = await host.ensureStarted();
+      await host.subscribe("original-root", generation, {
+        onNotification: () => undefined, onRequest: async () => undefined, onDisconnect: () => undefined,
+        onDescendantThreadStarted: start
+      });
+      await host.request("notifications-before-response", { notifications: [notification, notification] });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(host.hasPendingThreadNotifications("original-root", generation)).toBe(true);
+      await expect(host.registerDescendantThread("failed-child", "original-root", generation))
+        .rejects.toThrow("Cannot accept the descendant start.");
+      expect(start).toHaveBeenCalledOnce();
+      expect(host.hasPendingThreadNotifications("original-root", generation)).toBe(false);
+    } finally { await host.shutdown(); }
+  });
+
   it("limits the default child environment and preserves an explicitly supplied environment", async () => {
     const unrelatedName = "JOKO_CODEX_UNRELATED_TEST_VALUE";
     const originalUnrelated = process.env[unrelatedName];

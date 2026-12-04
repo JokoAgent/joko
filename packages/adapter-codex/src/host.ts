@@ -294,6 +294,8 @@ export class AppServerHost {
     } catch (error) {
       if (this.#subscribers.get(threadId) === subscriber) this.#subscribers.delete(threadId);
       throw error;
+    } finally {
+      for (const item of waiting) this.#finishNotification(item.notification);
     }
     let released = false;
     return {
@@ -692,25 +694,31 @@ export class AppServerHost {
 
   async #drainDescendant(childThreadId: string, subscriber: Subscriber): Promise<void> {
     const waiting = this.#takeBuffered(childThreadId);
-    for (const item of waiting) {
-      const lineage = this.#descendants.get(childThreadId);
-      if (lineage === undefined
-        || lineage.rootThreadId === childThreadId
-        || lineage.generation !== subscriber.generation
-        || this.#subscribers.get(lineage.rootThreadId) !== subscriber
-        || !this.isActiveGeneration(subscriber.generation)) {
-        throw new TransportFault("process_exited", "The Codex descendant subscription changed while buffered notifications were draining.");
-      }
-      if (item.expiresAt <= Date.now()) {
-        throw new TransportFault("buffer_overflow", "A pre-lineage Codex notification expired before it could be applied.");
-      }
-      try {
-        if (item.notification.method === "thread/started") {
-          await this.#routeDescendantStarted(subscriber.generation, item.notification.params);
-        } else {
-          await subscriber.handlers.onDescendantNotification?.(childThreadId, item.notification.method, item.notification.params);
+    try {
+      for (const item of waiting) {
+        const lineage = this.#descendants.get(childThreadId);
+        if (lineage === undefined
+          || lineage.rootThreadId === childThreadId
+          || lineage.generation !== subscriber.generation
+          || this.#subscribers.get(lineage.rootThreadId) !== subscriber
+          || !this.isActiveGeneration(subscriber.generation)) {
+          throw new TransportFault("process_exited", "The Codex descendant subscription changed while buffered notifications were draining.");
         }
-      } finally { this.#finishNotification(item.notification); }
+        if (item.expiresAt <= Date.now()) {
+          throw new TransportFault("buffer_overflow", "A pre-lineage Codex notification expired before it could be applied.");
+        }
+        try {
+          if (item.notification.method === "thread/started") {
+            await this.#routeDescendantStarted(subscriber.generation, item.notification.params);
+          } else {
+            await subscriber.handlers.onDescendantNotification?.(childThreadId, item.notification.method, item.notification.params);
+          }
+        } finally { this.#finishNotification(item.notification); }
+      }
+    } finally {
+      // These entries are already detached from the buffer. Settle the
+      // undelivered tail as well when the owner, expiry or handler rejects.
+      for (const item of waiting) this.#finishNotification(item.notification);
     }
   }
 
