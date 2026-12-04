@@ -12,6 +12,10 @@ const installer = await readFile(new URL("../resources/installer.nsh", import.me
 const lifecycle = installer.slice(installer.indexOf("!macro customUnInit"), installer.indexOf("!macroend", installer.indexOf("!macro customUnInit")) + "!macroend".length);
 const compiler = findCompiler();
 const nsisPlugins = findCached("nsis-resources-3.4.1", "plugins", "x86-unicode");
+if (process.env.JOKO_REQUIRE_NSIS_TESTS === "1") {
+  assert.ok(process.platform === "win32" && compiler !== undefined && nsisPlugins !== undefined,
+    "The Windows installer check requires the pinned Electron Builder NSIS compiler and plugins.");
+}
 
 test("the complete assisted directory and uninstall hooks compile with the pinned builder's NSIS includes", {
   skip: process.platform !== "win32" || compiler === undefined || nsisPlugins === undefined
