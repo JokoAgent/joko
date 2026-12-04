@@ -6,7 +6,7 @@ import type { DevelopmentArtifact, DevelopmentChannel, DevelopmentHistoryEntry, 
 import { PersonalDevelopmentError } from "./types.js";
 import { buildDevelopmentVersion, inspectDevelopmentArtifact, resolveDevelopmentRuntime, restoreDevelopmentBuild, type DevelopmentBuildJournal } from "./build.js";
 import { DevelopmentTools, supportedDevelopmentHost } from "./tools.js";
-import { DevelopmentRepository } from "./repository.js";
+import { DevelopmentRepository, latestDevelopmentSourceTag } from "./repository.js";
 import { createLatestDevelopmentSourceReader } from "./latest-source.js";
 import { DIGEST, directoryDigest, exists, GIT_IDENTITY, HASH, identity, managedPath, ordinaryDirectory, PERSONAL_BRANCH, readJson, removeManaged, safeRoot, writeJson } from "./storage.js";
 
@@ -577,14 +577,10 @@ export class PersonalDevelopmentOwner {
       await repo.git(["fetch", "--tags", "--force", "origin"], repo.source, signal);
       let upstreamRef = "origin/main";
       if (this.#state.source.channel !== "dev") {
-        const tags = (await repo.git(["tag", "--list"], repo.source, signal)).split(/\r?\n/u).filter(tag => /^v\d+\.\d+\.\d+(?:-beta)?$/u.test(tag));
-        const versions = tags.map(tag => tag.replace(/-beta$/u, "")).sort((left, right) => {
-          const a = left.slice(1).split(".").map(Number); const b = right.slice(1).split(".").map(Number);
-          return (b[0]! - a[0]!) || (b[1]! - a[1]!) || (b[2]! - a[2]!);
-        });
-        const latest = versions[0]; if (!latest) throw new PersonalDevelopmentError("TAG_NOT_FOUND");
-        const selected = this.#state.source.channel === "beta" && tags.includes(`${latest}-beta`) ? `${latest}-beta` : latest;
-        if (!tags.includes(selected)) throw new PersonalDevelopmentError("TAG_NOT_FOUND"); upstreamRef = `refs/tags/${selected}`;
+        const tags = (await repo.git(["tag", "--list"], repo.source, signal)).split(/\r?\n/u);
+        const selected = latestDevelopmentSourceTag(tags, this.#state.source.channel);
+        if (selected === undefined) throw new PersonalDevelopmentError("TAG_NOT_FOUND");
+        upstreamRef = `refs/tags/${selected}`;
       }
       const upstreamCommit = await repo.git(["rev-parse", `${upstreamRef}^{commit}`], repo.source, signal);
       const base = await repo.commit(repo.source, signal, "chore(personal): preserve changes before source update");

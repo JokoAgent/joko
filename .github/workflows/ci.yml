@@ -587,7 +587,7 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/computer-tool-bridge.test.ts src/document-tool-provider.test.ts src/lsp-tool-bridge.test.ts
           pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/provider.test.ts
-          pnpm --filter @joko/tool-android exec vitest run --reporter=verbose src/runtime.test.ts src/resolver.test.ts
+          pnpm --filter @joko/tool-android exec vitest run --reporter=verbose src/runtime.test.ts src/resolver.test.ts src/adb-adapter.test.ts
       - name: Check operation replay, worker retirement and workspace initialization
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -628,10 +628,12 @@ jobs:
         run: pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/managed-subagent-runner.test.ts -t 'exhaust the original relative lifetime|acknowledges abort but never settles'
       - name: Verify managed Personal Development tasks and terminal authority
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/personal-development-coordinator.test.ts src/terminal-connect-service.test.ts src/worktree-branch-sync-service.test.ts
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/personal-development-coordinator.test.ts src/terminal-connect-service.test.ts src/worktree-branch-sync-service.test.ts
+          pnpm --filter @joko/personal-development exec vitest run --reporter=verbose src/owner.test.ts -t 'source tag for each merge channel'
       - name: Verify document publication after a workspace or external grant changes
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts -t 'publishes only to the exact approved directory|preserves the workspace document'
+        run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts src/inspectPdf.test.ts -t 'publishes only to the exact approved directory|preserves the workspace document|exact parser retires'
       - name: Verify browser reads, proxy ownership and bundled recipe dispatch
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

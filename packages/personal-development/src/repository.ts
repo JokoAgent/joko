@@ -13,6 +13,39 @@ export function developmentSourceTarget(input: { readonly channel: DevelopmentCh
   const stable = `v${version.replace(/-beta(?:\.[0-9A-Za-z.-]+)?$/iu, "")}`;
   return input.channel === "beta" ? [`${stable}-beta`, stable] : [stable, `${stable}-beta`];
 }
+
+export function latestDevelopmentSourceTag(tags: readonly string[], channel: "release" | "beta"): string | undefined {
+  const candidates = tags.flatMap(tag => {
+    const match = /^v(\d+)\.(\d+)\.(\d+)(?:-(beta(?:\.[0-9A-Za-z-]+)*))?$/u.exec(tag);
+    if (match === null || (channel === "release" && match[4] !== undefined)) return [];
+    return [{ tag, version: match.slice(1, 4), beta: match[4]?.split(".") }];
+  });
+  candidates.sort((left, right) => {
+    for (let index = 0; index < 3; index++) {
+      const difference = compareVersionPart(right.version[index]!, left.version[index]!);
+      if (difference !== 0) return difference;
+    }
+    if (left.beta === undefined || right.beta === undefined) return Number(left.beta !== undefined) - Number(right.beta !== undefined);
+    const common = Math.min(left.beta.length, right.beta.length);
+    for (let index = 1; index < common; index++) {
+      const difference = compareVersionPart(right.beta[index]!, left.beta[index]!);
+      if (difference !== 0) return difference;
+    }
+    return right.beta.length - left.beta.length;
+  });
+  return candidates[0]?.tag;
+}
+
+function compareVersionPart(left: string, right: string): number {
+  const leftNumeric = /^\d+$/u.test(left), rightNumeric = /^\d+$/u.test(right);
+  if (leftNumeric && rightNumeric) {
+    const a = BigInt(left), b = BigInt(right);
+    return a === b ? 0 : a < b ? -1 : 1;
+  }
+  if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1;
+  return left === right ? 0 : left < right ? -1 : 1;
+}
+
 /** Private Git index snapshots never alter the user's staging area. */
 export class DevelopmentRepository {
   readonly source: string;

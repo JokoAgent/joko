@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import JSZip from "jszip";
 import { PersonalDevelopmentOwner } from "./owner.js";
-import { developmentSourceTarget, DevelopmentRepository } from "./repository.js";
+import { developmentSourceTarget, DevelopmentRepository, latestDevelopmentSourceTag } from "./repository.js";
 import { DevelopmentTools, developmentToolCatalog, extractDevelopmentTool } from "./tools.js";
 import { developmentRuntimeCompatibilityIdentity } from "./build.js";
 import { exists, PERSONAL_BRANCH, SOURCE_REPOSITORY } from "./storage.js";
@@ -108,6 +108,13 @@ async function fixture() {
 }
 
 describe("personal development ownership", { timeout: 60_000 }, () => {
+  it("selects the most recent source tag for each merge channel", () => {
+    expect(latestDevelopmentSourceTag(["v0.1.0", "v0.2.0-beta"], "release")).toBe("v0.1.0");
+    expect(latestDevelopmentSourceTag(["v0.2.0-beta", "v0.2.0", "v0.2.0-beta.2"], "beta")).toBe("v0.2.0");
+    expect(latestDevelopmentSourceTag(["v0.1.0", "v0.2.0-beta.2", "v0.2.0-beta.10"], "beta")).toBe("v0.2.0-beta.10");
+    expect(latestDevelopmentSourceTag(["v0.2.0-beta"], "release")).toBeUndefined();
+  });
+
   it.each([
     ["win32", "x64", "node-v24.16.0-win-x64.zip", "edaca9bd58ec8e92037dac4e877d52f6b8f430b81c18b57e264b4e2fb111cd56"],
     ["darwin", "x64", "node-v24.16.0-darwin-x64.tar.gz", "298b4c7b3cb80765c8703e42b90324a4ece3b6634947b89e769c3c980ab55185"],
