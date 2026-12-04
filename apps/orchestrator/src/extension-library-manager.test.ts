@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -335,6 +335,35 @@ describe("ExtensionLibraryManager", () => {
     });
     await expect(manager.databaseExecute(replacement.sessionId, "web-after-revocation", readonly.handleId, "SELECT count(*) AS count FROM values_table"))
       .resolves.toMatchObject({ rows: [{ count: 0n }] });
+  });
+
+  it("validates future destinations without creating directories or entering another Library root", async () => {
+    const { temporaryPath, manager } = await fixture();
+    const rootDirectory = join(temporaryPath, "owner");
+    const candidate = join(temporaryPath, "prospective", "library");
+    await expect(manager.validateLocation({ authority, candidate, assertAuthorityCurrent: currentAuthority() }))
+      .resolves.toMatchObject({ libraryRoot: join(candidate, EXTENSION_ID) });
+    await expect(lstat(join(temporaryPath, "prospective"))).rejects.toMatchObject({ code: "ENOENT" });
+    for (const root of [join(rootDirectory, "data"), join(rootDirectory, "trash")]) {
+      const before = await readdir(root);
+      await expect(manager.validateLocation({ authority, candidate: join(root, "prospective"), assertAuthorityCurrent: currentAuthority() }))
+        .rejects.toMatchObject({ code: "PATH_INVALID" });
+      expect(await readdir(root)).toEqual(before);
+    }
+    const custom = await manager.relocate({ authority, destination: { kind: "custom", candidate: join(temporaryPath, "custom") },
+      assertAuthorityCurrent: currentAuthority() });
+    const other = { ...authority, extensionId: `extension_${"d".repeat(32)}`, name: "Other Library" };
+    const nested = join(custom.location.path, "nested-location");
+    await expect(manager.validateLocation({ authority: other, candidate: nested, assertAuthorityCurrent: currentAuthority(other) }))
+      .rejects.toMatchObject({ code: "PATH_INVALID" });
+    await expect(lstat(nested)).rejects.toMatchObject({ code: "ENOENT" });
+
+    await manager.close();
+    const reopened = new ExtensionLibraryManager({ rootDirectory, freeBytes: async () => 64 * 1024 * 1024 * 1024 });
+    cleanups.push(() => reopened.close().catch(() => undefined));
+    await reopened.initialize();
+    await expect(reopened.validateLocation({ authority, candidate, assertAuthorityCurrent: currentAuthority() }))
+      .resolves.toMatchObject({ libraryRoot: join(candidate, EXTENSION_ID) });
   });
 
   it("relocates with verified copies and 14-day grace, rolls back, detects drift, and explicitly rebinds or unbinds", async () => {

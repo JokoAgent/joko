@@ -1,6 +1,7 @@
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import {
+  access,
   lstat,
   mkdir,
   open,
@@ -867,7 +868,7 @@ export class ExtensionLibraryManager {
         : await this.#validateCandidate(input.destination.candidate, input.authority.extensionId, false);
       const targetKind = input.destination.kind;
       const targetRoot = validation.libraryRoot;
-      if (targetRoot === source.root) {
+      if (sameLocation(targetRoot, source.root)) {
         const currentVault = this.#createVault(source.root, source.extensionId);
         await currentVault.open({ create: false });
         const current = await currentVault.snapshot();
@@ -883,6 +884,7 @@ export class ExtensionLibraryManager {
         };
       }
       if (await exists(targetRoot)) throw new ExtensionLibraryError("ALREADY_EXISTS", "Extension Library destination already exists.");
+      await this.#createDestinationParent(targetRoot);
       const sourceVault = this.#createVault(source.root, source.extensionId);
       const sourceStatus = await sourceVault.open({ create: false });
       if (sourceStatus.state === "unavailable") throw new ExtensionLibraryError("CORRUPT", "Extension Library source metadata is unavailable.");
@@ -1244,6 +1246,7 @@ export class ExtensionLibraryManager {
         ? await this.#validateCandidate(this.#dataDirectory, record.extensionId, true)
         : await this.#validateCandidate(destination.candidate, record.extensionId, false);
       if (await exists(validation.libraryRoot)) throw new ExtensionLibraryError("ALREADY_EXISTS", "Extension Library restore destination already exists.");
+      await this.#createDestinationParent(validation.libraryRoot);
       const stagingRoot = restoreStagingRoot(validation.libraryRoot, record.trashId);
       if (await exists(stagingRoot)) throw new ExtensionLibraryError("ALREADY_EXISTS", "Extension Library restore staging destination already exists.");
       const vault = this.#createVault(record.root, record.extensionId);
@@ -1584,44 +1587,55 @@ export class ExtensionLibraryManager {
   }
 
   async #validateCandidate(candidate: string, extensionId: string, allowManagedRoot: boolean): Promise<ExtensionLibraryLocationValidation> {
-    if (typeof candidate !== "string" || candidate.length === 0 || !isAbsolute(candidate) || candidate.startsWith("\\\\")) {
+    if (typeof candidate !== "string" || candidate.length === 0 || candidate.includes("\0") || !isAbsolute(candidate)
+      || candidate.startsWith("\\\\") || candidate.startsWith("//")) {
       throw new ExtensionLibraryError("PATH_INVALID", "Extension Library location must be a local absolute directory.");
     }
     const lexical = resolve(candidate);
-    await mkdir(lexical, { recursive: true, mode: 0o700 });
-    const info = await lstat(lexical);
-    if (!info.isDirectory() || info.isSymbolicLink()) throw new ExtensionLibraryError("PATH_INVALID", "Extension Library location is not a regular directory.");
-    const canonical = resolve(await realpath(lexical));
-    if (canonical !== lexical) throw new ExtensionLibraryError("PATH_INVALID", "Extension Library location resolves through an alias.");
-    const libraryRoot = join(canonical, extensionId);
+    if (lexical.startsWith("\\\\")) throw new ExtensionLibraryError("PATH_INVALID", "Extension Library location must be a local absolute directory.");
+    const libraryRoot = join(lexical, extensionId);
     if (!allowManagedRoot) {
       for (const managedRoot of this.#managedRoots) {
         const canonicalManaged = await canonicalIfPresent(managedRoot);
-        if (inside(canonicalManaged, libraryRoot)) {
-          throw new ExtensionLibraryError("PATH_INVALID", "Custom Extension Library location is inside a managed data root.");
+        if ([managedRoot, canonicalManaged].some(root => inside(root, lexical) || inside(libraryRoot, root))) {
+          throw new ExtensionLibraryError("PATH_INVALID", "Custom Extension Library location overlaps a managed data root.");
         }
       }
     }
-    const probe = join(canonical, `.joko-library-probe-${randomUUID()}`);
-    let handle: FileHandle | undefined;
+    const reserved = [
+      ...this.#state.bindings.filter(binding => binding.extensionId !== extensionId || !sameLocation(binding.root, libraryRoot)).map(binding => binding.root),
+      ...this.#state.grace.map(grace => grace.root),
+      ...this.#state.migrations.flatMap(migration => [migration.targetRoot, migration.stagingRoot]),
+      ...this.#state.rollbacks.flatMap(rollback => [rollback.selectedGrace.originalRoot, rollback.nextGraceRoot])
+    ];
+    if (reserved.some(root => inside(root, lexical) || inside(root, libraryRoot) || inside(libraryRoot, root))) {
+      throw new ExtensionLibraryError("PATH_INVALID", "Extension Library location overlaps a reserved Library root.");
+    }
+    const existing = await existingLibraryDirectory(libraryRoot);
+    const writable = sameLocation(existing, libraryRoot) ? lexical : existing;
     try {
-      handle = await open(probe, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
-      await handle.sync();
+      await access(writable, constants.W_OK);
     } catch (error) {
       throw new ExtensionLibraryError("UNAVAILABLE", "Extension Library location is not writable.", { cause: error });
-    } finally {
-      await handle?.close().catch(() => undefined);
-      await unlink(probe).catch(() => undefined);
     }
-    const diskFreeBytes = await this.#freeBytes(canonical).catch(() => undefined);
+    const diskFreeBytes = await this.#freeBytes(writable).catch(() => undefined);
     if (diskFreeBytes !== undefined && diskFreeBytes < LOCATION_MINIMUM_FREE_BYTES) {
       throw new ExtensionLibraryError("DISK_FULL", "Extension Library location has less than 256 MiB free.");
     }
-    const lower = canonical.toLowerCase();
+    const lower = lexical.toLowerCase();
     const warnings = CLOUD_MARKERS.some((marker) => lower.includes(marker))
       ? ["cloud_sync_location"]
       : [];
     return { libraryRoot, warnings, ...(diskFreeBytes === undefined ? {} : { diskFreeBytes }) };
+  }
+
+  async #createDestinationParent(libraryRoot: string): Promise<void> {
+    const parent = dirname(libraryRoot);
+    if (sameLocation(await existingLibraryDirectory(parent), parent)) return;
+    await mkdir(parent, { recursive: true, mode: 0o700 });
+    if (!sameLocation(await existingLibraryDirectory(parent), parent)) {
+      throw new ExtensionLibraryError("PATH_INVALID", "Extension Library destination parent changed.");
+    }
   }
 
   async #advanceMigration(migration: StoredMigration, phase: StoredMigration["phase"]): Promise<StoredMigration> {
@@ -2873,10 +2887,28 @@ async function canonicalIfPresent(path: string): Promise<string> {
   }
 }
 
+async function existingLibraryDirectory(path: string): Promise<string> {
+  for (let current = path; ; current = dirname(current)) {
+    try {
+      const info = await lstat(current);
+      if (!info.isDirectory() || info.isSymbolicLink() || resolve(await realpath(current)) !== current) {
+        throw new ExtensionLibraryError("PATH_INVALID", "Extension Library location must resolve through regular local directories.");
+      }
+      return current;
+    } catch (error) {
+      if (!missing(error) || dirname(current) === current) throw error;
+    }
+  }
+}
+
+function sameLocation(left: string, right: string): boolean {
+  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
 function inside(root: string, target: string): boolean {
   const base = process.platform === "win32" ? resolve(root).toLowerCase() : resolve(root);
   const value = process.platform === "win32" ? resolve(target).toLowerCase() : resolve(target);
-  return value === base || value.startsWith(`${base}${sep}`);
+  return value === base || value.startsWith(base.endsWith(sep) ? base : `${base}${sep}`);
 }
 
 function validateTrashManifest(value: unknown): TrashManifest {
