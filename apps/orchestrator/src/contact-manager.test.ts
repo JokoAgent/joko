@@ -76,9 +76,29 @@ describe("ContactManager portable address-book boundary", () => {
   it.each(["CONTACT_INVALID", "CONTACT_STORE_UNAVAILABLE"] as const)("does not classify a directory lookup failure %s as a rejected card", (code) => {
     const { manager, store } = createFixture();
     const error = new ContactStoreError(code, "The directory lookup failed.");
-    vi.spyOn(store, "findSimilar").mockImplementationOnce(() => { throw error; });
+    vi.spyOn(store, "findSimilarForImport").mockImplementationOnce(() => { throw error; });
     expect(() => manager.previewVCardImport(vcard("FN:Valid person"))).toThrow(error);
     expect(manager.directory().people).toBe(0);
+  });
+
+  it("preserves file order and the original identity, token, and CJK name rules during import", () => {
+    const { manager, store } = createFixture();
+    const contact = store.createContact({ expectedDirectoryRevision: store.directoryState().revision,
+      kind: "person", displayName: "Rita Park", aliases: ["林嘉怡"], identities: [{ platform: "email", value: "rita@example.test" }] }).contact!;
+    const organization = store.createContact({ expectedDirectoryRevision: store.directoryState().revision,
+      kind: "organization", displayName: "Atlas Workshop" }).contact!;
+
+    const preview = manager.previewVCardImport([
+      vcard("FN:Rita Park", "NICKNAME:林嘉怡,林嘉怡", "EMAIL;TYPE=internet;TYPE=work:rita@example.test", "CATEGORIES:Colleagues,Events,Colleagues"),
+      vcard("FN:林嘉", "ORG:Atlas Workshop"),
+      vcard("FN:Rita")
+    ].join(""));
+    expect(preview.entries[0]).toMatchObject({ disposition: "auto_enrich", existingContactId: contact.id,
+      contact: { aliases: ["林嘉怡"], identities: [{ value: "rita@example.test", label: "work" }] }, groups: ["Colleagues", "Events"] });
+    expect(preview.entries[1]).toMatchObject({ disposition: "needs_review", organizationContactId: organization.id,
+      candidates: [{ contactId: contact.id, matchType: "name" }], similarEntryIds: ["vcard-entry-1"] });
+    expect(preview.entries[2]).toMatchObject({ disposition: "needs_review", candidates: [{ contactId: contact.id, matchType: "name" }],
+      similarEntryIds: ["vcard-entry-1"] });
   });
 
   it("fills and appends exact-identity agent narratives once while keeping independent merge rules", () => {

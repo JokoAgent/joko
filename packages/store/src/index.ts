@@ -11,6 +11,8 @@ export * from "./partner-workbench-store.js";
 export * from "./voice-dictionary-peer-store.js";
 export { EXTENSION_USAGE_SETTINGS_PREFIX, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY, SCHEDULE_PLUGIN_EVENT_SCOPE, type ExtensionUsageSubject } from "./operational-store.js";
 export {
+  CONTACT_ALIAS_LIMIT,
+  CONTACT_GROUP_LIMIT,
   CONTACT_SCHEMA_BASELINE_ID,
   ContactStore,
   contactSyncPublicKeyFingerprint,
@@ -20,6 +22,7 @@ export {
   validateContactRelationText
 } from "./contact-store.js";
 export type { ContactListOptions, ContactStoreOptions } from "./contact-store.js";
+export { ContactNameIndex, contactNameFacets } from "./contact-name-index.js";
 export { ContactStoreError } from "./contact-types.js";
 export type * from "./contact-types.js";
 export {

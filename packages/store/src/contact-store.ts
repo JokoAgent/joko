@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { ContactNameIndex, contactNameFacets, contactNameFacetsMatch } from "./contact-name-index.js";
 import type {
   ContactDirectoryState,
   ContactDraft,
@@ -61,10 +62,10 @@ export interface ContactListOptions {
 const CONTACT_SCHEMA_VERSION = 1;
 const MAX_SAFE_REVISION = 9_007_199_254_740_991;
 const MAX_CONTACTS = 50_000;
-const MAX_ALIASES = 20;
+export const CONTACT_ALIAS_LIMIT = 20;
 const MAX_IDENTITIES = 30;
 const MAX_EVENTS = 10_000;
-const MAX_GROUPS = 1_000;
+export const CONTACT_GROUP_LIMIT = 1_000;
 const MAX_RELATIONS = 10_000;
 const MAX_DISPLAY_NAME = 100;
 const MAX_SUMMARY = 300;
@@ -444,14 +445,53 @@ export class ContactStore {
   findSimilar(input: ContactDraft): readonly ContactDuplicateCandidate[] {
     this.#assertOpen();
     const draft = contactDraft(input);
+    const { results, seen } = this.#similarIdentities(draft);
+    const names = contactNameFacets(draft.displayName, draft.aliases);
+    for (const row of this.#directoryNames()) {
+      const id = string(row["id"]);
+      if (seen.has(id) || !contactNameFacetsMatch(names, contactNameFacets(string(row["display_name"]), aliases(row["aliases_json"])))) continue;
+      results.push(nameCandidate(row));
+    }
+    return results;
+  }
+
+  /** Match a prevalidated import in one directory scan while retaining the ordinary candidate order. */
+  findSimilarForImport(inputs: readonly ContactDraft[], spend: (count: number) => void): readonly (readonly ContactDuplicateCandidate[])[] {
+    this.#assertOpen();
+    if (inputs.length === 0) return [];
+    const names = new ContactNameIndex<number>();
+    const matches = inputs.map((input, offset) => {
+      const draft = contactDraft(input);
+      names.add(offset, contactNameFacets(draft.displayName, draft.aliases));
+      return this.#similarIdentities(draft);
+    });
+    for (const row of this.#directoryNames()) {
+      const offsets = names.find(contactNameFacets(string(row["display_name"]), aliases(row["aliases_json"])), spend);
+      if (offsets.length === 0) continue;
+      const candidate = nameCandidate(row);
+      for (const offset of offsets) {
+        const { results, seen } = matches[offset]!;
+        if (!seen.has(candidate.contactId)) results.push(candidate);
+      }
+    }
+    return matches.map(match => match.results);
+  }
+
+  #directoryNames(): Iterable<Row> {
+    return this.#database.prepare("SELECT id, kind, display_name, aliases_json, status, summary FROM contacts ORDER BY id").iterate() as Iterable<Row>;
+  }
+
+  #similarIdentities(draft: ReturnType<typeof contactDraft>) {
     const results: ContactDuplicateCandidate[] = [];
     const seen = new Set<string>();
+    if (draft.identities.length === 0) return { results, seen };
+    const lookup = this.#database.prepare(`
+      SELECT contact.*, identity.platform AS matched_platform, identity.value AS matched_value
+      FROM contact_identities identity JOIN contacts contact ON contact.id = identity.contact_id
+      WHERE identity.platform = ? AND identity.normalized_value = ?
+    `);
     for (const identity of draft.identities) {
-      const row = this.#database.prepare(`
-        SELECT contact.*, identity.platform AS matched_platform, identity.value AS matched_value
-        FROM contact_identities identity JOIN contacts contact ON contact.id = identity.contact_id
-        WHERE identity.platform = ? AND identity.normalized_value = ?
-      `).get(identity.platform, identity.normalizedValue) as Row | undefined;
+      const row = lookup.get(identity.platform, identity.normalizedValue) as Row | undefined;
       if (row === undefined || seen.has(string(row["id"]))) continue;
       const id = string(row["id"]);
       seen.add(id);
@@ -466,23 +506,7 @@ export class ContactStore {
         matchedValue: string(row["matched_value"])
       });
     }
-    const draftNames = nameFacets(draft.displayName, draft.aliases);
-    const rows = this.#database.prepare("SELECT id, kind, display_name, aliases_json, status, summary FROM contacts ORDER BY id").all() as Row[];
-    for (const row of rows) {
-      const id = string(row["id"]);
-      if (seen.has(id)) continue;
-      if (!facetsSimilar(draftNames, nameFacets(string(row["display_name"]), aliases(row["aliases_json"])))) continue;
-      seen.add(id);
-      results.push({
-        matchType: "name",
-        contactId: id,
-        displayName: string(row["display_name"]),
-        kind: contactKind(row["kind"]),
-        status: contactStatus(row["status"]),
-        summary: string(row["summary"])
-      });
-    }
-    return results;
+    return { results, seen };
   }
 
   createContact(input: ContactDraft & {
@@ -651,7 +675,7 @@ export class ContactStore {
   createGroup(expectedDirectoryRevision: bigint, nameValue: string, descriptionValue = ""): ContactGroupRecord {
     return this.#write(() => {
       this.#assertDirectoryRevision(expectedDirectoryRevision);
-      if (this.#count("contact_groups") >= MAX_GROUPS) throw invalid("The contact group limit was reached.");
+      if (this.#count("contact_groups") >= CONTACT_GROUP_LIMIT) throw invalid("The contact group limit was reached.");
       const name = text(nameValue, 1, MAX_GROUP_NAME, "Contact group name");
       const description = text(descriptionValue, 0, MAX_SUMMARY, "Contact group description");
       if (this.#database.prepare("SELECT id FROM contact_groups WHERE name = ?").get(name) !== undefined) {
@@ -808,11 +832,11 @@ export class ContactStore {
       additional.push(...this.listContacts({ limit: 200, offset }).contacts);
     }
     const all = [...contacts, ...additional];
-    const prepared = all.map((contact) => ({ contact, facets: nameFacets(contact.displayName, contact.aliases) }));
+    const prepared = all.map((contact) => ({ contact, facets: contactNameFacets(contact.displayName, contact.aliases) }));
     const pairs: ContactDuplicatePair[] = [];
     for (let left = 0; left < prepared.length && pairs.length < limit; left += 1) {
       for (let right = left + 1; right < prepared.length && pairs.length < limit; right += 1) {
-        if (facetsSimilar(prepared[left]!.facets, prepared[right]!.facets)) {
+        if (contactNameFacetsMatch(prepared[left]!.facets, prepared[right]!.facets)) {
           pairs.push({ first: prepared[left]!.contact, second: prepared[right]!.contact });
         }
       }
@@ -837,7 +861,7 @@ export class ContactStore {
       const targetAliases = aliases(target["aliases_json"]);
       const sourceAliases = [string(source["display_name"]), ...aliases(source["aliases_json"])];
       const mergedAliases = uniqueNames([...targetAliases, ...sourceAliases], string(target["display_name"]));
-      if (mergedAliases.length > MAX_ALIASES) throw invalid("Merge would exceed the contact alias limit.");
+      if (mergedAliases.length > CONTACT_ALIAS_LIMIT) throw invalid("Merge would exceed the contact alias limit.");
       const narrative = mergeText(string(target["narrative"]), string(source["narrative"]), "\n\n---\n\n", MAX_NARRATIVE_BYTES, true);
       const agentNotes = mergeText(string(target["agent_notes"]), string(source["agent_notes"]), "\n", MAX_AGENT_NOTES, false);
       const revision = this.#advanceDirectoryRevision();
@@ -1588,7 +1612,7 @@ function contactDraft(input: ContactDraft): {
 } {
   const displayName = text(input.displayName, 1, MAX_DISPLAY_NAME, "Contact display name");
   const aliasValues = uniqueNames(input.aliases ?? [], displayName);
-  if (aliasValues.length > MAX_ALIASES) throw invalid("The contact alias limit was exceeded.");
+  if (aliasValues.length > CONTACT_ALIAS_LIMIT) throw invalid("The contact alias limit was exceeded.");
   const identities = (input.identities ?? []).map(identityDraft);
   if (identities.length > MAX_IDENTITIES) throw invalid("The contact identity limit was exceeded.");
   const keys = identities.map((identity) => `${identity.platform}\0${identity.normalizedValue}`);
@@ -1625,7 +1649,7 @@ function contactPatch(input: ContactPatch): ContactPatch {
   if (input.displayName !== undefined) result.displayName = text(input.displayName, 1, MAX_DISPLAY_NAME, "Contact display name");
   if (input.aliases !== undefined) {
     const values = uniqueNames(input.aliases, result.displayName ?? "");
-    if (values.length > MAX_ALIASES) throw invalid("The contact alias limit was exceeded.");
+    if (values.length > CONTACT_ALIAS_LIMIT) throw invalid("The contact alias limit was exceeded.");
     result.aliases = values;
   }
   if (input.summary !== undefined) result.summary = text(input.summary, 0, MAX_SUMMARY, "Contact summary");
@@ -1768,7 +1792,7 @@ function aliases(value: unknown): readonly string[] {
   try { parsed = JSON.parse(value); } catch { throw invalid("Contact aliases are invalid."); }
   if (!Array.isArray(parsed)) throw invalid("Contact aliases are invalid.");
   const values = parsed.map((item) => text(item, 1, MAX_DISPLAY_NAME, "Contact alias"));
-  if (values.length > MAX_ALIASES || new Set(values.map(folded)).size !== values.length) throw invalid("Contact aliases are invalid.");
+  if (values.length > CONTACT_ALIAS_LIMIT || new Set(values.map(folded)).size !== values.length) throw invalid("Contact aliases are invalid.");
   return values;
 }
 
@@ -1787,32 +1811,9 @@ function uniqueNames(values: readonly string[], excluded: string): readonly stri
   return result;
 }
 
-interface NameFacet { readonly normalized: string; readonly cjk: boolean; readonly tokens: ReadonlySet<string> }
-
-function nameFacets(displayName: string, aliasValues: readonly string[]): readonly NameFacet[] {
-  return [displayName, ...aliasValues].map((value) => {
-    const normalized = folded(value).replace(/[\s·.,_-]+/gu, "");
-    return {
-      normalized,
-      cjk: /[\u3400-\u9fff\uf900-\ufaff]/u.test(normalized),
-      tokens: new Set(folded(value).split(/[\s·.,_-]+/gu).filter(Boolean))
-    };
-  });
-}
-
-function facetsSimilar(left: readonly NameFacet[], right: readonly NameFacet[]): boolean {
-  return left.some((a) => right.some((b) => facetSimilar(a, b)));
-}
-
-function facetSimilar(left: NameFacet, right: NameFacet): boolean {
-  if (left.normalized === "" || right.normalized === "") return false;
-  if (left.normalized === right.normalized) return true;
-  if (left.cjk || right.cjk) {
-    const [shorter, longer] = left.normalized.length <= right.normalized.length ? [left, right] : [right, left];
-    if (shorter.cjk && shorter.normalized.length >= 2 && longer.normalized.includes(shorter.normalized)) return true;
-  }
-  const [small, large] = left.tokens.size <= right.tokens.size ? [left.tokens, right.tokens] : [right.tokens, left.tokens];
-  return small.size > 0 && [...small].every((token) => large.has(token));
+function nameCandidate(row: Row): ContactDuplicateCandidate {
+  return { matchType: "name", contactId: string(row["id"]), displayName: string(row["display_name"]), kind: contactKind(row["kind"]),
+    status: contactStatus(row["status"]), summary: string(row["summary"]) };
 }
 
 function contactFtsQuery(value: string): string {

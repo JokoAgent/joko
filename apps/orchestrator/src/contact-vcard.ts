@@ -1,4 +1,4 @@
-import type { ContactDraft, ContactProfileRecord } from "@joko/store";
+import { CONTACT_ALIAS_LIMIT, CONTACT_GROUP_LIMIT, type ContactDraft, type ContactProfileRecord } from "@joko/store";
 
 export interface ParsedContactVCard {
   readonly draft: ContactDraft;
@@ -9,8 +9,8 @@ export interface ParsedContactVCard {
 
 interface VCardProperty {
   readonly name: string;
-  readonly parameters: ReadonlyMap<string, readonly string[]>;
   readonly value: string;
+  readonly label?: string;
 }
 
 const EMPLOYMENT_RELATION = /任职|就职|在职|供职|入职|works?\s+at|employ/iu;
@@ -78,9 +78,9 @@ function parseCard(lines: readonly string[]): ParsedContactVCard | undefined {
   let title: string | undefined;
   let note: string | undefined;
   let organization = false;
-  const aliases: string[] = [];
+  const aliases = new Set<string>();
   const identities: Array<{ platform: string; value: string; label?: string }> = [];
-  const groups: string[] = [];
+  const groups = new Set<string>();
 
   for (const line of lines) {
     const property = parseProperty(line);
@@ -98,19 +98,21 @@ function parseCard(lines: readonly string[]): ParsedContactVCard | undefined {
         formattedName = unescapeText(property.value).trim();
         break;
       case "N": {
-        const components = splitUnescaped(property.value, ";").map((value) => unescapeText(value).trim());
-        const family = components[0] ?? "";
-        const given = components[1] ?? "";
+        const [familyName = "", givenName = ""] = splitUnescaped(property.value, ";");
+        const family = unescapeText(familyName).trim();
+        const given = unescapeText(givenName).trim();
         structuredName = /[\u3400-\u9fff\uf900-\ufaff]/u.test(family + given)
           ? `${family}${given}` : `${given} ${family}`.trim();
         break;
       }
       case "NICKNAME":
-        for (const value of splitUnescaped(property.value, ",")) addUnique(aliases, unescapeText(value).trim());
+        appendList(aliases, property.value, CONTACT_ALIAS_LIMIT);
         break;
-      case "ORG":
-        organizationName = unescapeText(splitUnescaped(property.value, ";")[0] ?? "").trim() || undefined;
+      case "ORG": {
+        const [name = ""] = splitUnescaped(property.value, ";");
+        organizationName = unescapeText(name).trim() || undefined;
         break;
+      }
       case "TITLE":
         title = unescapeText(property.value).trim() || undefined;
         break;
@@ -118,7 +120,7 @@ function parseCard(lines: readonly string[]): ParsedContactVCard | undefined {
         note = unescapeText(property.value).trim() || undefined;
         break;
       case "CATEGORIES":
-        for (const value of splitUnescaped(property.value, ",")) addUnique(groups, unescapeText(value).trim());
+        appendList(groups, property.value, CONTACT_GROUP_LIMIT);
         break;
       case "X-ABSHOWAS":
         if (property.value.trim().toUpperCase() === "COMPANY") organization = true;
@@ -126,14 +128,12 @@ function parseCard(lines: readonly string[]): ParsedContactVCard | undefined {
       case "KIND":
         if (/^org(?:anization)?$/iu.test(property.value.trim())) organization = true;
         break;
-      case "EMAIL": {
-        const value = property.value.trim().replace(/^mailto:/iu, "");
-        if (value !== "") identities.push(withLabel("email", value, property.parameters));
-        break;
-      }
+      case "EMAIL":
       case "TEL": {
-        const value = property.value.trim().replace(/^tel:/iu, "");
-        if (value !== "") identities.push(withLabel("phone", value, property.parameters));
+        const email = property.name === "EMAIL";
+        const value = property.value.trim().replace(email ? /^mailto:/iu : /^tel:/iu, "");
+        if (value !== "") identities.push({ platform: email ? "email" : "phone", value,
+          ...(property.label === undefined ? {} : { label: property.label }) });
         break;
       }
     }
@@ -148,7 +148,7 @@ function parseCard(lines: readonly string[]): ParsedContactVCard | undefined {
     draft: {
       kind: organization ? "organization" : "person",
       displayName,
-      aliases,
+      aliases: [...aliases],
       summary,
       ...(narrative === "" ? {} : { narrative }),
       source: "import",
@@ -156,7 +156,7 @@ function parseCard(lines: readonly string[]): ParsedContactVCard | undefined {
     },
     ...(organization || organizationName === undefined ? {} : { organizationName }),
     ...(organization || title === undefined ? {} : { title }),
-    groups
+    groups: [...groups]
   };
 }
 
@@ -186,19 +186,13 @@ function splitCards(lines: readonly string[]): readonly (readonly string[])[] {
 function parseProperty(line: string): VCardProperty | undefined {
   const colon = findUnquoted(line, ":");
   if (colon < 0) return undefined;
-  const parts = line.slice(0, colon).split(";");
-  let name = parts[0]!.toUpperCase();
+  const head = line.slice(0, colon);
+  const separator = head.indexOf(";");
+  let name = (separator < 0 ? head : head.slice(0, separator)).toUpperCase();
   const dot = name.indexOf(".");
   if (dot >= 0) name = name.slice(dot + 1);
-  const parameters = new Map<string, string[]>();
-  for (const part of parts.slice(1)) {
-    const equals = part.indexOf("=");
-    const key = (equals >= 0 ? part.slice(0, equals) : "TYPE").toUpperCase();
-    const values = (equals >= 0 ? part.slice(equals + 1) : part).split(",")
-      .map((value) => value.replace(/^"|"$/gu, "").trim()).filter(Boolean);
-    parameters.set(key, [...(parameters.get(key) ?? []), ...values]);
-  }
-  return { name, parameters, value: line.slice(colon + 1) };
+  const label = separator >= 0 && (name === "EMAIL" || name === "TEL") ? readTypeLabel(head.slice(separator + 1)) : undefined;
+  return { name, label, value: line.slice(colon + 1) };
 }
 
 function findUnquoted(value: string, needle: string): number {
@@ -210,21 +204,17 @@ function findUnquoted(value: string, needle: string): number {
   return -1;
 }
 
-function splitUnescaped(value: string, separator: string): readonly string[] {
-  const parts: string[] = [];
-  let current = "";
+function* splitUnescaped(value: string, separator: string): Generator<string> {
+  let start = 0;
   for (let index = 0; index < value.length; index += 1) {
     const character = value[index]!;
-    if (character === "\\" && index + 1 < value.length) {
-      current += character + value[index + 1]!;
-      index += 1;
-    } else if (character === separator) {
-      parts.push(current);
-      current = "";
-    } else current += character;
+    if (character === "\\" && index + 1 < value.length) index += 1;
+    else if (character === separator) {
+      yield value.slice(start, index);
+      start = index + 1;
+    }
   }
-  parts.push(current);
-  return parts;
+  yield value.slice(start);
 }
 
 function unescapeText(value: string): string {
@@ -258,18 +248,31 @@ function sanitizeTypeLabel(value: string): string {
   return value.toUpperCase().replace(/[^A-Z0-9-]/gu, "");
 }
 
-function withLabel(platform: string, value: string, parameters: ReadonlyMap<string, readonly string[]>): {
-  readonly platform: string;
-  readonly value: string;
-  readonly label?: string;
-} {
-  const label = (parameters.get("TYPE") ?? []).map((item) => item.toLocaleLowerCase("en-US"))
-    .find((item) => !["pref", "internet", "voice"].includes(item));
-  return { platform, value, ...(label === undefined ? {} : { label }) };
+function readTypeLabel(parameters: string): string | undefined {
+  let start = 0;
+  while (start < parameters.length) {
+    const separator = parameters.indexOf(";", start);
+    const end = separator < 0 ? parameters.length : separator;
+    const part = parameters.slice(start, end);
+    start = end + 1;
+    const equals = part.indexOf("=");
+    if (equals >= 0 && part.slice(0, equals).toUpperCase() !== "TYPE") continue;
+    for (const value of part.slice(equals + 1).split(",")) {
+      const label = value.replace(/^"|"$/gu, "").trim().toLocaleLowerCase("en-US");
+      if (label !== "" && label !== "pref" && label !== "internet" && label !== "voice") return label;
+    }
+  }
+  return undefined;
 }
 
-function addUnique(values: string[], value: string): void {
-  if (value !== "" && !values.includes(value)) values.push(value);
+function appendList(values: Set<string>, text: string, limit: number): void {
+  if (values.size > limit) return;
+  for (const item of splitUnescaped(text, ",")) {
+    const value = unescapeText(item).trim();
+    if (value !== "") values.add(value);
+    // Keep an extra parsed item so validation reports the existing field limit.
+    if (values.size > limit) return;
+  }
 }
 
 function firstLine(value: string): string {
