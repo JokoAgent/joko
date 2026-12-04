@@ -5,7 +5,7 @@ import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
-import type { ExtensionCatalogEntryView, ExtensionNetworkApi } from "../model.js";
+import { emptySnapshot, type ExtensionCatalogEntryView, type ExtensionNetworkApi } from "../model.js";
 import { translate } from "../i18n.js";
 import { ExtensionNetworkSection } from "./ExtensionNetworkSection.js";
 import type { Translator } from "./types.js";
@@ -17,9 +17,13 @@ const state = () => create(ExtensionNetworkStateSchema, { extensionId: "extensio
   connections: [{ connectionId: "one", host: "one.example.test", isDefault: true, configured: true }] }] });
 async function render(api: ExtensionNetworkApi) {
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
-  const onChanged = vi.fn(async () => {}), controller = { extensionNetworkApi: () => api } as unknown as AppController;
-  await act(async () => root.render(<StrictMode><ExtensionNetworkSection controller={controller} extension={{ id: "extension-one", revision: 1n } as ExtensionCatalogEntryView} disabled={false} t={t} onChanged={onChanged} /></StrictMode>));
-  return { container, onChanged };
+  const onChanged = vi.fn(async () => {}), controller = {
+    state: { activeProfile: { id: "profile", serverId: "node", origin: "http://localhost:3685" }, connectionState: "connected", connectionGeneration: 1, snapshot: emptySnapshot() },
+    extensionNetworkApi: () => api
+  } as unknown as AppController;
+  const update = async (current = controller) => act(async () => root.render(<StrictMode><ExtensionNetworkSection controller={current} extension={{ id: "extension-one", revision: 1n } as ExtensionCatalogEntryView} disabled={false} t={t} onChanged={onChanged} /></StrictMode>));
+  await update();
+  return { container, controller, onChanged, update };
 }
 function button(container: ParentNode, text: string): HTMLButtonElement {
   const found = [...container.querySelectorAll("button")].find(row => row.textContent === text); if (!found) throw new Error(`Missing ${text}`); return found;
@@ -31,13 +35,15 @@ function input(container: ParentNode, index: number, value: string) {
 
 it("keeps failed connection edits visible without retrying a mutation and clears the secret only after success", async () => {
   let current = state(), fail = true;
+  let release!: () => void;
   const get = vi.fn(async () => create(ExtensionNetworkServiceGetResponseSchema, { state: current }));
   const save = vi.fn<ExtensionNetworkApi["save"]>(async () => {
     if (fail) throw new Error("Delivery unavailable");
+    await new Promise<void>(resolve => { release = resolve; });
     current = structuredClone(current); current.revision!.value = 2n;
     current.slots[0]!.connections.push(create(ExtensionNetworkConnectionSchema, { connectionId: "two", host: "two.example.test", label: "Second", configured: true, isDefault: false })); return current;
   });
-  const { container, onChanged } = await render({ get, save, change: vi.fn() });
+  const { container, controller, onChanged, update } = await render({ get, save, change: vi.fn() });
   await act(async () => { input(container, 0, "two.example.test"); input(container, 1, "Second"); input(container, 2, "test-private-token"); });
   await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("never resent automatically");
@@ -45,6 +51,9 @@ it("keeps failed connection edits visible without retrying a mutation and clears
   expect(save).toHaveBeenCalledTimes(1); expect(onChanged).not.toHaveBeenCalled();
   fail = false;
   await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  await update({ ...controller, state: { ...controller.state } });
+  expect(save.mock.calls[1]![2]?.aborted).toBe(false);
+  await act(async () => release());
   expect(save).toHaveBeenCalledTimes(2); expect(onChanged).toHaveBeenCalledOnce(); expect(container.textContent).toContain("Second");
   expect([...container.querySelectorAll("input")].map(row => row.value)).toEqual(["", "", ""]);
   expect(save.mock.calls[0]!.slice(0, 2)).toMatchObject([{ extensionId: "extension-one", expectedRevision: { value: 1n }, slotKey: "service", host: "two.example.test", label: "Second" }, "test-private-token"]);

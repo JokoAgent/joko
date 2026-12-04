@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 import { AlertTriangle, CheckCircle2, PackageCheck, RefreshCcw, ShieldAlert, Trash2 } from "lucide-react";
 
 import type { AppController } from "../controller.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import type {
   BackendView,
   ExtensionCatalogEntryView,
@@ -53,44 +54,52 @@ export function ExtensionPackageDialog({
   const [result, setResult] = useState<"success" | "failed">();
   const requestGeneration = useRef(0);
   const mutationGeneration = useRef(0);
+  const connection = authenticatedConnectionKey(controller.state);
+  const latest = useRef({ controller, t });
+  latest.current = { controller, t };
+  const extensionId = intent?.extension.id;
+  const extensionRevision = intent?.extension.revision;
+  const initialBackendId = intent?.backendId;
   const ownerResourceId = intent?.extension.owner.kind === "resource" ? intent.extension.owner.resourceId : undefined;
   const selectedFixedBackendId = intent?.fixedBackendId ?? (ownerResourceId === undefined
     ? undefined
     : resources.find((resource) => resource.id === ownerResourceId)?.backendId);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     requestGeneration.current += 1;
     mutationGeneration.current += 1;
-    setBackendId(selectedFixedBackendId ?? intent?.backendId ?? "");
+    setBackendId(selectedFixedBackendId ?? initialBackendId ?? "");
     setPreview(undefined);
+    setLoading(false);
     setError(undefined);
     setReplacementConfirmed(false);
     setBusy(false);
     setResult(undefined);
-  }, [intent, selectedFixedBackendId]);
+    return () => { requestGeneration.current += 1; mutationGeneration.current += 1; };
+  }, [connection, extensionId, extensionRevision, initialBackendId, selectedFixedBackendId]);
 
   useEffect(() => {
-    if (intent === undefined || backendId === "" || busy || result === "success") return;
+    if (extensionId === undefined || extensionRevision === undefined || backendId === "" || busy || result === "success") return;
     const abort = new AbortController();
     const generation = ++requestGeneration.current;
     setLoading(true);
     setPreview(undefined);
     setError(undefined);
     setReplacementConfirmed(false);
-    void controller.getExtensionPackagePreview(
-      intent.extension.id,
-      intent.extension.revision,
+    void latest.current.controller.getExtensionPackagePreview(
+      extensionId,
+      extensionRevision,
       backendId,
       abort.signal
     ).then((next) => {
       if (!abort.signal.aborted && generation === requestGeneration.current) setPreview(next);
     }).catch((cause: unknown) => {
-      if (!abort.signal.aborted && generation === requestGeneration.current) setError(packageError(cause, t));
+      if (!abort.signal.aborted && generation === requestGeneration.current) setError(packageError(cause, latest.current.t));
     }).finally(() => {
       if (!abort.signal.aborted && generation === requestGeneration.current) setLoading(false);
     });
     return () => abort.abort();
-  }, [backendId, busy, controller, intent, result, t]);
+  }, [backendId, busy, connection, extensionId, extensionRevision, result]);
 
   const close = (): void => {
     if (busy) return;
@@ -105,6 +114,7 @@ export function ExtensionPackageDialog({
     setError(undefined);
     setResult(undefined);
     runAction(`extension-package:${preview.resourceId}`, async () => {
+      if (generation !== mutationGeneration.current) return;
       try {
         await controller.adoptExtensionPackage(preview, replacementConfirmed);
       } catch (cause) {
@@ -115,7 +125,8 @@ export function ExtensionPackageDialog({
         }
         throw cause;
       }
-      if (generation === mutationGeneration.current) setResult("success");
+      if (generation !== mutationGeneration.current) return;
+      setResult("success");
       await onChanged(preview.extensionId, preview).catch(() => undefined);
       if (generation === mutationGeneration.current) setBusy(false);
     });
@@ -191,12 +202,16 @@ export function ExtensionPackageRemovalDialog({ controller, extension, t, runAct
   const [result, setResult] = useState<"success" | "failed">();
   const [error, setError] = useState<string>();
   const generation = useRef(0);
-  useEffect(() => {
+  const connection = authenticatedConnectionKey(controller.state);
+  const extensionId = extension?.id;
+  const extensionRevision = extension?.revision;
+  useLayoutEffect(() => {
     generation.current += 1;
     setBusy(false);
     setResult(undefined);
     setError(undefined);
-  }, [extension]);
+    return () => { generation.current += 1; };
+  }, [connection, extensionId, extensionRevision]);
   const close = (): void => {
     if (busy) return;
     generation.current += 1;
@@ -209,6 +224,7 @@ export function ExtensionPackageRemovalDialog({ controller, extension, t, runAct
     setError(undefined);
     setResult(undefined);
     runAction(`extension-package-remove:${extension.owner.resourceId}`, async () => {
+      if (current !== generation.current) return;
       try {
         await controller.removeExtensionPackage(extension.id, extension.revision);
       } catch (cause) {
@@ -219,7 +235,8 @@ export function ExtensionPackageRemovalDialog({ controller, extension, t, runAct
         }
         throw cause;
       }
-      if (current === generation.current) setResult("success");
+      if (current !== generation.current) return;
+      setResult("success");
       await onChanged().catch(() => undefined);
       if (current === generation.current) setBusy(false);
     });
@@ -251,43 +268,48 @@ export function ExtensionPackageExportDialog({ controller, extension, t, runActi
   const [recovered, setRecovered] = useState(false);
   const [reloadRevision, setReloadRevision] = useState(0);
   const generation = useRef(0);
+  const connection = authenticatedConnectionKey(controller.state);
+  const latest = useRef({ controller, t });
+  latest.current = { controller, t };
   const selectedExtensionId = extension?.id;
+  const selectedRevision = extension?.revision;
+  const hasResource = extension?.owner.kind === "resource";
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const request = ++generation.current;
     setPreview(undefined);
     setJob(undefined);
     setError(undefined);
     setRecovered(false);
     setBusy(false);
-    if (extension === undefined || extension.owner.kind !== "resource") {
+    if (selectedExtensionId === undefined || selectedRevision === undefined || !hasResource) {
       setLoading(false);
       return;
     }
     const abort = new AbortController();
     setLoading(true);
     void Promise.all([
-      controller.getExtensionPackageExportPreview(extension.id, extension.revision, abort.signal),
-      controller.listExtensionPackageExports(extension.id, abort.signal)
+      latest.current.controller.getExtensionPackageExportPreview(selectedExtensionId, selectedRevision, abort.signal),
+      latest.current.controller.listExtensionPackageExports(selectedExtensionId, abort.signal)
     ]).then(([nextPreview, catalog]) => {
       if (abort.signal.aborted || request !== generation.current) return;
       setPreview(nextPreview);
       setJob(nextPreview.activeExport ?? catalog.exports[0]);
       setRecovered(nextPreview.recoveredFromCorruption || catalog.recoveredFromCorruption);
     }).catch((cause: unknown) => {
-      if (!abort.signal.aborted && request === generation.current) setError(packageError(cause, t));
+      if (!abort.signal.aborted && request === generation.current) setError(packageError(cause, latest.current.t));
     }).finally(() => {
       if (!abort.signal.aborted && request === generation.current) setLoading(false);
     });
-    return () => abort.abort();
-  }, [controller, extension, reloadRevision, t]);
+    return () => { abort.abort(); generation.current += 1; };
+  }, [connection, hasResource, selectedExtensionId, selectedRevision, reloadRevision]);
 
   useEffect(() => {
     if (job === undefined || !ACTIVE_EXPORT_STATES.has(job.state) || selectedExtensionId === undefined) return;
     const abort = new AbortController();
     const request = generation.current;
     const timer = window.setTimeout(() => {
-      void controller.getExtensionPackageExport(job.id, abort.signal).then((next) => {
+      void latest.current.controller.getExtensionPackageExport(job.id, abort.signal).then((next) => {
         if (
           abort.signal.aborted
           || request !== generation.current
@@ -297,11 +319,11 @@ export function ExtensionPackageExportDialog({ controller, extension, t, runActi
         setJob(next);
         setError(undefined);
       }).catch((cause: unknown) => {
-        if (!abort.signal.aborted && request === generation.current) setError(packageError(cause, t));
+        if (!abort.signal.aborted && request === generation.current) setError(packageError(cause, latest.current.t));
       });
     }, 350);
     return () => { window.clearTimeout(timer); abort.abort(); };
-  }, [controller, job, selectedExtensionId, t]);
+  }, [connection, job, selectedExtensionId]);
 
   const close = (): void => {
     if (busy) return;
@@ -314,6 +336,7 @@ export function ExtensionPackageExportDialog({ controller, extension, t, runActi
     setBusy(true);
     setError(undefined);
     runAction(`extension-package-export:${preview.extensionId}`, async () => {
+      if (request !== generation.current) return;
       try {
         const next = await controller.startExtensionPackageExport(preview);
         if (request === generation.current && next.authority.extensionId === preview.extensionId) setJob(next);
@@ -331,6 +354,7 @@ export function ExtensionPackageExportDialog({ controller, extension, t, runActi
     setBusy(true);
     setError(undefined);
     runAction(`extension-package-export-cancel:${job.id}`, async () => {
+      if (request !== generation.current) return;
       try {
         const next = await controller.cancelExtensionPackageExport(job.id, job.revision);
         if (request === generation.current && next.id === job.id) setJob(next);
@@ -430,34 +454,33 @@ export function ExtensionPackageBatchDialog({ controller, resources, open, t, ru
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string>();
   const [summary, setSummary] = useState<string>();
-  const generation = useRef(0);
-  const resourcesRef = useRef(resources);
-  resourcesRef.current = resources;
-  useEffect(() => {
-    if (!open) {
-      generation.current += 1;
-      return;
-    }
-    const abort = new AbortController();
-    const current = ++generation.current;
+  const connection = authenticatedConnectionKey(controller.state);
+  const lifetime = useRef<{ abort: AbortController; running: boolean } | undefined>(undefined);
+  const latest = useRef({ controller, resources, t, onChanged });
+  latest.current = { controller, resources, t, onChanged };
+  useLayoutEffect(() => {
+    if (!open) return;
+    const active = { abort: new AbortController(), running: false };
+    lifetime.current = active;
+    const signal = active.abort.signal;
     setRows([]);
     setError(undefined);
     setSummary(undefined);
     setLoading(true);
     setRunning(false);
-    void controller.listExtensions({ installed: true, signal: abort.signal }).then((catalog) => {
-      if (abort.signal.aborted || current !== generation.current) return;
-      setRows(batchRows(catalog.extensions, resourcesRef.current));
+    void latest.current.controller.listExtensions({ installed: true, signal }).then((catalog) => {
+      if (signal.aborted) return;
+      setRows(batchRows(catalog.extensions, latest.current.resources));
     }).catch((cause: unknown) => {
-      if (!abort.signal.aborted && current === generation.current) setError(packageError(cause, t));
+      if (!signal.aborted) setError(packageError(cause, latest.current.t));
     }).finally(() => {
-      if (!abort.signal.aborted && current === generation.current) setLoading(false);
+      if (!signal.aborted) setLoading(false);
     });
-    return () => abort.abort();
-  }, [controller, open, t]);
+    return () => { lifetime.current = undefined; active.abort.abort(); };
+  }, [connection, open]);
   const close = (): void => {
-    if (running) return;
-    generation.current += 1;
+    if (lifetime.current?.running === true) return;
+    lifetime.current?.abort.abort();
     onClose();
   };
   const updateRow = (resourceId: string, state: BatchState, rowError?: string): void => {
@@ -466,48 +489,55 @@ export function ExtensionPackageBatchDialog({ controller, resources, open, t, ru
       : row));
   };
   const start = (): void => {
-    if (loading || running || rows.length === 0) return;
-    const current = ++generation.current;
-    const pending = [...rows];
+    const active = lifetime.current;
+    if (active === undefined || active.abort.signal.aborted || loading || active.running || rows.length === 0) return;
+    const signal = active.abort.signal;
+    active.running = true;
     setRunning(true);
     setSummary(undefined);
     runAction("extension-package-update-all", async () => {
       let done = 0;
       let failed = 0;
       let skipped = 0;
-      for (const row of pending) {
+      for (const row of rows) {
+        if (signal.aborted) return;
+        const { controller: current, t: message } = latest.current;
         if (row.extension.update?.sourceReplacement === true) {
           skipped += 1;
-          if (current === generation.current) updateRow(row.resourceId, "skipped", t("extensions.package.batchSwitchSkipped"));
+          updateRow(row.resourceId, "skipped", message("extensions.package.batchSwitchSkipped"));
           continue;
         }
         if (row.backendId === undefined) {
           failed += 1;
-          if (current === generation.current) updateRow(row.resourceId, "failed", t("extensions.package.noBackend"));
+          updateRow(row.resourceId, "failed", message("extensions.package.noBackend"));
           continue;
         }
-        if (current === generation.current) updateRow(row.resourceId, "updating");
+        updateRow(row.resourceId, "updating");
         try {
-          const preview = await controller.getExtensionPackagePreview(row.extension.id, row.extension.revision, row.backendId);
+          const preview = await current.getExtensionPackagePreview(row.extension.id, row.extension.revision, row.backendId, signal);
+          if (signal.aborted) return;
           if (preview.action === "replace" || preview.sourceReplacement) {
             skipped += 1;
-            if (current === generation.current) updateRow(row.resourceId, "skipped", t("extensions.package.batchSwitchSkipped"));
+            updateRow(row.resourceId, "skipped", message("extensions.package.batchSwitchSkipped"));
             continue;
           }
           if (preview.action !== "update" || preview.currentResource?.resourceId !== row.resourceId) {
-            throw new Error(t("extensions.package.batchChanged"));
+            throw new Error(message("extensions.package.batchChanged"));
           }
-          await controller.adoptExtensionPackage(preview, false);
+          await current.adoptExtensionPackage(preview, false, signal);
+          if (signal.aborted) return;
           done += 1;
-          if (current === generation.current) updateRow(row.resourceId, "done");
+          updateRow(row.resourceId, "done");
         } catch (cause) {
+          if (signal.aborted) return;
           failed += 1;
-          if (current === generation.current) updateRow(row.resourceId, "failed", packageError(cause, t));
+          updateRow(row.resourceId, "failed", packageError(cause, message));
         }
       }
-      await onChanged().catch(() => undefined);
-      if (current === generation.current) {
-        setSummary(t("extensions.package.batchComplete", { done, failed, skipped }));
+      await latest.current.onChanged().catch(() => undefined);
+      if (!signal.aborted) {
+        active.running = false;
+        setSummary(latest.current.t("extensions.package.batchComplete", { done, failed, skipped }));
         setRunning(false);
       }
     });

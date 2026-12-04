@@ -834,6 +834,37 @@ describe("Extension catalog interactions", () => {
     expect(dialog.textContent).toContain("Source changes require individual review");
     expect(dialog.textContent).toContain("1 updated, 1 failed, 1 skipped");
   });
+
+  it("keeps a running batch through a snapshot refresh and stops before another package after reconnection", async () => {
+    const first = updateExtension("01", "resource-1", false);
+    const second = updateExtension("02", "resource-2", false);
+    const extensions = [first, second];
+    let finish!: () => void;
+    const getExtensionPackagePreview = vi.fn(async () => packagePreview(first, "update", "resource-1"));
+    const adoptExtensionPackage = vi.fn<AppController["adoptExtensionPackage"]>(() => new Promise(resolve => { finish = resolve; }));
+    const { container, controller, rerenderController } = await renderExtensions({
+      extension: first,
+      extensions,
+      resources: [managedResource("resource-1"), managedResource("resource-2")],
+      controller: {
+        listExtensions: async () => ({ revision: 21n, extensions, recoveredFromCorruption: false }),
+        getExtension: async () => catalog(first), getExtensionPackagePreview, adoptExtensionPackage
+      }
+    });
+    await act(async () => buttonWithText(container, "Update all").click());
+    await settle();
+    await act(async () => buttonWithText(requiredDialog(), "Update packages").click());
+    expect(adoptExtensionPackage).toHaveBeenCalledOnce();
+    const signal = adoptExtensionPackage.mock.calls[0]![2]!;
+    await rerenderController({ ...controller, state: { ...controller.state } });
+    expect(signal.aborted).toBe(false);
+    expect(requiredDialog().querySelectorAll(".extension-package-batch__row.is-updating")).toHaveLength(1);
+    await rerenderController({ ...controller, state: { ...controller.state, connectionGeneration: 5 } });
+    expect(signal.aborted).toBe(true);
+    await act(async () => finish());
+    expect(getExtensionPackagePreview).toHaveBeenCalledOnce();
+    expect(adoptExtensionPackage).toHaveBeenCalledOnce();
+  });
 });
 
 async function renderExtensions(input: {

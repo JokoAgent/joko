@@ -1,43 +1,54 @@
-import { useEffect, useMemo, useState, type JSX } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
 import type { ExtensionNetworkConnectionSlot, ExtensionNetworkState } from "@joko/contracts";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import type { AppController } from "../controller.js";
 import type { ExtensionCatalogEntryView, ExtensionNetworkApi } from "../model.js";
 import type { Translator } from "./types.js";
 import { Button, Pill } from "./ui.js";
 import "./extension-network.css";
 
-export function ExtensionNetworkSection({ controller, extension, disabled, t, onChanged }: {
+interface ExtensionNetworkSectionProps {
   readonly controller: AppController; readonly extension: ExtensionCatalogEntryView; readonly disabled: boolean; readonly t: Translator;
   readonly onChanged: () => Promise<void>;
-}): JSX.Element | null {
+}
+
+export function ExtensionNetworkSection(props: ExtensionNetworkSectionProps): JSX.Element | null {
+  const owner = authenticatedConnectionKey(props.controller.state);
+  if (owner === undefined) return null;
+  return <ExtensionNetworkContent key={JSON.stringify([owner, props.extension.id])} {...props} />;
+}
+
+function ExtensionNetworkContent({ controller, extension, disabled, t, onChanged }: ExtensionNetworkSectionProps): JSX.Element | null {
   const [state, setState] = useState<ExtensionNetworkState>();
   const [error, setError] = useState(false), [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0);
   const [mutationError, setMutationError] = useState(false);
-  const lifetime = useMemo(() => ({ controller: new AbortController(), busy: false }), [controller, extension.id]);
-  useEffect(() => {
-    if (lifetime.controller.signal.aborted) lifetime.controller = new AbortController();
+  const [lifetime] = useState(() => ({ abort: new AbortController(), busy: false }));
+  const latest = useRef({ controller, onChanged });
+  latest.current = { controller, onChanged };
+  useLayoutEffect(() => {
+    if (lifetime.abort.signal.aborted) lifetime.abort = new AbortController();
     setBusy(false);
-    return () => lifetime.controller.abort();
+    return () => lifetime.abort.abort();
   }, [lifetime]);
   useEffect(() => {
-    const abort = new AbortController(), signal = AbortSignal.any([lifetime.controller.signal, abort.signal]);
-    const api = controller.extensionNetworkApi();
+    const abort = new AbortController(), signal = AbortSignal.any([lifetime.abort.signal, abort.signal]);
+    const api = latest.current.controller.extensionNetworkApi();
     if (!api) { setError(true); return; }
     void api.get({ extensionId: extension.id }, { signal }).then(result => {
       if (!signal.aborted) { setState(result.state); setError(false); }
     }).catch(() => { if (!signal.aborted) setError(true); });
     return () => abort.abort();
-  }, [controller, extension.id, extension.revision, refresh, lifetime]);
+  }, [extension.id, extension.revision, refresh, lifetime]);
   const selected = state?.extensionId === extension.id ? state : undefined;
   const run = async (work: (api: ExtensionNetworkApi, state: ExtensionNetworkState, signal: AbortSignal) => Promise<ExtensionNetworkState>): Promise<boolean> => {
     if (lifetime.busy || disabled || !selected) return false;
     const api = controller.extensionNetworkApi();
     if (!api) { setError(true); return false; }
-    const signal = lifetime.controller.signal;
+    const signal = lifetime.abort.signal;
     lifetime.busy = true; setBusy(true); setError(false); setMutationError(false);
     try {
       const next = await work(api, selected, signal); signal.throwIfAborted(); setState(next);
-      try { await onChanged(); } catch { if (!signal.aborted) setError(true); }
+      try { await latest.current.onChanged(); } catch { if (!signal.aborted) setError(true); }
       return true;
     } catch {
       if (!signal.aborted) { setMutationError(true); setRefresh(value => value + 1); }
