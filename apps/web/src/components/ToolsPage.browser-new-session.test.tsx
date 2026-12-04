@@ -40,6 +40,9 @@ describe("Tools Browser new-task annotations", () => {
     const navigate = vi.fn();
     const controller = {
       state: {
+        connectionState: "connected",
+        connectionGeneration: 1,
+        snapshot: emptySnapshot(),
         preferences: DEFAULT_UI_PREFERENCES,
         activeProfile: { id: "profile-1", serverId: "server-1" }
       },
@@ -60,14 +63,15 @@ describe("Tools Browser new-task annotations", () => {
     const root = createRoot(host);
     roots.push(root);
 
-    await act(async () => root.render(<ToolsPage
-      controller={controller}
+    const render = async (current: AppController) => act(async () => root.render(<ToolsPage
+      controller={current}
       snapshot={snapshot()}
       locale="en"
       t={(key) => key}
       runAction={(_key, action) => { void action(); }}
       onOpenNavigation={() => undefined}
     />));
+    await render(controller);
     await settle();
 
     await act(async () => required(host.querySelector<HTMLButtonElement>('[aria-label="browser.comment"]')).click());
@@ -78,6 +82,9 @@ describe("Tools Browser new-task annotations", () => {
       [JSON.stringify(["newSession"]), "browser.commentNewTaskDraft"]
     ]);
     expect(target.value).toBe(JSON.stringify(["newSession"]));
+    await render({ ...controller, state: { ...controller.state } });
+    expect(host.querySelector(".browser-comment-panel select")).toBe(target);
+    expect(controller.updateBrowserCommentDesign).not.toHaveBeenCalled();
 
     await act(async () => buttonWithText(host, "browser.commentOpenTask").click());
     expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "newSession" });
