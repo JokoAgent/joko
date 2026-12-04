@@ -605,7 +605,7 @@ jobs:
         run: |
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/transport.test.ts
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'waits for the original hosted execution lease|releases the staged MCP lease when session configuration retires'
-          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/remote-manager.test.ts src/sdk-runtime.process-owner.test.ts
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/remote-manager.test.ts src/sdk-runtime.process-owner.test.ts src/claude-session-store.test.ts src/portable-transcript.test.ts
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'starts hosted subscription discovery|settles a completed workflow|globally stops an awaiting workflow|unconfirmed working context Query exit|retires the exact working context replacement|original text inference directory'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/transport.test.ts src/runtime-process.test.ts src/jsonl.test.ts src/interactions.test.ts src/managed-subagent-observer.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/provider-sharing-store.test.ts
@@ -1466,11 +1466,24 @@ jobs:
       - name: Package the current platform Desktop application
         id: desktop_package
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.desktop_runtime.outcome == 'success' }}
-        timeout-minutes: 20
+        timeout-minutes: 35
         shell: bash
-        run: pnpm --filter @joko/desktop package:dir 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/desktop-package.log"
+        run: |
+          package_script=package:dir
+          if [[ "$RUNNER_OS" == 'Windows' && '${{ inputs.scope }}' == 'desktop-product' ]]; then
+            package_script=package:artifacts
+          fi
+          pnpm --filter @joko/desktop "$package_script" 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/desktop-package.log"
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Verify the pinned Windows NSIS compiler and uninstall lifecycle
+        if: ${{ matrix.workload == 'product' && !cancelled() && runner.os == 'Windows' && inputs.scope == 'desktop-product' && steps.desktop_package.outcome == 'success' }}
+        timeout-minutes: 5
+        shell: bash
+        env:
+          JOKO_REQUIRE_NSIS_TESTS: "1"
+        run: pnpm --filter @joko/desktop exec node --test scripts/windows-installer-lifecycle.test.mjs 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/windows-installer-lifecycle.log"
 
       - name: Run applicable GUI regressions against the current packaged Desktop
         id: packaged_regressions
