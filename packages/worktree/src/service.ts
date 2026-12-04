@@ -1168,10 +1168,7 @@ export class EphemeralWorktreeService {
       await store.set(active, control);
       return active;
     } catch (error) {
-      const failed = recoveryRecord.status === "restoring" || recoveryRecord.status === "restored"
-        ? { ...recoveryRecord, updatedAt: this.#now() }
-        : preservedEntry(current, this.#now());
-      await store.set(failed, control)
+      await store.set(preservedEntry(recoveryRecord, this.#now()), control)
         .catch(() => undefined);
       throw error;
     }
@@ -2276,6 +2273,7 @@ function deletedSnapshotMarker(sessionId: string): string {
 }
 
 function preservedEntry(entry: ManagedWorktreeEntry, updatedAt: number): ManagedWorktreeEntry {
+  if (entry.status === "restoring" || entry.status === "restored") return { ...entry, updatedAt };
   return {
     ...entry,
     status: entry.archiveSnapshot === undefined ? "active" : "preserved",
