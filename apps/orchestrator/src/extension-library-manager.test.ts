@@ -130,6 +130,66 @@ describe("ExtensionLibraryManager", () => {
     expect(remaining.nextCursor).toBeUndefined();
   });
 
+  it("protects a SQLite file and its containing directory across authorized sessions", async () => {
+    const { manager } = await fixture();
+    const owner = { authority, assertAuthorityCurrent: currentAuthority() };
+    const open = (connectionId: string, digit: string) => manager.openSession({ ...owner, connectionId,
+      surfaceId: `extension_surface_${digit.repeat(32)}`, surfaceExpiresAt: 8_640_000_000_000_000 });
+    const sql = await open("sql", "1"), files = await open("files", "2");
+    const path = "mail/state.sqlite";
+    const database = await manager.databaseOpen(sql.sessionId, "sql", { path, create: true });
+    await manager.databaseExecute(sql.sessionId, "sql", database.handleId, "CREATE TABLE notes (body TEXT)");
+    await manager.databaseExecute(sql.sessionId, "sql", database.handleId, "INSERT INTO notes VALUES (?)", ["kept"]);
+    const location = (await manager.overview(owner)).location!;
+    await expect(lstat(join(location.path, `${path}-wal`))).resolves.toBeDefined();
+    const readonly = await manager.databaseOpen(files.sessionId, "files", { path, readonly: true });
+    await manager.databaseClose(files.sessionId, "files", readonly.handleId);
+
+    const conflict = { code: "CONFLICT", message: "Close the Library database before changing its files." };
+    await expect(manager.delete(files.sessionId, "files", path)).rejects.toMatchObject(conflict);
+    await expect(manager.delete(files.sessionId, "files", "mail", true)).rejects.toMatchObject(conflict);
+    await expect(manager.rename(files.sessionId, "files", { from: "mail", to: "other" })).rejects.toMatchObject(conflict);
+    await expect(manager.rename(files.sessionId, "files", { from: path, to: "mail/other.sqlite" })).rejects.toMatchObject(conflict);
+    await manager.write(files.sessionId, "files", { path: "replacement.bin", bytes: Buffer.from("new!") });
+    await expect(manager.rename(files.sessionId, "files", { from: "replacement.bin", to: path, overwrite: true }))
+      .rejects.toMatchObject(conflict);
+    await expect(manager.write(files.sessionId, "files", { path, bytes: Buffer.from("new!") })).rejects.toMatchObject(conflict);
+    const stream = await manager.writeBegin(files.sessionId, "files", { path, totalBytes: 4 });
+    await manager.writeChunk(files.sessionId, "files", { streamId: stream.streamId, sequence: 0, bytes: Buffer.from("new!") });
+    await expect(manager.writeCommit(files.sessionId, "files", stream.streamId)).rejects.toMatchObject(conflict);
+
+    await expect(manager.databaseExecute(sql.sessionId, "sql", database.handleId, "SELECT body FROM notes"))
+      .resolves.toMatchObject({ rows: [{ body: "kept" }] });
+    await manager.databaseClose(sql.sessionId, "sql", database.handleId);
+    const moved = "mail/moved.sqlite";
+    await expect(manager.rename(files.sessionId, "files", { from: path, to: moved })).resolves.toEqual({ from: path, to: moved });
+    const reopened = await manager.databaseOpen(files.sessionId, "files", { path: moved, readonly: true });
+    await expect(manager.databaseExecute(files.sessionId, "files", reopened.handleId, "SELECT body FROM notes"))
+      .resolves.toMatchObject({ rows: [{ body: "kept" }] });
+  });
+
+  it("preserves closed database files with existing SQLite sidecars", async () => {
+    const { manager } = await fixture();
+    const owner = { authority, assertAuthorityCurrent: currentAuthority() };
+    const files = await manager.openSession({ ...owner, connectionId: "files", surfaceId: `extension_surface_${"1".repeat(32)}`,
+      surfaceExpiresAt: 8_640_000_000_000_000 });
+    const path = "state.sqlite";
+    const bytes = Buffer.from("original");
+    await manager.write(files.sessionId, "files", { path, bytes });
+    const location = (await manager.overview(owner)).location!;
+    const sidecar = join(location.path, `${path}-JOURNAL`);
+    await writeFile(sidecar, "retained sidecar");
+    const conflict = { code: "CONFLICT", message: "The Library database still has SQLite sidecars." };
+
+    await expect(manager.delete(files.sessionId, "files", path)).rejects.toMatchObject(conflict);
+    await expect(manager.rename(files.sessionId, "files", { from: path, to: "other.sqlite" })).rejects.toMatchObject(conflict);
+    await expect(manager.write(files.sessionId, "files", { path, bytes: Buffer.from("changed") })).rejects.toMatchObject(conflict);
+    await expect(readFile(sidecar, "utf8")).resolves.toBe("retained sidecar");
+    const reopened = new ExtensionLibraryVault({ root: location.path, extensionId: authority.extensionId });
+    await expect(reopened.open({ create: false })).resolves.toMatchObject({ state: "ready" });
+    await expect(reopened.read({ path })).resolves.toMatchObject({ bytes });
+  });
+
   it("bounds session expiry to its surface and retires only that surface's streams and database handles", async () => {
     const { manager } = await fixture();
     const firstSurface = `extension_surface_${"1".repeat(32)}`, secondSurface = `extension_surface_${"2".repeat(32)}`;

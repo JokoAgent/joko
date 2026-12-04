@@ -148,7 +148,8 @@ export class ExtensionLibrarySqlService {
   readonly #requestTimeoutMilliseconds: number;
   readonly #authorityState: SharedArrayBuffer;
   readonly #pending = new Map<number, PendingWorkerCall>();
-  readonly #handles = new Map<string, { readonly readonly: boolean }>();
+  readonly #handles = new Map<string, { readonly readonly: boolean; readonly release: () => void }>();
+  readonly #databaseClaims = new Set<() => void>();
   #worker?: ChildProcess;
   #retiring?: Promise<void>;
   #nextRequestId = 1;
@@ -193,15 +194,26 @@ export class ExtensionLibrarySqlService {
     }
     if (input.readonly !== true) await this.#vault.assertMutationAuthority("sqlite");
     await this.#vault.resolveDatabasePath(input.path, { write: input.readonly !== true, create: input.create === true });
-    const result = await this.#call<ExtensionLibrarySqlHandle>({
-      id: this.#requestId(),
-      operation: "open",
-      input
-    });
-    try { await this.#vault.assertCurrentRoot(); }
-    catch (error) { this.revoke(); throw error; }
-    this.#handles.set(result.handleId, { readonly: result.readonly });
-    if (!result.readonly) await this.#vault.reconcileUsage();
+    if (this.#disposed) throw new ExtensionLibraryError("UNAVAILABLE", "Library SQL worker is closed.");
+    const release = this.#vault.holdDatabasePath(input.path);
+    this.#databaseClaims.add(release);
+    let result: ExtensionLibrarySqlHandle;
+    try {
+      result = await this.#call<ExtensionLibrarySqlHandle>({ id: this.#requestId(), operation: "open", input });
+    } catch (error) {
+      // A timeout or disconnect can leave an open database in the child until it exits.
+      if (!this.#disposed) this.#releaseDatabase(release);
+      throw error;
+    }
+    try {
+      await this.#vault.assertCurrentRoot();
+      if (!result.readonly) await this.#vault.reconcileUsage();
+      if (this.#disposed) throw new ExtensionLibraryError("UNAVAILABLE", "Library SQL worker is closed.");
+    } catch (error) {
+      this.revoke();
+      throw error;
+    }
+    this.#handles.set(result.handleId, { readonly: result.readonly, release });
     return result;
   }
 
@@ -209,6 +221,7 @@ export class ExtensionLibrarySqlService {
     const known = this.#handles.get(handleId);
     await this.#call<void>({ id: this.#requestId(), operation: "close", handleId });
     this.#handles.delete(handleId);
+    if (known !== undefined) this.#releaseDatabase(known.release);
     if (known?.readonly === false) await this.#vault.reconcileUsage();
   }
 
@@ -374,7 +387,8 @@ export class ExtensionLibrarySqlService {
       this.#receive(worker, value);
     });
     worker.on("error", () => this.#retireWorker(worker, new ExtensionLibraryError("UNAVAILABLE", "Library SQL worker failed.")));
-    worker.on("close", (code) => {
+    worker.once("close", (code) => {
+      for (const release of this.#databaseClaims) this.#releaseDatabase(release);
       if (this.#worker !== worker) return;
       this.#retireWorker(worker, new ExtensionLibraryError(
         "UNAVAILABLE",
@@ -421,6 +435,10 @@ export class ExtensionLibrarySqlService {
     this.#handles.clear();
     this.#rejectPending(failure);
     this.#retireProcess(worker);
+  }
+
+  #releaseDatabase(release: () => void): void {
+    if (this.#databaseClaims.delete(release)) release();
   }
 
   #retireProcess(worker: ChildProcess): void {
