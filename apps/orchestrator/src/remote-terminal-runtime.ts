@@ -1,4 +1,5 @@
 import { posix, win32, type PlatformPath } from "node:path";
+import { DEVICE_PEER_RUNTIME_EXECUTABLES } from "@joko/device-peer";
 import { RemoteSshError, type RemoteFileTransportPort, type RemoteProcessHandle, type RemoteProcessTransportPort } from "@joko/remote-ssh";
 import { TerminalError, type TerminalRuntime, type TerminalScope, type TerminalShell } from "@joko/tool-terminal";
 import type { RemoteExecutionRouter } from "./remote-execution-router.js";
@@ -10,7 +11,32 @@ const SHELL_DISCOVERY = `for candidate in "$SHELL" /bin/bash /usr/bin/bash /bin/
     /*) if [ -f "$candidate" ] && [ -x "$candidate" ]; then printf '%s\\n' "$candidate"; fi ;;
   esac
 done`;
-const WINDOWS_SHELL_DISCOVERY = "where.exe pwsh.exe 2>nul & where.exe powershell.exe 2>nul & where.exe cmd.exe 2>nul";
+const WINDOWS_SHELL_DISCOVERY = String.raw`
+const { realpathSync, statSync } = require('node:fs');
+const path = require('node:path').win32;
+const absolute = value => /^[A-Za-z]:[\\/]/u.test(value);
+const workspace = realpathSync.native(process.cwd());
+const directories = (process.env.PATH ?? '').split(path.delimiter).filter(absolute);
+const programFiles = process.env.ProgramFiles ?? '';
+const systemRoot = process.env.SystemRoot ?? '';
+const shellDirectories = [
+  ['pwsh.exe', absolute(programFiles) ? path.join(programFiles, 'PowerShell', '7') : ''],
+  ['powershell.exe', absolute(systemRoot) ? path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0') : ''],
+  ['cmd.exe', absolute(systemRoot) ? path.join(systemRoot, 'System32') : '']
+];
+const selected = new Set();
+for (const [name, installedDirectory] of shellDirectories) {
+  for (const directory of [installedDirectory, ...directories].filter(absolute)) {
+    try {
+      const executable = realpathSync.native(path.join(directory, name));
+      const relative = path.relative(workspace, executable);
+      const outside = path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep);
+      if (absolute(executable) && outside && path.basename(executable).toLowerCase() === name && statSync(executable).isFile()) selected.add(executable);
+    } catch { /* Missing or inaccessible installation. */ }
+  }
+}
+process.stdout.write([...selected].join('\n'));
+`;
 
 /** Resolves one authenticated remote connection for each terminal creation. */
 export class RemoteTerminalRuntimeResolver {
@@ -157,7 +183,8 @@ async function openProbe(
       signal.throwIfAborted();
       attempted = true;
       return processes.open(windows
-        ? { executable: "cmd.exe", args: ["/d", "/s", "/c", WINDOWS_SHELL_DISCOVERY], cwd, signal }
+        ? { executable: DEVICE_PEER_RUNTIME_EXECUTABLES.node, args: ["-e", WINDOWS_SHELL_DISCOVERY],
+          cwd, signal, env: { NODE_OPTIONS: "" } }
         : { executable: "/bin/sh", args: ["-c", SHELL_DISCOVERY], cwd, signal });
     }).then((process) => {
       signal.removeEventListener("abort", abort);
