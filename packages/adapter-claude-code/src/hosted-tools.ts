@@ -44,18 +44,19 @@ export function createClaudeHostedTools(hosted: HostedExecution, fetcher: typeof
   return claudeHostedToolDefinitions(hosted.trust === "guest").map(definition => ({
     ...definition, serverId: CLAUDE_HOSTED_EXECUTOR_SERVER,
     async call(arguments_, options) {
+      options.signal.throwIfAborted();
       const callId = "claude-" + randomUUID(); let sequence = 0;
-      const call = async (operation: string, payload: Readonly<Record<string, unknown>>) => {
-        options.signal.throwIfAborted(); assertHostedExecution(hosted);
+      const call = async (operation: string, payload: Readonly<Record<string, unknown>>, signal = options.signal) => {
+        signal.throwIfAborted(); assertHostedExecution(hosted);
         const body = JSON.stringify({ format: 1, callId, requestId: `${callId}:${++sequence}`, operation, payload, origin: "agent" });
         if (Buffer.byteLength(body) > maximum) throw new Error("The task operation exceeds its limit.");
         const response = await fetcher(hosted.channel.endpoint.replace(/\/$/u, "") + "/execute", {
-          method: "POST", redirect: "error", signal: options.signal,
+          method: "POST", redirect: "error", signal,
           headers: { authorization: "Bearer " + hosted.channel.bearer, "content-type": "application/json" }, body
         });
         if (!response.body) throw new Error("The task executor returned no response.");
         const reader = response.body.getReader(), parts: Uint8Array[] = []; let bytes = 0;
-        try { for (;;) { const next = await reader.read(); options.signal.throwIfAborted(); if (next.done) break;
+        try { for (;;) { const next = await reader.read(); signal.throwIfAborted(); if (next.done) break;
           bytes += next.value.byteLength; if (bytes > maximum) throw new Error("The task executor response exceeds its limit."); parts.push(next.value); }
         } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
         assertHostedExecution(hosted);
@@ -65,12 +66,12 @@ export function createClaudeHostedTools(hosted: HostedExecution, fetcher: typeof
         }
         return parsed.value as Record<string, unknown>;
       };
-      await call("tool.begin", { name: "claude", input: { name: definition.name, arguments: arguments_ } });
       try {
+        await call("tool.begin", { name: "claude", input: { name: definition.name, arguments: arguments_ } });
         const result = await call("claude.call", {});
         if (!Array.isArray(result.content) || typeof result.isError !== "boolean") throw new Error("The task executor returned an invalid tool result.");
         return { content: result.content, isError: result.isError };
-      } finally { await call("tool.end", {}).catch(() => undefined); }
+      } finally { await call("tool.end", {}, AbortSignal.timeout(5_000)).catch(() => undefined); }
     }
   }));
 }
