@@ -14,8 +14,10 @@ import type {
 } from "./partner-routine-definition.js";
 
 import { redactSecrets, type RoutineRun, type RoutineState, type RoutineTrigger } from "@joko/core";
+import type { OperationalStore } from "@joko/store";
 
 type EventFilter = Extract<RoutineTrigger, { kind: "event" }>["filters"][number];
+type EventAdmission = { accepted: number; duplicate: boolean };
 export interface RoutinePublisherSubscription {
   readonly events: readonly string[];
   readonly filters?: readonly EventFilter[];
@@ -24,6 +26,7 @@ export interface RoutinePublisherSubscription {
 export interface RoutineEngineDeps {
   load(): Promise<RoutineState | null>;
   save(state: RoutineState): Promise<void>;
+  commitEvent?(state: RoutineState | undefined, writeSchedules: (owner: OperationalStore) => EventAdmission): Promise<EventAdmission>;
   execute(
     routine: Routine,
     run: RoutineRun,
@@ -63,6 +66,7 @@ export class RoutineEngine {
   private scheduleEvents?: SchedulePluginEventQueue;
 
   attachScheduleEvents(queue: SchedulePluginEventQueue): void {
+    if (this.deps.commitEvent === undefined) throw new Error("Shared event publication requires a transactional routine store.");
     this.scheduleEvents = queue;
     queue.subscriptionsChanged = () => { for (const update of this.subscriptionListeners) update(); };
   }
@@ -491,7 +495,7 @@ export class RoutineEngine {
     sourceId: string,
     raw: unknown,
     isCurrent: () => boolean = () => true,
-  ): Promise<{ accepted: number; duplicate: boolean }> {
+  ): Promise<EventAdmission> {
     if (this.stopped) throw new Error("Routine service is stopped");
     const source = this.sources.get(sourceId);
     if (!source || source.status !== "listening") throw new Error("Event source is not listening");
@@ -500,29 +504,42 @@ export class RoutineEngine {
       const event = parseRoutineEvent(raw);
       if (!source.events.some((item) => item.type === event.type))
         throw new Error("Event type is undeclared");
-      if (!isCurrent()) throw new Error("Event publisher is no longer active");
-      const schedules = this.scheduleEvents?.publish(sourceId, event, isCurrent) ?? { accepted: 0, duplicate: false };
+      const current = () => isCurrent() && this.sources.get(sourceId) === source && source.status === "listening";
+      if (!current()) throw new Error("Event publisher is no longer active");
       const receipt = JSON.stringify([sourceId, event.id]);
-      // A committed duplicate needs no clone or disk write. The queued check below handles races.
-      if (receiptIsLive(this.state.receipts[receipt], this.deps.now())) return { accepted: schedules.accepted, duplicate: schedules.accepted === 0 };
-      const result = await this.change((state) => {
-        if (!isCurrent()) throw new Error("Event publisher is no longer active");
+      const result = await this.serializeMutation(async () => {
+        if (!current()) throw new Error("Event publisher is no longer active");
         const now = this.deps.now();
-        if (receiptIsLive(state.receipts[receipt], now))
-          return { accepted: 0, duplicate: true };
-        addRoutineReceipt(state.receipts, sourceId, receipt, now);
-        const matches = state.routines
-          .filter((routine) => !this.blockedPartners.has(routine.partnerId) && !this.removing.has(routine.id))
-          .map((routine) => ({ routine, ids: matchesRoutineEvent(routine, sourceId, event) }))
-          .filter((match) => match.ids.length > 0);
-        for (const { routine, ids } of matches)
-          this.enqueue(state, routine, ids, { sourceId, event });
-        return { accepted: matches.length, duplicate: false };
+        const duplicate = receiptIsLive(this.state.receipts[receipt], now);
+        const next = duplicate ? undefined : structuredClone(this.state);
+        let accepted = 0;
+        if (next !== undefined) {
+          addRoutineReceipt(next.receipts, sourceId, receipt, now);
+          for (const routine of next.routines) {
+            if (this.blockedPartners.has(routine.partnerId) || this.removing.has(routine.id)) continue;
+            const ids = matchesRoutineEvent(routine, sourceId, event);
+            if (ids.length > 0) {
+              this.enqueue(next, routine, ids, { sourceId, event });
+              accepted++;
+            }
+          }
+        }
+        const queue = this.scheduleEvents;
+        let schedules: EventAdmission = { accepted: 0, duplicate: false };
+        if (queue !== undefined) {
+          schedules = await this.deps.commitEvent!(next, owner => queue.publish(sourceId, event, current, owner));
+        } else if (next !== undefined) {
+          await this.deps.save(next);
+        }
+        if (next !== undefined) {
+          this.state = next;
+          source.lastEventAt = this.deps.now();
+          this.notifyChanged();
+        }
+        return { accepted: accepted + schedules.accepted, duplicate: accepted + schedules.accepted === 0 && (duplicate || schedules.duplicate) };
       });
-      source.lastEventAt = this.deps.now();
       this.pump();
-      return { accepted: result.accepted + schedules.accepted,
-        duplicate: !result.accepted && !schedules.accepted && (result.duplicate || schedules.duplicate) };
+      return result;
     } finally {
       release();
     }
@@ -622,14 +639,20 @@ export class RoutineEngine {
   }
 
   private change<T>(mutate: (state: RoutineState) => T): Promise<T> {
-    const operation = this.tail.then(async () => {
-      if (this.stopped) throw new Error("Routine service is stopped");
+    return this.serializeMutation(async () => {
       const next = structuredClone(this.state);
       const result = mutate(next);
       await this.deps.save(next);
       this.state = next;
       this.notifyChanged();
       return result;
+    });
+  }
+
+  private serializeMutation<T>(mutate: () => Promise<T>): Promise<T> {
+    const operation = this.tail.then(() => {
+      if (this.stopped) throw new Error("Routine service is stopped");
+      return mutate();
     });
     this.tail = operation.catch(() => {});
     return operation;

@@ -94,7 +94,8 @@ export class SchedulePluginEventQueue {
     return this.store.listSchedules().flatMap(schedule => this.currentSelection(schedule, this.now())?.sources.filter(source => source.sourceId === sourceId) ?? []);
   }
 
-  publish(sourceId: string, event: RoutineEvent, current: () => boolean): { accepted: number; duplicate: boolean } {
+  publish(sourceId: string, event: RoutineEvent, current: () => boolean, publicationOwner?: OperationalStore): { accepted: number; duplicate: boolean } {
+    if (publicationOwner !== undefined && this.store !== publicationOwner) throw new Error("The schedule inbox belongs to another operational store.");
     if (!this.lifecycle) return { accepted: 0, duplicate: false };
     const now = this.now(), receipt = JSON.stringify([sourceId, event.id]);
     return this.store.transaction(store => {

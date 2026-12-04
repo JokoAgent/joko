@@ -54,6 +54,7 @@ export class PartnerRoutineManager {
   }) {
     this.engine = new RoutineEngine({
       load: () => options.storage.load(), save: state => options.storage.save(state),
+      commitEvent: (state, writeSchedules) => options.storage.commitEvent(state, writeSchedules),
       execute: (routine, run, signal, canDispatch) => this.#execute(routine, run, signal, canDispatch),
       now: () => this.#now(), id: randomUUID, changed: () => undefined,
       beforeActivate: async (partnerId, routineId, authority) => {

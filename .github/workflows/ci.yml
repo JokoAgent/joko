@@ -342,6 +342,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/partner-routine-store.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/scheduler-tool-provider.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SchedulesPage.worktree.test.tsx -t 'plugin event'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/recovery-scheduler.e2e.test.ts -t 'plugin event'
