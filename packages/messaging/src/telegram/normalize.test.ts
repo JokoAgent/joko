@@ -134,7 +134,9 @@ describe("normalizeTelegramUpdates", () => {
     ]);
     expect(result.ignored.map(({ providerRequestId, reason }) => [providerRequestId, reason])).toEqual(
       [72, 74, 77].map(id => [`telegram:update:${id}`, "unaddressed"]));
-    expect(normalizeTelegramUpdates([pure], options({ groupActivation: { "-10": "disabled" } })).events).toEqual([]);
+    expect(result.groupObservations.map(value => value.messageId)).toEqual(["70", "71", "73", "75", "76"]);
+    expect(normalizeTelegramUpdates([pure], options({ groupActivation: { "-10": "disabled" } })))
+      .toMatchObject({ events: [], groupObservations: [] });
     expect(normalizeTelegramUpdates([pure, bare], options({ groupActivation: { "-10": "always" } })).events).toEqual([
       expect.objectContaining({ messageId: "70", text: "", ambient: false }),
       expect.objectContaining({ messageId: "74", text: "Joko 今天请假了", ambient: true })

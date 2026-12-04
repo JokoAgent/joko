@@ -45,6 +45,16 @@ describe("FeishuTransport", () => {
       displayName: "Joko Bot"
     });
     handlers["im.message.receive_v1"]!({
+      sender: { sender_id: { open_id: "ou_service" }, sender_type: "app" },
+      message: { message_id: "om_service", chat_id: "oc_service", chat_type: "p2p", message_type: "text",
+        content: JSON.stringify({ text: "App notification" }), create_time: String(NOW) }
+    });
+    handlers["im.message.receive_v1"]!({
+      sender: { sender_id: { open_id: "ou_owner" }, sender_type: "user" },
+      message: { message_id: "om_unlisted", chat_id: "oc_unlisted", chat_type: "group", message_type: "text",
+        content: JSON.stringify({ text: "Group discussion" }), create_time: String(NOW) }
+    });
+    handlers["im.message.receive_v1"]!({
       sender: { sender_id: { open_id: "ou_owner" }, sender_type: "user", sender_name: "Owner" },
       message: {
         message_id: "om_file",
@@ -58,6 +68,8 @@ describe("FeishuTransport", () => {
     const polled = await transport.poll({ cursor: null, timeoutSeconds: 0 });
     const normalized = transport.normalize(polled.updates);
     expect(normalized.ownerClaimProviderUserId).toBe("ou_owner");
+    expect(normalized.ignored.map(value => value.reason)).toEqual(["service_message", "unauthorized"]);
+    expect(normalized.groupObservations).toEqual([]);
     const inbound = normalized.events[0];
     if (inbound?.kind !== "message") throw new Error("Expected an inbound message.");
     await expect(transport.downloadAttachment(inbound.attachments[0]!)).resolves.toEqual({

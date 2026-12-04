@@ -83,6 +83,8 @@ describe("SlackTransport direct Socket Mode", () => {
       await transport.sendTextPart({ address: ownerAddress, text: "command result", replyToMessageId: "slack:command:envelope-2" });
       await transport.editTextPart({ address, messageId: ts, text: "progress <safe>" });
       const card = await transport.sendInteractionCard({ address, text: "Choose", buttons: [{ label: "Allow", actionValue: "allow_nonce" }] });
+      const fullText = `${"&".repeat(2_999)}😀${"a".repeat(1_095)}`;
+      await transport.sendInteractionCard({ address, text: fullText, buttons: [{ label: "Allow", actionValue: "full_nonce" }] });
       await transport.clearInteractionCard({ address, messageId: card.providerMessageId });
       await transport.setReaction({ address, messageId: ts, emoji: "👀" });
       await transport.setReaction({ address, messageId: ts, emoji: null });
@@ -98,6 +100,13 @@ describe("SlackTransport direct Socket Mode", () => {
       expect(posted.filter((call) => call.method === "chat.postMessage")[3]?.body).toMatchObject({
         blocks: [expect.anything(), { type: "actions", elements: [{ action_id: "allow_nonce", value: "allow_nonce" }] }]
       });
+      const fullCard = posted.filter((call) => call.method === "chat.postMessage")[4]?.body;
+      expect(fullCard).not.toHaveProperty("text");
+      expect(fullCard).toMatchObject({ blocks: [
+        { type: "section", text: { type: "plain_text", text: fullText.slice(0, 2_999) } },
+        { type: "section", text: { type: "plain_text", text: fullText.slice(2_999) } },
+        { type: "actions", elements: [{ action_id: "full_nonce", value: "full_nonce" }] }
+      ] });
       expect(posted.find((call) => call.method === "reactions.add")?.body).toMatchObject({ name: "eyes", channel: CHANNEL, timestamp: ts });
       expect(posted.find((call) => call.method === "reactions.remove")?.body).toMatchObject({ name: "eyes", channel: CHANNEL, timestamp: ts });
       expect(posted.filter((call) => call.method === "reactions.add")[1]?.body).toMatchObject({ name: "-1", channel: CHANNEL, timestamp: ts });

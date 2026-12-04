@@ -73,6 +73,10 @@ export function normalizeFeishuUpdates(
     }
 
     const message = update.message;
+    if (message.senderIsBot || message.senderOpenId === options.botOpenId) {
+      ignored.push(ignoredUpdate(update.callbackId, "service_message"));
+      continue;
+    }
     if (message.occurredAt > now() + 5 * 60_000 || now() - message.occurredAt > maximumAge) {
       ignored.push({
         providerRequestId: update.callbackId,
@@ -82,8 +86,14 @@ export function normalizeFeishuUpdates(
       });
       continue;
     }
-    const parsed = parseFeishuContent(message.messageType, message.content);
     const group = message.chatType === "group";
+    const activation = group ? options.groupActivation[message.chatId] ?? "disabled" : undefined;
+    if (activation === "disabled") {
+      ignored.push({ providerRequestId: update.callbackId, reason: "unauthorized",
+        providerConversationId: message.chatId, providerUserId: message.senderOpenId });
+      continue;
+    }
+    const parsed = parseFeishuContent(message.messageType, message.content);
     const address = feishuAddress({
       service: options.service,
       connectionId: options.connectionId,
@@ -113,17 +123,7 @@ export function normalizeFeishuUpdates(
         text,
         attachmentNames: attachments.map((attachment) => attachment.fileName)
       });
-      const activation = options.groupActivation[message.chatId] ?? "disabled";
       const mentioned = message.mentions.some((mention) => mention.openId === options.botOpenId);
-      if (activation === "disabled") {
-        ignored.push({
-          providerRequestId: update.callbackId,
-          reason: "unauthorized",
-          providerConversationId: message.chatId,
-          providerUserId: message.senderOpenId
-        });
-        continue;
-      }
       if (effectiveOwner === null || !isOwner) {
         ignored.push({
           providerRequestId: update.callbackId,

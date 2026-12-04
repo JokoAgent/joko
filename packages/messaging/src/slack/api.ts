@@ -103,14 +103,14 @@ export class SlackApi {
 
   async postMessage(input: {
     readonly channelId: string;
-    readonly text: string;
+    readonly text?: string;
     readonly threadTs: string | null;
     readonly blocks?: readonly unknown[];
     readonly signal?: AbortSignal;
   }): Promise<string> {
     const body = await this.#request("chat.postMessage", this.#botToken, {
       channel: slackId(input.channelId, "Slack channel identifier"),
-      text: input.text,
+      ...(input.text === undefined ? {} : { text: input.text }),
       mrkdwn: false,
       parse: "none",
       link_names: false,

@@ -1,3 +1,4 @@
+import { MAXIMUM_INBOUND_MESSAGE_ATTACHMENTS } from "../types.js";
 import type {
   MessagingGroupObservation,
   MessagingIgnoredInbound,
@@ -252,24 +253,28 @@ function richTextContent(raw: Readonly<Record<string, unknown>>): DingTalkInboun
   const content = isRecord(raw["content"]) ? raw["content"] : {};
   const text: string[] = [];
   const parts: DingTalkInboundPart[] = [];
-  visitRichText(content["richText"], text, parts);
+  const state = { remaining: 4_096, limited: false, codes: new Set<string>() };
+  visitRichText(content["richText"], text, parts, state, 0);
   return {
     text: text.join("").replace(/\n{3,}/gu, "\n\n").trim(),
-    attachments: uniqueParts(parts),
-    unsupported: []
+    attachments: parts,
+    unsupported: state.limited ? [{ code: "content_limit", label: "Some DingTalk rich text exceeded the per-message limit." }] : []
   };
 }
 
-function visitRichText(value: unknown, text: string[], parts: DingTalkInboundPart[]): void {
+function visitRichText(value: unknown, text: string[], parts: DingTalkInboundPart[], state: { remaining: number; limited: boolean; readonly codes: Set<string> }, depth: number): void {
+  if (state.remaining === 0 || depth > 32) { state.limited = true; return; }
+  state.remaining--;
   if (typeof value === "string") {
     text.push(value);
     return;
   }
   if (Array.isArray(value)) {
-    value.forEach((entry, index) => {
-      visitRichText(entry, text, parts);
+    for (const [index, entry] of value.entries()) {
+      if (state.remaining === 0) { state.limited = true; break; }
+      visitRichText(entry, text, parts, state, depth + 1);
       if (index < value.length - 1 && isRecord(entry)) text.push("\n");
-    });
+    }
     return;
   }
   if (!isRecord(value)) return;
@@ -277,32 +282,27 @@ function visitRichText(value: unknown, text: string[], parts: DingTalkInboundPar
   const downloadCode = readString(value, "downloadCode")
     || (type === "picture" ? readString(value, "pictureUrl") : "");
   const boundedCode = validDownloadCode(downloadCode);
-  if (boundedCode !== null) {
-    const kind = type === "file" ? "file" : "image";
-    const fileName = safeFileName(readString(value, "fileName") || (kind === "image" ? "dingtalk-image" : "dingtalk-file"));
-    parts.push({
-      kind,
-      downloadCode: boundedCode,
-      fileName,
-      mimeType: inferredMime(fileName, readString(value, "fileType") || readString(value, "mimeType")),
-      byteLength: positiveInteger(value["fileSize"])
-    });
+  if (boundedCode !== null && !state.codes.has(boundedCode)) {
+    if (parts.length >= MAXIMUM_INBOUND_MESSAGE_ATTACHMENTS) state.limited = true;
+    else {
+      state.codes.add(boundedCode);
+      const kind = type === "file" ? "file" : "image";
+      const fileName = safeFileName(readString(value, "fileName") || (kind === "image" ? "dingtalk-image" : "dingtalk-file"));
+      parts.push({
+        kind,
+        downloadCode: boundedCode,
+        fileName,
+        mimeType: inferredMime(fileName, readString(value, "fileType") || readString(value, "mimeType")),
+        byteLength: positiveInteger(value["fileSize"])
+      });
+    }
   }
   for (const key of ["text", "content", "title"]) {
     if (typeof value[key] === "string") text.push(value[key] as string);
   }
   for (const key of ["richText", "children", "items"]) {
-    if (value[key] !== undefined) visitRichText(value[key], text, parts);
+    if (value[key] !== undefined) visitRichText(value[key], text, parts, state, depth + 1);
   }
-}
-
-function uniqueParts(parts: readonly DingTalkInboundPart[]): readonly DingTalkInboundPart[] {
-  const seen = new Set<string>();
-  return parts.filter((part) => {
-    if (seen.has(part.downloadCode)) return false;
-    seen.add(part.downloadCode);
-    return true;
-  });
 }
 
 function attachmentOf(messageId: string, part: DingTalkInboundPart, index: number): MessagingInboundAttachment {

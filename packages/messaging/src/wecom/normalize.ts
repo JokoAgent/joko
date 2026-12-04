@@ -1,5 +1,6 @@
 import type { BaseMessage } from "@wecom/aibot-node-sdk";
 
+import { MAXIMUM_INBOUND_MESSAGE_ATTACHMENTS } from "../types.js";
 import type {
   MessagingGroupObservation,
   MessagingIgnoredInbound,
@@ -158,17 +159,23 @@ function mixedContent(value: unknown): WeComInboundContent {
   const text: string[] = [];
   const attachments: WeComInboundPart[] = [];
   const unsupportedParts: MessagingUnsupportedPart[] = [];
+  let attachmentsLimited = false;
   for (const item of value["msg_item"]) {
     if (!isRecord(item)) continue;
     if (item["msgtype"] === "text") {
       const candidate = isRecord(item["text"]) ? stringValue(item["text"]["content"]).trim() : "";
       if (candidate !== "") text.push(candidate);
     } else if (item["msgtype"] === "image") {
+      if (attachments.length >= MAXIMUM_INBOUND_MESSAGE_ATTACHMENTS) {
+        attachmentsLimited = true;
+        continue;
+      }
       const part = mediaPart(item["image"], "image", "wecom-image.jpg", "image/jpeg", WECOM_MAXIMUM_IMAGE_BYTES);
       if (part === null) unsupportedParts.push({ code: "image_unavailable", label: "WeCom image download information is unavailable." });
       else attachments.push(part);
     }
   }
+  if (attachmentsLimited) unsupportedParts.push({ code: "attachment_limit", label: "Some WeCom attachments exceeded the per-message limit." });
   return { text: text.join("\n"), attachments, unsupported: unsupportedParts };
 }
 
