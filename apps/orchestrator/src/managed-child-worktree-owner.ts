@@ -57,7 +57,9 @@ export class ManagedChildWorktreeOwner {
     this.#initialized = true;
     for (const setting of this.#store.listSettings("service", SCOPE)) {
       const record = this.#read(setting.key);
-      if (record.state === "releasing" && record.writerRetired && record.lease !== undefined) {
+      if (record.state === "reserved") {
+        await this.#releaseUnhanded(record).catch(() => undefined);
+      } else if (record.state === "releasing" && record.writerRetired && record.lease !== undefined) {
         await this.#release(record).catch(() => undefined);
       }
     }
@@ -77,13 +79,14 @@ export class ManagedChildWorktreeOwner {
       || context.target.remoteWorkspace !== undefined || !context.target.trusted) throw new Error("This invocation has no local child worktree authority.");
     if (!/^[A-Za-z0-9_-]{1,256}$/u.test(input.childTaskId) || !/^[A-Za-z0-9_-]{1,256}$/u.test(input.childSessionId)) throw new Error("The native child identity is invalid.");
     const target = this.#store.getTarget(context.target.id);
-    const session = this.#store.getSession(context.sessionId).descriptor;
     const queue = this.#findQueue(context.sessionId, context.operationId);
     if (queue === undefined || queue.backendInstanceGeneration !== context.backendInstanceGeneration) throw new Error("The child workspace has no exact dispatch owner.");
     const ownerId = `child-${createHash("sha256").update(JSON.stringify([context.target.backendId, context.backendInstanceGeneration,
       context.sessionId, context.generation, context.operationId, input.childTaskId, input.childSessionId])).digest("hex")}`;
-    const existing = this.#store.findSetting("service", SCOPE, ownerId);
-    if (existing !== undefined) throw new Error("The native child already has a durable workspace reservation.");
+    if (this.#store.findSetting("service", SCOPE, ownerId) !== undefined) {
+      await this.#releaseUnhanded(this.#read(ownerId));
+      if (this.#store.findSetting("service", SCOPE, ownerId) !== undefined) throw new Error("The native child already has a durable workspace reservation.");
+    }
     const record: ChildWorkspaceRecord = { version: 1, ownerId, backendId: context.target.backendId,
       backendGeneration: context.backendInstanceGeneration, sessionId: context.sessionId, sessionGeneration: context.generation,
       targetId: target.descriptor.id, targetRevision: target.revision.toString(), operationId: context.operationId, queueItemId: queue.id,
@@ -93,10 +96,12 @@ export class ManagedChildWorktreeOwner {
       sourceWorkspaceRoot: resolve(input.sourceWorkspaceRoot), state: "reserved", writerRetired: false };
     const assertParent = () => {
       input.signal.throwIfAborted();
-      this.#assertAuthority(record);
-      if (session.binding.opaqueRef !== context.binding?.opaqueRef || session.binding.nativeSessionId !== context.binding?.nativeSessionId) throw new Error("The native parent binding changed.");
+      const current = this.#assertAuthority(record);
+      const binding = current.descriptor.binding;
+      if (binding.opaqueRef !== context.binding?.opaqueRef || binding.nativeSessionId !== context.binding?.nativeSessionId) throw new Error("The native parent binding changed.");
+      return current;
     };
-    assertParent();
+    const session = assertParent();
     let parentLease: WorktreeLease | undefined;
     if (input.parentWorkspaceTaskId !== undefined) {
       const parent = this.#store.listSettings("service", SCOPE).map(setting => this.#read(setting.key)).find(candidate =>
@@ -106,37 +111,49 @@ export class ManagedChildWorktreeOwner {
       this.#assertAuthority(parent);
       this.#assertLease(parent);
     } else {
-      const effective = this.#worktrees().effectiveTarget(this.#store.getSession(record.sessionId));
+      const effective = this.#worktrees().effectiveTarget(session);
       if (resolve(effective.workspaceRoot) !== record.sourceWorkspaceRoot || resolve(context.target.workspaceRoot) !== record.sourceWorkspaceRoot) throw new Error("The root child source does not match the current workspace.");
-      if (session.worktree !== undefined) {
-        parentLease = this.#worktrees().activeSourceLease(record.sessionId, session.worktree);
+      if (session.descriptor.worktree !== undefined) {
+        parentLease = this.#worktrees().activeSourceLease(record.sessionId, session.descriptor.worktree);
         if (parentLease === undefined) throw new Error("The Product worktree source lease is unavailable.");
       }
     }
     const assertSource = () => {
-      assertParent();
+      const live = assertParent();
       if (input.parentWorkspaceTaskId !== undefined) {
         const parent = this.#store.listSettings("service", SCOPE).map(setting => this.#read(setting.key)).find(candidate => candidate.childTaskId === input.parentWorkspaceTaskId && candidate.sessionId === record.sessionId && candidate.operationId === record.operationId);
         if (parent === undefined || parent.state !== "active" || parent.writerRetired || parent.lease?.id !== parentLease?.id) throw new Error("The nested child source lease changed.");
         this.#assertAuthority(parent);
         this.#assertLease(parent);
-      } else if (session.worktree !== undefined && this.#worktrees().activeSourceLease(record.sessionId, session.worktree)?.id !== parentLease?.id) {
-        throw new Error("The Product source checkout authority changed.");
+      } else {
+        const effective = this.#worktrees().effectiveTarget(live);
+        const worktree = live.descriptor.worktree;
+        const lease = worktree === undefined ? undefined : this.#worktrees().activeSourceLease(record.sessionId, worktree);
+        if (resolve(effective.workspaceRoot) !== record.sourceWorkspaceRoot || lease?.id !== parentLease?.id
+          || worktree !== undefined && lease === undefined) throw new Error("The Product source checkout authority changed.");
       }
     };
     // This reservation is committed before the worktree package's own durable
     // creating record and before the first Git mutation.
     this.#save(record);
-    const acquisition = parentLease === undefined
-      ? await this.#service.deriveFromCheckout({ sessionId: ownerId, sourceSessionId: record.sessionId, sourceCwd: record.sourceWorkspaceRoot }, { signal: input.signal })
-      : await this.#service.deriveFromOwnedCheckout(ownerId, parentLease, assertSource, { signal: input.signal });
-    if (!acquisition.ok) throw new Error("The isolated native child checkout could not be created.");
-    const active: ChildWorkspaceRecord = { ...record, state: "active", lease: acquisition.value.lease };
-    this.#save(active);
-    assertSource();
+    let active: ChildWorkspaceRecord;
+    try {
+      const acquisition = parentLease === undefined
+        ? await this.#service.deriveFromCheckout({ sessionId: ownerId, sourceSessionId: record.sessionId, sourceCwd: record.sourceWorkspaceRoot }, { signal: input.signal })
+        : await this.#service.deriveFromOwnedCheckout(ownerId, parentLease, assertSource, { signal: input.signal });
+      if (!acquisition.ok) throw new Error("The isolated native child checkout could not be created.");
+      const reserved = { ...record, lease: acquisition.value.lease };
+      this.#save(reserved);
+      assertSource();
+      active = { ...reserved, state: "active" };
+      this.#save(active);
+    } catch (error) {
+      try { await this.#releaseUnhanded(this.#read(ownerId)); }
+      catch { /* Leave the original reservation for the next reconciliation. */ }
+      throw error;
+    }
     const assertCurrent = () => {
-      input.signal.throwIfAborted();
-      this.#assertAuthority(active);
+      assertParent();
       this.#assertLease(active);
       if (this.#read(ownerId).state !== "active") throw new Error("The native child workspace is no longer active.");
     };
@@ -156,6 +173,19 @@ export class ManagedChildWorktreeOwner {
         this.#save(releasing);
         return this.#release(releasing);
       } };
+  }
+
+  async #releaseUnhanded(record: ChildWorkspaceRecord): Promise<void> {
+    if (record.state !== "reserved") return;
+    const lease = record.lease ?? this.#service.snapshot().active.find(candidate => candidate.sessionId === record.ownerId);
+    const retired: ChildWorkspaceRecord = { ...record, writerRetired: true, ...(lease === undefined ? {} : { lease }) };
+    this.#save(retired);
+    const result = lease === undefined ? await this.#service.release(record.ownerId)
+      : await this.#service.releaseExact({ sessionId: record.ownerId, leaseId: lease.id, path: lease.path,
+        repositoryRoot: lease.repositoryRoot, branch: lease.branch, source: lease.source, acquiredAt: lease.acquiredAt });
+    if (!result.ok) return;
+    if (result.value.status === "preserved") this.#save({ ...retired, state: "preserved" });
+    else this.#store.deleteSetting("service", SCOPE, record.ownerId);
   }
 
   async #release(record: ChildWorkspaceRecord): Promise<"released" | "preserved"> {
@@ -182,9 +212,10 @@ export class ManagedChildWorktreeOwner {
     return "released";
   }
 
-  #assertAuthority(record: ChildWorkspaceRecord): void {
+  #assertAuthority(record: ChildWorkspaceRecord) {
     if (this.#closed) throw new Error("The managed child workspace owner is closed.");
-    const session = this.#store.getSession(record.sessionId).descriptor;
+    const current = this.#store.getSession(record.sessionId);
+    const session = current.descriptor;
     const target = this.#store.getTarget(record.targetId);
     const backend = this.#currentBackend(record.backendId);
     const queue = this.#store.getQueueItem(record.queueItemId);
@@ -194,6 +225,7 @@ export class ManagedChildWorktreeOwner {
       || target.descriptor.remoteWorkspace !== undefined || !target.descriptor.trusted || target.revision.toString() !== record.targetRevision
       || target.descriptor.backendId !== record.backendId || !backend.available || backend.generation !== record.backendGeneration
       || queue.sessionId !== record.sessionId || queue.operationId !== record.operationId || queue.backendInstanceGeneration !== record.backendGeneration) throw new Error("The native child workspace authority changed.");
+    return current;
   }
   #assertLease(record: ChildWorkspaceRecord): void {
     const lease = this.#service.snapshot().active.find(candidate => candidate.sessionId === record.ownerId);

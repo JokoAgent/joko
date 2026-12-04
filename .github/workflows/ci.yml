@@ -520,7 +520,9 @@ jobs:
       - name: Check original Worktree lifecycle and retained references
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/worktree test 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/worktree.log"
+        run: |
+          pnpm --filter @joko/worktree test 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/worktree.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/managed-child-worktree-owner.test.ts
       - name: Check persisted native binding ownership and replay
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

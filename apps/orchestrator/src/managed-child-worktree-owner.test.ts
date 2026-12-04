@@ -21,7 +21,8 @@ async function fixture() {
   const settings = new Map<string, unknown>();
   const target = { id: "target", backendId: "backend", workspaceRoot: repository, displayName: "Project", managed: true, trusted: true };
   const binding = { opaqueRef: "root-native", nativeSessionId: "root-native-session", generation: 3 };
-  const session = { id: "session", backendId: "backend", targetId: target.id, binding };
+  let session = { id: "session", backendId: "backend", targetId: target.id, binding };
+  let replaceOnReserve = false;
   const queue = { id: "queue", sessionId: session.id, operationId: "operation", backendInstanceGeneration: 7 };
   const store = {
     getSession: () => ({ descriptor: session }), getTarget: () => ({ descriptor: target, revision: 4n }),
@@ -29,7 +30,15 @@ async function fixture() {
     listSettings: () => [...settings].map(([key, value]) => ({ key, value })),
     findSetting: (_scope: string, _id: string, key: string) => settings.has(key) ? { value: settings.get(key) } : undefined,
     getSetting: (_scope: string, _id: string, key: string) => ({ value: settings.get(key) }),
-    setSetting: (_scope: string, _id: string, key: string, value: unknown) => { settings.set(key, value); }
+    setSetting: (_scope: string, _id: string, key: string, value: unknown) => {
+      settings.set(key, value);
+      const state = value as { state: string; lease?: object };
+      if (replaceOnReserve && state.state === "reserved" && state.lease !== undefined) {
+        replaceOnReserve = false;
+        session = { ...session, binding: { ...binding, opaqueRef: "replacement-native" } };
+      }
+    },
+    deleteSetting: (_scope: string, _id: string, key: string) => settings.delete(key)
   } as unknown as OperationalStore;
   const coordinator = { effectiveTarget: () => target } as unknown as SessionWorktreeCoordinator;
   const options = { store, worktrees: () => coordinator, storageRoot: join(root, "child-workspaces"), currentBackend: () => ({ generation: 7, available: true }) };
@@ -39,7 +48,9 @@ async function fixture() {
     context, childTaskId, childSessionId: `native-${childTaskId}`, sourceWorkspaceRoot,
     ...(parentWorkspaceTaskId === undefined ? {} : { parentWorkspaceTaskId, parentTaskId: parentWorkspaceTaskId }), signal: new AbortController().signal
   });
-  return { owner, options, prepare, repository, settings };
+  return { owner, options, prepare, repository, settings, git,
+    replaceParentOnReservation: () => { replaceOnReserve = true; },
+    restoreParent: () => { session = { ...session, binding }; } };
 }
 
 describe("private managed child checkout ownership", () => {
@@ -67,4 +78,30 @@ describe("private managed child checkout ownership", () => {
     expect([...f.settings.values()].some(value => (value as { state: string }).state === "released")).toBe(true);
     restarted.close(); f.owner.close();
   });
+
+  it("retires an unhanded checkout when the exact original native parent changes during preparation", async () => {
+    const f = await fixture();
+    try {
+      const baseline = (await f.git("worktree", "list", "--porcelain")).stdout;
+      f.replaceParentOnReservation();
+      await expect(f.prepare("same-child")).rejects.toThrow("The native parent binding changed.");
+      expect(f.settings.size).toBe(0);
+      expect((await f.git("worktree", "list", "--porcelain")).stdout).toBe(baseline);
+      f.restoreParent();
+      const retried = await f.prepare("same-child");
+      expect(await retried.release({ writerRetired: true })).toBe("released");
+    } finally { f.owner.close(); }
+  }, 30_000);
+
+  it("allows retry after derivation fails before creating a worktree", async () => {
+    const f = await fixture();
+    try {
+      await f.git("update-index", "--skip-worktree", "main.txt");
+      await expect(f.prepare("retry-child")).rejects.toThrow("could not be created");
+      expect(f.settings.size).toBe(0);
+      await f.git("update-index", "--no-skip-worktree", "main.txt");
+      const retried = await f.prepare("retry-child");
+      expect(await retried.release({ writerRetired: true })).toBe("released");
+    } finally { f.owner.close(); }
+  }, 30_000);
 });

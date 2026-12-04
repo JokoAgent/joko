@@ -17,6 +17,9 @@ import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { registerConnectServices } from "./connect-services.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
 import { HostedAgentExchange } from "./hosted-agent-exchange.js";
+import { HostedAgentPeerWorkspace } from "./hosted-agent-peer-workspace.js";
+import { HostedAgentPoller } from "./hosted-agent-poller.js";
+import { HostedAgentSourceResources } from "./hosted-agent-source-resources.js";
 import { HostedAgentSources } from "./hosted-agent-sources.js";
 import { decodeHostedAgentOpen, decodeHostedAgentInvocation, decodeHostedAgentReply, encodeHostedAgentValue } from "./hosted-agent-wire.js";
 import { toProtoBackend, toProtoCapability, toProtoModelDescriptor } from "./proto-mapper.js";
@@ -281,7 +284,17 @@ it("preserves a paired Source's remote project authority and follows an adopted 
     }));
     expect(captureBeforeRun).not.toHaveBeenCalled();
     expect(captureAfterRun).not.toHaveBeenCalled();
-    await host.detach(sessionId);
+    const cleanupFailure = new Error("The Device file authority is temporarily unavailable.");
+    const peerDispose = vi.spyOn(HostedAgentPeerWorkspace.prototype, "dispose")
+      .mockRejectedValueOnce(cleanupFailure).mockRejectedValueOnce(cleanupFailure);
+    const localRelease = vi.spyOn(HostedAgentSourceResources.prototype, "release");
+    try {
+      await expect(host.detach(sessionId)).rejects.toThrow("The original hosted workspace cleanup could not be confirmed.");
+      expect(localRelease).toHaveBeenCalledOnce();
+      await host.detach(sessionId);
+      expect(peerDispose).toHaveBeenCalledTimes(3);
+      expect(peerDispose.mock.contexts[2]).toBe(peerDispose.mock.contexts[0]);
+    } finally { peerDispose.mockRestore(); localRelease.mockRestore(); }
     await host.resume(sessionId);
     const restored = store.getSession(sessionId).descriptor;
     expect(restored.binding.opaqueRef).toBe(before.binding.opaqueRef);
@@ -548,6 +561,18 @@ it("publishes actual paired native sources, retains paused and offline choices, 
     remoteEnabled = true; malformed = true; await sources.refresh(controller);
     expect(store.listBackends()).toHaveLength(1); expect(sources.modelAvailable(id, "provider", "native-model")).toBe(false);
     malformed = false; await sources.refresh(controller); expect(sources.modelAvailable(id, "provider", "native-model")).toBe(true);
+    const retirePoller = vi.spyOn(HostedAgentPoller.prototype, "close");
+    try {
+      for (let index = 0; index < 3; index += 1) {
+        store.setDeviceRemoteControlEnabled(target.deviceId, false);
+        store.setDeviceRemoteControlEnabled(target.deviceId, true);
+        await sources.refresh(controller);
+      }
+      expect(retirePoller).toHaveBeenCalledTimes(3);
+      await sources.refresh(controller);
+      expect(retirePoller).toHaveBeenCalledTimes(3);
+      expect(sources.modelAvailable(id, "provider", "native-model")).toBe(true);
+    } finally { retirePoller.mockRestore(); }
     const staleTarget = { id: "stale-target", backendId: id, displayName: "Original", workspaceRoot: root, managed: false, trusted: true };
     await host.registerTarget(staleTarget);
     store.createSession({ id: "stale-task", backendId: id, targetId: staleTarget.id, title: "Retired occurrence", binding: { opaqueRef: "retained", generation: 2 },
