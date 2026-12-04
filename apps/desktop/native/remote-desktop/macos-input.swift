@@ -68,14 +68,13 @@ if CommandLine.arguments.count == 2 &&
   guard unlockedSession(), AXIsProcessTrusted(),
     let application = NSWorkspace.shared.frontmostApplication else { exit(2) }
   let root = AXUIElementCreateApplication(application.processIdentifier)
+  AXUIElementSetMessagingTimeout(root, 0.3)
   var focused: CFTypeRef?
   guard AXUIElementCopyAttributeValue(
       root, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
     let focused = focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { exit(2) }
   let element = focused as! AXUIElement
-  var subrole: CFTypeRef?
-  _ = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
-  guard subrole as? String != "AXSecureTextField" else { exit(2) }
+  guard handoffSecureClassification(element) == false else { exit(2) }
   var raw: CFTypeRef?
   let selectionResult = AXUIElementCopyAttributeValue(
     element, kAXSelectedTextAttribute as CFString, &raw)
@@ -95,7 +94,7 @@ if CommandLine.arguments.count == 2 &&
   var current: CFTypeRef?
   guard unlockedSession(), AXUIElementCopyAttributeValue(
       root, kAXFocusedUIElementAttribute as CFString, &current) == .success,
-    let current = current, CFEqual(current, element) else { exit(2) }
+    let current = current, CFEqual(current, element), handoffSecureClassification(element) == false else { exit(2) }
   print(json)
   exit(0)
 }
@@ -307,8 +306,27 @@ func handoffElement(_ raw: CFTypeRef?) -> AXUIElement? {
   guard let raw = raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
   return (raw as! AXUIElement)
 }
-func handoffIsSecure(_ element: AXUIElement) -> Bool {
-  handoffString(element, kAXSubroleAttribute) == "AXSecureTextField"
+/** Some native and Web accessibility trees focus a child of a secure field. */
+func handoffSecureClassification(_ element: AXUIElement) -> Bool? {
+  var current = element
+  for depth in 0...2 {
+    AXUIElementSetMessagingTimeout(current, 0.3)
+    var subrole: CFTypeRef?
+    let result = AXUIElementCopyAttributeValue(current, kAXSubroleAttribute as CFString, &subrole)
+    if result == .success, subrole as? String == "AXSecureTextField" { return true }
+    guard result == .success || result == .attributeUnsupported || result == .noValue else { return nil }
+    if depth == 2 { return false }
+    var parent: CFTypeRef?
+    let parentResult = AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parent)
+    if parentResult == .attributeUnsupported || parentResult == .noValue { return false }
+    guard parentResult == .success, let next = handoffElement(parent), !CFEqual(current, next) else { return nil }
+    current = next
+  }
+  return nil
+}
+func handoffTitleLabel(_ element: AXUIElement) -> String? {
+  if handoffSecureClassification(element) == false, let label = handoffString(element, kAXValueAttribute) { return label }
+  return handoffString(element, kAXTitleAttribute)
 }
 /** Identity checked before acting: structure and labels only, never values. */
 func handoffFingerprint(_ element: AXUIElement) -> String {
@@ -319,7 +337,7 @@ func handoffFingerprint(_ element: AXUIElement) -> String {
     handoffString(element, kAXTitleAttribute) ?? "",
     handoffString(element, kAXDescriptionAttribute) ?? "",
     handoffString(element, kAXPlaceholderValueAttribute) ?? "",
-    titleElement.flatMap { handoffString($0, kAXValueAttribute) ?? handoffString($0, kAXTitleAttribute) } ?? "",
+    titleElement.flatMap(handoffTitleLabel) ?? "",
   ].joined(separator: "|")
 }
 func handoffPrepare(_ app: AXUIElement) {
@@ -371,7 +389,7 @@ func handoffNode(_ element: AXUIElement, ref: String, depth: Int, inAlert: Bool)
   if let help = handoffString(element, kAXHelpAttribute) { node["help"] = help }
   if let identifier = handoffString(element, "AXDOMIdentifier", limit: 64) { node["domId"] = identifier }
   if let titleElement = handoffElement(handoffAttr(element, kAXTitleUIElementAttribute)),
-    let text = handoffString(titleElement, kAXValueAttribute) ?? handoffString(titleElement, kAXTitleAttribute) {
+    let text = handoffTitleLabel(titleElement) {
     node["titleElement"] = text
   }
   node["enabled"] = handoffBool(element, kAXEnabledAttribute) ?? true
@@ -381,7 +399,7 @@ func handoffNode(_ element: AXUIElement, ref: String, depth: Int, inAlert: Bool)
   if inAlert || alertGroup { node["alert"] = true }
   switch role {
   case "AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXDateTimeArea":
-    if handoffIsSecure(element) {
+    if handoffSecureClassification(element) != false {
       node["secure"] = true
     } else if let raw = handoffAttr(element, kAXValueAttribute), let text = raw as? String {
       node["hasValue"] = !text.isEmpty
@@ -389,7 +407,8 @@ func handoffNode(_ element: AXUIElement, ref: String, depth: Int, inAlert: Bool)
   case "AXCheckBox", "AXRadioButton":
     if let raw = handoffAttr(element, kAXValueAttribute), let number = raw as? NSNumber { node["checked"] = number.intValue != 0 }
   case "AXPopUpButton", "AXStaticText", "AXHeading":
-    if let value = handoffString(element, kAXValueAttribute) { node["value"] = value }
+    if handoffSecureClassification(element) == false,
+      let value = handoffString(element, kAXValueAttribute) { node["value"] = value }
   case "AXWebArea", "AXLink":
     if let url = handoffString(element, kAXURLAttribute, limit: 2048) { node["url"] = url }
   default: break
@@ -448,7 +467,7 @@ func handoffSnapshot(_ request: [String: Any]) -> [String: Any] {
                "frame": handoffFrame(window) ?? [], "modal": handoffBool(window, kAXModalAttribute) ?? false] as [String: Any],
     "nodes": nodes, "truncated": walked > handoffMaxWalked || nodes.count >= handoffMaxEmitted,
   ]
-  if let focused = handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute)), handoffIsSecure(focused) {
+  if let focused = handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute)), handoffSecureClassification(focused) != false {
     result["secureFocused"] = true
   }
   return result
@@ -474,14 +493,9 @@ func handoffSecureTarget(_ request: [String: Any]) -> [String: Any] {
   } else {
     element = handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute))
   }
-  // A secure field may report an inner text element at the point; check two parents.
-  var current = element
-  for _ in 0..<3 {
-    guard let candidate = current else { break }
-    if handoffIsSecure(candidate) { return ["secure": true] }
-    current = handoffElement(handoffAttr(candidate, kAXParentAttribute))
-  }
-  return ["secure": false]
+  guard let element = element else { return ["secure": false] }
+  guard let secure = handoffSecureClassification(element) else { return ["error": "focus_failed"] }
+  return ["secure": secure]
 }
 func handoffWindowList() -> [String: Any] {
   var pids = Set<Int32>()
@@ -624,7 +638,7 @@ func handoffAct(_ request: [String: Any]) -> [String: Any] {
     return ["ok": true]
   case "text":
     guard let value = request["value"] as? String, value.utf16.count <= 4096 else { return ["error": "invalid"] }
-    let secure = handoffIsSecure(element)
+    guard let secure = handoffSecureClassification(element) else { return ["error": "focus_failed"] }
     if !secure, AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFString) == .success,
       (handoffAttr(element, kAXValueAttribute) as? String) == value {
       _ = handoffFocus(app, element)
@@ -684,16 +698,19 @@ func handoffRaise(_ request: [String: Any]) -> [String: Any] {
   return result
 }
 /** The window server's id for this app's window at this frame, for a live view of just that window. */
-func handoffWindowID(_ pid: Int32, _ frame: [Double]) -> CGWindowID? {
+func handoffWindowID(_ pid: Int32, _ frame: [Double], requireUnique: Bool = false) -> CGWindowID? {
   guard let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
   else { return nil }
+  var match: CGWindowID?
   for info in infos where (info[kCGWindowLayer as String] as? Int) == 0 && (info[kCGWindowOwnerPID as String] as? Int32) == pid {
     guard let raw = info[kCGWindowBounds as String] as? NSDictionary, let bounds = CGRect(dictionaryRepresentation: raw),
       handoffSameFrame([Double(bounds.minX), Double(bounds.minY), Double(bounds.width), Double(bounds.height)], frame),
-      let id = info[kCGWindowNumber as String] as? Int, id > 0 else { continue }
-    return CGWindowID(id)
+      let rawId = info[kCGWindowNumber as String] as? Int, let id = CGWindowID(exactly: rawId), id > 0 else { continue }
+    if !requireUnique { return id }
+    if match != nil { return nil }
+    match = id
   }
-  return nil
+  return match
 }
 /** The window-server id of the app's window at this frame, without bringing it forward (watching a code). */
 func handoffWindowIDFor(_ request: [String: Any]) -> [String: Any] {
@@ -708,18 +725,19 @@ func handoffFocusedField(_ request: [String: Any]) -> [String: Any] {
   let app = AXUIElementCreateApplication(pid)
   AXUIElementSetMessagingTimeout(app, 0.5)
   guard let focused = handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute)) else { return ["editable": false, "secure": false] }
-  let secure = handoffIsSecure(focused)
+  guard let secure = handoffSecureClassification(focused) else { return ["error": "focus_failed"] }
   let editable = secure || handoffEditableRoles.contains(handoffString(focused, kAXRoleAttribute) ?? "")
   return ["editable": editable, "secure": secure]
 }
 /** The frontmost on-screen window under a point belongs to this app (a click there reaches it). */
-func handoffOwnsPoint(_ pid: Int32, _ point: CGPoint) -> Bool {
+func handoffOwnsPoint(_ pid: Int32, _ point: CGPoint, window: CGWindowID? = nil) -> Bool {
   guard let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
   for info in infos {
     if (info[kCGWindowAlpha as String] as? Double ?? 1) <= 0.01 { continue }
     guard let raw = info[kCGWindowBounds as String] as? NSDictionary,
       let bounds = CGRect(dictionaryRepresentation: raw), bounds.contains(point) else { continue }
-    return (info[kCGWindowOwnerPID as String] as? Int32) == pid
+    guard (info[kCGWindowOwnerPID as String] as? Int32) == pid else { return false }
+    return window.map { (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value == $0 } ?? true
   }
   return false
 }
@@ -743,18 +761,21 @@ func handoffPointer(_ request: [String: Any]) -> [String: Any] {
       CGRect(x: area[0], y: area[1], width: area[2], height: area[3]).contains(CGPoint(x: point[0], y: point[1]))
     else { return ["error": "invalid"] }
     let target = CGPoint(x: point[0], y: point[1])
-    guard handoffOwnsPoint(pid, target) else { return ["error": "covered"] }
+    guard let windowId = handoffWindowID(pid, expected, requireUnique: true),
+      handoffOwnsPoint(pid, target, window: windowId) else { return ["error": "covered"] }
     handoffClick([target.x - 0.5, target.y - 0.5, 1, 1])
     return ["ok": true]
   case "type":
     guard let value = request["value"] as? String, value.utf16.count <= 4096 else { return ["error": "invalid"] }
     guard let focused = handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute)) else { return ["error": "focus_failed"] }
-    let secure = handoffIsSecure(focused)
+    guard let secure = handoffSecureClassification(focused) else { return ["error": "focus_failed"] }
     let wantsSecure = request["secure"] as? Bool ?? false
     guard secure || handoffEditableRoles.contains(handoffString(focused, kAXRoleAttribute) ?? "") else { return ["error": "focus_failed"] }
     // A password typed for a password field never lands in a visible one, and the reverse.
     guard secure == wantsSecure else { return ["error": "moved"] }
-    guard front, handoffFrontPid() == pid else { return ["error": "focus_failed"] }
+    guard front, handoffFrontPid() == pid,
+      let focusedWindow = handoffElement(handoffAttr(app, kAXFocusedWindowAttribute)), CFEqual(focusedWindow, window),
+      handoffFocused(app, is: focused) else { return ["error": "focus_failed"] }
     handoffTypeAndSettle(value)
     if request["submit"] as? Bool == true { handoffKey(36) }
     return ["ok": true]
@@ -980,7 +1001,8 @@ struct HandoffConfine { let window: CGWindowID; let pid: Int32 }
 var confine: HandoffConfine?
 func confineFrame(_ c: HandoffConfine) -> CGRect? {
   guard let infos = CGWindowListCopyWindowInfo([.optionIncludingWindow], c.window) as? [[String: Any]],
-    let info = infos.first, (info[kCGWindowOwnerPID as String] as? Int32) == c.pid,
+    let info = infos.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == c.window }),
+    (info[kCGWindowOwnerPID as String] as? Int32) == c.pid,
     info[kCGWindowIsOnscreen as String] as? Bool ?? false,
     let raw = info[kCGWindowBounds as String] as? NSDictionary,
     let bounds = CGRect(dictionaryRepresentation: raw), bounds.width >= 1, bounds.height >= 1 else { return nil }
@@ -1000,27 +1022,36 @@ func confineFocusedPid() -> Int32? {
  * window) is refused, whatever the live view shows.
  */
 func confineFocusedWindow(_ c: HandoffConfine) -> Bool {
-  guard confineFocusedPid() == c.pid, let bounds = confineFrame(c) else { return false }
+  guard confineFocusedPid() == c.pid else { return false }
   let app = AXUIElementCreateApplication(c.pid)
   AXUIElementSetMessagingTimeout(app, 0.3)
-  guard let window = handoffElement(handoffAttr(app, kAXFocusedWindowAttribute)), let frame = handoffFrame(window) else { return false }
-  return handoffSameFrame(frame, [Double(bounds.minX), Double(bounds.minY), Double(bounds.width), Double(bounds.height)])
+  guard let window = handoffElement(handoffAttr(app, kAXFocusedWindowAttribute)),
+    let frame = handoffFrame(window), handoffWindowID(c.pid, frame, requireUnique: true) == c.window else { return false }
+  // Accessibility exposes geometry, so reject ambiguous matches in either window list.
+  let matches = handoffWindows(app).filter { handoffSameFrame(handoffFrame($0), frame) }
+  guard matches.count == 1, CFEqual(matches[0], window), confineFocusedPid() == c.pid,
+    let current = handoffElement(handoffAttr(app, kAXFocusedWindowAttribute)), CFEqual(current, window) else { return false }
+  return true
 }
 let confineSystemKeys: Set<String> = ["Tab", "Space", "Backquote", "Escape", "ArrowLeft", "ArrowRight", "ArrowDown", "ArrowUp"]
 func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
   switch event["kind"] as? String {
   case "move", "button":
-    let up = event["kind"] as? String == "button" && event["down"] as? Bool == false
-    guard let frame = confineFrame(c) else {
-      // The window is gone: only let go of what is held, where it is.
-      return up ? event.merging(["x": Double(location.x), "y": Double(location.y)]) { $1 } : nil
+    var releasing = false
+    if event["kind"] as? String == "button" {
+      guard let button = event["button"] as? Int, (0...2).contains(button), let down = event["down"] as? Bool else { return nil }
+      guard down || buttons.contains(button) else { return nil }
+      releasing = !down
     }
-    guard let x = event["x"] as? Double, let y = event["y"] as? Double, x.isFinite, y.isFinite else { return nil }
-    let point = CGPoint(x: frame.minX + min(max(x, 0), 1) * (frame.width - 1),
-                        y: frame.minY + min(max(y, 0), 1) * (frame.height - 1))
-    let result = event.merging(["x": Double(point.x), "y": Double(point.y)]) { $1 }
-    if up || !buttons.isEmpty { return result }
-    return handoffOwnsPoint(c.pid, point) ? result : nil
+    if let frame = confineFrame(c), let x = event["x"] as? Double, let y = event["y"] as? Double, x.isFinite, y.isFinite {
+      let point = CGPoint(x: frame.minX + min(max(x, 0), 1) * (frame.width - 1),
+                          y: frame.minY + min(max(y, 0), 1) * (frame.height - 1))
+      if handoffOwnsPoint(c.pid, point, window: c.window) {
+        return event.merging(["x": Double(point.x), "y": Double(point.y)]) { $1 }
+      }
+    }
+    // Let go of a held button at the last accepted position if the view is gone or covered.
+    return releasing ? event.merging(["x": Double(location.x), "y": Double(location.y)]) { $1 } : nil
   case "key":
     guard let code = event["code"] as? String, let native = keyCodes[code], let down = event["down"] as? Bool else { return nil }
     if !down { return keys.contains(native) ? event : nil }
@@ -1031,7 +1062,7 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
   case "text":
     return confineFocusedWindow(c) ? event : nil
   case "scroll":
-    guard let frame = confineFrame(c), frame.contains(location), handoffOwnsPoint(c.pid, location) else { return nil }
+    guard let frame = confineFrame(c), frame.contains(location), handoffOwnsPoint(c.pid, location, window: c.window) else { return nil }
     return event
   default:
     return nil
