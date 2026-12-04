@@ -128,7 +128,11 @@ export class ProviderCredentialSurfaceResolver {
   }): readonly ConfiguredProviderCredentialSurface[] {
     if (input.capability === "image_generation" && input.executionApi === "gemini-images") {
       const reuse = this.#geminiChatSurface();
-      if (reuse !== undefined) return reuse === null ? [] : [reuse];
+      if (reuse !== undefined) {
+        if (reuse === null) return [];
+        const models = reuse.surface.models.filter(model => this.modelEnabled(reuse, model.modelId));
+        return models.length === 0 ? [] : [{ ...reuse, surface: { ...reuse.surface, models } }];
+      }
     }
     const configured: ConfiguredProviderCredentialSurface[] = [];
     const referenceOwners = new Map<string, string>();
@@ -209,7 +213,7 @@ export class ProviderCredentialSurfaceResolver {
     if (input.surface.executionApi === "gemini-images") {
       const reused = this.#assertGeminiSource(input);
       if (reused !== undefined) {
-        if (!reused.surface.models.some(model => model.modelId === modelId) || !this.modelEnabled(reused, modelId)) throw new Error("The original image generation authority changed.");
+        if (!reused.surface.models.some(model => model.modelId === modelId)) throw new Error("The original image generation authority changed.");
         return;
       }
     }
