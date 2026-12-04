@@ -79,23 +79,28 @@ async function inspectInWorker(data: Buffer, pages: readonly number[], maxPages:
     const retire = (): void => {
       if (retiring) return;
       retiring = true;
-      void worker.terminate().then(code => finish(result, code < 0
-        ? new PdfInspectError("INSPECT_FAILED", "PDF parser did not exit cleanly.") : failure),
+      clearTimeout(timer);
+      void worker.terminate().then(code => finish(result, failure ?? (code < 0 || result === undefined
+        ? new PdfInspectError("INSPECT_FAILED", "PDF parser exited without a confirmed result.") : undefined)),
       () => finish(undefined, new PdfInspectError("INSPECT_FAILED", "PDF parser exit could not be confirmed.")));
     };
-    const abort = (): void => { failure = new PdfInspectError("INSPECT_FAILED", "PDF inspection was cancelled."); retire(); };
+    const abort = (): void => { failure ??= new PdfInspectError("INSPECT_FAILED", "PDF inspection was cancelled."); retire(); };
     const timer = setTimeout(() => {
-      failure = new PdfInspectError("INSPECT_TIMEOUT", "PDF inspection timed out."); retire(); finish(undefined, failure);
+      failure = new PdfInspectError("INSPECT_TIMEOUT", "PDF inspection timed out."); retire();
     }, TIMEOUT_MS);
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) { abort(); return; }
     worker.once("message", value => {
+      if (retiring) return;
       const message = value as WorkerMessage;
       if (message?.ok === true) result = message.result;
       else failure = new PdfInspectError("INSPECT_FAILED", "PDF could not be inspected.");
       retire();
     });
-    worker.once("error", () => { failure = new PdfInspectError("INSPECT_FAILED", "PDF parser failed."); retire(); });
+    worker.once("error", () => {
+      failure ??= new PdfInspectError("INSPECT_FAILED", "PDF parser failed.");
+      retire();
+    });
     worker.once("exit", code => finish(result, failure ?? (code < 0 || result === undefined
       ? new PdfInspectError("INSPECT_FAILED", "PDF parser exited without a confirmed result.") : undefined)));
   });

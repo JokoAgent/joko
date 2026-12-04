@@ -1,8 +1,10 @@
+import { EventEmitter } from "node:events";
 import { mkdtemp, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { inspectPdf } from "./index.js";
+import * as pdfProcess from "./pdf-process.js";
 
 function buildPdf(pageSpecs: Array<string | null | { raw: string }>, mediaBox = "[0 0 595.28 841.89]"): Buffer {
   const objects: string[] = ["", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
@@ -28,6 +30,36 @@ function buildPdf(pageSpecs: Array<string | null | { raw: string }>, mediaBox = 
   output += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return Buffer.from(output, "latin1");
 }
+
+it("keeps a timed-out inspection pending until its exact parser retires", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-inspect-pdf-retirement-"));
+  await writeFile(join(root, "report.pdf"), buildPdf(["Page"]));
+  let created!: () => void;
+  const started = new Promise<void>(resolve => { created = resolve; });
+  let confirmExit!: (code: number) => void;
+  const exited = new Promise<number>(resolve => { confirmExit = resolve; });
+  const terminate = vi.fn(() => exited);
+  const factory = vi.spyOn(pdfProcess, "createPdfParserProcess").mockImplementation(() => {
+    created();
+    return Object.assign(new EventEmitter(), { terminate });
+  });
+  vi.useFakeTimers();
+  try {
+    let settled = false;
+    const outcome = inspectPdf({ path: "report.pdf" }, root).catch((error: unknown) => error).finally(() => { settled = true; });
+    await started;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(terminate).toHaveBeenCalledOnce();
+    expect(settled).toBe(false);
+    confirmExit(1);
+    await expect(outcome).resolves.toMatchObject({ code: "INSPECT_TIMEOUT" });
+  } finally {
+    confirmExit(1);
+    vi.useRealTimers();
+    factory.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it("inspects real PDF pages, preserves batch evidence, and rejects changed or untrusted input", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-inspect-pdf-"));
