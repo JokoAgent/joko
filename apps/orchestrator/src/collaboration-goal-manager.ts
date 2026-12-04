@@ -1165,9 +1165,9 @@ export class CollaborationGoalManager {
     const { operationId, ...body } = input;
     return this.#store.runOperation({ id: operationId, kind: "move_collaboration_queue_item", body }, store => {
       const item = this.#ownedWaitingMessage(input, sessionId, worker);
-      const moved = store.reorderQueueItem({ queueItemId: item.id, expectedRevision: item.revision,
-        traceId: operationId, placement: { position: input.position } });
-      return { worker_id: worker?.id ?? null, queued_message_id: item.id, position: moved.position };
+      const position = store.reorderPendingQueueItem({ queueItemId: item.id, expectedRevision: item.revision,
+        traceId: operationId, placement: { pendingPosition: input.position } });
+      return { worker_id: worker?.id ?? null, queued_message_id: item.id, position };
     }).value;
   }
 
