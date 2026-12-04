@@ -20,6 +20,7 @@ import { SessionHost } from "./session-host.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { defaultScheduleExtensionSnapshot, withScheduleExtensionSnapshot } from "./schedule-extensions.js";
 import { ProviderGroupService } from "./provider-group-service.js";
+import { ProviderGroupUnavailableError } from "./provider-group-failure-policy.js";
 import { providerGroupQuota } from "./provider-group-quota.js";
 import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
@@ -1194,6 +1195,34 @@ it("hands off through the native journal before an accepted send and commits its
   expect(send.mock.calls[0]![0].text).toContain("This conversation was previously driven"); expect(send.mock.calls[0]![0].text).toContain("existing-history");
   expect(f.store.getQueueItem(queued.queueItemId).body.text).toBe("after-quota"); expect(f.groups.store.binding(sessionId)?.memberKey).toBe(f.members[1]!.key);
   expect(new SessionRuntimeHandoffStore(f.store).read(sessionId)?.pending).toBeUndefined();
+});
+it("obtains a fresh group lease after reconnecting a candidate and honors newly occupied capacity", async () => {
+  const f = await fixture();
+  f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members: f.members }, 0n);
+  const sessionId = (await f.create("group-reconnect-capacity")).value.sessionId;
+  const sessions = f.host.providerGroupSessionPort(), session = sessions.read(sessionId)!;
+  const router = f.groups.router, signal = new AbortController().signal;
+  const original = await router.readMember(f.key, f.members[0]!, { agentKind: session.agentKind, modelId: "text", ownTask: true }, signal);
+  const recovered = { ...f.members[1]!, kind: "device" as const };
+  vi.spyOn(router, "readMember").mockImplementation(async (_group, member) => member.key === recovered.key
+    ? { ...original, member: recovered, available: true, reachable: true }
+    : { ...original, available: false, reachable: true });
+  const release = vi.fn(), commit = vi.fn();
+  const firstAssignment = { group: f.key, member: recovered, profile: { ...session.profile, backendId: recovered.backendId },
+    status: { ...original, member: recovered }, snapshot: router.store.snapshot(f.key), assertCurrent: () => {}, release, commit };
+  const pick = vi.spyOn(router, "pick").mockResolvedValueOnce(firstAssignment)
+    .mockRejectedValueOnce(new ProviderGroupUnavailableError()).mockImplementationOnce(async () => {
+      expect(release).toHaveBeenCalledOnce();
+      throw new ProviderGroupUnavailableError(undefined, true);
+    });
+  const handoff = vi.fn<ProviderGroupService["options"]["sessions"]["handoff"]>()
+    .mockRejectedValueOnce(Object.assign(new Error("Peer connection ended."), { code: "HOSTED_SOURCE_DISCONNECTED", stateMayHaveChanged: false }));
+  const service = new ProviderGroupService({ router, sessions: { ...sessions, handoff } });
+  await expect(service.beforeSend(sessionId, signal)).rejects.toMatchObject({ code: "PROVIDER_GROUP_FULL" });
+  expect(pick).toHaveBeenCalledTimes(3);
+  expect(handoff).toHaveBeenCalledOnce();
+  expect(commit).not.toHaveBeenCalled();
+  expect(router.store.binding(sessionId)?.memberKey).toBe(f.members[0]!.key);
 });
 it("uses the same failure policy after native terminal failure and continues once without an intermediate terminal error", async () => {
   const f = await fixture(); f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members: f.members }, 0n);
