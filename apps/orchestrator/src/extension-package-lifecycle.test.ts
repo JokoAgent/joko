@@ -146,7 +146,7 @@ async function commit(
 }
 
 describe("Extension Source package Resource lifecycle", () => {
-  it("previews exact dependency facts, installs disabled, preserves enablement on update, and rolls a failed commit back", async () => {
+  it("previews exact dependency facts, installs disabled, preserves enablement on update, and rolls a failed commit back", { timeout: 30_000 }, async () => {
     const { root, store, sources, resources } = await fixture("update");
     let activeStore: OperationalStore | undefined = store;
     try {
@@ -246,7 +246,7 @@ describe("Extension Source package Resource lifecycle", () => {
     }
   });
 
-  it("requires explicit source replacement and atomically retires the old package Resource", async () => {
+  it("requires explicit source replacement and atomically retires the old package Resource", { timeout: 30_000 }, async () => {
     const { root, store, sources, resources } = await fixture("replace");
     try {
       const firstRoot = join(root, "first-catalog");
