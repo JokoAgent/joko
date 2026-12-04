@@ -254,6 +254,29 @@ describe("mounted Partner collaboration product chain", () => {
         expect(await remainingIds()).toEqual([]);
         expect(sent).toEqual([...originals, shared, ...originals]);
         expect(await hostedMessages()).toEqual(committed);
+
+        const actions = (page: Page) => page.locator(".partner-network-main article[data-rendered-share-message-id]")
+          .filter({ hasText: messages[0]! }).locator(".partner-network-message-actions");
+        await peer.mouse.move(0, 0);
+        await actions(peer).waitFor();
+        expect(await actions(peer).evaluate(node => getComputedStyle(node).opacity)).toBe("1");
+        const copy = actions(peer).getByRole("button", { name: "Copy", exact: true });
+        await copy.focus();
+        expect(await copy.evaluate(node => node === document.activeElement)).toBe(true);
+
+        if (lock === "Web Locks") {
+          const touch = await browser!.newContext({ storageState: await context.storageState(), locale: "en-US", hasTouch: true });
+          try {
+            const page = await touch.newPage();
+            await connectSavedPartnerBrowser(page, node, device);
+            await openRoom(page);
+            await page.setViewportSize({ width: 390, height: 900 });
+            expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+            expect(await actions(page).evaluate(node => getComputedStyle(node).opacity)).toBe("1");
+            await actions(page).getByRole("button", { name: "Create thread", exact: true }).tap();
+            await page.locator(".partner-network-thread textarea").waitFor();
+          } finally { await touch.close(); }
+        }
       } finally { release(); }
     });
   }
