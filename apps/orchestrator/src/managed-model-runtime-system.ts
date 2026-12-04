@@ -163,9 +163,11 @@ export async function createManagedModelRuntimeSystem(
   return {
     registry,
     async prepareProviderRuntime(context) {
-      if (retiring) throw new LocalRuntimeError("OWNER_CHANGED", "The managed runtime system is retiring.");
       const { target, modelSelection, signal } = context;
       if (modelSelection === undefined) return;
+      if (retiring && (modelSelection.providerId === MANAGED_LOCAL_PROVIDER_ID || modelSelection.providerId === MANAGED_GGUF_PROVIDER_ID)) {
+        throw new LocalRuntimeError("OWNER_CHANGED", "The managed runtime system is retiring.");
+      }
       if (modelSelection.providerId === MANAGED_LOCAL_PROVIDER_ID) {
         const codingBackend = target.backendId === options.claudeBackendId ? "claude-code"
           : target.backendId === options.codexBackendId ? "codex" : undefined;

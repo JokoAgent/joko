@@ -1,8 +1,8 @@
 import type { RuntimePublicErrorCode } from "./types.js";
 
 export class LocalRuntimeError extends Error {
-  constructor(readonly code: RuntimePublicErrorCode, message: string) {
-    super(message);
+  constructor(readonly code: RuntimePublicErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "LocalRuntimeError";
   }
 }
