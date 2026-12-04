@@ -319,9 +319,24 @@ it("selects a live brand route directly or as one slot in a manual group and rec
   expect(route).toMatchObject({ providerRouteId: "provider-family/openai", backendId: "", providerId: "", modelId: "text" });
   expect((await owner.previewTaskModelGroup({ selection: { groupId: automatic.groupId, expectedRevision: 0n } })).selected?.source?.backendId).toBe(f.first.id);
   const concrete = (backendId: string) => list.sources.find(row => row.source?.backendId === backendId && row.source.providerId === "test" && row.source.modelId === "text")!.source!;
-  const saved = await owner.saveTaskModelGroups({ expectedRevision: 0n, groups: [{ groupId: "manual", name: "Manual", effortId: "catalog-extra", strategy: contract.TaskModelGroupStrategy.ROUND_ROBIN,
-    candidates: [{ source: route }, { source: concrete(f.first.id) }, { source: concrete("third-backend") }] }] });
+  const vision = list.sources.find(row => row.source?.backendId === f.second.id && row.source.providerId === "vision")!.source!;
+  const saved = await owner.saveTaskModelGroups({ expectedRevision: 0n, groups: [
+    { groupId: "manual", name: "Manual", effortId: "catalog-extra", strategy: contract.TaskModelGroupStrategy.ROUND_ROBIN,
+      candidates: [{ source: route }, { source: concrete(f.first.id) }, { source: concrete("third-backend") }] },
+    { groupId: "disabled-route", name: "Disabled route", strategy: contract.TaskModelGroupStrategy.ROUND_ROBIN,
+      candidates: [{ source: route, disabled: true }, { source: concrete(f.first.id) }] },
+    { groupId: "old-slot", name: "Original routing slot", strategy: contract.TaskModelGroupStrategy.ROUND_ROBIN,
+      candidates: [{ source: vision }, { source: route }, { source: concrete("third-backend") }] }
+  ] });
   const selection = message(contract.TaskModelGroupSelectionSchema, { groupId: "manual", expectedRevision: saved.config!.revision });
+  expect((await owner.previewTaskModelGroup({ selection: { ...selection, groupId: "disabled-route" } })).selected?.source?.backendId).toBe(f.first.id);
+  for (const lastSlot of [route, undefined]) {
+    const recovered = await f.groups.taskModels.resolve({ ...selection, groupId: "old-slot" }, {
+      signal: new AbortController().signal, lastPicked: concrete(f.first.id), ...(lastSlot === undefined ? {} : { lastSlot }),
+      accepts: source => source.providerId !== "test" || source.backendId === "third-backend"
+    });
+    expect(recovered?.source.backendId).toBe("third-backend");
+  }
   secondEffort = true;
   expect(await owner.previewTaskModelGroup({ selection })).toMatchObject({ effortId: "catalog-extra", selected: { source: { backendId: f.second.id } } });
   secondEffort = false;

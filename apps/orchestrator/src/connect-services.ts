@@ -19719,15 +19719,20 @@ async function dispatchMutation(
           if (value.taskModelGroup === undefined || value.taskModelGroupSessionGeneration < 1n || modelGroupSwitch !== undefined || explicitRoute) {
             throw invalidArgument("Model group selection requires the original task binding and one group.");
           }
-          await host.selectTaskModelGroup({ sessionId: value.sessionId, expectedGeneration, sessionGeneration: value.taskModelGroupSessionGeneration,
-            selection: value.taskModelGroup, assertOwner: () => dependencies.connections.fence(connection) });
+          const owner = captureConnectionRevocation(dependencies.connections, connection);
+          try {
+            await host.selectTaskModelGroup({ sessionId: value.sessionId, expectedGeneration, sessionGeneration: value.taskModelGroupSessionGeneration,
+              selection: value.taskModelGroup, assertOwner: () => dependencies.connections.fence(connection), signal: owner.signal });
+          } finally { owner.dispose(); }
           return;
         }
         if (modelGroupSwitch !== undefined) {
           if (value.sessionId !== modelGroupSwitch.sessionId || value.expectedRuntimeGeneration !== modelGroupSwitch.expectedRuntimeGeneration || explicitRoute) {
             throw invalidArgument("The model group recovery must use the exact offered task and route.");
           }
-          await host.applyTaskModelGroupSwitch(modelGroupSwitch, () => dependencies.connections.fence(connection));
+          const owner = captureConnectionRevocation(dependencies.connections, connection);
+          try { await host.applyTaskModelGroupSwitch(modelGroupSwitch, () => dependencies.connections.fence(connection), owner.signal); }
+          finally { owner.dispose(); }
           return;
         }
         await host.setSessionRuntimeControl({ sessionId: value.sessionId, expectedGeneration,

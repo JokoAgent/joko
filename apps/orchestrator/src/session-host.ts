@@ -1161,6 +1161,7 @@ export class SessionHost {
   readonly #assertPrewarmResources: ((target: TargetDescriptor) => string) | undefined;
   readonly #sessionRuntimeControlEffects = new Set<string>();
   readonly #taskModelGroupSelections = new Set<string>();
+  readonly #taskModelGroupLifetime = new AbortController();
   readonly #sessionRuntimeRecoveries = new Map<string, SessionRuntimeRecoveryState>();
   #providerGroups?: ProviderGroupRuntime;
   readonly #providerGroupRecoveries = new Map<string, { readonly runId: string; readonly controller: AbortController; readonly lease: ProviderGroupRecoveryLease }>();
@@ -3014,10 +3015,13 @@ export class SessionHost {
 
   async applyTaskModelGroupSwitch(
     offered: import("@joko/contracts").TaskModelGroupSwitch,
-    assertOwner: () => void
+    assertOwner: () => void,
+    callerSignal?: AbortSignal
   ): Promise<void> {
     assertOwner();
-    const resolved = await this.#resolveTaskModelGroupSwitch(offered, new AbortController().signal);
+    const lifetime = this.#taskModelGroupLifetime.signal;
+    const signal = callerSignal === undefined ? lifetime : AbortSignal.any([lifetime, callerSignal]);
+    const resolved = await this.#resolveTaskModelGroupSwitch(offered, signal);
     const source = offered.selected?.source;
     if (!resolved || !source || offered.configRevision !== resolved.revision
       || offered.expectedRuntimeGeneration !== BigInt(resolved.runtimeGeneration)
@@ -3027,6 +3031,7 @@ export class SessionHost {
     }
     const assertAuthority = () => {
       assertOwner();
+      signal.throwIfAborted();
       const current = this.#store.getSession(offered.sessionId);
       if (BigInt(current.descriptor.binding.generation) !== offered.sessionGeneration || !this.#taskModelGroupSwitchAllowed(current)
         || this.#store.findLatestRunForSessionGeneration(offered.sessionId, current.descriptor.binding.generation)?.descriptor.id !== offered.failedRunId
@@ -3080,7 +3085,7 @@ export class SessionHost {
     const effective = this.getSessionRuntimeControl(sessionId).effective, binding = models.binding(sessionId);
     if (binding?.groupId === groupId && binding.revision === selection.expectedRevision.toString() && effective
       && models.ownsRoute(sessionId, effective) && accept(effective)) return { profile: effective };
-    const choice = await models.resolve(selection, { signal: new AbortController().signal, accepts: (source, model) =>
+    const choice = await models.resolve(selection, { signal: this.#taskModelGroupLifetime.signal, accepts: (source, model) =>
       source.kind === "local" && accept({ backendId: source.backendId, providerId: source.providerId, modelId: model.modelId, fastMode: false }) });
     if (!choice) return undefined;
     choice.assertCurrent();
@@ -3093,13 +3098,17 @@ export class SessionHost {
     readonly expectedGeneration: number;
     readonly selection: import("@joko/contracts").TaskModelGroupSelection;
     readonly assertOwner: () => void;
+    readonly signal?: AbortSignal;
   }): Promise<void> {
     this.#assertOpen();
     const { sessionId, selection } = input;
+    const lifetime = this.#taskModelGroupLifetime.signal;
+    const signal = input.signal === undefined ? lifetime : AbortSignal.any([lifetime, input.signal]);
     await this.#withSessionRuntimeControlLock(sessionId, async () => {
       const groups = this.#providerGroups?.taskModels;
       const assertTask = () => {
         input.assertOwner();
+        signal.throwIfAborted();
         const current = this.#store.getSession(sessionId);
         if (!groups || BigInt(current.descriptor.binding.generation) !== input.sessionGeneration || !this.#manualTaskModelGroupAllowed(current)
           || this.getSessionRuntimeControl(sessionId).generation !== input.expectedGeneration) {
@@ -3118,7 +3127,7 @@ export class SessionHost {
       this.#sessionRuntimeControlEffects.add(sessionId);
       try {
         const models = groups!;
-        const choice = await models.resolve(selection, { signal: new AbortController().signal, requireReady: true,
+        const choice = await models.resolve(selection, { signal, requireReady: true,
           accepts: (source, model) => source.kind === "local" && this.#canSelectTaskGroupRoute(stored, current, source.backendId, source.providerId, model.modelId) });
         if (!choice) throw new StoreError("There is no available model in this group on the task's current node.");
         const assertChoice = () => { assertTask(); choice.assertCurrent(); };
@@ -3211,7 +3220,7 @@ export class SessionHost {
     if (!selection) return undefined;
     const choice = await runtime.taskModels.resolve({
       ...selection, hasImages: queue.body.images.length > 0
-    }, { signal, lastPicked: binding.source, requireReady: true, accepts: (source, model) => {
+    }, { signal, lastPicked: binding.source, ...(binding.selectedSlot === undefined ? {} : { lastSlot: binding.selectedSlot }), requireReady: true, accepts: (source, model) => {
       if (source.kind !== "local" || source.nodeId !== original.nodeId || source.key === original.key
         && (model.modelId === binding.source.modelId || decision.cause === "usage-limit" && signals.modelScoped !== true)) return false;
       if (decision.cause === "usage-limit" && signals.modelScoped !== true && source.providerId === original.providerId) return false;
@@ -13344,6 +13353,7 @@ export class SessionHost {
   async dispose(): Promise<void> {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#taskModelGroupLifetime.abort();
     this.#stopObservingVolatileStateRetirement();
     for (const timer of this.#queueLockWakeups.values()) clearTimeout(timer);
     this.#queueLockWakeups.clear();

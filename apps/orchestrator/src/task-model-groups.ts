@@ -90,6 +90,7 @@ interface ResolveOptions {
   readonly signal: AbortSignal;
   readonly accepts?: (source: ProviderGroupDirectorySource, model: ProviderModel) => boolean;
   readonly lastPicked?: TaskModelGroupSource;
+  readonly lastSlot?: TaskModelGroupSource;
   readonly requireReady?: boolean;
 }
 
@@ -164,7 +165,7 @@ export class TaskModelGroups {
       if (next) reachable.add(next);
     }
     return [effective, ...[...reachable].filter(group => group !== effective)].flatMap(group =>
-      candidateMembers(group, sources, routes).flatMap((members, index) => group.candidates[index]!.disabled ? [] :
+      candidateMembers(group, sources, routes).flatMap(members =>
         members.flatMap(({ source, model }) => source.kind === "local" && source.available && this.modelEnabled(source, model)
           ? [{ backendId: source.backendId, providerId: source.providerId, modelId: model.modelId, fastMode: false,
             ...(model.thinkingLevels.includes(group.effortId) ? { effort: group.effortId } : {}) }] : [])));
@@ -269,10 +270,10 @@ export class TaskModelGroups {
     const original = stored ?? (route && routeGroup(route));
     if (!original) throw new StoreError("The selected model group is no longer available.");
     const group = scheduledGroup(original, config.groups, new Date(now).getHours());
-    const requestedRoutes = group.candidates.map(candidate => candidate.source).filter(ref => ref.providerRouteId);
-    const routesForScope = (directory: readonly ProviderGroupDirectorySource[]) => requestedRoutes.length === 0 ? new Map<string, TaskProviderRoute>()
+    const requestedRoutes = group.candidates.filter(candidate => !candidate.disabled).map(candidate => candidate.source).filter(ref => ref.providerRouteId);
+    const routesForScope = (directory: readonly ProviderGroupDirectorySource[], filter = true) => requestedRoutes.length === 0 ? new Map<string, TaskProviderRoute>()
       : this.providerRoutes(directory, (source, model) => requestedRoutes.some(ref => ref.providerRouteId === "provider-family/" + source.brand
-        && ref.modelId === taskProviderModelKey(model)) && options.accepts?.(source, model) !== false);
+        && ref.modelId === taskProviderModelKey(model)) && (!filter || options.accepts?.(source, model) !== false));
     const members = candidateMembers(group, sources, routesForScope(sources));
     const read = async ({ source, model, reference }: TaskProviderMember, candidate: Candidate): Promise<Choice | undefined> => {
       if (candidate.disabled) return undefined;
@@ -298,10 +299,17 @@ export class TaskModelGroups {
     }));
     assertCurrent();
     const rotation = this.options.store.findSetting<Record<string, string>>("service", this.options.ownerId, ROTATION_KEY)?.value;
-    // Keep positions of disabled or unavailable members so rotation resumes in list order.
-    const previousSlot = options.lastPicked && members.findIndex(slot => slot.some(member => candidateKey(member.reference) === candidateKey(options.lastPicked!)));
-    const last = options.lastPicked === undefined ? rotation?.[group.groupId]
-      : candidateKey(previousSlot !== undefined && previousSlot >= 0 ? group.candidates[previousSlot]!.source : options.lastPicked);
+    let last = rotation?.[group.groupId];
+    if (options.lastSlot !== undefined) {
+      const previous = candidateKey(options.lastSlot);
+      if (group.candidates.some(candidate => candidateKey(candidate.source) === previous)) last = previous;
+    } else if (options.lastPicked !== undefined) {
+      const previous = candidateKey(options.lastPicked);
+      const originalMembers = candidateMembers(group, sources, routesForScope(sources, false));
+      const previousSlot = group.candidates.findIndex((candidate, index) => candidateKey(candidate.source) === previous
+        || originalMembers[index]!.some(member => candidateKey(member.reference) === previous));
+      if (previousSlot >= 0) last = candidateKey(group.candidates[previousSlot]!.source);
+    }
     const counters = group.strategy === contract.TaskModelGroupStrategy.WEIGHTED ? this.weights()?.[group.groupId] : undefined;
     const picked = pickChoice(group, choices, now, last, selection.hasImages, counters);
     if (!picked || options.requireReady === true && picked.status.quota.limited) return undefined;
@@ -417,7 +425,8 @@ function candidateMembers(group: Group, sources: readonly ProviderGroupDirectory
   const bySource = new Map(sources.map(source => [source.key, source]));
   const byRoute = new Map([...routes.values()].map(route => [candidateKey(route.reference), route.members]));
   const seen = new Set<string>();
-  return group.candidates.map(({ source: ref }) => {
+  return group.candidates.map(({ source: ref, disabled }) => {
+    if (disabled) return [];
     let members = ref.providerRouteId ? byRoute.get(candidateKey(ref)) ?? [] : [];
     if (!ref.providerRouteId) {
       const source = bySource.get(ref.sourceKey);
