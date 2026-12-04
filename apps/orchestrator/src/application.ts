@@ -3832,6 +3832,10 @@ export async function createOrchestratorApplication(
         artifacts,
         state: browserState,
         enabledForNewSessions: (targetId) => configuredSettings.enabled(targetId),
+        isRecipeSessionRetired: (sessionId) => {
+          const session = store.findSession(sessionId);
+          return session !== undefined && (session.descriptor.archived || session.descriptor.deletedAt !== undefined);
+        },
         remoteNodes: browserNodeRouter,
         localNodeId: serverId,
         userKnowledge,

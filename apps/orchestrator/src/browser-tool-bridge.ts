@@ -276,6 +276,7 @@ export interface BrowserUserKnowledgeLayer {
 }
 
 interface BrowserRecipeTaskState {
+  readonly owner?: Pick<BridgeToolCallContext, "sessionId" | "targetId" | "generation" | "providerGeneration">;
   readonly verified: Map<string, { readonly site: string; readonly content: string; readonly profile: string; readonly epoch: string }>;
   readonly remoteVerified: Map<string, { readonly site: string; readonly digest: string; readonly epoch: string }>;
   readonly failed: Set<string>; readonly repairs: Set<string>; readonly recorder: BrowserExperienceRecorder;
@@ -423,6 +424,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   readonly #artifacts: ArtifactStore;
   readonly #state: OperationalBrowserState | undefined;
   readonly #enabledForNewSessions: (targetId: string) => boolean;
+  readonly #isRecipeSessionRetired: ((sessionId: string) => boolean) | undefined;
   readonly #remoteNodes: BrowserRemoteNodeRouter | undefined;
   readonly #localNodeId: string | undefined;
   readonly #userKnowledge: BrowserUserKnowledgeLayer | undefined;
@@ -450,6 +452,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     readonly artifacts: ArtifactStore;
     readonly state?: OperationalBrowserState;
     readonly enabledForNewSessions?: (targetId: string) => boolean;
+    readonly isRecipeSessionRetired?: (sessionId: string) => boolean;
     readonly remoteNodes?: BrowserRemoteNodeRouter;
     readonly localNodeId?: string;
     readonly adapterFetch?: typeof fetch;
@@ -461,6 +464,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     this.#artifacts = input.artifacts;
     this.#state = input.state;
     this.#enabledForNewSessions = input.enabledForNewSessions ?? (() => true);
+    this.#isRecipeSessionRetired = input.isRecipeSessionRetired;
     this.#remoteNodes = input.remoteNodes;
     this.#localNodeId = input.localNodeId;
     this.#adapterFetch = input.adapterFetch ?? fetch;
@@ -1581,13 +1585,30 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   }
 
   #recipeTask(): BrowserRecipeTaskState {
-    const owner = this.#resultOwner();
-    let state = this.#recipeTasks.get(owner);
+    const key = this.#resultOwner(), current = this.#activeContext;
+    let state = this.#recipeTasks.get(key);
     if (!state) {
-      if (this.#recipeTasks.size >= 512) throw new Error("Browser recipe learning is at capacity. Recover the Browser before validating another task's draft.");
-      state = { verified: new Map(), remoteVerified: new Map(), failed: new Set(), repairs: new Set(), recorder: new BrowserExperienceRecorder(), hints: new Set(), discovered: new Map() };
-      this.#recipeTasks.set(owner, state);
+      for (const [previousKey, previous] of this.#recipeTasks) {
+        const owner = previous.owner;
+        if (owner && current && owner.sessionId === current.sessionId && owner.targetId === current.targetId
+            && (owner.generation < current.generation || (owner.generation === current.generation
+              && (owner.providerGeneration ?? 0) < (current.providerGeneration ?? 0)))) this.#recipeTasks.delete(previousKey);
+      }
+      if (this.#recipeTasks.size >= 512) {
+        const entries = [...this.#recipeTasks];
+        // Learned hints can be rebuilt. A live owner's uncertain action keeps its retry fence.
+        const oldest = entries.find(([, task]) => task.failed.size === 0 && task.repairs.size === 0)
+          ?? entries.find(([, task]) => task.owner && this.#isRecipeSessionRetired?.(task.owner.sessionId));
+        if (oldest === undefined) throw new Error("Browser recipe learning is at capacity for active tasks.");
+        this.#recipeTasks.delete(oldest[0]);
+      }
+      state = { verified: new Map(), remoteVerified: new Map(), failed: new Set(), repairs: new Set(), recorder: new BrowserExperienceRecorder(), hints: new Set(), discovered: new Map(),
+        ...(current === undefined ? {} : { owner: { sessionId: current.sessionId, targetId: current.targetId, generation: current.generation,
+          ...(current.providerGeneration === undefined ? {} : { providerGeneration: current.providerGeneration }) } }) };
+    } else {
+      this.#recipeTasks.delete(key);
     }
+    this.#recipeTasks.set(key, state);
     return state;
   }
 
