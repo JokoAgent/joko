@@ -350,9 +350,10 @@ export class CollaborationGoalManager {
     readonly expectedRevision: bigint;
     readonly status: Exclude<CollaborationGoalStatus, "active">;
     readonly signal?: AbortSignal;
-  }): Promise<CollaborationGoalTreeView> {
+  }, assertCaller?: () => void): Promise<CollaborationGoalTreeView> {
     return this.#withLock(`goal:${input.goalId}`, async () => {
       this.#assertOpen();
+      assertCaller?.();
       const operation = {
         id: input.operationId,
         kind: "set_collaboration_goal_status",
@@ -394,10 +395,11 @@ export class CollaborationGoalManager {
       }
       input.signal?.throwIfAborted();
       if (current.status !== input.status && input.status === "stopped") {
-        await this.#retireGoalWorkers(input, true);
+        await this.#retireGoalWorkers(input, true, assertCaller);
       } else if (current.status !== input.status && input.status === "archived") {
-        await this.#retireGoalWorkers(input, false);
+        await this.#retireGoalWorkers(input, false, assertCaller);
       }
+      assertCaller?.();
       input.signal?.throwIfAborted();
       const execution = this.#store.runOperation(
         operation,
@@ -428,23 +430,25 @@ export class CollaborationGoalManager {
     readonly workspace?: WorkerWorkspaceRequest;
     readonly images?: CollaborationImageHandoff;
     readonly signal?: AbortSignal;
-  }): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
+  }, assertCaller?: () => void): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
     return this.#withLock(`goal:${input.goalId}`, async () => {
       this.#assertOpen();
-      input.images?.assertCurrent();
+      const assertCurrent = () => { input.signal?.throwIfAborted(); assertCaller?.(); input.images?.assertCurrent(); };
+      assertCurrent();
       const existing = this.#store.findCollaborationWorkerByCreateOperation(input.operationId);
       if (existing !== undefined) {
         this.#assertWorkerOperationBody(input.operationId, createWorkerOperationBody(input));
         if (occupiesCapacity(existing)) this.#ensureRestoredLease(existing);
         const worker = existing.status === "provisioning"
-          ? await this.#resumeProvisioning(existing.id, false)
+          ? await this.#resumeProvisioning(existing.id, false, assertCurrent)
           : this.#store.getCollaborationWorker(existing.id);
-        const assigned = await this.#ensureInitialAssignment(worker.id);
+        assertCurrent();
+        const assigned = await this.#ensureInitialAssignment(worker.id, assertCurrent);
+        assertCurrent();
         return { tree: this.#tree(assigned.goalId), worker: assigned };
       }
 
       const goal = this.#store.getCollaborationGoal(input.goalId);
-      input.signal?.throwIfAborted();
       this.#assertWorkerAdmission?.(input.callerLeadSessionId);
       assertExtensionWorkerPlan(this.#store, input.callerLeadSessionId, input);
       if (isExtensionTaskControlled(this.#store, input.callerLeadSessionId) && input.workspace !== undefined) {
@@ -466,19 +470,20 @@ export class CollaborationGoalManager {
           || this.#sessionHost.supportsLocalWorkerWorkspace?.() !== true ? {} : {
           captureLead: () => this.#sessionHost.captureToolWorkspace!({ sessionId: lead.id, targetId: lead.targetId, generation: lead.binding.generation })
         }) });
+      assertCurrent();
       const workerId = collaborationId("worker", this.#idFactory());
       const lease = await this.#capacity.acquire(goal.id, workerId);
       let reserved = false;
       let staged: Awaited<ReturnType<CollaborationImageHandoff["stage"]>> | undefined;
       try {
         const settings = this.#readSettings();
-        input.signal?.throwIfAborted();
+        assertCurrent();
         if (input.images) staged = await input.images.stage();
         const body = createWorkerOperationBody(input);
         const claim = this.#store.claimDeferredEffectOperation<{ readonly workerId: string }>(
           { id: input.operationId, kind: "create_collaboration_worker", body },
           (store) => {
-            input.images?.assertCurrent();
+            assertCurrent();
             this.#assertWorkerAdmission?.(input.callerLeadSessionId);
             const goalLimitCountsRuntimes = assertExtensionWorkerPlan(store, input.callerLeadSessionId, input);
             const paired = pairedWorkers(store);
@@ -525,8 +530,10 @@ export class CollaborationGoalManager {
         }
         reserved = true;
         this.#leases.set(workerId, lease);
-        const worker = await this.#resumeProvisioning(workerId, false);
-        const assigned = await this.#ensureInitialAssignment(worker.id);
+        const worker = await this.#resumeProvisioning(workerId, false, assertCurrent);
+        assertCurrent();
+        const assigned = await this.#ensureInitialAssignment(worker.id, assertCurrent);
+        assertCurrent();
         return { tree: this.#tree(assigned.goalId), worker: assigned };
       } catch (error) {
         if (!reserved) this.#capacity.release(lease.leaseId);
@@ -616,8 +623,9 @@ export class CollaborationGoalManager {
     readonly callerLeadSessionId: string;
     readonly expectedRevision: bigint;
     readonly expectedSessionGeneration: number;
-  }): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
+  }, assertCaller?: () => void): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
     return this.#withLock(input.workerId, async () => {
+      assertCaller?.();
       const operation = {
         id: input.operationId,
         kind: "wake_collaboration_worker",
@@ -631,7 +639,7 @@ export class CollaborationGoalManager {
         return { tree: this.#tree(worker.goalId), worker };
       }
       const current = this.#store.getCollaborationWorker(input.workerId);
-      const assertCurrent = () => { const worker = this.#store.getCollaborationWorker(input.workerId); this.#assertWorkerAdmission?.(input.callerLeadSessionId);
+      const assertCurrent = () => { assertCaller?.(); const worker = this.#store.getCollaborationWorker(input.workerId); this.#assertWorkerAdmission?.(input.callerLeadSessionId);
         if (worker.sessionId) this.#sessionHost.assertGroupWorkerCurrent?.(worker.sessionId);
         assertExtensionWorkerPlan(this.#store, input.callerLeadSessionId, { ...worker, existingWorkerId: worker.id, route: worker }); };
       assertCurrent();
@@ -750,8 +758,8 @@ export class CollaborationGoalManager {
     readonly callerLeadSessionId: string;
     readonly expectedRevision: bigint;
     readonly expectedSessionGeneration: number;
-  }): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
-    return this.#withLock(input.workerId, async () => this.#releaseWorkerLocked(input));
+  }, assertCaller?: () => void): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
+    return this.#withLock(input.workerId, async () => this.#releaseWorkerLocked(input, assertCaller));
   }
 
   async stopWorker(input: {
@@ -760,8 +768,8 @@ export class CollaborationGoalManager {
     readonly callerLeadSessionId: string;
     readonly expectedRevision: bigint;
     readonly expectedSessionGeneration?: number;
-  }): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
-    return this.#withLock(input.workerId, async () => this.#stopWorkerLocked(input));
+  }, assertCaller?: () => void): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
+    return this.#withLock(input.workerId, async () => this.#stopWorkerLocked(input, assertCaller));
   }
 
   archiveWorker(input: {
@@ -769,10 +777,12 @@ export class CollaborationGoalManager {
     readonly workerId: string;
     readonly callerLeadSessionId: string;
     readonly expectedRevision: bigint;
-  }): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
+  }, assertCaller?: () => void): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
     return this.#withLock(input.workerId, async () => {
       this.#assertOpen();
+      assertCaller?.();
       const assertCurrent = (store: OperationalStore): boolean => {
+        assertCaller?.();
         const worker = store.getCollaborationWorker(input.workerId);
         const goal = store.getCollaborationGoal(worker.goalId);
         if (goal.leadSessionId !== input.callerLeadSessionId) {
@@ -811,6 +821,7 @@ export class CollaborationGoalManager {
       const current = this.#store.getCollaborationWorker(input.workerId);
       let archived: { readonly workerId: string; readonly goalId: string };
       try {
+        assertCaller?.();
         if (!current.runtimeReleased && current.sessionId !== undefined) {
           await this.#sessionHost.closeIfActive(current.sessionId);
           if (this.#sessionHost.isSessionActive(current.sessionId)) {
@@ -898,6 +909,7 @@ export class CollaborationGoalManager {
       }
       const staged = input.images ? await input.images.stage() : undefined;
       try {
+        input.assertCurrent?.();
         const prompt = servicePrompt(input.message, staged?.images ?? initialImages?.images);
         const execution = this.#sessionHost.enqueueServiceInput({
           operationId: input.operationId,
@@ -975,12 +987,13 @@ export class CollaborationGoalManager {
     readonly expectedWorkerRevision: bigint;
     readonly expectedSessionGeneration: number;
     readonly message: string;
-  }): Promise<{
+  }, assertCaller?: () => void): Promise<{
     readonly tree: CollaborationGoalTreeView;
     readonly dispatch: CollaborationDispatchRecord;
     readonly stopOutcome: CollaborationInterruptStopOutcome;
   }> {
     return this.#withLock(input.workerId, async () => {
+      assertCaller?.();
       const replay = this.#store.findCollaborationDispatchByOperation(input.operationId);
       if (replay !== undefined) {
         this.#assertDispatchReplay(replay, input);
@@ -1031,6 +1044,7 @@ export class CollaborationGoalManager {
         originSessionId: input.callerLeadSessionId,
         taskMessageOrigin: { senderSessionId: input.callerLeadSessionId, senderSessionTitle: this.#store.getSession(input.callerLeadSessionId).descriptor.title },
         onAdmitted: (store, result) => {
+          assertCaller?.();
           this.#assertWorkerAdmission?.(input.callerLeadSessionId);
           const currentWorker = store.getCollaborationWorker(admittedWorker.id);
           assertExtensionWorkerPlan(store, input.callerLeadSessionId, {
@@ -1078,12 +1092,14 @@ export class CollaborationGoalManager {
       }
       let stopOutcome: CollaborationInterruptStopOutcome = activeRunIds.length === 0 ? "not_running" : "stopped";
       for (const runId of activeRunIds) {
+        assertCaller?.();
         try {
           await this.#sessionHost.abort(worker.sessionId, runId);
         } catch {
           stopOutcome = "unconfirmed";
         }
       }
+      assertCaller?.();
       const lease = this.#leases.get(worker.id);
       if (lease !== undefined) this.#capacity.markActive(lease.leaseId);
       return { tree: this.#tree(dispatch.goalId), dispatch, stopOutcome };
@@ -1394,13 +1410,15 @@ export class CollaborationGoalManager {
       readonly callerLeadSessionId: string;
       readonly signal?: AbortSignal;
     },
-    stopBeforeArchive: boolean
+    stopBeforeArchive: boolean,
+    assertCaller?: () => void
   ): Promise<void> {
     for (const candidate of this.#store.listCollaborationWorkers({
       goalId: input.goalId,
       includeArchived: true
     })) {
       input.signal?.throwIfAborted();
+      assertCaller?.();
       let worker = this.#store.getCollaborationWorker(candidate.id);
       if (worker.status === "archived") continue;
       if (stopBeforeArchive && worker.status !== "stopped") {
@@ -1415,7 +1433,7 @@ export class CollaborationGoalManager {
             ...(latest.sessionGeneration === undefined
               ? {}
               : { expectedSessionGeneration: latest.sessionGeneration })
-          })).worker;
+          }, assertCaller)).worker;
         });
       } else if (!stopBeforeArchive && !worker.runtimeReleased) {
         worker = await this.#withLock(worker.id, async () => {
@@ -1430,17 +1448,18 @@ export class CollaborationGoalManager {
             callerLeadSessionId: input.callerLeadSessionId,
             expectedRevision: latest.revision,
             expectedSessionGeneration: latest.sessionGeneration
-          })).worker;
+          }, assertCaller)).worker;
         });
       }
       input.signal?.throwIfAborted();
+      assertCaller?.();
       if (worker.status !== "archived") {
         await this.archiveWorker({
           operationId: serviceOperationId(`${input.operationId}:${worker.id}`, "goal-archive-worker"),
           workerId: worker.id,
           callerLeadSessionId: input.callerLeadSessionId,
           expectedRevision: worker.revision
-        });
+        }, assertCaller);
       }
     }
   }
@@ -1458,7 +1477,8 @@ export class CollaborationGoalManager {
     this.#leases.clear();
   }
 
-  async #resumeProvisioning(workerId: string, recovering: boolean): Promise<CollaborationWorkerRecord> {
+  async #resumeProvisioning(workerId: string, recovering: boolean, assertCaller?: () => void): Promise<CollaborationWorkerRecord> {
+    assertCaller?.();
     let worker = this.#store.getCollaborationWorker(workerId);
     if (worker.status !== "provisioning") return worker;
     const goal = this.#store.getCollaborationGoal(worker.goalId);
@@ -1480,6 +1500,7 @@ export class CollaborationGoalManager {
       const workspace = this.#store.findSetting<WorkerWorkspacePlan>("service", workerId, WORKER_WORKSPACE_PLAN_KEY)?.value;
       const operation = this.#store.getOperation(worker.createOperationId);
       const assertScope = () => {
+        assertCaller?.();
         this.#assertWorkerAdmission?.(goal.leadSessionId);
         const owner = this.#store.getCollaborationGoal(goal.id), lead = this.#store.getSession(goal.leadSessionId).descriptor;
         const current = this.#store.getCollaborationWorker(workerId), project = this.#store.getTarget(current.targetId);
@@ -1575,7 +1596,8 @@ export class CollaborationGoalManager {
     }
   }
 
-  async #ensureInitialAssignment(workerId: string): Promise<CollaborationWorkerRecord> {
+  async #ensureInitialAssignment(workerId: string, assertCaller?: () => void): Promise<CollaborationWorkerRecord> {
+    assertCaller?.();
     let worker = this.#store.getCollaborationWorker(workerId);
     if (worker.sessionId === undefined || worker.sessionGeneration === undefined || worker.runtimeReleased || [
       "provisioning", "failed", "stopping", "stopped", "dispatch_unknown", "archived"
@@ -1600,13 +1622,14 @@ export class CollaborationGoalManager {
       callerLeadSessionId: goal.leadSessionId,
       expectedWorkerRevision: worker.revision,
       expectedSessionGeneration: worker.sessionGeneration,
+      ...(assertCaller === undefined ? {} : { assertCurrent: assertCaller }),
       message: assignment
     });
     worker = this.#reconcileWorker(worker.id);
     return worker;
   }
 
-  async #resumeStop(workerId: string, recovering: boolean): Promise<CollaborationWorkerRecord> {
+  async #resumeStop(workerId: string, recovering: boolean, assertCaller?: () => void): Promise<CollaborationWorkerRecord> {
     let worker = this.#store.getCollaborationWorker(workerId);
     if (worker.status !== "stopping") return worker;
     try {
@@ -1623,7 +1646,11 @@ export class CollaborationGoalManager {
             "Worker stop was interrupted while native work remained active."
           );
         }
-        for (const run of mustAbort) await this.#sessionHost.abort(sessionId, run.descriptor.id);
+        for (const run of mustAbort) {
+          assertCaller?.();
+          await this.#sessionHost.abort(sessionId, run.descriptor.id);
+        }
+        assertCaller?.();
         await this.#sessionHost.closeIfActive(sessionId);
         for (const dispatch of this.#store.listCollaborationDispatches({
           workerId: worker.id,
@@ -1692,7 +1719,8 @@ export class CollaborationGoalManager {
     readonly callerLeadSessionId: string;
     readonly expectedRevision: bigint;
     readonly expectedSessionGeneration?: number;
-  }): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
+  }, assertCaller?: () => void): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
+    assertCaller?.();
     const claim = this.#store.claimDeferredEffectOperation<{ readonly workerId: string }>(
       {
         id: input.operationId,
@@ -1728,7 +1756,8 @@ export class CollaborationGoalManager {
       const worker = this.#store.getCollaborationWorker(claim.value.workerId);
       return { tree: this.#tree(worker.goalId), worker };
     }
-    const worker = await this.#resumeStop(input.workerId, false);
+    const worker = await this.#resumeStop(input.workerId, false, assertCaller);
+    assertCaller?.();
     return { tree: this.#tree(worker.goalId), worker };
   }
 
@@ -1738,7 +1767,8 @@ export class CollaborationGoalManager {
     readonly callerLeadSessionId: string;
     readonly expectedRevision: bigint;
     readonly expectedSessionGeneration: number;
-  }): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
+  }, assertCaller?: () => void): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
+    assertCaller?.();
     const claim = this.#store.claimDeferredEffectOperation<{ readonly workerId: string }>(
       {
         id: input.operationId,

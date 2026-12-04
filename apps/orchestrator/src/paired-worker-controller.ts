@@ -37,6 +37,12 @@ interface CommandReceipt {
   workerId: string; controllerDeviceId: string; bodyHash: string; interrupt?: InterruptReceipt;
   effectOperationId?: string; outcome?: "applied" | "rejected"; queueItemId?: string;
 }
+interface DeliveryFlight {
+  readonly operationId: string;
+  readonly controller: AbortController;
+  readonly waiters: Set<() => void>;
+  readonly promise: Promise<void>;
+}
 
 function publicInterrupt(receipt: InterruptReceipt) {
   const outcomes = contract.CollaborationInterruptStopOutcome;
@@ -105,7 +111,7 @@ export function publicPairedWorker(store: OperationalStore, { worker, revision }
 }
 
 export class PairedWorkerController {
-  readonly #flights = new Map<string, { operationId: string; promise: Promise<void> }>();
+  readonly #flights = new Map<string, DeliveryFlight>();
   readonly #profileReads = new Map<string, Promise<void>>();
   readonly #lifetime = new AbortController();
   readonly #unsubscribe: () => void;
@@ -206,7 +212,13 @@ export class PairedWorkerController {
     return tree;
   }
 
-  async manage(actor: ConnectionRecord, request: contract.ManagePairedWorkerRequest, signal: AbortSignal) {
+  async manage(actor: ConnectionRecord, request: contract.ManagePairedWorkerRequest, signal: AbortSignal, assertContext?: () => void) {
+    signal = AbortSignal.any([signal, this.#lifetime.signal]);
+    const assertCaller = () => {
+      assertContext?.(); signal.throwIfAborted();
+      this.store.authorizeConnection(actor.id, actor.authKeyDigest);
+    };
+    assertCaller();
     if (!request.operationId || request.operationId.length > 256 || !request.command.case) throw new StoreError("A Worker operation and command are required.");
     const bodyHash = operationBodyHash(contract.pairedWorkerRequestBody(request));
     const originalReceipt = () => {
@@ -221,6 +233,7 @@ export class PairedWorkerController {
       : undefined);
     const assertLead = existingWorker ? this.goals.captureLeadForPairedReceipt(existingWorker)
       : this.goals.captureLeadForExecutionDevice(request.goalId, request.callerLeadSessionId);
+    const assertCurrent = () => { assertCaller(); assertLead(); };
     const directoryOpen = request.command.case === "openInDirectory" ? request.command.value : undefined;
     if (!receipt && directoryOpen) {
       pairedWorkerDirectory.parse(directoryOpen.workingDirectory);
@@ -228,7 +241,8 @@ export class PairedWorkerController {
       if (!device || !project) throw new StoreError("Choose the execution computer and its project before selecting a directory.");
       const available = await listCollaborationExecutionTargets(this.peers, actor, create(contract.ListCollaborationExecutionTargetsRequestSchema, {
         device, goalId: request.goalId, callerLeadSessionId: request.callerLeadSessionId
-      }), signal, assertLead);
+      }), signal, assertCurrent);
+      assertCurrent();
       if (!available.supportsWorkerDirectory || available.catalog?.serverId !== project.serverId
         || !available.catalog.targets.some(target => target.targetId === project.targetId && target.revision?.value === project.targetRevision?.value
           && target.backendId === project.backendId && target.backendGeneration === project.backendGeneration)) {
@@ -238,7 +252,7 @@ export class PairedWorkerController {
     const intent = !receipt && request.command.case === "update" && request.command.value.action.case === "interrupt"
       ? await this.#interruptPlan(actor, request, request.command.value, signal) : undefined;
     const workerId = this.store.transaction(() => {
-      signal.throwIfAborted(); assertLead();
+      assertCurrent();
       const saved = originalReceipt();
       if (saved) return saved.workerId;
       const worker = directoryOpen?.open ? this.#open(actor, request, directoryOpen.open, directoryOpen.workingDirectory)
@@ -252,9 +266,9 @@ export class PairedWorkerController {
     const row = () => this.store.getSetting<OutgoingPairedWorker>("service", roster, workerId);
     const pending = row().value.pending;
     if (pending && (pending.operationId === request.operationId || request.command.case === "update" && request.command.value.action.case === "retry")) {
-      await this.deliver(workerId, signal, receipt !== undefined || request.command.case === "update" && request.command.value.action.case === "retry");
+      await this.deliver(workerId, signal, receipt !== undefined || request.command.case === "update" && request.command.value.action.case === "retry", assertCurrent);
     }
-    assertLead(); signal.throwIfAborted();
+    assertCurrent();
     const latest = row(), interrupt = originalReceipt()?.interrupt;
     return create(contract.ManagePairedWorkerResponseSchema, { worker: publicPairedWorker(this.store,
       { worker: latest.value, revision: latest.revision }, this.reachable(actor.deviceId, latest.value)),
@@ -517,15 +531,40 @@ export class PairedWorkerController {
     this.store.setSetting("service", roster, worker.workerId, next); return next;
   }
 
-  async deliver(workerId: string, signal: AbortSignal, readReceiptFirst = false): Promise<void> {
+  async deliver(workerId: string, signal: AbortSignal, readReceiptFirst = false, assertCaller: () => void = () => {}): Promise<void> {
+    const assertWaiter = () => { signal.throwIfAborted(); assertCaller(); };
+    assertWaiter();
     const operationId = this.store.getSetting<OutgoingPairedWorker>("service", roster, workerId).value.pending?.operationId;
     if (!operationId) return;
-    const previous = this.#flights.get(workerId);
-    if (previous?.operationId === operationId) return previous.promise;
-    const flight = (previous?.promise ?? Promise.resolve()).catch(() => {}).then(() => this.#dispatch(workerId, signal, readReceiptFirst));
-    this.#flights.set(workerId, { operationId, promise: flight });
-    try { await flight; }
-    finally { if (this.#flights.get(workerId)?.promise === flight) this.#flights.delete(workerId); }
+    let flight = this.#flights.get(workerId);
+    if (flight?.operationId !== operationId || flight.controller.signal.aborted) {
+      const controller = new AbortController(), waiters = new Set<() => void>();
+      const assertWaiters = () => {
+        for (const waiter of waiters) {
+          try { waiter(); return; } catch { /* Another waiter may still own this command. */ }
+        }
+        throw new AuthorizationError("No live caller owns the pending Worker command.");
+      };
+      const promise = (flight?.promise ?? Promise.resolve()).catch(() => {})
+        .then(() => this.#dispatch(workerId, operationId, controller.signal, readReceiptFirst, assertWaiters))
+        .finally(() => { if (this.#flights.get(workerId)?.promise === promise) this.#flights.delete(workerId); });
+      flight = { operationId, controller, waiters, promise };
+      this.#flights.set(workerId, flight);
+    }
+    const active = flight;
+    await new Promise<void>((resolve, reject) => {
+      const detach = () => {
+        signal.removeEventListener("abort", abort);
+        if (active.waiters.delete(assertWaiter) && active.waiters.size === 0) active.controller.abort();
+      };
+      const abort = () => { detach(); reject(signal.reason); };
+      active.waiters.add(assertWaiter);
+      signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) abort();
+      void active.promise.then(() => {
+        try { assertWaiter(); resolve(); } catch (error) { reject(error); }
+      }, reject).finally(detach);
+    });
   }
   async #invokeWorker(route: ReturnType<DevicePeerOwner["captureBinding"]>, method: contract.HostedAgentPeerMethod.WORKER_COMMAND | contract.HostedAgentPeerMethod.WORKER_SETTLEMENT,
     request: PairedWorkerCommand | PairedWorkerSettlementQuery | PairedWorkerActivityQuery | PairedWorkerInterruptQuery | PairedWorkerBoundProfileQuery | { kind: "command_receipt" | "open_profile"; command: PairedWorkerCommand }, signal: AbortSignal, maximumBytes: number, workerSource?: WorkerSourceLabels): Promise<unknown> {
@@ -579,16 +618,17 @@ export class PairedWorkerController {
     this.#profileReads.set(worker.workerId, pending);
   }
 
-  async #dispatch(workerId: string, signal: AbortSignal, readReceiptFirst: boolean) {
+  async #dispatch(workerId: string, operationId: string, signal: AbortSignal, readReceiptFirst: boolean, assertCaller: () => void) {
     const row = this.store.getSetting<OutgoingPairedWorker>("service", roster, workerId), worker = row.value, command = worker.pending;
-    if (!command) return;
+    if (command?.operationId !== operationId) return;
     const assertReceipt = this.goals.captureLeadForPairedReceipt(worker);
     const authority = this.peers.captureBinding(worker.controllerDeviceId, worker.deviceId, capabilities);
     if (authority.identity.relationId !== worker.relationId || authority.identity.relationRevision.toString() !== worker.relationRevision) {
       throw new AuthorizationError("The original Worker device authorization changed.");
     }
     const combined = AbortSignal.any([signal, this.#lifetime.signal, AbortSignal.timeout(60_000)]);
-    const check = () => { assertReceipt(); authority.assertCurrent(capabilities); combined.throwIfAborted(); };
+    const check = () => { combined.throwIfAborted(); assertCaller(); assertReceipt(); authority.assertCurrent(capabilities); };
+    check();
     let ack;
     if (readReceiptFirst) {
       const observed = await this.#invokeWorker(authority, contract.HostedAgentPeerMethod.WORKER_SETTLEMENT, { kind: "command_receipt", command }, combined, 4_096);
@@ -600,6 +640,7 @@ export class PairedWorkerController {
       const assertLead = command.kind === "open"
         ? this.goals.captureLeadForExecutionDevice(worker.goalId, worker.leadSessionId)
         : this.goals.captureLeadForPairedReceipt(worker);
+      check();
       const value = await this.#invokeWorker(authority, contract.HostedAgentPeerMethod.WORKER_COMMAND, command, combined, 4_096, command.kind === "open" ? worker.source : undefined);
       assertLead(); check();
       if (value === undefined) return;
@@ -613,6 +654,7 @@ export class PairedWorkerController {
     const openedProfile = await this.#openingProfile(authority, command, ack, combined);
     check();
     this.store.transaction(() => {
+      check();
       const current = this.store.getSetting<OutgoingPairedWorker>("service", roster, workerId);
       if (current.revision !== row.revision) throw new StoreError("The pending Worker command changed during delivery.");
       const { pending: _pending, ...confirmed } = current.value;

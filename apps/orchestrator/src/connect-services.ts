@@ -1795,12 +1795,13 @@ export function createConnectServices(application: OrchestratorApplication, proj
       authenticateAgent: context => authenticateAgentRoute(application.connections, context),
       ...(pairedWorkers && collaborationTools && {
         readGoal: (actor, goalId, viewerSessionId, signal) => pairedWorkers.readGoal(actor, goalId, viewerSessionId, signal),
-        manage: (actor, request, signal) => pairedWorkers.manage(actor, request, signal),
+        manage: (actor, request, signal, assertCaller) => pairedWorkers.manage(actor, request, signal, assertCaller),
         readOperation: (actor, request) => pairedWorkers.readOperation(actor, request),
         forward: (actor, request, signal) => pairedWorkers.forward(actor, request, signal, application.sessionHost,
           (tool, args, workerId, leadId) => collaborationTools.readBoundLead(tool, args, workerId, leadId, application.sessionHost.isSessionActive(leadId)))
       })
-    }
+    },
+    { assertCurrent: fenceConnection, onRevoked: (connection, listener) => dependencies.connections.onRevoked(connection.id, listener) }
   );
   const objective = createObjectiveConnectService(
     application.objectives,

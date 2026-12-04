@@ -518,6 +518,10 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       return this.readBoundLead(name, input, worker.id, lead.sessionId, lead.active);
     }
     const lead = requireLead(caller);
+    const assertCaller = () => {
+      signal?.throwIfAborted(); context.assertCurrent?.();
+      if (nativeAttachments) { context.assertNativeRoot?.(); context.nativeRootQueueInput?.assertCurrent(); }
+    };
     if (name === "create_worker") {
       return this.#createWorker(input, lead, operationId(context, name), context, signal, nativeAttachments);
     }
@@ -541,7 +545,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       const results: unknown[] = [];
       const batchOperationId = operationId(context, name);
       for (let index = 0; index < specifications.length; index += 1) {
-        signal?.throwIfAborted();
+        assertCaller();
         const value = specifications[index]!;
         try {
           const result = await this.#createWorker(value, lead, `${batchOperationId}:${index}`, context, signal, nativeAttachments);
@@ -563,6 +567,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
           }
         }
       }
+      assertCaller();
       return {
         request_count: specifications.length,
         attempted_count: results.filter((item) => isRecord(item) && item["skipped"] !== true).length,
@@ -613,7 +618,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         expectedWorkerRevision: worker.revision,
         expectedSessionGeneration: requiredWorkerGeneration(worker),
         message: requiredText(input, "message", 32_000, true)
-      });
+      }, assertCaller);
       return {
         tree: publicTree(result.tree),
         dispatch: publicDispatch(result.dispatch, result.tree),
@@ -719,13 +724,14 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         Number.MAX_SAFE_INTEGER
       );
       const result = name === "release_worker"
-        ? await this.#manager.releaseWorker({ ...base, expectedSessionGeneration: requiredGeneration(generation) })
+        ? await this.#manager.releaseWorker({ ...base, expectedSessionGeneration: requiredGeneration(generation) }, assertCaller)
         : name === "wake_worker"
-          ? await this.#manager.wakeWorker({ ...base, expectedSessionGeneration: requiredGeneration(generation) })
+          ? await this.#manager.wakeWorker({ ...base, expectedSessionGeneration: requiredGeneration(generation) }, assertCaller)
           : await this.#manager.stopWorker({
               ...base,
               ...(generation === undefined ? {} : { expectedSessionGeneration: generation })
-            });
+            }, assertCaller);
+      assertCaller();
       return publicWorkerResult(result);
     }
     if (name === "archive_worker") {
@@ -737,7 +743,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         workerId,
         callerLeadSessionId: lead.session.id,
         expectedRevision: requiredRevision(input, "expected_revision")
-      }));
+      }, assertCaller));
     }
     if (name === "end_goal") {
       assertKeys(input, []);
@@ -749,7 +755,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         expectedRevision: tree.goal.revision,
         status: "stopped",
         signal
-      }));
+      }, assertCaller));
     }
     throw new CollaborationToolError("UNKNOWN_TOOL", "The requested collaboration action is unavailable.");
   }
@@ -831,7 +837,10 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         planMode: optionalBoolean(input["plan_mode"], "plan_mode") ?? caller.planMode
       }
     };
-    const created = await this.#manager.createWorker(creation);
+    const created = await this.#manager.createWorker(creation, () => {
+      signal?.throwIfAborted(); context.assertCurrent?.();
+      if (nativeAttachments) { context.assertNativeRoot?.(); context.nativeRootQueueInput?.assertCurrent(); }
+    });
     const receipt = this.#manager.initialTaskReceipt(created.worker);
     return { ...publicWorkerResult(created), initial_task_state: receipt.state,
       ...(receipt.queueItemId === undefined ? {} : { queued_message_id: receipt.queueItemId }) };

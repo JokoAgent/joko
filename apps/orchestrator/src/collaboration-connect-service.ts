@@ -45,9 +45,13 @@ export function createCollaborationConnectService<Actor>(
   paired?: {
     authenticateAgent: (context: HandlerContext) => Actor;
     readGoal?: (actor: Actor, goalId: string, viewerSessionId: string, signal: AbortSignal) => Promise<CollaborationGoalTreeView>;
-    manage?: (actor: Actor, request: contract.ManagePairedWorkerRequest, signal: AbortSignal) => Promise<contract.ManagePairedWorkerResponse>;
+    manage?: (actor: Actor, request: contract.ManagePairedWorkerRequest, signal: AbortSignal, assertCaller: () => void) => Promise<contract.ManagePairedWorkerResponse>;
     readOperation?: (actor: Actor, request: contract.GetPairedWorkerOperationRequest) => contract.GetPairedWorkerOperationResponse;
     forward?: (actor: Actor, request: contract.ForwardPairedWorkerToolRequest, signal: AbortSignal) => contract.ForwardPairedWorkerToolResponse | Promise<contract.ForwardPairedWorkerToolResponse>;
+  },
+  callerAuthority?: {
+    readonly assertCurrent: (actor: Actor) => void;
+    readonly onRevoked: (actor: Actor, listener: () => void) => () => void;
   }
 ): ServiceImpl<typeof contract.CollaborationService> {
   const owner = (): CollaborationGoalManager => {
@@ -57,12 +61,32 @@ export function createCollaborationConnectService<Actor>(
     return manager;
   };
 
+  const withCaller = async <T>(context: HandlerContext, effect: (actor: Actor, assertCaller: () => void, signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const actor = authenticate(context), revoked = new AbortController();
+    const signal = AbortSignal.any([context.signal, revoked.signal]);
+    const stop = callerAuthority?.onRevoked(actor, () => revoked.abort());
+    const assertCaller = () => {
+      if (revoked.signal.aborted) throw new ConnectError("The original collaboration connection was revoked.", Code.Unauthenticated);
+      if (signal.aborted) throw new ConnectError("The collaboration request was canceled.", Code.Canceled);
+      if (callerAuthority) callerAuthority.assertCurrent(actor);
+      else authenticate(context);
+    };
+    try {
+      assertCaller();
+      const result = await effect(actor, assertCaller, signal);
+      assertCaller();
+      return result;
+    } catch (error) {
+      if (signal.aborted) assertCaller();
+      throw error;
+    } finally { stop?.(); }
+  };
+
   return {
     managePairedWorker: (request, context) => {
-      const actor = authenticate(context);
       const manage = paired?.manage;
-      if (!manage) throw new ConnectError("Paired Workers are unavailable.", Code.Unimplemented);
-      return collaborationRpc(() => manage(actor, request, context.signal));
+      if (!manage) { authenticate(context); throw new ConnectError("Paired Workers are unavailable.", Code.Unimplemented); }
+      return collaborationRpc(() => withCaller(context, (actor, assertCaller, signal) => manage(actor, request, signal, assertCaller)));
     },
     getPairedWorkerOperation: (request, context) => {
       const actor = authenticate(context);
@@ -79,14 +103,13 @@ export function createCollaborationConnectService<Actor>(
       return collaborationRpc(() => forward(actor, request, context.signal));
     },
     listCollaborationExecutionTargets: (request, context) => {
-      const actor = authenticate(context);
-      if (!executionTargets) throw new ConnectError("Execution computer discovery is unavailable.", Code.Unimplemented);
-      return collaborationRpc(() => {
+      if (!executionTargets) { authenticate(context); throw new ConnectError("Execution computer discovery is unavailable.", Code.Unimplemented); }
+      return collaborationRpc(() => withCaller(context, (actor, assertCaller, signal) => {
         if (request.draftLead && (request.goalId || request.callerLeadSessionId)) throw new ConnectError("Select a draft or an existing Goal.", Code.InvalidArgument);
         const assertLead = request.draftLead ? owner().captureDraftLeadForExecutionDevice(request.draftLead)
           : owner().captureLeadForExecutionDevice(request.goalId, request.callerLeadSessionId);
-        return executionTargets(actor, request, context.signal, () => { authenticate(context); assertLead(); });
-      });
+        return executionTargets(actor, request, signal, () => { assertCaller(); assertLead(); });
+      }));
     },
     listCollaborationGoals: (request, context) => {
       authenticate(context);
@@ -104,15 +127,14 @@ export function createCollaborationConnectService<Actor>(
       }));
     },
     getCollaborationGoal: (request, context) => {
-      const actor = authenticate(context);
       const response = (tree: CollaborationGoalTreeView) => create(contract.GetCollaborationGoalResponseSchema, { tree: toProtoTree(tree) });
       const read = paired?.readGoal;
-      if (!read) return collaborationRpc(() => response(owner().getTreeForSession(request.goalId, request.viewerSessionId)));
-      return collaborationRpc(async () => {
-        const tree = await read(actor, request.goalId, request.viewerSessionId, context.signal);
+      if (!read) {
         authenticate(context);
-        return response(tree);
-      });
+        return collaborationRpc(() => response(owner().getTreeForSession(request.goalId, request.viewerSessionId)));
+      }
+      return collaborationRpc(() => withCaller(context, async (actor, _assertCaller, signal) =>
+        response(await read(actor, request.goalId, request.viewerSessionId, signal))));
     },
     createCollaborationGoal: (request, context) => {
       authenticate(context);
@@ -131,21 +153,19 @@ export function createCollaborationConnectService<Actor>(
       }));
     },
     setCollaborationGoalStatus: async (request, context) => {
-      authenticate(context);
-      return collaborationRpc(async () => create(contract.SetCollaborationGoalStatusResponseSchema, {
+      return collaborationRpc(() => withCaller(context, async (_actor, assertCaller, signal) => create(contract.SetCollaborationGoalStatusResponseSchema, {
         tree: toProtoTree(await owner().setGoalStatus({
           operationId: request.operationId,
           goalId: request.goalId,
           callerLeadSessionId: request.callerLeadSessionId,
           expectedRevision: fromProtoRevision(request.expectedRevision, "expected_revision"),
           status: fromProtoGoalTerminalStatus(request.status),
-          signal: context.signal
-        }))
-      }));
+          signal
+        }, assertCaller))
+      })));
     },
     createCollaborationWorker: async (request, context) => {
-      authenticate(context);
-      return collaborationRpc(async () => {
+      return collaborationRpc(() => withCaller(context, async (_actor, assertCaller, signal) => {
         const result = await owner().createWorker({
           operationId: request.operationId,
           goalId: request.goalId,
@@ -155,7 +175,7 @@ export function createCollaborationConnectService<Actor>(
           label: request.label,
           role: request.role,
           assignment: request.assignment,
-          signal: context.signal,
+          signal,
           ...(request.workspace === undefined ? {} : { workspace: {
             ...(request.workspace.workingDirectory === undefined ? {} : { workingDirectory: request.workspace.workingDirectory }),
             createWorktree: request.workspace.createWorktree,
@@ -170,12 +190,12 @@ export function createCollaborationConnectService<Actor>(
             permissionMode: fromProtoPermissionMode(request.permissionMode),
             planMode: request.planMode
           }
-        });
+        }, assertCaller);
         return create(contract.CreateCollaborationWorkerResponseSchema, {
           tree: toProtoTree(result.tree),
           worker: toProtoWorker(owner().projectWorker(result.worker))
         });
-      });
+      }));
     },
     updateCollaborationWorker: (request, context) => {
       authenticate(context);
@@ -215,8 +235,7 @@ export function createCollaborationConnectService<Actor>(
       }));
     },
     wakeCollaborationWorker: async (request, context) => {
-      authenticate(context);
-      return collaborationRpc(async () => {
+      return collaborationRpc(() => withCaller(context, async (_actor, assertCaller) => {
         const result = await owner().wakeWorker({
           operationId: request.operationId,
           workerId: request.workerId,
@@ -226,16 +245,15 @@ export function createCollaborationConnectService<Actor>(
             request.expectedSessionGeneration,
             "expected_session_generation"
           )
-        });
+        }, assertCaller);
         return create(contract.WakeCollaborationWorkerResponseSchema, {
           tree: toProtoTree(result.tree),
           worker: toProtoWorker(result.worker)
         });
-      });
+      }));
     },
     stopCollaborationWorker: async (request, context) => {
-      authenticate(context);
-      return collaborationRpc(async () => {
+      return collaborationRpc(() => withCaller(context, async (_actor, assertCaller) => {
         const result = await owner().stopWorker({
           operationId: request.operationId,
           workerId: request.workerId,
@@ -249,16 +267,15 @@ export function createCollaborationConnectService<Actor>(
                   "expected_session_generation"
                 )
               })
-        });
+        }, assertCaller);
         return create(contract.StopCollaborationWorkerResponseSchema, {
           tree: toProtoTree(result.tree),
           worker: toProtoWorker(result.worker)
         });
-      });
+      }));
     },
     releaseCollaborationWorker: async (request, context) => {
-      authenticate(context);
-      return collaborationRpc(async () => {
+      return collaborationRpc(() => withCaller(context, async (_actor, assertCaller) => {
         const result = await owner().releaseWorker({
           operationId: request.operationId,
           workerId: request.workerId,
@@ -268,31 +285,29 @@ export function createCollaborationConnectService<Actor>(
             request.expectedSessionGeneration,
             "expected_session_generation"
           )
-        });
+        }, assertCaller);
         return create(contract.ReleaseCollaborationWorkerResponseSchema, {
           tree: toProtoTree(result.tree),
           worker: toProtoWorker(result.worker)
         });
-      });
+      }));
     },
     archiveCollaborationWorker: async (request, context) => {
-      authenticate(context);
-      return collaborationRpc(async () => {
+      return collaborationRpc(() => withCaller(context, async (_actor, assertCaller) => {
         const result = await owner().archiveWorker({
           operationId: request.operationId,
           workerId: request.workerId,
           callerLeadSessionId: request.callerLeadSessionId,
           expectedRevision: fromProtoRevision(request.expectedRevision, "expected_revision")
-        });
+        }, assertCaller);
         return create(contract.ArchiveCollaborationWorkerResponseSchema, {
           tree: toProtoTree(result.tree),
           worker: toProtoWorker(result.worker)
         });
-      });
+      }));
     },
     sendCollaborationWorkerMessage: async (request, context) => {
-      authenticate(context);
-      return collaborationRpc(async () => {
+      return collaborationRpc(() => withCaller(context, async (_actor, assertCaller) => {
         const result = await owner().sendMessage({
           operationId: request.operationId,
           goalId: request.goalId,
@@ -306,17 +321,17 @@ export function createCollaborationConnectService<Actor>(
             request.expectedSessionGeneration,
             "expected_session_generation"
           ),
+          assertCurrent: assertCaller,
           message: request.message
         });
         return create(contract.SendCollaborationWorkerMessageResponseSchema, {
           tree: toProtoTree(result.tree),
           dispatch: toProtoDispatch(result.dispatch)
         });
-      });
+      }));
     },
     interruptCollaborationWorker: async (request, context) => {
-      authenticate(context);
-      return collaborationRpc(async () => {
+      return collaborationRpc(() => withCaller(context, async (_actor, assertCaller) => {
         const result = await owner().interruptWorker({
           operationId: request.operationId,
           goalId: request.goalId,
@@ -331,13 +346,13 @@ export function createCollaborationConnectService<Actor>(
             "expected_session_generation"
           ),
           message: request.message
-        });
+        }, assertCaller);
         return create(contract.InterruptCollaborationWorkerResponseSchema, {
           tree: toProtoTree(result.tree),
           dispatch: toProtoDispatch(result.dispatch),
           stopOutcome: toProtoInterruptStopOutcome(result.stopOutcome)
         });
-      });
+      }));
     },
     editCollaborationDispatch: (request, context) => {
       authenticate(context);
