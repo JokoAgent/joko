@@ -136,19 +136,27 @@ export class PartnerHomeOwner {
     const fingerprint = digest({ requestId: input.requestId, partnerId: input.partnerId, expectedGeneration: input.expectedGeneration,
       expectedPartnerRevision: input.expectedPartnerRevision.toString(), destination: locationIdentity(input.destination),
       capabilities, busyAction: input.busyAction, continueWhenSourceOffline: input.continueWhenSourceOffline });
-    const previous = this.storage.move(input.requestId);
-    if (previous) {
+    const accepted = () => {
+      const previous = this.storage.move(input.requestId);
+      if (!previous) return undefined;
       if (previous.fingerprint !== fingerprint) throw new PartnerHomeError("state-changed", "This home-change request already names another action.");
       return previous;
-    }
+    };
+    const previous = accepted();
+    if (previous) return previous;
     return this.runtime.management(input.partnerId, async () => {
       this.#assert(); const home = this.current(input.partnerId), profile = this.runtime.profile(input.partnerId);
+      const queued = accepted();
+      if (queued) return queued;
       if (profile.revision !== input.expectedPartnerRevision || home.generation !== input.expectedGeneration
         || profile.lifecycle !== "active" || !profile.ready || !profile.sessionId || this.storage.changing(input.partnerId)
         || digest(locationIdentity(home.location)) === digest(locationIdentity(input.destination))) throw new PartnerHomeError("state-changed", "Refresh the Partner home before moving it.");
       await this.runtime.assertDestination(input.destination, capabilities); this.#assert();
+      const repeated = accepted();
+      if (repeated) return repeated;
       const latest = this.runtime.profile(input.partnerId);
-      if (latest.revision !== profile.revision || latest.sessionId !== profile.sessionId) throw new PartnerHomeError("state-changed", "The Partner changed during the target check.");
+      if (latest.revision !== profile.revision || latest.sessionId !== profile.sessionId || this.current(input.partnerId).generation !== home.generation
+        || this.storage.changing(input.partnerId)) throw new PartnerHomeError("state-changed", "The Partner changed during the target check.");
       const at = this.#now();
       const move: PartnerHomeMoveRecord = { version: 1, requestId: input.requestId, fingerprint, partnerId: input.partnerId,
         partnerRevision: profile.revision.toString(), source: home, destination: copy(input.destination), capabilities: copy(capabilities),
@@ -163,7 +171,11 @@ export class PartnerHomeOwner {
     this.#assert(); const move = this.storage.move(requestId);
     if (!move) throw new PartnerHomeError("state-changed", "This Partner home change no longer exists.");
     if (move.phase === "ready") return move;
-    return this.#run(requestId);
+    const existing = this.#flights.get(requestId);
+    if (existing) return existing;
+    // Reacquire the source fence under the same lock as profile changes and new moves.
+    const { flight } = await this.runtime.management(move.partnerId, async () => ({ flight: this.#run(requestId) }));
+    return flight;
   }
   async recover(): Promise<void> {
     this.#assert();
@@ -178,6 +190,7 @@ export class PartnerHomeOwner {
   }
   async #advance(requestId: string): Promise<PartnerHomeMoveRecord> {
     let move = this.storage.move(requestId)!;
+    if (move.phase === "ready") return move;
     const assertCurrent = () => {
       this.#assert(); const latest = this.storage.move(requestId), home = this.current(move.partnerId);
       const profile = this.runtime.profile(move.partnerId);

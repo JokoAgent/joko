@@ -76,4 +76,32 @@ describe("durable Partner execution-home authority", () => {
     await vi.waitFor(() => expect(f.owner.get("newer-change")?.phase).toBe("ready"));
     expect(f.owner.current("partner").generation).toBe(2); await f.owner.close();
   });
+  it("serializes a retry behind a newer move's target admission", async () => {
+    const f = fixture();
+    let tail: Promise<unknown> = Promise.resolve();
+    f.runtime.management = async (_partnerId, action) => {
+      const task = tail.then(action);
+      tail = task.catch(() => undefined);
+      return task;
+    };
+    vi.mocked(f.runtime.prepare).mockRejectedValueOnce(new Error("Target unavailable"));
+    await f.owner.move(f.input);
+    await vi.waitFor(() => expect(f.owner.get(f.input.requestId)?.phase).toBe("needs-attention"));
+    let release!: () => void, entered!: () => void;
+    const checking = new Promise<void>(resolve => { entered = resolve; });
+    const checked = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(f.runtime.assertDestination).mockImplementationOnce(async () => { entered(); await checked; });
+    const moving = f.owner.move({ ...f.input, requestId: "newer-change" });
+    await checking;
+    const retry = f.owner.retry(f.input.requestId);
+    const originalDuringCheck = f.owner.get(f.input.requestId);
+    release();
+    try {
+      await expect(moving).resolves.toMatchObject({ phase: "waiting" });
+      await expect(retry).resolves.toMatchObject({ failure: "state-changed", sourceFenced: false });
+      expect(originalDuringCheck).toMatchObject({ phase: "needs-attention", sourceFenced: false });
+      await vi.waitFor(() => expect(f.owner.get("newer-change")?.phase).toBe("ready"));
+      expect(f.runtime.activate).toHaveBeenCalledOnce();
+    } finally { await f.owner.close(); }
+  });
 });
