@@ -280,6 +280,33 @@ it("rejects a forged task, host-only mutation and late snapshot after membership
   f.host.end({ operationId: "end", shareId: f.share.shareId });
   await expect(pending).rejects.toThrow();
 });
+it("keeps the original lease and partial upload usable when a batch share retirement rolls back", async () => {
+  const f = await fixture(), guest = f.member("a");
+  const other = f.host.create({ operationId: "create-other", sessionId: "other-session" });
+  const bytes = Buffer.from("shared fixture file");
+  const upload = (operationId: string) => f.host.transfer(guest.lease, create(contract.TaskShareAttachmentTransferSchema, {
+    action: { case: "begin", value: { operationId, name: "file.txt", mediaType: "text/plain",
+      sizeBytes: BigInt(bytes.length), sha256Hex: createHash("sha256").update(bytes).digest("hex") } }
+  }), signal());
+  const first = await upload("rollback-upload");
+  const write = (ticketId: string, offset: bigint, data: Uint8Array, finish: boolean) =>
+    create(contract.TaskShareAttachmentTransferSchema, { action: { case: "write", value: { ticketId, offset, data, finish } } });
+  await f.host.transfer(guest.lease, write(first.ticketId, 0n, bytes.subarray(0, 3), false), signal());
+  const request = { operationId: "end-batch", shareIds: [f.share.shareId, other.shareId] };
+  expect(() => f.host.endAll(request, () => {
+    if (f.host.shares.get(f.share.shareId).status === "ended") throw new Error("Original authority retired");
+  })).toThrow("Original authority retired");
+  expect(f.host.shares.get(f.share.shareId).status).toBe("active");
+  expect(f.store.findOperation(request.operationId)).toBeUndefined();
+  expect(guest.lease.signal.aborted).toBe(false);
+  expect(await f.host.transfer(guest.lease, write(first.ticketId, 3n, bytes.subarray(3), true), signal())).toMatchObject({ complete: true });
+  const second = await upload("committed-retirement-upload");
+
+  expect(f.host.endAll(request, () => undefined)).toEqual({ endedShareIds: request.shareIds, failedShareIds: [] });
+  expect(guest.lease.signal.aborted).toBe(true);
+  await expect(f.host.transfer(guest.lease, write(second.ticketId, 0n, bytes, true), signal())).rejects.toThrow();
+});
+
 it("streams finite attachment chunks with exact bytes and rejects other members, foreign blobs and revocation", async () => {
   const f = await fixture(), member = f.member("a"), other = f.member("b"), bytes = Buffer.from("shared attachment bytes");
   const begin = create(contract.TaskShareAttachmentTransferSchema, { action: { case: "begin", value: {
