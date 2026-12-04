@@ -19907,6 +19907,17 @@ export class OperationalStore {
     `).all(scopeType, scopeId) as Row[]).map(settingFromRow);
   }
 
+  listSettingsPage<T>(scopeType: SettingScope, scopeId: string, offset: number, limit: number): SettingRecord<T>[] {
+    this.assertOpen();
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1) {
+      throw new StoreError("Invalid setting history page.");
+    }
+    return (this.database.prepare(`
+      SELECT * FROM settings WHERE scope_type = ? AND scope_id = ?
+      ORDER BY key DESC LIMIT ? OFFSET ?
+    `).all(scopeType, scopeId, limit, offset) as Row[]).map(settingFromRow<T>);
+  }
+
   /** Read an Owner's metadata namespace without materializing unrelated private archives. */
   listSettingsByKeyPrefix(scopeType: SettingScope, scopeId: string, prefix: string): SettingRecord[] {
     this.assertOpen();

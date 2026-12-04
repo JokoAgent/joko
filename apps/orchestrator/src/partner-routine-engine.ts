@@ -25,7 +25,9 @@ export interface RoutinePublisherSubscription {
 
 export interface RoutineEngineDeps {
   load(): Promise<RoutineState | null>;
-  save(state: RoutineState): Promise<void>;
+  save(state: RoutineState): Promise<RoutineState | void>;
+  history?(routineId: string, offset: number, limit: number): RoutineRun[] | undefined;
+  findRunOwner?(runId: string): string | undefined;
   commitEvent?(state: RoutineState | undefined, writeSchedules: (owner: OperationalStore) => EventAdmission): Promise<EventAdmission>;
   execute(
     routine: Routine,
@@ -142,7 +144,7 @@ export class RoutineEngine {
         run.finishedAt = this.deps.now();
       }
     }
-    await this.deps.save(this.state);
+    this.state = await this.deps.save(this.state) ?? this.state;
     this.stopped = false;
     this.pump();
   }
@@ -188,10 +190,19 @@ export class RoutineEngine {
     return times.length === 0 ? undefined : Math.min(...times);
   }
 
-  history(routineId: string): RoutineRun[] {
+  history(routineId: string, offset = 0, limit = Number.MAX_SAFE_INTEGER): RoutineRun[] {
     return structuredClone(
-      this.state.runs.filter((run) => run.routineId === routineId).reverse(),
+      this.deps.history?.(routineId, offset, limit)
+        ?? this.state.runs.filter((run) => run.routineId === routineId).reverse().slice(offset, offset + limit),
     );
+  }
+
+  findRunOwner(runId: string): string | undefined {
+    return this.state.runs.find(run => run.id === runId)?.routineId ?? this.deps.findRunOwner?.(runId);
+  }
+
+  hasActiveRun(routineId: string): boolean {
+    return this.state.runs.some(run => run.routineId === routineId && (run.status === "running" || run.status === "queued"));
   }
 
   listSources(): RoutineSource[] {
@@ -558,9 +569,9 @@ export class RoutineEngine {
       if (!routine) throw new Error("Routine not found");
       if (routine.builtin !== hostBuiltin) throw new Error("Built-in observation runs only on current host events.");
       if (requestId !== undefined) {
-        const previous = state.runs.find(run => run.id === requestId);
+        const previous = this.findRunOwner(requestId);
         if (previous) {
-          if (previous.routineId !== id) throw new Error("The run request belongs to another routine");
+          if (previous !== id) throw new Error("The run request belongs to another routine");
           return;
         }
       }
@@ -642,8 +653,7 @@ export class RoutineEngine {
     return this.serializeMutation(async () => {
       const next = structuredClone(this.state);
       const result = mutate(next);
-      await this.deps.save(next);
-      this.state = next;
+      this.state = await this.deps.save(next) ?? next;
       this.notifyChanged();
       return result;
     });
