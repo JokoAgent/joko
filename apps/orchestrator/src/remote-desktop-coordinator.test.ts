@@ -1436,7 +1436,7 @@ describe("RemoteDesktopCoordinator", () => {
     expect(fake.actions()).not.toContain("createRemoteDesktopOffer");
   });
 
-  it("aborts hosted ICE after durable Connection revocation and releases only the original real DevicePeer lease", async () => {
+  it.each(["connection", "device", "relation", "target"] as const)("stops the original real DevicePeer lease and hosted ICE after %s revocation", async revocation => {
     const store = new OperationalStore(":memory:"); stores.push(store);
     const controller = store.createConnection({ id: "turn-controller", deviceId: "turn-controller-device",
       device: { defaultName: "Controller", kind: "mobile", platform: "ios" }, name: "Controller", authKeyDigest: "controller-digest" });
@@ -1444,10 +1444,13 @@ describe("RemoteDesktopCoordinator", () => {
       device: { defaultName: "Host", kind: "desktop", platform: "windows" }, name: "Host", authKeyDigest: "target-digest" });
     store.setDeviceRemoteControlEnabled(target.deviceId, true);
     const connections = new ConnectionManager(store);
+    const stopOnTarget = vi.fn();
     const harness = createInProcessDevicePeerHarness({ targetDeviceId: target.deviceId, capabilities: ["remote_desktop"], agent: {
-      handle: async frame => frame.action === "startRemoteDesktop"
-        ? { outcome: "completed", value: result("remoteDesktopLease", remoteDesktopLease()) }
-        : { outcome: "completed", value: acknowledgementResult() }
+      handle: async frame => {
+        if (frame.action === "startRemoteDesktop") return { outcome: "completed", value: result("remoteDesktopLease", remoteDesktopLease()) };
+        if (frame.action === "stopRemoteDesktop") stopOnTarget(frame.payload);
+        return { outcome: "completed", value: acknowledgementResult() };
+      }
     } });
     const owner = new DevicePeerOwner({ store }); owner.registerRoute(target, harness.transport);
     const selected = owner.listForCapabilities(controller, ["remote_desktop"], { kind: "desktop" })[0]!;
@@ -1468,11 +1471,22 @@ describe("RemoteDesktopCoordinator", () => {
     const rejected = expect(pending).rejects.toMatchObject({ detail: { reason: contract.RemoteDesktopFailureReason.STOPPED } });
     expect(request).toMatchObject({ leaseId: lease.leaseId, controllerDeviceId: controller.deviceId, targetDeviceId: target.deviceId });
     request!.assertCurrent!();
-    connections.revoke(controller.id);
+    if (revocation === "connection") connections.revoke(controller.id);
+    else if (revocation === "device") connections.revokeDevice(controller.deviceId);
+    else store.transaction(owner => {
+      if (revocation === "relation") owner.setDeviceControlRelation({ controllerDeviceId: controller.deviceId, targetDeviceId: target.deviceId, outboundEnabled: false });
+      else owner.setDeviceRemoteControlEnabled(target.deviceId, false);
+      owner.afterCommit(() => coordinator.reconcileLeaseAuthorities());
+    });
     await rejected;
     expect(() => request!.assertCurrent!()).toThrow();
     expect(releaseConfiguration).toHaveBeenCalledExactlyOnceWith(lease.leaseId);
-    expect(cleanupObservations).toEqual([{ state: "revoked", aborted: true }]);
+    const revokedConnection = revocation === "connection" || revocation === "device";
+    expect(cleanupObservations).toEqual([{ state: revokedConnection ? "revoked" : "active", aborted: true }]);
+    await vi.waitFor(() => expect(stopOnTarget).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      controllerDeviceId: controller.deviceId,
+      action: { case: "stopRemoteDesktop", value: expect.objectContaining({ leaseId: lease.leaseId, lockScreen: false }) }
+    })));
     await expect(coordinator.getIceConfiguration(controller, selected, lease.leaseId, signal)).rejects.toThrow();
     expect(getConfiguration).toHaveBeenCalledOnce();
     expect(store.getConnection(target.id).state).toBe("active");
@@ -2130,6 +2144,17 @@ class FakeDevicePeerOwner {
       const input: DispatchInput = { capability: "remote_desktop", effectKind: "side_effect", action: "closeRemoteDesktopCredentials", payload: command };
       this.calls.push({ authority, input });
       await this.dispatchHandler(authority, input);
+    };
+  }
+
+  captureRemoteDesktopLeaseCleanup(authority: DevicePeerAuthority): (leaseId: string, signal?: AbortSignal) => Promise<void> {
+    return async (leaseId, signal) => {
+      if (this.#currentIdentity === undefined || !sameSelectionIdentity(this.#currentIdentity, authority.identity)) return;
+      await this.dispatch(authority, {
+        capability: "remote_desktop", effectKind: "side_effect", action: "stopRemoteDesktop", ...(signal === undefined ? {} : { signal }),
+        payload: create(contract.DevicePeerCommandSchema, { capability: contract.DevicePeerCapabilityKind.REMOTE_DESKTOP,
+          effect: contract.DevicePeerEffectKind.SIDE_EFFECT, action: { case: "stopRemoteDesktop", value: { leaseId } } })
+      });
     };
   }
 

@@ -680,6 +680,7 @@ export interface ConnectServiceDependencies {
   readonly sessionNavigation?: SessionNavigationCoordinator;
   readonly reviewCoordinator?: ReviewCoordinator;
   readonly devicePeers: DevicePeerOwner;
+  readonly remoteDesktopCoordinator?: RemoteDesktopCoordinator;
   readonly remoteHosts?: RemoteHostRegistry;
   readonly remoteBackendRuntimeSetup?: RemoteBackendRuntimeSetupManager;
   readonly sshKeys?: OrchestratorApplication["sshKeys"];
@@ -1434,6 +1435,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     connections: application.connections,
     store: application.store,
     devicePeers,
+    remoteDesktopCoordinator,
     ...(application.hostedAgentSources === undefined ? {} : { hostedAgentSources: application.hostedAgentSources }),
     adapters: () => application.adapters,
     restartBackend: application.restartBackend,
@@ -18180,6 +18182,7 @@ async function dispatchMutation(
         commit: (store) => {
           requireControllableDevice(store.getDevice(connection.deviceId));
           const device = store.setDeviceRemoteControlEnabled(connection.deviceId, payload.value.enabled);
+          store.afterCommit(() => dependencies.remoteDesktopCoordinator?.reconcileLeaseAuthorities());
           return { accepted: true, resultCase: "device", entityId: device.id } satisfies OperationOutcome;
         }
       }));
@@ -18201,6 +18204,7 @@ async function dispatchMutation(
             targetDeviceId,
             outboundEnabled: payload.value.enabled
           });
+          store.afterCommit(() => dependencies.remoteDesktopCoordinator?.reconcileLeaseAuthorities());
           return {
             accepted: true,
             resultCase: "deviceControlRelation",
@@ -18227,6 +18231,7 @@ async function dispatchMutation(
             targetDeviceId: connection.deviceId,
             inboundAllowed: payload.value.allowed
           });
+          store.afterCommit(() => dependencies.remoteDesktopCoordinator?.reconcileLeaseAuthorities());
           return {
             accepted: true,
             resultCase: "deviceControlRelation",

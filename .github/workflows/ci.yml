@@ -575,6 +575,9 @@ jobs:
           pnpm --filter @joko/runtime-governance exec vitest run --reporter=verbose src/worker-capacity.test.ts src/command-gate.test.ts
           pnpm --filter @joko/git-safety exec vitest run --reporter=verbose src/project-bootstrap.test.ts src/coordinator.test.ts
           pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'finishes an exact restored checkout'
+      - name: Check captured Remote Desktop lease retirement on device revocation
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/device-peer-owner.test.ts src/remote-desktop-coordinator.test.ts
       - name: Verify native process and account authority
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
