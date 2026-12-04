@@ -23,6 +23,27 @@ function fixture() {
   return { db, store, room, ownerId, a, b, send, settle, current, manage, action, propose, advance: (ms: number) => { clock += ms; } };
 }
 describe("server-owned interactive work plans", () => {
+  it("keeps a plan's prompts and continuation under its original requester when a room admin acts", () => {
+    const f = fixture(), digest = networkHash("moderator-link");
+    f.store.invite({ operationId: "invite-moderator", roomId: f.room.id, actorId: f.ownerId,
+      expectedRevision: f.store.get(f.room.id).revision, digest, reusable: false, lifetimeMs: 60_000 });
+    const moderator = f.store.accept({ operationId: "join-moderator", linkDigest: digest, homeServerId: "moderator",
+      displayName: "Moderator", credentialDigest: networkHash("moderator-credential") }).memberId;
+    f.store.manage({ operationId: "promote", roomId: f.room.id, actorId: f.ownerId, expectedRevision: f.store.get(f.room.id).revision,
+      action: "set-role", targetId: moderator, value: "admin", throughSequence: 0 });
+    f.propose(); f.action("start");
+    f.settle(f.a, { text: "First result" });
+    const original = f.current();
+    expect(original.status).toBe("waiting");
+    f.send("A room message from the moderator", { actorId: moderator });
+    expect(f.current()).toEqual(original);
+    expect(() => f.store.plans.action({ operationId: "moderator-continue", roomId: f.room.id, actorId: moderator,
+      planId: original.id, expectedRevision: original.revision, action: "continue", position: 0, targetId: "", sourceMessageId: "" })).toThrow();
+    expect(f.action("continue")?.status).toBe("running");
+    expect(f.store.executions(f.room.id).filter(job => job.status === "queued" && job.kind === "plan-step"))
+      .toMatchObject([{ requesterId: f.ownerId, accessMode: "owner", actorId: f.b }]);
+  });
+
   it.each(["auto", "sequential"] as const)("keeps quiet sends out of the organizer with %s speaking", speakingMode => {
     const f = fixture();
     const people = f.send("Only the people", { mentionAll: true });
