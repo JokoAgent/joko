@@ -142,6 +142,36 @@ describe("EphemeralWorktreeService", () => {
     expect(completed).toBe(128);
   });
 
+  test("recovers an exact dead short-lock owner when a legacy gate is left behind", async () => {
+    const root = await createTemporaryRoot();
+    const temporary = join(root, "locks");
+    await mkdir(temporary);
+    for (const name of ["TMPDIR", "TMP", "TEMP"]) vi.stubEnv(name, temporary);
+    try {
+      const { directory, name, record } = await withWorktreeSourceLock(root, async () => {
+        const [lock] = await readdir(temporary);
+        const directory = join(temporary, lock!);
+        const [name] = await readdir(directory);
+        const record = JSON.parse(await readFile(join(directory, name!), "utf8")) as { readonly nonce: string; readonly format: number };
+        expect(name).toBe(`owner-${record.nonce}.json`);
+        return { directory, name: name!, record };
+      });
+      const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+      const pid = child.pid;
+      await new Promise<void>((complete, fail) => {
+        child.once("error", fail);
+        child.once("exit", code => code === 0 ? complete() : fail(new Error("The test child failed to exit normally.")));
+      });
+      expect(pid).toBeDefined();
+      await mkdir(`${directory}.reclaim`);
+      await mkdir(directory);
+      await writeFile(join(directory, name), JSON.stringify({ ...record, pid }));
+
+      await expect(withWorktreeSourceLock(root, async () => (await readdir(directory))[0])).resolves.not.toBe(name);
+      await expect(lstat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   test("persists exact recycle controls without charging native and source writer waits", { timeout: 40_000 }, async () => {
     const fixture = await createRepositoryFixture();
     const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot, recycle: true });
