@@ -62,6 +62,7 @@ export interface CredentialDescriptor {
 interface StoredCredential extends Omit<CredentialDescriptor, "configured" | "generation" | "error"> {
   readonly sealed: EncryptedCredential;
   readonly setupTransferDigest?: string;
+  readonly setupTransferPending?: true;
 }
 
 interface CredentialFile {
@@ -619,7 +620,7 @@ export class CredentialManager {
         kind: input.kind,
         ...(providerId === undefined ? {} : { providerId }),
         ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
-        ...(transfer === undefined ? {} : { setupTransferDigest: transfer.digest }),
+        ...(transfer === undefined ? {} : { setupTransferDigest: transfer.digest, setupTransferPending: true as const }),
         lastRefreshedAt: now,
         createdAt: current?.createdAt ?? now,
         updatedAt: now,
@@ -627,7 +628,7 @@ export class CredentialManager {
       };
       this.#records.set(reference, updated);
       try {
-        await this.#persist();
+        await this.#persist(undefined, transfer?.assertCurrent);
       } catch (error) {
         if (current === undefined) this.#records.delete(reference);
         else this.#records.set(reference, current);
@@ -637,9 +638,34 @@ export class CredentialManager {
     });
   }
 
-  ownsSetupTransferWrite(credentialReferenceId: string, digest: string): boolean {
+  setupTransferSlotStatus(credentialReferenceId: string, importDigest?: string): "empty" | "staged" | "occupied" {
     this.#assertInitialized();
-    return this.#records.get(normalizeReference(credentialReferenceId))?.setupTransferDigest === digest;
+    const record = this.#records.get(normalizeReference(credentialReferenceId));
+    if (record === undefined) return "empty";
+    return importDigest !== undefined && record.setupTransferDigest === importDigest ? "staged" : "occupied";
+  }
+
+  async settleSetupTransferWrite(digest: string, reference: string | undefined, state: "pending" | "applied" | "expired"): Promise<void> {
+    this.#assertInitialized();
+    await this.#mutate(async () => {
+      // Older import journals recorded the envelope digest before the fixed slot.
+      const current = reference === undefined
+        ? [...this.#records.values()].find(record => record.setupTransferDigest === digest)
+        : this.#records.get(normalizeReference(reference));
+      if (current === undefined || current.setupTransferDigest !== digest) return;
+      if (state !== "expired" && (current.setupTransferPending === true) === (state === "pending")) return;
+      const records = new Map(this.#records);
+      if (state === "expired") {
+        records.delete(current.credentialReferenceId);
+      } else {
+        const { setupTransferPending: _pending, ...record } = current;
+        records.set(current.credentialReferenceId, state === "pending" ? { ...record, setupTransferPending: true } : record);
+      }
+      await this.#persist(records);
+      const updated = records.get(current.credentialReferenceId);
+      if (updated === undefined) this.#records.delete(current.credentialReferenceId);
+      else this.#records.set(current.credentialReferenceId, updated);
+    });
   }
 
   async deleteManagedSecretIfCurrent(
@@ -760,7 +786,7 @@ export class CredentialManager {
   find(credentialReferenceId: string): CredentialDescriptor | undefined {
     this.#assertInitialized();
     const record = this.#records.get(credentialReferenceId);
-    return record === undefined ? undefined : descriptor(record, this.#now());
+    return record === undefined || record.setupTransferPending === true ? undefined : descriptor(record, this.#now());
   }
 
   findUserCredential(credentialReferenceId: string): CredentialDescriptor | undefined {
@@ -771,6 +797,7 @@ export class CredentialManager {
     this.#assertInitialized();
     const now = this.#now();
     return [...this.#records.values()]
+      .filter((record) => record.setupTransferPending !== true)
       .filter((record) => !this.#isManagedReference(record.credentialReferenceId))
       .filter((record) => filter.providerId === undefined || record.providerId === filter.providerId)
       .filter((record) => filter.kind === undefined || record.kind === filter.kind)
@@ -855,7 +882,7 @@ export class CredentialManager {
 
   #requireRecord(reference: string): StoredCredential {
     const record = this.#records.get(reference);
-    if (record === undefined) throw new Error("Credential reference does not exist.");
+    if (record === undefined || record.setupTransferPending === true) throw new Error("Credential reference does not exist.");
     return record;
   }
 
@@ -3021,8 +3048,12 @@ function validateStoredCredential(value: unknown): StoredCredential {
   validateCredentialKind(kind);
   const sealed = value["sealed"];
   const setupTransferDigest = value["setupTransferDigest"];
+  const setupTransferPending = value["setupTransferPending"];
   if (setupTransferDigest !== undefined && (typeof setupTransferDigest !== "string" || !/^[a-f0-9]{64}$/u.test(setupTransferDigest))) {
     throw new Error("Credential transfer receipt is malformed.");
+  }
+  if (setupTransferPending !== undefined && (setupTransferPending !== true || setupTransferDigest === undefined)) {
+    throw new Error("Pending credential transfer is malformed.");
   }
   if (!isRecord(sealed) || sealed["algorithm"] !== "aes-256-gcm") throw new Error("Credential ciphertext is malformed.");
   for (const key of ["nonce", "ciphertext", "tag"] as const) if (typeof sealed[key] !== "string") throw new Error("Credential ciphertext is malformed.");
@@ -3034,6 +3065,7 @@ function validateStoredCredential(value: unknown): StoredCredential {
     ...(typeof value["expiresAt"] === "number" ? { expiresAt: safeInteger(value["expiresAt"], "Credential expiry") } : {}),
     ...(typeof value["lastRefreshedAt"] === "number" ? { lastRefreshedAt: safeInteger(value["lastRefreshedAt"], "Credential refresh time") } : {}),
     ...(setupTransferDigest === undefined ? {} : { setupTransferDigest }),
+    ...(setupTransferPending === true ? { setupTransferPending } : {}),
     createdAt: safeInteger(numberProperty(value, "createdAt"), "Credential creation time"),
     updatedAt: safeInteger(numberProperty(value, "updatedAt"), "Credential update time"),
     sealed: sealed as unknown as EncryptedCredential

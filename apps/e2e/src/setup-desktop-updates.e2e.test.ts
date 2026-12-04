@@ -229,28 +229,30 @@ it.each([
     const sealed = (await requester.clients.settings.requestSetupBuiltinCredentialTransfer({ offer })).sealed!;
     expect(Buffer.from(sealed.ciphertext).includes(sourceSecret)).toBe(false);
     const vault = destination.application.credentials!, write = vault.compareAndSetManagedSecret.bind(vault);
-    let ref = "", generation: string | undefined;
+    let ref = "";
     const lostWrite = vi.spyOn(vault, "compareAndSetManagedSecret").mockImplementationOnce(async input => {
       expect(await write(input)).toBe(true);
       ref = input.credentialReferenceId;
-      generation = vault.find(ref)?.generation;
       throw new Error("The image credential write acknowledgement was lost.");
     });
     try { await expect(receiver.clients.settings.applySetupBuiltinCredentialTransfer({ transferId, sealed })).rejects.toBeDefined(); }
     finally { lostWrite.mockRestore(); }
     expect(ref).toMatch(/^cred_surface_/u);
-    expect(generation).toBeTruthy();
+    expect(vault.find(ref)).toBeUndefined();
+    expect(() => vault.resolve(ref)).toThrow("Credential reference does not exist.");
+    expect((await readCredential(receiver)).saved).toBe(false);
     expect((await receiver.clients.settings.listSetupBuiltinCredentialTransfers({})).received).toEqual([]);
     const rootDirectory = destination.rootDirectory;
     await destination.close({ removeRoot: false });
     destination = await RealPiSystemFixture.start({ rootDirectory });
     const reopened = { ...receiver, clients: destination.clients(receiver.authKey) }, settings = reopened.clients.settings;
     expect((await settings.listSetupBuiltinCredentialTransfers({})).pending).toMatchObject([{ transferId, displayName: credential.displayName }]);
+    expect(destination.application.credentials!.find(ref)).toBeUndefined();
     const resumed = await settings.resumeSetupCredentialTransfer({ kind: contract.SetupCredentialTransferKind.BUILTIN, transferId });
     expect(resumed.receipt).toMatchObject({ transferId, itemId: String(kind) });
     const receipt = await settings.applySetupBuiltinCredentialTransfer({ transferId, sealed });
     expect(receipt).toMatchObject({ transferId, kind });
-    expect(destination.application.credentials!.find(ref)?.generation).toBe(generation);
+    expect(destination.application.credentials!.find(ref)?.configured).toBe(true);
     expect(destination.application.credentials!.resolve(ref)).toBe(sourceSecret);
     expect((await reopened.clients.backend.getProvider(target)).provider?.credentialSurfaces).toEqual(
       expect.arrayContaining([expect.objectContaining({ surfaceId: target.surfaceId, configured: true })]));
@@ -420,9 +422,14 @@ it("copies only an approved sealed HTTPS MCP header and restores the original re
     expect(destination.application.credentials!.find(importedReference)?.expiresAt).toBe(stored.expiresAt);
     expect(destination.application.credentials!.list().some(row => row.credentialReferenceId === importedReference)).toBe(true);
     expect(await reopenedReceiver.settings.applySetupMcpCredentialTransfer({ transferId, sealed })).toEqual(receipt);
+    await expect(reopenedReceiver.settings.prepareSetupMcpCredentialTransfer({ ...begin, transferId: randomUUID() }))
+      .rejects.toMatchObject({ code: Code.AlreadyExists });
 
     const deletion = await submit({ ...receiver, clients: reopenedReceiver }, { case: "deleteMcpServer", value: { mcpServerId: id } });
     expect(deletion.operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    const freshId = randomUUID();
+    await expect(reopenedReceiver.settings.prepareSetupMcpCredentialTransfer({ ...begin, transferId: freshId }))
+      .resolves.toMatchObject({ offer: { transferId: freshId }, applied: false });
     await source.application.credentials!.replaceSecret(stored.credentialReferenceId, "rotated-setup-https-mcp-fixture");
     await expect(reopenedRequester.settings.requestSetupMcpCredentialTransfer({ offer })).rejects.toMatchObject({ code: Code.FailedPrecondition });
     const changed = (await reopenedRequester.settings.getSetupSettingsOverrides({})).overrides?.mcpServers?.entries.find(row => row.mcpServerId === id);

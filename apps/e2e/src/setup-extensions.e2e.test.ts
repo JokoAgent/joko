@@ -147,28 +147,31 @@ it("imports an approved user key only into the exact installed plugin field and 
     const sealed = (await requester.clients.settings.requestSetupPluginCredentialTransfer({ offer })).sealed!;
     expect(Buffer.from(sealed.ciphertext).includes(value)).toBe(false);
     const vault = destination.application.credentials!, write = vault.compareAndSetManagedSecret.bind(vault);
-    let ref = "", generation: string | undefined;
+    let ref = "";
     const lostWrite = vi.spyOn(vault, "compareAndSetManagedSecret").mockImplementationOnce(async input => {
       expect(await write(input)).toBe(true);
-      ref = input.credentialReferenceId; generation = vault.find(ref)?.generation;
+      ref = input.credentialReferenceId;
       throw new Error("The plugin credential write reply was lost.");
     });
     try { await expect(to.clients.settings.applySetupPluginCredentialTransfer({ transferId, sealed })).rejects.toBeDefined(); }
     finally { lostWrite.mockRestore(); }
     expect(ref).toMatch(/^extension-network:/u);
+    expect(vault.find(ref)).toBeUndefined();
+    expect(() => vault.resolve(ref)).toThrow("Credential reference does not exist.");
     expect((await to.clients.settings.listSetupPluginCredentialTransfers({})).received).toEqual([]);
     const directory = destination.rootDirectory;
     await destination.close({ removeRoot: false });
     destination = await RealPiSystemFixture.start({ rootDirectory: directory });
     const receiver = { ...to, clients: destination.clients(to.authKey) };
     expect(destination.application.credentials!.list().some(row => row.credentialReferenceId === ref)).toBe(false);
+    expect(destination.application.credentials!.find(ref)).toBeUndefined();
     const waiting = (await receiver.clients.settings.listSetupPluginCredentialTransfers({})).pending;
     expect(waiting).toMatchObject([{ transferId, itemId: setupPluginCredentialId(credential) }]);
     const resumed = await receiver.clients.settings.resumeSetupCredentialTransfer({ kind: SetupCredentialTransferKind.PLUGIN, transferId });
     expect(resumed.receipt).toEqual(waiting[0]);
     const receipt = await receiver.clients.settings.applySetupPluginCredentialTransfer({ transferId, sealed });
     expect(receipt).toMatchObject({ transferId, itemId: setupPluginCredentialId(credential) });
-    expect(destination.application.credentials!.find(ref)?.generation).toBe(generation);
+    expect(destination.application.credentials!.find(ref)?.configured).toBe(true);
     expect(destination.application.credentials!.resolve(ref)).toBe(value);
     expect((await receiver.clients.settings.listSetupPluginCredentialTransfers({})).received).toMatchObject([{ transferId, itemId: receipt.itemId }]);
     let target = await firstBinding(receiver);

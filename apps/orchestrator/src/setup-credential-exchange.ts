@@ -42,6 +42,7 @@ interface Receiving extends TransferRecord {
   readonly destinationWitness?: string;
   readonly envelopeDigest?: string;
   readonly receivedEnvelope?: string;
+  readonly managedCredentialReference?: string;
   readonly reservations?: readonly ReservedCredential[];
   /** Read releases that reserved only MCP header references. */
   readonly references?: readonly string[];
@@ -89,10 +90,14 @@ export interface SetupCredentialExchangeHost {
   readonly now?: () => number;
 }
 
+type SetupManagedCredential = Omit<Parameters<CredentialManager["compareAndSetManagedSecret"]>[0], "expectedSecret" | "setupTransfer">
+  & { assertCurrent(): void };
+
 interface SetupCredentialProtocol<Subject, Offer extends SetupCredentialOfferFields, Payload> {
   readonly purpose: NodeSyncEncryptionPurpose;
   readonly sourceScope: string;
   readonly destinationScope: string;
+  readonly managedDestination?: true;
   createOffer(fields: SetupCredentialOfferFields, subject: Subject): Offer;
   subject(offer: Offer): Subject | undefined;
   validateSubject(value: Subject | undefined): Subject;
@@ -109,8 +114,10 @@ interface SetupCredentialProtocol<Subject, Offer extends SetupCredentialOfferFie
   install(subject: Subject, payload: Payload, references: readonly string[], control: {
     readonly importDigest: string;
     assertCurrent(): void;
+    stageManagedCredential(credential: SetupManagedCredential): Promise<boolean>;
     commitCatalog(persist: () => void): void;
   }): Promise<void>;
+  afterCommit?(): Promise<void>;
 }
 
 function digest(value: Uint8Array): string {
@@ -136,25 +143,31 @@ function reservationsFor(row: Receiving): readonly ReservedCredential[] | undefi
 }
 
 export async function cleanSetupCredentialJournal(host: SetupCredentialExchangeHost,
-  { sourceScope, destinationScope }: { sourceScope: string; destinationScope: string }, now: number, active = new Set<string>()): Promise<void> {
+  { sourceScope, destinationScope, managedDestination }: { sourceScope: string; destinationScope: string; managedDestination?: true },
+  now: number, active = new Set<string>()): Promise<void> {
   const { store, credentials } = host;
   for (const item of store.listSettings("service", destinationScope)) {
     const row = item.value as Receiving;
     if (active.has(item.key)) continue;
-    if (!row.applied) {
-      active.add(item.key);
-      try {
+    active.add(item.key);
+    try {
+      if (managedDestination && row.envelopeDigest !== undefined) {
+        await credentials.settleSetupTransferWrite(row.envelopeDigest, row.managedCredentialReference,
+          row.applied ? "applied" : row.expiresAt <= now ? "expired" : "pending");
+      }
+      if (!row.applied) {
         for (const { reference, kind, providerId } of reservationsFor(row) ?? []) {
           credentials.reserveManagedSecret({ credentialReferenceId: reference, kind, providerId });
           if (row.expiresAt <= now) await credentials.retireManagedCredential(reference, credentials.find(reference)?.generation);
         }
-        if (row.expiresAt <= now && (row.reservations || row.references || row.receivingKey || row.receivedEnvelope)) {
-          const { reservations: _staged, references: _old, receivingKey: _key, receivedEnvelope: _envelope, ...expired } = row;
+        if (row.expiresAt <= now && (row.reservations || row.references || row.receivingKey || row.receivedEnvelope || row.managedCredentialReference)) {
+          const { reservations: _staged, references: _old, receivingKey: _key, receivedEnvelope: _envelope,
+            managedCredentialReference: _managed, ...expired } = row;
           store.setSetting("service", destinationScope, item.key, expired);
         }
-      } finally { active.delete(item.key); }
-    }
-    if (row.expiresAt + RECEIPT_MS <= now) store.deleteSetting("service", destinationScope, item.key);
+      }
+      if (row.expiresAt + RECEIPT_MS <= now) store.deleteSetting("service", destinationScope, item.key);
+    } finally { active.delete(item.key); }
   }
   cleanSetupCredentialExports(store, sourceScope, now);
 }
@@ -200,13 +213,13 @@ export class SetupCredentialExchange<Subject, Offer extends SetupCredentialOffer
         return { offer, applied: previous.applied === true };
       }
       const active = store.listSettings("service", scope).map(item => item.value as Receiving)
-        .filter(row => row.connectionId === actor.connection.id && row.connectionDigest === actor.connection.authKeyDigest && row.expiresAt > now)
+        .filter(row => !row.applied && row.connectionId === actor.connection.id
+          && row.connectionDigest === actor.connection.authKeyDigest && row.expiresAt > now)
         .sort((a, b) => b.expiresAt - a.expiresAt)
         .map(row => ({ row, offer: this.#readOffer(row) }))
         .find(item => this.#isSameOffer(item.offer, sourceServerId, subject));
-      if (active && (active.row.applied || active.row.destinationWitness === undefined
-        || this.protocol.assertDestinationAvailable(subject, active.row.envelopeDigest) === active.row.destinationWitness)) {
-        return { offer: active.offer, applied: active.row.applied === true };
+      if (active && this.protocol.assertDestinationAvailable(subject, active.row.envelopeDigest) === active.row.destinationWitness) {
+        return { offer: active.offer, applied: false };
       }
       const destinationWitness = this.protocol.assertDestinationAvailable(subject);
       this.#capacity(scope, now);
@@ -283,6 +296,7 @@ export class SetupCredentialExchange<Subject, Offer extends SetupCredentialOffer
     this.#assertOwner(actor, row);
     if (row.applied) {
       if (row.expiresAt + RECEIPT_MS <= this.#now()) throw new ConnectError("The receiving receipt expired.", Code.NotFound);
+      await this.#publishManagedCredential(row);
     } else {
       if (!row.receivedEnvelope || row.expiresAt <= this.#now()) {
         throw new ConnectError("The original receiving review has no usable sealed reply.", Code.FailedPrecondition);
@@ -337,7 +351,11 @@ export class SetupCredentialExchange<Subject, Offer extends SetupCredentialOffer
     if (row.envelopeDigest && row.envelopeDigest !== envelopeDigest) throw new ConnectError("The original sealed reply changed.", Code.AlreadyExists);
     const offer = this.#readOffer(row), subject = this.protocol.validateSubject(this.protocol.subject(offer));
     const receipt = { transferId: id, subjectId: this.protocol.subjectId(subject) };
-    if (row.applied) return receipt;
+    if (row.applied) {
+      await this.#publishManagedCredential(row);
+      actor.assertCurrent();
+      return receipt;
+    }
     const destinationWitness = this.protocol.assertDestinationAvailable(subject, envelopeDigest);
     if (row.destinationWitness && destinationWitness !== row.destinationWitness) {
       throw new ConnectError("The reviewed receiving credential owner changed.", Code.FailedPrecondition);
@@ -366,10 +384,12 @@ export class SetupCredentialExchange<Subject, Offer extends SetupCredentialOffer
       }));
       if (reservations.length !== decoded.secrets.length) throw new ConnectError("The original credential reservation changed.", Code.Aborted);
       const { receivedEnvelope: _previousEnvelope, ...record } = row;
-      const pending = { ...record, envelopeDigest, reservations,
+      let pending: Receiving = { ...record, envelopeDigest, reservations,
         ...(typeof destinationWitness === "string" ? { destinationWitness } : {}) } satisfies Receiving;
       assertCurrent();
-      this.host.store.setSetting("service", scope, id, { ...pending, receivedEnvelope: Buffer.from(envelope).toString("base64") } satisfies Receiving);
+      const receivedEnvelope = Buffer.from(envelope).toString("base64");
+      const savePending = () => this.host.store.setSetting("service", scope, id, { ...pending, receivedEnvelope } satisfies Receiving);
+      savePending();
       for (const [index, secret] of decoded.secrets.entries()) {
         const { reference, kind, providerId } = reservations[index]!;
         if (kind !== secret.kind || providerId !== secret.providerId) throw new ConnectError("The original credential reservation changed.", Code.Aborted);
@@ -391,7 +411,25 @@ export class SetupCredentialExchange<Subject, Offer extends SetupCredentialOffer
       try {
         await this.protocol.install(subject, decoded.payload, reservations.map(item => item.reference), {
           importDigest: envelopeDigest, assertCurrent,
+          stageManagedCredential: async ({ assertCurrent: assertSlot, ...credential }) => {
+            const reference = credential.credentialReferenceId;
+            if (!this.protocol.managedDestination || committed
+              || pending.managedCredentialReference !== undefined && pending.managedCredentialReference !== reference) {
+              throw new ConnectError("The original receiving credential slot changed.", Code.Aborted);
+            }
+            assertSlot();
+            if (pending.managedCredentialReference === undefined) {
+              pending = { ...pending, managedCredentialReference: reference };
+              savePending();
+            }
+            return this.host.credentials.compareAndSetManagedSecret({ ...credential, expectedSecret: undefined,
+              setupTransfer: { digest: envelopeDigest, assertCurrent: assertSlot } });
+          },
           commitCatalog: persist => {
+            if (this.protocol.managedDestination && (pending.managedCredentialReference === undefined
+              || this.host.credentials.setupTransferSlotStatus(pending.managedCredentialReference, envelopeDigest) !== "staged")) {
+              throw new ConnectError("The receiving credential slot was not staged.", Code.Aborted);
+            }
             this.host.store.transaction(store => {
               assertCurrent();
               persist();
@@ -404,10 +442,18 @@ export class SetupCredentialExchange<Subject, Offer extends SetupCredentialOffer
         if (!committed) throw error;
       }
       if (!committed) throw new ConnectError("The receiving catalog did not commit the transfer.", Code.Aborted);
+      await this.#publishManagedCredential(pending);
       for (const { reference, kind, providerId } of reservations) this.host.credentials.releaseImportedSetupCredential(reference, kind, providerId);
+      await this.protocol.afterCommit?.().catch(() => undefined);
       actor.assertCurrent();
       return receipt;
     } finally { this.#receiving.delete(id); data?.fill(0); }
+  }
+
+  async #publishManagedCredential(row: Receiving): Promise<void> {
+    if (this.protocol.managedDestination && row.envelopeDigest !== undefined) {
+      await this.host.credentials.settleSetupTransferWrite(row.envelopeDigest, row.managedCredentialReference, "applied");
+    }
   }
 
   #assertDesktop(actor: SetupCredentialTransferActor): void {
