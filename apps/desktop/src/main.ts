@@ -11296,6 +11296,7 @@ async function initializeDedicatedHardwareInput(): Promise<void> {
     store,
     host,
     input,
+    cancelRoutedActions: actions.cancelModel,
     onStateChanged: (state) => {
       dedicatedHardwareTaskFocusFence.clear();
       broadcastDedicatedHardwareState(state);
@@ -11360,6 +11361,7 @@ async function recoverDedicatedHardwareAfterQuitFailure(): Promise<void> {
 
 function suspendDedicatedHardwareInput(): void {
   dedicatedHardwareTaskFocusFence.clear();
+  dedicatedHardwareController?.cancelPhysicalInput();
   dedicatedHardwareActions?.cancelAll("suspended");
 }
 

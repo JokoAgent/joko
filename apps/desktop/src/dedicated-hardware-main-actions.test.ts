@@ -65,6 +65,25 @@ describe("dedicated hardware main action runtime", () => {
     expect(owner.sent.map((item) => item.window)).toEqual(["main", "main", "main", "main"]);
   });
 
+  it.each([false, true])("retires the original model's voice toggle (system foreground=%s)", system => {
+    const owner = harness();
+    if (system) owner.setFocused(null);
+    const voice = { kind: "button", action: { kind: "voice" } } as const;
+    expect(owner.runtime.handle("codex-micro", { ...voice, phase: "press" })).toBe(true);
+    owner.time(100);
+    expect(owner.runtime.handle("codex-micro", { ...voice, phase: "release" })).toBe(true);
+    expect(owner.runtime.handle("creator-micro-2", { kind: "scroll", phase: "press", direction: "down", distance: 0.8 })).toBe(true);
+    owner.setFocused("task");
+
+    owner.runtime.cancelModel("codex-micro", "disconnected");
+    const cancellation = expect.objectContaining({ phase: "cancel", ownerActivationId: "1", releaseKind: "cancel" });
+    if (system) expect(owner.systemVoice.handle).toHaveBeenLastCalledWith(cancellation);
+    else expect(owner.sent.at(-1)).toEqual({ window: "main", event: cancellation });
+    expect(owner.runtime.handle("creator-micro-2", { kind: "scroll", phase: "release" })).toBe(true);
+    expect(owner.runtime.handle("creator-micro-2", { ...voice, phase: "press" })).toBe(true);
+    expect(owner.sent.at(-1)?.window).toBe("task");
+  });
+
   it("releases the physical voice owner when a toggle-finish press cannot be delivered", () => {
     const owner = harness();
     expect(owner.runtime.handle("codex-micro", {

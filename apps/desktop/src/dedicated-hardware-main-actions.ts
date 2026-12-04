@@ -20,6 +20,7 @@ export interface DedicatedHardwareSystemVoiceController {
 
 export interface DedicatedHardwareMainActionRuntime<TWindow> {
   readonly handle: (model: DedicatedHardwareModelId, event: DedicatedHardwareActionEvent) => boolean;
+  readonly cancelModel: (model: DedicatedHardwareModelId, reason: DedicatedHardwareCancellationReason) => void;
   readonly cancelAll: (reason: DedicatedHardwareCancellationReason) => void;
   readonly retireWindow: (window: TWindow) => void;
 }
@@ -103,6 +104,16 @@ export function createDedicatedHardwareMainActionRuntime<TWindow>(options: {
       if (event.kind === "button" && event.action.kind === "voice" && event.phase === "press") voiceModel = model;
       releaseSource(event);
       return true;
+    },
+    cancelModel: (model, reason) => {
+      if (voiceModel === model) {
+        voiceModel = undefined;
+        for (const cancellation of options.router.cancelHeld(reason, undefined, "voice")) dispatchCancellation(cancellation);
+      }
+      if (scrollModel === model) {
+        scrollModel = undefined;
+        for (const cancellation of options.router.cancelHeld(reason, undefined, "scroll")) dispatchCancellation(cancellation);
+      }
     },
     cancelAll: (reason) => {
       for (const cancellation of options.router.cancelHeld(reason)) dispatchCancellation(cancellation);
