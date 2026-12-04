@@ -365,6 +365,7 @@ interface RunSilenceWatchdog {
   readonly generation: number;
   remainingMs: number;
   sliceStartedAt: number;
+  progressAt?: number;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -12147,6 +12148,11 @@ export class SessionHost {
     }, sliceMs);
   }
 
+  private noteRunSilenceProgress(sessionId: string, generation: number): void {
+    const watchdog = this.#runSilenceWatchdogs.get(sessionId);
+    if (watchdog?.generation === generation) watchdog.progressAt = this.#monotonicNow();
+  }
+
   private advanceRunSilenceWatchdog(watchdog: RunSilenceWatchdog, sliceMs: number): void {
     if (this.#runSilenceWatchdogs.get(watchdog.sessionId) !== watchdog || this.#disposed) return;
     let stored: StoredSession;
@@ -12164,14 +12170,19 @@ export class SessionHost {
       this.clearRunSilenceWatchdog(watchdog.sessionId);
       return;
     }
-    const elapsedMs = Math.max(0, this.#monotonicNow() - watchdog.sliceStartedAt);
+    const now = this.#monotonicNow();
+    const elapsedMs = Math.max(0, now - watchdog.sliceStartedAt);
     // A suspended host cannot infer Backend silence from a single delayed
     // callback. Restart the complete window instead of killing a healthy run.
     if (elapsedMs > sliceMs + RUN_SILENCE_SUSPEND_GAP_MS) {
       this.refreshRunSilenceWatchdog(watchdog.sessionId);
       return;
     }
-    watchdog.remainingMs -= Math.max(sliceMs, elapsedMs);
+    if (watchdog.progressAt === undefined) watchdog.remainingMs -= Math.max(sliceMs, elapsedMs);
+    else {
+      watchdog.remainingMs = this.#runSilenceTimeoutMs - Math.max(0, now - watchdog.progressAt);
+      delete watchdog.progressAt;
+    }
     if (watchdog.remainingMs > 0) {
       this.armRunSilenceWatchdogSlice(watchdog);
       return;
@@ -18039,19 +18050,22 @@ export class SessionHost {
           return Promise.reject(new StoreError("Application cards, message accounting and learning feedback are owned by the service, not Session adapters."));
         }
         const learningTurn = this.#partnerLearningEmissions.get(payload);
-        if (this.#disposed || !this.backendInstanceGenerationOwnsContext(
+        const streamingDelta = payload.type === "text_delta" || payload.type === "thinking_delta";
+        if (this.#disposed) return Promise.resolve();
+        const originalOwner = this.backendInstanceContextOwner(
           sessionId,
           backendInstanceGeneration,
           runId,
           attemptId
-        )) return Promise.resolve();
+        );
+        if (originalOwner === undefined) return Promise.resolve();
         const releaseContextFlight = this.tryBeginBackendCallbackFlight(target.backendId, sessionId);
-        if (releaseContextFlight === undefined || !this.backendInstanceGenerationOwnsContext(
+        if (releaseContextFlight === undefined || (!streamingDelta && !this.backendInstanceGenerationOwnsContext(
           sessionId,
           backendInstanceGeneration,
           runId,
           attemptId
-        )) {
+        ))) {
           releaseContextFlight?.();
           return Promise.resolve();
         }
@@ -18099,13 +18113,13 @@ export class SessionHost {
         const emission = (async (): Promise<void> => {
           try {
             if (this.#disposed) return;
-            if (!this.backendInstanceGenerationOwnsContext(
+            // Delta preparation and its durable append run on the same synchronous stack.
+            const session = streamingDelta ? originalOwner : this.backendInstanceContextOwner(
               sessionId,
               backendInstanceGeneration,
               runId,
               attemptId
-            )) return;
-            const session = this.#store.findSession(sessionId);
+            );
             if (session === undefined) return;
             const emittedAt = Date.now();
             const append = (store: OperationalStore): void => {
@@ -18231,7 +18245,8 @@ export class SessionHost {
             if (payload.type === "background_task") {
               this.trackBackgroundTask(sessionId, generation, payload, runId, attemptId, operationId);
             }
-            this.refreshRunSilenceWatchdog(sessionId);
+            if (streamingDelta) this.noteRunSilenceProgress(sessionId, generation);
+            else this.refreshRunSilenceWatchdog(sessionId);
           } catch (error) {
             if (error instanceof StaleGenerationError) return;
             throw error;
@@ -20965,23 +20980,27 @@ export class SessionHost {
     runId?: string,
     attemptId?: string
   ): boolean {
+    return this.backendInstanceContextOwner(sessionId, expected, runId, attemptId) !== undefined;
+  }
+
+  private backendInstanceContextOwner(sessionId: string, expected: number, runId?: string, attemptId?: string): StoredSession | undefined {
     try {
       const session = this.#store.getSession(sessionId);
       const backend = this.#store.getBackend(session.descriptor.backendId);
-      if (backend.descriptor.instanceGeneration === expected) return true;
-      if (runId === undefined || attemptId === undefined) return false;
+      if (backend.descriptor.instanceGeneration === expected) return session;
+      if (runId === undefined || attemptId === undefined) return undefined;
       const item = this.#store.findQueueItemByRunId(sessionId, runId, { includeCleared: true });
       if (
         item === undefined || item.attemptId !== attemptId ||
         item.backendInstanceGeneration !== expected ||
         !["dispatching", "backend_accepted", "dispatch_unknown"].includes(item.state)
-      ) return false;
+      ) return undefined;
       const attempt = this.#store.getAttempt(attemptId);
       return attempt.descriptor.runId === runId &&
         attempt.descriptor.backendInstanceGeneration === expected &&
-        attempt.descriptor.endedAt === undefined;
+        attempt.descriptor.endedAt === undefined ? session : undefined;
     } catch {
-      return false;
+      return undefined;
     }
   }
 

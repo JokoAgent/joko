@@ -9762,6 +9762,38 @@ describe("SessionHost", () => {
     }
   });
 
+  it("extends the accepted watchdog on stream deltas without scanning all runs", async () => {
+    vi.useFakeTimers();
+    try {
+      const adapter = new RunSilenceFakeAdapter();
+      const fixture = await createFixture(adapter, { runSilenceTimeoutMs: 100, monotonicNow: Date.now });
+      const sessionId = (await fixture.host.createSession({ operationId: "create-run-silence-delta", connection: fixture.connection,
+        targetId: "target-one", title: "Run silence delta", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+      const queued = fixture.host.enqueueInput({ operationId: "run-silence-delta", connection: fixture.connection, sessionId,
+        prompt: { text: "observe durable progress", images: [], files: [], mentions: [], disposition: "prompt" } });
+      await vi.advanceTimersByTimeAsync(60);
+      expect(fixture.store.getQueueItem(queued.value.queueItemId).state).toBe("backend_accepted");
+      const runReads = vi.spyOn(fixture.store, "listRuns");
+      const queueReads = vi.spyOn(fixture.store, "listQueueItems");
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      try {
+        for (let index = 0; index < 1_000; index += 1) await adapter.delta();
+        expect(runReads).not.toHaveBeenCalled();
+        expect(queueReads).not.toHaveBeenCalled();
+        expect(timers).not.toHaveBeenCalled();
+      } finally {
+        timers.mockRestore();
+        queueReads.mockRestore();
+        runReads.mockRestore();
+      }
+      await vi.advanceTimersByTimeAsync(99);
+      expect(adapter.abortCalls).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(adapter.abortCalls).toBe(1);
+      expect(fixture.store.getRun(queued.value.runId).descriptor).toMatchObject({ state: "failed" });
+    } finally { vi.useRealTimers(); }
+  });
+
   it("closes an accepted-Run runtime when silence recovery abort does not make it observably idle", async () => {
     vi.useFakeTimers();
     try {
@@ -20642,6 +20674,10 @@ class RunSilenceFakeAdapter extends FakeBackendAdapter {
 
   async heartbeat(): Promise<void> {
     await this.context().emit({ type: "status", key: "long-tool-heartbeat", text: "running" });
+  }
+
+  async delta(): Promise<void> {
+    await this.context().emit({ type: "text_delta", blockId: "partial", delta: "Streamed content" });
   }
 
   requestExplicitInteraction(id: string): void {
