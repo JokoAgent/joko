@@ -153,14 +153,18 @@ export class PartnerMessagingRuntime {
       stop: async () => {
         try {
           assertPartner();
-          if (!this.options.store.findMessagingConnection(connectionId)) return true;
-          connection ??= await prepare();
-          if (!connection) return false;
+          const current = this.options.store.findMessagingConnection(connectionId);
+          if (!current) return true;
           const binding = this.binding(connectionId);
           if (binding.partnerId !== input.partnerId) return false;
           bindingRevision ??= binding.revision;
+          assertBinding();
+          if (!current.enabled && !current.credentialReferenceId) return true;
+          connection ??= await prepare();
+          if (!connection) return false;
           connection = await messaging.changeImportedBotConnection(connection, false, assertBinding);
-          return !connection.enabled;
+          connection = await messaging.releaseStoppedImportedBotCredential(connection, assertBinding);
+          return !connection.enabled && !connection.credentialReferenceId;
         } catch { assertPartner(); return false; }
       }
     };
