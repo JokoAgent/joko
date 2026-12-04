@@ -1,10 +1,12 @@
 import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { LocalRuntimeError } from "./errors.js";
 import { managedRuntimeBinary, runtimeRoot, supportsManagedRuntimeInstall } from "./installer.js";
 import { OllamaLoopbackClient } from "./ollama-client.js";
+import { runtimeAbortReason, waitForRuntimeOperation } from "./runtime-wait.js";
 import { assertActiveOwner, assertPathWithin } from "./security.js";
 import type { LocalRuntimeCapabilities, LocalRuntimeStatus, RuntimeOwnerGeneration } from "./types.js";
 
@@ -23,12 +25,18 @@ export interface RuntimeLauncherOptions {
   readonly spawnProcess?: typeof spawn;
   readonly openApplication?: () => Promise<void>;
   readonly now?: () => number;
-  readonly sleep?: (milliseconds: number) => Promise<void>;
+  readonly sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
 }
 
 interface RuntimeLaunchTarget {
   readonly source: "application" | "cli" | "managed_sidecar";
   readonly binary?: string;
+}
+
+interface ManagedOllamaProcess {
+  readonly handle: ChildProcess;
+  readonly stopped: Promise<void>;
+  readonly interruption: AbortController;
 }
 
 function capabilities(input: { readonly install: boolean; readonly start: boolean; readonly ready: boolean }): LocalRuntimeCapabilities {
@@ -68,8 +76,9 @@ export class OllamaRuntimeLauncher {
   private readonly exists: (path: string) => boolean;
   private readonly spawnProcess: typeof spawn;
   private readonly now: () => number;
-  private readonly sleep: (milliseconds: number) => Promise<void>;
-  private child: ChildProcess | undefined;
+  private readonly sleep: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+  private child: ManagedOllamaProcess | undefined;
+  private stopping: Promise<void> | undefined;
   private lastSource: LocalRuntimeStatus["source"] = "none";
 
   constructor(private readonly options: RuntimeLauncherOptions) {
@@ -79,14 +88,16 @@ export class OllamaRuntimeLauncher {
     this.exists = options.exists ?? existsSync;
     this.spawnProcess = options.spawnProcess ?? spawn;
     this.now = options.now ?? Date.now;
-    this.sleep = options.sleep ?? ((milliseconds) => new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds)));
+    this.sleep = options.sleep ?? ((milliseconds, signal) => delay(milliseconds, undefined, { signal }));
   }
 
-  async status(owner?: RuntimeOwnerGeneration): Promise<LocalRuntimeStatus> {
+  async status(_owner?: RuntimeOwnerGeneration, signal?: AbortSignal): Promise<LocalRuntimeStatus> {
+    if (signal?.aborted) throw runtimeAbortReason(signal);
     const target = await this.discover();
     const canInstall = supportsManagedRuntimeInstall(this.platform, this.arch) && target?.source !== "managed_sidecar";
     try {
-      const version = await this.options.client.version();
+      const version = await waitForRuntimeOperation(this.options.client.version(signal), signal);
+      if (signal?.aborted) throw runtimeAbortReason(signal);
       return {
         runtime: "ollama",
         state: "ready",
@@ -95,6 +106,7 @@ export class OllamaRuntimeLauncher {
         capabilities: capabilities({ install: canInstall, start: true, ready: true })
       };
     } catch (error) {
+      if (signal?.aborted) throw runtimeAbortReason(signal);
       if (error instanceof LocalRuntimeError && error.code === "PORT_CONFLICT") {
         return {
           runtime: "ollama",
@@ -128,61 +140,106 @@ export class OllamaRuntimeLauncher {
     readonly signal?: AbortSignal;
     readonly assertCurrent?: () => void;
   }): Promise<LocalRuntimeStatus> {
-    assertActiveOwner(input.owner, input.currentOwner);
-    const current = await this.status(input.owner);
+    const assertCurrent = () => {
+      assertActiveOwner(input.owner, input.currentOwner);
+      if (input.signal?.aborted) throw runtimeAbortReason(input.signal);
+      input.assertCurrent?.();
+    };
+    assertCurrent();
+    const current = await waitForRuntimeOperation(this.status(input.owner, input.signal), input.signal);
+    assertCurrent();
     if (current.state === "ready" || current.state === "port_conflict") return current;
     const target = await this.discover();
+    assertCurrent();
     if (target === undefined) return current;
-    assertActiveOwner(input.owner, input.currentOwner);
-    if (input.signal?.aborted) throw new LocalRuntimeError("OPERATION_CANCELLED", "The operation was cancelled.");
-    input.assertCurrent?.();
+    let child: ManagedOllamaProcess | undefined;
+    const deadline = this.now() + START_TIMEOUT_MS;
+    const timeout = AbortSignal.timeout(START_TIMEOUT_MS);
     try {
-      let spawnError: Error | undefined;
       if (target.source === "application") {
-        await (this.options.openApplication ?? openMacApplication)();
+        await waitForRuntimeOperation((this.options.openApplication ?? openMacApplication)(), input.signal);
       } else {
         const binary = target.binary;
         if (binary === undefined) throw new LocalRuntimeError("START_FAILED", "The runtime executable is missing.");
         if (target.source === "managed_sidecar") assertPathWithin(runtimeRoot(this.options.dataRoot), resolve(binary));
-        this.stopManaged();
+        await this.stopManaged();
+        assertCurrent();
         const environment = {
           ...this.environment,
           OLLAMA_HOST: "127.0.0.1:11434",
           ...(target.source === "managed_sidecar" ? { OLLAMA_MODELS: join(runtimeRoot(this.options.dataRoot), "models") } : {})
         };
-        const child = this.spawnProcess(binary, ["serve"], { stdio: "ignore", windowsHide: true, env: environment });
-        this.child = child;
-        child.on("error", (error) => {
-          spawnError = error;
-          if (this.child === child) this.child = undefined;
-        });
-        child.once("exit", () => {
-          if (this.child === child) this.child = undefined;
-        });
+        child = this.trackProcess(this.spawnProcess(binary, ["serve"], { stdio: "ignore", windowsHide: true, env: environment }));
       }
-      this.lastSource = target.source;
-      const deadline = this.now() + START_TIMEOUT_MS;
+      const startup = AbortSignal.any([timeout, ...(input.signal ? [input.signal] : []), ...(child ? [child.interruption.signal] : [])]);
       while (this.now() < deadline) {
-        if (input.signal?.aborted) throw new LocalRuntimeError("OPERATION_CANCELLED", "The operation was cancelled.");
-        if (spawnError !== undefined) throw new LocalRuntimeError("START_FAILED", "The local runtime could not be started.");
-        await this.sleep(START_POLL_MS);
-        if (spawnError !== undefined) throw new LocalRuntimeError("START_FAILED", "The local runtime could not be started.");
-        assertActiveOwner(input.owner, input.currentOwner);
-        const status = await this.status(input.owner);
-        if (status.state === "ready" || status.state === "port_conflict") return status;
+        assertCurrent();
+        await waitForRuntimeOperation(this.sleep(START_POLL_MS, startup), startup);
+        assertCurrent();
+        if (this.now() >= deadline) break;
+        const status = await this.status(input.owner, startup);
+        assertCurrent();
+        if (startup.aborted) throw runtimeAbortReason(startup);
+        if (status.state === "ready") {
+          this.lastSource = target.source;
+          return { ...status, source: target.source };
+        }
+        if (status.state === "port_conflict") {
+          if (child !== undefined && this.child === child) await this.stopManaged();
+          assertCurrent();
+          return status;
+        }
       }
       throw new LocalRuntimeError("START_FAILED", "The local runtime did not become ready in time.");
     } catch (error) {
-      if (error instanceof LocalRuntimeError && (error.code === "OWNER_CHANGED" || error.code === "OPERATION_CANCELLED")) this.stopManaged();
+      if (child !== undefined && this.child === child) await this.stopManaged();
+      assertCurrent();
+      if (timeout.aborted) throw new LocalRuntimeError("START_FAILED", "The local runtime did not become ready in time.");
       if (error instanceof LocalRuntimeError) throw error;
       throw new LocalRuntimeError("START_FAILED", "The local runtime could not be started.");
     }
   }
 
-  stopManaged(): void {
+  async stopManaged(): Promise<void> {
+    if (this.stopping !== undefined) return this.stopping;
     const child = this.child;
-    this.child = undefined;
-    if (child !== undefined && !child.killed) child.kill("SIGTERM");
+    if (child === undefined) return;
+    const stopping = this.retireProcess(child).finally(() => { if (this.stopping === stopping) this.stopping = undefined; });
+    this.stopping = stopping;
+    return stopping;
+  }
+
+  private trackProcess(handle: ChildProcess): ManagedOllamaProcess {
+    let markStopped!: () => void;
+    const stopped = new Promise<void>(resolve => { markStopped = resolve; });
+    const failure = new LocalRuntimeError("START_FAILED", "The local runtime process exited before it became ready.");
+    const child = { handle, stopped, interruption: new AbortController() };
+    this.child = child;
+    const confirmExit = () => {
+      markStopped();
+      child.interruption.abort(failure);
+      if (this.child === child) { this.child = undefined; this.lastSource = "none"; }
+    };
+    handle.once("exit", confirmExit);
+    handle.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.syscall === "kill") return;
+      if (handle.pid === undefined) confirmExit();
+      else child.interruption.abort(failure);
+    });
+    if (typeof handle.exitCode === "number" || typeof handle.signalCode === "string") confirmExit();
+    return child;
+  }
+
+  private async retireProcess(child: ManagedOllamaProcess): Promise<void> {
+    const settled = async (milliseconds: number) => {
+      const timer = new AbortController();
+      try { return await Promise.race([child.stopped.then(() => true), delay(milliseconds, false, { signal: timer.signal })]); }
+      finally { timer.abort(); }
+    };
+    try { child.handle.kill("SIGTERM"); } catch { /* Await exit before releasing the process. */ }
+    if (await settled(1_500)) return;
+    try { child.handle.kill("SIGKILL"); } catch { /* The original process remains owned until exit. */ }
+    if (!await settled(1_500)) throw new LocalRuntimeError("START_FAILED", "The original local runtime did not confirm shutdown.");
   }
 
   private async discover(): Promise<RuntimeLaunchTarget | undefined> {

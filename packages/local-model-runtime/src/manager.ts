@@ -9,6 +9,7 @@ import { MemoryPausedPullRepository } from "./paused-pulls.js";
 import { applyPullEvent, createTransferSpeedTracker } from "./progress.js";
 import { assertActiveOwner, canonicalModelName, isSafeDigest, modelNamesEqual, normalizeOllamaModelName } from "./security.js";
 import { OllamaRuntimeLauncher } from "./runtime-launcher.js";
+import { runtimeAbortReason, waitForRuntimeOperation } from "./runtime-wait.js";
 import type {
   CuratedLocalModel,
   InstalledLocalModel,
@@ -35,6 +36,13 @@ interface ActivePull {
   stopReason: "pause" | "cancel" | undefined;
   ownerChanged?: boolean;
   progress: ModelPullProgress;
+}
+
+interface RuntimeStart {
+  readonly owner: RuntimeOwnerGeneration;
+  readonly abort: AbortController;
+  readonly callers: Set<() => void>;
+  readonly promise: Promise<LocalRuntimeStatus>;
 }
 
 export interface LocalModelRuntimeManagerOptions {
@@ -67,7 +75,8 @@ export class LocalModelRuntimeManager {
   private inventoryTail: Promise<unknown> = Promise.resolve();
   private latestInstallProgress: { readonly owner: RuntimeOwnerGeneration; readonly progress: RuntimeInstallProgress } | undefined;
   private installOperation: { readonly owner: RuntimeOwnerGeneration; readonly abort: AbortController; readonly promise: Promise<LocalRuntimeStatus> } | undefined;
-  private startOperation: { readonly owner: RuntimeOwnerGeneration; readonly promise: Promise<LocalRuntimeStatus> } | undefined;
+  private startOperation: RuntimeStart | undefined;
+  private shutdownOperation: Promise<void> | undefined;
 
   constructor(private readonly options: LocalModelRuntimeManagerOptions) {
     this.pausedPulls = options.pausedPulls ?? new MemoryPausedPullRepository();
@@ -123,33 +132,64 @@ export class LocalModelRuntimeManager {
 
   async start(owner: RuntimeOwnerGeneration, signal?: AbortSignal, assertCurrent?: () => void): Promise<LocalRuntimeStatus> {
     this.assertOwner(owner);
-    if (this.startOperation !== undefined) {
-      if (!sameOwner(this.startOperation.owner, owner)) throw new LocalRuntimeError("START_FAILED", "Another runtime owner is starting the service.");
-      return this.startOperation.promise;
+    if (this.shutdownOperation !== undefined) throw new LocalRuntimeError("OPERATION_CANCELLED", "The runtime is shutting down.");
+    const assertCaller = () => {
+      if (signal?.aborted) throw runtimeAbortReason(signal);
+      assertCurrent?.();
+    };
+    assertCaller();
+    let flight = this.startOperation;
+    if (flight !== undefined && !sameOwner(flight.owner, owner)) {
+      throw new LocalRuntimeError("START_FAILED", "Another runtime owner is starting the service.");
     }
-    this.audit(owner, "runtime_start", "started");
-    const promise = this.options.launcher.start({ owner, currentOwner: this.options.currentOwner, signal, ...(assertCurrent === undefined ? {} : { assertCurrent }) })
-      .then((status) => {
-        this.assertOwner(owner);
-        this.audit(owner, "runtime_start", "succeeded");
-        return status;
-      })
-      .catch((error) => {
-        const publicError = this.ownerStillActive(owner)
-          ? publicRuntimeError(error)
-          : new LocalRuntimeError("OWNER_CHANGED", "The runtime owner changed during the operation.");
-        this.audit(owner, "runtime_start", publicError.code === "OPERATION_CANCELLED" ? "cancelled" : "failed", undefined, publicError.code);
-        throw publicError;
-      })
-      .finally(() => {
-        if (this.startOperation?.promise === promise) this.startOperation = undefined;
-      });
-    this.startOperation = { owner, promise };
-    return promise;
+    if (flight?.abort.signal.aborted) {
+      await waitForRuntimeOperation(flight.promise.catch(() => undefined), signal);
+      return this.start(owner, signal, assertCurrent);
+    }
+    if (flight === undefined) {
+      const abort = new AbortController();
+      const callers = new Set<() => void>();
+      const assertAnyCallerCurrent = () => {
+        if (abort.signal.aborted) throw runtimeAbortReason(abort.signal);
+        let failure: unknown;
+        for (const assertCallerCurrent of callers) {
+          try { assertCallerCurrent(); return; } catch (error) { failure = error; }
+        }
+        throw failure ?? new LocalRuntimeError("OPERATION_CANCELLED", "The runtime start has no current caller.");
+      };
+      this.audit(owner, "runtime_start", "started");
+      const promise = Promise.resolve().then(() => this.options.launcher.start({ owner, currentOwner: this.options.currentOwner,
+        signal: abort.signal, assertCurrent: assertAnyCallerCurrent })).then((status) => {
+          this.assertOwner(owner);
+          assertAnyCallerCurrent();
+          this.audit(owner, "runtime_start", "succeeded");
+          return status;
+        }).catch((error) => {
+          const publicError = this.ownerStillActive(owner)
+            ? publicRuntimeError(error)
+            : new LocalRuntimeError("OWNER_CHANGED", "The runtime owner changed during the operation.");
+          this.audit(owner, "runtime_start", publicError.code === "OPERATION_CANCELLED" ? "cancelled" : "failed", undefined, publicError.code);
+          throw publicError;
+        }).finally(() => {
+          if (this.startOperation?.promise === promise) this.startOperation = undefined;
+        });
+      flight = { owner, abort, callers, promise };
+      this.startOperation = flight;
+    }
+    flight.callers.add(assertCaller);
+    try {
+      const status = await waitForRuntimeOperation(flight.promise, signal);
+      assertCaller();
+      return status;
+    } finally {
+      flight.callers.delete(assertCaller);
+      if (this.startOperation === flight && flight.callers.size === 0) flight.abort.abort();
+    }
   }
 
   async install(owner: RuntimeOwnerGeneration): Promise<LocalRuntimeStatus> {
     this.assertOwner(owner);
+    if (this.shutdownOperation !== undefined) throw new LocalRuntimeError("OPERATION_CANCELLED", "The runtime is shutting down.");
     if (this.installOperation !== undefined) {
       if (!sameOwner(this.installOperation.owner, owner)) throw new LocalRuntimeError("INSTALL_BUSY", "Another runtime owner is installing the service.");
       return this.installOperation.promise;
@@ -220,7 +260,7 @@ export class LocalModelRuntimeManager {
         }
         promoted = true;
         this.publishInstallProgress(owner, { phase: "starting", done: false });
-        const status = await this.options.launcher.start({ owner, currentOwner: this.options.currentOwner, signal: abort.signal });
+        const status = await this.start(owner, abort.signal);
         this.assertOwner(owner);
         this.publishInstallProgress(owner, { phase: "success", percent: 100, done: true });
         this.audit(owner, "runtime_install", "succeeded");
@@ -283,6 +323,7 @@ export class LocalModelRuntimeManager {
 
   pull(owner: RuntimeOwnerGeneration, requestedName: string): Promise<void> {
     this.assertOwner(owner);
+    if (this.shutdownOperation !== undefined) return Promise.reject(new LocalRuntimeError("OPERATION_CANCELLED", "The runtime is shutting down."));
     const name = normalizeOllamaModelName(requestedName);
     const key = canonicalModelName(name);
     const existing = this.activePullsByName.get(key);
@@ -333,18 +374,20 @@ export class LocalModelRuntimeManager {
   /** Preserve resumable checkpoints while fencing every in-flight process-owned operation. */
   async shutdown(owner: RuntimeOwnerGeneration): Promise<void> {
     this.assertOwner(owner);
-    if (this.installOperation !== undefined && sameOwner(this.installOperation.owner, owner)) {
-      this.installOperation.abort.abort();
-    }
+    if (this.shutdownOperation !== undefined) return this.shutdownOperation;
+    const install = this.installOperation, start = this.startOperation;
     const pulls = [...this.activePullsByName.values()].filter((pull) => sameOwner(pull.owner, owner));
-    for (const pull of pulls) {
-      pull.stopReason = "pause";
-      pull.abort.abort();
-    }
-    await Promise.allSettled([
-      ...(this.installOperation === undefined ? [] : [this.installOperation.promise]),
-      ...pulls.map((pull) => pull.promise)
-    ]);
+    const shuttingDown = Promise.resolve().then(async () => {
+      if (install !== undefined && sameOwner(install.owner, owner)) install.abort.abort();
+      if (start !== undefined && sameOwner(start.owner, owner)) start.abort.abort();
+      for (const pull of pulls) {
+        pull.stopReason = "pause";
+        pull.abort.abort();
+      }
+      await Promise.allSettled([install?.promise, start?.promise, ...pulls.map(pull => pull.promise)]);
+    }).finally(() => { if (this.shutdownOperation === shuttingDown) this.shutdownOperation = undefined; });
+    this.shutdownOperation = shuttingDown;
+    return shuttingDown;
   }
 
   async delete(owner: RuntimeOwnerGeneration, requestedName: string): Promise<void> {

@@ -6,6 +6,7 @@ import { totalmem } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { LocalRuntimeError } from "./errors.js";
+import { runtimeAbortReason, waitForRuntimeOperation } from "./runtime-wait.js";
 import { assertActiveOwner, assertPathWithin } from "./security.js";
 import type { RuntimeOwnerGeneration } from "./types.js";
 import { llamaCppCatalog, llamaCppRecommendation } from "./llama-cpp-catalog.js";
@@ -18,6 +19,13 @@ type MutableOperation = { -readonly [P in keyof LlamaCppOperation]: LlamaCppOper
 interface Installed { readonly version: string; readonly binary: string }
 interface RuntimeOwnerRecord { readonly format: 1; readonly identity: LlamaCppOwnerIdentity; readonly preset: string }
 interface Retirement { readonly child: ChildProcess; readonly completed: Promise<void>; readonly controller: AbortController; treeFailed: boolean }
+interface RuntimeStart {
+  readonly owner: RuntimeOwnerGeneration;
+  readonly restart: boolean;
+  readonly abort: AbortController;
+  readonly promise: Promise<void>;
+  callers: number;
+}
 const RECORD_KEYS = ["file", "format", "id", "repository", "revision", "shards", "sizeBytes"];
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 const sameOwner = (left: RuntimeOwnerGeneration, right: RuntimeOwnerGeneration) => left.ownerId === right.ownerId && left.generation === right.generation;
@@ -42,7 +50,7 @@ export class LlamaCppRuntimeManager {
   #retirement: Retirement | undefined;
   #stopping = false;
   #disposed = false;
-  #starting: Promise<void> | undefined;
+  #starting: RuntimeStart | undefined;
 
   constructor(options: LlamaCppRuntimeOptions) {
     this.#options = options; this.#root = join(options.dataRoot, "llamacpp-runtime"); this.#models = join(this.#root, "models");
@@ -128,20 +136,22 @@ export class LlamaCppRuntimeManager {
       return result;
     } catch (error) { throw mapped(error); }
   }
-  #exclusive<T>(owner: RuntimeOwnerGeneration, kind: LlamaCppOperation["kind"], selection: LlamaCppSelection | undefined, effect: (signal: AbortSignal) => Promise<T>, waitMs = 0): Promise<T> {
+  #exclusive<T>(owner: RuntimeOwnerGeneration, kind: LlamaCppOperation["kind"], selection: LlamaCppSelection | undefined, effect: (signal: AbortSignal) => Promise<T>, waitMs = 0,
+    startupSignal?: AbortSignal): Promise<T> {
     this.#assert(owner);
     if (this.#disposed || this.#stopping || this.#retirement || this.#flight) return Promise.reject(new LlamaCppRuntimeError("INSTALL_BUSY", this.#retirement ? "STOP_TIMEOUT" : "BUSY", "The runtime operation is unavailable."));
     const controller = new AbortController(); this.#operationAbort = controller; this.#operationOwner = { ...owner };
+    const signal = startupSignal === undefined ? controller.signal : AbortSignal.any([controller.signal, startupSignal]);
     this.#operation = { transferId: randomUUID(), kind, completed: 0, total: 0, ...(selection ? { selection: { ...selection } } : {}) };
     let flight!: Promise<T>;
     flight = (async () => {
       try {
         await this.#directories();
-        return await withLlamaCppMutationLock(this.#root, controller.signal, waitMs, async () => {
-          this.#assert(owner); controller.signal.throwIfAborted(); await this.#options.validateConnection(owner); this.#assert(owner); controller.signal.throwIfAborted();
-          const external = await this.#external(); this.#assert(owner); controller.signal.throwIfAborted();
+        return await withLlamaCppMutationLock(this.#root, signal, waitMs, async () => {
+          this.#assert(owner); signal.throwIfAborted(); await this.#options.validateConnection(owner); this.#assert(owner); signal.throwIfAborted();
+          const external = await this.#external(); this.#assert(owner); signal.throwIfAborted();
           if (external !== "ended") throw new LlamaCppRuntimeError("RUNTIME_ERROR", external === "alive" ? "OWNED_ELSEWHERE" : "OWNER_UNKNOWN", "Another instance owns this runtime.");
-          return await effect(controller.signal);
+          return await effect(signal);
         });
       } catch (error) { throw mapped(error); }
       finally { if (this.#flight === flight) { this.#operation = undefined; this.#operationOwner = undefined; this.#operationAbort = undefined; this.#transferAbort = undefined; this.#wakeDownload = undefined; this.#flight = undefined; } }
@@ -236,13 +246,47 @@ export class LlamaCppRuntimeManager {
     const lines = ["version = 1", "[*]", "ctx-size = 32768", ...models.flatMap(model => ["", ...llamaCppModelPreset(model, this.#options.contextLimits?.(model) ?? [])])];
     const preset = lines.join("\n") + "\n"; await atomicText(join(this.#root, "models.ini"), preset); this.#assert(owner); signal.throwIfAborted(); return preset;
   }
-  start(owner: RuntimeOwnerGeneration, options: { readonly restart?: boolean; readonly signal?: AbortSignal } = {}): Promise<void> {
-    this.#assert(owner); if (this.#starting) return this.#starting;
-    if (this.#child && this.#ready && !options.restart && !this.#retirement && !this.#stopping) return Promise.resolve();
-    const flight = (async () => {
-      if (!options.restart && !this.#retirement && !this.#stopping && await this.#external() === "alive" && await this.#healthy(options.signal)) { this.#assert(owner); options.signal?.throwIfAborted(); return; }
-      await this.#exclusive(owner, "start", undefined, async internalSignal => {
-        const signal = options.signal ? AbortSignal.any([internalSignal, options.signal]) : internalSignal;
+  async start(owner: RuntimeOwnerGeneration, options: { readonly restart?: boolean; readonly signal?: AbortSignal } = {}): Promise<void> {
+    this.#assert(owner);
+    if (options.signal?.aborted) throw runtimeAbortReason(options.signal);
+    if (this.#disposed || this.#stopping) throw new LlamaCppRuntimeError("INSTALL_BUSY", "BUSY", "The runtime is stopping.");
+    let flight = this.#starting;
+    if (flight !== undefined) {
+      if (!sameOwner(flight.owner, owner)) throw new LlamaCppRuntimeError("INSTALL_BUSY", "BUSY", "Another runtime owner is starting the service.");
+      if (flight.abort.signal.aborted || options.restart && !flight.restart) {
+        const previous = flight;
+        await waitForRuntimeOperation(previous.promise.catch(error => { if (!previous.abort.signal.aborted) throw error; }), options.signal);
+        return this.start(owner, options);
+      }
+    } else {
+      if (this.#child && this.#ready && !options.restart && !this.#retirement) return;
+      const abort = new AbortController(), restart = options.restart === true;
+      const promise = Promise.resolve().then(() => this.#startRuntime(owner, restart, abort.signal))
+        .finally(() => { if (this.#starting?.promise === promise) this.#starting = undefined; });
+      flight = { owner, restart, abort, promise, callers: 0 };
+      this.#starting = flight;
+    }
+    flight.callers++;
+    try {
+      await waitForRuntimeOperation(flight.promise, options.signal);
+      this.#assert(owner);
+      if (options.signal?.aborted) throw runtimeAbortReason(options.signal);
+    } finally {
+      flight.callers--;
+      if (this.#starting === flight && flight.callers === 0) flight.abort.abort();
+    }
+  }
+
+  async #startRuntime(owner: RuntimeOwnerGeneration, restart: boolean, startup: AbortSignal): Promise<void> {
+    if (startup.aborted) throw runtimeAbortReason(startup);
+    if (!restart && !this.#retirement && await waitForRuntimeOperation(this.#external(), startup) === "alive"
+      && await waitForRuntimeOperation(this.#healthy(startup), startup)) {
+      this.#assert(owner);
+      if (startup.aborted) throw runtimeAbortReason(startup);
+      return;
+    }
+    if (startup.aborted) throw runtimeAbortReason(startup);
+    await this.#exclusive(owner, "start", undefined, async signal => {
         const installed = await this.#installed(); if (!installed) throw new LlamaCppRuntimeError("MODEL_NOT_FOUND", "NOT_INSTALLED", "Install the local runtime first.");
         if (this.#child) await this.#stopChild(); this.#assert(owner); signal.throwIfAborted();
         if (await portOccupied(LLAMA_CPP_MANAGED_PORT)) throw new LocalRuntimeError("PORT_CONFLICT", "The managed runtime port is already in use.");
@@ -255,7 +299,8 @@ export class LlamaCppRuntimeManager {
           let healthy = false;
           for (let i = 0; i < (this.#options.startPollCount ?? 120); i++) {
             this.#assert(owner); signal.throwIfAborted(); if (spawnError || child.exitCode !== null || child.signalCode !== null || this.#child !== child) throw spawnError ?? new Error("START_FAILED");
-            if (await this.#healthy(signal)) { healthy = true; break; } await delay(this.#options.startPollMs ?? 250, undefined, { signal });
+            if (await waitForRuntimeOperation(this.#healthy(signal), signal)) { healthy = true; break; }
+            await delay(this.#options.startPollMs ?? 250, undefined, { signal });
           }
           if (!healthy) throw new Error("START_FAILED");
           const proof = await startLlamaCppOwnerProof(); let adopted = false;
@@ -267,10 +312,9 @@ export class LlamaCppRuntimeManager {
           } finally { if (!adopted) await proof.close(); }
           child.once("exit", () => { this.#ready = false; if (this.#child === child && !this.#retirement) this.#beginRetirement(child); });
           await this.#changed(owner);
+          signal.throwIfAborted();
         } catch (error) { await this.#stopChild(); throw error; }
-      }, 35000);
-    })().finally(() => { if (this.#starting === flight) this.#starting = undefined; });
-    this.#starting = flight; return flight;
+    }, 35000, startup);
   }
   #beginRetirement(child: ChildProcess): Retirement {
     if (this.#retirement) return this.#retirement;
@@ -325,7 +369,7 @@ export class LlamaCppRuntimeManager {
   async stop(owner: RuntimeOwnerGeneration): Promise<void> {
     this.#assert(owner); if (this.#stopping) throw new LlamaCppRuntimeError("INSTALL_BUSY", "BUSY", "The runtime is stopping."); this.#stopping = true;
     try {
-      await this.#cancelFlight();
+      await this.#cancelRuntimeOperations();
       if (!this.#child) { const external = await this.#external(); this.#assert(owner); if (external !== "ended") throw new LlamaCppRuntimeError("RUNTIME_ERROR", external === "alive" ? "OWNED_ELSEWHERE" : "OWNER_UNKNOWN", "Another instance owns this runtime."); }
       await this.#stopChild(); this.#assert(owner);
     } finally { this.#stopping = false; }
@@ -334,7 +378,7 @@ export class LlamaCppRuntimeManager {
   async remove<T>(owner: RuntimeOwnerGeneration, effect: () => Promise<T>): Promise<T> {
     this.#assert(owner); if (this.#stopping) throw new LlamaCppRuntimeError("INSTALL_BUSY", "BUSY", "The runtime is stopping."); this.#stopping = true;
     try {
-      await this.#cancelFlight(); await this.#stopChild(); await this.#directories();
+      await this.#cancelRuntimeOperations(); await this.#stopChild(); await this.#directories();
       return await withLlamaCppMutationLock(this.#root, new AbortController().signal, 0, async () => {
         this.#assert(owner); await this.#options.validateConnection(owner); this.#assert(owner);
         const external = await this.#external(); if (external !== "ended") throw new LlamaCppRuntimeError("RUNTIME_ERROR", external === "alive" ? "OWNED_ELSEWHERE" : "OWNER_UNKNOWN", "Another instance owns this runtime.");
@@ -342,7 +386,17 @@ export class LlamaCppRuntimeManager {
       });
     } finally { this.#stopping = false; }
   }
-  async dispose(owner: RuntimeOwnerGeneration): Promise<void> { this.#assert(owner); this.#disposed = true; this.#stopping = true; try { await this.#cancelFlight(); await this.#stopChild(); } finally { this.#stopping = false; } }
+  async dispose(owner: RuntimeOwnerGeneration): Promise<void> { this.#assert(owner); this.#disposed = true; this.#stopping = true; try { await this.#cancelRuntimeOperations(); await this.#stopChild(); } finally { this.#stopping = false; } }
+
+  async #cancelRuntimeOperations(): Promise<void> {
+    const startup = this.#starting;
+    startup?.abort.abort(new LocalRuntimeError("OPERATION_CANCELLED", "The runtime operation was cancelled."));
+    const results = await Promise.allSettled([this.#cancelFlight(), startup?.promise]);
+    for (const result of results) {
+      if (result.status === "rejected" && !(result.reason instanceof LocalRuntimeError
+        && ["OPERATION_CANCELLED", "OWNER_CHANGED"].includes(result.reason.code))) throw result.reason;
+    }
+  }
 }
 
 async function atomicText(file: string, value: string): Promise<void> {

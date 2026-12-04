@@ -110,6 +110,52 @@ function fixture(overrides: Partial<ConstructorParameters<typeof LocalModelRunti
 }
 
 describe("LocalModelRuntimeManager", () => {
+  it("cancels a caller's wait without interrupting an independently authorized Ollama startup", async () => {
+    const launcher = readyLauncher();
+    let finish!: () => void;
+    const startupGate = new Promise<void>(resolve => { finish = resolve; });
+    const start = vi.fn(async (input: { readonly signal?: AbortSignal }) => {
+      await startupGate;
+      input.signal?.throwIfAborted();
+      return launcher.start();
+    });
+    const { owner, manager } = fixture({ launcher: { ...launcher, start } });
+    const first = new AbortController();
+    const cancelled = expect(manager.start(owner, first.signal)).rejects.toMatchObject({ code: "OPERATION_CANCELLED" });
+    const authorized = vi.fn();
+    const retained = manager.start(owner, undefined, authorized);
+    first.abort();
+    await cancelled;
+    expect(start.mock.calls[0]?.[0].signal?.aborted).toBe(false);
+    finish();
+    await expect(retained).resolves.toMatchObject({ state: "ready" });
+    expect(start).toHaveBeenCalledOnce();
+    expect(authorized).toHaveBeenCalled();
+  });
+
+  it("aborts an in-flight Ollama startup and waits for retirement before shutdown returns", async () => {
+    let markAbort!: () => void, finish!: () => void;
+    const aborted = new Promise<void>(resolve => { markAbort = resolve; });
+    const cleanup = new Promise<void>(resolve => { finish = resolve; });
+    const launcher = readyLauncher();
+    const start = vi.fn(async (input: { readonly signal?: AbortSignal }) => {
+      input.signal?.addEventListener("abort", markAbort, { once: true });
+      await cleanup;
+      input.signal?.throwIfAborted();
+      return launcher.start();
+    });
+    const { owner, manager } = fixture({ launcher: { ...launcher, start } });
+    const launching = expect(manager.start(owner)).rejects.toMatchObject({ code: "OPERATION_CANCELLED" });
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    let stopped = false;
+    const closing = manager.shutdown(owner).then(() => { stopped = true; });
+    await aborted;
+    expect(stopped).toBe(false);
+    finish();
+    await Promise.all([closing, launching]);
+    expect(stopped).toBe(true);
+  });
+
   it("pulls the exact user-added Ollama package selected for this host and retains normal disk and owner checks", async () => {
     const gib = 1024 ** 3;
     const model = { id: "lab", name: "Lab model", aliases: [], variants: [

@@ -172,6 +172,30 @@ describe("managed GGUF owner", () => {
     tree.resolve(true); await vi.waitFor(async () => expect((await value.manager.snapshot(owner)).blockedReason).toBeUndefined());
     expect(await value.manager.remove(owner, deleteConnection)).toBe("deleted"); expect(deleteConnection).toHaveBeenCalledTimes(1); expect(await readFile(join(value.root, "llamacpp-runtime", "current.json"), "utf8")).toContain("b7000");
   });
+  it("retains shared llama.cpp startup when one caller cancels during the readiness probe", async () => {
+    const entered = deferred<void>(), ready = deferred<void>();
+    let probeSignal: AbortSignal | undefined;
+    const value = await fixture({ healthFetch: async (_input, init) => {
+      probeSignal = init?.signal ?? undefined;
+      entered.resolve();
+      await ready.promise;
+      return new Response("healthy");
+    } });
+    await value.manager.install(owner);
+    const caller = new AbortController();
+    const cancelled = expect(value.manager.start(owner, { signal: caller.signal })).rejects.toMatchObject({ code: "OPERATION_CANCELLED" });
+    const retained = value.manager.start(owner);
+    try {
+      await entered.promise;
+      caller.abort();
+      await cancelled;
+      expect(probeSignal?.aborted).toBe(false);
+      ready.resolve();
+      await expect(retained).resolves.toBeUndefined();
+      expect(value.spawnProcess).toHaveBeenCalledOnce();
+    } finally { ready.resolve(); await value.manager.dispose(owner); }
+  });
+
   it("keeps current presets until explicit restart and performs configuration inside the shared lock", async () => {
     let budget = 300000; const child2 = new Child(); const value = await fixture({ contextLimits: () => [budget], terminateTree: async child => { (child as unknown as Child).exit(); return true; } }); await value.manager.install(owner); await value.manager.download(owner, { ...selection, repository: "bartowski/Qwen3.8-Flash-Next-GGUF" }); await value.manager.start(owner);
     const firstPreset = await readFile(join(value.root, "llamacpp-runtime", "models.ini"), "utf8"); expect(firstPreset).toContain("ctx-size = 300000"); expect(firstPreset).toContain("rope-scaling = yarn"); budget = 500000; await value.manager.configure(owner, async () => { expect((await value.manager.snapshot(owner)).canConfigure).toBe(true); return undefined; });
