@@ -8,7 +8,7 @@ import { createClient, createRouterTransport } from "@connectrpc/connect";
 import { publicNativeTurnError } from "@joko/adapter-codex";
 import { BackendMemoryKind, CapabilitySupport, EventSchema, ListSessionTimelineResponseSchema, MemorySettingsSchema, MessageRole, NativeMessageIdentitySchema, PartnerPrivateMessageOriginSchema,
   RunSchema, RunState, RunUsageSummarySchema, SessionService, type Event } from "@joko/contracts";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { exportStandaloneTimeline, standaloneTimeout, standaloneTrialUsage, waitForStandaloneTurn } from "./standalone-task.js";
 import { evaluationPlan, evaluationReport, pairedSummary, resolveEvaluationCell } from "./standalone-evaluation.js";
 import { standaloneExecutionClass, standaloneExternalReward, standaloneGradedOutcome, standaloneRetryLineage } from "./standalone-trial-retry.js";
@@ -521,7 +521,9 @@ it("replaces only the original infrastructure attempt and counts every actual co
   expect(standaloneRetryLineage(silent, { ...scope, ...limits }, 1).retryCount).toBe(1);
   expect(() => standaloneRetryLineage({ ...silent, turnStallMs: 500 }, { ...scope, ...limits }, 1)).toThrow("conflicts with its timeout policy");
   expect(() => standaloneRetryLineage(silent, { ...scope, ...limits, timeoutMs: 6500 }, 1)).toThrow("original trial's timeout policy");
-  expect(() => standaloneRetryLineage({ ...silent, status: "timed-out" }, { ...scope, ...limits }, 1)).toThrow("infrastructure");
+  expect(standaloneRetryLineage({ ...silent, status: "timed-out" }, { ...scope, ...limits }, 1).retryCount).toBe(1);
+  const timedOut = { ...silent, status: "timed-out", turns: [{ ...source.turns[0], state: "timed-out" }] };
+  expect(() => standaloneRetryLineage(timedOut, { ...scope, ...limits }, 1)).toThrow("infrastructure");
   const plan = { ...scope, backendId: "codex", planMode: true };
   const originalPlan = { ...source, ...plan, permissionMode: "ask" };
   expect(standaloneRetryLineage(originalPlan, plan, 1).retryCount).toBe(1);
@@ -615,6 +617,7 @@ it("replaces only the original infrastructure attempt and counts every actual co
   expect(() => pairedSummary([{ ...withRoute, configuredRoute: { ...withRoute.configuredRoute, baseUrlSha256: "private.example" } }])).toThrow("evaluation result");
   expect(standaloneExecutionClass("completed")).toBeUndefined();
   expect(standaloneExecutionClass("timed-out")).toBe("FAILED_AGENT");
+  expect(standaloneExecutionClass("timed-out", "BACKEND_RUN_SILENCE_TIMEOUT")).toBe("ERRORED_INFRA");
   expect(standaloneExecutionClass("interrupted", undefined, "SIGTERM")).toBe("ERRORED_INFRA");
   expect(standaloneExecutionClass("failed", "UPSTREAM_STREAM_INTERRUPTED")).toBe("ERRORED_INFRA");
   expect(standaloneExecutionClass("failed", "BACKEND_RUN_FAILED")).toBe("FAILED_AGENT");
@@ -630,8 +633,12 @@ it("replaces only the original infrastructure attempt and counts every actual co
     expect(standaloneExecutionClass(failed.status, error.code)).toBe("ERRORED_INFRA");
     expect(standaloneRetryLineage(failed, scope, 1)).toMatchObject({ retryCount: 1, replacesTrialAttemptId: source.sessionId });
   }
-  for (const code of ["PI_RETRY_EXHAUSTED", "CLAUDE_CODE_MODEL_UNAVAILABLE", "CLAUDE_CODE_BILLING_UNAVAILABLE"]) {
+  for (const code of ["PI_RETRY_EXHAUSTED", "CLAUDE_CODE_MODEL_UNAVAILABLE", "CLAUDE_CODE_BILLING_UNAVAILABLE",
+    "BACKEND_INSTANCE_UNAVAILABLE", "BACKEND_INSTANCE_STALE", "BACKEND_DISPATCH_FAILED",
+    "PI_PROCESS_SPAWN_FAILED", "PI_RUNTIME_START_FAILED", "CLAUDE_CODE_STREAM_ENDED"]) {
     expect(standaloneExecutionClass("failed", code)).toBe("ERRORED_INFRA");
+    const failed = { ...source, status: "failed", terminationSignal: undefined, turns: [{ ...source.turns[0], state: "failed", errorCode: code }] };
+    expect(standaloneRetryLineage(failed, scope, 1)).toMatchObject({ retryCount: 1 });
   }
   for (const codexErrorInfo of ["sessionBudgetExceeded", "contextWindowExceeded", "sandboxError", "cyberPolicy", "unknown"]) {
     const error = publicNativeTurnError({ codexErrorInfo, message: "Network or billing words in an untrusted message" });
@@ -760,21 +767,45 @@ it.each(["external", "headless"])("stops the current recovery child at the origi
     readRun: async (runId, signal) => {
       waits.push(signal);
       if (runId === "child" && owner === "external") stop.abort("SIGTERM");
-      return create(RunSchema, { sessionId: "session", runId, activeAttemptId: runId + "-attempt", state: runId === "child" ? RunState.RUNNING : RunState.FAILED });
+      return create(RunSchema, { sessionId: "session", runId, activeAttemptId: runId + "-attempt",
+        state: aborted.includes(runId) ? RunState.ABORTED : runId === "child" ? RunState.RUNNING : RunState.FAILED,
+        ...(aborted.includes(runId) && { usage: { tokensComplete: true, costComplete: true,
+          usage: { inputTokens: 7n, outputTokens: 3n, currencyCode: "USD", costMicros: 50_000n } } }) });
     },
     continuation: () => ({ pending: false, child: { id: "child-queue", runId: "child" } }),
     abortRun: async id => { aborted.push(id); }
   });
   const state = owner === "external" ? "interrupted" : "timed-out";
   expect(turn).toMatchObject({ runId: "original", state, sourceState: "failed", continuations: [{ runId: "child", attemptId: "child-attempt", state }] });
-  expect(new Set(waits).size).toBe(1);
+  expect(new Set(waits.slice(0, -1)).size).toBe(1);
+  expect(waits.at(-1)).not.toBe(waits[0]);
   expect(aborted).toEqual(["child"]);
+  expect(standaloneTrialUsage([turn], state)).toMatchObject({
+    inputTokens: 7, outputTokens: 3, costEvidence: { reportedUsd: 0.05, estimatedUsd: null }
+  });
+});
+
+it("keeps a native infrastructure failure when the turn expires with a recovery still pending", async () => {
+  const stopDispatch = vi.fn(async () => {});
+  const abortRun = vi.fn(async () => {});
+  const turn = await waitForStandaloneTurn("session", { queueItemId: "queue", runId: "run" }, new AbortController().signal, 10, {
+    readRun: async runId => create(RunSchema, { sessionId: "session", runId, activeAttemptId: "attempt", state: RunState.FAILED,
+      error: { code: "BACKEND_RUN_SILENCE_TIMEOUT" } }),
+    continuation: () => ({ pending: true }), stopDispatch, abortRun
+  });
+  expect(turn).toMatchObject({ state: "failed", attemptId: "attempt", errorCode: "BACKEND_RUN_SILENCE_TIMEOUT" });
+  expect(standaloneGradedOutcome(turn.state, turn.errorCode)).toMatchObject({ resultClass: "ERRORED_INFRA" });
+  expect(stopDispatch).toHaveBeenCalledOnce();
+  expect(abortRun).not.toHaveBeenCalled();
 });
 
 it("keeps the original deadline when a supervisor signals while the native read is unwinding", async () => {
   const stop = new AbortController();
+  let active: AbortSignal | undefined;
   const turn = await waitForStandaloneTurn("session", { queueItemId: "queue", runId: "run" }, stop.signal, 10, {
-    readRun: async (_id, waiting) => {
+    readRun: async (runId, waiting) => {
+      if (active !== undefined) return create(RunSchema, { sessionId: "session", runId, state: RunState.ABORTED });
+      active = waiting;
       await new Promise<void>(resolve => waiting.addEventListener("abort", () => { stop.abort("SIGTERM"); resolve(); }, { once: true }));
       waiting.throwIfAborted();
       throw new Error("The read did not see its original deadline.");

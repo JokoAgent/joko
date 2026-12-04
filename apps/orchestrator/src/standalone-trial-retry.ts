@@ -98,13 +98,14 @@ const scopeKeys = ["manifestDigest", "cellId", "variantId", "modelId", "taskId",
 
 // Some native turn errors describe inference infrastructure without including the word "provider" in their public code.
 const nativeInfrastructureErrors = new Set(["AUTH_REQUIRED", "BILLING_ERROR", "INVALID_REQUEST", "NETWORK_ERROR", "QUOTA_EXCEEDED", "RATE_LIMITED",
-  "CODEX_MODEL_UNAVAILABLE", "CLAUDE_CODE_MODEL_UNAVAILABLE", "CLAUDE_CODE_BILLING_UNAVAILABLE", "PI_RETRY_EXHAUSTED", "BACKEND_RUN_SILENCE_TIMEOUT"]);
+  "CODEX_MODEL_UNAVAILABLE", "CLAUDE_CODE_MODEL_UNAVAILABLE", "CLAUDE_CODE_BILLING_UNAVAILABLE", "CLAUDE_CODE_STREAM_ENDED",
+  "PI_RETRY_EXHAUSTED", "PI_PROCESS_SPAWN_FAILED", "PI_RUNTIME_START_FAILED", "PI_RUNTIME_START_CLEANUP_FAILED", "PI_RPC_TIMEOUT",
+  "BACKEND_RUN_SILENCE_TIMEOUT", "BACKEND_INSTANCE_UNAVAILABLE", "BACKEND_INSTANCE_STALE", "BACKEND_DISPATCH_FAILED"]);
 
 /** Classify execution separately from the external grader's reward. */
 export function standaloneExecutionClass(status: string, lastErrorCode?: string, terminationSignal?: unknown): "ERRORED_INFRA" | "FAILED_AGENT" | undefined {
   if (status === "interrupted" && (terminationSignal === "SIGINT" || terminationSignal === "SIGTERM")) return "ERRORED_INFRA";
-  if (status === "timed-out") return "FAILED_AGENT";
-  if (status !== "failed") return undefined;
+  if (status !== "failed" && status !== "timed-out") return undefined;
   return lastErrorCode && (nativeInfrastructureErrors.has(lastErrorCode)
     || /(?:^|_)(?:UPSTREAM|PROVIDER|RATE_LIMIT|AUTHENTICATION|UNAUTHORIZED|CONNECTION_RESET|BACKEND_UNAVAILABLE)(?:_|$)/u.test(lastErrorCode))
     ? "ERRORED_INFRA" : "FAILED_AGENT";
