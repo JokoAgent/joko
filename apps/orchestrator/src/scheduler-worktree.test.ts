@@ -128,7 +128,11 @@ describe("scheduled isolated workspaces", () => {
     await adapter.entered;
     const sessionId = result.sessionId!;
     const session = fixture.store.getSession(sessionId);
-    if (outcome === "notify") fixture.notifications.notify({ sessionId, runId: result.runId, targetId: session.descriptor.targetId });
+    if (outcome === "notify") {
+      const queue = fixture.store.findQueueItemByRunId(sessionId, result.runId)!;
+      fixture.notifications.notify({ sessionId, runId: result.runId, targetId: session.descriptor.targetId,
+        generation: session.descriptor.binding.generation, inputQueueItem: { id: queue.id, runId: queue.runId, attemptId: queue.attemptId! } });
+    }
     if (outcome === "pinned") fixture.store.updateSession(sessionId, { pinned: true }, session.revision);
     if (outcome === "owner input") fixture.store.appendEvent({
       sessionId, backendId: session.descriptor.backendId, targetId: session.descriptor.targetId,
@@ -480,7 +484,6 @@ async function createFixture(
   const worktrees = new FakeSessionWorktrees(store, join(directory, "isolated"));
   const notifications = new ScheduleRunNotificationController(store);
   const host = new SessionHost(store, artifacts, [adapter], {
-    scheduleRunNotifications: notifications,
     worktrees: worktrees as unknown as SessionWorktreeCoordinator,
     ...(closeSessionTerminals === undefined ? {} : { closeSessionTerminals })
   });

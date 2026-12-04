@@ -74,7 +74,9 @@ export class PartnerRoutineTools implements BridgeToolProvider {
     try {
       if (name === "schedule_notify_current_run" && this.profiles.connections.profiles.getSessionLink(context.sessionId)?.role === 'routine') {
         keys(input, []); signal?.throwIfAborted(); this.routines.assertExecutionCaller(context);
-        const result = { ok: true, result: { notified: true, ...this.notifications.notify({ sessionId: context.sessionId, targetId: context.targetId }) } };
+        context.assertCurrent?.(); context.nativeRootQueueInput?.assertCurrent();
+        const result = { ok: true, result: { notified: true, ...this.notifications.notify({ sessionId: context.sessionId, targetId: context.targetId,
+          generation: context.generation, inputQueueItem: context.inputQueueItem, partnerRoutine: true }) } };
         return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result, isError: false };
       }
       const caller = this.profiles.currentCaller(context, signal);
@@ -123,8 +125,6 @@ export class PartnerRoutineTools implements BridgeToolProvider {
             test: durableSchedulePreRunHookResult(installed.test), content: installed.content.length > 4000
               ? `${installed.content.slice(0, 4000)}…[truncated]` : installed.content }; break;
         }
-        case "schedule_notify_current_run":
-          keys(input, []); result = { notified: true, ...this.notifications.notify({ sessionId: caller.session.id, targetId: caller.session.targetId }) }; break;
         default: throw new ConnectError("Partner routine tool is unavailable.", Code.NotFound);
       }
       assertCaller();

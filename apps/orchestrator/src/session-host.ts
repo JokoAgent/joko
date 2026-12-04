@@ -177,7 +177,6 @@ import { readNativeOwnerInstructions } from "./native-owner-intent.js";
 import { assertProvisionalSessionOwner, PROVISIONAL_SESSION_KEY, provisionalConfiguration, readProvisionalSession, SessionPrewarmer, validDraftId } from "./session-prewarm.js";
 import { clearProviderRateLimit, recordProviderRateLimit } from "./provider-rate-limit.js";
 import type { CreateFreshReviewerInput, ReviewRuntimeDispatch, ReviewRuntimeOutcome } from "./review-coordinator.js";
-import type { ScheduleRunNotificationController } from "./schedule-run-notifications.js";
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { isSilentTaskRun } from "./session-task-activity.js";
@@ -1202,7 +1201,6 @@ export class SessionHost {
   readonly #freezeToolPolicies: ((sessionId: string, targetId: string) => void) | undefined;
   readonly #onSessionRuntimeClosed: ((sessionId: string) => void) | undefined;
   readonly #closeSessionTerminals: ((sessionId: string) => Promise<void>) | undefined;
-  readonly #scheduleRunNotifications: ScheduleRunNotificationController | undefined;
   readonly #worktrees: SessionWorktreeCoordinator | undefined;
   readonly #usageOwnerId: string;
   readonly #usageMoneyKind: (
@@ -1381,7 +1379,6 @@ export class SessionHost {
       readonly onSessionRuntimeClosed?: (sessionId: string) => void;
       /** Confirm user-owned interactive processes before releasing a Session workspace. */
       readonly closeSessionTerminals?: (sessionId: string) => Promise<void>;
-      readonly scheduleRunNotifications?: ScheduleRunNotificationController;
       readonly worktrees?: SessionWorktreeCoordinator;
       readonly monotonicNow?: () => number;
       /** Consecutive accepted-Run silence before fail-closed recovery; 0 disables. */
@@ -1492,7 +1489,6 @@ export class SessionHost {
     this.#assertPrewarmResources = options.assertPrewarmResources;
     this.#onSessionRuntimeClosed = options.onSessionRuntimeClosed;
     this.#closeSessionTerminals = options.closeSessionTerminals;
-    this.#scheduleRunNotifications = options.scheduleRunNotifications;
     this.#worktrees = options.worktrees;
     this.#usageOwnerId = options.usageOwnerId ?? "orchestrator";
     this.#usageMoneyKind = options.usageMoneyKind ?? (() => "actual-cost");
@@ -19409,18 +19405,13 @@ export class SessionHost {
             recovery: "Inspect the task timeline before explicitly retrying."
           }
         : undefined;
-      const scheduleAttention = run.descriptor.source === "schedule"
-        ? this.#scheduleRunNotifications?.settle(run.descriptor.id, state)
-        : undefined;
       const groupRecovery = error !== undefined && this.#providerGroupMayHandleRun(sessionId, run.descriptor.id, error);
       const runUpdate: Parameters<OperationalStore["updateRunState"]>[0] = {
         runId: run.descriptor.id,
         state,
         ...(error === undefined ? {} : { error }),
-        ...(scheduleAttention?.suppressAttention === true || silent?.suppressAttention === true ? { suppressTerminalAttention: true } : {}),
+        ...(silent?.suppressAttention === true ? { suppressTerminalAttention: true } : {}),
         ...(groupRecovery ? { holdTerminalAttention: true } : {}),
-        ...(scheduleAttention?.markHistoryRead === true ? { markScheduleRunRead: true } : {}),
-        ...(scheduleAttention?.notifyMobile === true ? { notifyScheduleRunMobile: true } : {}),
         traceId: `settled:${run.descriptor.id}`
       };
       const settleInput = (store: OperationalStore): void => {
@@ -20249,27 +20240,6 @@ export class SessionHost {
       if (current.descriptor.binding.generation !== stored.descriptor.binding.generation) {
         throw new StaleGenerationError(current.descriptor.binding.generation, stored.descriptor.binding.generation);
       }
-      const candidateJournal = nativeDispatchRecoveryJournal(this.#store.findSetting(
-        "session",
-        sessionId,
-        SESSION_NATIVE_DISPATCH_RECOVERY_SETTING_KEY
-      )?.value);
-      const candidateBaseline = candidateJournal?.entries.find((entry) =>
-        this.#store.findRun(entry.runId)?.descriptor.state === "dispatch_unknown");
-      const candidateRecovery = candidateBaseline === undefined
-        ? undefined
-        : nativeDispatchRecoveryIsCompleted(this.#store, current.descriptor, candidateBaseline, history);
-      const candidateRun = candidateRecovery === undefined
-        ? undefined
-        : this.#store.getRun(candidateRecovery.baseline.runId);
-      const scheduleAttention = candidateRun?.descriptor.source === "schedule"
-        ? this.#scheduleRunNotifications?.settle(
-            candidateRun.descriptor.id,
-            candidateRecovery!.outcome === "completed"
-              ? "completed"
-              : candidateRecovery!.outcome === "aborted" ? "aborted" : "failed"
-          )
-        : undefined;
       let confirmed: AcceptedNativeTurnOutcome | undefined;
       const recovered = this.#store.transaction((store) => {
         for (const verify of verifyImages) verify();
@@ -20346,9 +20316,6 @@ export class SessionHost {
           state,
           activeAttemptId: recoveryAttemptId,
           ...(error === undefined ? {} : { error }),
-          ...(scheduleAttention?.suppressAttention === true ? { suppressTerminalAttention: true } : {}),
-          ...(scheduleAttention?.markHistoryRead === true ? { markScheduleRunRead: true } : {}),
-          ...(scheduleAttention?.notifyMobile === true ? { notifyScheduleRunMobile: true } : {}),
           traceId: `native-recovery:${recovered.baseline.runId}:${state}`,
           operationId: recovered.baseline.operationId
         });

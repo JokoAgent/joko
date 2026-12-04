@@ -1,64 +1,95 @@
-import type { OperationalStore, ScheduleRecord } from "@joko/store";
+import { randomUUID } from "node:crypto";
+import { isTargetDeleted, type OperationalStore, type ScheduleRecord } from "@joko/store";
 
+import type { BridgeToolCallContext } from "./mcp-router.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { scheduleExtensionSnapshot } from "./schedule-extensions.js";
 import { persistSessionTaskActivity } from "./session-task-activity.js";
 
 export type ScheduleRunTerminalState = "completed" | "aborted" | "failed";
 
-const ACTIVE_RUN_SCAN_PAGE_SIZE = 10_000;
+const NOTIFY_SCOPE = "schedule-run-notifications-v1";
+interface NotificationOverride {
+  readonly sessionId: string;
+  readonly scheduleId: string;
+  readonly notice: "notify" | "silent";
+  readonly lifetime?: string;
+}
+interface NotificationRequest {
+  readonly sessionId: string;
+  readonly targetId: string;
+  readonly generation: number;
+  readonly runId?: string;
+  readonly inputQueueItem: BridgeToolCallContext["inputQueueItem"];
+  readonly partnerRoutine?: true;
+}
 
 /**
- * Ephemeral per-run attention override. Restart deliberately loses silence
- * markers so an uncertain completion alerts the owner in the fail-safe direction.
+ * Explicit notification requests survive restart. Silence stays with the
+ * current process so a restarted service does not silently finish uncertain work.
  */
 export class ScheduleRunNotificationController {
   readonly #store: OperationalStore;
   readonly #canNotifyMobile: (sessionId: string) => boolean;
-  readonly #overrides = new Map<string, "silent" | "notify">();
+  readonly #lifetime = randomUUID();
 
   constructor(store: OperationalStore, canNotifyMobile: (sessionId: string) => boolean = () => true) {
     this.#store = store;
     this.#canNotifyMobile = canNotifyMobile;
+    const saved = store.listSettings("service", NOTIFY_SCOPE);
+    if (saved.length) store.transaction(() => {
+      for (const row of saved) {
+        const run = store.findRun(row.key)?.descriptor, linked = store.findScheduleRunByRunId(row.key);
+        if (!run || run.endedAt !== undefined || ["completed", "aborted", "failed"].includes(run.state) || !linked
+          || this.#notice(row.value, run.sessionId, linked.scheduleId) !== "notify") {
+          store.deleteSetting("service", NOTIFY_SCOPE, row.key);
+        }
+      }
+    });
+    store.setScheduleRunAttentionPolicy((runId, state) => {
+      const { suppressAttention, markHistoryRead, notifyMobile } = this.#settle(runId, state);
+      return { ...(suppressAttention && { suppressTerminalAttention: true }), ...(markHistoryRead && { markScheduleRunRead: true }),
+        ...(notifyMobile && { notifyScheduleRunMobile: true }) };
+    });
   }
 
-  silence(input: {
-    readonly sessionId: string;
-    readonly targetId: string;
-    readonly runId?: string;
-  }): { readonly runId: string; readonly scheduleId: string } {
-    const resolved = this.#resolveActiveScheduleRun(input);
-    this.#overrides.set(resolved.runId, "silent");
-    return resolved;
+  silence(input: NotificationRequest): { readonly runId: string; readonly scheduleId: string } {
+    return this.#save(input, "silent");
   }
 
-  notify(input: {
-    readonly sessionId: string;
-    readonly targetId: string;
-    readonly runId?: string;
-  }): { readonly runId: string; readonly scheduleId: string } {
-    const resolved = this.#resolveActiveScheduleRun(input);
-    this.#overrides.set(resolved.runId, "notify");
-    return resolved;
+  notify(input: NotificationRequest): { readonly runId: string; readonly scheduleId: string } {
+    return this.#save(input, "notify");
+  }
+
+  #save(input: NotificationRequest, notice: NotificationOverride["notice"]) {
+    return this.#store.transaction(store => {
+      const resolved = this.#resolveActiveScheduleRun(input);
+      store.setSetting<NotificationOverride>("service", NOTIFY_SCOPE, resolved.runId, {
+        sessionId: input.sessionId, scheduleId: resolved.scheduleId, notice, ...(notice === "silent" && { lifetime: this.#lifetime }) });
+      return resolved;
+    });
   }
 
   /** Consume the one-run marker exactly once at the terminal transition. */
-  settle(runId: string, state: ScheduleRunTerminalState): {
+  #settle(runId: string, state: ScheduleRunTerminalState): {
     readonly suppressAttention: boolean;
     readonly markHistoryRead: boolean;
     readonly notifyMobile?: true;
   } {
-    const override = this.#overrides.get(runId);
-    this.#overrides.delete(runId);
+    const saved = this.#store.findSetting("service", NOTIFY_SCOPE, runId);
+    const run = this.#store.findRun(runId)?.descriptor;
+    const schedule = this.#findScheduleForRun(runId, undefined, run?.sessionId);
+    const notice = run && schedule ? this.#notice(saved?.value, run.sessionId, schedule.id) : undefined;
+    if (saved) this.#store.deleteSetting("service", NOTIFY_SCOPE, runId);
     const finish = (suppressAttention: boolean, markHistoryRead: boolean, notifyMobile = false) => {
-      const run = this.#store.findRun(runId);
-      if (run) persistSessionTaskActivity(this.#store, run.descriptor.sessionId, { runId, silent: state === "completed" && markHistoryRead });
-      return { suppressAttention, markHistoryRead, ...(notifyMobile && run && this.#canNotifyMobile(run.descriptor.sessionId) ? { notifyMobile: true as const } : {}) };
+      if (run && this.#store.listRuns({ sessionId: run.sessionId, limit: 1 })[0]?.descriptor.id === runId) {
+        persistSessionTaskActivity(this.#store, run.sessionId, { runId, silent: state === "completed" && markHistoryRead });
+      }
+      return { suppressAttention, markHistoryRead, ...(notifyMobile && run && this.#canNotifyMobile(run.sessionId) ? { notifyMobile: true as const } : {}) };
     };
     if (state !== "completed") return finish(false, false);
-    if (override === "silent") return finish(true, true);
-    const schedule = this.#findScheduleForRun(runId);
-    if (override === "notify") {
+    if (notice === "silent") return finish(true, true);
+    if (notice === "notify") {
       let notifyMobile = false;
       if (schedule && schedule.sessionMode !== "fresh" && !isPartnerRoutineSchedule(schedule)) {
         try { notifyMobile = scheduleExtensionSnapshot(schedule.executionSnapshot).notify.desktop; }
@@ -75,29 +106,37 @@ export class ScheduleRunNotificationController {
   }
 
   hasOverride(runId: string): boolean {
-    return this.#overrides.has(runId);
+    return this.#store.findSetting("service", NOTIFY_SCOPE, runId) !== undefined;
   }
 
-  #resolveActiveScheduleRun(input: {
-    readonly sessionId: string;
-    readonly targetId: string;
-    readonly runId?: string;
-  }): { readonly runId: string; readonly scheduleId: string } {
-    const active = input.runId === undefined
-      ? this.#listActiveRuns(input.sessionId)
-      : [this.#store.findRun(input.runId)].flatMap((run) =>
-          run !== undefined && run.descriptor.sessionId === input.sessionId && activeRunState(run.descriptor.state)
-            ? [run]
-            : []);
-    const candidates = active.flatMap((run) => {
-      const schedule = this.#findScheduleForRun(run.descriptor.id, input.targetId, input.sessionId);
-      return schedule === undefined ? [] : [{ runId: run.descriptor.id, scheduleId: schedule.id }];
-    });
-    if (candidates.length === 0) throw new Error("In-flight schedule run was not found for the current task.");
-    if (candidates.length > 1 && input.runId === undefined) {
-      throw new Error("Current task has more than one in-flight schedule run; provide runId.");
+  #resolveActiveScheduleRun(input: NotificationRequest): { readonly runId: string; readonly scheduleId: string } {
+    const proof = input.inputQueueItem;
+    const missing = () => new Error("The caller does not own this in-flight Schedule run.");
+    if (!proof || (input.runId !== undefined && input.runId !== proof.runId)) throw missing();
+    const session = this.#store.getSession(input.sessionId).descriptor;
+    const target = this.#store.getTarget(session.targetId);
+    const run = this.#store.findRun(proof.runId)?.descriptor;
+    const queue = this.#store.findQueueItemByRunId(input.sessionId, proof.runId);
+    const attempt = this.#store.getAttempt(proof.attemptId).descriptor;
+    const schedule = this.#findScheduleForRun(proof.runId, input.targetId, session.id);
+    if (session.targetId !== input.targetId || session.binding.generation !== input.generation || session.archived || session.deletedAt !== undefined
+      || !target.descriptor.trusted || isTargetDeleted(target) || run?.sessionId !== session.id || run.source !== "schedule"
+      || !["running", "waiting", "retrying"].includes(run.state) || run.activeAttemptId !== proof.attemptId
+      || queue?.id !== proof.id || queue.attemptId !== proof.attemptId || !["dispatching", "backend_accepted"].includes(queue.state)
+      || attempt.runId !== proof.runId || attempt.generation !== input.generation || attempt.endedAt !== undefined
+      || attempt.backendInstanceGeneration !== this.#store.getBackend(session.backendId).descriptor.instanceGeneration
+      || queue.backendInstanceGeneration !== attempt.backendInstanceGeneration || !schedule
+      || isPartnerRoutineSchedule(schedule) !== (input.partnerRoutine === true)) {
+      throw missing();
     }
-    return candidates[0]!;
+    return { runId: proof.runId, scheduleId: schedule.id };
+  }
+
+  #notice(value: unknown, sessionId: string, scheduleId: string): NotificationOverride["notice"] | undefined {
+    if (typeof value !== "object" || value === null || !("sessionId" in value) || value.sessionId !== sessionId
+      || !("scheduleId" in value) || value.scheduleId !== scheduleId || !("notice" in value)) return undefined;
+    if (value.notice === "notify") return "notify";
+    if (value.notice === "silent" && "lifetime" in value && value.lifetime === this.#lifetime) return "silent";
   }
 
   #findScheduleForRun(runId: string, targetId?: string, sessionId?: string): ScheduleRecord | undefined {
@@ -108,22 +147,4 @@ export class ScheduleRunNotificationController {
     return schedule;
   }
 
-  #listActiveRuns(sessionId: string): ReturnType<OperationalStore["listRuns"]> {
-    const runs: ReturnType<OperationalStore["listRuns"]> = [];
-    for (;;) {
-      const page = this.#store.listRuns({
-        sessionId,
-        activeOnly: true,
-        limit: ACTIVE_RUN_SCAN_PAGE_SIZE,
-        offset: runs.length
-      });
-      runs.push(...page);
-      if (page.length < ACTIVE_RUN_SCAN_PAGE_SIZE) return runs;
-    }
-  }
-}
-
-function activeRunState(state: string): boolean {
-  return state === "queued" || state === "running" || state === "waiting" ||
-    state === "retrying" || state === "dispatch_unknown";
 }

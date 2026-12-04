@@ -2177,7 +2177,6 @@ export async function createOrchestratorApplication(
       return JSON.stringify(resources.map(resource => [resource.id, resource.versionNumber.toString(), resource.discoveredRevision,
         resource.state, resource.enabled, resource.approvedAt ?? null]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
     },
-    scheduleRunNotifications,
     worktrees: sessionWorktrees,
     usageOwnerId: serverId,
     usageMoneyKind: (backendId, providerId, modelId) => providerUsageMoneyKind(

@@ -10410,7 +10410,12 @@ describe("SessionHost", () => {
     let connections!: ConnectionManager;
     class ScheduleAdapter extends FakeBackendAdapter {
       override async send(input: PromptInput, context: AdapterContext): Promise<void> {
-        if (input.text !== "default silence") notifications.notify({ sessionId: context.sessionId, targetId: context.target.id });
+        if (input.text !== "default silence") {
+          const run = fixture.store.listRuns({ sessionId: context.sessionId, states: ["running"], limit: 1 })[0]!.descriptor;
+          const queue = fixture.store.findQueueItemByRunId(context.sessionId, run.id)!;
+          notifications.notify({ sessionId: context.sessionId, targetId: context.target.id, generation: context.generation,
+            inputQueueItem: { id: queue.id, runId: run.id, attemptId: run.activeAttemptId! } });
+        }
         return super.send(input, context);
       }
     }
@@ -19144,10 +19149,8 @@ async function createFixture(
   const artifacts = new ArtifactStore({ rootDirectory: join(directory, "artifacts"), repository, ingestRoots: [directory] });
   await artifacts.initialize();
   const { additionalAdapters = [], createScheduleRunNotifications, ...sessionHostOptions } = hostOptions;
-  const host = new SessionHost(store, artifacts, [adapter, ...additionalAdapters], {
-    ...sessionHostOptions,
-    ...(createScheduleRunNotifications === undefined ? {} : { scheduleRunNotifications: createScheduleRunNotifications(store) })
-  });
+  createScheduleRunNotifications?.(store);
+  const host = new SessionHost(store, artifacts, [adapter, ...additionalAdapters], sessionHostOptions);
   await host.initialize();
   await host.registerTarget({
     id: "target-one",

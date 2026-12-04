@@ -631,43 +631,52 @@ describe("SchedulerToolBridgeProvider", () => {
     })) as Record<string, unknown>;
     const scheduleId = String(created["id"]);
 
-    store.createRun({
-      id: "run-live-1",
-      sessionId: "session-a",
-      source: "schedule",
-      state: "running",
-      createdAt: NOW,
-      startedAt: NOW
-    });
-    store.recordScheduleRun(scheduleId, "run-live-1", "running", undefined, NOW);
-    expect(resultData(await call(provider, "schedule_notify_current_run", {}))).toEqual({
+    const startRun = (runId: string, start = true): BridgeToolCallContext => {
+      const sessionId = "session-a", attemptId = `${runId}-attempt`, queueItemId = `${runId}-input`;
+      const operationId = `${runId}-operation`;
+      store.runOperation({ id: operationId, kind: "schedule_test_input", body: { runId } }, tx => {
+        tx.createRun({ id: runId, sessionId, source: "schedule", state: "queued", createdAt: NOW });
+        tx.createAttempt({ id: attemptId, runId, ordinal: 1, generation: 7, startedAt: NOW });
+        tx.enqueueQueueItem({ id: queueItemId, sessionId, runId, attemptId, operationId, disposition: "prompt",
+          body: { text: "Scheduled input", images: [], files: [], mentions: [], disposition: "prompt" } });
+        tx.recordScheduleRun(scheduleId, runId, "queued", undefined, NOW);
+        if (start) {
+          expect(tx.claimNextQueueItem({ sessionId, backendInstanceGeneration: 0 })?.id).toBe(queueItemId);
+          tx.updateRunState({ runId, state: "running", activeAttemptId: attemptId, traceId: `start:${runId}` });
+        }
+        return { runId };
+      });
+      return { ...context(sessionId, "target-a"), inputQueueItem: { id: queueItemId, runId, attemptId } };
+    };
+    const original = startRun("run-live-1"), queued = startRun("run-queued", false);
+    expect(errorData(await call(provider, "schedule_notify_current_run", {}))).toMatchObject({ errorCode: "NOT_FOUND" });
+    expect(errorData(await call(provider, "schedule_notify_current_run", {}, queued))).toMatchObject({ errorCode: "NOT_FOUND" });
+    expect(errorData(await call(provider, "schedule_silence_current_run", { runId: "run-queued" }, original))).toMatchObject({ errorCode: "NOT_FOUND" });
+    expect(resultData(await call(provider, "schedule_notify_current_run", {}, original))).toEqual({
       notified: true,
       runId: "run-live-1"
     });
-    expect(runNotifications.settle("run-live-1", "completed")).toEqual({
-      suppressAttention: true,
-      markHistoryRead: false,
-      notifyMobile: true
-    });
+    const restarted = new ScheduleRunNotificationController(store);
+    expect(restarted.hasOverride("run-live-1")).toBe(true);
+    expect(() => store.transaction(tx => {
+      tx.updateRunState({ runId: "run-live-1", state: "completed", traceId: "test:rolled-back" });
+      throw new Error("Abort terminal transaction");
+    })).toThrow("Abort terminal transaction");
+    expect(restarted.hasOverride("run-live-1")).toBe(true);
     store.updateRunState({ runId: "run-live-1", state: "completed", traceId: "test:completed:1" });
+    expect(store.findScheduleRunByRunId("run-live-1")?.readAt).toBeUndefined();
+    expect(restarted.hasOverride("run-live-1")).toBe(false);
+    store.cancelQueueItem({ queueItemId: queued.inputQueueItem!.id, traceId: "cancel-queued" });
 
-    store.createRun({
-      id: "run-live-2",
-      sessionId: "session-a",
-      source: "schedule",
-      state: "running",
-      createdAt: NOW + 1,
-      startedAt: NOW + 1
-    });
-    store.recordScheduleRun(scheduleId, "run-live-2", "running", undefined, NOW + 1);
-    expect(resultData(await call(provider, "schedule_silence_current_run", { runId: "run-live-2" }))).toEqual({
+    const second = startRun("run-live-2");
+    const liveProvider = new SchedulerToolBridgeProvider({ store, coordinator: () => undefined, hookScripts: new ScheduleHookScriptInstaller(), runNotifications: restarted });
+    expect(resultData(await call(liveProvider, "schedule_silence_current_run", { runId: "run-live-2" }, second))).toEqual({
       silenced: true,
       runId: "run-live-2"
     });
-    expect(runNotifications.settle("run-live-2", "completed")).toEqual({
-      suppressAttention: true,
-      markHistoryRead: true
-    });
+    expect(runNotifications.hasOverride("run-live-2")).toBe(true);
+    store.updateRunState({ runId: "run-live-2", state: "aborted", traceId: "test:aborted:2" });
+    expect(restarted.hasOverride("run-live-2")).toBe(false);
     expect(errorData(await call(provider, "schedule_silence_current_run", { runId: "missing" })))
       .toMatchObject({ errorCode: "NOT_FOUND" });
   });
