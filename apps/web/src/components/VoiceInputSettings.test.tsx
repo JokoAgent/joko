@@ -93,6 +93,13 @@ describe("VoiceInputSettings", () => {
     expect(container.textContent).toContain("Your text and choice remain on this device and will not be sent.");
     expect(update).toHaveBeenCalledTimes(1);
     await act(async () => setInput(field("Access token"), "private-token"));
+    const refreshed = { ...controller, state: { ...controller.state, snapshot: { ...controller.state.snapshot,
+      settings: { ...controller.state.snapshot.settings, voiceInput: structuredClone(controller.state.snapshot.settings.voiceInput) } } },
+      updateVoiceInputServiceSettings: (...args: Parameters<AppController["updateVoiceInputServiceSettings"]>) => controller.updateVoiceInputServiceSettings(...args),
+      testVoiceInputConnection: (...args: Parameters<AppController["testVoiceInputConnection"]>) => controller.testVoiceInputConnection(...args) };
+    await act(async () => root.render(<VoiceInputSettings controller={refreshed} t={(key, values) => translate("en", key, values)} />));
+    expect(field("Access token").value).toBe("private-token");
+    expect(controller.getVoiceInputCapabilities).toHaveBeenCalledOnce();
     await act(async () => button("Save transcription service").click());
     const saveSignal = update.mock.calls[1]![1] as AbortSignal;
     expect(update.mock.calls[1]![0]).toMatchObject({ sauc: expect.objectContaining({ authentication: "accessToken", appId: "public-app" }), secret: "private-token" });

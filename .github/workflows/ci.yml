@@ -144,6 +144,7 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.partner-source.test.tsx src/partner-sources.test.ts src/gateway.partner.test.ts src/input-handoff-gateway.test.ts src/partner-network-entry-journal.test.ts src/builtin-skill-intent.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Inspector.git-push.test.tsx src/components/QueueStrip.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ToolsPage.extensions.test.tsx src/components/ExtensionSourceDialog.test.tsx src/components/ExtensionNetworkSection.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/VoiceInputSettings.test.tsx src/components/MessagingSettings.test.tsx
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/menu-bar.test.ts test/native-menu-bar-build.test.ts test/device-boolean-settings.test.ts test/keep-awake-settings-coordinator.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-skill-migration.test.ts src/setup-extension-migration.test.ts src/setup-extension-git.test.ts src/components/SkillMarketTools.test.tsx src/gateway.skill.test.ts
       - name: Verify settings and configuration receipts on two paired nodes

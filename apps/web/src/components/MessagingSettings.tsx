@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type JSX } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type JSX } from "react";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
 import { PartnerMessagingPanel } from './PartnerMessagingPanel.js';
 import { channelLabel } from "../messaging-channel-label.js";
@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 
 import type { AppController } from "../controller.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import type {
   AppSnapshot,
   DingTalkMessagingConfigurationView,
@@ -87,7 +88,7 @@ type MessagingDialog =
   | { readonly kind: "configuration"; readonly connectionId: string; readonly baseline: MessagingConnectionView;
       readonly readOwner: AppController["getMessagingSettings"] }
   | { readonly kind: "clear"; readonly connectionId: string }
-  | { readonly kind: "wechatAuthorization"; readonly connectionId: string }
+  | { readonly kind: "wechatAuthorization"; readonly connectionId: string; readonly ownerKey: string }
   | { readonly kind: "route"; readonly connectionId?: string };
 
 interface MessagingTestMessage {
@@ -102,6 +103,9 @@ export function MessagingSettings({ controller, snapshot, t }: {
 }): JSX.Element {
   const ownerKey = JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId,
     controller.state.activeProfile?.deviceId, controller.state.activeProfile?.endpointPublicKey]);
+  const weChatOwner = authenticatedConnectionKey(controller.state);
+  const weChatOwnerRef = useRef(weChatOwner);
+  weChatOwnerRef.current = weChatOwner;
   const getMessagingSettings = controller.getMessagingSettings;
   const [settings, setSettings] = useState<MessagingSettingsView>();
   const [loading, setLoading] = useState(true);
@@ -109,6 +113,9 @@ export function MessagingSettings({ controller, snapshot, t }: {
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState<string>();
   const [dialog, setDialog] = useState<MessagingDialog>();
+  useLayoutEffect(() => {
+    setDialog(current => current?.kind === "wechatAuthorization" && current.ownerKey !== weChatOwner ? undefined : current);
+  }, [weChatOwner]);
   const [testResults, setTestResults] = useState<Readonly<Record<string, MessagingTestMessage>>>({});
   const reloadRef = useRef<() => Promise<void>>(async () => undefined);
 
@@ -224,10 +231,11 @@ export function MessagingSettings({ controller, snapshot, t }: {
     capability.channel === "imessage" && capability.available) === true;
 
   const createWeChatConnection = async (): Promise<void> => {
+    if (weChatOwner === undefined) return;
     const connection = await run("create:wechat", () => controller.createWeChatMessagingConnection());
-    if (connection === undefined) return;
+    if (connection === undefined || weChatOwnerRef.current !== weChatOwner) return;
     replaceConnection(connection);
-    setDialog({ kind: "wechatAuthorization", connectionId: connection.id });
+    setDialog({ kind: "wechatAuthorization", connectionId: connection.id, ownerKey: weChatOwner });
   };
 
   const saveIMessageConfiguration = async (
@@ -786,7 +794,9 @@ export function MessagingSettings({ controller, snapshot, t }: {
                   <Settings2 aria-hidden="true" />{t("messaging.configure")}
                 </Button>}
                 {connection.channel === "wechat"
-                  ? <Button tone="secondary" disabled={pending} onClick={() => setDialog({ kind: "wechatAuthorization", connectionId: connection.id })}>
+                  ? <Button tone="secondary" disabled={pending || weChatOwner === undefined} onClick={() => {
+                    if (weChatOwner !== undefined) setDialog({ kind: "wechatAuthorization", connectionId: connection.id, ownerKey: weChatOwner });
+                  }}>
                       <KeyRound aria-hidden="true" />{t(connection.credentialConfigured ? "messaging.wechatReauthorize" : "messaging.wechatAuthorize")}
                     </Button>
                   : <Button tone="secondary" disabled={pending} onClick={() => setDialog({ kind: "credential", connectionId: connection.id })}>
@@ -825,8 +835,8 @@ export function MessagingSettings({ controller, snapshot, t }: {
         t={t} onClose={() => setDialog(undefined)}
         onSubmit={(ownerAddress, configuration) => { void saveIMessageConfiguration(ownerAddress, configuration, connectionForDialog); }}
       />}
-    {connectionForDialog !== undefined && connectionForDialog.channel === "wechat" && dialog?.kind === "wechatAuthorization" && <WeChatAuthorizationDialog
-      key={`${ownerKey}:${connectionForDialog.id}`}
+    {connectionForDialog !== undefined && connectionForDialog.channel === "wechat" && dialog?.kind === "wechatAuthorization" && dialog.ownerKey === weChatOwner && <WeChatAuthorizationDialog
+      key={JSON.stringify([weChatOwner, connectionForDialog.id])}
       connection={connectionForDialog}
       controller={controller}
       t={t}
@@ -1077,7 +1087,8 @@ function WeChatAuthorizationDialog({ connection, controller, t, onConnection, on
 }): JSX.Element {
   const originalGeneration = useRef(connection.generation);
   const originalCredentialConfigured = useRef(connection.credentialConfigured);
-  const started = useRef(false);
+  const latest = useRef({ controller, t, onConnection, onClose });
+  latest.current = { controller, t, onConnection, onClose };
   const cancelling = useRef(false);
   const actionAbort = useRef<AbortController | undefined>(undefined);
   const [attempt, setAttempt] = useState<WeChatAuthorizationAttemptView>();
@@ -1093,16 +1104,17 @@ function WeChatAuthorizationDialog({ connection, controller, t, onConnection, on
     setError(undefined);
     setAttempt(undefined);
     try {
-      const settings = await controller.getMessagingSettings(signal);
-      const latest = settings.connections.find((value) => value.id === connection.id);
-      if (latest === undefined || latest.channel !== "wechat" || latest.generation !== originalGeneration.current
-        || latest.credentialConfigured !== originalCredentialConfigured.current) {
+      const settings = await latest.current.controller.getMessagingSettings(signal);
+      if (signal.aborted) return;
+      const current = settings.connections.find((value) => value.id === connection.id);
+      if (current === undefined || current.channel !== "wechat" || current.generation !== originalGeneration.current
+        || current.credentialConfigured !== originalCredentialConfigured.current) {
         throw new Error(t("messaging.connectionChanged"));
       }
-      const next = await controller.beginWeChatAuthorization(latest.id, latest.revision, latest.generation, signal);
+      const next = await latest.current.controller.beginWeChatAuthorization(current.id, current.revision, current.generation, signal);
       if (signal.aborted) return;
       setAttempt(next);
-      if (next.connection !== undefined) onConnection(next.connection);
+      if (next.connection !== undefined) latest.current.onConnection(next.connection);
     } catch (reason) {
       if (!signal.aborted) setError(errorMessage(reason, t("messaging.wechatAuthorizationFailed")));
     } finally {
@@ -1110,13 +1122,11 @@ function WeChatAuthorizationDialog({ connection, controller, t, onConnection, on
     }
   };
 
-  useEffect(() => {
-    if (started.current) return;
-    started.current = true;
+  useLayoutEffect(() => {
     const abort = new AbortController();
     actionAbort.current = abort;
-    void begin(abort.signal);
-    return () => abort.abort();
+    queueMicrotask(() => { if (!abort.signal.aborted) void begin(abort.signal); });
+    return () => actionAbort.current?.abort();
   }, []);
 
   useEffect(() => {
@@ -1125,16 +1135,16 @@ function WeChatAuthorizationDialog({ connection, controller, t, onConnection, on
     const abort = new AbortController();
     const timer = window.setTimeout(() => { void (async () => {
       try {
-        const next = await controller.getWeChatAuthorization(attempt, abort.signal);
-        if (abort.signal.aborted) return;
+        const next = await latest.current.controller.getWeChatAuthorization(attempt, abort.signal);
+        if (abort.signal.aborted || cancelling.current) return;
         setAttempt(next);
-        if (next.connection !== undefined) onConnection(next.connection);
+        if (next.connection !== undefined) latest.current.onConnection(next.connection);
       } catch (reason) {
-        if (!abort.signal.aborted) setError(errorMessage(reason, t("messaging.wechatPollFailed")));
+        if (!abort.signal.aborted && !cancelling.current) setError(errorMessage(reason, latest.current.t("messaging.wechatPollFailed")));
       }
     })(); }, 1_500);
     return () => { window.clearTimeout(timer); abort.abort(); };
-  }, [attempt, busy, controller, error, pollRetry]);
+  }, [attempt, busy, error, pollRetry]);
 
   useEffect(() => {
     if (attempt?.status === "verificationRequired") codeFocus.current?.focus();
@@ -1159,7 +1169,7 @@ function WeChatAuthorizationDialog({ connection, controller, t, onConnection, on
       const next = await controller.submitWeChatVerificationCode(attempt, code, abort.signal);
       if (abort.signal.aborted) return;
       setAttempt(next);
-      if (next.connection !== undefined) onConnection(next.connection);
+      if (next.connection !== undefined) latest.current.onConnection(next.connection);
     } catch (reason) {
       if (!abort.signal.aborted) setError(errorMessage(reason, t("messaging.wechatVerificationFailed")));
     } finally {
@@ -1176,12 +1186,15 @@ function WeChatAuthorizationDialog({ connection, controller, t, onConnection, on
       return;
     }
     cancelling.current = true;
+    const abort = new AbortController();
+    actionAbort.current = abort;
     setBusy(true);
     setError(undefined);
     try {
-      await controller.cancelWeChatAuthorization(attempt);
-      onClose();
+      await controller.cancelWeChatAuthorization(attempt, abort.signal);
+      if (!abort.signal.aborted) latest.current.onClose();
     } catch (reason) {
+      if (abort.signal.aborted) return;
       setError(errorMessage(reason, t("messaging.wechatCancelFailed")));
       setBusy(false);
       cancelling.current = false;
