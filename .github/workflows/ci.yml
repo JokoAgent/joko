@@ -613,6 +613,7 @@ jobs:
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/transport.test.ts src/runtime-process.test.ts src/jsonl.test.ts src/interactions.test.ts src/managed-subagent-observer.test.ts src/managed-subagent-source.test.ts src/bridge.test.ts
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'enforces explicit model eligibility'
           pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/trust.test.ts src/channel.test.ts
+          pnpm --filter @joko/outbound-network test
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/provider-sharing-store.test.ts
       - name: Verify the original hosted tool scope is released after cancellation
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
