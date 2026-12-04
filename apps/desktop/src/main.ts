@@ -8181,7 +8181,7 @@ async function requestDesktopStartupRelaunch(): Promise<DesktopUpdateRelaunchRes
 
 async function probeDesktopBetaUpdateChannel(): Promise<boolean> {
   if (!app.isPackaged) return true;
-  const feedUrl = desktopUpdateBetaFeedUrl;
+  const feedUrl = desktopUpdateFeeds.beta;
   if (feedUrl === undefined) return false;
   return await fetchDesktopUpdateManifestVersion({
     feedUrl,
@@ -8207,7 +8207,7 @@ async function writeDesktopUpdateChannelSettings(
     const settings = await operation(store);
     broadcastDesktopUpdateChannelSettings(settings);
     if (settings.enableBeta !== previous.enableBeta) {
-      const feedUrl = settings.enableBeta ? desktopUpdateBetaFeedUrl : desktopUpdateReleaseFeedUrl;
+      const feedUrl = settings.enableBeta ? desktopUpdateFeeds.beta : desktopUpdateFeeds.release;
       if (feedUrl !== undefined) await service.changeFeed(feedUrl);
       service.startBackgroundPolling();
     }
@@ -10624,7 +10624,7 @@ function registerIpc(): void {
       throw new TypeError("Desktop beta-channel settings require one exact boolean object.");
     }
     const enableBeta = (parameters[0] as { readonly enableBeta: boolean }).enableBeta;
-    if (app.isPackaged && (enableBeta ? desktopUpdateBetaFeedUrl : desktopUpdateReleaseFeedUrl) === undefined) {
+    if (app.isPackaged && (enableBeta ? desktopUpdateFeeds.beta : desktopUpdateFeeds.release) === undefined) {
       throw new Error("The selected Desktop update channel is not configured.");
     }
     return writeDesktopUpdateChannelSettings((store) => store.setEnableBeta(enableBeta));
@@ -10632,7 +10632,7 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.updateChannelSettingsReset, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
     if (parameters.length !== 0) throw new TypeError("Desktop update channel settings reset does not accept parameters.");
-    if (app.isPackaged && desktopUpdateReleaseFeedUrl === undefined) {
+    if (app.isPackaged && desktopUpdateFeeds.release === undefined) {
       throw new Error("The release Desktop update channel is not configured.");
     }
     return writeDesktopUpdateChannelSettings((store) => store.reset());
