@@ -267,8 +267,9 @@ describe("mounted Partner collaboration product chain", () => {
         if (lock === "Web Locks") {
           await copy.evaluate(node => (node as HTMLButtonElement).blur());
           await peer.setViewportSize({ width: 390, height: 900 });
-          const navigation = peer.locator("button.panel-scrim--navigation");
-          if (await navigation.isVisible()) await navigation.tap();
+          const navigation = peer.locator(".sidebar.is-open");
+          if (await navigation.count()) await navigation.getByRole("button", { name: "Close navigation", exact: true }).tap();
+          await navigation.waitFor({ state: "detached" });
           expect(await peer.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
           expect(await actions(peer).evaluate(node => getComputedStyle(node).opacity)).toBe("1");
           const createThread = actions(peer).getByRole("button", { name: "Create thread", exact: true });
