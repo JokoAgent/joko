@@ -5220,6 +5220,7 @@ export class PiBackendAdapter implements
     const releaseUnpublished = (): void => {
       this.#releaseManagedGenerationLease(generationLease);
     };
+    let cleanupPreparation: (() => Promise<void>) | undefined;
     const { catalog, bridgePath: generationBridgePath, subagentPath: generationSubagentPath, silentEncryptedRetryPath,
       requestOptionRecoveryPath, managedResources } = await this.#initialize(managedGeneration).catch((error) => {
       releaseUnpublished();
@@ -5264,14 +5265,23 @@ export class PiBackendAdapter implements
     const runtimeRoot = join(agentHome, "runtime");
     const runtimeAgentHomePath = join(runtimeDirectory, "agent-home");
     await this.#prepareRuntimeDirectory(agentHome, runtimeDirectory);
+    const stagedWrites: Promise<unknown>[] = [];
+    let releaseStagedSkills: (() => Promise<void>) | undefined;
+    cleanupPreparation = async () => {
+      await Promise.allSettled(stagedWrites);
+      try { await releaseStagedSkills?.(); }
+      finally { await this.#removeRuntimeDirectory(runtimeRoot, runtimeDirectory); }
+    };
     const sshLaunch = context.target.remoteWorkspace?.kind === "ssh";
     const configuredBundle = sshLaunch && this.#command !== process.execPath
       ? await resolvePublishedPiBundleRoot(this.#command) : undefined;
     // The SSH runtime owns its policy bridge and relative support files as one tree.
-    const [bridgePath, subagentPath] = await Promise.all([
-      sshLaunch ? provisionManagedBridge(runtimeDirectory) : generationBridgePath,
-      sshLaunch && managedSubagentToolsEnabled ? provisionManagedSubagent(runtimeDirectory) : generationSubagentPath
-    ]);
+    const bridgeWrites = [
+      sshLaunch ? provisionManagedBridge(runtimeDirectory) : Promise.resolve(generationBridgePath),
+      sshLaunch && managedSubagentToolsEnabled ? provisionManagedSubagent(runtimeDirectory) : Promise.resolve(generationSubagentPath)
+    ] as const;
+    stagedWrites.push(...bridgeWrites);
+    const [bridgePath, subagentPath] = await Promise.all(bridgeWrites);
     const sessionKey = stableSessionKey(context.sessionId);
     const spawnIdentity = stableSpawnIdentity(agentHome, this.#sessionStore.sessionsRoot, sessionKey, context.generation);
     const ownerPath = join(runtimeDirectory, RUNTIME_OWNER_FILE);
@@ -5327,10 +5337,7 @@ export class PiBackendAdapter implements
       const excluded = await options.resolveProjectExtensionExclusions?.(context);
       if (excluded?.length) mergedResources = { ...mergedResources, excludedExtensions: [...(mergedResources.excludedExtensions ?? []), ...excluded] };
     }
-    const [managedResourceSnapshot, projectResourceSnapshot] = profile.runtimePolicy === "review_read_only" || hosted?.trust === "guest" ? [
-      { extensionPaths: [], skillPaths: [], promptTemplatePaths: [], resources: [] },
-      { skillPaths: [], resources: [] }
-    ] : await Promise.all([
+    const resourceWrites = profile.runtimePolicy === "review_read_only" || hosted?.trust === "guest" ? undefined : [
       snapshotManagedRuntimeResources({
         snapshot: nativeSkillsEnabled ? { ...mergedResources, skills: [], resources: mergedResources.resources.filter(resource => resource.kind !== "skill") } : mergedResources,
         destinationRoot: join(runtimeDirectory, "resources", "managed"),
@@ -5347,7 +5354,12 @@ export class PiBackendAdapter implements
             maxBytes: options.projectResourceMaxBytes
           })
         : Promise.resolve({ skillPaths: [], resources: [] })
-    ]).catch((error) => {
+    ] as const;
+    if (resourceWrites) stagedWrites.push(...resourceWrites);
+    const [managedResourceSnapshot, projectResourceSnapshot] = resourceWrites === undefined ? [
+      { extensionPaths: [], skillPaths: [], promptTemplatePaths: [], resources: [] },
+      { skillPaths: [], resources: [] }
+    ] : await Promise.all(resourceWrites).catch((error) => {
       throw asPiError(error, {
         code: "PI_RESOURCE_SNAPSHOT_FAILED",
         phase: "resource",
@@ -5363,6 +5375,7 @@ export class PiBackendAdapter implements
     const nativeSkills = nativeSkillSeeds === undefined ? undefined : await snapshotNativeSkills(
       explicitPeerSkills ? nativeSkillSeeds.map(({ resource, sourcePath, assertCurrent }) => ({ resource, sourcePath, assertCurrent })) : nativeSkillSeeds,
       context.signal, join(runtimeDirectory, "resources", "native"), nativeSkillPolicy);
+    if (nativeSkills) releaseStagedSkills = () => nativeSkills.dispose();
 
     const compactionMemoryEnabled = !hosted && options.isCompactionMemoryEnabled?.(context) === true;
     const mcpBridge = profile.runtimePolicy === "review_read_only"
@@ -5549,6 +5562,7 @@ export class PiBackendAdapter implements
     let transport: PiRpcTransport | undefined;
     let acquiredManagedDurableStore: PiManagedDurableStore | undefined;
     let redactValues: string[] = [...proxySecrets.values, ...(hosted ? [hosted.channel.bearer] : [])];
+    cleanupPreparation = undefined;
     try {
       preparedAgentHome = await this.#prepareRuntimeAgentHome(
         runtimeDirectory,
@@ -5829,8 +5843,13 @@ export class PiBackendAdapter implements
       }, redactValues);
     }
     } catch (error) {
-      if (![...this.#runtimes.values()].some((runtime) => runtime.generationLease === generationLease)) {
-        releaseUnpublished();
+      try { await cleanupPreparation?.(); }
+      catch (cleanup) {
+        throw piError("PI_RUNTIME_START_CLEANUP_FAILED", "Pi startup staging could not be fully retired", "shutdown", {
+          retryable: true, stateMayHaveChanged: true, cause: new AggregateError([error, cleanup], "Pi startup staging and cleanup failed")
+        });
+      } finally {
+        if (![...this.#runtimes.values()].some((runtime) => runtime.generationLease === generationLease)) releaseUnpublished();
       }
       throw error;
     }

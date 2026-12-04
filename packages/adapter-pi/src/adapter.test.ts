@@ -1678,6 +1678,31 @@ describe("PiBackendAdapter", () => {
     } finally { await adapter.dispose(); await rm(root, { recursive: true, force: true }); }
   });
 
+  it("removes Pi staging after prelaunch authority fails and permits the same Session to retry", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-pi-create-staging-"));
+    const workspace = join(root, "workspace"), agentHome = join(root, "agent-home");
+    await mkdir(workspace); await mkdir(agentHome);
+    let refuseBridge = true;
+    const startProcess = vi.fn((spec: PiProcessSpec) => new ScriptedPiProcess(spec) as unknown as PiProcessHandle);
+    const adapter = createPiAdapter({ agentHome, sessionRoot: agentHome, versionProbe: async () => "pi 99.1.0",
+      processFactory: startProcess, resolveMcpBridge: async () => {
+        if (refuseBridge) throw new Error("Unavailable fixture bridge");
+        return undefined;
+      } });
+    const target: TargetDescriptor = { id: "create-target", backendId: "pi", displayName: "Create task", workspaceRoot: workspace, managed: true, trusted: true };
+    const context = makeContext(target, []);
+    const input = { target, fastMode: false, permissionMode: "ask" } as const;
+    try {
+      await expect(adapter.createSession(input, context)).rejects.toThrow("Unavailable fixture bridge");
+      expect(startProcess).not.toHaveBeenCalled();
+      expect(await readdir(join(agentHome, "runtime"))).toEqual([]);
+      refuseBridge = false;
+      const binding = await adapter.createSession(input, context);
+      expect(startProcess).toHaveBeenCalledOnce();
+      await adapter.closeSession(binding, { ...context, binding });
+    } finally { await adapter.dispose(); await rm(root, { recursive: true, force: true }); }
+  });
+
   it("captures compaction memory for the runtime and keeps compaction best-effort", async () => {
     const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-memory-compaction-"));
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-memory-compaction-workspace-"));

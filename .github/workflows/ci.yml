@@ -534,7 +534,7 @@ jobs:
       - name: Check the published Pi launcher, paired Skills, and creation retirement
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
-        run: pnpm --filter @joko/adapter-pi exec vitest run src/adapter.test.ts -t 'keeps the configured npm symlink for the local probe and stages its published bundle for SSH|stages only selected Skills and their assets for an explicit paired Partner Home|retires the Pi process after creation rejects' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-launcher.log"
+        run: pnpm --filter @joko/adapter-pi exec vitest run src/adapter.test.ts -t 'keeps the configured npm symlink for the local probe and stages its published bundle for SSH|stages only selected Skills and their assets for an explicit paired Partner Home|retires the Pi process after creation rejects|removes Pi staging after prelaunch authority fails' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-launcher.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
