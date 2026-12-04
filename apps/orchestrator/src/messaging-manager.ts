@@ -2269,8 +2269,11 @@ export class MessagingManager {
     try {
       const card = interactionDeliveryPayload(delivery.payload);
       const pending = this.#store.getInteraction(card.interactionId);
+      const standaloneWeChatReply = connection.channel === "wechat" && conversation.partnerId === undefined
+        && pending.runId !== undefined
+        && this.#store.findMessagingInboundRequestByRunId(pending.runId)?.conversationId === conversation.id;
       if (imessage ? !this.#mayAnswerIMessageInteraction(connection, event, pending)
-        : !event.speaker.isOwner && connection.channel !== "wechat") {
+        : !event.speaker.isOwner && !standaloneWeChatReply) {
         outcomeCode = "unauthorized";
         notice = "Only the connection owner can answer this request.";
       } else if (
@@ -2648,6 +2651,7 @@ export class MessagingManager {
     }
     if (command === "/permission" || command.startsWith("/permission ")) {
       if (conversation.partnerId) return 'Partner channel writes and external actions require confirmation. Manage Partner settings in Joko.';
+      if (command !== "/permission" && !event.speaker.isOwner) return "Only the connected account can change this conversation's permissions.";
       return this.#changeWeChatPermission(conversation, command);
     }
     return "Unknown command. Send /help to see available commands.";
@@ -3157,13 +3161,9 @@ export class MessagingManager {
     const artifacts = request.artifactIds.map((artifactId) => this.#store.getArtifact(artifactId).blob);
     const origin = this.#partnerRuntime?.origin(activeConversation, event, request.id);
     const configuration = decodeSupportedConnection(connection);
-    const overrides: TurnExecutionOverrides | undefined = origin || connection.channel === "imessage" && !event.speaker.isOwner
-      ? { permissionMode: 'ask' }
-      : activeConversation.conversationKind === "direct"
-      ? undefined
-      : !event.speaker.isOwner
-        ? { permissionMode: "ask" }
-        : undefined;
+    const externalSenderNeedsAsk = !event.speaker.isOwner && (activeConversation.conversationKind !== "direct"
+      || connection.channel === "imessage" || connection.channel === "wechat");
+    const overrides: TurnExecutionOverrides | undefined = origin || externalSenderNeedsAsk ? { permissionMode: "ask" } : undefined;
     const quote = transport.channel === "telegram" && !event.protectedContent && event.telegramReplyParts !== undefined
       ? await this.#stageTelegramReplyAttachments(connection, transport, activeConversation, event.telegramReplyParts, unsupported, signal)
       : undefined;

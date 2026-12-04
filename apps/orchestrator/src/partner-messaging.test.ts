@@ -70,8 +70,11 @@ async function fixture() {
 describe('Partner message routing', () => {
   it('forces confirmation for writes hidden by dispatch wrappers and keeps known reads in the original policy', () => {
     expect(messageToolNeedsConfirmation('Read', {})).toBe(false);
-    expect(messageToolNeedsConfirmation('mcp__tools__call_tool', { name: 'Read', args: { path: 'notes.md' } })).toBe(false);
+    expect(messageToolNeedsConfirmation('call_tool', { name: 'Read', args: { path: 'notes.md' } })).toBe(false);
     expect(messageToolNeedsConfirmation('call_tool', { toolParams: { name: 'call_tool', args: { name: 'overwrite', args: { path: 'notes.md' } } } })).toBe(true);
+    expect(messageToolNeedsConfirmation('mcp__tools__call_tool', { name: 'Read', args: {} })).toBe(true);
+    expect(messageToolNeedsConfirmation('mcp__example__read', {})).toBe(true);
+    expect(messageToolNeedsConfirmation('overwrite', { toolParams: { name: 'Read' } })).toBe(true);
     expect(messageToolNeedsConfirmation('mcp__browser__navigate', {})).toBe(true);
     expect(messageToolNeedsConfirmation('schedule_resume', {})).toBe(true);
   });
