@@ -16,6 +16,7 @@ interface TaskActivityAuthority {
 }
 interface View {
   readonly authority: Authority;
+  readonly deviceId: string;
   readonly sessions: Set<string>;
   readonly detach: () => void;
 }
@@ -26,6 +27,8 @@ export class TaskActivityRegistry {
   readonly #store: OperationalStore;
   readonly #authority: TaskActivityAuthority;
   readonly #views = new Map<symbol, View>();
+  readonly #connectionCounts = new Map<string, number>();
+  readonly #sessionViews = new Map<string, Set<symbol>>();
   readonly #listeners = new Set<() => void>();
   #detachStore?: () => void;
   #snapshot: TaskActivitySnapshot = Object.freeze({ revision: 0n, activeDevices: Object.freeze([]) });
@@ -42,19 +45,46 @@ export class TaskActivityRegistry {
     }
     for (const id of sessionIds) if (!this.#live(id)) throw new TaskActivityRequestError("unavailable", "The viewed task is unavailable.");
     if (this.#views.size >= 4096) throw new TaskActivityRequestError("capacity", "Task activity subscription capacity is exhausted.");
+    const connectionCount = this.#connectionCounts.get(current.id) ?? 0;
+    if (connectionCount >= 32) throw new TaskActivityRequestError("capacity", "This connection's task activity subscription capacity is exhausted.");
     const token = Symbol(), authority = { id: current.id, authKeyDigest: current.authKeyDigest };
     const release = () => {
-      const view = this.#views.get(token); if (!view) return;
-      this.#views.delete(token); view.detach(); this.#refresh();
+      if (this.#remove(token)) this.#refresh();
     };
     const detach = this.#authority.onRevoked(current.id, release);
-    this.#views.set(token, { authority, sessions: new Set(sessionIds), detach });
-    this.#refresh(); return release;
+    this.#views.set(token, { authority, deviceId: current.deviceId, sessions: new Set(sessionIds), detach });
+    this.#connectionCounts.set(current.id, connectionCount + 1);
+    for (const sessionId of sessionIds) {
+      const views = this.#sessionViews.get(sessionId) ?? new Set<symbol>();
+      views.add(token);
+      this.#sessionViews.set(sessionId, views);
+    }
+    try {
+      this.#detachStore ??= this.#store.subscribe(event => {
+        const { payload } = event;
+        if (payload.type === "device_changed" &&
+          [...this.#views.values()].some(view => view.deviceId === payload.device.id)) this.#refresh();
+        if (payload.type === "session_changed") this.#sessionChanged(event.sessionId);
+      });
+      this.#refresh();
+      return release;
+    } catch (error) {
+      this.#remove(token);
+      throw error;
+    }
   }
-  snapshot(): TaskActivitySnapshot { this.#refresh(); return this.#snapshot; }
+  snapshot(): TaskActivitySnapshot { return this.#snapshot; }
+  refreshConnection(connectionId: string): void {
+    if (this.#connectionCounts.has(connectionId)) this.#refresh();
+  }
   hasRemoteTaskView(sessionId: string): boolean {
-    for (const view of this.#views.values()) {
-      if (!view.sessions.has(sessionId)) continue;
+    const views = this.#sessionViews.get(sessionId);
+    if (!views || !this.#live(sessionId)) return false;
+    const checked = new Set<string>();
+    for (const token of views) {
+      const view = this.#views.get(token)!;
+      if (checked.has(view.authority.id)) continue;
+      checked.add(view.authority.id);
       try {
         this.#authority.current(view.authority);
         if (!this.#authority.local(view.authority)) return true;
@@ -64,34 +94,58 @@ export class TaskActivityRegistry {
   }
   subscribe(listener: () => void): () => void {
     this.#listeners.add(listener);
-    this.#detachStore ??= this.#store.subscribe(event => {
-      if (event.payload.type === "device_changed" || event.payload.type === "session_changed") this.#refresh();
-    });
-    return () => {
-      this.#listeners.delete(listener);
-      if (!this.#listeners.size) { this.#detachStore?.(); this.#detachStore = undefined; }
-    };
+    return () => { this.#listeners.delete(listener); };
   }
   #live(sessionId: string): boolean {
-    try { return this.#store.getSession(sessionId).descriptor.deletedAt === undefined; }
-    catch { return false; }
+    const session = this.#store.findSession(sessionId);
+    return session !== undefined && session.descriptor.deletedAt === undefined;
+  }
+  #sessionChanged(sessionId: string): void {
+    const views = this.#sessionViews.get(sessionId);
+    if (!views || this.#live(sessionId)) return;
+    this.#sessionViews.delete(sessionId);
+    for (const token of views) this.#views.get(token)?.sessions.delete(sessionId);
+    this.#refresh();
+  }
+  #remove(token: symbol): boolean {
+    const view = this.#views.get(token);
+    if (!view) return false;
+    this.#views.delete(token);
+    const remaining = this.#connectionCounts.get(view.authority.id)! - 1;
+    if (remaining > 0) this.#connectionCounts.set(view.authority.id, remaining);
+    else this.#connectionCounts.delete(view.authority.id);
+    for (const sessionId of view.sessions) {
+      const views = this.#sessionViews.get(sessionId)!;
+      views.delete(token);
+      if (!views.size) this.#sessionViews.delete(sessionId);
+    }
+    if (!this.#views.size) { this.#detachStore?.(); this.#detachStore = undefined; }
+    view.detach();
+    return true;
   }
   #refresh(): void {
     const devices = new Map<string, { readonly deviceId: string; readonly displayName: string }>();
+    const valid = new Map<string, boolean>();
     for (const [token, view] of this.#views) {
-      let connection: ConnectionRecord;
-      try { connection = this.#authority.current(view.authority); }
-      catch { this.#views.delete(token); view.detach(); continue; }
-      for (const id of view.sessions) if (!this.#live(id)) view.sessions.delete(id);
-      if (!view.sessions.size || this.#authority.local(view.authority)) continue;
-      const device = this.#store.getDevice(connection.deviceId);
-      if (device.state === "active") devices.set(device.id, Object.freeze({ deviceId: device.id, displayName: device.name }));
+      if (!view.sessions.size) continue;
+      const { id } = view.authority;
+      if (!valid.has(id)) {
+        try { this.#authority.current(view.authority); valid.set(id, true); }
+        catch { valid.set(id, false); }
+        if (valid.get(id) && !devices.has(view.deviceId) && !this.#authority.local(view.authority)) {
+          const device = this.#store.getDevice(view.deviceId);
+          if (device.state === "active") devices.set(device.id, Object.freeze({ deviceId: device.id, displayName: device.name }));
+        }
+      }
+      if (!valid.get(id)) this.#remove(token);
     }
     const activeDevices = [...devices.values()].sort((a, b) => a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : 0);
     const projection = JSON.stringify(activeDevices);
     if (projection === this.#projection) return;
     this.#projection = projection;
     this.#snapshot = Object.freeze({ revision: this.#snapshot.revision + 1n, activeDevices: Object.freeze(activeDevices) });
-    for (const listener of this.#listeners) listener();
+    for (const listener of this.#listeners) {
+      try { listener(); } catch { /* One observer must not block other streams. */ }
+    }
   }
 }

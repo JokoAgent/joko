@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OrchestratorApplication } from "./application.js";
 import { ConnectionManager } from "./connection-manager.js";
 import { createConnectServices } from "./connect-services.js";
+import { TaskActivityRegistry } from "./task-activity.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -105,5 +106,48 @@ describe("authenticated task-page activity", () => {
     f.store.updateSession("task-a", { deletedAt: 2_000 });
     await expect(read(["task-a"])).rejects.toMatchObject({ code: Code.NotFound });
     expect(f.connections.taskActivity.snapshot().activeDevices).toEqual([]);
+  });
+
+  it("shares one bounded refresh across observers and skips sessions without a view", () => {
+    const f = fixture();
+    const remotes = Array.from({ length: 8 }, (_, index) => f.pair(`remote-${index}`).connection);
+    const current = vi.fn(f.connections.fence.bind(f.connections));
+    const registry = new TaskActivityRegistry(f.store, { current, local: () => false,
+      onRevoked: f.connections.onRevoked.bind(f.connections) });
+    const listeners = remotes.flatMap(connection => Array.from({ length: 25 }, () => {
+      const release = registry.open(connection, ["task-a"]);
+      const observe = vi.fn(() => registry.snapshot());
+      cleanup.push(release, registry.subscribe(observe));
+      return observe;
+    }));
+    const findSession = vi.spyOn(f.store, "findSession");
+    current.mockClear();
+    f.store.updateSession("task-b", { title: "A different task" });
+    expect(findSession).not.toHaveBeenCalled();
+    expect(current).not.toHaveBeenCalled();
+    f.store.renameDevice(remotes[0]!.deviceId, "Renamed");
+    expect(current).toHaveBeenCalledTimes(remotes.length);
+    expect(findSession).not.toHaveBeenCalled();
+    const updated = registry.snapshot();
+    expect(updated.activeDevices[0]?.displayName).toBe("Renamed");
+    expect(listeners.every(listener => listener.mock.results[0]?.value === updated)).toBe(true);
+    f.store.updateSession("task-a", { deletedAt: 2_000 });
+    expect(findSession).toHaveBeenCalledTimes(1);
+    expect(registry.snapshot().activeDevices).toEqual([]);
+  });
+
+  it("removes a failed admission and never spends another connection's view capacity", () => {
+    const f = fixture(), remote = f.pair("remote").connection, other = f.pair("other").connection;
+    const detachOnFailure = vi.fn();
+    const onRevoked = vi.fn(f.connections.onRevoked.bind(f.connections)).mockReturnValueOnce(detachOnFailure);
+    const registry = new TaskActivityRegistry(f.store, { current: f.connections.fence.bind(f.connections),
+      local: vi.fn(() => false).mockImplementationOnce(() => { throw new Error("Unavailable projection"); }), onRevoked });
+    expect(() => registry.open(remote, ["task-a"])).toThrow("Unavailable projection");
+    expect(detachOnFailure).toHaveBeenCalledOnce();
+    const views = Array.from({ length: 32 }, () => registry.open(remote, ["task-a"]));
+    cleanup.push(...views);
+    expect(() => registry.open(remote, [])).toThrow(/capacity/u);
+    cleanup.push(registry.open(other, ["task-a"]));
+    expect(onRevoked).toHaveBeenCalledTimes(34);
   });
 });
