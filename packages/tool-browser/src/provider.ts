@@ -16,6 +16,7 @@ import {
 import { isWithin } from "@joko/core/policy";
 import { installHtmlSnapshot, isWorkspaceHtmlPreviewUrl, validateHtmlSnapshot, type BrowserHtmlSnapshot } from "./html-preview.js";
 import { BrowserProxyRequestGate, type BrowserProxyRequestGateHandle } from "./proxy-request-gate.js";
+import { compileBrowserRead, readVisiblePage } from "./read-expression.js";
 import { prepareBrowserUploadRoot, removeBrowserUploadSelection, stageBrowserUploadSelection,
   type BrowserUploadFileIdentity } from "./upload-staging.js";
 import {
@@ -2115,12 +2116,12 @@ export class BrowserProvider {
   ): Promise<unknown> {
     const fence = copyAgentFence(lease);
     const safePageId = validatePublicPageId(pageId);
-    const safeSource = validateEvaluateSource(source);
+    const plan = compileBrowserRead(validateBoundedString(source, "Browser evaluate source", MAXIMUM_EVALUATE_SOURCE_LENGTH));
     const safeTimeout = validateIntegerInRange(timeoutMs, "Browser evaluate timeout", 1, MAXIMUM_WAIT_MILLISECONDS);
     return this.withAgentControl(fence, async () => {
       const page = this.requirePageNow(safePageId);
       assertBrowserPageContentReadable(page);
-      const value = await withTimeout(page.evaluate(`(${safeSource})()`), safeTimeout, "Browser evaluate timed out.");
+      const value = await withTimeout(page.evaluate(readVisiblePage, plan), safeTimeout, "Browser evaluate timed out.");
       return boundedModelValue(value);
     });
   }
@@ -3975,20 +3976,6 @@ function selectorFromElementQuery(value: BrowserElementQuery): string {
   return index === undefined ? selector : `${selector} >> nth=${index}`;
 }
 
-function validateEvaluateSource(value: string): string {
-  const source = validateBoundedString(value, "Browser evaluate source", MAXIMUM_EVALUATE_SOURCE_LENGTH);
-  if (!/^(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/u.test(source.trim())) {
-    throw new TypeError("Browser evaluate source must be a function expression.");
-  }
-  if (
-    /\b(?:document\s*\.\s*cookie|localStorage|sessionStorage|indexedDB|caches|navigator\s*\.\s*credentials|eval\s*\(|Function\s*\(|WebSocket|XMLHttpRequest)\b/iu.test(source)
-    || /\b(?:password|passwd|secret|token|api[-_]?key|credential|authorization|cookie)\b/iu.test(source)
-  ) {
-    throw new Error("Browser evaluate cannot access credential, storage, or dynamic-code surfaces.");
-  }
-  return source;
-}
-
 function validateBundledRecipeEvaluateSource(value: string): string {
   const source = validateBoundedString(value, "Browser bundled recipe source", MAXIMUM_EVALUATE_SOURCE_LENGTH);
   if (!/^(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/u.test(source.trim())) {
@@ -4001,7 +3988,9 @@ function validateBundledRecipeEvaluateSource(value: string): string {
 }
 
 export function validateBrowserEvaluateSource(value: string): string {
-  return validateEvaluateSource(value);
+  const source = validateBoundedString(value, "Browser evaluate source", MAXIMUM_EVALUATE_SOURCE_LENGTH);
+  compileBrowserRead(source);
+  return source;
 }
 
 function validatePageGuard(value: BrowserPageGuard): BrowserPageGuard {

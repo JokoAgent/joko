@@ -2487,7 +2487,9 @@ function validateRemoteBrowserInput(
   const request = requiredRecord(input, "request");
   assertObjectArguments(request, actRequestSchema, "Browser act request");
   const kind = requiredEnum(request, "kind", actKinds);
-  if (kind === "evaluate") validateBrowserEvaluateSource(requiredString(request, "fn", 64 * 1024));
+  if (kind === "evaluate" || kind === "wait" && request["fn"] !== undefined) {
+    validateBrowserEvaluateSource(requiredString(request, "fn", 64 * 1024));
+  }
   if (kind === "saveResource") validatePublicBrowserResourceUrl(requiredString(request, "url", 8_192));
   if (kind === "type" || kind === "fill") {
     const serialized = JSON.stringify({

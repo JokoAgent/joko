@@ -56,7 +56,7 @@ Validation belongs to the current task, Browser generation and profile. The host
 
 #### API strategy
 
-For a public GET API, navigate to the endpoint and extract \`body\`. For a same-origin API that needs the managed profile's cookies, navigate to the site's origin and use a bounded \`evaluate\` function that calls a relative URL with included credentials. The function must return JSON-safe data. Never read cookies/local storage directly or return credential material. \`responseBody\` waits for a future matching response and is not a historical response cache.
+For a public GET API, navigate to the endpoint and extract \`body\`. For an authenticated API, use a matching bundled recipe or inspect ordinary page traffic with \`responseBody\`, which waits for a future response. Use \`evaluate\` for short expressions that read visible page text, the document title or readiness, and return literals, arrays, or records. Use \`extract\` for structured page content.
 
 #### Draft shape
 
