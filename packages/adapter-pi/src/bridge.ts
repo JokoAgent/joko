@@ -59,7 +59,7 @@ import { createPiHostedExecutor } from "./joko-managed-hosted-executor.mjs";
 import { createPiShellPolicy } from "./joko-managed-shell-policy.mjs";
 
 type ApprovedRoot = { path: string; access: "read_only" | "read_write" };
-type Control = { generation: number; policyGeneration: number; permissionMode: "ask" | "auto" | "bypassPermissions"; planMode: boolean; fastMode: boolean; approvedRoots: ApprovedRoot[]; runtimePolicy: "standard" | "review_read_only"; writtenAt: string };
+type Control = { generation: number; policyGeneration: number; permissionMode: "ask" | "auto" | "bypassPermissions"; planMode: boolean; fastMode: boolean; fastModeRoute?: { providerId: string; modelId: string }; approvedRoots: ApprovedRoot[]; runtimePolicy: "standard" | "review_read_only"; writtenAt: string };
 type PolicySubjectKind = "file_read" | "file_write" | "command" | "network" | "mcp" | "browser" | "resource" | "extra_directory";
 type PolicyRisk = "read_only" | "low" | "medium" | "high" | "critical";
 type PolicyObservation = { subjectKind: PolicySubjectKind; risk: PolicyRisk; workspaceRelativePath?: string; toolProviderId?: string; toolName?: string };
@@ -136,6 +136,14 @@ function readControl(): Control {
     throw new Error("Invalid approved-root control state");
   }
   return value;
+}
+
+function fastModeForModel(control: Control, model: { provider?: string; id?: string } | undefined, child: boolean): boolean {
+  if (!control.fastMode) return false;
+  const route = control.fastModeRoute;
+  if (route === undefined) return !child;
+  return model !== undefined && route !== null && typeof route.providerId === "string" && typeof route.modelId === "string"
+    && route.providerId === model.provider && route.modelId === model.id;
 }
 
 function transientPromptImage(image: { path: string; mimeType: string; byteLength: number; sha256: string }): ImageContent {
@@ -705,7 +713,8 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
     credentials: { read: async () => undefined, list: async () => [], modify: async () => undefined, delete: async () => {} }
   });
   for (const provider of nativeModels.getProviders()) {
-    const extended = modelCatalog.extendProvider(provider, () => readControl().fastMode);
+    const extended = modelCatalog.extendProvider(provider, (model) =>
+      fastModeForModel(readControl(), model, Number(process.env.JOKO_PI_SUBAGENT_DEPTH) > 0));
     if (extended !== provider) pi.registerProvider(extended);
   }
   const nativeAuthProviderIds: unknown = JSON.parse(process.env.JOKO_PI_NATIVE_AUTH_PROVIDER_IDS ?? "[]");
@@ -719,7 +728,8 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
   // eligibility before toggling the generation-fenced control value.
   pi.on("before_provider_request", (event, ctx) => {
     hostedExecutor?.assertModel(ctx.model?.provider, ctx.model?.id);
-    return learnedCachePayload(modelCatalog.prepareProviderPayload(ctx.model, event.payload, readControl().fastMode) ?? event.payload, ctx.model);
+    const fastMode = fastModeForModel(readControl(), ctx.model, Number(process.env.JOKO_PI_SUBAGENT_DEPTH) > 0);
+    return learnedCachePayload(modelCatalog.prepareProviderPayload(ctx.model, event.payload, fastMode) ?? event.payload, ctx.model);
   });
 
   // Override model and direct-user bash execution so provider/MCP credentials

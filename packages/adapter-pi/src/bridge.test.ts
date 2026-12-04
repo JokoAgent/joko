@@ -16,6 +16,21 @@ import {
 } from "./runtime-tool-catalog.js";
 
 describe("managed Pi bridge boundaries", () => {
+  it("uses Fast Mode only for the exact authorized Provider and model", () => {
+    const start = MANAGED_BRIDGE_SOURCE.indexOf("function fastModeForModel(");
+    const end = MANAGED_BRIDGE_SOURCE.indexOf("\n\nfunction transientPromptImage", start);
+    const output = ts.transpileModule(MANAGED_BRIDGE_SOURCE.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const enabled = new Function(`${output}; return fastModeForModel;`)() as
+      (control: unknown, model: { provider: string; id: string }, child: boolean) => boolean;
+    const original = { provider: "openai", id: "gpt-6-astra" };
+    const control = { fastMode: true, fastModeRoute: { providerId: original.provider, modelId: original.id } };
+    expect(enabled(control, original, true)).toBe(true);
+    expect(enabled(control, { ...original, provider: "custom" }, true)).toBe(false);
+    expect(enabled(control, { ...original, id: "unrelated-model" }, true)).toBe(false);
+    expect(enabled({ fastMode: true }, original, true)).toBe(false);
+    expect(enabled({ fastMode: true }, original, false)).toBe(true);
+  });
+
   it("keeps executable Git converters out of the real Plan-mode read-only classifier", () => {
     const start = MANAGED_BRIDGE_SOURCE.indexOf("function classifyTool("), end = MANAGED_BRIDGE_SOURCE.indexOf("function policyRisk(", start);
     const output = ts.transpileModule(MANAGED_BRIDGE_SOURCE.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;

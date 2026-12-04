@@ -272,7 +272,7 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
     return native;
   }
 
-  function extendProvider(provider: NativeProvider, fastMode?: () => boolean): NativeProvider {
+  function extendProvider(provider: NativeProvider, fastMode?: (model: NativeModel) => boolean): NativeProvider {
     if (routeFor(provider) === undefined) return provider;
     const extended = {
       ...provider,
@@ -287,7 +287,7 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
       // The native runtime then prices Astra from actual response usage.
       stream(model, context, options) {
         return provider.stream(model, context, isAstra(model) && fastMode
-          ? withServiceTier(options, fastMode())
+          ? withServiceTier(options, fastMode(model))
           : options);
       },
       streamSimple(model, context, options) {
@@ -297,7 +297,7 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
           ...nativeOptions.buildBaseOptions(model, context, options, options?.apiKey),
           toolChoice: options?.toolChoice,
           reasoningEffort: reasoning === "off" ? undefined : reasoning
-        }, fastMode()));
+        }, fastMode(model)));
       }
     };
   }
