@@ -37,7 +37,7 @@ enum MacCredentialSecret {
     do {
       let envelope = try JSONDecoder().decode(Envelope.self, from: data)
       guard envelope.version == 1 else { throw CredentialError.savedReadFailed }
-      let secret: Data
+      var secret: Data
       if let plain = envelope.plain {
         guard envelope.key == nil, envelope.peer == nil, envelope.sealed == nil else { throw CredentialError.savedReadFailed }
         secret = plain
@@ -50,7 +50,7 @@ enum MacCredentialSecret {
           sharedInfo: Data("joko.desktop.saved-password.v1".utf8), outputByteCount: 32)
         secret = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: key, authenticating: bindingData)
       }
-      guard !secret.isEmpty, secret.count <= 4096 else { throw CredentialError.savedReadFailed }
+      guard !secret.isEmpty, secret.count <= 4096 else { secret.wipeCredentialBytes(); throw CredentialError.savedReadFailed }
       return secret
     } catch let error as CredentialError { throw error }
     catch let error as LAError where error.code == .userCancel || error.code == .appCancel || error.code == .systemCancel { throw CredentialError.cancelled }

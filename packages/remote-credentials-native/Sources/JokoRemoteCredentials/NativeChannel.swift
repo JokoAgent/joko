@@ -104,13 +104,16 @@ final class NativeChannel {
     outgoing += 1
     let value = ChannelPacket(domain: "joko.remote-desktop.packet.v1", session: session,
       from: local.id, to: remote.id, sequence: outgoing, purpose: purpose, body: body)
-    return try SealedMessage.seal(JSONEncoder().encode(value), sender: signingKey, recipient: remoteOffer.ephemeral)
+    var plaintext = try JSONEncoder().encode(value)
+    defer { if purpose == "authenticate" { plaintext.wipeCredentialBytes() } }
+    return try SealedMessage.seal(plaintext, sender: signingKey, recipient: remoteOffer.ephemeral)
   }
 
   func open(_ ciphertext: String) throws -> (purpose: String, body: Data) {
     try active()
     guard let session, let ephemeral else { throw CredentialError.invalidMessage }
-    let plaintext = try SealedMessage.open(ciphertext, sender: remote.publicKey, recipient: ephemeral)
+    var plaintext = try SealedMessage.open(ciphertext, sender: remote.publicKey, recipient: ephemeral)
+    defer { plaintext.wipeCredentialBytes() }
     let value: ChannelPacket
     do { value = try JSONDecoder().decode(ChannelPacket.self, from: plaintext) }
     catch { throw CredentialError.invalidMessage }

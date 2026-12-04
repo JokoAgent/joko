@@ -11,6 +11,7 @@ let package = Package(
   targets: [
     .target(name: "DesktopNativeCaller"),
     .executableTarget(name: "CredentialHost", dependencies: ["JokoRemoteCredentials", "DesktopNativeCaller"]),
-    .target(name: "JokoRemoteCredentials", dependencies: ["JOSESwift"], resources: [.process("Resources")])
+    .target(name: "JokoRemoteCredentials", dependencies: ["JOSESwift"], resources: [.process("Resources")]),
+    .testTarget(name: "JokoRemoteCredentialsTests", dependencies: ["JokoRemoteCredentials"])
   ]
 )

@@ -8,37 +8,42 @@ public enum InstallationMarker {
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
         attributes: [.posixPermissions: 0o700])
+      let folder = try CredentialPrivateState.openDirectory(directory)
+      defer { close(folder) }
       var directory = directory
       var values = URLResourceValues(); values.isExcludedFromBackup = true
       try directory.setResourceValues(values)
-      let file = directory.appendingPathComponent("installation-id")
-      // Publish only a fully written marker. A crash before link leaves an
-      // unreferenced temporary file, never a partial installation identity.
-      let temporary = directory.appendingPathComponent(".installation-id-" + UUID().uuidString)
-      let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+      let name = "installation-id"
+      let temporary = ".installation-id-" + UUID().uuidString
+      let descriptor = CredentialPrivateState.openFile(in: folder, name: temporary, flags: O_WRONLY | O_CREAT | O_EXCL)
       guard descriptor >= 0 else { throw CredentialError.unavailable }
-      defer { close(descriptor); unlink(temporary.path) }
+      defer { close(descriptor); unlinkat(folder, temporary, 0) }
       do {
         let id = UUID(), bytes = Array(id.uuidString.lowercased().utf8)
         guard bytes.withUnsafeBytes({ write(descriptor, $0.baseAddress, $0.count) }) == bytes.count,
           fsync(descriptor) == 0 else { throw CredentialError.unavailable }
-        if link(temporary.path, file.path) == 0 { return id }
-        let rejected = errno
-        switch InstallationPublish.decide(errno: rejected) {
+        try CredentialPrivateState.requireFile(descriptor, in: folder, named: temporary, maximumBytes: 36)
+        if renameatx_np(folder, temporary, folder, name, UInt32(RENAME_EXCL)) == 0 {
+          guard fsync(folder) == 0 else { throw CredentialError.unavailable }
+          return id
+        }
+        switch InstallationPublish.decide(errno: errno) {
         case .adoptedExisting:
           break
-        case .createExclusive:
-          if try publishExclusiveMarker(from: temporary, to: file) { return id }
+        case .linkCompleteFile:
+          if linkat(folder, temporary, folder, name, 0) == 0 {
+            guard unlinkat(folder, temporary, 0) == 0, fsync(folder) == 0 else { throw CredentialError.unavailable }
+            return id
+          }
+          guard errno == EEXIST else { throw CredentialError.unavailable }
         case .unavailable:
           throw CredentialError.unavailable
         }
       }
-      let existing = open(file.path, O_RDONLY | O_NOFOLLOW)
+      let existing = CredentialPrivateState.openFile(in: folder, name: name, flags: O_RDONLY)
       guard existing >= 0 else { throw CredentialError.unavailable }
       defer { close(existing) }
-      var info = stat()
-      guard fstat(existing, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-        info.st_uid == getuid(), info.st_size == 36 else { throw CredentialError.unavailable }
+      try CredentialPrivateState.requireFile(existing, in: folder, named: name, maximumBytes: 36)
       var bytes = [UInt8](repeating: 0, count: 37)
       guard read(existing, &bytes, bytes.count) == 36,
         let text = String(bytes: bytes.prefix(36), encoding: .utf8),
@@ -47,10 +52,4 @@ public enum InstallationMarker {
     } catch { throw CredentialError.unavailable }
   }
 
-  /// Exclusive rename of the already-complete temporary file. Returns false when another writer won.
-  private static func publishExclusiveMarker(from temporary: URL, to file: URL) throws -> Bool {
-    if renamex_np(temporary.path, file.path, UInt32(RENAME_EXCL)) == 0 { return true }
-    guard errno == EEXIST else { throw CredentialError.unavailable }
-    return false
-  }
 }
