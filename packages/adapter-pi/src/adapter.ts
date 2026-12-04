@@ -674,8 +674,10 @@ interface PiRuntime {
   thresholdCompaction?: {
     readonly id: string;
     readonly context: AdapterContext;
-    readonly afterTurn: boolean;
+    readonly timing: "idle" | "before_prompt" | "after_turn";
+    readonly cancellation: AbortController;
     nativeIdentity?: NativeMessageIdentity;
+    nativeReady?: { readonly promise: Promise<boolean>; readonly resolve: (started: boolean) => void };
     nativeState?: "starting" | "running" | "aborted" | "finished";
     stop?: Promise<void>;
   };
@@ -1699,7 +1701,7 @@ export class PiBackendAdapter implements
         && runtime.resources.some(resource => resource.kind === "extension" && resource.runtimePath !== undefined)) {
         inputHookBaseline = state;
       }
-      await this.#compactAtConfiguredThreshold(runtime, context);
+      await this.#compactAtConfiguredThreshold(runtime, context, "before_prompt");
       runtime.abortRequested = false;
       lifecycle = {
         id: randomUUID(),
@@ -1776,6 +1778,7 @@ export class PiBackendAdapter implements
         const transientPath = transientPrompt === undefined ? undefined : join(runtime.runtimeDirectory, PI_TRANSIENT_PROMPT_FILE);
         try {
           if (transientPath !== undefined) await atomicWriteFile(transientPath, JSON.stringify(transientPrompt));
+          if (runtime.abortRequested) throw piPromptAbortedBeforeDispatch();
           context.signal.throwIfAborted();
           assertDirectoriesCurrent();
           commandSent = true;
@@ -1936,32 +1939,21 @@ export class PiBackendAdapter implements
     context.assertRunControlCurrent?.();
     const runtime = this.#runtime(context);
     const compaction = runtime.thresholdCompaction;
-    if (compaction?.afterTurn === true && (compaction.nativeState === "running" || compaction.stop !== undefined)
-      && context.assertRunControlCurrent !== undefined
-      && context.inputQueueItemId !== undefined && context.inputQueueItemId === compaction.context.inputQueueItemId
-      && context.inputAttemptId !== undefined && context.inputAttemptId === compaction.context.inputAttemptId
+    const sameInput = compaction !== undefined && context.assertRunControlCurrent !== undefined
+      && context.inputQueueItemId !== undefined && context.inputAttemptId !== undefined
+      && context.inputQueueItemId === compaction.context.inputQueueItemId && context.inputAttemptId === compaction.context.inputAttemptId;
+    const sessionStop = context.inputQueueItemId === undefined && context.inputAttemptId === undefined && context.assertRunControlCurrent === undefined;
+    if (compaction !== undefined && (sameInput || sessionStop)
       && context.backendInstanceGeneration === compaction.context.backendInstanceGeneration
       && context.generation === compaction.context.generation && context.target.id === compaction.context.target.id
       && context.binding !== undefined && compaction.context.binding !== undefined
       && sameNativeBinding(context.binding, runtime.binding) && sameNativeBinding(compaction.context.binding, runtime.binding)) {
-      // The native controller exists once Pi has emitted compaction_start.
-      // The compact callback keeps the mutation lane until this Stop settles.
-      if (compaction.stop !== undefined) return compaction.stop;
-      const stop = this.#abortNativeRun(runtime, context);
-      compaction.stop = stop;
-      try {
-        await stop;
-      } catch (error) {
-        // The same Run may retry a failed queue clear or authority check.
-        delete compaction.stop;
-        throw error;
-      }
-      return;
+      return this.#stopThresholdCompaction(runtime, compaction, context);
     }
     await this.#runExclusiveSessionMutation(runtime, context, () => this.#abortNativeRun(runtime, context));
   }
 
-  async #abortNativeRun(runtime: PiRuntime, context: AdapterContext): Promise<void> {
+  async #abortNativeRun(runtime: PiRuntime, context: AdapterContext, stillCompacting?: () => boolean): Promise<void> {
     const clearResponse = await runtime.transport.request(
       { type: "clear_queue" },
       {
@@ -1971,19 +1963,44 @@ export class PiBackendAdapter implements
       }
     );
     validateClearedPiQueue(clearResponse);
+    if (stillCompacting !== undefined && !stillCompacting()) return;
     try { context.assertRunControlCurrent?.(); }
     catch (cause) { throw piError("PI_ABORT_TARGET_CHANGED_AFTER_QUEUE_CLEAR", "The original Run retired after Pi cleared its native queue", "dispatch", {
       stateMayHaveChanged: true, recovery: "Refresh the original Run and the task queue before retrying.", cause
     }); }
+    await this.#requestNativeAbort(runtime, context.signal);
+  }
+
+  async #requestNativeAbort(runtime: PiRuntime, signal?: AbortSignal): Promise<void> {
     runtime.abortRequested = true;
     await runtime.transport.request(
       { type: "abort" },
       {
-        signal: context.signal,
+        signal,
         stateMayHaveChanged: true,
         timeoutMs: runtimeRpcTimeout(runtime, PI_STANDARD_RPC_TIMEOUT_MS)
       }
     );
+  }
+
+  #stopThresholdCompaction(runtime: PiRuntime, operation: NonNullable<PiRuntime["thresholdCompaction"]>, context?: AdapterContext): Promise<void> {
+    operation.cancellation.abort();
+    if (operation.timing === "after_turn") runtime.abortRequested = true;
+    if (operation.stop !== undefined) return operation.stop;
+    const nativeReady = operation.nativeReady;
+    if (nativeReady === undefined) return Promise.resolve();
+    const stillCompacting = () => this.#runtimes.get(runtime.key) === runtime
+      && runtime.thresholdCompaction === operation && operation.nativeState === "running";
+    const stop = (async () => {
+      // Pi initializes its native abort controller immediately before compaction_start.
+      if (!await nativeReady.promise || !stillCompacting()) return;
+      context?.assertRunControlCurrent?.();
+      if (context === undefined) await this.#requestNativeAbort(runtime);
+      else await this.#abortNativeRun(runtime, context, stillCompacting);
+    })();
+    operation.stop = stop;
+    void stop.catch(() => { if (operation.stop === stop) delete operation.stop; });
+    return stop;
   }
 
   async cancelBackgroundTask(context: AdapterContext, taskId: string): Promise<void> {
@@ -2667,21 +2684,35 @@ export class PiBackendAdapter implements
     );
   }
 
-  async #compactAtConfiguredThreshold(runtime: PiRuntime, context: AdapterContext, afterTurn = false): Promise<void> {
+  async #compactAtConfiguredThreshold(runtime: PiRuntime, context: AdapterContext,
+    timing: NonNullable<PiRuntime["thresholdCompaction"]>["timing"] = "idle"): Promise<void> {
     if (
       runtime.control.runtimePolicy !== "standard"
       || !runtime.autoCompaction
+      || timing === "after_turn" && runtime.abortRequested
     ) return;
     if (runtime.thresholdCheck !== undefined) {
       await runtime.thresholdCheck;
       return;
     }
-    const check = this.#compactAtConfiguredThresholdExclusive(runtime, context, afterTurn);
+    const operation: NonNullable<PiRuntime["thresholdCompaction"]> = {
+      id: randomUUID(), context, timing, cancellation: new AbortController()
+    };
+    runtime.thresholdCompaction = operation;
+    const cancelOriginal = () => {
+      void this.#stopThresholdCompaction(runtime, operation).catch(() => undefined);
+    };
+    context.signal.addEventListener("abort", cancelOriginal, { once: true });
+    if (context.signal.aborted) cancelOriginal();
+    const check = this.#compactAtConfiguredThresholdExclusive(runtime, operation);
     runtime.thresholdCheck = check;
     try {
       await check;
+      if (timing === "before_prompt" && operation.cancellation.signal.aborted) throw piPromptAbortedBeforeDispatch();
     } finally {
+      context.signal.removeEventListener("abort", cancelOriginal);
       if (runtime.thresholdCheck === check) runtime.thresholdCheck = undefined;
+      if (runtime.thresholdCompaction === operation) runtime.thresholdCompaction = undefined;
     }
   }
 
@@ -2692,15 +2723,15 @@ export class PiBackendAdapter implements
     await this.#compactAtConfiguredThreshold(runtime, context);
   }
 
-  async #compactAtConfiguredThresholdExclusive(runtime: PiRuntime, context: AdapterContext, afterTurn: boolean): Promise<void> {
-
+  async #compactAtConfiguredThresholdExclusive(runtime: PiRuntime, operation: NonNullable<PiRuntime["thresholdCompaction"]>): Promise<void> {
+    const { context, cancellation } = operation;
     // get_session_stats is the only stock Pi RPC projection that combines the
     // current branch usage with the current model's context window. Comparing
     // here keeps a percentage exact across model switches; settings.json only
     // supports one absolute reserveTokens value for every model.
     const statsResponse = await runtime.transport.request(
       { type: "get_session_stats" },
-      { signal: context.signal }
+      { signal: cancellation.signal }
     ).catch(() => undefined);
     if (statsResponse === undefined) return;
     const stats = responseData(statsResponse);
@@ -2717,16 +2748,13 @@ export class PiBackendAdapter implements
     const crossesThreshold = () => runtime.autoCompaction && contextTokens / contextWindow >= runtime.autoCompactionThresholdPercent / 100;
     if (!crossesThreshold()) return;
 
-    const operation: NonNullable<PiRuntime["thresholdCompaction"]> = {
-      id: randomUUID(), context, afterTurn, nativeState: "starting"
-    };
     let started = false;
     try {
       const response = await this.#runExclusiveSessionMutation(
         runtime,
         context,
         async () => {
-          if (!crossesThreshold()) return undefined;
+          if (!crossesThreshold() || cancellation.signal.aborted) return undefined;
           await context.emit({
             type: "compaction",
             reason: "threshold",
@@ -2736,19 +2764,35 @@ export class PiBackendAdapter implements
             willRetry: false
           }, piMetadata("adapter_threshold_compaction_start"));
           started = true;
-          runtime.thresholdCompaction = operation;
+          if (cancellation.signal.aborted) {
+            operation.nativeState = "aborted";
+            throw piPromptAbortedBeforeDispatch();
+          }
+          let confirmNativeReady!: (started: boolean) => void;
+          const nativeReady = new Promise<boolean>(resolve => { confirmNativeReady = resolve; });
+          operation.nativeReady = { promise: nativeReady, resolve: confirmNativeReady };
+          const finishNativeCompaction = () => {
+            confirmNativeReady(false);
+            if (operation.nativeState !== "aborted") operation.nativeState = "finished";
+          };
+          operation.nativeState = "starting";
           try {
             return await runtime.transport.request(
               { type: "compact", customInstructions: undefined },
               {
-                signal: context.signal,
                 stateMayHaveChanged: true,
                 timeoutMs: runtimeRpcTimeout(runtime, PI_LONG_RUNNING_RPC_TIMEOUT_MS),
                 refreshTimeoutOnEvent: isPiRpcProgressEvent
               }
             );
+          } catch (error) {
+            if (error instanceof PiAdapterError && error.publicError.code === "PI_RPC_TIMEOUT") {
+              // A timed-out acknowledgement cannot release a still-running compact.
+              await runtime.transport.terminate(runtime.generationLease.generation.options.shutdownTimeoutMs ?? 5_000);
+            }
+            throw error;
           } finally {
-            if (operation.nativeState !== "aborted") operation.nativeState = "finished";
+            finishNativeCompaction();
             await operation.stop?.catch(() => undefined);
           }
         }
@@ -2774,7 +2818,7 @@ export class PiBackendAdapter implements
       }, piMetadata("adapter_threshold_compaction_end"));
     } catch (error) {
       if (!started) throw error;
-      if (operation.nativeState === "aborted" && afterTurn) {
+      if (operation.nativeState === "aborted") {
         await context.emit({
           type: "compaction",
           reason: "threshold",
@@ -2815,8 +2859,6 @@ export class PiBackendAdapter implements
         tokensBefore: contextTokens,
         error: failure.publicError
       }, piMetadata("adapter_threshold_compaction_failed"));
-    } finally {
-      if (runtime.thresholdCompaction === operation) runtime.thresholdCompaction = undefined;
     }
   }
 
@@ -5883,7 +5925,12 @@ export class PiBackendAdapter implements
             const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
             if (failures.length > 0) throw new AggregateError(failures.map((failure) => failure.reason), "Pi startup material cleanup failed");
           } catch (cleanup) {
-            throw piStartupRetirementError(error, cleanup, redactValues);
+            const failure = piError("PI_RUNTIME_START_CLEANUP_FAILED", "Pi startup failed and its original process or staged material could not be retired", "shutdown", {
+              retryable: true, stateMayHaveChanged: true,
+              recovery: "Keep the original generation fenced and retry its cleanup before starting a replacement.",
+              cause: new AggregateError([error, cleanup], "Pi startup and cleanup failed")
+            });
+            throw asPiError(failure, { code: failure.publicError.code, phase: "shutdown" }, redactValues);
           }
         }
       };
@@ -5981,7 +6028,7 @@ export class PiBackendAdapter implements
     runtime.transport.onEvent((event) => {
       const rawEvent = event as unknown as Record<string, unknown>;
       const thresholdCompaction = runtime.thresholdCompaction;
-      if (thresholdCompaction !== undefined && isExtensionUiRequest(event)) {
+      if (thresholdCompaction?.nativeReady !== undefined && isExtensionUiRequest(event)) {
         const receipt = readCompactionNativeIdentity(rawEvent);
         if (receipt?.reason === "manual") {
           thresholdCompaction.nativeIdentity = receipt.identity;
@@ -6024,7 +6071,7 @@ export class PiBackendAdapter implements
         }
       }
       if (
-        thresholdCompaction !== undefined
+        thresholdCompaction?.nativeReady !== undefined
         && (event.type === "compaction_start" || event.type === "compaction_end")
         && rawEvent.reason === "manual"
       ) {
@@ -6032,6 +6079,7 @@ export class PiBackendAdapter implements
         // reason and keeps the wrapper's start/terminal receipt private.
         if (event.type === "compaction_start" && thresholdCompaction.nativeState === "starting") {
           thresholdCompaction.nativeState = "running";
+          thresholdCompaction.nativeReady.resolve(true);
         } else if (event.type === "compaction_end" && thresholdCompaction.nativeState === "running") {
           thresholdCompaction.nativeState = rawEvent.aborted === true && rawEvent.result === undefined
             && rawEvent.willRetry === false ? "aborted" : "finished";
@@ -6218,7 +6266,7 @@ export class PiBackendAdapter implements
               // Complete relative-threshold compaction before publishing the
               // turn's terminal `done`; this keeps SessionHost's durable queue
               // fence closed for the whole automatic compaction lifecycle.
-              await this.#compactAtConfiguredThreshold(runtime, eventContext, true);
+              await this.#compactAtConfiguredThreshold(runtime, eventContext, "after_turn");
             }
             runtime.translator.setContext(eventContext);
             if (event.type === "agent_settled" && lifecycle !== undefined) {
@@ -7886,6 +7934,10 @@ function isPiRpcProgressEvent(event: PiRpcEvent): boolean {
 
 function isPiBashProgressEvent(event: PiRpcEvent): boolean {
   return event.type === "bash_execution_update";
+}
+
+function piPromptAbortedBeforeDispatch(): PiAdapterError {
+  return piError("PI_PROMPT_ABORTED_BEFORE_DISPATCH", "The Pi prompt was cancelled before native dispatch", "dispatch");
 }
 
 async function requestPiPromptAcceptance(

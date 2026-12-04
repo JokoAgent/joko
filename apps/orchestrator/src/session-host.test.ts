@@ -8257,6 +8257,41 @@ describe("SessionHost", () => {
     });
   });
 
+  it("cancels the exact queued Run when Pi confirms it stopped before native prompt dispatch", async () => {
+    const adapter = new PiStateFakeAdapter();
+    const fixture = await createFixture(adapter);
+    const sessionId = (await fixture.host.createSession({ operationId: "create-pi-preprompt-stop", connection: fixture.connection,
+      targetId: "target-one", title: "Stop Pi preflight", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    let markEntered!: () => void, finishCancellation!: () => void;
+    const entered = new Promise<void>(resolve => { markEntered = resolve; });
+    const cancelled = new Promise<void>(resolve => { finishCancellation = resolve; });
+    const send = vi.spyOn(adapter, "send").mockImplementationOnce(async (_input, context) => {
+      const compaction = { type: "compaction", reason: "threshold", compactionId: "pi-preprompt-stop", automatic: true, willRetry: false } as const;
+      await context.emit({ ...compaction, state: "started" });
+      markEntered();
+      await cancelled;
+      await context.emit({ ...compaction, state: "aborted" });
+      throw new JokoError({ code: "PI_PROMPT_ABORTED_BEFORE_DISPATCH", message: "Pi prompt stopped before dispatch", phase: "dispatch",
+        retryable: false, stateMayHaveChanged: false });
+    });
+    const abort = vi.spyOn(adapter, "abort").mockImplementationOnce(async context => {
+      context.assertRunControlCurrent?.();
+      finishCancellation();
+    });
+    const queued = fixture.host.enqueueInput({ operationId: "stop-during-pi-preflight", connection: fixture.connection, sessionId,
+      prompt: { text: "never dispatched", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    try {
+      await entered;
+      const attemptId = fixture.store.getRun(queued.runId).descriptor.activeAttemptId!;
+      await fixture.host.abort(sessionId, queued.runId);
+      expect(abort).toHaveBeenCalledWith(expect.objectContaining({ inputQueueItemId: queued.queueItemId, inputAttemptId: attemptId }));
+      await eventually(() => fixture.store.getQueueItem(queued.queueItemId).state === "cancelled");
+      expect(fixture.store.getRun(queued.runId).descriptor.state).toBe("aborted");
+      expect(fixture.store.getAttempt(attemptId).descriptor.endedAt).toBeDefined();
+      expect(send).toHaveBeenCalledOnce();
+    } finally { finishCancellation(); }
+  });
+
   it("keeps an idle prompt durably accepted throughout manual compaction, then dispatches it exactly once", async () => {
     const adapter = new CompactionQueueFakeAdapter();
     const fixture = await createFixture(adapter);

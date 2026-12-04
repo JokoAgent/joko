@@ -525,6 +525,12 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: pnpm --filter @joko/orchestrator exec vitest run src/session-host.test.ts -t "confirms immutable Side Chat resume state without replaying runtime setters" 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/session-host-readonly.log"
+      - name: Check Pi threshold compaction cancellation and Run settlement
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/adapter-pi exec vitest run src/adapter.test.ts -t 'cancels Pi threshold compaction|persists the native dispatch fence after automatic compaction|compacts a resumed hot session' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-compaction.log"
+          pnpm --filter @joko/orchestrator exec vitest run src/session-host.test.ts -t 'cancels the exact queued Run when Pi confirms|keeps an idle prompt durably accepted throughout manual compaction|rejects original Stop and AbortRetry' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-compaction-run.log"
       - name: Check SSH command boundaries and remote Git checkout receipts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
