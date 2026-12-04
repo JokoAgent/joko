@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { rememberEndpointTransport, trustedEndpointPublicKey, trustedEndpointTransport } from "@joko/connection-transport/trust";
 import { useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, probeOrchestratorOrigin, type OrchestratorGateway } from "./gateway.js";
 import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
@@ -64,13 +65,43 @@ it("rejects Partner panel reads from a retained view after disconnect", async ()
   for (const read of reads) await expect(read()).rejects.toThrow("Connect to Joko before performing this action.");
 });
 
-async function mount(drift = false, initializationState?: "pending" | "error") {
+it.each(["https", "tailcat"] as const)("loads saved %s trust before probing a Partner source", async kind => {
+  const remote: ConnectionProfile = { ...second, origin: `https://partner-${kind}.example`, transportKind: kind,
+    endpointPublicKey: `ed25519:${"f".repeat(64)}` };
+  const locator = { kind: "tailcat", address: "tcFixture-private-locator", endpointId: `nodekey:${"8".repeat(64)}`, port: 4318 } as const;
+  const order: string[] = [];
+  const view = await mount(false, undefined, remote, {
+    load: async profile => {
+      if (profile.id !== remote.id) return;
+      order.push("locator");
+      if (kind === "tailcat") rememberEndpointTransport(profile.origin, profile.endpointPublicKey!, locator);
+    },
+    probe: () => {
+      order.push("probe");
+      expect(trustedEndpointPublicKey(remote.origin)).toBe(remote.endpointPublicKey);
+      if (kind === "tailcat") expect(trustedEndpointTransport(remote.origin, remote.endpointPublicKey!, kind)).toEqual(locator);
+    },
+    read: profile => { if (profile.id === remote.id) order.push("credential"); }
+  });
+  await act(async () => { await view.app()!.refreshPartnerSource!(partnerSourceKey(remote)); });
+  expect(order.slice(-3)).toEqual(["locator", "probe", "credential"]);
+  expect(view.app()!.state.partnerSources?.find(source => source.profileId === remote.id)?.status).toBe("online");
+});
+
+async function mount(drift = false, initializationState?: "pending" | "error", remote = second, observe?: {
+  load(profile: ConnectionProfile): Promise<void>;
+  probe(): void;
+  read(profile: ConnectionProfile): void;
+}) {
   const reads: string[] = [];
   const linkReads = vi.fn();
-  vi.mocked(probeOrchestratorOrigin).mockImplementation(async origin => ({ serverId: origin === first.origin ? first.serverId : second.serverId, displayName: "Node", version: "1", apiVersion: "1", pairingEnabled: true }));
-  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [first, second], listMachineCaches: async () => [], readPreferences: async () => DEFAULT_UI_PREFERENCES,
-    readAuthKey: async () => "private", saveProfile: async () => undefined, saveMachineCache: async () => undefined,
-    loadEndpointTransport: LocalState.prototype.loadEndpointTransport,
+  vi.mocked(probeOrchestratorOrigin).mockImplementation(async origin => {
+    if (origin === remote.origin) observe?.probe();
+    return { serverId: origin === first.origin ? first.serverId : remote.serverId, displayName: "Node", version: "1", apiVersion: "1", pairingEnabled: true };
+  });
+  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [first, remote], listMachineCaches: async () => [], readPreferences: async () => DEFAULT_UI_PREFERENCES,
+    readAuthKey: async (profile: ConnectionProfile) => { observe?.read(profile); return "private"; }, saveProfile: async () => undefined, saveMachineCache: async () => undefined,
+    loadEndpointTransport: observe?.load ?? LocalState.prototype.loadEndpointTransport,
     mutatePreferences: async (update: (value: typeof DEFAULT_UI_PREFERENCES) => typeof DEFAULT_UI_PREFERENCES) => update(DEFAULT_UI_PREFERENCES)
   } as unknown as LocalState);
   vi.mocked(createOrchestratorGateway).mockImplementation((owner, _key, callbacks) => {

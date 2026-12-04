@@ -546,7 +546,15 @@ export function useAppController(): AppController {
     let storage: Storage | undefined;
     try { storage = window.localStorage; } catch { /* The display cache is optional. */ }
     partnerDirectoryRef.current = new PartnerSourceDirectory({
-      probe: probeOrchestratorOrigin,
+      probe: async (profile, signal) => {
+        const local = requireLocal(localRef.current);
+        await local.loadEndpointTransport(profile);
+        signal.throwIfAborted();
+        rememberEndpointTrust(profile);
+        return probeOrchestratorOrigin(profile.origin, AbortSignal.any([
+          signal, AbortSignal.timeout(endpointIdentityTimeoutMs(profile.transportKind ?? "https"))
+        ]));
+      },
       readAuthKey: profile => requireLocal(localRef.current).readAuthKey(profile),
       createGateway: createOrchestratorGateway,
       ...(storage === undefined ? {} : { storage }),

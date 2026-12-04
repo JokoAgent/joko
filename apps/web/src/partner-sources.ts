@@ -1,3 +1,4 @@
+import { isEndpointTrustError } from "@joko/connection-transport";
 import type { AppSnapshot, ConnectionProfile, PartnerListView, PartnerProfileView, PartnerSessionView, SessionView } from "./model.js";
 import type { OrchestratorGateway, GatewayCallbacks } from "./gateway.js";
 import type { PartnerAvatarView } from "./partner-avatar.js";
@@ -28,7 +29,7 @@ export interface PartnerSourceResolution {
   readonly session: SessionView;
 }
 export interface PartnerSourceDependencies {
-  readonly probe: (origin: string, signal: AbortSignal) => Promise<{ readonly serverId: string }>;
+  readonly probe: (profile: ConnectionProfile, signal: AbortSignal) => Promise<{ readonly serverId: string }>;
   readonly readAuthKey: (profile: ConnectionProfile) => Promise<string | undefined>;
   readonly createGateway: (profile: ConnectionProfile, secret: string, callbacks: GatewayCallbacks) => OrchestratorGateway;
   readonly storage?: Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
@@ -162,7 +163,15 @@ export class PartnerSourceDirectory {
     this.#pruneCache(new Set(eligible.keys()));
     for (const [key, profile] of eligible) {
       const current = this.#sources.get(key);
-      if (current) current.profile = profile;
+      if (current) {
+        if (profile.endpointPublicKey !== current.profile.endpointPublicKey || profile.transportKind !== current.profile.transportKind) {
+          this.#retire(current);
+          current.rows = [];
+          current.status = this.#foreground ? "loading" : "offline";
+          this.#removeCache(key);
+        }
+        current.profile = profile;
+      }
       else {
         let rows: readonly PartnerSourceRow[] = [];
         try { rows = parsePartnerSourceCache(this.#dependencies.storage?.getItem(CACHE_PREFIX + key) ?? null, key); } catch { /* display cache is optional */ }
@@ -268,16 +277,20 @@ export class PartnerSourceDirectory {
     source.status = "loading"; this.#publish();
     let authenticated = false;
     try {
-      const identity = await this.#dependencies.probe(source.profile.origin, AbortSignal.any([abort.signal, AbortSignal.timeout(2_000)]));
+      const identity = await this.#dependencies.probe(source.profile, abort.signal);
       if (!current()) return;
-      if (identity.serverId !== source.profile.serverId) { source.status = "identityMismatch"; source.rows = []; this.#removeCache(source.key); return; }
+      if (identity.serverId !== source.profile.serverId) { this.#identityMismatch(source); return; }
       const secret = await this.#dependencies.readAuthKey(source.profile);
       if (!current()) return;
       if (!secret) { source.status = "accessDenied"; source.rows = []; this.#removeCache(source.key); return; }
       const gateway = this.#dependencies.createGateway(source.profile, secret, {
         onSnapshot: snapshot => { if (current()) source.snapshot = snapshot; },
         onState: state => { if (current() && authenticated && state !== "connected") { source.status = "offline"; this.#publish(); } },
-        onAuthenticationInvalidated: () => { if (current()) this.invalidate(source.profile.id); }
+        onAuthenticationInvalidated: error => {
+          if (!current()) return;
+          if (isEndpointTrustError(error)) this.#identityMismatch(source);
+          else this.invalidate(source.profile.id);
+        }
       });
       source.gateway = gateway;
       await gateway.connect({ snapshotOnly: true });
@@ -293,7 +306,11 @@ export class PartnerSourceDirectory {
         source.rows = partnerSourceRows(result); source.status = "online";
         this.#saveCache(source);
       } catch { if (current()) source.status = "readFailed"; }
-    } catch { if (current()) source.status = authenticated ? "readFailed" : "offline"; }
+    } catch (error) {
+      if (!current()) return;
+      if (isEndpointTrustError(error)) this.#identityMismatch(source);
+      else source.status = authenticated ? "readFailed" : "offline";
+    }
     finally { if (current()) this.#publish(); }
   }
   #assertOwner(source: SourceBinding, epoch: number): void {
@@ -308,6 +325,13 @@ export class PartnerSourceDirectory {
     source.abort?.abort(); source.abort = undefined;
     const gateway = source.gateway; source.gateway = undefined; source.snapshot = undefined; source.flight = undefined;
     gateway?.disconnect();
+  }
+  #identityMismatch(source: SourceBinding): void {
+    this.#retire(source);
+    source.status = "identityMismatch";
+    source.rows = [];
+    this.#removeCache(source.key);
+    this.#publish();
   }
   #publish(): void { this.#dependencies.publish(this.getSources()); }
   #removeCache(key: string): void { try { this.#dependencies.storage?.removeItem(CACHE_PREFIX + key); } catch { /* optional display cache */ } }
