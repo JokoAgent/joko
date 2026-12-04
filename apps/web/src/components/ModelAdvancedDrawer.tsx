@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { Check, CircleHelp, Minus, SlidersHorizontal } from "lucide-react";
 import { publicModelNativeApi, publicModelRecommendedBackend, publicProviderCatalogId } from "@joko/contracts";
 import type { AppController } from "../controller.js";
@@ -197,18 +197,20 @@ function WorkingContextSettings({ controller, target, routes, ownerKey, disabled
   const [revision, setRevision] = useState(0);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const observedTarget = useRef(`${ownerKey}:${targetKey}`);
+  const current = useRef({ controller, target });
+  current.current = { controller, target };
   const display = (value: ModelWorkingContextView, preserveDraft = false): void => { setContext(value); if (preserveDraft && dirty.current) return; setDraft(value.limitTokens === undefined ? value.defaultContextWindowTokens === undefined ? "" : String(Math.max(1, Math.floor(value.defaultContextWindowTokens / 1_000))) : String(Math.max(1, Math.floor(value.limitTokens / 1_000)))); dirty.current = false; };
-  useEffect(() => {
+  useLayoutEffect(() => {
     const abort = new AbortController(); lifetime.current = abort;
     flight.current = false; setWriting(false); setLoading(true); setError(false);
     const nextTarget = `${ownerKey}:${targetKey}`;
     if (observedTarget.current !== nextTarget) { observedTarget.current = nextTarget; setContext(undefined); dirty.current = false; setDraft(""); }
     if (disabled) { setLoading(false); return () => abort.abort(); }
-    void controller.getModelWorkingContext(target, abort.signal).then(value => { if (!abort.signal.aborted) { display(value, true); setLoading(false); } }, () => { if (!abort.signal.aborted) { setLoading(false); setError(true); } });
+    void current.current.controller.getModelWorkingContext(current.current.target, abort.signal).then(value => { if (!abort.signal.aborted) { display(value, true); setLoading(false); } }, () => { if (!abort.signal.aborted) { setLoading(false); setError(true); } });
     const retire = (): void => abort.abort();
     document.addEventListener("visibilitychange", retire); window.addEventListener("pagehide", retire);
     return () => { abort.abort(); document.removeEventListener("visibilitychange", retire); window.removeEventListener("pagehide", retire); };
-  }, [controller, ownerKey, targetKey, revision, disabled, refreshRevision]);
+  }, [ownerKey, targetKey, revision, disabled, refreshRevision]);
   const windows = routes.map(route => route.contextWindow).filter(value => value > 0);
   const min = windows.length === 0 ? 1 : Math.max(1, Math.floor(Math.min(100_000, ...windows) / 1_000));
   const k = Number(draft); const tokens = k * 1_000;
@@ -257,15 +259,18 @@ function ModelImageInputSetting({ controller, target, connected, declared, t }: 
   const [observed, setObserved] = useState<ModelImageInputChoiceView>();
   const [writing, setWriting] = useState(false), [failed, setFailed] = useState(false);
   const lifetime = useRef<AbortController | undefined>(undefined), flight = useRef(false);
-  useEffect(() => {
+  const targetKey = JSON.stringify(target);
+  const current = useRef({ controller, target });
+  current.current = { controller, target };
+  useLayoutEffect(() => {
     const abort = new AbortController();
     lifetime.current = abort; flight.current = false;
     setObserved(undefined); setFailed(false); setWriting(false);
-    if (connected) void controller.getModelImageInputOverride?.(target, abort.signal).then(result => {
+    if (connected) void current.current.controller.getModelImageInputOverride?.(current.current.target, abort.signal).then(result => {
       if (!abort.signal.aborted) setObserved(result);
     }).catch(() => { /* An older node exposes only catalog facts. */ });
     return () => abort.abort();
-  }, [target, controller, connected]);
+  }, [targetKey, connected]);
   const change = async (choice: string) => {
     const signal = lifetime.current?.signal;
     if (flight.current || !observed?.canConfigure || !connected || !signal || signal.aborted) return;
@@ -311,7 +316,9 @@ function ModelCompactionSettings({ controller, target, disabled, t, refreshRevis
   const [retry, setRetry] = useState(0);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const flight = useRef(false);
-  useEffect(() => {
+  const current = useRef({ controller, target });
+  current.current = { controller, target };
+  useLayoutEffect(() => {
     const abort = new AbortController();
     lifetime.current = abort;
     flight.current = false;
@@ -319,7 +326,7 @@ function ModelCompactionSettings({ controller, target, disabled, t, refreshRevis
     setWriting(false);
     setFailed(false);
     if (!disabled) {
-      void controller.getModelWorkingContext(target, abort.signal).then(value => {
+      void current.current.controller.getModelWorkingContext(current.current.target, abort.signal).then(value => {
         if (!abort.signal.aborted) setContext(value);
       }, () => { if (!abort.signal.aborted) setFailed(true); }).finally(() => {
         if (!abort.signal.aborted) setReading(false);
@@ -333,7 +340,7 @@ function ModelCompactionSettings({ controller, target, disabled, t, refreshRevis
       document.removeEventListener("visibilitychange", retire);
       window.removeEventListener("pagehide", retire);
     };
-  }, [controller, target.backendId, target.providerId, target.modelId, disabled, retry, refreshRevision]);
+  }, [target.backendId, target.providerId, target.modelId, disabled, retry, refreshRevision]);
 
   const defaultPercent = context?.defaultAutoCompactionThresholdPercent;
   const configured = context?.autoCompactionThresholdPercent;
@@ -376,11 +383,13 @@ function ModelPricing({ controller, model, ownerKey, refreshRevision, disabled, 
   const [price, setPrice] = useState<ModelPriceOverrideView>();
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
   useEffect(() => {
     const abort = new AbortController(); setPrice(undefined); setFailed(false);
-    if (!disabled) void controller.getModelPriceOverride(model.backendId, model.providerId, model.modelId, abort.signal).then(value => { if (!abort.signal.aborted) setPrice(value); }, () => { if (!abort.signal.aborted) setFailed(true); });
+    if (!disabled) void controllerRef.current.getModelPriceOverride(model.backendId, model.providerId, model.modelId, abort.signal).then(value => { if (!abort.signal.aborted) setPrice(value); }, () => { if (!abort.signal.aborted) setFailed(true); });
     return () => abort.abort();
-  }, [controller, ownerKey, model.backendId, model.providerId, model.modelId, disabled, revision, refreshRevision]);
+  }, [ownerKey, model.backendId, model.providerId, model.modelId, disabled, revision, refreshRevision]);
   const quote = price?.effective;
   const fields = ["inputPerMillion", "outputPerMillion", "cacheReadPerMillion", "cacheWritePerMillion"] as const;
   const labels = ["settings.modelPrice.input", "settings.modelPrice.output", "settings.modelPrice.cacheRead", "settings.modelPrice.cacheWrite"] as const;

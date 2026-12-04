@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
 import { Activity, AlertTriangle, BarChart3, RefreshCcw, TrendingUp } from "lucide-react";
 
 import type { AppController } from "../controller.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import type {
   BackendView,
   ResourceUsageReportView,
@@ -27,22 +28,25 @@ export function SkillUsagePanel({ controller, resourceId, backends, locale, t }:
   const timeZone = useMemo(localTimeZone, []);
   const [refreshSequence, setRefreshSequence] = useState(0);
   const [state, setState] = useState<ReportState>({ kind: "loading" });
+  const connection = controller.state === undefined ? undefined : authenticatedConnectionKey(controller.state);
+  const latest = useRef({ controller, t });
+  latest.current = { controller, t };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const abort = new AbortController();
     setState({ kind: "loading" });
-    void controller.getSkillResourceUsageReport(resourceId, timeZone, abort.signal).then((report) => {
+    void latest.current.controller.getSkillResourceUsageReport(resourceId, timeZone, abort.signal).then((report) => {
       if (!abort.signal.aborted) setState({ kind: "ready", report });
     }).catch((error: unknown) => {
       if (!abort.signal.aborted) {
         setState({
           kind: "error",
-          message: error instanceof Error && error.message.trim() !== "" ? error.message : t("skills.usage.error")
+          message: error instanceof Error && error.message.trim() !== "" ? error.message : latest.current.t("skills.usage.error")
         });
       }
     });
     return () => abort.abort();
-  }, [controller, resourceId, timeZone, refreshSequence, t]);
+  }, [connection, resourceId, timeZone, refreshSequence]);
 
   return <section className="skill-usage" aria-labelledby={`skill-usage-${resourceId}`}>
     <header className="skill-usage__header">
