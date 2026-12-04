@@ -200,13 +200,13 @@ export class SetupCredentialExchange<Subject, Offer extends SetupCredentialOffer
         return { offer, applied: previous.applied === true };
       }
       const active = store.listSettings("service", scope).map(item => item.value as Receiving)
-        .filter(row => row.connectionId === actor.connection.id && row.connectionDigest === actor.connection.authKeyDigest && row.expiresAt > now)
+        .filter(row => !row.applied && row.connectionId === actor.connection.id
+          && row.connectionDigest === actor.connection.authKeyDigest && row.expiresAt > now)
         .sort((a, b) => b.expiresAt - a.expiresAt)
         .map(row => ({ row, offer: this.#readOffer(row) }))
         .find(item => this.#isSameOffer(item.offer, sourceServerId, subject));
-      if (active && (active.row.applied || active.row.destinationWitness === undefined
-        || this.protocol.assertDestinationAvailable(subject, active.row.envelopeDigest) === active.row.destinationWitness)) {
-        return { offer: active.offer, applied: active.row.applied === true };
+      if (active && this.protocol.assertDestinationAvailable(subject, active.row.envelopeDigest) === active.row.destinationWitness) {
+        return { offer: active.offer, applied: false };
       }
       const destinationWitness = this.protocol.assertDestinationAvailable(subject);
       this.#capacity(scope, now);

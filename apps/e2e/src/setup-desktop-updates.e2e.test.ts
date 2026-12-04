@@ -420,9 +420,14 @@ it("copies only an approved sealed HTTPS MCP header and restores the original re
     expect(destination.application.credentials!.find(importedReference)?.expiresAt).toBe(stored.expiresAt);
     expect(destination.application.credentials!.list().some(row => row.credentialReferenceId === importedReference)).toBe(true);
     expect(await reopenedReceiver.settings.applySetupMcpCredentialTransfer({ transferId, sealed })).toEqual(receipt);
+    await expect(reopenedReceiver.settings.prepareSetupMcpCredentialTransfer({ ...begin, transferId: randomUUID() }))
+      .rejects.toMatchObject({ code: Code.AlreadyExists });
 
     const deletion = await submit({ ...receiver, clients: reopenedReceiver }, { case: "deleteMcpServer", value: { mcpServerId: id } });
     expect(deletion.operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    const freshId = randomUUID();
+    await expect(reopenedReceiver.settings.prepareSetupMcpCredentialTransfer({ ...begin, transferId: freshId }))
+      .resolves.toMatchObject({ offer: { transferId: freshId }, applied: false });
     await source.application.credentials!.replaceSecret(stored.credentialReferenceId, "rotated-setup-https-mcp-fixture");
     await expect(reopenedRequester.settings.requestSetupMcpCredentialTransfer({ offer })).rejects.toMatchObject({ code: Code.FailedPrecondition });
     const changed = (await reopenedRequester.settings.getSetupSettingsOverrides({})).overrides?.mcpServers?.entries.find(row => row.mcpServerId === id);
