@@ -545,6 +545,20 @@ export class SessionWorktreeCoordinator {
     return workerWorkspaceTarget(this.#store, session.descriptor, { ...target, workspaceRoot: worktree.path });
   }
 
+  captureRemoteRuntimeCheckout(target: TargetDescriptor): (() => void) | undefined {
+    if (target.remoteWorkspace === undefined) return undefined;
+    for (const [sessionId, binding] of this.#activeBindings) {
+      if (binding.remote?.targetId !== target.id || binding.path !== target.remoteWorkspace.workspaceRoot) continue;
+      return () => {
+        const current = this.#activeBindings.get(sessionId);
+        if (current === undefined || !samePersistedBinding(binding, current)) {
+          throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
+        }
+      };
+    }
+    return undefined;
+  }
+
   async registerWorkerWorkspace(binding: WorkerWorkspaceBinding, displayName: string, trusted: boolean, restoring = false): Promise<void> {
     const current = binding.selectedDirectory === undefined ? undefined : () => workerDirectoryCurrent(binding);
     if (!restoring && current?.() === false) throw new StoreError("The selected Worker directory changed.");

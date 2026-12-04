@@ -184,6 +184,21 @@ describe("RemoteCodexRuntimeResolver", () => {
     expect(fixture.capture).toHaveBeenCalledOnce();
   });
 
+  it("cancels the owned daemon bootstrap when the Codex host is retired during startup", async () => {
+    let reportBootstrap!: (value: { request: RemoteProcessStartRequest; handle: FakeRemoteProcess }) => void;
+    const entered = new Promise<{ request: RemoteProcessStartRequest; handle: FakeRemoteProcess }>(resolve => { reportBootstrap = resolve; });
+    const fixture = createFixture({ daemonInitiallyReady: false, holdDaemonBootstrap: (request, handle) => reportBootstrap({ request, handle }) });
+    cleanups.push(() => fixture.resolver.forceShutdown());
+    const runtime = await fixture.resolver.resolve(fixture.target);
+    const starting = runtime.host.ensureStarted().then(() => undefined, error => error);
+    const bootstrap = await entered;
+    await runtime.host.forceShutdown();
+    expect(bootstrap.request.signal?.aborted).toBe(true);
+    expect(bootstrap.handle.signalCode).toBe("SIGKILL");
+    expect(await starting).toBeInstanceOf(Error);
+    expect(fixture.processes.requests.some(request => request.args[1] === "proxy")).toBe(false);
+  });
+
   it("drains a daemon version response already buffered with exit status before the SSH handle is adopted", async () => {
     const fixture = createFixture({ daemonVersionBeforeOpen: true });
     cleanups.push(() => fixture.resolver.forceShutdown());
@@ -396,6 +411,7 @@ interface FixtureOptions {
   readonly peerPosix?: boolean;
   readonly daemonInitiallyReady?: boolean;
   readonly daemonVersionBeforeOpen?: boolean;
+  readonly holdDaemonBootstrap?: (request: RemoteProcessStartRequest, handle: FakeRemoteProcess) => void;
   readonly probeVersion?: string;
   readonly stderr?: string;
   readonly disconnectOnMethod?: string;
@@ -491,6 +507,7 @@ class FakeRemoteProcesses implements RemoteProcessTransportPort {
   readonly clientMessages: Array<{ readonly method: string; readonly id?: number }> = [];
   #daemonReady: boolean;
   readonly #daemonVersionBeforeOpen: boolean;
+  readonly #holdDaemonBootstrap: FixtureOptions["holdDaemonBootstrap"];
   readonly #probeVersion: string;
   readonly #stderr: string;
   readonly #disconnectOnMethod: string | undefined;
@@ -501,6 +518,7 @@ class FakeRemoteProcesses implements RemoteProcessTransportPort {
   constructor(options: FixtureOptions) {
     this.#daemonReady = options.daemonInitiallyReady ?? true;
     this.#daemonVersionBeforeOpen = options.daemonVersionBeforeOpen === true;
+    this.#holdDaemonBootstrap = options.holdDaemonBootstrap;
     this.#probeVersion = options.probeVersion ?? "codex-cli 0.166.0";
     this.#stderr = options.stderr ?? "";
     this.#disconnectOnMethod = options.disconnectOnMethod;
@@ -559,6 +577,10 @@ class FakeRemoteProcesses implements RemoteProcessTransportPort {
     }
     if (command === "app-server daemon bootstrap --remote-control") {
       const processHandle = new FakeRemoteProcess();
+      if (this.#holdDaemonBootstrap !== undefined) {
+        this.#holdDaemonBootstrap(request, processHandle);
+        return processHandle;
+      }
       setImmediate(() => {
         this.#daemonReady = true;
         processHandle.finish(0);

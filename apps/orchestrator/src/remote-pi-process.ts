@@ -46,7 +46,7 @@ import {
   type RemoteProcessTransportPort,
   type RemoteReverseForwardHandle
 } from "@joko/remote-ssh";
-import type { OperationalStore } from "@joko/store";
+import { isTargetDeleted, type OperationalStore } from "@joko/store";
 
 import type { RemoteExecutionRouter, RemoteWorkspaceAuthority } from "./remote-execution-router.js";
 import {
@@ -480,10 +480,10 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
     nonnegativeSafeInteger(input.generation, "managed runtime generation");
     const target = this.#store.getTarget(targetId);
     const binding = target.descriptor.remoteWorkspace;
-    if (binding === undefined || !target.descriptor.trusted) return undefined;
+    if (binding === undefined || !target.descriptor.trusted || isTargetDeleted(target)) return undefined;
     const assertTargetCurrent = (): void => {
       const current = this.#store.getTarget(targetId);
-      if (!current.descriptor.trusted || current.descriptor.backendId !== target.descriptor.backendId
+      if (!current.descriptor.trusted || isTargetDeleted(current) || current.descriptor.backendId !== target.descriptor.backendId
           || current.createdAt !== target.createdAt || current.descriptor.remoteWorkspace === undefined
           || !sameRemoteBinding(current.descriptor.remoteWorkspace, binding)) {
         throw new Error("Remote managed durable store Target authority changed.");

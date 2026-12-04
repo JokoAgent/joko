@@ -1772,6 +1772,7 @@ export async function createOrchestratorApplication(
               remoteExecution,
               mcpBridge,
               captureSkillSourceAuthority: (workspaceId, signal) => remoteWorkspaceFiles.captureSkillSourceAuthority(workspaceId, signal),
+              captureWorkspaceLifetime: (target) => sessionWorktrees?.captureRemoteRuntimeCheckout(target),
               nativeSkillJournalRoot: join(config.dataDirectory, "remote-codex-skill-mounts", instanceId, String(generation))
             }),
             resolveNativeMemoryEnabled: () => makerMemory.nativeEnabledForBackend(instanceId),

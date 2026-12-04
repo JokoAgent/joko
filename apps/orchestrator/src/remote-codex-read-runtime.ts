@@ -18,7 +18,7 @@ import type {
   RemoteProcessHandle,
   RemoteProcessTransportPort
 } from "@joko/remote-ssh";
-import type { OperationalStore, StoredTarget } from "@joko/store";
+import { isTargetDeleted, type OperationalStore, type StoredTarget } from "@joko/store";
 import { probeRemoteCodexInstallation } from "./remote-codex-installation.js";
 import type { CodexMcpBridgeManager } from "./remote-codex-mcp-bridge.js";
 import type { RemoteExecutionRouter, RemoteProcessAuthority } from "./remote-execution-router.js";
@@ -29,6 +29,7 @@ const PROBE_TIMEOUT_MS = 10_000;
 const DAEMON_BOOTSTRAP_TIMEOUT_MS = 30_000;
 const HANDSHAKE_TIMEOUT_MS = 15_000;
 const SHUTDOWN_TIMEOUT_MS = 2_000;
+const RUNTIME_AUTHORITY_CHECK_INTERVAL_MS = 30_000;
 const MAXIMUM_COMMAND_OUTPUT_BYTES = 64 * 1_024;
 const MAXIMUM_HANDSHAKE_BYTES = 64 * 1_024;
 const MAXIMUM_MESSAGE_BYTES = 16 * 1_024 * 1_024;
@@ -52,6 +53,7 @@ export interface RemoteCodexRuntimeResolverOptions {
   readonly remoteExecution: Pick<RemoteExecutionRouter, "processes">;
   readonly mcpBridge?: Pick<CodexMcpBridgeManager, "open" | "shutdown">;
   readonly captureSkillSourceAuthority?: (workspaceId: string, signal?: AbortSignal) => Promise<RemoteSkillSourceAuthority>;
+  readonly captureWorkspaceLifetime?: (target: TargetDescriptor) => (() => void) | undefined;
   readonly nativeSkillJournalRoot?: string;
 }
 
@@ -61,9 +63,12 @@ export class RemoteCodexRuntimeResolver implements CodexRemoteRuntimePort {
   readonly #remoteExecution: Pick<RemoteExecutionRouter, "processes">;
   readonly #mcpBridge: RemoteCodexRuntimeResolverOptions["mcpBridge"];
   readonly #captureSkills: RemoteCodexRuntimeResolverOptions["captureSkillSourceAuthority"];
+  readonly #captureWorkspaceLifetime: RemoteCodexRuntimeResolverOptions["captureWorkspaceLifetime"];
   readonly #nativeSkills: RemoteNativeSkillOwner | undefined;
   readonly #entries = new Map<string, ResolverEntry>();
   readonly #flights = new Map<string, Promise<CodexRemoteRuntime>>();
+  readonly #retirements = new Set<Promise<void>>();
+  #sweepTimer: NodeJS.Timeout | undefined;
   #closed = false;
 
   constructor(options: RemoteCodexRuntimeResolverOptions) {
@@ -71,6 +76,7 @@ export class RemoteCodexRuntimeResolver implements CodexRemoteRuntimePort {
     this.#remoteExecution = options.remoteExecution;
     this.#mcpBridge = options.mcpBridge;
     this.#captureSkills = options.captureSkillSourceAuthority;
+    this.#captureWorkspaceLifetime = options.captureWorkspaceLifetime;
     this.#nativeSkills = options.nativeSkillJournalRoot === undefined ? undefined : new RemoteNativeSkillOwner({ journalRoot: options.nativeSkillJournalRoot });
   }
 
@@ -135,21 +141,23 @@ export class RemoteCodexRuntimeResolver implements CodexRemoteRuntimePort {
   async shutdown(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#stopSweep();
     await Promise.allSettled([...this.#flights.values()]);
     await this.#nativeSkills?.shutdown();
     const entries = [...this.#entries.values()];
     this.#entries.clear();
     await this.#mcpBridge?.shutdown();
-    await Promise.allSettled(entries.map((entry) => entry.runtime.host.shutdown()));
+    await Promise.allSettled([...this.#retirements, ...entries.map((entry) => entry.runtime.host.shutdown())]);
   }
 
   async forceShutdown(): Promise<void> {
     this.#closed = true;
+    this.#stopSweep();
     await this.#nativeSkills?.shutdown();
     const entries = [...this.#entries.values()];
     this.#entries.clear();
     await this.#mcpBridge?.shutdown();
-    await Promise.allSettled(entries.map((entry) => entry.runtime.host.forceShutdown()));
+    await Promise.allSettled([...this.#retirements, ...entries.map((entry) => entry.runtime.host.forceShutdown())]);
   }
 
   async #resolveFresh(
@@ -159,6 +167,7 @@ export class RemoteCodexRuntimeResolver implements CodexRemoteRuntimePort {
     signal?: AbortSignal
   ): Promise<CodexRemoteRuntime> {
     const binding = requireRemoteBinding(target);
+    const assertWorkspaceCurrent = this.#captureWorkspaceLifetime?.(target);
     const workspaceId = stored.metadata !== null && typeof stored.metadata === "object"
       ? (stored.metadata as Record<string, unknown>)["workspaceId"] : undefined;
     const skillAuthority = binding.kind === "ssh" && target.trusted && typeof workspaceId === "string"
@@ -171,7 +180,7 @@ export class RemoteCodexRuntimeResolver implements CodexRemoteRuntimePort {
       ? await this.#remoteExecution.processes(binding, signal)
       : Object.freeze({ ...skillAuthority, kind: "ssh" as const, binding, pathStyle: "posix" as const });
     const processes = authority.processes;
-    const installation = await this.#probeInstallation(binding, authority, signal);
+    const installation = await this.#probeInstallation(binding, authority, signal, assertWorkspaceCurrent);
     if (skillAuthority !== undefined && skillAuthority.registration.root !== installation.workspaceRoot) throw remoteRuntimeFault("The registered remote Skill workspace is not canonical.");
     if (signal?.aborted) throw remoteRuntimeFault("The remote Codex runtime lookup was cancelled.");
     const executionDomain = executionDomainFor(authority.executionIdentity, installation.profileRoot);
@@ -181,11 +190,12 @@ export class RemoteCodexRuntimeResolver implements CodexRemoteRuntimePort {
     const assertCurrent = (): void => {
       this.#assertOpen();
       const current = this.#store.getTarget(target.id);
-      if (current.revision !== targetState.revision
+      if (isTargetDeleted(current) || current.revision !== targetState.revision
         || targetSignature(current.descriptor) !== targetSignature(targetState.stored)
         || this.#entries.get(key) !== entry) {
         throw remoteRuntimeFault("The remote Codex Target authority changed.");
       }
+      assertWorkspaceCurrent?.();
       authority.assertCurrent();
     };
     const host = new AppServerHost({
@@ -261,6 +271,10 @@ export class RemoteCodexRuntimeResolver implements CodexRemoteRuntimePort {
     this.#entries.set(key, entry);
     try {
       runtime.assertCurrent();
+      if (this.#sweepTimer === undefined) {
+        this.#sweepTimer = setInterval(() => this.#sweep(), RUNTIME_AUTHORITY_CHECK_INTERVAL_MS);
+        this.#sweepTimer.unref();
+      }
       return runtime;
     } catch (error) {
       await this.#retire(entry, true);
@@ -291,12 +305,28 @@ export class RemoteCodexRuntimeResolver implements CodexRemoteRuntimePort {
 
   async #retire(entry: ResolverEntry, force: boolean): Promise<void> {
     if (this.#entries.get(entry.key) === entry) this.#entries.delete(entry.key);
-    if (force) await entry.runtime.host.forceShutdown().catch(() => undefined);
-    else await entry.runtime.host.shutdown().catch(() => undefined);
+    if (this.#entries.size === 0) this.#stopSweep();
+    const retirement = force ? entry.runtime.host.forceShutdown() : entry.runtime.host.shutdown();
+    this.#retirements.add(retirement);
+    try { await retirement; } catch { /* The same stale runtime stays retired. */ }
+    finally { this.#retirements.delete(retirement); }
+  }
+
+  #sweep(): void {
+    for (const entry of this.#entries.values()) {
+      try { entry.runtime.assertCurrent(); }
+      catch { void this.#retire(entry, true); }
+    }
+  }
+
+  #stopSweep(): void {
+    if (this.#sweepTimer !== undefined) clearInterval(this.#sweepTimer);
+    this.#sweepTimer = undefined;
   }
 
   #storedTarget(target: TargetDescriptor): StoredTarget {
     const stored = this.#store.getTarget(target.id);
+    if (isTargetDeleted(stored)) throw remoteRuntimeFault("The remote Codex Target was retired.");
     if (targetSignature(stored.descriptor) !== targetSignature(target)) {
       const binding = target.remoteWorkspace;
       const primaryBinding = stored.descriptor.remoteWorkspace;
@@ -383,7 +413,10 @@ async function runRemoteCommand(
       cleanup();
       lifetime.abort();
       try { handle.kill("SIGKILL"); } catch { /* The channel may already be closed. */ }
-      reject(remoteRuntimeFault(message));
+      void processExitBefore(handle, SHUTDOWN_TIMEOUT_MS).then((confirmed) => {
+        reject(confirmed ? remoteRuntimeFault(message) : new TransportFault("shutdown_unconfirmed",
+          "The remote Codex command did not confirm shutdown.", { stateMayHaveChanged: true }));
+      });
     };
     const abort = (): void => fail("The remote Codex command was cancelled.");
     const onStreamError = (): void => fail("The remote Codex command stream failed.");
@@ -440,6 +473,7 @@ class RemoteCodexWebSocketChannel implements JsonRpcRecordChannel {
   readonly #lifetime = new AbortController();
   #handlers: JsonRpcRecordChannelHandlers | undefined;
   #process: RemoteProcessHandle | undefined;
+  #starting: Promise<void> | undefined;
   #state: "idle" | "starting" | "running" | "closing" | "closed" = "idle";
   #handshakeBuffer = Buffer.alloc(0);
   #frameBuffer = Buffer.alloc(0);
@@ -461,13 +495,22 @@ class RemoteCodexWebSocketChannel implements JsonRpcRecordChannel {
     return this.#state === "running";
   }
 
-  async start(handlers: JsonRpcRecordChannelHandlers): Promise<void> {
-    if (this.#state !== "idle") throw new TransportFault("closed", "The remote Codex channel cannot be started twice.");
+  start(handlers: JsonRpcRecordChannelHandlers): Promise<void> {
+    if (this.#state !== "idle") return Promise.reject(new TransportFault("closed", "The remote Codex channel cannot be started twice."));
     this.#state = "starting";
     this.#handlers = handlers;
+    const starting = this.#start();
+    this.#starting = starting;
+    const settled = (): void => { if (this.#starting === starting) this.#starting = undefined; };
+    void starting.then(settled, settled);
+    return starting;
+  }
+
+  async #start(): Promise<void> {
     try {
       this.#options.assertCurrent();
-      const socketPath = await ensureDaemon(this.#options);
+      const socketPath = await ensureDaemon(this.#options, this.#lifetime.signal);
+      this.#lifetime.signal.throwIfAborted();
       this.#options.assertCurrent();
       const processHandle = await this.#options.processes.open({
         executable: this.#options.executable,
@@ -484,7 +527,6 @@ class RemoteCodexWebSocketChannel implements JsonRpcRecordChannel {
       processHandle.stdout.once("error", () => this.#fail(new TransportFault("process_exited", "The remote Codex proxy stream failed.", { stateMayHaveChanged: true })));
       processHandle.stdin.once("error", () => this.#fail(new TransportFault("write_failed", "The remote Codex proxy write stream failed.", { stateMayHaveChanged: true })));
       if (this.#state !== "starting") {
-        this.#killProxy();
         throw new TransportFault("closed", "The remote Codex channel closed during startup.");
       }
       this.#options.assertCurrent();
@@ -497,6 +539,7 @@ class RemoteCodexWebSocketChannel implements JsonRpcRecordChannel {
         this.#handshakeResolve = resolve;
         this.#handshakeReject = reject;
       });
+      void ready.catch(() => undefined);
       this.#handshakeTimer = setTimeout(() => {
         this.#fail(new TransportFault("request_timeout", "The remote Codex WebSocket handshake timed out."));
       }, HANDSHAKE_TIMEOUT_MS);
@@ -531,12 +574,12 @@ class RemoteCodexWebSocketChannel implements JsonRpcRecordChannel {
 
   async close(): Promise<void> {
     if (this.#state === "closed") return;
-    const processHandle = this.#process;
     const wasRunning = this.#state === "running";
     this.#state = "closing";
     this.#clearHandshake();
+    if (this.#process === undefined) await this.#cancelStartup();
+    const processHandle = this.#process;
     if (processHandle === undefined) {
-      this.#lifetime.abort();
       this.#state = "closed";
       return;
     }
@@ -563,6 +606,7 @@ class RemoteCodexWebSocketChannel implements JsonRpcRecordChannel {
     if (this.#state === "closed") return;
     this.#state = "closing";
     this.#clearHandshake();
+    if (this.#process === undefined) await this.#cancelStartup();
     const processHandle = this.#process;
     if (processHandle !== undefined && processHandle.exitCode === null && processHandle.signalCode === null) {
       try { processHandle.kill("SIGKILL"); } catch { /* Exit confirmation below is authoritative. */ }
@@ -573,6 +617,15 @@ class RemoteCodexWebSocketChannel implements JsonRpcRecordChannel {
     this.#process = undefined;
     this.#lifetime.abort();
     this.#state = "closed";
+  }
+
+  async #cancelStartup(): Promise<void> {
+    const starting = this.#starting;
+    this.#lifetime.abort();
+    try { await starting; }
+    catch (error) {
+      if (error instanceof TransportFault && error.code === "shutdown_unconfirmed") throw error;
+    }
   }
 
   #acceptBytes(chunk: Buffer | string): void {
@@ -770,7 +823,7 @@ class RemoteCodexWebSocketChannel implements JsonRpcRecordChannel {
   }
 }
 
-async function ensureDaemon(options: RemoteCodexWebSocketChannelOptions): Promise<string> {
+async function ensureDaemon(options: RemoteCodexWebSocketChannelOptions, signal: AbortSignal): Promise<string> {
   const version = async () => {
     options.assertCurrent();
     const result = await runRemoteCommand(options.processes, {
@@ -778,7 +831,8 @@ async function ensureDaemon(options: RemoteCodexWebSocketChannelOptions): Promis
       args: ["app-server", "daemon", "version"],
       cwd: options.workspaceRoot,
       env: { CODEX_HOME: options.profileRoot },
-      timeoutMs: PROBE_TIMEOUT_MS
+      timeoutMs: PROBE_TIMEOUT_MS,
+      signal
     });
     options.assertCurrent();
     return result;
@@ -791,7 +845,8 @@ async function ensureDaemon(options: RemoteCodexWebSocketChannelOptions): Promis
       args: ["app-server", "daemon", "bootstrap", "--remote-control"],
       cwd: options.workspaceRoot,
       env: { CODEX_HOME: options.profileRoot },
-      timeoutMs: DAEMON_BOOTSTRAP_TIMEOUT_MS
+      timeoutMs: DAEMON_BOOTSTRAP_TIMEOUT_MS,
+      signal
     });
     options.assertCurrent();
     if (bootstrap.exitCode !== 0) throw remoteRuntimeFault("The remote Codex daemon could not be bootstrapped.");

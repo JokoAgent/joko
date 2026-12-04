@@ -41,6 +41,8 @@ const MAXIMUM_ARGUMENTS = 256;
 const MAXIMUM_ENVIRONMENT_ENTRIES = 256;
 const MAXIMUM_TEXT_BYTES = 1024 * 1024;
 const MAXIMUM_PROCESS_TEXT_BYTES = 256 * 1024;
+const MAXIMUM_REVERSE_FORWARD_CONNECTIONS = 256;
+const MAXIMUM_REVERSE_SOCKET_QUEUE_BYTES = 2 * MAXIMUM_STREAM_CHUNK_BYTES;
 
 export class DevicePeerExecutionError extends Error {
   constructor(
@@ -680,6 +682,7 @@ class PeerReverseForward implements DevicePeerReverseForwardHandle {
   #listenerId?: string;
   #stream?: DevicePeerStreamLease;
   #closed = false;
+  #closeFlight: Promise<void> | undefined;
 
   constructor(owner: DevicePeerOwner, authority: DevicePeerAuthority, request: DevicePeerReverseForwardRequest) {
     this.#owner = owner;
@@ -696,43 +699,52 @@ class PeerReverseForward implements DevicePeerReverseForwardHandle {
   }
 
   accept(event: DevicePeerMultiplexEvent): void {
+    if (this.#closed) return;
     if (this.#listenerId === undefined) {
       this.#earlyEvents.push(event);
       return;
     }
     if (event.kind === "route_closed") {
-      void this.#retireSockets();
+      this.#retire();
       return;
     }
     if (event.requestId !== this.#stream?.requestId) {
-      void this.#retireSockets();
+      this.#retire();
       return;
     }
     if (event.channel === "reverse_forward_open") this.#openSocket(event.streamId);
-    else if (event.channel === "reverse_forward_data") this.#sockets.get(event.streamId)?.socket.write(event.data);
+    else if (event.channel === "reverse_forward_data") {
+      const socket = this.#sockets.get(event.streamId)?.socket;
+      if (socket === undefined || socket.destroyed) return;
+      // The multiplexed route has no per-connection pause operation.
+      if (socket.writableLength + event.data.byteLength > MAXIMUM_REVERSE_SOCKET_QUEUE_BYTES) socket.destroy();
+      else socket.write(event.data);
+    }
     else if (event.channel === "reverse_forward_close") this.#closeSocket(event.streamId);
-    else if (event.channel === "forward_close" && event.streamId === this.#listenerId) void this.#retireSockets();
-    else void this.#retireSockets();
+    else this.#retire();
   }
 
-  async close(): Promise<void> {
-    if (this.#closed) return;
-    this.#closed = true;
+  close(): Promise<void> {
+    if (this.#closeFlight !== undefined) return this.#closeFlight;
+    if (this.#closed) return Promise.resolve();
     const listenerId = this.#listenerId;
-    await this.#retireSockets();
-    this.#stream?.close();
-    if (listenerId !== undefined) {
-      await dispatch(this.#owner, this.#authority, command(
-        contract.DevicePeerCapabilityKind.FORWARDING,
-        contract.DevicePeerEffectKind.SIDE_EFFECT,
-        "closeLoopbackListener",
-        create(contract.DevicePeerCloseLoopbackListenerActionSchema, { listenerId })
-      ), undefined, "acknowledgement");
-    }
+    this.#retire();
+    this.#closeFlight = listenerId === undefined ? Promise.resolve() : dispatch(this.#owner, this.#authority, command(
+      contract.DevicePeerCapabilityKind.FORWARDING,
+      contract.DevicePeerEffectKind.SIDE_EFFECT,
+      "closeLoopbackListener",
+      create(contract.DevicePeerCloseLoopbackListenerActionSchema, { listenerId })
+    ), undefined, "acknowledgement").then(() => undefined);
+    return this.#closeFlight;
   }
 
   #openSocket(connectionId: string): void {
     if (this.#closed || this.#sockets.has(connectionId) || this.#listenerId === undefined) return;
+    const listenerId = this.#listenerId;
+    if (this.#sockets.size >= MAXIMUM_REVERSE_FORWARD_CONNECTIONS) {
+      this.#rejectRemoteConnection(listenerId, connectionId);
+      return;
+    }
     const socket = connectTcp({
       host: this.#request.localDestinationHost,
       port: this.#request.localDestinationPort
@@ -742,41 +754,51 @@ class PeerReverseForward implements DevicePeerReverseForwardHandle {
     socket.on("data", (data: Buffer) => {
       socket.pause();
       entry.tail = entry.tail.then(async () => {
+        if (this.#sockets.get(connectionId) !== entry) return;
         await dispatch(this.#owner, this.#authority, command(
           contract.DevicePeerCapabilityKind.FORWARDING,
           contract.DevicePeerEffectKind.SIDE_EFFECT,
           "writeReverseForward",
           create(contract.DevicePeerWriteReverseForwardActionSchema, {
-            listenerId: this.#listenerId!, connectionId, data, closeWrite: false
+            listenerId, connectionId, data, closeWrite: false
           })
         ), undefined, "acknowledgement");
       }).then(() => { socket.resume(); }, () => { socket.destroy(); });
     });
     socket.once("end", () => this.#closeRemoteWrite(connectionId));
-    socket.once("error", () => this.#closeRemoteConnection(connectionId));
-    socket.once("close", () => this.#closeRemoteConnection(connectionId));
+    const closeRemote = () => {
+      if (this.#sockets.get(connectionId) !== entry) return;
+      this.#sockets.delete(connectionId);
+      this.#rejectRemoteConnection(listenerId, connectionId);
+    };
+    socket.once("error", closeRemote);
+    socket.once("close", closeRemote);
   }
 
   #closeRemoteWrite(connectionId: string): void {
-    if (this.#listenerId === undefined) return;
-    void dispatch(this.#owner, this.#authority, command(
-      contract.DevicePeerCapabilityKind.FORWARDING,
-      contract.DevicePeerEffectKind.SIDE_EFFECT,
-      "writeReverseForward",
-      create(contract.DevicePeerWriteReverseForwardActionSchema, {
-        listenerId: this.#listenerId, connectionId, data: new Uint8Array(), closeWrite: true
-      })
-    ), undefined, "acknowledgement").catch(() => undefined);
+    const listenerId = this.#listenerId;
+    const entry = this.#sockets.get(connectionId);
+    if (listenerId === undefined || entry === undefined) return;
+    void entry.tail.then(async () => {
+      if (this.#sockets.get(connectionId) !== entry) return;
+      await dispatch(this.#owner, this.#authority, command(
+        contract.DevicePeerCapabilityKind.FORWARDING,
+        contract.DevicePeerEffectKind.SIDE_EFFECT,
+        "writeReverseForward",
+        create(contract.DevicePeerWriteReverseForwardActionSchema, {
+          listenerId, connectionId, data: new Uint8Array(), closeWrite: true
+        })
+      ), undefined, "acknowledgement");
+    }).catch(() => undefined);
   }
 
-  #closeRemoteConnection(connectionId: string): void {
-    if (!this.#sockets.delete(connectionId) || this.#listenerId === undefined) return;
+  #rejectRemoteConnection(listenerId: string, connectionId: string): void {
     void dispatch(this.#owner, this.#authority, command(
       contract.DevicePeerCapabilityKind.FORWARDING,
       contract.DevicePeerEffectKind.SIDE_EFFECT,
       "closeReverseForwardConnection",
       create(contract.DevicePeerCloseReverseForwardConnectionActionSchema, {
-        listenerId: this.#listenerId, connectionId
+        listenerId, connectionId
       })
     ), undefined, "acknowledgement").catch(() => undefined);
   }
@@ -788,7 +810,9 @@ class PeerReverseForward implements DevicePeerReverseForwardHandle {
     entry.socket.destroy();
   }
 
-  async #retireSockets(): Promise<void> {
+  #retire(): void {
+    this.#closed = true;
+    this.#stream?.close();
     for (const entry of this.#sockets.values()) entry.socket.destroy();
     this.#sockets.clear();
   }
